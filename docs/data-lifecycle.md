@@ -1,0 +1,55 @@
+# Data lifecycle
+
+Status: designed, not yet implemented.
+
+## Job outputs
+
+- Jobs declare their output paths. Only those are kept; everything else is wiped with the job's container or VM.
+- Default retention is 14 days per job class. Pinned outputs are kept until unpinned.
+- Per-job size caps and per-node disk quotas apply, tied to a disk-space alert.
+- Outputs of jobs that used secrets or production data are marked sensitive automatically: encrypted at rest, not served to client devices, shorter default retention (7 days).
+
+## Storage
+
+Outputs stay on the node that ran the job by default. The storage interface allows a storage node or S3-compatible object storage to be added later as a setting. Every output is encrypted with its own key, so off-site storage only ever holds ciphertext.
+
+## CI runner artifacts
+
+Jobs from GitHub Actions on fleet runners keep using GitHub's artifacts and cache. Workflows that use secrets should not upload sensitive outputs, because `upload-artifact` sends them to GitHub even from a self-hosted runner.
+
+## Caches
+
+One cache per trust level. A job writes only its own level's cache and reads caches at its own level or higher. Model weights live in a shared read-only store, verified against pinned hashes. Release builds use no cache.
+
+## Production-data exports
+
+- Each export is encrypted with its own vault-held key. Deleting an export destroys the key.
+- A configurable number of daily exports is kept (default 7).
+- Reading an export requires a lease, like a secret.
+- Only entitled job classes holding a lease may read an export.
+
+### Agent access
+
+- Agents may analyse an export only inside a sealed analysis job class: no network access, declared outputs marked sensitive automatically, and any fix returned as a proposal for human review, never a direct write.
+- Local models on the fleet may query export rows inside that class.
+- Cloud-hosted models receive only aggregates and findings (counts, distributions, record IDs, the failing check), unless the operator enables raw rows for a job class.
+- Each export source carries a "contains personal data" flag (default "yes"). Raw rows can be enabled for cloud-hosted agents only when the flag is "no". Local models in the sealed class are unaffected. See [vault.md](vault.md).
+
+## Log retention
+
+| Data | Default | Configurable |
+|---|---|---|
+| Job logs | 30 days | yes |
+| Metrics | 13 months | yes |
+| Vault journal | indefinite | yes |
+
+Logs stay on the worker that ran the job. Leased values and their encoded forms are scrubbed before logs leave a node. Logs of secret-bearing jobs are not served to client roles. Disk-space monitoring on log stores and partitions is a core metric and alert.
+
+## Log and audit forwarding (planned)
+
+Planned after M2: forwarding to a SIEM over OTLP or syslog-over-TLS. Audit events are forwarded by default; job logs are opt-in per job class.
+
+## Open questions
+
+- Artifact handling in the queue/worker protocol is undecided.
+- Log retention and dashboards are only partly decided; the defaults above are the decided part.

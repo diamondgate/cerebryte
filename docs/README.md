@@ -1,0 +1,35 @@
+# Cerebryte design reference
+
+These documents describe the design of the Cerebryte engine: a dispatch front-end and orchestration engine for a small fleet of Apple silicon Macs.
+
+**Status: designed, not yet implemented.** No engine code and no OpenAPI spec exist yet. These pages describe decided design, not shipped behaviour. Numeric defaults are starting values to be tuned with real runtime data, and items still undecided are listed in an "Open questions" section in the relevant document.
+
+## Reading order
+
+1. [architecture.md](architecture.md): goals, node roles, the authority principle, job placement, clients.
+2. [permissions.md](permissions.md): grants, roles, ceremony levels, revocation.
+3. [vault.md](vault.md): key hierarchy, unseal classes, standby, break-glass, leases.
+4. [scheduling.md](scheduling.md): bands, reserves, pre-emption, reservations, deploys.
+5. [protocol.md](protocol.md): encryption, signed objects, sessions, enrollment.
+6. [failure-and-retries.md](failure-and-retries.md): heartbeats, fencing, retry safety.
+7. [data-lifecycle.md](data-lifecycle.md): outputs, retention, caches, exports, logs.
+8. [operations.md](operations.md): prerequisites, bootstrap, hardening, observability.
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| Coordinator | Role that holds the queue and does scheduling and routing. It holds no authority. |
+| Worker | Role that runs jobs. Workers pull work; they are never pushed to. |
+| Vault | Role that holds secrets, issues leases and keeps the identity roster. Rooted in the Secure Enclave. |
+| Verifier | Whoever acts on a signed request (a worker or the vault) and checks it before acting. |
+| Roster | Signed list of enrolled identities, their grants and roles, release keys and version floors. |
+| Grant | One permission plus a scope and a condition, listed in the roster. Verifiers check grants, never role names. |
+| Ceremony level | What approval a secret tier requires: `auto`, `touch`, `template` or `deploy`. |
+| Lease | A time-limited, attempt-bound delivery of a secret to a node, encrypted to that node's key. Also the scheduler's term for a long-running service holding a node's memory. |
+| Template | A job or session type registered at the vault console with Touch ID. Submitters fill typed parameters. |
+| Session | Either an encrypted protocol session (two HPKE contexts from a signed handshake) or a supervised agent session. Context says which. |
+| Band | One of five fixed scheduling priority levels. |
+| Reservation | The single primitive behind gang runs and whole-node model services. |
+| Epoch | Counter started by every vault promotion; nodes refuse leases from older epochs. |
+| Break-glass | Offline encrypted export used to recover after losing every vault node. |
