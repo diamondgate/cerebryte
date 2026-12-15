@@ -1,5 +1,71 @@
 # cerebryte
-Dispatch and orchestration engine for small Apple Silicon fleets — queued builds, tests, data jobs, gang-scheduled MLX cluster runs, JIT CI runners, and a first-party secrets vault
+
+Dispatch and orchestration engine for small Apple Silicon fleets — queued builds, tests, data jobs, gang-scheduled MLX cluster runs, JIT CI runners, and a first-party secrets vault.
+
+> **Status: design phase.** The design is decided and documented in [`docs/`](docs/README.md); no engine code exists yet. Nothing here is ready to run.
+
+## What it is
+
+Cerebryte turns a handful of Apple silicon Macs (1 to 8 on a LAN) into one fleet that queues and runs mixed work:
+
+- **Batch jobs:** builds, test suites, data-analysis runs.
+- **Model services:** long-running local LLM endpoints that hold a node's memory, which batch placement respects.
+- **CI runners:** just-in-time GitHub Actions runners, in Linux containers or ephemeral macOS VMs.
+- **Cluster runs:** the fleet gang-scheduled into a single MLX distributed run over Thunderbolt 5 RDMA, for models larger than one Mac's memory, then dissolved back into ordinary workers.
+- **Secrets:** a built-in vault rooted in the Secure Enclave, leasing secrets to jobs for a limited time, with Touch ID required for the sensitive ones.
+
+It is a thin, first-party control plane over proven primitives. It is not a Kubernetes replacement, it is not multi-tenant, and it targets single-digit node counts.
+
+## How it is put together
+
+```mermaid
+flowchart LR
+  CLI["CLI / macOS app / agents (MCP)"] -- "signed + encrypted" --> C["Coordinator: queue and scheduling, no authority"]
+  C -- "ciphertext + signed scheduling header" --> W["Workers: containers, macOS VMs, signed host jobs"]
+  W -- "signed lease request" --> V["Vault: Secure Enclave root, leases, roster, journal"]
+  V -- "short-lived sealed lease" --> W
+```
+
+- **Three roles:** coordinator, worker and vault. One Mac can hold several, and a single-Mac fleet is valid.
+- **The coordinator holds no authority.** Every action is signed by an enrolled identity and checked by the worker or vault that carries it out. A compromised coordinator, relay or hosting account can disrupt the fleet, but it cannot run unsigned work or release secrets.
+- **Encryption ends at the node that acts.** Requests are post-quantum hybrid: ML-KEM/X25519 encryption via HPKE, and ML-DSA plus ECDSA signatures (RFC 10073). Routers see only what they need to route and schedule.
+- **Code is placed by who wrote it.** Untrusted code runs only in containers or VMs. Public-repository code never runs on a vault node.
+- **Hardware presence for what matters.** Vault seal and unseal, approvals, enrollment and policy changes happen at the vault Mac's console, with Touch ID.
+
+## Documentation
+
+| Page | Covers |
+|---|---|
+| [Design reference index](docs/README.md) | Reading order and glossary |
+| [Architecture](docs/architecture.md) | Goals, roles, job shapes, placement, interfaces, milestones |
+| [Permissions](docs/permissions.md) | Grants, roles, ceremony levels, console-only operations, revocation |
+| [Vault](docs/vault.md) | Key hierarchy, unsealing, Touch ID and deploy windows, standby, break-glass |
+| [Scheduling](docs/scheduling.md) | Priority bands, reserves, pre-emption, gang runs, deploys |
+| [Protocol](docs/protocol.md) | Encryption, signed objects, sessions, enrollment, push |
+| [Failure and retries](docs/failure-and-retries.md) | Heartbeats, attempt fencing, retry safety |
+| [Data lifecycle](docs/data-lifecycle.md) | Job outputs, retention, caches, exports, logs |
+| [Operations](docs/operations.md) | Prerequisites, node bootstrap, hardening, observability |
+
+The design discussion and decision records are in [issue #1](https://github.com/diamondgate/cerebryte/issues/1).
+
+## Roadmap
+
+| Milestone | Content |
+|---|---|
+| M0 | Control-plane skeleton: queue, worker agent, CLI, enrollment, signed and encrypted control requests |
+| M1 | Scheduling semantics, fleet health monitoring and alerting, macOS app v0 |
+| M2 | Vault v1 and the vault console |
+| After M2 | iOS/iPadOS app, log and audit forwarding |
+
+See [Architecture → Milestones](docs/architecture.md#milestones) for details.
+
+## Requirements (planned)
+
+- Apple silicon Macs on a current macOS release. Cluster mode needs macOS 26.2 or later and Thunderbolt 5.
+- Its own Touch ID keyboard (not shared through a KVM) on any Mac that may hold the deploy tier or become the vault primary.
+- Swift 6 toolchain to build. The portable core also builds and tests on Linux.
+
+The full list is maintained in [Operations](docs/operations.md).
 
 ## Contributing
 
@@ -12,3 +78,7 @@ scripts/setup-dev.sh
 It installs [gitleaks](https://github.com/gitleaks/gitleaks) (via Homebrew where available) and enables the repo's git hooks from `.githooks/`. The pre-commit hook blocks any commit whose staged changes contain a secret. The `gitleaks` GitHub Actions workflow runs the same check on every pull request and push to `main`, and GitHub push protection blocks known secret formats at push time.
 
 When bumping gitleaks, keep the local version and `GITLEAKS_VERSION` in `.github/workflows/gitleaks.yml` in step.
+
+## License
+
+[Apache License 2.0](LICENSE).

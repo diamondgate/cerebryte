@@ -26,7 +26,7 @@ These documents describe the design of the Cerebryte engine: a dispatch front-en
 | Roster | Signed list of enrolled identities, their grants and roles, release keys and version floors. |
 | Grant | One permission plus a scope and a condition, listed in the roster. Verifiers check grants, never role names. |
 | Ceremony level | What approval a secret tier requires: `auto`, `touch`, `template` or `deploy`. |
-| Lease | A time-limited, attempt-bound delivery of a secret to a node, encrypted to that node's key. Also the scheduler's term for a long-running service holding a node's memory. |
+| Lease | A time-limited, attempt-bound delivery of a secret to a node, sealed to a short-lived key that the node's identity signs. Also the scheduler's term for a long-running service holding a node's memory. |
 | Template | A job or session type registered at the vault console with Touch ID. Submitters fill typed parameters. |
 | Session | Either an encrypted protocol session (two HPKE contexts from a signed handshake) or a supervised agent session. Context says which. |
 | Band | One of five fixed scheduling priority levels. |
