@@ -32,20 +32,20 @@ The roster refuses a grant of a catalogued permission that restricts any other d
 ```mermaid
 flowchart TD
   start([permission, subject, attributes, evidence, now]) --> roster{evidence from this roster?}
-  roster -- no --> erm[evidence_roster_mismatch]
   roster -- yes --> floor{floor evaluated?}
-  floor -- by tier --> cns[condition_not_supported]
+  roster -- no --> erm[evidence_roster_mismatch]
   floor -- yes --> known{subject in roster?}
-  known -- no --> us[unknown_subject]
+  floor -- by tier --> cns[condition_not_supported]
   known -- yes --> active{active and not expired?}
-  active -- no --> sna[subject_not_active]
+  known -- no --> us[unknown_subject]
   active -- yes --> any{any binding reaches a grant of the permission?}
-  any -- no --> png[permission_not_granted]
+  active -- no --> sna[subject_not_active]
   any -- yes --> live{any such binding live?}
-  live -- no --> be[binding_expired]
+  any -- no --> png[permission_not_granted]
   live -- yes --> covers{any live grant covers the request?}
-  covers -- no --> oos[out_of_scope]
+  live -- no --> be[binding_expired]
   covers -- yes --> met{any covering grant's conditions met?}
+  covers -- no --> oos[out_of_scope]
   met -- yes --> allowed([allowed])
   met -- no --> first[first covering grant's first unmet condition]
 ```
