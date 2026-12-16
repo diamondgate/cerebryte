@@ -95,7 +95,7 @@ Nodes verify a hybrid-signed (ML-DSA-65 + P-256) release manifest against releas
 - The 12-word fingerprint covers both the vault key and the console presence key. The console presence key reaches the device in an enrollment response signed by the vault key.
 
 ```mermaid
-%%{init: {"sequence": {"diagramMarginX": 90}}}%%
+%%{init: {"sequence": {"diagramMarginX": 160}}}%%
 sequenceDiagram
   participant O as Operator
   participant VC as Vault console
