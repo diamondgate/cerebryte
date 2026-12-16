@@ -11,6 +11,8 @@ public enum CompositeSignatureError: Error, Equatable, Sendable {
   case malformedSignature
   /// The signature is well formed, but at least one component does not verify.
   case invalidSignature
+  /// Stored private key bytes are the wrong length or fail the component checks.
+  case malformedPrivateKey
   /// A component key could not be generated (RFC 10073 §3.1, step 2).
   case keyGenerationFailed
   /// A component signer failed (RFC 10073 §3.2, step 5).

@@ -1,0 +1,299 @@
+import Foundation
+
+/// Why a signed object was refused. Raw values are stable and suitable as metric labels.
+public enum SignedObjectRejection: String, Error, Equatable, Sendable, CaseIterable {
+  // Step 1: structure, floors and signatures.
+  case malformed = "malformed"
+  case unsupportedProtocolVersion = "unsupported_protocol_version"
+  case protocolVersionBelowFloor = "protocol_version_below_floor"
+  /// The signature slots are not exactly those the protected header lists, in order.
+  case signerListMismatch = "signer_list_mismatch"
+  case unknownSuite = "unknown_suite"
+  case suiteBelowFloor = "suite_below_floor"
+  case unexpectedObjectType = "unexpected_object_type"
+  /// A presence signature by someone other than the header signer. Only roster verification allows it, for
+  /// the console's approval.
+  case presenceSignerMismatch = "presence_signer_mismatch"
+  case unsupportedSignerReference = "unsupported_signer_reference"
+  case developmentSignerNotAccepted = "development_signer_not_accepted"
+  case unknownSigner = "unknown_signer"
+  case invalidSignature = "invalid_signature"
+  case bodyDigestMismatch = "body_digest_mismatch"
+  // Step 2: freshness.
+  case wrongFleet = "wrong_fleet"
+  case wrongAudience = "wrong_audience"
+  case staleEpoch = "stale_epoch"
+  /// Expiry minus issued-at exceeds the maximum lifetime for the object type.
+  case lifetimeTooLong = "lifetime_too_long"
+  case notYetValid = "not_yet_valid"
+  case expired = "expired"
+  case replayed = "replayed"
+  case replayStoreUnavailable = "replay_store_unavailable"
+  // Step 3: the signer in the verifier's roster.
+  /// The object names a newer roster than the verifier holds: fetch the roster and retry. May be returned
+  /// before signatures are checked, so callers rate-limit the fetches it triggers.
+  case rosterStale = "roster_stale"
+  case signerNotActive = "signer_not_active"
+  case signerExpired = "signer_expired"
+  // Commit.
+  /// ``SignedObjectVerifier/commit(_:)`` was given an object another verifier checked.
+  case checkedByAnotherVerifier = "checked_by_another_verifier"
+}
+
+/// What a verifier knows about one signer.
+public struct DirectoryEntry: Sendable {
+  public var identityKey: CompositePublicKey?
+  public var presenceKey: CompositePublicKey?
+  /// False when suspended or revoked.
+  public var isActive: Bool
+  /// Unix seconds; the signer is valid through this second.
+  public var expiresAt: Int64?
+
+  public init(
+    identityKey: CompositePublicKey?, presenceKey: CompositePublicKey?, isActive: Bool, expiresAt: Int64?
+  ) {
+    self.identityKey = identityKey
+    self.presenceKey = presenceKey
+    self.isActive = isActive
+    self.expiresAt = expiresAt
+  }
+
+  func key(for role: SignatureRole) -> CompositePublicKey? {
+    switch role {
+    case .identity: identityKey
+    case .presence: presenceKey
+    }
+  }
+}
+
+/// Resolves signer references, normally from the verifier's current roster (``VerifiedRoster``).
+///
+/// Implementations must never hold the same public key twice, including one identity's presence key equal
+/// to its identity key: the signer and role labels are matched against the protected header, and distinct
+/// keys are what make a label select exactly one key.
+public protocol SignerDirectory: Sendable {
+  /// The roster version the directory reflects.
+  var rosterVersion: UInt64 { get }
+  /// True when the directory comes from a roster accepted under the development key. Every object verified
+  /// against it is marked ``VerifiedObject/acceptedUnderDevelopmentKey``.
+  var acceptedUnderDevelopmentKey: Bool { get }
+  func entry(for reference: SignerReference) -> DirectoryEntry?
+}
+
+/// What the verifier accepts. The suite floor comes from its current roster.
+public struct VerifierPolicy: Sendable {
+  /// 24 hours, the default job-spec validity (docs/protocol.md).
+  public static let defaultMaximumLifetime: Int64 = 86_400
+
+  public var fleetID: UUID
+  /// Audiences this verifier answers to; anything else is refused.
+  public var audiences: Set<String>
+  public var minimumSuite: SignatureSuite
+  /// Longest allowed expiry minus issued-at, in seconds, per object type. It also bounds how long the replay
+  /// store holds an entry.
+  public var maximumLifetimes: [ObjectType: Int64]
+  /// Applies to object types not in ``maximumLifetimes``.
+  public var defaultMaximumLifetime: Int64
+
+  public init(
+    fleetID: UUID, audiences: Set<String>, minimumSuite: SignatureSuite,
+    maximumLifetimes: [ObjectType: Int64] = [:], defaultMaximumLifetime: Int64 = Self.defaultMaximumLifetime
+  ) {
+    self.fleetID = fleetID
+    self.audiences = audiences
+    self.minimumSuite = minimumSuite
+    self.maximumLifetimes = maximumLifetimes
+    self.defaultMaximumLifetime = defaultMaximumLifetime
+  }
+
+  func maximumLifetime(for type: ObjectType) -> Int64 { maximumLifetimes[type] ?? defaultMaximumLifetime }
+}
+
+/// An object that passed every check and was recorded against replay. Permission and grant evaluation are
+/// the caller's next step.
+public struct VerifiedObject: Sendable {
+  public let object: SignedObject
+  public let signedBy: [SignatureLabel]
+  /// True when a signature is by the development key or the signer directory came from a development roster.
+  /// Callers log it on every acceptance.
+  public let acceptedUnderDevelopmentKey: Bool
+}
+
+/// An object that passed every check but is not yet recorded against replay. Callers with further checks
+/// (``RosterVerifier``) run them before ``SignedObjectVerifier/commit(_:)``. Only the verifier that checked it
+/// can commit it.
+public struct CheckedObject: Sendable {
+  public let object: SignedObject
+  fileprivate let checkedBy: VerifierInstance
+  fileprivate let replayKey: ReplayKey
+  fileprivate let retainUntil: Date
+  /// The earliest expiry among the signers, if any has one.
+  fileprivate let signersExpireAt: Int64?
+  fileprivate let acceptedUnderDevelopmentKey: Bool
+}
+
+/// Identifies one verifier (and its copies), so a checked object cannot be committed to another verifier's
+/// replay store under another verifier's policy.
+private final class VerifierInstance: Sendable {}
+
+/// Verifies signed objects in the order of docs/spec/signed-object.md: (1) structure, floors and every
+/// signature; (2) freshness; (3) the signer's standing in the verifier's roster. Only an object that passes
+/// everything is recorded against replay, so an object refused as ``SignedObjectRejection/rosterStale`` is
+/// accepted once the verifier catches up.
+public struct SignedObjectVerifier: Sendable {
+  /// Clock tolerance in seconds, both directions (docs/protocol.md).
+  public static let clockTolerance: Int64 = 120
+
+  public let policy: VerifierPolicy
+  private let clock: any WallClock
+  private let replayStore: any ReplayStore
+  private let instance = VerifierInstance()
+
+  public init(policy: VerifierPolicy, clock: any WallClock, replayStore: any ReplayStore) {
+    self.policy = policy
+    self.clock = clock
+    self.replayStore = replayStore
+  }
+
+  /// ``check(_:expecting:signers:highestEpochSeen:)`` then ``commit(_:)``.
+  ///
+  /// - Parameter highestEpochSeen: raise it only from vault-signed rosters, never from other objects.
+  public func verify(
+    _ encoded: Data, expecting objectType: ObjectType, signers: some SignerDirectory, highestEpochSeen: UInt64
+  ) throws(SignedObjectRejection) -> VerifiedObject {
+    try commit(check(encoded, expecting: objectType, signers: signers, highestEpochSeen: highestEpochSeen))
+  }
+
+  /// Every check, recording nothing.
+  public func check(
+    _ encoded: Data, expecting objectType: ObjectType, signers: some SignerDirectory, highestEpochSeen: UInt64
+  ) throws(SignedObjectRejection) -> CheckedObject {
+    try check(
+      encoded, expecting: objectType, signers: signers, highestEpochSeen: highestEpochSeen,
+      presenceMayBeAnotherSigner: false)
+  }
+
+  /// - Parameter presenceMayBeAnotherSigner: true only for roster verification, which then requires the
+  ///   presence signer to be a console itself.
+  func check(
+    _ encoded: Data, expecting objectType: ObjectType, signers: some SignerDirectory,
+    highestEpochSeen: UInt64,
+    presenceMayBeAnotherSigner: Bool
+  ) throws(SignedObjectRejection) -> CheckedObject {
+    let object = try SignedObject(parsing: encoded)
+    let header = object.header
+    let checkedAt = clock.now()
+    let now = wholeSeconds(checkedAt)
+
+    // Step 1. Parsing has checked the structure, version floor and signer list.
+    guard SignatureSuite.supported.contains(header.suite) else { throw .unknownSuite }
+    guard header.suite >= policy.minimumSuite else { throw .suiteBelowFloor }
+    guard header.objectType == objectType else { throw .unexpectedObjectType }
+    if let presenceSigner = header.presenceSigner, presenceSigner != header.signer,
+      !presenceMayBeAnotherSigner
+    {
+      throw .presenceSignerMismatch
+    }
+    let resolved = try object.signatures.map { slot throws(SignedObjectRejection) in
+      (slot: slot, signer: try resolve(slot, of: header, in: signers))
+    }
+    let context = header.objectType.signatureContext(major: header.protocolVersion.major)
+    for (slot, (key, _)) in resolved {
+      do {
+        try key.verify(slot.signature, for: object.signatureInput, context: context)
+      } catch {
+        throw .invalidSignature
+      }
+    }
+    guard object.bodyMatchesDigest else { throw .bodyDigestMismatch }
+
+    // Step 2.
+    let replayKey = ReplayKey(signer: header.signer, uniqueID: header.uniqueID)
+    guard header.fleetID == policy.fleetID else { throw .wrongFleet }
+    guard policy.audiences.contains(header.audience) else { throw .wrongAudience }
+    guard header.epoch >= highestEpochSeen else { throw .staleEpoch }
+    let (lifetime, overflow) = header.expiresAt.subtractingReportingOverflow(header.issuedAt)
+    guard !overflow, lifetime <= policy.maximumLifetime(for: header.objectType) else {
+      throw .lifetimeTooLong
+    }
+    guard header.issuedAt <= plusTolerance(now) else { throw .notYetValid }
+    guard now <= plusTolerance(header.expiresAt) else { throw .expired }
+    guard try !replayStoreCall({ try replayStore.contains(replayKey, at: checkedAt) }) else {
+      throw .replayed
+    }
+
+    // Step 3.
+    guard header.rosterVersion <= signers.rosterVersion else { throw .rosterStale }
+    for (_, (_, entry)) in resolved {
+      guard entry.isActive else { throw .signerNotActive }
+      if let expiresAt = entry.expiresAt, now > expiresAt { throw .signerExpired }
+    }
+
+    return CheckedObject(
+      object: object, checkedBy: instance, replayKey: replayKey,
+      retainUntil: Date(timeIntervalSince1970: TimeInterval(plusTolerance(header.expiresAt))),
+      signersExpireAt: resolved.compactMap(\.signer.entry.expiresAt).min(),
+      acceptedUnderDevelopmentKey: signers.acceptedUnderDevelopmentKey
+        || object.signatures.contains { $0.signer == .developmentKey })
+  }
+
+  /// Records the object against replay, atomically. A copy committed first makes this one a replay. The
+  /// object's and the signers' expiry are checked again, since time passes between check and commit.
+  public func commit(_ checked: CheckedObject) throws(SignedObjectRejection) -> VerifiedObject {
+    guard checked.checkedBy === instance else { throw .checkedByAnotherVerifier }
+    let committedAt = clock.now()
+    let now = wholeSeconds(committedAt)
+    guard now <= plusTolerance(checked.object.header.expiresAt) else { throw .expired }
+    if let signersExpireAt = checked.signersExpireAt, now > signersExpireAt { throw .signerExpired }
+    guard
+      try replayStoreCall({
+        try replayStore.insert(checked.replayKey, retainUntil: checked.retainUntil, at: committedAt)
+      })
+    else { throw .replayed }
+    return VerifiedObject(
+      object: checked.object, signedBy: checked.object.signatures.map(\.label),
+      acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey)
+  }
+
+  /// A signer or key missing from a roster older than the one the object names is reported as a stale
+  /// roster, not an unknown signer, so the caller fetches the newer roster.
+  private func resolve(
+    _ slot: SignatureSlot, of header: SignedObjectHeader, in signers: some SignerDirectory
+  ) throws(SignedObjectRejection) -> (key: CompositePublicKey, entry: DirectoryEntry) {
+    if let entry = signers.entry(for: slot.signer) {
+      guard let key = entry.key(for: slot.role) else {
+        throw header.rosterVersion > signers.rosterVersion ? .rosterStale : .unknownSigner
+      }
+      return (key, entry)
+    }
+    switch slot.signer {
+    case .sessionCertificate: throw .unsupportedSignerReference
+    case .developmentKey: throw .developmentSignerNotAccepted
+    case .rosterKey: throw header.rosterVersion > signers.rosterVersion ? .rosterStale : .unknownSigner
+    }
+  }
+
+  private func replayStoreCall(_ call: () throws -> Bool) throws(SignedObjectRejection) -> Bool {
+    do {
+      return try call()
+    } catch {
+      throw .replayStoreUnavailable
+    }
+  }
+}
+
+/// The clock floored to whole Unix seconds, the resolution of every timestamp it is compared with. Values
+/// outside Int64 saturate; a NaN clock reads as the earliest time, so nothing is yet valid.
+func wholeSeconds(_ date: Date) -> Int64 {
+  let seconds = date.timeIntervalSince1970.rounded(.down)
+  guard !seconds.isNaN else { return .min }
+  guard seconds < 0x1p63 else { return .max }
+  guard seconds >= -0x1p63 else { return .min }
+  return Int64(seconds)
+}
+
+/// Adds the clock tolerance, saturating instead of overflowing.
+private func plusTolerance(_ seconds: Int64) -> Int64 {
+  let (sum, overflow) = seconds.addingReportingOverflow(SignedObjectVerifier.clockTolerance)
+  return overflow ? .max : sum
+}

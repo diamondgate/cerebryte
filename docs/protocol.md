@@ -1,6 +1,6 @@
 # Protocol
 
-Status: designed. The composite signature primitive is implemented in `CerebryteProtocol` and checked against the RFC 10073 test vectors; the rest is not yet implemented. The written envelope spec and JSON test vectors (including negative cases) are still to be produced and will live in this repo.
+Status: designed. Implemented in `CerebryteProtocol`: the composite signature primitive (checked against the RFC 10073 test vectors), signed objects with freshness and replay checks, and roster verification. The byte layout, verification order and rejection reasons are specified in [spec/signed-object.md](spec/signed-object.md), with JSON test vectors (including negative cases) in [`spec/vectors/`](../spec/vectors/); the roster body is specified in [spec/roster.md](spec/roster.md). Sealed boxes, sessions and enrollment are not yet implemented.
 
 ## Encryption termination
 
@@ -20,7 +20,7 @@ No bespoke crypto. Every cryptographic primitive comes from CryptoKit on Apple p
 | Sealed box | HPKE (RFC 9180) with the X-Wing hybrid KEM (ML-KEM-768 + X25519). |
 | Session | Two HPKE contexts set up by a signed three-message handshake. |
 
-Framing is first-party, laid out COSE-shaped so a post-quantum COSE profile can be adopted later as a new protocol version.
+Framing is first-party, laid out COSE-shaped so a post-quantum COSE profile can be adopted later as a new protocol version. See [spec/signed-object.md](spec/signed-object.md).
 
 ## Suite
 
@@ -85,6 +85,8 @@ Nodes verify a hybrid-signed (ML-DSA-65 + P-256) release manifest against releas
 - v1: over the local network or the operator's VPN only. No enrollment completes over a relay, phones included.
 - Headless nodes may confirm the fingerprint over SSH only when capped to the lowest secret level; anything higher needs the node's own console.
 - Enrollment events use the journal's signed, hash-chained framing.
+- The device leaves enrollment with a genesis anchor: the vault node's id and full identity public key, and the console's id and full presence public key. It accepts its first roster only if signed by those keys ([spec/roster.md](spec/roster.md#genesis-anchor)).
+- The 12-word fingerprint covers both the vault key and the console presence key. The console presence key reaches the device in an enrollment response signed by the vault key.
 
 ```mermaid
 sequenceDiagram
@@ -100,7 +102,7 @@ sequenceDiagram
   D-->>O: show 12-word fingerprint
   O->>VC: type last group and approve with Touch ID
   VC->>VC: add identity to signed roster and journal
-  VC-->>D: signed roster
+  VC-->>D: vault-signed response with console presence key, and signed roster
 ```
 
 ## Push notifications

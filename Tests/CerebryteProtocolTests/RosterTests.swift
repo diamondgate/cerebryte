@@ -1,0 +1,786 @@
+import CerebryteProtocol
+import Foundation
+import Testing
+
+// MARK: - Development mode
+
+@Test func developmentModeAcceptsADevelopmentSignedGenesisVisibly() throws {
+  let fleet = try RosterFixture()
+  let genesis = try fleet.genesis()
+  let roster = try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  #expect(roster.acceptedUnderDevelopmentKey)
+  #expect(roster.document == genesis)
+}
+
+@Test func productionModeRefusesADevelopmentSignedRoster() throws {
+  let fleet = try RosterFixture()
+  let genesis = try fleet.signedByDevelopmentKey(fleet.genesis())
+  #expect(throws: RosterRejection.object(.developmentSignerNotAccepted)) {
+    try fleet.productionVerifier().verify(genesis, current: nil, highestEpochSeen: 0)
+  }
+  let current = try fleet.productionGenesis()
+  let update = try fleet.signedByDevelopmentKey(fleet.update(of: current), rosterVersion: 1)
+  #expect(throws: RosterRejection.object(.developmentSignerNotAccepted)) {
+    try fleet.productionVerifier().verify(update, current: current, highestEpochSeen: 1)
+  }
+}
+
+@Test func developmentModeRequiresTheDevelopmentKeyAlone() throws {
+  let fleet = try RosterFixture()
+  let current = try fleet.developmentGenesis()
+  let productionSigned = try fleet.signedByVaultAndConsole(fleet.update(of: current), rosterVersion: 1)
+  let withPresence = try fleet.sign(
+    fleet.update(of: current), rosterVersion: 1,
+    signers: [
+      .identity(.developmentKey, fleet.developmentKey),
+      .presence(.rosterKey("console-1"), fleet.consolePresence),
+    ])
+  for update in [productionSigned, withPresence] {
+    #expect(throws: RosterRejection.signersNotAuthorized) {
+      try fleet.developmentVerifier().verify(update, current: current, highestEpochSeen: 1)
+    }
+  }
+}
+
+@Test func developmentSignedRosterUnderAnotherDevelopmentKeyIsInvalid() throws {
+  let fleet = try RosterFixture()
+  let other = try SoftwareCompositeSigningKey()
+  #expect(throws: RosterRejection.object(.invalidSignature)) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(fleet.genesis(), key: other), current: nil, highestEpochSeen: 0)
+  }
+}
+
+@Test func rostersNeverChainAcrossTrustModes() throws {
+  let fleet = try RosterFixture()
+  let developmentRoster = try fleet.developmentGenesis()
+  let update = try fleet.signedByVaultAndConsole(fleet.update(of: developmentRoster), rosterVersion: 1)
+  #expect(throws: RosterRejection.trustModeMismatch) {
+    try fleet.productionVerifier().verify(update, current: developmentRoster, highestEpochSeen: 1)
+  }
+  let productionRoster = try fleet.productionGenesis()
+  let developmentUpdate = try fleet.signedByDevelopmentKey(
+    fleet.update(of: productionRoster), rosterVersion: 1)
+  #expect(throws: RosterRejection.trustModeMismatch) {
+    try fleet.developmentVerifier().verify(developmentUpdate, current: productionRoster, highestEpochSeen: 1)
+  }
+}
+
+@Test func verifiedRosterNeverResolvesTheDevelopmentKey() throws {
+  let fleet = try RosterFixture()
+  let roster = try fleet.developmentGenesis()
+  #expect(roster.entry(for: .developmentKey) == nil)
+  #expect(roster.entry(for: .sessionCertificate(Data(repeating: 1, count: 32))) == nil)
+  #expect(roster.entry(for: .rosterKey("vault-1")) != nil)
+  let devSigned = try SignedObject.sign(
+    header: try Fixture.header(signer: .developmentKey), body: Fixture.body,
+    signers: [.identity(.developmentKey, fleet.developmentKey)])
+  let verifier = SignedObjectVerifier(
+    policy: Fixture.policy(), clock: fleet.clock, replayStore: InMemoryReplayStore())
+  #expect(throws: SignedObjectRejection.developmentSignerNotAccepted) {
+    try verifier.verify(
+      devSigned.encoded, expecting: try ObjectType(Fixture.objectType), signers: roster, highestEpochSeen: 1)
+  }
+}
+
+// MARK: - Production signers, declared by the current roster
+
+@Test func productionGenesisIsAcceptedAgainstItsEnrollmentAnchor() throws {
+  let fleet = try RosterFixture()
+  let roster = try fleet.productionGenesis()
+  #expect(!roster.acceptedUnderDevelopmentKey)
+  #expect(roster.document.version == 1)
+}
+
+@Test func productionGenesisNeedsAnAnchor() throws {
+  let fleet = try RosterFixture()
+  #expect(throws: RosterRejection.genesisNotAnchored) {
+    try fleet.productionVerifier(anchored: false).verify(
+      try fleet.signedByVaultAndConsole(fleet.genesis(), rosterVersion: 0), current: nil, highestEpochSeen: 0)
+  }
+}
+
+@Test func productionGenesisMustListTheAnchoredKeysAndVaultNode() throws {
+  let fleet = try RosterFixture()
+  var otherKey = try fleet.genesis()
+  otherKey.identities[0].identityKey.publicKey = try SoftwareCompositeSigningKey().publicKey.rawRepresentation
+  var notAVaultNode = try fleet.genesis()
+  notAVaultNode.vaultNodes = ["worker-1"]
+  for genesis in [otherKey, notAVaultNode] {
+    #expect(throws: RosterRejection.anchorMismatch) {
+      try fleet.productionVerifier().verify(
+        try fleet.signedByVaultAndConsole(genesis, rosterVersion: 0), current: nil, highestEpochSeen: 0)
+    }
+  }
+}
+
+@Test func productionGenesisAnchorsMustBeActive() throws {
+  let fleet = try RosterFixture()
+  for index in [0, 1] {
+    var genesis = try fleet.genesis()
+    genesis.identities[index].status = .suspended
+    #expect(throws: RosterRejection.anchorNotActive) {
+      try fleet.productionVerifier().verify(
+        try fleet.signedByVaultAndConsole(genesis, rosterVersion: 0), current: nil, highestEpochSeen: 0)
+    }
+  }
+}
+
+// MARK: - Liveness: every roster can be replaced
+
+@Test func rosterLeavingNoActiveVaultNodeIsRefused() throws {
+  let fleet = try RosterFixture()
+  let current = try fleet.productionGenesis()
+  var suspended = try fleet.update(of: current)
+  suspended.identities[0].status = .suspended
+  var expired = try fleet.update(of: current)
+  expired.identities[0].expires = Fixture.now - 1
+  var unlisted = try fleet.update(of: current)
+  unlisted.vaultNodes = []
+  for next in [suspended, expired, unlisted] {
+    #expect(throws: RosterRejection.noActiveVaultNode) {
+      try fleet.productionVerifier().verify(
+        try fleet.signedByVaultAndConsole(next, rosterVersion: 1), current: current, highestEpochSeen: 1)
+    }
+  }
+}
+
+@Test func rosterLeavingNoActiveConsoleWithAPresenceKeyIsRefused() throws {
+  let fleet = try RosterFixture()
+  let current = try fleet.productionGenesis()
+  var suspended = try fleet.update(of: current)
+  suspended.identities[1].status = .revoked
+  var expired = try fleet.update(of: current)
+  expired.identities[1].expires = Fixture.now - 1
+  var withoutPresence = try fleet.update(of: current)
+  withoutPresence.identities[1].presenceKey = nil
+  for next in [suspended, expired, withoutPresence] {
+    #expect(throws: RosterRejection.noActiveConsole) {
+      try fleet.productionVerifier().verify(
+        try fleet.signedByVaultAndConsole(next, rosterVersion: 1), current: current, highestEpochSeen: 1)
+    }
+  }
+}
+
+@Test func livenessAppliesToDevelopmentRostersToo() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.vaultNodes = []
+  #expect(throws: RosterRejection.noActiveVaultNode) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+}
+
+@Test func productionUpdateSignedByVaultNodeAndConsolePresenceIsAccepted() throws {
+  let fleet = try RosterFixture()
+  let current = try fleet.productionGenesis()
+  let next = try fleet.productionVerifier().verify(
+    try fleet.signedByVaultAndConsole(fleet.update(of: current), rosterVersion: 1), current: current,
+    highestEpochSeen: 1)
+  #expect(next.document.version == 2)
+  #expect(next.document.previousHash == current.contentHash)
+  #expect(!next.acceptedUnderDevelopmentKey)
+}
+
+@Test func productionUpdateWithoutConsolePresenceIsRefused() throws {
+  let fleet = try RosterFixture()
+  let current = try fleet.productionGenesis()
+  let vaultOnly = try fleet.sign(
+    fleet.update(of: current), rosterVersion: 1, signers: [.identity(.rosterKey("vault-1"), fleet.vaultNode)])
+  #expect(throws: RosterRejection.signersNotAuthorized) {
+    try fleet.productionVerifier().verify(vaultOnly, current: current, highestEpochSeen: 1)
+  }
+}
+
+@Test func productionUpdateSignedByANodeTheCurrentRosterDoesNotNameIsRefused() throws {
+  let fleet = try RosterFixture()
+  let current = try fleet.productionGenesis()
+  let workerSigned = try fleet.sign(
+    fleet.update(of: current), rosterVersion: 1,
+    signers: [
+      .identity(.rosterKey("worker-1"), fleet.worker),
+      .presence(.rosterKey("console-1"), fleet.consolePresence),
+    ])
+  #expect(throws: RosterRejection.signersNotAuthorized) {
+    try fleet.productionVerifier().verify(workerSigned, current: current, highestEpochSeen: 1)
+  }
+}
+
+@Test func productionUpdateWithAPresenceSignatureFromANonConsoleIdentityIsRefused() throws {
+  let fleet = try RosterFixture()
+  let current = try fleet.productionGenesis()
+  let operatorPresence = try fleet.sign(
+    fleet.update(of: current), rosterVersion: 1,
+    signers: [
+      .identity(.rosterKey("vault-1"), fleet.vaultNode),
+      .presence(.rosterKey("laptop"), fleet.operatorPresence),
+    ])
+  #expect(throws: RosterRejection.signersNotAuthorized) {
+    try fleet.productionVerifier().verify(operatorPresence, current: current, highestEpochSeen: 1)
+  }
+}
+
+// The roster that is current decides who signs the next one, not verifier configuration.
+@Test func vaultSignersFollowTheCurrentRoster() throws {
+  let fleet = try RosterFixture()
+  let verifier = try fleet.productionVerifier()
+  let first = try fleet.productionGenesis()
+  var handover = try fleet.update(of: first)
+  handover.vaultNodes = ["worker-1"]
+  let second = try verifier.verify(
+    try fleet.signedByVaultAndConsole(handover, rosterVersion: 1), current: first, highestEpochSeen: 1)
+  let byOldVault = try fleet.signedByVaultAndConsole(fleet.update(of: second), rosterVersion: 2)
+  #expect(throws: RosterRejection.signersNotAuthorized) {
+    try verifier.verify(byOldVault, current: second, highestEpochSeen: 1)
+  }
+  let byNewVault = try fleet.sign(
+    fleet.update(of: second), rosterVersion: 2,
+    signers: [
+      .identity(.rosterKey("worker-1"), fleet.worker),
+      .presence(.rosterKey("console-1"), fleet.consolePresence),
+    ])
+  _ = try verifier.verify(byNewVault, current: second, highestEpochSeen: 1)
+}
+
+// MARK: - Nothing is recorded against replay until every roster check passes
+
+@Test func strippedConsoleSignatureDoesNotBurnTheGenuineRoster() throws {
+  let fleet = try RosterFixture()
+  let verifier = try fleet.productionVerifier()
+  let current = try fleet.productionGenesis()
+  let genuine = try fleet.signedByVaultAndConsole(fleet.update(of: current), rosterVersion: 1)
+  let parsed = try SignedObject(parsing: genuine)
+  let stripped = reframe(parsed, signatures: [parsed.signatures[0]])
+  #expect(throws: RosterRejection.object(.signerListMismatch)) {
+    try verifier.verify(stripped, current: current, highestEpochSeen: 1)
+  }
+  _ = try verifier.verify(genuine, current: current, highestEpochSeen: 1)
+}
+
+@Test func rosterRefusedAfterTheObjectChecksRecordsNothing() throws {
+  let fleet = try RosterFixture()
+  let store = InMemoryReplayStore()
+  let encoded = try fleet.encode(fleet.genesis())
+  var json = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+  json["deny"] = true
+  let unknownField = try fleet.signedByDevelopmentKey(body: try JSONSerialization.data(withJSONObject: json))
+  #expect(throws: RosterRejection.unknownField) {
+    try fleet.developmentVerifier(replayStore: store).verify(unknownField, current: nil, highestEpochSeen: 0)
+  }
+  #expect(store.count == 0)
+
+  // The same bytes, refused by one engine's configuration, are accepted by another sharing the store.
+  let genesis = try fleet.signedByDevelopmentKey(fleet.genesis())
+  #expect(throws: RosterRejection.consoleOnlyPermissionBoundRemotely) {
+    try fleet.developmentVerifier(replayStore: store, consoleOnly: ["jobs.lease"]).verify(
+      genesis, current: nil, highestEpochSeen: 0)
+  }
+  #expect(store.count == 0)
+  _ = try fleet.developmentVerifier(replayStore: store).verify(genesis, current: nil, highestEpochSeen: 0)
+  #expect(store.count == 1)
+}
+
+// MARK: - Chain
+
+@Test func versionRollbackIsRefused() throws {
+  let fleet = try RosterFixture()
+  let current = try fleet.developmentGenesis()
+  for version: UInt64 in [0, 1] {
+    var update = try fleet.update(of: current)
+    update.version = version
+    #expect(throws: RosterRejection.versionNotIncreasing) {
+      try fleet.developmentVerifier().verify(
+        try fleet.signedByDevelopmentKey(update, rosterVersion: 1), current: current, highestEpochSeen: 1)
+    }
+  }
+}
+
+@Test func brokenChainIsRefused() throws {
+  let fleet = try RosterFixture()
+  let current = try fleet.developmentGenesis()
+  for previous in [nil, Data(repeating: 0, count: 32), current.contentHash.dropLast()] as [Data?] {
+    var update = try fleet.update(of: current)
+    update.previousHash = previous
+    #expect(throws: RosterRejection.chainBroken) {
+      try fleet.developmentVerifier().verify(
+        try fleet.signedByDevelopmentKey(update, rosterVersion: 1), current: current, highestEpochSeen: 1)
+    }
+  }
+}
+
+@Test func chainSkipsNoRosterBecauseEachHashCoversItsPredecessor() throws {
+  let fleet = try RosterFixture()
+  let first = try fleet.developmentGenesis()
+  let verifier = try fleet.developmentVerifier()
+  let second = try verifier.verify(
+    try fleet.signedByDevelopmentKey(fleet.update(of: first), rosterVersion: 1), current: first,
+    highestEpochSeen: 1)
+  let third = try fleet.update(of: second)
+  #expect(throws: RosterRejection.chainBroken) {
+    try verifier.verify(
+      try fleet.signedByDevelopmentKey(third, rosterVersion: 1), current: first, highestEpochSeen: 1)
+  }
+  _ = try verifier.verify(
+    try fleet.signedByDevelopmentKey(third, rosterVersion: 2), current: second, highestEpochSeen: 1)
+}
+
+@Test func headerRosterVersionMustNameTheRosterBeingReplaced() throws {
+  let fleet = try RosterFixture()
+  let store = InMemoryReplayStore()
+  let current = try fleet.developmentGenesis()
+  #expect(throws: RosterRejection.notBasedOnCurrentRoster) {
+    try fleet.developmentVerifier(replayStore: store).verify(
+      try fleet.signedByDevelopmentKey(fleet.update(of: current), rosterVersion: 0), current: current,
+      highestEpochSeen: 1)
+  }
+  #expect(store.count == 0)
+  #expect(throws: RosterRejection.object(.rosterStale)) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(fleet.update(of: current), rosterVersion: 2), current: current,
+      highestEpochSeen: 1)
+  }
+  #expect(throws: RosterRejection.object(.rosterStale)) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(fleet.genesis(), rosterVersion: 1), current: nil, highestEpochSeen: 0)
+  }
+}
+
+@Test func rosterEpochNeverGoesBackwards() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.epoch = 3
+  let current = try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  var update = try fleet.update(of: current)
+  update.epoch = 2
+  // Even a caller that passes too low a highest-seen epoch cannot accept an older-epoch roster.
+  #expect(throws: RosterRejection.epochRegressed) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(update, rosterVersion: 1), current: current, highestEpochSeen: 0)
+  }
+}
+
+@Test func genesisMustBeVersionOneWithoutAPreviousHash() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.version = 2
+  #expect(throws: RosterRejection.invalidGenesis) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+  genesis = try fleet.genesis()
+  genesis.previousHash = Data(repeating: 1, count: 32)
+  #expect(throws: RosterRejection.invalidGenesis) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+}
+
+@Test func bodyMustAgreeWithTheSignedHeader() throws {
+  let fleet = try RosterFixture()
+  var otherFleet = try fleet.genesis()
+  otherFleet.fleetID = Fixture.otherFleet
+  var otherEpoch = try fleet.genesis()
+  otherEpoch.epoch = 2
+  for document in [otherFleet, otherEpoch] {
+    #expect(throws: RosterRejection.headerMismatch) {
+      try fleet.developmentVerifier().verify(
+        try fleet.signedByDevelopmentKey(document, epoch: 1), current: nil, highestEpochSeen: 0)
+    }
+  }
+}
+
+@Test func replayedRosterObjectIsRefused() throws {
+  let fleet = try RosterFixture()
+  let verifier = try fleet.developmentVerifier()
+  let genesis = try fleet.signedByDevelopmentKey(fleet.genesis())
+  _ = try verifier.verify(genesis, current: nil, highestEpochSeen: 0)
+  #expect(throws: RosterRejection.object(.replayed)) {
+    try verifier.verify(genesis, current: nil, highestEpochSeen: 0)
+  }
+}
+
+@Test func minimumSuiteMustBeAKnownSuite() throws {
+  let fleet = try RosterFixture()
+  for suite: UInt16 in [0, 2] {
+    var genesis = try fleet.genesis()
+    genesis.minimumSuite = suite
+    #expect(throws: RosterRejection.unsupportedMinimumSuite) {
+      try fleet.developmentVerifier().verify(
+        try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+    }
+  }
+}
+
+// MARK: - Console-only permissions
+
+@Test func consoleOnlyPermissionBoundToANonConsoleIdentityIsRefused() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles.append(
+    RosterRole(
+      name: "roster-editor", builtin: false,
+      grants: [Grant(permission: "roster.change", scope: GrantScope(), condition: .console)]))
+  genesis.identities[2].bindings.append(RoleBinding(role: "roster-editor", scope: nil, expires: nil))
+  #expect(throws: RosterRejection.consoleOnlyPermissionBoundRemotely) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+}
+
+@Test func consoleOnlyPermissionBoundToTheConsoleIdentityIsAccepted() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles.append(
+    RosterRole(
+      name: "roster-editor", builtin: false,
+      grants: [Grant(permission: "roster.change", scope: GrantScope(), condition: .console)]))
+  genesis.identities[1].bindings.append(RoleBinding(role: "roster-editor", scope: nil, expires: nil))
+  _ = try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+}
+
+// MARK: - Structure
+
+@Test(arguments: StructuralCase.allCases)
+func structurallyInvalidRostersAreRefused(_ structuralCase: StructuralCase) throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  structuralCase.apply(to: &genesis)
+  #expect(throws: structuralCase.expected) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+}
+
+enum StructuralCase: CaseIterable, Sendable {
+  case duplicateIdentity, duplicateRole, duplicateTier, invalidIdentityID, unknownRole, unknownTier
+  case invalidPattern, wildcardPermission, emptyScopeList, customBuiltinRole, duplicateKey
+  case presenceEqualsIdentityKey, malformedKey, malformedReleaseKey, vaultNodeUnknown, vaultNodeNotANode
+  case duplicateVaultNode, identityExpiryBeyondIJSON, bindingExpiryBeyondIJSON, negativeExpiry
+
+  var expected: RosterRejection {
+    switch self {
+    case .duplicateIdentity, .duplicateRole, .duplicateTier, .duplicateVaultNode: .duplicateName
+    case .invalidIdentityID, .wildcardPermission: .invalidName
+    case .unknownRole: .unknownRole
+    case .unknownTier: .unknownTier
+    case .invalidPattern: .invalidPattern
+    case .emptyScopeList: .emptyScopeList
+    case .customBuiltinRole: .invalidBuiltinRole
+    case .duplicateKey, .presenceEqualsIdentityKey: .duplicateKey
+    case .malformedKey, .malformedReleaseKey: .malformedKey
+    case .vaultNodeUnknown, .vaultNodeNotANode: .invalidVaultNode
+    case .identityExpiryBeyondIJSON, .bindingExpiryBeyondIJSON, .negativeExpiry: .integerOutOfRange
+    }
+  }
+
+  func apply(to roster: inout RosterDocument) {
+    switch self {
+    case .duplicateIdentity: roster.identities[2].id = roster.identities[0].id
+    case .duplicateRole: roster.roles.append(roster.roles[0])
+    case .duplicateTier: roster.tiers.append(roster.tiers[0])
+    case .invalidIdentityID: roster.identities[2].id = "two words"
+    case .unknownRole: roster.identities[2].bindings[0].role = "missing"
+    case .unknownTier: roster.roles[0].grants[0].scope.tiers = ["unlisted"]
+    case .invalidPattern: roster.roles[0].grants[0].scope.repos = ["diamondgate/*/x*"]
+    case .wildcardPermission: roster.roles[0].grants[0].permission = "jobs.*"
+    case .emptyScopeList: roster.roles[0].grants[0].scope.nodeLabels = []
+    case .customBuiltinRole: roster.roles[0].name = "custom-admin"
+    case .duplicateKey:
+      roster.identities[2].identityKey.publicKey = roster.identities[0].identityKey.publicKey
+    case .presenceEqualsIdentityKey:
+      let identityKey = roster.identities[1].identityKey.publicKey
+      roster.identities[1].presenceKey?.publicKey = identityKey
+    case .malformedKey: roster.identities[2].identityKey.publicKey = Data(repeating: 4, count: 2017)
+    case .malformedReleaseKey: roster.releaseKeys[0].publicKey = Data(count: 10)
+    case .vaultNodeUnknown: roster.vaultNodes.append("vault-9")
+    case .vaultNodeNotANode: roster.vaultNodes.append("console-1")
+    case .duplicateVaultNode: roster.vaultNodes.append("vault-1")
+    case .identityExpiryBeyondIJSON: roster.identities[2].expires = 1 << 53
+    case .bindingExpiryBeyondIJSON: roster.identities[2].bindings[0].expires = 1 << 53
+    case .negativeExpiry: roster.identities[2].expires = -1
+    }
+  }
+}
+
+@Test func integersAboveTheIJSONLimitAreRefused() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.epoch = 1 << 53
+  #expect(throws: RosterRejection.integerOutOfRange) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+  genesis.epoch = (1 << 53) - 1
+  _ = try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+}
+
+@Test func unknownFieldsAreRefused() throws {
+  let fleet = try RosterFixture()
+  let encoded = try fleet.encode(fleet.genesis())
+  var json = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+  var tiers = try #require(json["tiers"] as? [[String: Any]])
+  tiers[0]["deny"] = true
+  json["tiers"] = tiers
+  let body = try JSONSerialization.data(withJSONObject: json)
+  #expect(throws: RosterRejection.unknownField) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(body: body), current: nil, highestEpochSeen: 0)
+  }
+}
+
+// RFC 7493 (I-JSON): no duplicate member names, compared after unescaping, at any depth.
+@Test(arguments: [
+  (#""version":1"#, #""version":1,"version":2"#),
+  (#""version":1"#, #""version":1,"\u0076ersion":2"#),
+  (#""name":"routine""#, #""name":"routine","name":"sensitive""#),
+])
+func duplicateMemberNamesAreRefused(original: String, duplicated: String) throws {
+  let fleet = try RosterFixture()
+  let encoded = String(decoding: try fleet.encode(fleet.genesis()), as: UTF8.self)
+  #expect(encoded.contains(original))
+  let body = Data(encoded.replacingOccurrences(of: original, with: duplicated).utf8)
+  #expect(throws: RosterRejection.duplicateMemberName) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(body: body), current: nil, highestEpochSeen: 0)
+  }
+}
+
+@Test func numbersWithAFractionOrExponentAreRefused() throws {
+  let fleet = try RosterFixture()
+  let encoded = String(decoding: try fleet.encode(fleet.genesis()), as: UTF8.self)
+  #expect(encoded.contains(#""version":1"#))
+  for written in ["1.0", "1e0", "1E+0", "10e-1"] {
+    let body = Data(encoded.replacingOccurrences(of: #""version":1"#, with: #""version":"# + written).utf8)
+    #expect(throws: RosterRejection.nonIntegerNumber) {
+      try fleet.developmentVerifier().verify(
+        try fleet.signedByDevelopmentKey(body: body), current: nil, highestEpochSeen: 0)
+    }
+  }
+}
+
+@Test func nonASCIIMemberNamesAreRefused() throws {
+  let fleet = try RosterFixture()
+  for body in [#"{"v\#u{E9}rsion":1}"#, #"{"vérsion":1}"#, #"{"a":{"😀":1}}"#] {
+    #expect(throws: RosterRejection.nonASCIIMemberName) {
+      try fleet.developmentVerifier().verify(
+        try fleet.signedByDevelopmentKey(body: Data(body.utf8)), current: nil, highestEpochSeen: 0)
+    }
+  }
+}
+
+@Test func malformedBodyIsRefused() throws {
+  let fleet = try RosterFixture()
+  let tooDeep = "{\"a\":" + String(repeating: "[", count: 64) + String(repeating: "]", count: 64) + "}"
+  for body in ["{\"version\":", "\u{FEFF}{}", "{} {}", "[1,]", "{\"a\":01}", "{\"a\":\"\\ud800\"}", tooDeep] {
+    #expect(throws: RosterRejection.malformedBody) {
+      try fleet.developmentVerifier().verify(
+        try fleet.signedByDevelopmentKey(body: Data(body.utf8)), current: nil, highestEpochSeen: 0)
+    }
+  }
+}
+
+// MARK: - The roster as a signer directory
+
+@Test func verifiedRosterResolvesItsIdentitiesForObjectVerification() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].status = .suspended
+  let roster = try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  let verifier = SignedObjectVerifier(
+    policy: Fixture.policy(), clock: fleet.clock, replayStore: InMemoryReplayStore())
+  let fromOperator = try SignedObject.sign(
+    header: try Fixture.header(signer: .rosterKey("laptop")), body: Fixture.body,
+    signers: [.identity(.rosterKey("laptop"), fleet.operatorKey)])
+  _ = try verifier.verify(
+    fromOperator.encoded, expecting: try ObjectType(Fixture.objectType), signers: roster, highestEpochSeen: 1)
+  let fromSuspended = try SignedObject.sign(
+    header: try Fixture.header(signer: .rosterKey("worker-1")), body: Fixture.body,
+    signers: [.identity(.rosterKey("worker-1"), fleet.worker)])
+  #expect(throws: SignedObjectRejection.signerNotActive) {
+    try verifier.verify(
+      fromSuspended.encoded, expecting: try ObjectType(Fixture.objectType), signers: roster,
+      highestEpochSeen: 1)
+  }
+}
+
+@Test func objectsVerifiedAgainstADevelopmentRosterAreMarked() throws {
+  let fleet = try RosterFixture()
+  let verifier = SignedObjectVerifier(
+    policy: Fixture.policy(), clock: fleet.clock, replayStore: InMemoryReplayStore())
+  for (roster, isDevelopment) in [
+    (try fleet.developmentGenesis(), true), (try fleet.productionGenesis(), false),
+  ] {
+    let jobSpec = try SignedObject.sign(
+      header: try Fixture.header(signer: .rosterKey("laptop")), body: Fixture.body,
+      signers: [.identity(.rosterKey("laptop"), fleet.operatorKey)])
+    let verified = try verifier.verify(
+      jobSpec.encoded, expecting: try ObjectType(Fixture.objectType), signers: roster, highestEpochSeen: 1)
+    #expect(verified.acceptedUnderDevelopmentKey == isDevelopment)
+  }
+}
+
+// MARK: - Fixture
+
+/// A small fleet: vault node, console, worker and an operator laptop, with throwaway keys.
+struct RosterFixture {
+  static let consoleOnly: Set<String> = ["roster.change", "vault.unseal"]
+
+  let developmentKey: SoftwareCompositeSigningKey
+  let vaultNode: SoftwareCompositeSigningKey
+  let console: SoftwareCompositeSigningKey
+  let consolePresence: SoftwareCompositeSigningKey
+  let worker: SoftwareCompositeSigningKey
+  let operatorKey: SoftwareCompositeSigningKey
+  let operatorPresence: SoftwareCompositeSigningKey
+  let releaseKey: SoftwareCompositeSigningKey
+  let clock = ManualClock(Fixture.now)
+
+  init() throws {
+    developmentKey = try SoftwareCompositeSigningKey()
+    vaultNode = try SoftwareCompositeSigningKey()
+    console = try SoftwareCompositeSigningKey()
+    consolePresence = try SoftwareCompositeSigningKey()
+    worker = try SoftwareCompositeSigningKey()
+    operatorKey = try SoftwareCompositeSigningKey()
+    operatorPresence = try SoftwareCompositeSigningKey()
+    releaseKey = try SoftwareCompositeSigningKey()
+  }
+
+  func genesis() throws -> RosterDocument {
+    let hardware = KeyProtection(mldsa: .hardware, ecdsa: .hardware)
+    func key(_ signingKey: SoftwareCompositeSigningKey) -> RosterPublicKey {
+      RosterPublicKey(publicKey: signingKey.publicKey.rawRepresentation, protection: hardware)
+    }
+    func identity(
+      _ id: String, _ kind: IdentityKind, _ identityKey: SoftwareCompositeSigningKey,
+      presence: SoftwareCompositeSigningKey? = nil, roles: [String] = []
+    ) -> RosterIdentity {
+      RosterIdentity(
+        id: id, kind: kind, owner: "operator", identityKey: key(identityKey),
+        presenceKey: presence.map { key($0) }, deviceClass: "mac", labels: ["apple-silicon"],
+        bindings: roles.map { RoleBinding(role: $0, scope: nil, expires: nil) }, status: .active, expires: nil
+      )
+    }
+    return RosterDocument(
+      fleetID: Fixture.fleet, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+      minimumSuite: 1,
+      tiers: [
+        RosterTier(name: "routine", ceremony: .auto), RosterTier(name: "sensitive", ceremony: .deploy),
+      ],
+      roles: [
+        RosterRole(
+          name: "operator-submit", builtin: true,
+          grants: [
+            Grant(
+              permission: "jobs.submit",
+              scope: GrantScope(
+                tiers: ["routine"], repos: ["diamondgate/*"], endpoints: ["/v1/jobs"], own: true),
+              condition: .device)
+          ]),
+        RosterRole(
+          name: "worker", builtin: false,
+          grants: [Grant(permission: "jobs.lease", scope: GrantScope(), condition: .none)]),
+      ],
+      identities: [
+        identity("vault-1", .node, vaultNode),
+        identity("console-1", .console, console, presence: consolePresence),
+        identity("worker-1", .node, worker, roles: ["worker"]),
+        identity(
+          "laptop", .operatorDevice, operatorKey, presence: operatorPresence, roles: ["operator-submit"]),
+      ],
+      vaultNodes: ["vault-1"],
+      releaseKeys: [RosterReleaseKey(id: "release-1", publicKey: releaseKey.publicKey.rawRepresentation)],
+      recoveryKey: nil)
+  }
+
+  func update(of current: VerifiedRoster) throws -> RosterDocument {
+    var next = current.document
+    next.version += 1
+    next.previousHash = current.contentHash
+    next.identities[2].labels.append("gpu-\(next.version)")
+    return next
+  }
+
+  func encode(_ document: RosterDocument) throws -> Data { try JSONEncoder().encode(document) }
+
+  func developmentVerifier(
+    replayStore: InMemoryReplayStore = InMemoryReplayStore(),
+    consoleOnly: Set<String> = RosterFixture.consoleOnly
+  ) throws -> RosterVerifier {
+    RosterVerifier(
+      fleetID: Fixture.fleet, audiences: ["fleet"],
+      trust: .insecureDevelopment(developmentKey: developmentKey.publicKey),
+      consoleOnlyPermissions: consoleOnly,
+      clock: clock, replayStore: replayStore)
+  }
+
+  func anchor() -> GenesisAnchor {
+    GenesisAnchor(
+      vaultNode: "vault-1", vaultNodeKey: vaultNode.publicKey, console: "console-1",
+      consolePresenceKey: consolePresence.publicKey)
+  }
+
+  func productionVerifier(anchored: Bool = true) throws -> RosterVerifier {
+    RosterVerifier(
+      fleetID: Fixture.fleet, audiences: ["fleet"],
+      trust: .production(genesisAnchor: anchored ? anchor() : nil),
+      consoleOnlyPermissions: Self.consoleOnly, clock: clock, replayStore: InMemoryReplayStore())
+  }
+
+  func developmentGenesis() throws -> VerifiedRoster {
+    try developmentVerifier().verify(try signedByDevelopmentKey(genesis()), current: nil, highestEpochSeen: 0)
+  }
+
+  func productionGenesis() throws -> VerifiedRoster {
+    try productionVerifier().verify(
+      try signedByVaultAndConsole(genesis(), rosterVersion: 0), current: nil, highestEpochSeen: 0)
+  }
+
+  func sign(
+    _ document: RosterDocument, rosterVersion: UInt64, epoch: UInt64? = nil, signers: [ObjectSigner]
+  ) throws -> Data {
+    try sign(
+      body: encode(document), rosterVersion: rosterVersion, epoch: epoch ?? document.epoch, signers: signers)
+  }
+
+  /// The header lists the signers in the order given; the first must be the identity signer.
+  func sign(
+    body: Data, rosterVersion: UInt64, epoch: UInt64, signers: [ObjectSigner],
+    uniqueID: UUID = SignedObjectHeader.newUniqueID()
+  ) throws -> Data {
+    let header = SignedObjectHeader(
+      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .roster,
+      fleetID: Fixture.fleet,
+      uniqueID: uniqueID, issuedAt: Fixture.now, expiresAt: Fixture.now + 3600,
+      epoch: epoch, rosterVersion: rosterVersion, signer: signers[0].reference,
+      presenceSigner: signers.dropFirst().first?.reference, audience: "fleet")
+    return try SignedObject.sign(header: header, body: body, signers: signers).encoded
+  }
+
+  func signedByDevelopmentKey(
+    _ document: RosterDocument, rosterVersion: UInt64 = 0, epoch: UInt64? = nil,
+    key: SoftwareCompositeSigningKey? = nil
+  ) throws -> Data {
+    try sign(
+      document, rosterVersion: rosterVersion, epoch: epoch,
+      signers: [.identity(.developmentKey, key ?? developmentKey)])
+  }
+
+  func signedByDevelopmentKey(body: Data) throws -> Data {
+    try sign(body: body, rosterVersion: 0, epoch: 1, signers: [.identity(.developmentKey, developmentKey)])
+  }
+
+  func signedByVaultAndConsole(_ document: RosterDocument, rosterVersion: UInt64) throws -> Data {
+    try sign(
+      document, rosterVersion: rosterVersion,
+      signers: [
+        .identity(.rosterKey("vault-1"), vaultNode), .presence(.rosterKey("console-1"), consolePresence),
+      ])
+  }
+}
