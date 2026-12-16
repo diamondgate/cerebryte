@@ -110,6 +110,7 @@ flowchart TB
 ```
 
 ```mermaid
+%%{init: {"sequence": {"diagramMarginX": 90}}}%%
 sequenceDiagram
   participant C as Client
   participant Q as Coordinator
