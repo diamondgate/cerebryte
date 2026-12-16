@@ -103,12 +103,12 @@ sequenceDiagram
   VC-->>O: QR or text bundle with vault key fingerprint
   O->>D: provide bundle
   D->>D: create keys in secure hardware
-  D->>VC: enrollment request over LAN or VPN
+  D->>VC: enrollment request<br/>over LAN or VPN
   VC-->>O: show 12-word fingerprint
   D-->>O: show 12-word fingerprint
-  O->>VC: type last group and approve with Touch ID
+  O->>VC: type last group and<br/>approve with Touch ID
   VC->>VC: add identity to signed roster and journal
-  VC-->>D: vault-signed response with console presence key, and signed roster
+  VC-->>D: vault-signed response with console<br/>presence key, and signed roster
 ```
 
 ## Push notifications

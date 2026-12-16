@@ -34,6 +34,7 @@ This adds `Signed-off-by: Your Name <you@example.com>`, matching your git author
 - **State changes go through the API.** Database schema changes are new numbered migrations, never edits to applied ones (their checksums are verified). Job state changes go through the single transition function and are logged.
 - **Dependencies:** prefer the standard library and existing dependencies. New packages need a reason in the pull request.
 - **Docs:** a change that adds a build or runtime requirement, or changes setup or deployment, updates [Getting started](docs/getting-started.md) or [Deployment](docs/deployment.md) in the same pull request.
+- **Diagrams** are Mermaid, kept narrow: GitHub draws pan and zoom controls over the right-hand edge of a wide diagram. Lay chains of more than three boxes out top-down (`flowchart TD`), and break long labels with `<br/>`. Check the rendered page before merging.
 - **Commits:** [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:` …), imperative mood.
 - **Never commit secrets**, credentials or real fleet configuration.
 

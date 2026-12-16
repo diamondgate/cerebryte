@@ -19,7 +19,7 @@ It is a thin, first-party control plane over proven primitives. It is not a Kube
 ## How it is put together
 
 ```mermaid
-flowchart LR
+flowchart TD
   CLI["CLI / macOS app / agents (MCP)"] -- "signed + encrypted" --> C["Coordinator: queue and scheduling, no authority"]
   C -- "ciphertext + signed scheduling header" --> W["Workers: containers, macOS VMs, signed host jobs"]
   W -- "signed lease request" --> V["Vault: Secure Enclave root, leases, roster, journal"]
