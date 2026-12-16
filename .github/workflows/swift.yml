@@ -93,8 +93,8 @@ jobs:
           for i in 1 2 3 4 5; do
             for source in "docker.io/library/swift@$digest" "mirror.gcr.io/library/swift@$digest"; do
               if docker pull "$source"; then
-                docker tag "$source" "$SWIFT_LOCAL_IMAGE"
-                exit 0
+                docker tag "$source" "$SWIFT_LOCAL_IMAGE" && exit 0
+                exit 1
               fi
             done
             if [ "$i" -lt 5 ]; then sleep "$delay"; delay=$((delay * 2)); fi
@@ -102,7 +102,7 @@ jobs:
           exit 1
       - name: Start the Swift container
         run: >-
-          docker run --detach --name swift
+          docker run --pull=never --detach --name swift
           --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$GITHUB_WORKSPACE"
           "$SWIFT_LOCAL_IMAGE" sleep infinity
       - run: docker exec swift swift --version
@@ -124,3 +124,7 @@ jobs:
         run: docker exec swift swift build
       - name: Test
         run: docker exec swift swift test
+      # The container runs as root; hand .build back to the runner user so the cache post-step can save it.
+      - name: Return build output to the runner user
+        if: always()
+        run: docker exec swift chown -R "$(id -u):$(id -g)" .build
