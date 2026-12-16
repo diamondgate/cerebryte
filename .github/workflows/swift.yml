@@ -74,6 +74,7 @@ jobs:
       # swift:6.2-noble, pinned to its multi-arch index digest. The image is pulled in a step rather than as
       # the job's `container:`, whose pull cannot be retried when the registry fails or rate-limits.
       SWIFT_IMAGE: swift:6.2-noble@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
+      SWIFT_LOCAL_IMAGE: cerebryte-ci/swift:6.2-noble
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -82,10 +83,20 @@ jobs:
           key: linux-build-${{ hashFiles('Package.resolved') }}
           restore-keys: linux-build-
       - name: Pull the Swift image (retried with backoff on transient failure)
+        # Pulls anonymously (the runner's preset Docker Hub credentials have been failing) and falls back to
+        # Google's public Docker Hub mirror. The digest pins the same image from either source.
         run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-anonymous"
+          mkdir -p "$DOCKER_CONFIG"
+          digest="${SWIFT_IMAGE#*@}"
           delay=15
           for i in 1 2 3 4 5; do
-            docker pull "$SWIFT_IMAGE" && exit 0
+            for source in "docker.io/library/swift@$digest" "mirror.gcr.io/library/swift@$digest"; do
+              if docker pull "$source"; then
+                docker tag "$source" "$SWIFT_LOCAL_IMAGE"
+                exit 0
+              fi
+            done
             if [ "$i" -lt 5 ]; then sleep "$delay"; delay=$((delay * 2)); fi
           done
           exit 1
@@ -93,7 +104,7 @@ jobs:
         run: >-
           docker run --detach --name swift
           --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$GITHUB_WORKSPACE"
-          "$SWIFT_IMAGE" sleep infinity
+          "$SWIFT_LOCAL_IMAGE" sleep infinity
       - run: docker exec swift swift --version
       # The coordinator storage links the system SQLite (CSQLite) and needs its development headers.
       - name: Install SQLite headers (retried on transient failure)
