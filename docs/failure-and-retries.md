@@ -41,7 +41,7 @@ Declared per job class in the job spec.
 
 A side-effects job that hits an infrastructure failure is marked outcome unknown. The operator is alerted to retry, mark done, or investigate.
 
-Its attempt is never stopped by the coordinator. If the node that ran it comes back and reports `succeeded`, `failed` or `cancelled`, that late result resolves the job to the reported outcome, with the reason `late_result`, and the signed result is kept on the attempt.
+Its attempt is never stopped by the coordinator. If the node that ran it comes back and reports `succeeded`, `failed` or `cancelled`, that late result resolves the job to the reported outcome, with the reason `late_result`, and the signed result is kept on the attempt. If the node was never told to start the attempt and reports `refused`, the coordinator takes its signed word that the job never ran: the job is cancelled or expired if that was pending, and otherwise requeued without counting a retry, never again to that node (`late_refusal`).
 
 ## Infrastructure failures versus job failures
 

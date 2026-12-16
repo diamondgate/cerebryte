@@ -442,9 +442,18 @@ public actor JobQueue {
         raised.append(alert)
       }
       if late {
+        let event: QueueEvent
+        if outcome == .refused {
+          // It never ran, on its node's signed word: the job goes where it was headed, and never to that node.
+          try connection.recordRefusal(job: job.id, node: attempt.nodeID, at: now)
+          event =
+            job.cancelObject != nil
+            ? .lateRefusalCancelled : now > job.expiresAt ? .lateRefusalExpired : .lateRefusal
+        } else {
+          event = .lateResult(outcome)
+        }
         try applyExpected(
-          .lateResult(outcome), to: &job, attempt: attempt.number, node: attempt.nodeID, at: now,
-          in: connection)
+          event, to: &job, attempt: attempt.number, node: attempt.nodeID, at: now, in: connection)
         attempt.resultObject = request.encoded
         try connection.updateAttempt(attempt)
       } else if outcome == .refused, job.state == .cancelRequested {
@@ -490,8 +499,10 @@ public actor JobQueue {
     case .running: outcome == .refused && toldStarted ? .outcomeNotAllowed : nil
     case .lost where job.state == .outcomeUnknown:
       // Whether a side-effects job ran is exactly what its node can still tell; nothing else would resolve it.
-      // A late result moves the job on, so it is taken once; the schema refuses a second as well.
-      [.succeeded, .failed, .cancelled].contains(outcome) ? nil : .outcomeNotAllowed
+      // A late result moves the job on, so it is taken once; the schema refuses a second as well. `refused`
+      // says it never ran, which only a node never told to start it can say.
+      [.succeeded, .failed, .cancelled].contains(outcome) || (outcome == .refused && !toldStarted)
+        ? nil : .outcomeNotAllowed
     default: .staleAttempt
     }
   }

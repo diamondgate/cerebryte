@@ -17,6 +17,8 @@ private let events: [(String, QueueEvent)] = [
   ("late_refused", .lateResult(.refused)), ("runtime_exceeded", .runtimeExceeded),
   ("cancel_while_held", .cancelWhileHeld), ("stopped_after_expiry", .stoppedAfterExpiry),
   ("never_ran_cancelled", .neverRanCancelled), ("never_ran_expired", .neverRanExpired),
+  ("late_refusal", .lateRefusal), ("late_refusal_cancelled", .lateRefusalCancelled),
+  ("late_refusal_expired", .lateRefusalExpired),
 ]
 
 /// "state event" -> "to reason" for an idempotent job whose retry is allowed; absent pairs do not apply.
@@ -148,6 +150,26 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
     #expect(transition(from: state, on: event, retrySafety: .sideEffects, retry: .allowed) == expected)
     for safety in [RetrySafety.idempotent, .checkpointed] {
       #expect(transition(from: state, on: event, retrySafety: safety, retry: .allowed) == nil)
+    }
+  }
+}
+
+/// The node of an outcome-unknown job's attempt, never told to start it, says it never ran it: taken on its
+/// signed word, and never counted as a retry (docs/spec/job-queue.md, "Offers that lapse").
+@Test(.timeLimit(.minutes(1))) func aLateRefusalResolvesAnOutcomeUnknownJobByWhatWasPending() {
+  let refusals: [(QueueEvent, Transition)] = [
+    (.lateRefusal, Transition(to: .queued, reason: .lateRefusal)),
+    (.lateRefusalCancelled, Transition(to: .cancelled, reason: .lateRefusal)),
+    (.lateRefusalExpired, Transition(to: .expired, reason: .lateRefusal)),
+  ]
+  for (event, expected) in refusals {
+    #expect(
+      transition(from: .outcomeUnknown, on: event, retrySafety: .sideEffects, retry: .allowed) == expected)
+    for state in JobState.allCases where state != .outcomeUnknown {
+      #expect(transition(from: state, on: event, retrySafety: .sideEffects, retry: .allowed) == nil)
+    }
+    for safety in [RetrySafety.idempotent, .checkpointed] {
+      #expect(transition(from: .outcomeUnknown, on: event, retrySafety: safety, retry: .allowed) == nil)
     }
   }
 }

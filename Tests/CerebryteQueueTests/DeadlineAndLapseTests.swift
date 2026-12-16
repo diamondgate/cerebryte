@@ -517,3 +517,74 @@ func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(cancelled: Bool) async throw
     ])
   #expect(try await harness.report(offer, .refused).state == .cancelled)
 }
+
+// MARK: Late refusals (docs/spec/job-queue.md, "Offers that lapse")
+
+@Test(.timeLimit(.minutes(1))) func aLateRefusalOfAHeldOfferLostWithItsNodeRequeuesTheJobElsewhere()
+  async throws
+{
+  let harness = try Harness()
+  let offer = try await heldOffer(in: harness)
+  try await harness.sweep(after: 150)
+  #expect(try await harness.job(offer.jobID).state == .outcomeUnknown)
+  await expectRejection(.notOwn) { try await harness.report(offer, .refused, by: Fleet.otherMac) }
+  let refusal = try harness.fleet.result(offer.jobID, attempt: 1, outcome: .refused)
+  let job = try await harness.queue.report(refusal, jobID: offer.jobID, attempt: 1)
+  #expect(job.state == .queued)
+  #expect(job.stateReason == .lateRefusal)
+  #expect(job.infrastructureRetries == 0)
+  #expect(job.attempts.map(\.state) == [.lost])
+  #expect(job.resultObject == refusal)
+  #expect(harness.alerts.all.isEmpty)
+  // Taken once; and the node that refused it is never offered it again.
+  #expect(try await harness.queue.report(refusal, jobID: offer.jobID, attempt: 1).state == .queued)
+  await expectRejection(.staleAttempt) { try await harness.report(offer, .succeeded) }
+  try await harness.heartbeat(Fleet.mac)
+  #expect(try await harness.claim(Fleet.mac) == nil)
+  try await harness.heartbeat(Fleet.otherMac)
+  #expect(try await harness.claim(Fleet.otherMac)?.attempt == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) func aLateRefusalWithACancelPendingCancelsTheJob() async throws {
+  let harness = try Harness()
+  let offer = try await heldOffer(in: harness, lifetime: 120)
+  try await cancel(offer, in: harness)
+  try await harness.sweep(after: 150)
+  #expect(try await harness.job(offer.jobID).state == .outcomeUnknown)
+  let job = try await harness.report(offer, .refused)
+  #expect(job.state == .cancelled)
+  #expect(job.stateReason == .lateRefusal)
+}
+
+@Test(.timeLimit(.minutes(1))) func aLateRefusalAfterTheSpecExpiredExpiresTheJob() async throws {
+  let harness = try Harness()
+  let offer = try await heldOfferPastItsExpiry(in: harness)
+  try await harness.sweep(after: 90)
+  #expect(try await harness.job(offer.jobID).state == .outcomeUnknown)
+  let job = try await harness.report(offer, .refused)
+  #expect(job.state == .expired)
+  #expect(job.stateReason == .lateRefusal)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+func aLateRefusalOfAStoppedAttemptPastItsDeadlineEndsTheJob(cancelled: Bool) async throws {
+  let harness = try Harness()
+  let offer = try await stoppedHeldOffer(in: harness, cancelled: cancelled)
+  try await elapse(901, in: harness, running: [reference(offer)])
+  let overdue = try await harness.job(offer.jobID)
+  #expect(overdue.state == .outcomeUnknown)
+  #expect(overdue.stateReason == .runtimeExceeded)
+  let job = try await harness.report(offer, .refused)
+  #expect(job.state == (cancelled ? .cancelled : .expired))
+  #expect(job.stateReason == .lateRefusal)
+  #expect(harness.alerts.all.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func aLateRefusalFromANodeToldToStartIsNotAllowed() async throws {
+  let harness = try Harness()
+  let offer = try await harness.running(schedule: sideEffects)
+  try await harness.sweep(after: 181)
+  #expect(try await harness.job(offer.jobID).state == .outcomeUnknown)
+  await expectRejection(.outcomeNotAllowed) { try await harness.report(offer, .refused) }
+  #expect(try await harness.job(offer.jobID).state == .outcomeUnknown)
+}

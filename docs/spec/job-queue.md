@@ -75,9 +75,13 @@ A node whose request to start was in flight as its offer lapsed, or that ran a j
 | A start, with a cancel pending | Refused as `stale_attempt`; it never ran, so the job is `cancelled`. |
 | A refusal, with a cancel pending | The job is `cancelled`, not requeued. |
 | A start or a refusal otherwise | As for any offer: a start after the spec expired is refused with `job_expired` and the job expires. |
-| The node is lost | Nobody can say whether it ran: the attempt is `lost` and the job `outcome_unknown` (`node_lost`), open to a late result. |
+| The node is lost | Nobody can say whether it ran: the attempt is `lost` and the job `outcome_unknown` (`node_lost`), open to a late result. Since the node was never told `started`, that may be `refused` ([late refusal](#late-refusal)). |
 
 A cancel for a `side_effects` offer that still stands, with its node alive, cancels it at once, as for any offer. `idempotent` and `checkpointed` offers are never held: they are requeued as soon as they lapse or their node goes suspect.
+
+#### Late refusal
+
+An `outcome_unknown` job whose lost attempt was never told `started` (a held or standing offer lost with its node, or an attempt stopped before it was ever started that then passed its runtime deadline) may still be resolved by its node's `refused`. The coordinator takes it on the node's signed word that the attempt never ran, and stores the signed `refused` on the attempt. With a cancel pending the job is `cancelled`; if the spec has expired (including an expiry stop), `expired`; otherwise it is requeued, which is safe because the job never ran. It is not counted as a retry, and the node is never offered the job again, as for a refusal before start. All three carry the reason `late_refusal`. A `refused` from a node that was told `started` is `outcome_not_allowed`; any other late result from a node never told `started` is still recorded as `started_without_acknowledgement`.
 
 A result other than `refused` for an attempt its node was never told `started` (a live or lapsed offer, or one withdrawn, cancelled or lost before it started) is a protocol violation, whether or not the result can be taken: logged on the node as `started_without_acknowledgement`, once per attempt, and raised as an alert for the operator. Listing an attempt in a heartbeat is never a violation in itself.
 
@@ -127,6 +131,7 @@ Every change is one row in the job's history, with the time, the states, the att
 | `running` | result `infrastructure_failure`, node lost, or runtime deadline passed | see below | `infrastructure_failure`, `node_lost` or `runtime_exceeded` |
 | `cancel_requested` | result `infrastructure_failure`, node lost, or runtime deadline passed | `cancelled`; `outcome_unknown` if `side_effects` | `infrastructure_failure`, `node_lost` or `runtime_exceeded` |
 | `outcome_unknown` | late result `succeeded`, `failed` or `cancelled` from the node of its lost attempt | that outcome | `late_result` |
+| `outcome_unknown` | late `refused` from the node of its lost attempt, never told `started` | `cancelled` if a cancel was pending; `expired` if the spec has expired; otherwise `queued` (not a retry) | `late_refusal` |
 
 An infrastructure failure of a running job:
 
@@ -180,7 +185,7 @@ The coordinator stops work on its own word only where a newer attempt exists, th
 
 A worker told to stop an attempt it never ran answers with a `refused` result.
 
-Anything else started is left running (`started`). In particular, the latest attempt of an `outcome_unknown` job is never stopped, and a lost attempt of a requeued job is stopped only once a newer attempt exists. The node of a lost attempt of an `outcome_unknown` job may still report its result: `succeeded`, `failed` or `cancelled` moves the job to that outcome (`late_result`) and stores the signed result on the attempt; `infrastructure_failure` and `refused` are `outcome_not_allowed`.
+Anything else started is left running (`started`). In particular, the latest attempt of an `outcome_unknown` job is never stopped, and a lost attempt of a requeued job is stopped only once a newer attempt exists. The node of a lost attempt of an `outcome_unknown` job may still report its result: `succeeded`, `failed` or `cancelled` moves the job to that outcome (`late_result`) and stores the signed result on the attempt; `infrastructure_failure` is `outcome_not_allowed`, and so is `refused` unless the node was never told `started` ([late refusal](#late-refusal)).
 
 Attempts a heartbeat does not list are left alone: their results may still be on the way.
 

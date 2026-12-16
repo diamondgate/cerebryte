@@ -26,7 +26,7 @@ private let allowedPairs: Set<String> = {
     [
       .offered, .specExpired, .cancel, .submitterNotActive, .started, .startedByHeartbeat, .refused,
       .nodeLost, .runtimeExceeded, .cancelWhileHeld, .stoppedAfterExpiry, .neverRanCancelled,
-      .neverRanExpired,
+      .neverRanExpired, .lateRefusal, .lateRefusalCancelled, .lateRefusalExpired,
     ]
     + [.offerTimedOut, .nodeSuspect].map { QueueEvent.offerAbandoned($0) }
     + Outcome.allCases.map { QueueEvent.result($0) } + Outcome.allCases.map { QueueEvent.lateResult($0) }

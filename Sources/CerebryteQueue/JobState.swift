@@ -55,6 +55,9 @@ public enum TransitionReason: String, Codable, Sendable, CaseIterable {
   case startedWithoutAcknowledgement = "started_without_acknowledgement"
   /// The assigned node's result for an outcome-unknown job, arriving after the node was lost.
   case lateResult = "late_result"
+  /// The assigned node's `refused` for an outcome-unknown job's attempt it was never told to start: taken on its
+  /// signed word that it never ran it.
+  case lateRefusal = "late_refusal"
   /// Stop instructions the coordinator gave on its own word (docs/spec/job-queue.md, "Fencing"). A fence for
   /// another node's attempt is logged on the reporting node, not in the job's history.
   case fencedSuperseded = "fenced_superseded"
@@ -88,6 +91,13 @@ enum QueueEvent: Equatable {
   case neverRanCancelled
   /// As `neverRanCancelled`, with only the spec's expiry pending.
   case neverRanExpired
+  /// The node of an outcome-unknown job's attempt, never told to start it, refused it late: it never ran, and
+  /// nothing was pending.
+  case lateRefusal
+  /// As `lateRefusal`, with a cancel pending.
+  case lateRefusalCancelled
+  /// As `lateRefusal`, with the spec expired.
+  case lateRefusalExpired
 }
 
 /// Whether a job hit by an infrastructure failure may run again.
@@ -160,6 +170,12 @@ func transition(
   case (.outcomeUnknown, .lateResult(.succeeded)): return Transition(to: .succeeded, reason: .lateResult)
   case (.outcomeUnknown, .lateResult(.failed)): return Transition(to: .failed, reason: .lateResult)
   case (.outcomeUnknown, .lateResult(.cancelled)): return Transition(to: .cancelled, reason: .lateResult)
+  // It never ran: safe to run again, and not a retry, since nothing failed.
+  case (.outcomeUnknown, .lateRefusal) where sideEffects: return Transition(to: .queued, reason: .lateRefusal)
+  case (.outcomeUnknown, .lateRefusalCancelled) where sideEffects:
+    return Transition(to: .cancelled, reason: .lateRefusal)
+  case (.outcomeUnknown, .lateRefusalExpired) where sideEffects:
+    return Transition(to: .expired, reason: .lateRefusal)
   default:
     return nil
   }

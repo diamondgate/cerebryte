@@ -103,7 +103,7 @@ A worker runs an attempt only once told `started`: this request answered with HT
 | Field | Type | Rule |
 |---|---|---|
 | `job_id`, `attempt` | | Must equal the request path. |
-| `outcome` | `succeeded`, `failed`, `cancelled`, `refused`, `infrastructure_failure` | `refused` only for an attempt not yet started, including one its node was told to `stop` before it was ever told `started`, which it never ran; every other outcome only for a running one, or `succeeded`, `failed` or `cancelled` as the late result of a lost attempt of an `outcome_unknown` job (`outcome_not_allowed`). |
+| `outcome` | `succeeded`, `failed`, `cancelled`, `refused`, `infrastructure_failure` | `refused` only for an attempt not yet started, including one its node was told to `stop` before it was ever told `started`, which it never ran, and, as a late result, for a lost attempt of an `outcome_unknown` job never told `started` (taken on the node's signed word; [job-queue.md](job-queue.md#late-refusal)); every other outcome only for a running one, or `succeeded`, `failed` or `cancelled` as the late result of a lost attempt of an `outcome_unknown` job (`outcome_not_allowed`). |
 | `exit_code` | integer | Optional. May be negative; magnitude at most 2^53 − 1. |
 | `reason` | token | Optional, free-form for the operator, for example why a job was refused. |
 
