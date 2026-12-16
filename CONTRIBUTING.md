@@ -37,6 +37,36 @@ This adds `Signed-off-by: Your Name <you@example.com>`, matching your git author
 - **Commits:** [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:` …), imperative mood.
 - **Never commit secrets**, credentials or real fleet configuration.
 
+## Issues
+
+Search the open issues first. Use the issue forms (**Bug** or **Enhancement**); they set the type label and the body sections.
+
+**Titles** read `Area: plain sentence`, in sentence case, with no trailing period:
+
+- A bug states the symptom: `Queue: a lapsed held offer is re-offered before its node reports`.
+- An enhancement states the outcome: `Workers: verify job specs and cancels against roster grants`.
+- A follow-up names its parent: `Authorization (#9): follow-ups` or `… (#9 follow-up)`.
+
+The area is the part of the system the issue is about, such as `Queue`, `Storage`, `Protocol`, `Authorization`, `API`, `Workers`, `CI` or `Docs`.
+
+**Labels.** Every issue carries exactly one type label, plus any that fit:
+
+| Label | Use |
+|---|---|
+| `bug` | Something isn't working |
+| `enhancement` | New or changed behaviour |
+| `documentation` | Docs only, or a reference or watch item |
+| `security` | Remediates a vulnerability or hardens the system (reports go through private reporting, below) |
+| `github-actions` | CI workflows |
+| `deferred` | Planned but deliberately put off |
+
+**Bodies** open with where the issue came from ("Found during …", "Follow-up from #N"), then:
+
+- **Bug:** What happens (with steps), Expected, Not affected, To investigate.
+- **Enhancement:** Today, Plan (a checklist), Checks (how we'll know it works).
+
+Record decisions in the issue as they're made, dated. A pull request that resolves an issue says `Closes #N`; one that only touches it says `Refs #N`.
+
 ## Security issues
 
 Do not open a public issue for a vulnerability. Use GitHub's private vulnerability reporting on this repository.
