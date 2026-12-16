@@ -13,10 +13,11 @@ var targets: [Target] = [
     dependencies: ["CerebryteCore"],
     swiftSettings: strict
   ),
+  // Generated code only: not held to warnings-as-errors, since generator output
+  // can warn on some compiler versions. Hand-written code lives elsewhere.
   .target(
     name: "CerebryteAPI",
     dependencies: [.product(name: "OpenAPIRuntime", package: "swift-openapi-runtime")],
-    swiftSettings: strict,
     plugins: [.plugin(name: "OpenAPIGenerator", package: "swift-openapi-generator")]
   ),
   .testTarget(name: "CerebryteCoreTests", dependencies: ["CerebryteCore"], swiftSettings: strict),
