@@ -76,6 +76,8 @@ public enum StopReason: String, Sendable, CaseIterable {
   case unknownAttempt = "unknown_attempt"
   /// The submitter cancelled the job; the signed cancel is attached for the worker to verify.
   case cancelled
+  /// The job's spec expired while its offer was held; the worker checks the spec's own expiry.
+  case jobExpired = "job_expired"
 }
 
 /// What a node may do with an attempt its heartbeat listed. A worker runs an attempt only once told `started`,

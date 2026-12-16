@@ -240,6 +240,16 @@ extension Connection {
       ) { try $0.blob(0) })
   }
 
+  /// Whether the node was ever told `started` for the attempt: by an acknowledged start, or a heartbeat reply.
+  func wasToldStarted(job: Data, attempt: Int64) throws -> Bool {
+    try row(
+      """
+      SELECT 1 FROM job_events
+      WHERE job_id = ?1 AND attempt = ?2 AND reason IN ('started', 'started_by_heartbeat') LIMIT 1
+      """, [.blob(job), .integer(attempt)]
+    ) { _ in true } ?? false
+  }
+
   /// Whether the job's history already holds this fence.
   func hasEvent(job: Data, attempt: Int64, reason: TransitionReason) throws -> Bool {
     try row(
@@ -347,14 +357,16 @@ extension Connection {
       """, [.text(node)], attemptRow)
   }
 
-  /// Lapsed offers of side-effects jobs on `node`: held until the node says whether it ran them.
+  /// Offers of side-effects jobs on `node` that its next heartbeat settles: lapsed, or with a cancel or the
+  /// spec's expiry pending.
   func heldOffers(on node: String, at now: Int64) throws -> [AttemptRow] {
     try rows(
       """
       SELECT a.job_id, a.number, a.node_id, a.claim_unique_id, a.state, a.offered_at, a.offer_expires_at,
         a.started_at, a.ended_at, a.end_reason, a.result_object
       FROM attempts a JOIN jobs j ON j.job_id = a.job_id
-      WHERE a.node_id = ?1 AND a.state = 'offered' AND a.offer_expires_at < ?2 AND j.retry_safety = 'side_effects'
+      WHERE a.node_id = ?1 AND a.state = 'offered' AND j.retry_safety = 'side_effects'
+        AND (a.offer_expires_at < ?2 OR j.state = 'cancel_requested' OR j.expires_at < ?2)
       """, [.text(node), .integer(now)], attemptRow)
   }
 

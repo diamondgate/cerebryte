@@ -25,8 +25,8 @@ private let allowedPairs: Set<String> = {
   let events: [QueueEvent] =
     [
       .offered, .specExpired, .cancel, .submitterNotActive, .started, .startedByHeartbeat, .refused,
-      .nodeLost,
-      .runtimeExceeded,
+      .nodeLost, .runtimeExceeded, .cancelWhileHeld, .stoppedAfterExpiry, .neverRanCancelled,
+      .neverRanExpired,
     ]
     + [.offerTimedOut, .nodeSuspect].map { QueueEvent.offerAbandoned($0) }
     + Outcome.allCases.map { QueueEvent.result($0) } + Outcome.allCases.map { QueueEvent.lateResult($0) }

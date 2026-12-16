@@ -15,6 +15,8 @@ private let events: [(String, QueueEvent)] = [
   ("late_cancelled", .lateResult(.cancelled)),
   ("late_infrastructure_failure", .lateResult(.infrastructureFailure)),
   ("late_refused", .lateResult(.refused)), ("runtime_exceeded", .runtimeExceeded),
+  ("cancel_while_held", .cancelWhileHeld), ("stopped_after_expiry", .stoppedAfterExpiry),
+  ("never_ran_cancelled", .neverRanCancelled), ("never_ran_expired", .neverRanExpired),
 ]
 
 /// "state event" -> "to reason" for an idempotent job whose retry is allowed; absent pairs do not apply.
@@ -129,5 +131,22 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
       == Transition(to: .outcomeUnknown, reason: .nodeLost))
   for safety in [RetrySafety.idempotent, .checkpointed] {
     #expect(transition(from: .assigned, on: .nodeLost, retrySafety: safety, retry: .allowed) == nil)
+  }
+}
+
+/// A held side-effects offer gets no definite outcome until its node answers (docs/spec/job-queue.md, "Offers
+/// that lapse"); only side-effects offers are ever held.
+@Test(.timeLimit(.minutes(1))) func aHeldOffersCancelAndExpiryWaitForItsNode() {
+  let held: [(JobState, QueueEvent, Transition)] = [
+    (.assigned, .cancelWhileHeld, Transition(to: .cancelRequested, reason: .cancelRequested)),
+    (.assigned, .stoppedAfterExpiry, Transition(to: .cancelRequested, reason: .specExpired)),
+    (.cancelRequested, .neverRanCancelled, Transition(to: .cancelled, reason: .cancelledBySubmitter)),
+    (.cancelRequested, .neverRanExpired, Transition(to: .expired, reason: .specExpired)),
+  ]
+  for (state, event, expected) in held {
+    #expect(transition(from: state, on: event, retrySafety: .sideEffects, retry: .allowed) == expected)
+    for safety in [RetrySafety.idempotent, .checkpointed] {
+      #expect(transition(from: state, on: event, retrySafety: safety, retry: .allowed) == nil)
+    }
   }
 }

@@ -27,7 +27,7 @@ Reads (`getJob`, `listJobs`) are not signed individually; they belong to an encr
 | `queued` | Waiting for a node. | |
 | `assigned` | Offered to one node, not yet started. | |
 | `running` | Started by its node. | |
-| `cancel_requested` | The submitter cancelled it while running; its node is told to stop. | |
+| `cancel_requested` | The submitter cancelled it while running or while its offer was [held](#offers-that-lapse), or its spec expired while held; its node is told to stop. | |
 | `succeeded` | | yes |
 | `failed` | Failed on its own, or ran out of retries. | yes |
 | `cancelled` | | yes |
@@ -55,7 +55,7 @@ Ended attempts never change, except that a `lost` attempt of an `outcome_unknown
 
 A node asks for work with a `job-claim`. The coordinator answers with an offer (the job id, the attempt number, the exact job-spec bytes and the offer's expiry) or HTTP 204 when nothing fits within the claim's wait. The node verifies the job spec itself, then either acknowledges with `attempt-start` and only then starts the job, or reports `refused`.
 
-**Worker contract.** A worker runs an attempt only once the coordinator has told it `started`: an `attempt-start` answered with HTTP 200, or a heartbeat reply of `started` for that attempt. Listing an offer in a heartbeat asks to start it and is never a violation in itself. A result (anything but `refused`) for an attempt the node was never told `started`, or was told `withdrawn`, shows it ran the attempt anyway: a protocol violation (see [Offers that lapse](#offers-that-lapse)).
+**Worker contract.** A worker runs an attempt only once the coordinator has told it `started`: an `attempt-start` answered with HTTP 200, or a heartbeat reply of `started` for that attempt. Listing an offer in a heartbeat asks to start it and is never a violation in itself. A result (anything but `refused`) for an attempt the node was never told `started`, or was told `withdrawn`, shows it ran the attempt anyway: a protocol violation (see [Offers that lapse](#offers-that-lapse)). A worker told to `stop` an attempt it never ran answers with a `refused` result.
 
 An offer not started within the offer timeout (60 s) lapses. An `idempotent` or `checkpointed` job is abandoned and requeued at once; a `side_effects` job is held (below). A start that arrives after the offer expired is refused with `offer_expired`; one that arrives after the spec expired is refused with `job_expired` and the job expires. A start for an attempt that is no longer offered is `stale_attempt`.
 
@@ -65,16 +65,19 @@ A heartbeat that lists an offer the node holds asks to start it. While the offer
 
 ### Offers that lapse
 
-A node whose request to start was in flight as its offer lapsed, or that ran a job against the worker contract, could otherwise see a `side_effects` job offered again and run twice. So a lapsed `side_effects` offer is not requeued at once; it is held, the job staying `assigned`, until one of:
+A node whose request to start was in flight as its offer lapsed, or that ran a job against the worker contract, could otherwise see a `side_effects` job offered again and run twice. So a `side_effects` offer that has lapsed, or whose node is suspect, is held: it gets no definite outcome until its node's next heartbeat. While it is held, a cancel moves the job to `cancel_requested` and waits, and the spec's expiry is not applied. Then, whichever happens first:
 
 | What happens first | Then |
 |---|---|
-| The node's next heartbeat does not list it | It never ran: abandoned (`offer_timed_out`) and requeued. The lapse counts toward [exclusion](#limits-on-what-a-node-holds). |
-| The node's next heartbeat lists it | A late start: the reply is `started`, and the job runs and is tracked as normal (`started_by_heartbeat`). No violation is recorded. |
+| The node's next heartbeat does not list it | It never ran. With a cancel pending, the job is `cancelled` (also when the spec has expired too); with only the expiry pending, `expired`; otherwise, if the offer has lapsed, it is abandoned (`offer_timed_out`) and requeued, the lapse counting toward [exclusion](#limits-on-what-a-node-holds). |
+| The node's next heartbeat lists it, nothing pending | A late start: the reply is `started`, and the job runs and is tracked as normal (`started_by_heartbeat`). No violation is recorded. |
+| The node's next heartbeat lists it, a cancel or the expiry pending | The reply is `stop` (`cancelled` with the signed cancel, which wins if both are pending, or `job_expired`). The job is `cancel_requested` (reason `spec_expired` for the expiry) and the attempt is tracked as `running` from then, so the [runtime deadline](#runtime-deadline) bounds the wait; the node was never told `started`. A `refused` result from the node means it never ran: the job ends `cancelled` or `expired`, whichever was pending. Any other result, or the deadline, follows the [transitions](#transitions) for `cancel_requested`, and any result but `refused` is a violation (below). |
+| A start, with a cancel pending | Refused as `stale_attempt`; it never ran, so the job is `cancelled`. |
+| A refusal, with a cancel pending | The job is `cancelled`, not requeued. |
+| A start or a refusal otherwise | As for any offer: a start after the spec expired is refused with `job_expired` and the job expires. |
 | The node is lost | Nobody can say whether it ran: the attempt is `lost` and the job `outcome_unknown` (`node_lost`), open to a late result. |
-| A start, a refusal, a cancel or spec expiry | As for any offer. |
 
-Going suspect does not release a held offer. `idempotent` and `checkpointed` offers are requeued as soon as they lapse or their node goes suspect.
+A cancel for a `side_effects` offer that still stands, with its node alive, cancels it at once, as for any offer. `idempotent` and `checkpointed` offers are never held: they are requeued as soon as they lapse or their node goes suspect.
 
 A result other than `refused` for an attempt its node was never told `started` (a live or lapsed offer, or one withdrawn, cancelled or lost before it started) is a protocol violation, whether or not the result can be taken: logged on the node as `started_without_acknowledgement`, once per attempt, and raised as an alert for the operator. Listing an attempt in a heartbeat is never a violation in itself.
 
@@ -108,6 +111,10 @@ Every change is one row in the job's history, with the time, the states, the att
 | `assigned` | listed by its node in a heartbeat while the offer stands | `running` | `started_by_heartbeat` |
 | `assigned` (`side_effects`, offer held) | listed by its node in a heartbeat after the offer lapsed | `running` | `started_by_heartbeat` |
 | `assigned` (`side_effects`, offer held) | node lost | `outcome_unknown` | `node_lost` |
+| `assigned` (`side_effects`, offer held) | cancel | `cancel_requested` | `cancel_requested` |
+| `assigned` (`side_effects`, offer held) | listed by its node in a heartbeat after the spec expired | `cancel_requested` | `spec_expired` |
+| `cancel_requested` (`side_effects`, offer held or stopped) | its node never ran it: not listed in its next heartbeat, a start, or a refusal, with a cancel pending | `cancelled` | `cancelled_by_submitter` |
+| `cancel_requested` (`side_effects`, stopped after the spec expired) | refused by its node | `expired` | `spec_expired` |
 | `assigned` | offer timed out | `queued` | `offer_timed_out` |
 | `assigned` | node suspect | `queued` | `node_suspect` |
 | `assigned` | refused | `queued` | `refused_by_worker` |
@@ -168,6 +175,9 @@ The coordinator stops work on its own word only where a newer attempt exists, th
 | `not_assigned_to_node` | The attempt belongs to another node. | on the reporting node, once per attempt (`fenced_not_assigned_to_node`); never in the other job's history |
 | `superseded` | A newer attempt of the job exists, or the job is terminal. (For an attempt never started, the reply is `withdrawn`, logged the same way.) | in the job's history, once per attempt (`fenced_superseded`), state unchanged |
 | `cancelled` | The job is `cancel_requested`. Carries the submitter's signed cancel, which the worker verifies before stopping. | |
+| `job_expired` | The job is `cancel_requested` because its spec expired while its offer was held. The worker checks the spec's own expiry before stopping. | |
+
+A worker told to stop an attempt it never ran answers with a `refused` result.
 
 Anything else started is left running (`started`). In particular, the latest attempt of an `outcome_unknown` job is never stopped, and a lost attempt of a requeued job is stopped only once a newer attempt exists. The node of a lost attempt of an `outcome_unknown` job may still report its result: `succeeded`, `failed` or `cancelled` moves the job to that outcome (`late_result`) and stores the signed result on the attempt; `infrastructure_failure` and `refused` are `outcome_not_allowed`.
 
@@ -183,7 +193,7 @@ Attempts a heartbeat does not list are left alone: their results may still be on
 
 Silence is measured from the later of the last heartbeat and the coordinator's own start, so a coordinator restart does not make every node lost. A heartbeat issued before the last one accepted is `stale_heartbeat`.
 
-The coordinator applies time-based changes (spec expiry, liveness, offer timeouts, runtime deadlines, log retention) every sweep interval, and checks expiry again when a node starts an attempt.
+The coordinator applies time-based changes (liveness, then spec expiry, so a [held](#offers-that-lapse) offer is judged by its node's current liveness; then offer timeouts, runtime deadlines and log retention) every sweep interval, and checks expiry again when a node starts an attempt.
 
 ## Repeats and idempotency
 

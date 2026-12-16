@@ -579,7 +579,11 @@ components:
         superseded or was cancelled); do not run it. `stop`: stop it, for `reason`.
     StopReason:
       type: string
-      enum: [superseded, not_assigned_to_node, unknown_attempt, cancelled]
+      enum: [superseded, not_assigned_to_node, unknown_attempt, cancelled, job_expired]
+      description: |
+        `cancelled` carries the submitter's signed cancel; `job_expired` is
+        checked against the job spec's own expiry. A worker told to stop an
+        attempt it never ran answers with a `refused` result.
     AttemptReply:
       type: object
       required: [job_id, attempt, status]

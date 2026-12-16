@@ -230,3 +230,214 @@ private func violations(in harness: Harness) throws -> Int64 {
   #expect(harness.alerts.all.isEmpty)
   #expect(try violations(in: harness) == 0)
 }
+
+// MARK: A held offer's cancel and expiry (docs/spec/job-queue.md, "Offers that lapse")
+
+/// A side-effects job whose offer to `Fleet.mac` lapsed while the node stayed alive: held.
+private func heldOffer(in harness: Harness, lifetime: Int64 = 3600) async throws -> Offer {
+  _ = try await harness.submit(schedule: sideEffects, lifetime: lifetime)
+  let offer = try await harness.offer()
+  harness.clock.advance(by: 30)
+  try await harness.heartbeat(Fleet.mac)
+  try await harness.sweep(after: 31)
+  #expect(try await harness.job(offer.jobID).attempts.map(\.state) == [.offered])
+  return offer
+}
+
+/// A held offer whose spec (120 s) has expired since; the node has been silent 91 s, so it is suspect.
+private func heldOfferPastItsExpiry(in harness: Harness) async throws -> Offer {
+  let offer = try await heldOffer(in: harness, lifetime: 120)
+  try await harness.sweep(after: 60)
+  #expect(try await harness.job(offer.jobID).state == .assigned)
+  return offer
+}
+
+@discardableResult
+private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, JobRecord) {
+  let cancel = try harness.fleet.cancel(offer.jobID)
+  return (cancel, try await harness.queue.cancel(cancel, jobID: offer.jobID))
+}
+
+@Test(.timeLimit(.minutes(1))) func aCancelWhileAnOfferIsHeldWaitsForItsNodesNextHeartbeat() async throws {
+  let harness = try Harness()
+  let offer = try await heldOffer(in: harness)
+  let (_, requested) = try await cancel(offer, in: harness)
+  #expect(requested.state == .cancelRequested)
+  #expect(requested.attempts.map(\.state) == [.offered])
+  // Not listed: it never ran, so the cancel applies.
+  #expect(try await harness.heartbeat(Fleet.mac).isEmpty)
+  let job = try await harness.job(offer.jobID)
+  #expect(job.state == .cancelled)
+  #expect(job.stateReason == .cancelledBySubmitter)
+  #expect(job.attempts.map(\.state) == [.cancelled])
+}
+
+@Test(.timeLimit(.minutes(1))) func aCancelWhileTheNodeIsSuspectIsHeldEvenIfTheOfferStands() async throws {
+  var tuning = QueuePolicy.Tuning()
+  tuning.offerTimeout = 3600
+  let harness = try Harness(policy: try QueuePolicy(tuning))
+  _ = try await harness.submit(schedule: sideEffects)
+  let offer = try await harness.offer()
+  try await harness.sweep(after: 61)
+  #expect(try await cancel(offer, in: harness).1.state == .cancelRequested)
+  #expect(try await harness.heartbeat(Fleet.mac).isEmpty)
+  #expect(try await harness.job(offer.jobID).state == .cancelled)
+}
+
+@Test(.timeLimit(.minutes(1))) func aCancelOnALiveOfferWhoseNodeIsAliveCancelsAtOnce() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit(schedule: sideEffects)
+  let offer = try await harness.offer()
+  let (_, job) = try await cancel(offer, in: harness)
+  #expect(job.state == .cancelled)
+  #expect(job.attempts.map(\.state) == [.cancelled])
+}
+
+@Test(.timeLimit(.minutes(1))) func aHeldOffersExpiryWaitsForItsNodesNextHeartbeat() async throws {
+  let harness = try Harness()
+  let offer = try await heldOfferPastItsExpiry(in: harness)
+  #expect(try await harness.heartbeat(Fleet.mac).isEmpty)
+  let job = try await harness.job(offer.jobID)
+  #expect(job.state == .expired)
+  #expect(job.attempts.map(\.state) == [.abandoned])
+}
+
+@Test(.timeLimit(.minutes(1))) func anUnlistedHeldOfferWithACancelAndAnExpiryPendingIsCancelled() async throws
+{
+  let harness = try Harness()
+  let offer = try await heldOffer(in: harness, lifetime: 120)
+  try await cancel(offer, in: harness)
+  try await harness.sweep(after: 60)
+  #expect(try await harness.job(offer.jobID).state == .cancelRequested)
+  try await harness.heartbeat(Fleet.mac)
+  #expect(try await harness.job(offer.jobID).state == .cancelled)
+}
+
+@Test(.timeLimit(.minutes(1))) func aHeldOfferListedWithACancelPendingIsStoppedAndRunsToItsDeadline()
+  async throws
+{
+  let harness = try Harness()
+  let offer = try await heldOffer(in: harness)
+  let (cancelObject, _) = try await cancel(offer, in: harness)
+  let stop = AttemptStatus.stop(.cancelled, cancelObject: cancelObject)
+  #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [stop])
+  let job = try await harness.job(offer.jobID)
+  #expect(job.state == .cancelRequested)
+  #expect(job.attempts.map(\.state) == [.running])
+  #expect(job.attempts.first?.startedAt == harness.clock.unixSeconds)
+  #expect(try await elapse(900, in: harness, running: [reference(offer)]).statuses == [stop])
+  try await elapse(1, in: harness, running: [reference(offer)])
+  let overdue = try await harness.job(offer.jobID)
+  #expect(overdue.state == .outcomeUnknown)
+  #expect(overdue.stateReason == .runtimeExceeded)
+}
+
+@Test(.timeLimit(.minutes(1))) func aResultForAStoppedHeldOfferIsAViolation() async throws {
+  let harness = try Harness()
+  let offer = try await heldOffer(in: harness)
+  try await cancel(offer, in: harness)
+  try await harness.heartbeat(Fleet.mac, running: [reference(offer)])
+  // Told to stop, never to start: whatever it reports, it ran it anyway.
+  #expect(try await harness.report(offer, .succeeded).state == .succeeded)
+  #expect(
+    harness.alerts.all == [.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
+}
+
+@Test(.timeLimit(.minutes(1))) func aHeldOfferListedAfterItsSpecExpiredIsStoppedAsExpired() async throws {
+  let harness = try Harness()
+  let offer = try await heldOfferPastItsExpiry(in: harness)
+  let stop = AttemptStatus.stop(.jobExpired, cancelObject: nil)
+  #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [stop])
+  let job = try await harness.job(offer.jobID)
+  #expect(job.state == .cancelRequested)
+  #expect(job.stateReason == .specExpired)
+  #expect(job.attempts.map(\.state) == [.running])
+  #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [stop])
+}
+
+@Test(.timeLimit(.minutes(1))) func aListedHeldOfferWithACancelAndAnExpiryPendingIsStoppedAsCancelled()
+  async throws
+{
+  let harness = try Harness()
+  let offer = try await heldOffer(in: harness, lifetime: 120)
+  let (cancelObject, _) = try await cancel(offer, in: harness)
+  try await harness.sweep(after: 60)
+  #expect(
+    try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [
+      .stop(.cancelled, cancelObject: cancelObject)
+    ])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+func aRefusalAnsweringAStopSaysItNeverRanAndEndsTheJob(cancelled: Bool) async throws {
+  let harness = try Harness()
+  let offer: Offer
+  if cancelled {
+    offer = try await heldOffer(in: harness)
+    try await cancel(offer, in: harness)
+  } else {
+    offer = try await heldOfferPastItsExpiry(in: harness)
+  }
+  try await harness.heartbeat(Fleet.mac, running: [reference(offer)])
+  let job = try await harness.report(offer, .refused)
+  #expect(job.state == (cancelled ? .cancelled : .expired))
+  #expect(job.attempts.map(\.state) == [.refused])
+  #expect(harness.alerts.all.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func aStartOnAHeldOfferWithACancelPendingIsStaleAndCancelsTheJob() async throws
+{
+  let harness = try Harness()
+  let offer = try await heldOffer(in: harness)
+  try await cancel(offer, in: harness)
+  await expectRejection(.staleAttempt) { try await harness.start(offer) }
+  let job = try await harness.job(offer.jobID)
+  #expect(job.state == .cancelled)
+  #expect(job.attempts.map(\.state) == [.cancelled])
+}
+
+@Test(.timeLimit(.minutes(1))) func aRefusalOfAHeldOfferWithACancelPendingCancelsTheJob() async throws {
+  let harness = try Harness()
+  let offer = try await heldOffer(in: harness)
+  try await cancel(offer, in: harness)
+  let job = try await harness.report(offer, .refused)
+  #expect(job.state == .cancelled)
+  #expect(job.attempts.map(\.state) == [.refused])
+}
+
+@Test(.timeLimit(.minutes(1))) func aStartOnAHeldOfferWhoseSpecExpiredExpiresTheJob() async throws {
+  let harness = try Harness()
+  let offer = try await heldOfferPastItsExpiry(in: harness)
+  await expectRejection(.jobExpired) { try await harness.start(offer) }
+  #expect(try await harness.job(offer.jobID).state == .expired)
+}
+
+@Test(.timeLimit(.minutes(1))) func aHeldOfferWithACancelPendingWhoseNodeIsLostIsOutcomeUnknown() async throws
+{
+  let harness = try Harness()
+  let offer = try await heldOffer(in: harness)
+  try await cancel(offer, in: harness)
+  try await harness.sweep(after: 150)
+  let job = try await harness.job(offer.jobID)
+  #expect(job.state == .outcomeUnknown)
+  #expect(job.stateReason == .nodeLost)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+func aStandingOfferHeldWhileItsNodeIsSuspectWaitsOutItsExpiry(listed: Bool) async throws {
+  var tuning = QueuePolicy.Tuning()
+  tuning.offerTimeout = 3600
+  let harness = try Harness(policy: try QueuePolicy(tuning))
+  _ = try await harness.submit(schedule: sideEffects, lifetime: 120)
+  let offer = try await harness.offer()
+  try await harness.sweep(after: 121)
+  #expect(try await harness.job(offer.jobID).state == .assigned)
+  let replies = try await harness.heartbeat(Fleet.mac, running: listed ? [reference(offer)] : [])
+  let job = try await harness.job(offer.jobID)
+  if listed {
+    #expect(replies.statuses == [.stop(.jobExpired, cancelObject: nil)])
+    #expect(job.state == .cancelRequested)
+  } else {
+    #expect(job.state == .expired)
+  }
+}

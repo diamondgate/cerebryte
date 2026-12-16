@@ -78,6 +78,15 @@ enum QueueEvent: Equatable {
   case runtimeExceeded
   /// The assigned node's result for an attempt lost while running a `side_effects` job.
   case lateResult(Outcome)
+  /// A cancel while the job's offer is held: it waits for the node's next heartbeat.
+  case cancelWhileHeld
+  /// The node listed its held offer after the spec expired: told to stop, the job waits for its answer.
+  case stoppedAfterExpiry
+  /// The node showed it never ran the attempt (not listing it, a start request or a refusal) while a cancel
+  /// was pending.
+  case neverRanCancelled
+  /// As `neverRanCancelled`, with only the spec's expiry pending.
+  case neverRanExpired
 }
 
 /// Whether a job hit by an infrastructure failure may run again.
@@ -116,6 +125,15 @@ func transition(
   case (.assigned, .offerAbandoned(let reason)) where [.offerTimedOut, .nodeSuspect].contains(reason):
     return Transition(to: .queued, reason: reason)
   case (.assigned, .refused): return Transition(to: .queued, reason: .refusedByWorker)
+  // A held side-effects offer gets no definite outcome until its node answers (docs/spec/job-queue.md).
+  case (.assigned, .cancelWhileHeld) where sideEffects:
+    return Transition(to: .cancelRequested, reason: .cancelRequested)
+  case (.assigned, .stoppedAfterExpiry) where sideEffects:
+    return Transition(to: .cancelRequested, reason: .specExpired)
+  case (.cancelRequested, .neverRanCancelled) where sideEffects:
+    return Transition(to: .cancelled, reason: .cancelledBySubmitter)
+  case (.cancelRequested, .neverRanExpired) where sideEffects:
+    return Transition(to: .expired, reason: .specExpired)
   case (.running, .cancel): return Transition(to: .cancelRequested, reason: .cancelRequested)
   case (.running, .result(.succeeded)), (.cancelRequested, .result(.succeeded)):
     return Transition(to: .succeeded, reason: .succeeded)
