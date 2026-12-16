@@ -39,7 +39,20 @@ Recommended repository settings: private visibility, a ruleset requiring pull re
 
 ## 4. Install the engine
 
-*To be written (M0).* Building from source today is covered in [Getting started](getting-started.md). Signed and notarized releases arrive in M2.
+*To be written (M0).* Until signed and notarized releases arrive in M2, you build the engine yourself on one Mac and copy it to the others. Nodes that only run the engine do not need Xcode.
+
+Build requirements, detailed in [Getting started](getting-started.md):
+
+- An Apple silicon Mac on macOS 26 or later.
+- Xcode 26 or later, from the App Store (recommended). After installing, open it once, then select it for command-line builds and accept its licence:
+
+  ```sh
+  sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+  sudo xcodebuild -license accept
+  ```
+
+  The Command Line Tools alone (`xcode-select --install`) can build the engine, but running its tests needs an extra flag, and the macOS app (from M1) needs full Xcode.
+- Git, and the setup in Getting started (clone, build, test).
 
 ## 5. Initialise the vault and enroll nodes
 

@@ -65,7 +65,7 @@ See [Architecture → Milestones](docs/architecture.md#milestones) for details.
 
 - Apple silicon Macs on a current macOS release. Cluster mode needs macOS 26.2 or later and Thunderbolt 5.
 - Its own Touch ID keyboard (not shared through a KVM) on any Mac that may hold the deploy tier or become the vault primary.
-- Swift 6 toolchain to build. The portable core also builds and tests on Linux.
+- To build from source: Swift 6.2 or later, from Xcode 26 or later (recommended) or the Command Line Tools. Running the tests with the Command Line Tools alone needs an extra flag; from M1, the macOS app needs full Xcode. The portable core also builds and tests on Linux. See [Getting started](docs/getting-started.md).
 
 The full list is maintained in [Operations](docs/operations.md).
 
