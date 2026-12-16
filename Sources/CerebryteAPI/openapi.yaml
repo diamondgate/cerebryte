@@ -300,11 +300,14 @@ paths:
       description: |
         Takes a `heartbeat` signed by a node: its allocatable capacity and the
         attempts it has started, at most 256 (duplicates are ignored). Listing an
-        offer that still stands starts it. The response lists attempts the node
-        must stop: another node's, or superseded by a newer attempt or a finished
-        job. The attempt of an `outcome_unknown` job is never stopped.
+        offer that still stands starts it, as `startAttempt` would, so a
+        heartbeat also needs `node.jobs.run` (`also_requires`). The response lists
+        attempts the node must stop: another node's, or superseded by a newer
+        attempt or a finished job. The attempt of an `outcome_unknown` job is never
+        stopped.
       x-cerebryte-authz:
         permission: node.heartbeat
+        also_requires: [node.jobs.run]
         scopes: []
         condition: none
         verifiers: [coordinator]

@@ -8,8 +8,8 @@ Workers send signed heartbeats every 15 s. They also feed clock-offset checks.
 
 | State | Trigger | Effect |
 |---|---|---|
-| suspect | 1 min of silence | Nothing is rescheduled. |
-| lost | 3 min of silence | Attempts on the node are treated as infrastructure failures. |
+| suspect | 1 min of silence | Running attempts are not rescheduled. Offers it has not started are withdrawn, except side-effects offers, which are held. |
+| lost | 3 min of silence | Attempts on the node are treated as infrastructure failures. A held side-effects offer leaves its job outcome unknown. |
 
 Thresholds are configurable per fleet and per job class. M0 uses the defaults above for every class.
 
@@ -19,7 +19,9 @@ Silence is measured from no earlier than the coordinator's own start, so nodes a
 
 Every attempt has a number. A reconnecting worker reports what it is running. If its attempt is stale it must stop the job, and its results and logs are refused.
 
-A job is offered to one node at a time. The node verifies the job spec, then acknowledges the offer and only then starts the job, or refuses it. An offer not acknowledged within 60 seconds is withdrawn and the job requeued; a heartbeat that lists a standing offer counts as its start. A node that refused a job, or let three of its offers lapse, is never offered it again.
+A job is offered to one node at a time. The node verifies the job spec, then acknowledges the offer and only then starts the job, or refuses it. A worker never runs a job before the coordinator acknowledges its start; a heartbeat that lists a standing offer counts as its start. A node that refused a job, or let three of its offers lapse, is never offered it again.
+
+An offer not acknowledged within 60 seconds lapses. An idempotent or checkpointed job is requeued at once. A side-effects job is held until the node's next heartbeat, so that a node which ran it without acknowledgement cannot cause it to run twice: if the heartbeat does not list it, it is requeued; if it does, the run is recorded as a protocol violation and tracked from then on; if the node is lost first, the job is outcome unknown ([job queue](spec/job-queue.md#offers-that-lapse)).
 
 The coordinator stops an attempt on its own word only when a newer attempt of the job exists, the job is terminal, or the attempt is another node's. It logs each fence once: in the job's history, or for another node's attempt, on the reporting node ([job queue](spec/job-queue.md#fencing)). A lost attempt whose job was requeued keeps running until a newer attempt supersedes it.
 
@@ -43,7 +45,7 @@ Its attempt is never stopped by the coordinator. If the node that ran it comes b
 
 ## Infrastructure failures versus job failures
 
-Node lost, VM crash and pre-emption are infrastructure failures and follow the rules above. A job's own non-zero exit is not retried unless its class opts in (for example, retrying a flaky test suite once). Retries are capped and counted.
+Node lost, VM crash and pre-emption are infrastructure failures and follow the rules above. So is an attempt that runs longer than its job's maximum runtime plus a grace period (300 s by default, tunable): it is taken back as `runtime_exceeded`, so a node cannot hold work it does not finish ([job queue](spec/job-queue.md#runtime-deadline)). A job's own non-zero exit is not retried unless its class opts in (for example, retrying a flaky test suite once). Retries are capped and counted.
 
 ## Pre-emption counting
 
@@ -59,9 +61,9 @@ Pre-emptions are counted separately from failure retries. See [scheduling.md](sc
 
 ## Metrics and alerts
 
-Metrics: suspect and lost nodes, retries by cause, duplicate runs prevented, jobs in outcome unknown, time waiting for the vault.
+Metrics: suspect and lost nodes, retries by cause (including runtime deadlines), duplicate runs prevented, jobs in outcome unknown, time waiting for the vault.
 
-Alerts: a lost node, any outcome-unknown job, frequent retries in a class.
+Alerts: a lost node, any outcome-unknown job, frequent retries in a class, any attempt a node ran without acknowledgement.
 
 ## Open questions
 

@@ -117,3 +117,10 @@ extension Data {
     }
   }
 }
+
+/// Something the operator is to be alerted to. Raised once per occurrence, after the change is stored;
+/// metrics and alerting consume them (docs/spec/job-queue.md, "Offers that lapse").
+public enum QueueAlert: Equatable, Sendable {
+  /// The node ran an attempt the coordinator never acknowledged, against the worker contract.
+  case startedWithoutAcknowledgement(node: String, jobID: String, attempt: Int64)
+}

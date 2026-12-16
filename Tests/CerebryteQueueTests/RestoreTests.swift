@@ -82,3 +82,19 @@ private func resubmitAfterRestoring(_ spec: Data, in directory: TemporaryDirecto
   }
   try await resubmitAfterRestoring(spec, in: directory, fleet: fleet)
 }
+
+@Test(.timeLimit(.minutes(1))) func aRestoreHoldsNothingForAJobWhoseSpecHasExpired() async throws {
+  let fleet = try Fleet()
+  let spec = try fleet.jobSpec(lifetime: 300)
+  let (directory, _) = try await stateDirectoryAfterRunning(spec, fleet: fleet)
+  // Past the spec's expiry and the clock tolerance: a copy would be refused as expired anyway.
+  fleet.clock.advance(by: 300 + Double(SignedObjectVerifier.clockTolerance))
+  let (database, _) = try restoring(directory, fleet: fleet)
+  let uniqueID = try SignedObject(parsing: spec).header.uniqueID.bytes
+  #expect(
+    try database.withConnection {
+      try $0.row("SELECT count(*) FROM replay_entries WHERE unique_id = ?1", [.blob(uniqueID)]) {
+        try $0.integer(0)
+      }
+    } == 0)
+}

@@ -130,3 +130,62 @@ private let sqliteTool = "/usr/bin/sqlite3"
     try Snapshots.restore(TestKinds.notesV1, in: directory.path, snapshot: "notes-1-planted.sqlite", at: 300)
   }
 }
+
+/// The notes database at version 1 with one note, restorable from its pre-migration snapshot, as a kind whose
+/// restore holds replay records the notes schema has no table for, so writing them fails.
+private func notesRestoringIntoNoReplayTable(
+  in directory: TemporaryDirectory, beforeCopying: @escaping @Sendable () throws -> Void = {}
+) throws -> DatabaseKind {
+  do {
+    let database = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100)
+    try database.withConnection { try $0.run("INSERT INTO notes (body) VALUES ('v1 note')") }
+  }
+  do {
+    let migrated = try StateDatabase.open(TestKinds.notesV2, in: directory.path, at: 200)
+    try migrated.withConnection { try $0.run("INSERT INTO notes (body, pinned) VALUES ('v2 note', 1)") }
+  }
+  return DatabaseKind(
+    name: TestKinds.notesV2.name, applicationID: TestKinds.applicationID,
+    migrations: TestKinds.notesV2.migrations,
+    replayHolds: { _, _ in
+      try beforeCopying()
+      return [ReplayHold(signer: Data("signer".utf8), uniqueID: Data(count: 16), retainUntil: 1_000)]
+    })
+}
+
+@Test(.timeLimit(.minutes(1))) func aRestoreThatCannotHoldItsReplayRecordsPutsTheCurrentStateBack() throws {
+  let directory = try TemporaryDirectory()
+  let kind = try notesRestoringIntoNoReplayTable(in: directory)
+  #expect(throws: StorageError.self) {
+    try Snapshots.restore(
+      kind, in: directory.path, snapshot: "notes-000000000200-pre-migration.sqlite", at: 300)
+  }
+  let current = try StateDatabase.open(TestKinds.notesV2, in: directory.path, at: 400)
+  #expect(try notes(current) == ["v1 note", "v2 note"])
+}
+
+@Test(.timeLimit(.minutes(1))) func aRestoreWhoseRollbackAlsoFailsReportsBothAndTheSnapshotToRestore() throws
+{
+  let directory = try TemporaryDirectory()
+  let saved = "notes-000000000300-pre-restore.sqlite"
+  let savedPath = "\(Snapshots.directory(in: directory.path))/\(saved)"
+  // The saved current state is damaged before the rollback can copy it back.
+  let kind = try notesRestoringIntoNoReplayTable(in: directory) {
+    try Data(repeating: 0x55, count: 8192).write(to: URL(fileURLWithPath: savedPath))
+  }
+  do {
+    _ = try Snapshots.restore(
+      kind, in: directory.path, snapshot: "notes-000000000200-pre-migration.sqlite", at: 300)
+    Issue.record("the restore succeeded")
+  } catch .restoreNotRolledBack(let cause, let rollback, let preRestoreSnapshot) {
+    guard case .sqlite(let error) = cause else {
+      Issue.record("the cause is \(cause), not the failed hold")
+      return
+    }
+    #expect(error.message.contains("replay_entries"))
+    #expect(rollback == .foreignDatabase)
+    #expect(preRestoreSnapshot == saved)
+  } catch {
+    Issue.record("unexpected \(error)")
+  }
+}

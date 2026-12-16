@@ -75,9 +75,14 @@ public final class ManualSleepClock: Clock {
   }
 }
 
+/// How long a test waits on another task before failing. A bound for hangs, not a performance check: on a
+/// 4-core Linux runner every test target shares one process, and the tests' signing (ML-DSA in BoringSSL,
+/// unoptimised in debug builds) can hold every thread for over 10 s. Well under the 1-minute test limit.
+public let testWaitLimit: Duration = .seconds(30)
+
 /// Polls `condition` until it holds, for state another task reaches asynchronously. Fails after `timeout`.
 public func eventually(
-  timeout: Duration = .seconds(5), _ condition: () async throws -> Bool
+  timeout: Duration = testWaitLimit, _ condition: () async throws -> Bool
 ) async throws {
   let deadline = ContinuousClock.now.advanced(by: timeout)
   while try await !condition() {
@@ -92,7 +97,7 @@ public struct ConditionNotReached: Error {}
 /// ``TaskDidNotFinish`` thrown, whether or not the task ever ends, so a hang fails the test instead of
 /// stalling the run.
 public func value<T: Sendable>(
-  of task: Task<T, any Error>, within timeout: Duration = .seconds(10)
+  of task: Task<T, any Error>, within timeout: Duration = testWaitLimit
 ) async throws -> T {
   let first = FirstResumption<T>()
   return try await withCheckedThrowingContinuation { continuation in

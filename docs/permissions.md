@@ -95,13 +95,13 @@ Permissions in the registry so far:
 | `jobs.submit` | submit a job | worker, vault |
 | `jobs.status.read` | read and list one's own jobs | coordinator |
 | `jobs.cancel` | cancel one's own job | coordinator, worker |
-| `node.jobs.run` | claim work, start an attempt | coordinator |
+| `node.jobs.run` | claim work, start an attempt (also by a heartbeat listing a standing offer) | coordinator |
 | `node.heartbeat` | report liveness and capacity | coordinator |
 | `node.results.report` | report how an attempt ended | coordinator |
 
 Each operation's annotation also says what is enforced today (`enforced`) and, where that falls short of the declared permission, names the issue that completes it (`tracking`); the guard test refuses an operation that is not fully enforced and names no issue.
 
-Grant evaluation is not yet implemented (diamondgate/cerebryte#9). When it is, the coordinator evaluates grants for the operations where it is the only verifier: claiming work, starting an attempt, heartbeats, results and status reads. That is scheduling-plane control only; it gives the coordinator no authority over what runs, which the workers and the vault decide on the job spec and cancel they verify. Until then, the coordinator checks the signer's identity kind and that a submitter acts on its own jobs and a node on its own attempts ([job queue](spec/job-queue.md#what-the-coordinator-checks)).
+Grant evaluation is not yet implemented (diamondgate/cerebryte#9). When it is, the coordinator evaluates grants for the operations where it is the only verifier: claiming work, starting an attempt, heartbeats, results and status reads. That is scheduling-plane control only; it gives the coordinator no authority over what runs, which the workers and the vault decide on the job spec and cancel they verify. A heartbeat can start a standing offer, so it is checked against `node.jobs.run` as well as `node.heartbeat` (its `also_requires`). The same issue caps the capacity a node reports at the caps in its roster enrollment. Until then, the coordinator checks the signer's identity kind and that a submitter acts on its own jobs and a node on its own attempts ([job queue](spec/job-queue.md#what-the-coordinator-checks)).
 
 ## Open questions
 

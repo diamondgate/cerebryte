@@ -81,9 +81,13 @@ public enum Snapshots {
       try StateDatabase.mapped { try live.transaction { try SQLiteReplayStore.hold(holds, in: live) } }
     } catch {
       // Never leave the restored state without its replay records: put the current state back.
-      let current = try StateDatabase.openFile(
-        "\(directory(in: stateDirectory))/\(saved)", flags: SQLITE_OPEN_READONLY)
-      try StateDatabase.mapped { try copy(from: current, to: live) }
+      do {
+        let current = try StateDatabase.openFile(
+          "\(directory(in: stateDirectory))/\(saved)", flags: SQLITE_OPEN_READONLY)
+        try StateDatabase.mapped { try copy(from: current, to: live) }
+      } catch let rollback {
+        throw .restoreNotRolledBack(cause: error, rollback: rollback, preRestoreSnapshot: saved)
+      }
       throw error
     }
     return (chosen, saved)

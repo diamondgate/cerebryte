@@ -81,6 +81,8 @@ The job id must equal the one in the request path (`path_body_mismatch`). Only t
 
 Both must equal the request path (`path_body_mismatch`). Attempt numbers start at 1.
 
+A worker never runs a job before its `attempt-start` is acknowledged with HTTP 200. Running one the coordinator never acknowledged is a protocol violation, recorded against the node ([job-queue.md](job-queue.md#offers-that-lapse)).
+
 ## `heartbeat`
 
 ```json
@@ -90,7 +92,7 @@ Both must equal the request path (`path_body_mismatch`). Attempt numbers start a
 }
 ```
 
-`capacity` is what the node detects it can allocate to jobs, all four fields required; `gpus` is at most 1 and `macos_vm_slots` at most 2. `running` lists every attempt the node has started and not yet reported; it may be empty, and lists at most 256 distinct attempts (duplicates are ignored). Listing an offer that still stands counts as starting it ([job-queue.md](job-queue.md#offer-then-start)).
+`capacity` is what the node detects it can allocate to jobs, all four fields required; `gpus` is at most 1 and `macos_vm_slots` at most 2. `running` lists every attempt the node has started and not yet reported; it may be empty, and lists at most 256 distinct attempts (duplicates are ignored). Listing an offer that still stands counts as starting it ([job-queue.md](job-queue.md#offer-then-start)); listing one that has lapsed, or any other attempt never acknowledged, is recorded as `started_without_acknowledgement` ([job-queue.md](job-queue.md#offers-that-lapse)).
 
 ## `attempt-result`
 

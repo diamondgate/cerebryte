@@ -37,11 +37,14 @@ So that one node cannot hoard work it does not run:
 
 - a node has one waiting claim; a newer claim replaces the older one;
 - a node holds at most 4 offers it has not started;
-- a node that lets 3 offers of the same job lapse is never offered that job again.
+- a node that lets 3 offers of the same job lapse is never offered that job again;
+- a running attempt is taken back once it runs past its job's `max_runtime_seconds` plus a grace period (300 s), as an infrastructure failure, so a node cannot hold started work it never finishes ([job queue](spec/job-queue.md#runtime-deadline)).
+
+The capacity a node reports in its heartbeats is taken as reported for now. Capping it at the caps in the node's roster enrollment is part of diamondgate/cerebryte#9.
 
 ## Tunable values
 
-The queue's numbers are tunable: the per-identity limits and the node limits above, the retry back-off, the offer timeout, the longest claim wait and the sweep interval. Bounds are set at the vault console; tuning within them is done from a workstation with Touch ID, as a presence-signed tuning object. The engine also enforces a hard safety range on each value. The tuning object, the bounds in the roster and the permission check are not built yet (diamondgate/cerebryte#9); until then the coordinator runs with the defaults. The defaults and safety ranges are listed in [the job queue](spec/job-queue.md#tunable-values).
+The queue's numbers are tunable: the per-identity limits and the node limits above, the runtime grace, the node liveness thresholds, the retry back-off, the offer timeout, the longest claim wait and the sweep interval. Bounds are set at the vault console; tuning within them is done from a workstation with Touch ID, as a presence-signed tuning object. The engine also enforces a hard safety range on each value. The tuning object, the bounds in the roster and the permission check are not built yet (diamondgate/cerebryte#9); until then the coordinator runs with the defaults. The defaults and safety ranges are listed in [the job queue](spec/job-queue.md#tunable-values).
 
 ## Reserves
 

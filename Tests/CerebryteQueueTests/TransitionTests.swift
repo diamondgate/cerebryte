@@ -14,7 +14,8 @@ private let events: [(String, QueueEvent)] = [
   ("late_succeeded", .lateResult(.succeeded)), ("late_failed", .lateResult(.failed)),
   ("late_cancelled", .lateResult(.cancelled)),
   ("late_infrastructure_failure", .lateResult(.infrastructureFailure)),
-  ("late_refused", .lateResult(.refused)),
+  ("late_refused", .lateResult(.refused)), ("runtime_exceeded", .runtimeExceeded),
+  ("started_without_acknowledgement", .startedWithoutAcknowledgement),
 ]
 
 /// "state event" -> "to reason" for an idempotent job whose retry is allowed; absent pairs do not apply.
@@ -27,6 +28,7 @@ private let table: [String: String] = [
   "assigned cancel": "cancelled cancelled_by_submitter",
   "assigned started": "running started",
   "assigned started_by_heartbeat": "running started_by_heartbeat",
+  "assigned started_without_acknowledgement": "running started_without_acknowledgement",
   "assigned offer_timed_out": "queued offer_timed_out",
   "assigned node_suspect": "queued node_suspect",
   "assigned refused": "queued refused_by_worker",
@@ -36,11 +38,13 @@ private let table: [String: String] = [
   "running result_cancelled": "cancelled cancelled_by_worker",
   "running result_infrastructure_failure": "queued infrastructure_failure",
   "running node_lost": "queued node_lost",
+  "running runtime_exceeded": "queued runtime_exceeded",
   "cancel_requested result_succeeded": "succeeded succeeded",
   "cancel_requested result_failed": "failed job_failed",
   "cancel_requested result_cancelled": "cancelled cancelled_by_submitter",
   "cancel_requested result_infrastructure_failure": "cancelled infrastructure_failure",
   "cancel_requested node_lost": "cancelled node_lost",
+  "cancel_requested runtime_exceeded": "cancelled runtime_exceeded",
   "outcome_unknown late_succeeded": "succeeded late_result",
   "outcome_unknown late_failed": "failed late_result",
   "outcome_unknown late_cancelled": "cancelled late_result",
@@ -71,14 +75,18 @@ private let table: [String: String] = [
         next.countsAsRetry
       else { continue }
       #expect(state == .running)
-      #expect(event == .nodeLost || event == .result(.infrastructureFailure))
+      #expect([.nodeLost, .result(.infrastructureFailure), .runtimeExceeded].contains(event))
     }
   }
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [QueueEvent.result(.infrastructureFailure), .nodeLost])
-func infrastructureFailuresFollowRetrySafety(event: QueueEvent) {
-  let cause: TransitionReason = event == .nodeLost ? .nodeLost : .infrastructureFailure
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (QueueEvent.result(.infrastructureFailure), TransitionReason.infrastructureFailure),
+    (.nodeLost, .nodeLost), (.runtimeExceeded, .runtimeExceeded),
+  ])
+func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: TransitionReason) {
   #expect(
     transition(from: .running, on: event, retrySafety: .sideEffects, retry: .allowed)
       == Transition(to: .outcomeUnknown, reason: cause))
@@ -96,7 +104,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent) {
 }
 
 @Test(.timeLimit(.minutes(1))) func cancellingARunningSideEffectsJobLeavesItsOutcomeUnknown() {
-  for event in [QueueEvent.result(.cancelled), .result(.infrastructureFailure), .nodeLost] {
+  for event in [QueueEvent.result(.cancelled), .result(.infrastructureFailure), .nodeLost, .runtimeExceeded] {
     #expect(
       transition(from: .cancelRequested, on: event, retrySafety: .sideEffects, retry: .allowed)?.to
         == .outcomeUnknown)
@@ -112,5 +120,16 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent) {
 @Test(.timeLimit(.minutes(1))) func refusedIsNeverAResultAfterStart() {
   for state in JobState.allCases {
     #expect(transition(from: state, on: .result(.refused), retrySafety: .idempotent, retry: .allowed) == nil)
+  }
+}
+
+/// An unacknowledged side-effects offer is held, not requeued, until its node answers or is lost
+/// (docs/spec/job-queue.md, "Offers that lapse").
+@Test(.timeLimit(.minutes(1))) func aSideEffectsOfferWhoseNodeIsLostLeavesItsOutcomeUnknown() {
+  #expect(
+    transition(from: .assigned, on: .nodeLost, retrySafety: .sideEffects, retry: .allowed)
+      == Transition(to: .outcomeUnknown, reason: .nodeLost))
+  for safety in [RetrySafety.idempotent, .checkpointed] {
+    #expect(transition(from: .assigned, on: .nodeLost, retrySafety: safety, retry: .allowed) == nil)
   }
 }

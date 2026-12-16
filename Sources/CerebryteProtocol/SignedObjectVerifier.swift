@@ -247,8 +247,9 @@ public struct SignedObjectVerifier: Sendable {
 
   /// ``commit(_:)``, recording through `insert` instead of the verifier's replay store, so a caller can make
   /// the replay record part of its own transaction. `insert` has the contract of ``ReplayStore/insert(_:retainUntil:at:)``
-  /// against the same records the verifier's store checks.
-  public func commit(
+  /// against the same records the verifier's store checks. Package-internal: an `insert` that records nothing
+  /// would turn off replay protection, so only this package's stores may supply one.
+  package func commit(
     _ checked: CheckedObject, recording insert: (ReplayKey, _ retainUntil: Date, _ now: Date) throws -> Bool
   ) throws(SignedObjectRejection) -> VerifiedObject {
     guard checked.checkedBy === instance else { throw .checkedByAnotherVerifier }

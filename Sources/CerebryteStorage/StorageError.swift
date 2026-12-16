@@ -28,4 +28,8 @@ public enum StorageError: Error, Equatable, Sendable {
   case noSnapshot
   /// A snapshot name must be a bare file name inside the snapshot directory.
   case invalidSnapshotName
+  /// A restore could not hold the replay records it carries over (`cause`), and putting the current state
+  /// back failed too (`rollback`): the live database is the restored snapshot without them. Restore
+  /// `preRestoreSnapshot` before starting the coordinator.
+  indirect case restoreNotRolledBack(cause: StorageError, rollback: StorageError, preRestoreSnapshot: String)
 }

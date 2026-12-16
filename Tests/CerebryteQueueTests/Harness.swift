@@ -2,6 +2,7 @@ import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CerebryteQueue
@@ -12,6 +13,7 @@ struct Harness {
   let database: Database
   let roster: RosterHolder
   let sleeper = ManualSleepClock()
+  let alerts = AlertLog()
   let queue: JobQueue
 
   init(trust: Fleet.Trust = .development, policy: QueuePolicy = QueuePolicy(), roster: RosterHolder? = nil)
@@ -21,7 +23,8 @@ struct Harness {
     database = try inMemoryCoordinatorDatabase()
     self.roster = roster ?? fleet.rosterHolder()
     queue = JobQueue(
-      database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, policy: policy)
+      database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, policy: policy,
+      alerts: alerts.record)
   }
 
   var clock: ManualClock { fleet.clock }
@@ -115,4 +118,13 @@ func expectRejection<T>(
 
 extension JobRecord {
   var reasons: [TransitionReason] { history.map(\.reason) }
+}
+
+/// The alerts a queue raised, in order.
+final class AlertLog: Sendable {
+  private let raised = Mutex<[QueueAlert]>([])
+
+  var all: [QueueAlert] { raised.withLock { $0 } }
+
+  @Sendable func record(_ alert: QueueAlert) { raised.withLock { $0.append(alert) } }
 }

@@ -11,18 +11,21 @@ public enum CoordinatorDatabase {
     name: "coordinator", applicationID: applicationID,
     migrations: SQLiteReplayStore.migrations + queueMigrations, replayHolds: replayHolds)
 
-  /// What a restore must keep spent: every replay record still held, and each job's own (submitter, unique id)
-  /// until its spec expires, in case its replay record is gone.
+  /// What a restore must keep spent: every replay record still held, and the (submitter, unique id) of each
+  /// job whose spec has not expired, in case its replay record is gone.
   @Sendable static func replayHolds(in connection: Connection, at now: Int64) throws -> [ReplayHold] {
     var holds = try SQLiteReplayStore.holds(in: connection, at: now)
     let hasJobs = try connection.row("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jobs'") {
       _ in true
     }
     guard hasJobs == true else { return holds }
-    holds += try connection.rows("SELECT submitter, unique_id, expires_at FROM jobs") { row in
+    holds += try connection.rows(
+      "SELECT submitter, unique_id, expires_at + ?1 FROM jobs WHERE expires_at + ?1 >= ?2",
+      [.integer(SignedObjectVerifier.clockTolerance), .integer(now)]
+    ) { row in
       ReplayHold(
         signer: SignerReference.rosterKey(try row.text(0)).wireEncoding, uniqueID: try row.blob(1),
-        retainUntil: try row.integer(2) + SignedObjectVerifier.clockTolerance)
+        retainUntil: try row.integer(2))
     }
     return holds
   }
@@ -161,6 +164,19 @@ public enum CoordinatorDatabase {
 
         CREATE TRIGGER development_key_acceptances_no_delete BEFORE DELETE ON development_key_acceptances
         BEGIN SELECT RAISE(ABORT, 'development_key_acceptances is append-only'); END;
-        """)
+        """),
+    // Development-key acceptances are kept 14 days (docs/data-lifecycle.md), then pruned. Both this trigger
+    // and the pruning statement read SQLite's clock, so they always agree on the cut-off.
+    Migration(
+      component: "queue", version: 2,
+      sql: """
+        DROP TRIGGER development_key_acceptances_no_delete;
+
+        CREATE INDEX development_key_acceptances_by_time ON development_key_acceptances (at);
+
+        CREATE TRIGGER development_key_acceptances_kept_14_days BEFORE DELETE ON development_key_acceptances
+        WHEN OLD.at >= CAST(strftime('%s', 'now') AS INTEGER) - 1209600
+        BEGIN SELECT RAISE(ABORT, 'development_key_acceptances are kept for 14 days'); END;
+        """),
   ]
 }

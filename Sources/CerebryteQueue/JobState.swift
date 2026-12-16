@@ -12,11 +12,12 @@ public enum JobState: String, Codable, Sendable, CaseIterable {
 
 public enum AttemptState: String, Codable, Sendable, CaseIterable {
   case offered, running, succeeded, failed, cancelled
-  /// Offered, never started: the offer timed out or the node went suspect.
+  /// Offered, never started: the offer timed out, the node went suspect, or the spec expired.
   case abandoned
   /// The worker refused the job before starting it.
   case refused
-  /// The node was lost while it ran.
+  /// The coordinator stopped tracking it: its node was lost, or it ran past its runtime deadline. Its node
+  /// may still report a late result if that left the job `outcome_unknown`.
   case lost
 
   /// At most one live attempt per job.
@@ -46,6 +47,11 @@ public enum TransitionReason: String, Codable, Sendable, CaseIterable {
   case nodeLost = "node_lost"
   case retriesExhausted = "retries_exhausted"
   case expiredBeforeRetry = "expired_before_retry"
+  /// The attempt ran longer than `max_runtime_seconds` plus the runtime grace: an infrastructure failure.
+  case runtimeExceeded = "runtime_exceeded"
+  /// The node ran an attempt the coordinator never acknowledged: a protocol violation, logged on the node.
+  /// For a side-effects job whose offer was held, it is also the job's late start.
+  case startedWithoutAcknowledgement = "started_without_acknowledgement"
   /// The assigned node's result for an outcome-unknown job, arriving after the node was lost.
   case lateResult = "late_result"
   /// Stop instructions the coordinator gave on its own word (docs/spec/job-queue.md, "Fencing"). A fence for
@@ -62,12 +68,15 @@ enum QueueEvent: Equatable {
   case submitterNotActive
   case started
   case startedByHeartbeat
+  /// A held side-effects offer, listed by its node after it lapsed.
+  case startedWithoutAcknowledgement
   /// The offer was never started: `offerTimedOut` or `nodeSuspect`.
   case offerAbandoned(TransitionReason)
   case refused
   /// A worker's result other than `refused`.
   case result(Outcome)
   case nodeLost
+  case runtimeExceeded
   /// The assigned node's result for an attempt lost while running a `side_effects` job.
   case lateResult(Outcome)
 }
@@ -102,6 +111,11 @@ func transition(
     return Transition(to: .cancelled, reason: .cancelledBySubmitter)
   case (.assigned, .started): return Transition(to: .running, reason: .started)
   case (.assigned, .startedByHeartbeat): return Transition(to: .running, reason: .startedByHeartbeat)
+  case (.assigned, .startedWithoutAcknowledgement):
+    return Transition(to: .running, reason: .startedWithoutAcknowledgement)
+  case (.assigned, .nodeLost) where sideEffects:
+    // A held offer: whether its node ran it unacknowledged is unknown.
+    return Transition(to: .outcomeUnknown, reason: .nodeLost)
   case (.assigned, .offerAbandoned(let reason)) where [.offerTimedOut, .nodeSuspect].contains(reason):
     return Transition(to: .queued, reason: reason)
   case (.assigned, .refused): return Transition(to: .queued, reason: .refusedByWorker)
@@ -114,22 +128,30 @@ func transition(
     return Transition(to: sideEffects ? .outcomeUnknown : .cancelled, reason: .cancelledByWorker)
   case (.cancelRequested, .result(.cancelled)):
     return Transition(to: sideEffects ? .outcomeUnknown : .cancelled, reason: .cancelledBySubmitter)
-  case (.running, .result(.infrastructureFailure)), (.running, .nodeLost):
-    let cause: TransitionReason = event == .nodeLost ? .nodeLost : .infrastructureFailure
+  case (.running, .result(.infrastructureFailure)), (.running, .nodeLost), (.running, .runtimeExceeded):
+    let cause = infrastructureCause(of: event)
     if sideEffects { return Transition(to: .outcomeUnknown, reason: cause) }
     switch retry {
     case .allowed: return Transition(to: .queued, reason: cause, countsAsRetry: true)
     case .exhausted: return Transition(to: .failed, reason: .retriesExhausted)
     case .expiresFirst: return Transition(to: .failed, reason: .expiredBeforeRetry)
     }
-  case (.cancelRequested, .result(.infrastructureFailure)), (.cancelRequested, .nodeLost):
+  case (.cancelRequested, .result(.infrastructureFailure)), (.cancelRequested, .nodeLost),
+    (.cancelRequested, .runtimeExceeded):
     // The submitter wanted it stopped: never retried.
-    let cause: TransitionReason = event == .nodeLost ? .nodeLost : .infrastructureFailure
-    return Transition(to: sideEffects ? .outcomeUnknown : .cancelled, reason: cause)
+    return Transition(to: sideEffects ? .outcomeUnknown : .cancelled, reason: infrastructureCause(of: event))
   case (.outcomeUnknown, .lateResult(.succeeded)): return Transition(to: .succeeded, reason: .lateResult)
   case (.outcomeUnknown, .lateResult(.failed)): return Transition(to: .failed, reason: .lateResult)
   case (.outcomeUnknown, .lateResult(.cancelled)): return Transition(to: .cancelled, reason: .lateResult)
   default:
     return nil
+  }
+}
+
+private func infrastructureCause(of event: QueueEvent) -> TransitionReason {
+  switch event {
+  case .nodeLost: .nodeLost
+  case .runtimeExceeded: .runtimeExceeded
+  default: .infrastructureFailure
   }
 }

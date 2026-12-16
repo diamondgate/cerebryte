@@ -52,6 +52,8 @@ enum OpenDatabases {
   private static func fileID(_ path: String) -> FileID? {
     var info = stat()
     guard lstat(path, &info) == 0 else { return nil }
-    return FileID(device: UInt64(info.st_dev), inode: UInt64(info.st_ino))
+    // dev_t is signed on Darwin; the bit pattern is the identity, so it is kept, never range-checked.
+    return FileID(
+      device: UInt64(truncatingIfNeeded: info.st_dev), inode: UInt64(truncatingIfNeeded: info.st_ino))
   }
 }

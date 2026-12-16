@@ -16,6 +16,7 @@ import Testing
   #expect(defaults.waitingClaimsPerNode == 1)
   #expect(defaults.unstartedOffersPerNode == 4)
   #expect(defaults.abandonedOffersBeforeExclusion == 3)
+  #expect(defaults.runtimeGrace == 300)
 }
 
 private func tuned(_ change: (inout QueuePolicy.Tuning) -> Void) throws(QueuePolicyError) -> QueuePolicy {
@@ -35,6 +36,7 @@ private func keyPath(of setting: String) -> WritableKeyPath<QueuePolicy.Tuning, 
   case "offer_timeout": \.offerTimeout
   case "maximum_claim_wait": \.maximumClaimWait
   case "sweep_interval": \.sweepInterval
+  case "runtime_grace": \.runtimeGrace
   default: nil
   }
 }
@@ -44,7 +46,7 @@ private func keyPath(of setting: String) -> WritableKeyPath<QueuePolicy.Tuning, 
   arguments: [
     "waiting_claims_per_node", "unstarted_offers_per_node", "abandoned_offers_before_exclusion",
     "queued_limit",
-    "live_attempt_limit", "offer_timeout", "maximum_claim_wait", "sweep_interval",
+    "live_attempt_limit", "offer_timeout", "maximum_claim_wait", "sweep_interval", "runtime_grace",
   ])
 func everyTunableHasAHardSafetyRange(setting: String) throws {
   let tunable = try #require(keyPath(of: setting))
@@ -61,6 +63,24 @@ func everyTunableHasAHardSafetyRange(setting: String) throws {
 }
 
 @Test(.timeLimit(.minutes(1))) func nodeLivenessThresholdsAreBoundedAndOrdered() throws {
+  // A node is never suspect before missing a heartbeat, nor lost before missing three.
+  let interval = QueuePolicy.heartbeatInterval
+  #expect(interval == 15)
+  #expect(QueuePolicy.safetyRanges["node_suspect_after"] == (2 * interval)...3_600)
+  #expect(QueuePolicy.safetyRanges["node_lost_after"] == (4 * interval)...86_400)
+  #expect(throws: QueuePolicyError.outOfRange(setting: "node_suspect_after", allowed: 30...3_600)) {
+    try tuned { $0.nodeSuspectAfter = 29 }
+  }
+  #expect(throws: QueuePolicyError.outOfRange(setting: "node_lost_after", allowed: 60...86_400)) {
+    try tuned {
+      $0.nodeSuspectAfter = 30
+      $0.nodeLostAfter = 59
+    }
+  }
+  #expect(
+    try tuned {
+      $0.nodeSuspectAfter = 30; $0.nodeLostAfter = 60
+    }.nodeLostAfter == 60)
   #expect(throws: QueuePolicyError.self) { try tuned { $0.nodeSuspectAfter = 0 } }
   #expect(throws: QueuePolicyError.self) { try tuned { $0.nodeLostAfter = 1_000_000 } }
   #expect(throws: QueuePolicyError.lostNotAfterSuspect) {

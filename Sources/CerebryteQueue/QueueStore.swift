@@ -249,13 +249,16 @@ extension Connection {
   }
 
   /// Logs what the coordinator told a node about an attempt that is not its own, once per attempt and reason.
+  /// Logs the event once per (node, job, attempt, reason); true if this call logged it.
+  @discardableResult
   func recordNodeEvent(
     node: String, job: Data, attempt: Int64, reason: TransitionReason, at now: Int64
-  ) throws {
+  ) throws -> Bool {
     try run(
       """
       INSERT OR IGNORE INTO node_events (node_id, job_id, attempt, reason, at) VALUES (?1, ?2, ?3, ?4, ?5)
       """, .text(node), .blob(job), .integer(attempt), .text(reason.rawValue), .integer(now))
+    return changes > 0
   }
 
   /// Logs a signed object accepted under the development key.
@@ -266,6 +269,14 @@ extension Connection {
       """
       INSERT INTO development_key_acceptances (signer, unique_id, object_type, at) VALUES (?1, ?2, ?3, ?4)
       """, .text(signer), .blob(uniqueID), .text(objectType.name), .integer(now))
+  }
+
+  /// Deletes development-key acceptances past their 14 days, by SQLite's clock as the schema requires.
+  func pruneDevelopmentKeyAcceptances() throws {
+    try run(
+      """
+      DELETE FROM development_key_acceptances WHERE at < CAST(strftime('%s', 'now') AS INTEGER) - 1209600
+      """)
   }
 
   // MARK: Attempts
@@ -334,6 +345,28 @@ extension Connection {
         end_reason, result_object
       FROM attempts WHERE node_id = ?1 AND state IN ('offered', 'running')
       """, [.text(node)], attemptRow)
+  }
+
+  /// Lapsed offers of side-effects jobs on `node`: held until the node says whether it ran them.
+  func heldOffers(on node: String, at now: Int64) throws -> [AttemptRow] {
+    try rows(
+      """
+      SELECT a.job_id, a.number, a.node_id, a.claim_unique_id, a.state, a.offered_at, a.offer_expires_at,
+        a.started_at, a.ended_at, a.end_reason, a.result_object
+      FROM attempts a JOIN jobs j ON j.job_id = a.job_id
+      WHERE a.node_id = ?1 AND a.state = 'offered' AND a.offer_expires_at < ?2 AND j.retry_safety = 'side_effects'
+      """, [.text(node), .integer(now)], attemptRow)
+  }
+
+  /// Running attempts past their job's `max_runtime_seconds` plus `grace`.
+  func overdueAttempts(grace: Int64, at now: Int64) throws -> [AttemptRow] {
+    try rows(
+      """
+      SELECT a.job_id, a.number, a.node_id, a.claim_unique_id, a.state, a.offered_at, a.offer_expires_at,
+        a.started_at, a.ended_at, a.end_reason, a.result_object
+      FROM attempts a JOIN jobs j ON j.job_id = a.job_id
+      WHERE a.state = 'running' AND a.started_at + j.max_runtime_seconds + ?1 < ?2
+      """, [.integer(grace), .integer(now)], attemptRow)
   }
 
   func expiredOffers(at now: Int64) throws -> [AttemptRow] {

@@ -87,7 +87,15 @@ struct AuthzGuardTests {
     for op in operations {
       let permission = op.authz?["permission"] as? String ?? ""
       #expect(registry.contains(permission), "\(op.id) names unregistered permission \(permission)")
+      let also = op.authz?["also_requires"] as? [String] ?? []
+      #expect(Set(also).isSubset(of: registry), "\(op.id) also requires unregistered permissions \(also)")
     }
+  }
+
+  /// A heartbeat that lists a standing offer starts it, which is what `node.jobs.run` permits.
+  @Test(.timeLimit(.minutes(1))) func aHeartbeatDeclaresThatItCanStartAnAttempt() throws {
+    let heartbeat = try #require(operations.first { $0.id == "reportHeartbeat" })
+    #expect(heartbeat.authz?["also_requires"] as? [String] == ["node.jobs.run"])
   }
 
   @Test(.timeLimit(.minutes(1))) func onlyAllowlistedOperationsArePublic() {

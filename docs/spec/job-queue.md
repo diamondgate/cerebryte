@@ -16,7 +16,7 @@ The coordinator holds no authority ([architecture.md](../architecture.md)). It v
 
 Every object accepted under a development roster or the development key is also logged, in the same transaction, with its signer, unique id and type.
 
-The coordinator does not evaluate grants yet. It will for the operations where it is the only verifier (claim, start, heartbeat, result and the status reads), which is scheduling-plane control only; job specs and cancels are evaluated by the workers and the vault that act on them. Grant evaluation is tracked in diamondgate/cerebryte#9, and each operation's `x-cerebryte-authz` says what is enforced today ([permissions.md](../permissions.md)).
+The coordinator does not evaluate grants yet. It will for the operations where it is the only verifier (claim, start, heartbeat, result and the status reads), which is scheduling-plane control only; job specs and cancels are evaluated by the workers and the vault that act on them. Grant evaluation is tracked in diamondgate/cerebryte#9, and each operation's `x-cerebryte-authz` says what is enforced today ([permissions.md](../permissions.md)). That issue also checks `node.jobs.run` for a heartbeat that starts an offer, and caps the capacity a node reports at its roster enrollment's caps; until then a node's heartbeat capacity is taken as reported.
 
 Reads (`getJob`, `listJobs`) are not signed individually; they belong to an encrypted session, which identifies the peer. Until sessions exist, reads are refused with `session_required` (HTTP 401).
 
@@ -47,7 +47,7 @@ Every offer of a job to a node is an attempt, numbered from 1 per job. A job has
 | `succeeded`, `failed`, `cancelled` | Ended as the node reported. An `infrastructure_failure` report ends the attempt as `failed`. |
 | `abandoned` | Offered, never started: the offer timed out, the node went suspect, or the spec expired. |
 | `refused` | The node refused the job before starting it. |
-| `lost` | The node was lost while running it. |
+| `lost` | The coordinator stopped tracking it: the node was lost while it ran (or while holding a side-effects offer), or it ran past its [runtime deadline](#runtime-deadline). |
 
 Ended attempts never change, except that a `lost` attempt of an `outcome_unknown` job takes its node's late result once.
 
@@ -55,11 +55,32 @@ Ended attempts never change, except that a `lost` attempt of an `outcome_unknown
 
 A node asks for work with a `job-claim`. The coordinator answers with an offer (the job id, the attempt number, the exact job-spec bytes and the offer's expiry) or HTTP 204 when nothing fits within the claim's wait. The node verifies the job spec itself, then either acknowledges with `attempt-start` and only then starts the job, or reports `refused`.
 
-An offer not started within the offer timeout (60 s) is abandoned and the job requeued. A start that arrives after the offer expired is refused with `offer_expired`; one that arrives after the spec expired is refused with `job_expired` and the job expires. A start for an attempt that is no longer offered is `stale_attempt`.
+**Worker contract.** A worker never runs a job before its `attempt-start` is acknowledged (or, for a standing offer, before a heartbeat listing it is accepted). A worker that runs an attempt the coordinator never acknowledged is in violation: see [Offers that lapse](#offers-that-lapse).
+
+An offer not started within the offer timeout (60 s) lapses. An `idempotent` or `checkpointed` job is abandoned and requeued at once; a `side_effects` job is held (below). A start that arrives after the offer expired is refused with `offer_expired`; one that arrives after the spec expired is refused with `job_expired` and the job expires. A start for an attempt that is no longer offered is `stale_attempt`.
 
 A refusal ends the attempt as `refused`, requeues the job, and records the node: that node is never offered the job again.
 
-A heartbeat that lists an offer the node holds also settles it. While the offer stands, listing it is the start (reason `started_by_heartbeat`). If the offer has lapsed, the job is requeued as for an offer timeout, without a stop instruction. If the spec has expired, the job expires and the attempt is fenced as superseded.
+A heartbeat that lists an offer the node holds also settles it. While the offer stands, listing it is the start (reason `started_by_heartbeat`). If the offer has lapsed, the node ran it unacknowledged (below); an `idempotent` or `checkpointed` job is requeued as for an offer timeout, without a stop instruction. If the spec has expired, the job expires and the attempt is fenced as superseded.
+
+### Offers that lapse
+
+A node that runs a job without acknowledgement could run a `side_effects` job that is then offered again and run twice. So a lapsed `side_effects` offer is not requeued at once; it is held, the job staying `assigned`, until one of:
+
+| What happens first | Then |
+|---|---|
+| The node's next heartbeat does not list it | It never ran: abandoned (`offer_timed_out`) and requeued. The lapse counts toward [exclusion](#limits-on-what-a-node-holds). |
+| The node's next heartbeat lists it | A late start: the violation is recorded, and the job runs and is tracked as normal (`started_without_acknowledgement`). |
+| The node is lost | Nobody can say whether it ran: the attempt is `lost` and the job `outcome_unknown` (`node_lost`), open to a late result. |
+| A start, a refusal, a cancel or spec expiry | As for any offer. |
+
+Going suspect does not release a held offer. `idempotent` and `checkpointed` offers are requeued as soon as they lapse or their node goes suspect.
+
+A heartbeat listing an attempt that was never acknowledged and is no longer a standing offer (a lapsed, abandoned, cancelled or lost offer), and a late result for one, are protocol violations: logged on the node as `started_without_acknowledgement`, once per attempt, and raised as an alert for the operator.
+
+### Runtime deadline
+
+A running attempt is overdue once it has run longer than its job's `max_runtime_seconds` plus the runtime grace (300 s). The sweep then treats it as an infrastructure failure of that attempt (`runtime_exceeded`): the attempt is `lost`, and the job is retried with back-off if `idempotent` or `checkpointed`, `outcome_unknown` if `side_effects` (never re-run), or `cancelled` if a cancel was pending. A node that keeps heartbeating attempts it never finishes therefore cannot hold them, or its share of the live-attempt limit, beyond the deadline. Its attempt is fenced only once a newer attempt exists or the job is terminal; for `outcome_unknown`, its late result still resolves the job.
 
 A node must have sent a heartbeat and be alive to claim (`heartbeat_required`).
 
@@ -70,6 +91,7 @@ A node must have sent a heartbeat and be alive to claim (`heartbeat_required`).
 | Waiting claims per node | 1 | A newer claim replaces the node's oldest waiting one, which ends with HTTP 204. |
 | Unstarted offers per node | 4 | A node holding this many is offered nothing more until it starts or loses one. |
 | Lapsed offers before exclusion | 3 | A node that let this many offers of one job lapse (timed out, or abandoned when it went suspect) is never offered that job again. |
+| Running attempts | the runtime deadline | An attempt past its deadline is taken back ([runtime deadline](#runtime-deadline)). |
 
 ## Transitions
 
@@ -84,6 +106,8 @@ Every change is one row in the job's history, with the time, the states, the att
 | `queued`, `assigned` | cancel | `cancelled` | `cancelled_by_submitter` |
 | `assigned` | started | `running` | `started` |
 | `assigned` | listed by its node in a heartbeat while the offer stands | `running` | `started_by_heartbeat` |
+| `assigned` (`side_effects`, offer held) | listed by its node in a heartbeat after the offer lapsed | `running` | `started_without_acknowledgement` |
+| `assigned` (`side_effects`, offer held) | node lost | `outcome_unknown` | `node_lost` |
 | `assigned` | offer timed out | `queued` | `offer_timed_out` |
 | `assigned` | node suspect | `queued` | `node_suspect` |
 | `assigned` | refused | `queued` | `refused_by_worker` |
@@ -92,8 +116,8 @@ Every change is one row in the job's history, with the time, the states, the att
 | `running`, `cancel_requested` | result `failed` | `failed` | `job_failed` |
 | `running` | result `cancelled` | `cancelled`; `outcome_unknown` if `side_effects` | `cancelled_by_worker` |
 | `cancel_requested` | result `cancelled` | `cancelled`; `outcome_unknown` if `side_effects` | `cancelled_by_submitter` |
-| `running` | result `infrastructure_failure`, or node lost | see below | `infrastructure_failure` or `node_lost` |
-| `cancel_requested` | result `infrastructure_failure`, or node lost | `cancelled`; `outcome_unknown` if `side_effects` | `infrastructure_failure` or `node_lost` |
+| `running` | result `infrastructure_failure`, node lost, or runtime deadline passed | see below | `infrastructure_failure`, `node_lost` or `runtime_exceeded` |
+| `cancel_requested` | result `infrastructure_failure`, node lost, or runtime deadline passed | `cancelled`; `outcome_unknown` if `side_effects` | `infrastructure_failure`, `node_lost` or `runtime_exceeded` |
 | `outcome_unknown` | late result `succeeded`, `failed` or `cancelled` from the node of its lost attempt | that outcome | `late_result` |
 
 An infrastructure failure of a running job:
@@ -146,12 +170,12 @@ Attempts a heartbeat does not list are left alone: their results may still be on
 | State | After | Effect |
 |---|---|---|
 | alive | a heartbeat | May claim. |
-| suspect | 60 s without a heartbeat | Its offers are abandoned and the jobs requeued. Running attempts continue. |
-| lost | 180 s without a heartbeat | Its running attempts are `lost`: an infrastructure failure. |
+| suspect | 60 s without a heartbeat | Its offers are abandoned and the jobs requeued, except `side_effects` offers, which stay [held](#offers-that-lapse). Running attempts continue. |
+| lost | 180 s without a heartbeat | Its running attempts are `lost`: an infrastructure failure. Its held `side_effects` offers are `lost` and their jobs `outcome_unknown`. |
 
 Silence is measured from the later of the last heartbeat and the coordinator's own start, so a coordinator restart does not make every node lost. A heartbeat issued before the last one accepted is `stale_heartbeat`.
 
-The coordinator applies time-based changes (spec expiry, liveness, offer timeouts) every sweep interval, and checks expiry again when a node starts an attempt.
+The coordinator applies time-based changes (spec expiry, liveness, offer timeouts, runtime deadlines, log retention) every sweep interval, and checks expiry again when a node starts an attempt.
 
 ## Repeats and idempotency
 
@@ -182,8 +206,9 @@ Every value below is tunable, each within a hard safety range the engine enforce
 | Offer timeout | 60 s | 10 s to 1 h |
 | Longest claim wait | 25 s | 1 s to 120 s |
 | Sweep interval | 5 s | 1 s to 60 s |
-| Node suspect | 60 s without a heartbeat | 15 s to 1 h |
-| Node lost | 180 s without a heartbeat | 30 s to 24 h, and longer than suspect |
+| Node suspect | 60 s without a heartbeat | 30 s (two heartbeat intervals) to 1 h |
+| Node lost | 180 s without a heartbeat | 60 s (four heartbeat intervals) to 24 h, and longer than suspect |
+| Runtime grace | 300 s past `max_runtime_seconds` | 60 s to 24 h |
 | Queued jobs per submitter | 20 | 1 to 10 000 |
 | Live attempts per submitter | 2 | 1 to 1 000 |
 | Waiting claims per node | 1 | 1 to 16 |
@@ -194,11 +219,13 @@ Fixed values:
 
 | Setting | Value |
 |---|---|
+| Heartbeat interval (workers) | 15 s; the liveness ranges are set from it |
 | Attempts listed per heartbeat | at most 256 |
+| Development-key acceptance log | kept 14 days |
 | HTTP idle timeout | 60 s; a claim held open is not idle |
 | `Retry-After` on HTTP 503 | 5 s |
 | Store busy timeout | 5 s |
 
 ## Storage
 
-The queue lives in `coordinator.sqlite` in the coordinator's state directory, with the replay records of every accepted object, so a restarted coordinator still refuses replays. Restoring a snapshot keeps them: the restore carries every replay record of the database it replaces, and holds each of its jobs' (submitter, unique id) until the spec's expiry plus 120 s, so no object accepted since the snapshot can be accepted again. Two more append-only logs sit beside the job histories: fences of other nodes' attempts, per node, and acceptances under the development key. Jobs are kept; nothing prunes them yet. The schema is applied by numbered migrations, recorded with checksums; before applying any to an existing database, the coordinator takes a snapshot. Operating the state directory is described in [operations.md](../operations.md#coordinator-state).
+The queue lives in `coordinator.sqlite` in the coordinator's state directory, with the replay records of every accepted object, so a restarted coordinator still refuses replays. Restoring a snapshot keeps them: the restore carries every replay record of the database it replaces, and holds each of its jobs' (submitter, unique id) until the spec's expiry plus 120 s, so no object accepted since the snapshot can be accepted again. Two more logs sit beside the append-only job histories: node events (fences of other nodes' attempts and `started_without_acknowledgement` violations), also append-only, and acceptances under the development key, kept 14 days ([data-lifecycle.md](../data-lifecycle.md)) and then pruned by the sweep. The database refuses to delete a development-key acceptance younger than 14 days by its own clock, which the pruning also reads. Jobs are kept; nothing prunes them yet. The schema is applied by numbered migrations, recorded with checksums; before applying any to an existing database, the coordinator takes a snapshot. Operating the state directory is described in [operations.md](../operations.md#coordinator-state).

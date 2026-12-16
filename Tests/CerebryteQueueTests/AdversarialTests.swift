@@ -603,3 +603,51 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
     #expect(try harness.scalar("SELECT count(*) FROM development_key_acceptances") == expected)
   }
 }
+
+// MARK: Running-attempt hoarding (review probe P15, decision N1)
+
+@Test(.timeLimit(.minutes(1))) func aNodeThatStartsJobsAndNeverFinishesLosesThemAfterTheDeadline()
+  async throws
+{
+  let harness = try Harness()
+  // The node starts work and keeps heartbeating it as running, but never reports.
+  let first = try await harness.running(by: Fleet.agent)
+  let second = try await harness.running(by: Fleet.agent)
+  let hoarded = [first, second].map { AttemptReference(jobID: $0.jobID, attempt: $0.attempt) }
+  var elapsed: Int64 = 0
+  while elapsed <= 900 {
+    harness.clock.advance(by: 15)
+    elapsed += 15
+    try await harness.heartbeat(Fleet.mac, running: hoarded)
+    try await harness.heartbeat(Fleet.otherMac)
+    try await harness.queue.sweep()
+  }
+  // Both are back in the queue for others, and the hoarder is told to stop once they are.
+  for offer in [first, second] {
+    #expect(try await harness.job(offer.jobID, for: Fleet.agent).stateReason == .runtimeExceeded)
+  }
+  harness.clock.advance(by: 30)
+  try await harness.heartbeat(Fleet.otherMac)
+  let retaken = [try await harness.claim(Fleet.otherMac), try await harness.claim(Fleet.otherMac)]
+  #expect(retaken.compactMap(\.?.attempt) == [2, 2])
+  #expect(
+    try await harness.heartbeat(Fleet.mac, running: hoarded).map(\.reason) == [.superseded, .superseded])
+}
+
+// MARK: Side-effects double run on a lapsed offer (decision N2)
+
+@Test(.timeLimit(.minutes(1))) func aSideEffectsJobWhoseOfferLapsedIsNeverRunTwice() async throws {
+  let harness = try Harness()
+  var sideEffects = Fleet.defaultSchedule
+  sideEffects.retrySafety = .sideEffects
+  _ = try await harness.submit(schedule: sideEffects)
+  // The node runs the job without acknowledging the offer, which then lapses.
+  let offer = try await harness.offer()
+  try await harness.sweep(after: 61)
+  try await harness.heartbeat(Fleet.otherMac)
+  #expect(try await harness.claim(Fleet.otherMac) == nil)
+  try await harness.heartbeat(Fleet.mac, running: [AttemptReference(jobID: offer.jobID, attempt: 1)])
+  #expect(try await harness.claim(Fleet.otherMac) == nil)
+  #expect(try harness.scalar("SELECT count(*) FROM attempts") == 1)
+  #expect(try await harness.report(offer, .succeeded).state == .succeeded)
+}

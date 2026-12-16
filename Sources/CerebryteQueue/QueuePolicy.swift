@@ -28,6 +28,8 @@ public struct QueuePolicy: Sendable, Equatable {
     public var unstartedOffersPerNode: Int64 = 4
     /// A node that let this many offers of one job lapse is never offered that job again.
     public var abandonedOffersBeforeExclusion: Int64 = 3
+    /// A running attempt is overdue once it has run this long past its job's `max_runtime_seconds`.
+    public var runtimeGrace: Int64 = 300
 
     public init() {}
   }
@@ -47,6 +49,7 @@ public struct QueuePolicy: Sendable, Equatable {
       ("waiting_claims_per_node", tuning.waitingClaimsPerNode),
       ("unstarted_offers_per_node", tuning.unstartedOffersPerNode),
       ("abandoned_offers_before_exclusion", tuning.abandonedOffersBeforeExclusion),
+      ("runtime_grace", tuning.runtimeGrace),
     ] {
       try Self.check(setting, value)
     }
@@ -67,14 +70,20 @@ public struct QueuePolicy: Sendable, Equatable {
     "offer_timeout": 10...3_600,
     "maximum_claim_wait": 1...120,
     "sweep_interval": 1...60,
-    "node_suspect_after": 15...3_600,
-    "node_lost_after": 30...86_400,
+    // Never suspect before a missed heartbeat, nor lost before three.
+    "node_suspect_after": (2 * heartbeatInterval)...3_600,
+    "node_lost_after": (4 * heartbeatInterval)...86_400,
     "queued_limit": 1...10_000,
     "live_attempt_limit": 1...1_000,
     "waiting_claims_per_node": 1...16,
     "unstarted_offers_per_node": 1...64,
     "abandoned_offers_before_exclusion": 1...100,
+    // At least a minute, so a result still in flight is not overtaken by the deadline.
+    "runtime_grace": 60...86_400,
   ]
+
+  /// How often workers send heartbeats (docs/failure-and-retries.md). The liveness ranges are set from it.
+  public static let heartbeatInterval: Int64 = 15
 
   static let maximumRetries = 10
 
