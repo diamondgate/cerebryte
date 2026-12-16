@@ -49,6 +49,21 @@ Wire-format details:
 
 Signature use: each session starts with a signed handshake; reads and streams use session counters; every state-changing or journaled operation is signed individually.
 
+## Design note: signature malleability
+
+**The quirk.** An ECDSA signature is a pair of numbers `(r, s)`. Because of a symmetry in elliptic-curve arithmetic, if `(r, s)` is valid for a message then so is `(r, n − s)`, where `n` is the curve order. Anyone can compute that mirror from a public signature, without the private key. It does not allow forging a signature on a different message or changing a signed message: it is a second valid spelling of the same signature. The two spellings are called *low-S* (`s` in the lower half of the range) and *high-S*.
+
+**Why it has mattered elsewhere.** Bitcoin originally identified a transaction by a hash that included its signature. An attacker could mirror the signature on a pending transaction and rebroadcast it: the payment was identical and valid, but its transaction ID changed, and software that tracked payments by ID could believe a payment had failed and send it again. Bitcoin and Ethereum fixed this by accepting only low-S signatures, so each signature has exactly one valid spelling.
+
+**What Cerebryte does instead.** Cerebryte verifies signatures exactly as RFC 10073 specifies, which accepts both spellings; the RFC's own test vectors include a high-S signature. Requiring low-S would break conformance with the standard, and because the platform signing libraries produce high-S signatures roughly 40% of the time, it would force signers to retry. For keys protected by Touch ID that would mean a second touch on many approvals. Instead, the design removes the condition that made malleability dangerous:
+
+- Every signed object carries a unique id, issued-at and expiry *inside* the signed content. Replay protection and deduplication use that id (or, inside a session, the session counter).
+- Journal chain links, log heads, content addresses and cache keys commit to the signed content, never to signature bytes.
+
+A mirrored or recombined signature therefore verifies, but it carries the same unique id as the original and is rejected as a replay. It changes nothing any part of the system relies on.
+
+**The rule for contributors.** Never use signature bytes as, or hash them into, an identifier of any kind. Tests document that mirrored signatures and recombined halves verify, so a change that starts relying on signature uniqueness has no hidden safety net. If a future feature genuinely needs a unique signature encoding, raise it as a design change; do not add a low-S check to the verifier on its own.
+
 ## Replay and freshness
 
 - Interactive traffic: counters inside the encrypted session.
