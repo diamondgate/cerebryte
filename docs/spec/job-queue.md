@@ -71,7 +71,7 @@ A node whose request to start was in flight as its offer lapsed, or that ran a j
 |---|---|
 | The node's next heartbeat does not list it | It never ran. With a cancel pending, the job is `cancelled` (also when the spec has expired too); with only the expiry pending, `expired`; otherwise, if the offer has lapsed, it is abandoned (`offer_timed_out`) and requeued, the lapse counting toward [exclusion](#limits-on-what-a-node-holds). |
 | The node's next heartbeat lists it, nothing pending | A late start: the reply is `started`, and the job runs and is tracked as normal (`started_by_heartbeat`). No violation is recorded. |
-| The node's next heartbeat lists it, a cancel or the expiry pending | The reply is `stop` (`cancelled` with the signed cancel, which wins if both are pending, or `job_expired`). The job is `cancel_requested` (reason `spec_expired` for the expiry) and the attempt is tracked as `running` from then, so the [runtime deadline](#runtime-deadline) bounds the wait; the node was never told `started`. A `refused` result from the node means it never ran: the job ends `cancelled` or `expired`, whichever was pending. Any other result, or the deadline, follows the [transitions](#transitions) for `cancel_requested`, and any result but `refused` is a violation (below). |
+| The node's next heartbeat lists it, a cancel or the expiry pending | The reply is `stop` (`cancelled` with the signed cancel, which wins if both are pending, or `job_expired`). The job is `cancel_requested` (reason `spec_expired` for the expiry) and the attempt is tracked as `running` from then, so the [runtime deadline](#runtime-deadline) bounds the wait; the node was never told `started`. A `refused` result from the node means it never ran: the job ends `cancelled` or `expired`, whichever was pending. A cancel that arrives after a `job_expired` stop is kept and wins: the next heartbeat carries it as `stop` (`cancelled`), and a refusal then ends the job `cancelled`. A start request is never acknowledged now: it is refused as `stale_attempt`, and since it shows the node never ran the attempt, the job ends `cancelled` or `expired`. Any other result, or the deadline, follows the [transitions](#transitions) for `cancel_requested`, and any result but `refused` is a violation (below). |
 | A start, with a cancel pending | Refused as `stale_attempt`; it never ran, so the job is `cancelled`. |
 | A refusal, with a cancel pending | The job is `cancelled`, not requeued. |
 | A start or a refusal otherwise | As for any offer: a start after the spec expired is refused with `job_expired` and the job expires. |
@@ -112,9 +112,10 @@ Every change is one row in the job's history, with the time, the states, the att
 | `assigned` (`side_effects`, offer held) | listed by its node in a heartbeat after the offer lapsed | `running` | `started_by_heartbeat` |
 | `assigned` (`side_effects`, offer held) | node lost | `outcome_unknown` | `node_lost` |
 | `assigned` (`side_effects`, offer held) | cancel | `cancel_requested` | `cancel_requested` |
+| `cancel_requested` (`side_effects`, stopped after the spec expired) | cancel | `cancel_requested`, now holding the cancel | `cancel_requested` |
 | `assigned` (`side_effects`, offer held) | listed by its node in a heartbeat after the spec expired | `cancel_requested` | `spec_expired` |
 | `cancel_requested` (`side_effects`, offer held or stopped) | its node never ran it: not listed in its next heartbeat, a start, or a refusal, with a cancel pending | `cancelled` | `cancelled_by_submitter` |
-| `cancel_requested` (`side_effects`, stopped after the spec expired) | refused by its node | `expired` | `spec_expired` |
+| `cancel_requested` (`side_effects`, stopped after the spec expired) | a start or a refusal from its node | `expired` | `spec_expired` |
 | `assigned` | offer timed out | `queued` | `offer_timed_out` |
 | `assigned` | node suspect | `queued` | `node_suspect` |
 | `assigned` | refused | `queued` | `refused_by_worker` |
@@ -202,7 +203,7 @@ A signed object is accepted once. Sending the same object again, or a copy with 
 | Object | A repeat |
 |---|---|
 | `job-spec` | Returns the existing job (HTTP 200 instead of 201). The same signer and unique id with different content is `conflicting_resubmission`. |
-| `job-cancel` | Returns the job, if it is cancelled or `cancel_requested`. Cancelling an already cancelled job with a new object also returns it. |
+| `job-cancel` | Returns the job, if it is cancelled or `cancel_requested` with a cancel already held. Cancelling an already cancelled job with a new object also returns it. A job `cancel_requested` only because its spec expired while held takes the new cancel ([Offers that lapse](#offers-that-lapse)). |
 | `job-claim` | Returns the same offer while it stands. |
 | `attempt-start` | Returns the job while the attempt is running. |
 | `attempt-result` | Returns the job, if it is the result already recorded. |

@@ -139,6 +139,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
 @Test(.timeLimit(.minutes(1))) func aHeldOffersCancelAndExpiryWaitForItsNode() {
   let held: [(JobState, QueueEvent, Transition)] = [
     (.assigned, .cancelWhileHeld, Transition(to: .cancelRequested, reason: .cancelRequested)),
+    (.cancelRequested, .cancelWhileHeld, Transition(to: .cancelRequested, reason: .cancelRequested)),
     (.assigned, .stoppedAfterExpiry, Transition(to: .cancelRequested, reason: .specExpired)),
     (.cancelRequested, .neverRanCancelled, Transition(to: .cancelled, reason: .cancelledBySubmitter)),
     (.cancelRequested, .neverRanExpired, Transition(to: .expired, reason: .specExpired)),

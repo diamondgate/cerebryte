@@ -129,7 +129,8 @@ public actor JobQueue {
   private func cancel(_ request: CheckedRequest<CancelBody>) throws(QueueRejection) -> JobRecord {
     let job = try ownJob(request.body.jobID, submitter: request.signer.id)
     if request.isRepeat { return try repeatedCancel(request, of: job) }
-    if job.state == .cancelled || job.state == .cancelRequested {
+    // A job stopped for its spec's expiry holds no cancel yet; this one is kept, and wins.
+    if job.state == .cancelled || (job.state == .cancelRequested && job.cancelObject != nil) {
       return try read { try record(job, in: $0) }
     }
     guard !job.state.isTerminal, job.state != .outcomeUnknown else { throw .alreadyTerminal }
@@ -143,8 +144,8 @@ public actor JobQueue {
       if var live = try connection.liveAttempt(of: job.id) {
         attemptNumber = live.number
         node = live.nodeID
-        if try isHeld(live, of: job, at: now, in: connection) {
-          // Its node may have it in hand: the cancel waits for the node's next heartbeat.
+        if try job.state == .cancelRequested || isHeld(live, of: job, at: now, in: connection) {
+          // Its node may have it in hand: the cancel waits for the node.
           event = .cancelWhileHeld
         } else if live.state == .offered {
           try end(&live, as: .cancelled, reason: .cancelledBySubmitter, at: now, in: connection)
@@ -333,23 +334,30 @@ public actor JobQueue {
 
   private func start(_ request: CheckedRequest<AttemptReference>) throws(QueueRejection) -> JobRecord {
     let (job, attempt) = try nodeAttempt(request.body, node: request.signer.id)
-    if attempt.state == .running { return try read { try record(job, in: $0) } }
+    // Only a start its node was told of is acknowledged again: a held offer told to stop never was.
+    if attempt.state == .running, try read({ try $0.wasToldStarted(job: job.id, attempt: attempt.number) }) {
+      return try read { try record(job, in: $0) }
+    }
     guard !request.isRepeat else { throw .object(.replayed) }
-    guard attempt.state == .offered else { throw .staleAttempt }
     let now = self.now
-    if job.state == .cancelRequested {
-      // A held offer with a cancel pending: asking to start shows the node never ran it.
+    if job.state == .cancelRequested, [.offered, .running].contains(attempt.state) {
+      // A held offer with a cancel or the spec's expiry pending, perhaps already told to stop: asking to start
+      // shows the node never ran it.
       try write { connection in
         var job = job
         var attempt = attempt
-        try end(&attempt, as: .cancelled, reason: .cancelledBySubmitter, at: now, in: connection)
+        let cancelled = job.cancelObject != nil
+        try end(
+          &attempt, as: cancelled ? .cancelled : .abandoned,
+          reason: cancelled ? .cancelledBySubmitter : .specExpired, at: now, in: connection)
         try applyExpected(
-          .neverRanCancelled, to: &job, attempt: attempt.number, node: attempt.nodeID, at: now, in: connection
-        )
+          cancelled ? .neverRanCancelled : .neverRanExpired, to: &job, attempt: attempt.number,
+          node: attempt.nodeID, at: now, in: connection)
       }
       wakeWaiters()
       throw .staleAttempt
     }
+    guard attempt.state == .offered else { throw .staleAttempt }
     if now > job.expiresAt {
       try write { connection in
         var job = job

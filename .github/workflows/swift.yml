@@ -68,29 +68,48 @@ jobs:
     needs: changes
     if: needs.changes.outputs.swift == 'true'
     runs-on: ubuntu-24.04-arm
-    container: swift:6.2-noble
     # Runs take 2-3 minutes warm; a cold build of the server dependencies takes longer.
     timeout-minutes: 20
+    env:
+      # swift:6.2-noble, pinned to its multi-arch index digest. The image is pulled in a step rather than as
+      # the job's `container:`, whose pull cannot be retried when the registry fails or rate-limits.
+      SWIFT_IMAGE: swift:6.2-noble@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: swift --version
-      # The coordinator storage links the system SQLite (CSQLite) and needs its development headers.
-      - name: Install SQLite headers (retried on transient failure)
-        run: |
-          for i in 1 2 3; do
-            apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev && exit 0
-            sleep $((i * 15))
-          done
-          exit 1
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
           key: linux-build-${{ hashFiles('Package.resolved') }}
           restore-keys: linux-build-
+      - name: Pull the Swift image (retried with backoff on transient failure)
+        run: |
+          delay=15
+          for i in 1 2 3 4 5; do
+            docker pull "$SWIFT_IMAGE" && exit 0
+            if [ "$i" -lt 5 ]; then sleep "$delay"; delay=$((delay * 2)); fi
+          done
+          exit 1
+      - name: Start the Swift container
+        run: >-
+          docker run --detach --name swift
+          --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$GITHUB_WORKSPACE"
+          "$SWIFT_IMAGE" sleep infinity
+      - run: docker exec swift swift --version
+      # The coordinator storage links the system SQLite (CSQLite) and needs its development headers.
+      - name: Install SQLite headers (retried on transient failure)
+        run: |
+          docker exec swift bash -c '
+            for i in 1 2 3; do
+              apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev && exit 0
+              sleep $((i * 15))
+            done
+            exit 1'
       - name: Resolve dependencies (retried on transient failure)
-        run: for i in 1 2 3; do swift package resolve && exit 0; sleep $((i * 15)); done; exit 1
+        run: >-
+          docker exec swift bash -c
+          'for i in 1 2 3; do swift package resolve && exit 0; sleep $((i * 15)); done; exit 1'
       # Package.swift only declares the Linux-portable targets on Linux.
       - name: Build
-        run: swift build
+        run: docker exec swift swift build
       - name: Test
-        run: swift test
+        run: docker exec swift swift test

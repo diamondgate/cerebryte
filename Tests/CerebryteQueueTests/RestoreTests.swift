@@ -34,7 +34,9 @@ private func stateDirectoryAfterRunning(
 }
 
 /// Restores the newest snapshot and reopens the queue on it.
-private func restoring(_ directory: TemporaryDirectory, fleet: Fleet) throws -> (Database, JobQueue) {
+private func restoring(
+  _ directory: TemporaryDirectory, fleet: Fleet, alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in }
+) throws -> (Database, JobQueue) {
   fleet.clock.advance(by: 10)
   let result = try Snapshots.restore(
     CoordinatorDatabase.kind, in: directory.path, snapshot: nil, at: fleet.clock.unixSeconds)
@@ -44,7 +46,8 @@ private func restoring(_ directory: TemporaryDirectory, fleet: Fleet) throws -> 
   let database = try StateDatabase.open(
     CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
   let queue = JobQueue(
-    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+    alerts: alerts)
   return (database, queue)
 }
 
@@ -97,4 +100,43 @@ private func resubmitAfterRestoring(_ spec: Data, in directory: TemporaryDirecto
         try $0.integer(0)
       }
     } == 0)
+}
+
+/// A restore forgets the starts acknowledged after its snapshot (docs/operations.md, "Coordinator state").
+@Test(.timeLimit(.minutes(1))) func aResultForAStartTheRestoreForgotIsRefusedAndRaisesAViolation()
+  async throws
+{
+  let fleet = try Fleet()
+  let directory = try TemporaryDirectory()
+  let firstRelease = DatabaseKind(
+    name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations.prefix(1))
+  let offer: Offer
+  do {
+    let database = try StateDatabase.open(firstRelease, in: directory.path, at: fleet.clock.unixSeconds)
+    let queue = JobQueue(
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    _ = try await queue.submit(try fleet.jobSpec())
+    _ = try await queue.heartbeat(try fleet.heartbeat())
+    guard case .offer(let offered) = try await queue.claim(try fleet.claim()) else {
+      throw HarnessError.noOffer
+    }
+    offer = offered
+  }
+  // Upgrading snapshots the database with the offer standing; the start comes after the snapshot.
+  fleet.clock.advance(by: 1)
+  do {
+    let database = try StateDatabase.open(
+      CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
+    let queue = JobQueue(
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    _ = try await queue.start(try fleet.start(offer.jobID, attempt: 1), jobID: offer.jobID, attempt: 1)
+  }
+  let alerts = AlertLog()
+  let (_, queue) = try restoring(directory, fleet: fleet, alerts: alerts.record)
+  await expectRejection(.outcomeNotAllowed) {
+    try await queue.report(
+      try fleet.result(offer.jobID, attempt: 1, outcome: .succeeded), jobID: offer.jobID, attempt: 1)
+  }
+  #expect(alerts.all == [.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
 }

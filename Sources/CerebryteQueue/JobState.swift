@@ -78,7 +78,8 @@ enum QueueEvent: Equatable {
   case runtimeExceeded
   /// The assigned node's result for an attempt lost while running a `side_effects` job.
   case lateResult(Outcome)
-  /// A cancel while the job's offer is held: it waits for the node's next heartbeat.
+  /// A cancel while the job's offer is held, or after its node was told to stop it for the spec's expiry: it
+  /// waits for the node, and wins over the expiry.
   case cancelWhileHeld
   /// The node listed its held offer after the spec expired: told to stop, the job waits for its answer.
   case stoppedAfterExpiry
@@ -126,7 +127,8 @@ func transition(
     return Transition(to: .queued, reason: reason)
   case (.assigned, .refused): return Transition(to: .queued, reason: .refusedByWorker)
   // A held side-effects offer gets no definite outcome until its node answers (docs/spec/job-queue.md).
-  case (.assigned, .cancelWhileHeld) where sideEffects:
+  case (.assigned, .cancelWhileHeld) where sideEffects,
+    (.cancelRequested, .cancelWhileHeld) where sideEffects:
     return Transition(to: .cancelRequested, reason: .cancelRequested)
   case (.assigned, .stoppedAfterExpiry) where sideEffects:
     return Transition(to: .cancelRequested, reason: .specExpired)

@@ -441,3 +441,79 @@ func aStandingOfferHeldWhileItsNodeIsSuspectWaitsOutItsExpiry(listed: Bool) asyn
     #expect(job.state == .expired)
   }
 }
+
+// MARK: Requests for a held offer already told to stop
+
+/// A held offer listed with a cancel (`true`) or the spec's expiry (`false`) pending: told to stop, never to
+/// start.
+private func stoppedHeldOffer(in harness: Harness, cancelled: Bool) async throws -> Offer {
+  let offer: Offer
+  if cancelled {
+    offer = try await heldOffer(in: harness)
+    try await cancel(offer, in: harness)
+  } else {
+    offer = try await heldOfferPastItsExpiry(in: harness)
+  }
+  let replies = try await harness.heartbeat(Fleet.mac, running: [reference(offer)])
+  guard case .stop = replies.first?.status else {
+    Issue.record("expected a stop, got \(replies)")
+    return offer
+  }
+  return offer
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(cancelled: Bool) async throws {
+  let harness = try Harness()
+  let offer = try await stoppedHeldOffer(in: harness, cancelled: cancelled)
+  // A start in flight, or late: it was never told `started`, so it must not be now.
+  await expectRejection(.staleAttempt) { try await harness.start(offer) }
+  let job = try await harness.job(offer.jobID)
+  #expect(job.state == (cancelled ? .cancelled : .expired))
+  #expect(job.attempts.map(\.state) == [cancelled ? .cancelled : .abandoned])
+  #expect(harness.alerts.all.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRepeatedStartOfARunningAttemptIsStillAcknowledged() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit(schedule: sideEffects)
+  let offer = try await harness.offer()
+  let start = try harness.fleet.start(offer.jobID, attempt: offer.attempt)
+  #expect(try await harness.queue.start(start, jobID: offer.jobID, attempt: 1).state == .running)
+  #expect(try await harness.queue.start(start, jobID: offer.jobID, attempt: 1).state == .running)
+  _ = try await harness.queue.cancel(try harness.fleet.cancel(offer.jobID), jobID: offer.jobID)
+  #expect(try await harness.queue.start(start, jobID: offer.jobID, attempt: 1).state == .cancelRequested)
+}
+
+@Test(.timeLimit(.minutes(1))) func aCancelAfterAnExpiryStopIsKeptAndWins() async throws {
+  let harness = try Harness()
+  let offer = try await stoppedHeldOffer(in: harness, cancelled: false)
+  let (cancelObject, requested) = try await cancel(offer, in: harness)
+  #expect(requested.state == .cancelRequested)
+  #expect(requested.stateReason == .cancelRequested)
+  // The next heartbeat carries the cancel, and the node's refusal ends the job as cancelled.
+  #expect(
+    try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [
+      .stop(.cancelled, cancelObject: cancelObject)
+    ])
+  #expect(try await harness.report(offer, .refused).state == .cancelled)
+}
+
+@Test(.timeLimit(.minutes(1))) func aCancelBeforeTheExpiryStopIsTheOneSent() async throws {
+  let harness = try Harness()
+  let offer = try await heldOffer(in: harness, lifetime: 120)
+  let (cancelObject, _) = try await cancel(offer, in: harness)
+  try await harness.sweep(after: 60)
+  #expect(
+    try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [
+      .stop(.cancelled, cancelObject: cancelObject)
+    ])
+  // A second cancel changes nothing.
+  let (_, again) = try await cancel(offer, in: harness)
+  #expect(again.state == .cancelRequested)
+  #expect(
+    try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [
+      .stop(.cancelled, cancelObject: cancelObject)
+    ])
+  #expect(try await harness.report(offer, .refused).state == .cancelled)
+}
