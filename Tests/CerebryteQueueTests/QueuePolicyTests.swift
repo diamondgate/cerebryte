@@ -47,16 +47,16 @@ private func keyPath(of setting: String) -> WritableKeyPath<QueuePolicy.Tuning, 
     "live_attempt_limit", "offer_timeout", "maximum_claim_wait", "sweep_interval",
   ])
 func everyTunableHasAHardSafetyRange(setting: String) throws {
-  let keyPath = try #require(keyPath(of: setting))
+  let tunable = try #require(keyPath(of: setting))
   let range = try #require(QueuePolicy.safetyRanges[setting])
   #expect(range.lowerBound >= 1)
-  #expect(try tuned { $0[keyPath: keyPath] = range.lowerBound }[dynamicMember: keyPath] == range.lowerBound)
-  #expect(try tuned { $0[keyPath: keyPath] = range.upperBound }[dynamicMember: keyPath] == range.upperBound)
+  #expect(try tuned { $0[keyPath: tunable] = range.lowerBound }[dynamicMember: tunable] == range.lowerBound)
+  #expect(try tuned { $0[keyPath: tunable] = range.upperBound }[dynamicMember: tunable] == range.upperBound)
   #expect(throws: QueuePolicyError.outOfRange(setting: setting, allowed: range)) {
-    try tuned { $0[keyPath: keyPath] = range.lowerBound - 1 }
+    try tuned { $0[keyPath: tunable] = range.lowerBound - 1 }
   }
   #expect(throws: QueuePolicyError.outOfRange(setting: setting, allowed: range)) {
-    try tuned { $0[keyPath: keyPath] = range.upperBound + 1 }
+    try tuned { $0[keyPath: tunable] = range.upperBound + 1 }
   }
 }
 
