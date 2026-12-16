@@ -51,10 +51,21 @@ extension Components.Schemas.Job {
   }
 }
 
-extension Components.Schemas.StopInstruction {
-  init(_ stop: StopInstruction) throws(APIProblem) {
+extension Components.Schemas.AttemptReply {
+  init(_ reply: AttemptReply) throws(APIProblem) {
+    let status: Components.Schemas.AttemptStatus
+    var reason: Components.Schemas.StopReason?
+    var cancelObject: Base64EncodedData?
+    switch reply.status {
+    case .started: status = .started
+    case .withdrawn: status = .withdrawn
+    case .stop(let stopReason, let cancel):
+      status = .stop
+      reason = try outgoing(stopReason)
+      cancelObject = cancel.map { Base64EncodedData($0) }
+    }
     self.init(
-      job_id: stop.jobID, attempt: stop.attempt, reason: try outgoing(stop.reason),
-      cancel_object: stop.cancelObject.map { Base64EncodedData($0) })
+      job_id: reply.jobID, attempt: reply.attempt, status: status, reason: reason, cancel_object: cancelObject
+    )
   }
 }

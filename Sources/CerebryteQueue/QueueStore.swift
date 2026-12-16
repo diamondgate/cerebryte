@@ -248,8 +248,8 @@ extension Connection {
     ) { _ in true } ?? false
   }
 
-  /// Logs what the coordinator told a node about an attempt that is not its own, once per attempt and reason.
-  /// Logs the event once per (node, job, attempt, reason); true if this call logged it.
+  /// Logs a node event: a stop for an attempt that is not the node's own, or the protocol violation of running
+  /// an attempt never acknowledged. Once per (node, job, attempt, reason); true if this call logged it.
   @discardableResult
   func recordNodeEvent(
     node: String, job: Data, attempt: Int64, reason: TransitionReason, at now: Int64

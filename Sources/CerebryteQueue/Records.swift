@@ -78,12 +78,22 @@ public enum StopReason: String, Sendable, CaseIterable {
   case cancelled
 }
 
-/// An attempt a heartbeat listed that its node must stop.
-public struct StopInstruction: Equatable, Sendable {
+/// What a node may do with an attempt its heartbeat listed. A worker runs an attempt only once told `started`,
+/// by `startAttempt` or here.
+public enum AttemptStatus: Equatable, Sendable {
+  /// Run it: started by this heartbeat, or already running.
+  case started
+  /// Never started, and no longer offered: the offer lapsed, was superseded or was cancelled. Do not run it.
+  case withdrawn
+  /// Stop it. For `cancelled`, the submitter's signed cancel, for the worker to verify.
+  case stop(StopReason, cancelObject: Data?)
+}
+
+/// The coordinator's answer about one attempt a heartbeat listed.
+public struct AttemptReply: Equatable, Sendable {
   public let jobID: String
   public let attempt: Int64
-  public let reason: StopReason
-  public let cancelObject: Data?
+  public let status: AttemptStatus
 }
 
 public struct JobPage: Equatable, Sendable {
@@ -121,6 +131,6 @@ extension Data {
 /// Something the operator is to be alerted to. Raised once per occurrence, after the change is stored;
 /// metrics and alerting consume them (docs/spec/job-queue.md, "Offers that lapse").
 public enum QueueAlert: Equatable, Sendable {
-  /// The node ran an attempt the coordinator never acknowledged, against the worker contract.
+  /// The node reported a result for an attempt it was never told `started`, against the worker contract.
   case startedWithoutAcknowledgement(node: String, jobID: String, attempt: Int64)
 }

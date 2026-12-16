@@ -5,7 +5,8 @@ import Testing
 
 @testable import CerebryteQueue
 
-// Offer hoarding (decision D): limits on what one node can hold without doing the work.
+// Offer hoarding: limits on what one node can hold without doing the work (docs/spec/job-queue.md, "Limits on
+// what a node holds").
 
 private func tuned(_ change: (inout QueuePolicy.Tuning) -> Void) throws -> QueuePolicy {
   var tuning = QueuePolicy.Tuning()

@@ -16,12 +16,12 @@ private let sideEffects: Schedule = {
 }()
 
 /// Moves time on in heartbeat-sized steps, `node` reporting `running` at each step before the sweep, as a live
-/// node does. Returns the stop instructions of the last heartbeat.
+/// node does. Returns the replies to the last heartbeat.
 @discardableResult
 private func elapse(
   _ seconds: Int64, in harness: Harness, node: String = Fleet.mac, running: [AttemptReference] = []
-) async throws -> [StopInstruction] {
-  var stops: [StopInstruction] = []
+) async throws -> [AttemptReply] {
+  var stops: [AttemptReply] = []
   var left = seconds
   while left > 0 {
     let step = min(left, QueuePolicy.heartbeatInterval)
@@ -33,7 +33,7 @@ private func elapse(
   return stops
 }
 
-// MARK: Runtime deadline (N1)
+// MARK: Runtime deadline (docs/spec/job-queue.md, "Runtime deadline")
 
 @Test(.timeLimit(.minutes(1))) func anAttemptPastItsRuntimeAndGraceIsAnInfrastructureFailure() async throws {
   let harness = try Harness()
@@ -74,7 +74,7 @@ private func elapse(
   // Never run again, and its attempt is never stopped.
   try await harness.heartbeat(Fleet.otherMac)
   #expect(try await harness.claim(Fleet.otherMac) == nil)
-  #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).isEmpty)
+  #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [.started])
   // The node may still report what happened.
   let resolved = try await harness.report(offer, .succeeded)
   #expect(resolved.state == .succeeded)
@@ -86,13 +86,13 @@ private func elapse(
   let offer = try await harness.running()
   try await elapse(901, in: harness, running: [reference(offer)])
   // Requeued, back-off pending, no newer attempt: the node is not told to stop.
-  #expect(try await elapse(15, in: harness, running: [reference(offer)]).isEmpty)
+  #expect(try await elapse(15, in: harness, running: [reference(offer)]).statuses == [.started])
   try await elapse(15, in: harness, node: Fleet.otherMac)
   let newer = try #require(try await harness.claim(Fleet.otherMac))
   #expect(newer.attempt == 2)
   #expect(
     try await harness.heartbeat(Fleet.mac, running: [reference(offer)])
-      == [StopInstruction(jobID: offer.jobID, attempt: 1, reason: .superseded, cancelObject: nil)])
+      == [AttemptReply(jobID: offer.jobID, attempt: 1, status: .stop(.superseded, cancelObject: nil))])
 }
 
 @Test(.timeLimit(.minutes(1))) func aCancelledJobThatOverrunsIsCancelledNotRetried() async throws {
@@ -105,7 +105,7 @@ private func elapse(
   #expect(job.stateReason == .runtimeExceeded)
 }
 
-// MARK: Offers that lapse (N2)
+// MARK: Offers that lapse (docs/spec/job-queue.md, "Offers that lapse")
 
 @Test(.timeLimit(.minutes(1))) func anIdempotentOfferIsRequeuedAsSoonAsItLapses() async throws {
   let harness = try Harness()
@@ -134,29 +134,23 @@ private func elapse(
   #expect(harness.alerts.all.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeldOfferListedInAHeartbeatWasStartedWithoutAcknowledgement()
-  async throws
-{
+@Test(.timeLimit(.minutes(1))) func aHeldOfferListedInAHeartbeatIsALateStart() async throws {
   let harness = try Harness()
   _ = try await harness.submit(schedule: sideEffects)
   let offer = try await harness.offer()
   try await harness.sweep(after: 61)
-  #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).isEmpty)
+  #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [.started])
   let job = try await harness.job(offer.jobID)
   #expect(job.state == .running)
-  #expect(job.stateReason == .startedWithoutAcknowledgement)
+  #expect(job.stateReason == .startedByHeartbeat)
   #expect(job.attempts.map(\.state) == [.running])
-  let violation = QueueAlert.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)
-  #expect(harness.alerts.all == [violation])
-  #expect(
-    try harness.scalar(
-      "SELECT count(*) FROM node_events WHERE node_id = 'mac-1' AND reason = 'started_without_acknowledgement'"
-    )
-      == 1)
-  // Tracked as normal from here; the violation is recorded once.
-  #expect(try await elapse(15, in: harness, running: [reference(offer)]).isEmpty)
-  #expect(harness.alerts.all == [violation])
+  // Listing it asked to start it: no violation.
+  #expect(harness.alerts.all.isEmpty)
+  #expect(try harness.scalar("SELECT count(*) FROM node_events") == 0)
+  // Tracked as normal from here.
+  #expect(try await elapse(15, in: harness, running: [reference(offer)]).statuses == [.started])
   #expect(try await harness.report(offer, .succeeded).state == .succeeded)
+  #expect(harness.alerts.all.isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1))) func aHeldOffersNodeLostFirstLeavesTheJobOutcomeUnknown() async throws {
@@ -190,16 +184,49 @@ private func elapse(
   #expect(try await harness.job(requeued.jobID).state == .queued)
 }
 
-@Test(.timeLimit(.minutes(1)))
-func aLapsedIdempotentOfferListedInAHeartbeatIsRequeuedAndRecordedAsAViolation()
-  async throws
-{
+// MARK: Results for attempts never started (docs/spec/job-queue.md, "Offers that lapse")
+
+private func violations(in harness: Harness) throws -> Int64 {
+  try harness.scalar("SELECT count(*) FROM node_events WHERE reason = 'started_without_acknowledgement'")
+}
+
+@Test(.timeLimit(.minutes(1))) func aResultForAnOfferNeverStartedIsAViolationAndRefused() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit()
+  let offer = try await harness.offer()
+  await expectRejection(.outcomeNotAllowed) { try await harness.report(offer, .succeeded) }
+  let violation = QueueAlert.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)
+  #expect(harness.alerts.all == [violation])
+  #expect(try violations(in: harness) == 1)
+  // Logged and raised once per attempt.
+  await expectRejection(.outcomeNotAllowed) { try await harness.report(offer, .failed) }
+  #expect(harness.alerts.all == [violation])
+  #expect(try await harness.job(offer.jobID).state == .assigned)
+}
+
+@Test(.timeLimit(.minutes(1))) func aResultForAWithdrawnOfferIsAViolationAndStale() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
   harness.clock.advance(by: 61)
-  #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).isEmpty)
-  #expect(try await harness.job(offer.jobID).state == .queued)
+  #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [.withdrawn])
+  #expect(harness.alerts.all.isEmpty)
+  await expectRejection(.staleAttempt) { try await harness.report(offer, .succeeded) }
   #expect(
     harness.alerts.all == [.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
+  #expect(try violations(in: harness) == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRefusalOrAStartedAttemptsResultIsNoViolation() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit()
+  let refusedLate = try await harness.offer()
+  try await harness.sweep(after: 61)
+  await expectRejection(.staleAttempt) { try await harness.report(refusedLate, .refused) }
+  let refused = try await harness.offer()
+  try await harness.report(refused, .refused)
+  let started = try await harness.running(on: Fleet.otherMac)
+  try await harness.report(started, .succeeded, by: Fleet.otherMac)
+  #expect(harness.alerts.all.isEmpty)
+  #expect(try violations(in: harness) == 0)
 }

@@ -31,7 +31,8 @@ public enum TransitionReason: String, Codable, Sendable, CaseIterable {
   /// As `submitted`, under a development roster; recorded on every such acceptance.
   case submittedUnderDevelopmentKey = "submitted_under_development_key"
   case offered, started
-  /// The node listed an offer it held in a heartbeat while the offer stood: that is its start.
+  /// The node listed an offer in a heartbeat, asking to start it, and was told `started`: while the offer
+  /// stood, or late for a held side-effects offer.
   case startedByHeartbeat = "started_by_heartbeat"
   case specExpired = "spec_expired"
   case cancelledBySubmitter = "cancelled_by_submitter"
@@ -49,8 +50,8 @@ public enum TransitionReason: String, Codable, Sendable, CaseIterable {
   case expiredBeforeRetry = "expired_before_retry"
   /// The attempt ran longer than `max_runtime_seconds` plus the runtime grace: an infrastructure failure.
   case runtimeExceeded = "runtime_exceeded"
-  /// The node ran an attempt the coordinator never acknowledged: a protocol violation, logged on the node.
-  /// For a side-effects job whose offer was held, it is also the job's late start.
+  /// The node reported a result for an attempt it was never told `started`: a protocol violation, logged on
+  /// the node, never in the job's history.
   case startedWithoutAcknowledgement = "started_without_acknowledgement"
   /// The assigned node's result for an outcome-unknown job, arriving after the node was lost.
   case lateResult = "late_result"
@@ -68,8 +69,6 @@ enum QueueEvent: Equatable {
   case submitterNotActive
   case started
   case startedByHeartbeat
-  /// A held side-effects offer, listed by its node after it lapsed.
-  case startedWithoutAcknowledgement
   /// The offer was never started: `offerTimedOut` or `nodeSuspect`.
   case offerAbandoned(TransitionReason)
   case refused
@@ -111,8 +110,6 @@ func transition(
     return Transition(to: .cancelled, reason: .cancelledBySubmitter)
   case (.assigned, .started): return Transition(to: .running, reason: .started)
   case (.assigned, .startedByHeartbeat): return Transition(to: .running, reason: .startedByHeartbeat)
-  case (.assigned, .startedWithoutAcknowledgement):
-    return Transition(to: .running, reason: .startedWithoutAcknowledgement)
   case (.assigned, .nodeLost) where sideEffects:
     // A held offer: whether its node ran it unacknowledged is unknown.
     return Transition(to: .outcomeUnknown, reason: .nodeLost)

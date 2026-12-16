@@ -16,18 +16,21 @@ private let sideEffects: Schedule = {
   return schedule
 }()
 
-// MARK: What is fenced (decision A)
+// MARK: What is fenced (docs/spec/job-queue.md, "Fencing")
 
 @Test(.timeLimit(.minutes(1))) func anotherNodesAttemptIsFencedAndLoggedOnTheNodeNotTheJob() async throws {
   let harness = try Harness()
   let mine = try await harness.running(on: Fleet.mac)
   let theirs = try await harness.running(on: Fleet.otherMac, by: Fleet.agent)
   let unknown = AttemptReference(jobID: String(repeating: "0", count: 64), attempt: 1)
-  let stops = try await harness.heartbeat(Fleet.mac, running: [reference(mine), reference(theirs), unknown])
+  let replies = try await harness.heartbeat(
+    Fleet.mac, running: [reference(mine), reference(theirs), unknown])
+  // Every listed attempt is answered, in the order listed.
   #expect(
-    stops == [
-      StopInstruction(jobID: theirs.jobID, attempt: 1, reason: .notAssignedToNode, cancelObject: nil),
-      StopInstruction(jobID: unknown.jobID, attempt: 1, reason: .unknownAttempt, cancelObject: nil),
+    replies == [
+      AttemptReply(jobID: mine.jobID, attempt: 1, status: .started),
+      AttemptReply(jobID: theirs.jobID, attempt: 1, status: .stop(.notAssignedToNode, cancelObject: nil)),
+      AttemptReply(jobID: unknown.jobID, attempt: 1, status: .stop(.unknownAttempt, cancelObject: nil)),
     ])
   // Another submitter's history is not the place for this node's claims.
   let other = try await harness.job(theirs.jobID, for: Fleet.agent)
@@ -42,12 +45,12 @@ private let sideEffects: Schedule = {
   try await harness.sweep(after: 181)
   #expect(try await harness.job(offer.jobID).state == .queued)
   // No newer attempt, the job not terminal: the coordinator does not stop it on its own word.
-  #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]) == [])
+  #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [.started])
   harness.clock.advance(by: 30)
   let retry = try await harness.offer(to: Fleet.otherMac)
   #expect(retry.attempt == 2)
-  let stops = try await harness.heartbeat(Fleet.mac, running: [reference(offer)])
-  #expect(stops.map(\.reason) == [.superseded])
+  let replies = try await harness.heartbeat(Fleet.mac, running: [reference(offer)])
+  #expect(replies.statuses == [.stop(.superseded, cancelObject: nil)])
   #expect(try await harness.job(offer.jobID).history.last?.reason == .fencedSuperseded)
   await expectRejection(.staleAttempt) { try await harness.report(offer, .succeeded) }
 }
@@ -56,7 +59,10 @@ private let sideEffects: Schedule = {
   let harness = try Harness()
   let offer = try await harness.running()
   try await harness.report(offer, .succeeded)
-  #expect(try await harness.heartbeat(running: [reference(offer)]).map(\.reason) == [.superseded])
+  #expect(
+    try await harness.heartbeat(running: [reference(offer)]).statuses == [
+      .stop(.superseded, cancelObject: nil)
+    ])
 }
 
 @Test(.timeLimit(.minutes(1))) func theAttemptOfAnOutcomeUnknownJobIsNeverStopped() async throws {
@@ -64,7 +70,7 @@ private let sideEffects: Schedule = {
   let offer = try await harness.running(schedule: sideEffects)
   try await harness.sweep(after: 181)
   #expect(try await harness.job(offer.jobID).state == .outcomeUnknown)
-  #expect(try await harness.heartbeat(running: [reference(offer)]) == [])
+  #expect(try await harness.heartbeat(running: [reference(offer)]).statuses == [.started])
   #expect(try await harness.job(offer.jobID).reasons.last == .nodeLost)
 }
 
@@ -109,13 +115,13 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   await expectRejection(.staleAttempt) { try await harness.report(offer, .succeeded) }
 }
 
-// MARK: A heartbeat listing an offer (decision B)
+// MARK: A heartbeat listing an offer (docs/spec/job-queue.md, "Offer, then start")
 
 @Test(.timeLimit(.minutes(1))) func aHeartbeatListingALiveOfferStartsIt() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
-  #expect(try await harness.heartbeat(running: [reference(offer)]) == [])
+  #expect(try await harness.heartbeat(running: [reference(offer)]).statuses == [.started])
   let job = try await harness.job(offer.jobID)
   #expect(job.state == .running)
   #expect(job.stateReason == .startedByHeartbeat)
@@ -123,19 +129,23 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   #expect(try await harness.report(offer, .succeeded).state == .succeeded)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatListingALapsedOfferRequeuesItWithoutAStop() async throws {
+@Test(.timeLimit(.minutes(1))) func aHeartbeatListingALapsedOfferWithdrawsItAndRequeuesTheJob() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
   harness.clock.advance(by: 61)
-  #expect(try await harness.heartbeat(running: [reference(offer)]) == [])
+  #expect(try await harness.heartbeat(running: [reference(offer)]).statuses == [.withdrawn])
   let job = try await harness.job(offer.jobID)
   #expect(job.state == .queued)
   #expect(job.stateReason == .offerTimedOut)
   #expect(job.attempts.last?.state == .abandoned)
+  // Listing it asked to start it; that is no violation, then or when asked again.
+  #expect(try await harness.heartbeat(running: [reference(offer)]).statuses == [.withdrawn])
+  #expect(harness.alerts.all.isEmpty)
+  #expect(try harness.scalar("SELECT count(*) FROM node_events") == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatListingASupersededOrFinishedOfferFencesIt() async throws {
+@Test(.timeLimit(.minutes(1))) func aHeartbeatListingASupersededOrCancelledOfferWithdrawsIt() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let lapsed = try await harness.offer()
@@ -146,11 +156,13 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   let cancelledOffer = try await harness.offer()
   _ = try await harness.queue.cancel(
     try harness.fleet.cancel(cancelledOffer.jobID), jobID: cancelledOffer.jobID)
-  let stops = try await harness.heartbeat(running: [reference(lapsed), reference(cancelledOffer)])
-  #expect(stops.map(\.reason) == [.superseded, .superseded])
+  let replies = try await harness.heartbeat(running: [reference(lapsed), reference(cancelledOffer)])
+  #expect(replies.statuses == [.withdrawn, .withdrawn])
+  #expect(
+    try harness.scalar("SELECT count(*) FROM job_events WHERE reason = 'fenced_superseded'") == 2)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatListingAnOfferWhoseSpecExpiredExpiresTheJobAndFencesIt()
+@Test(.timeLimit(.minutes(1))) func aHeartbeatListingAnOfferWhoseSpecExpiredExpiresTheJobAndWithdrawsIt()
   async throws
 {
   let harness = try Harness()
@@ -159,11 +171,11 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   harness.clock.advance(by: 50)
   try await harness.heartbeat()
   harness.clock.advance(by: 71)
-  #expect(try await harness.heartbeat(running: [reference(offer)]).map(\.reason) == [.superseded])
+  #expect(try await harness.heartbeat(running: [reference(offer)]).statuses == [.withdrawn])
   #expect(try await harness.job(offer.jobID).state == .expired)
 }
 
-// MARK: Bounded work per heartbeat (review #5)
+// MARK: Bounded work per heartbeat (docs/spec/job-queue.md, "Fencing")
 
 @Test(.timeLimit(.minutes(1))) func aHeartbeatsListIsDeduplicatedAndEachFenceLoggedOnce() async throws {
   let harness = try Harness()
@@ -173,8 +185,11 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   let listed =
     Array(repeating: reference(theirs), count: 100) + Array(repeating: reference(finished), count: 100)
   for _ in 0..<3 {
-    let stops = try await harness.heartbeat(Fleet.mac, running: listed)
-    #expect(stops.map(\.reason) == [.notAssignedToNode, .superseded])
+    let replies = try await harness.heartbeat(Fleet.mac, running: listed)
+    #expect(
+      replies.statuses == [
+        .stop(.notAssignedToNode, cancelObject: nil), .stop(.superseded, cancelObject: nil),
+      ])
   }
   #expect(try harness.scalar("SELECT count(*) FROM node_events") == 1)
   #expect(

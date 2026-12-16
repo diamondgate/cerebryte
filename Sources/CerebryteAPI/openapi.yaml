@@ -299,12 +299,14 @@ paths:
       summary: Node heartbeat
       description: |
         Takes a `heartbeat` signed by a node: its allocatable capacity and the
-        attempts it has started, at most 256 (duplicates are ignored). Listing an
-        offer that still stands starts it, as `startAttempt` would, so a
-        heartbeat also needs `node.jobs.run` (`also_requires`). The response lists
-        attempts the node must stop: another node's, or superseded by a newer
-        attempt or a finished job. The attempt of an `outcome_unknown` job is never
-        stopped.
+        attempts it has started or asks to start, at most 256 (duplicates are
+        ignored). Listing an offer asks to start it; the coordinator may start it,
+        as `startAttempt` would, so a heartbeat also needs `node.jobs.run`
+        (`also_requires`). The response answers every listed attempt, in order:
+        `started` (run it), `withdrawn` (never started and no longer offered: do
+        not run it) or `stop` (with a reason). A worker runs an attempt only once
+        told `started`, here or by `startAttempt`. The attempt of an
+        `outcome_unknown` job is never stopped.
       x-cerebryte-authz:
         permission: node.heartbeat
         also_requires: [node.jobs.run]
@@ -568,27 +570,39 @@ components:
         offer_expires_at:
           type: integer
           format: int64
-    StopInstruction:
+    AttemptStatus:
+      type: string
+      enum: [started, withdrawn, stop]
+      description: |
+        `started`: run it (started by this heartbeat, or already running).
+        `withdrawn`: never started, and no longer offered (the offer lapsed, was
+        superseded or was cancelled); do not run it. `stop`: stop it, for `reason`.
+    StopReason:
+      type: string
+      enum: [superseded, not_assigned_to_node, unknown_attempt, cancelled]
+    AttemptReply:
       type: object
-      required: [job_id, attempt, reason]
+      required: [job_id, attempt, status]
       properties:
         job_id:
           type: string
         attempt:
           type: integer
           format: int64
+        status:
+          $ref: "#/components/schemas/AttemptStatus"
         reason:
-          type: string
-          enum: [superseded, not_assigned_to_node, unknown_attempt, cancelled]
+          $ref: "#/components/schemas/StopReason"
         cancel_object:
           type: string
           contentEncoding: base64
-          description: For `cancelled`, the submitter-signed cancel for the worker to verify.
+          description: For `stop` with `cancelled`, the submitter-signed cancel for the worker to verify.
     HeartbeatResponse:
       type: object
-      required: [stop]
+      required: [attempts]
       properties:
-        stop:
+        attempts:
           type: array
+          description: One answer per listed attempt, in the order listed.
           items:
-            $ref: "#/components/schemas/StopInstruction"
+            $ref: "#/components/schemas/AttemptReply"

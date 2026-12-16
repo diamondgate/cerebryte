@@ -6,7 +6,7 @@ import Testing
 
 @testable import CerebryteQueue
 
-/// SplitMix64: a small deterministic generator, so a failing seed replays exactly.
+/// SplitMix64: a small deterministic generator, so a failing seed replays the same operations and outcomes.
 private struct SeededGenerator: RandomNumberGenerator {
   var state: UInt64
 
@@ -24,8 +24,9 @@ private let allowedPairs: Set<String> = {
   var pairs: Set<String> = ["- queued"]
   let events: [QueueEvent] =
     [
-      .offered, .specExpired, .cancel, .submitterNotActive, .started, .startedByHeartbeat,
-      .startedWithoutAcknowledgement, .refused, .nodeLost, .runtimeExceeded,
+      .offered, .specExpired, .cancel, .submitterNotActive, .started, .startedByHeartbeat, .refused,
+      .nodeLost,
+      .runtimeExceeded,
     ]
     + [.offerTimedOut, .nodeSuspect].map { QueueEvent.offerAbandoned($0) }
     + Outcome.allCases.map { QueueEvent.result($0) } + Outcome.allCases.map { QueueEvent.lateResult($0) }
@@ -51,9 +52,18 @@ func randomOperationSequencesKeepTheQueueInvariants(seed: UInt64) async throws {
   _ = try await runRandomSequence(seed: seed)
 }
 
+/// Every run signs with fresh keys, salts and unique ids, so its job ids differ from the last run's; what the
+/// queue does with a seed's operations must not.
+@Test(.timeLimit(.minutes(1)), arguments: seeds)
+func aSeedReplaysTheSameJobHistories(seed: UInt64) async throws {
+  let first = try await runRandomSequence(seed: seed)
+  let second = try await runRandomSequence(seed: seed)
+  #expect(first.histories == second.histories)
+}
+
 @Test(.timeLimit(.minutes(1))) func theRandomSequencesReachTheInterestingPartsOfTheMachine() async throws {
   var reached: Set<String> = []
-  for seed in seeds { reached.formUnion(try await runRandomSequence(seed: seed)) }
+  for seed in seeds { reached.formUnion(try await runRandomSequence(seed: seed).reasons) }
   let wanted: Set<String> = [
     "offered", "started", "started_by_heartbeat", "refused_by_worker", "cancelled_by_submitter",
     "spec_expired", "node_suspect", "fenced_superseded", "runtime_exceeded",
@@ -62,8 +72,15 @@ func randomOperationSequencesKeepTheQueueInvariants(seed: UInt64) async throws {
   #expect(reached.isSuperset(of: wanted), "missed \(wanted.subtracting(reached).sorted())")
 }
 
-/// Runs one seeded sequence, checking the invariants after every step; returns the transition reasons reached.
-private func runRandomSequence(seed: UInt64) async throws -> Set<String> {
+private struct RandomRun {
+  /// The reasons reached, in job histories and node events.
+  let reasons: Set<String>
+  /// Each job's history, in submission order, without its job id.
+  let histories: [[String]]
+}
+
+/// Runs one seeded sequence, checking the invariants after every step.
+private func runRandomSequence(seed: UInt64) async throws -> RandomRun {
   var random = SeededGenerator(state: seed)
   var tuning = QueuePolicy.Tuning()
   tuning.runtimeGrace = 60
@@ -79,6 +96,9 @@ private func runRandomSequence(seed: UInt64) async throws -> Set<String> {
     do {
       switch Int.random(in: 0..<9, using: &random) {
       case 0, 1:
+        // Placement breaks a tie in submission time by job id, which is random in every run (fresh salt and
+        // unique id); a second per submission keeps the order the seed's.
+        harness.clock.advance(by: 1)
         var schedule = Fleet.defaultSchedule
         schedule.resources.memoryBytes = Int64.random(in: 1...8, using: &random) << 30
         schedule.retrySafety = RetrySafety.allCases.randomElement(using: &random) ?? .idempotent
@@ -144,10 +164,22 @@ private func runRandomSequence(seed: UInt64) async throws -> Set<String> {
     }
     try checkInvariants(harness, terminal: &terminal, context: "seed \(seed) step \(step)")
   }
-  return Set(
-    try harness.database.withConnection { connection in
-      try connection.rows("SELECT DISTINCT reason FROM job_events") { try $0.text(0) }
-    })
+  return try harness.database.withConnection { connection in
+    RandomRun(
+      reasons: Set(
+        try connection.rows("SELECT reason FROM job_events UNION SELECT reason FROM node_events") {
+          try $0.text(0)
+        }),
+      histories: try jobIDs.map { jobID in
+        try connection.rows(
+          """
+          SELECT at || ' ' || coalesce(from_state, '-') || ' ' || to_state || ' ' || coalesce(attempt, '-') || ' '
+            || coalesce(node_id, '-') || ' ' || reason
+          FROM job_events WHERE job_id = ?1 ORDER BY sequence
+          """, [.blob(try #require(Data(lowercaseHex: jobID, count: 32)))]
+        ) { try $0.text(0) }
+      })
+  }
 }
 
 private func submitter(of offer: Offer, in harness: Harness) throws -> String {
@@ -221,7 +253,8 @@ private func checkInvariants(_ harness: Harness, terminal: inout [String: JobSta
     #expect(allowedPairs.contains(pair), "\(context): transition \(pair) is not in the table")
   }
 
-  // Decision A: the latest attempt of an outcome-unknown job is never fenced, and each fence is logged once.
+  // Fencing (docs/spec/job-queue.md): the latest attempt of an outcome-unknown job is never fenced, and each
+  // fence is logged once.
   #expect(
     try harness.scalar(
       """

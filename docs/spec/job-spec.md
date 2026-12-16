@@ -81,7 +81,7 @@ The job id must equal the one in the request path (`path_body_mismatch`). Only t
 
 Both must equal the request path (`path_body_mismatch`). Attempt numbers start at 1.
 
-A worker never runs a job before its `attempt-start` is acknowledged with HTTP 200. Running one the coordinator never acknowledged is a protocol violation, recorded against the node ([job-queue.md](job-queue.md#offers-that-lapse)).
+A worker runs an attempt only once told `started`: this request answered with HTTP 200, or a heartbeat reply of `started` for the attempt. A result (other than `refused`) for an attempt never told `started` is a protocol violation, recorded against the node ([job-queue.md](job-queue.md#offers-that-lapse)).
 
 ## `heartbeat`
 
@@ -92,7 +92,7 @@ A worker never runs a job before its `attempt-start` is acknowledged with HTTP 2
 }
 ```
 
-`capacity` is what the node detects it can allocate to jobs, all four fields required; `gpus` is at most 1 and `macos_vm_slots` at most 2. `running` lists every attempt the node has started and not yet reported; it may be empty, and lists at most 256 distinct attempts (duplicates are ignored). Listing an offer that still stands counts as starting it ([job-queue.md](job-queue.md#offer-then-start)); listing one that has lapsed, or any other attempt never acknowledged, is recorded as `started_without_acknowledgement` ([job-queue.md](job-queue.md#offers-that-lapse)).
+`capacity` is what the node detects it can allocate to jobs, all four fields required; `gpus` is at most 1 and `macos_vm_slots` at most 2. `running` lists every attempt the node has started and not yet reported; it may be empty, and lists at most 256 distinct attempts (duplicates are ignored). Listing an offer asks to start it, and is never a violation in itself. The reply answers each listed attempt with `started`, `withdrawn` or `stop` and a reason ([job-queue.md](job-queue.md#fencing)); the worker runs an offer only once told `started`, and never runs a `withdrawn` one.
 
 ## `attempt-result`
 

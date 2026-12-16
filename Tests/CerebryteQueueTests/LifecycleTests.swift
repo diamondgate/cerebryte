@@ -78,12 +78,13 @@ import Testing
   #expect(requested.state == .cancelRequested)
 
   // The worker learns of it from its next heartbeat, with the submitter's signed cancel to verify.
-  let stops = try await harness.heartbeat(running: [
+  let replies = try await harness.heartbeat(running: [
     AttemptReference(jobID: offer.jobID, attempt: offer.attempt)
   ])
   #expect(
-    stops == [
-      StopInstruction(jobID: offer.jobID, attempt: offer.attempt, reason: .cancelled, cancelObject: cancel)
+    replies == [
+      AttemptReply(
+        jobID: offer.jobID, attempt: offer.attempt, status: .stop(.cancelled, cancelObject: cancel))
     ])
 
   let cancelled = try await harness.report(offer, .cancelled)

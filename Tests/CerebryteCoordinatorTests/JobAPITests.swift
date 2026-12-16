@@ -26,7 +26,7 @@ import Testing
 
     let heartbeat = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
     #expect(heartbeat.status == .ok)
-    #expect(try heartbeat.json(HeartbeatBody.self).stop.isEmpty)
+    #expect(try heartbeat.json(HeartbeatBody.self).attempts.isEmpty)
 
     let claimed = try await client.post("/attempts/claim", try fleet.claim())
     #expect(claimed.status == .ok)
@@ -65,9 +65,11 @@ import Testing
 
     let heartbeat = try await client.post(
       "/nodes/heartbeat", try fleet.heartbeat(running: [AttemptReference(jobID: job.job_id, attempt: 1)]))
-    let stop = try #require(try heartbeat.json(HeartbeatBody.self).stop.first)
-    #expect(stop.reason == "cancelled")
-    #expect(stop.cancel_object.flatMap { Data(base64Encoded: $0) } == cancel)
+    let reply = try #require(try heartbeat.json(HeartbeatBody.self).attempts.first)
+    #expect(reply.job_id == job.job_id)
+    #expect(reply.status == "stop")
+    #expect(reply.reason == "cancelled")
+    #expect(reply.cancel_object.flatMap { Data(base64Encoded: $0) } == cancel)
   }
 }
 
@@ -249,8 +251,14 @@ enum CoordinatorTestError: Error {
   #expect(
     Set(RetrySafety.allCases.map(\.rawValue)) == Set(Components.Schemas.RetrySafety.allCases.map(\.rawValue)))
   #expect(
-    Set(StopReason.allCases.map(\.rawValue))
-      == Set(Components.Schemas.StopInstruction.reasonPayload.allCases.map(\.rawValue)))
+    Set(StopReason.allCases.map(\.rawValue)) == Set(Components.Schemas.StopReason.allCases.map(\.rawValue)))
+  let statuses: [AttemptStatus] = [.started, .withdrawn, .stop(.superseded, cancelObject: nil)]
+  #expect(
+    Set(Components.Schemas.AttemptStatus.allCases)
+      == Set(
+        try statuses.map {
+          try Components.Schemas.AttemptReply(AttemptReply(jobID: "", attempt: 1, status: $0)).status
+        }))
 }
 
 // MARK: Live server

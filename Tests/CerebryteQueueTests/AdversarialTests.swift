@@ -466,7 +466,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
   }
 }
 
-// MARK: One transaction per decision (review #11)
+// MARK: One transaction per decision
 
 @Test(.timeLimit(.minutes(1))) func aFailedSubmitLeavesNoReplayRecordSoItCanBeSentAgain() async throws {
   let harness = try Harness()
@@ -481,7 +481,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
   _ = try await harness.submit(spec)
 }
 
-// MARK: Quota and repeats (review #7)
+// MARK: Quota and repeats (docs/spec/job-queue.md, "Per-identity limits", "Repeats and idempotency")
 
 @Test(.timeLimit(.minutes(1))) func aSubmitterAtItsQueuedLimitStillGetsItsExistingJobBack() async throws {
   let harness = try Harness()
@@ -495,7 +495,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
   await expectRejection(.quotaExceeded) { try await harness.submit(by: Fleet.agent) }
 }
 
-// MARK: The current roster (review #2)
+// MARK: The current roster
 
 private func suspending(_ id: String, in roster: VerifiedRoster, fleet: Fleet) throws -> VerifiedRoster {
   try fleet.successor(of: roster) { document in
@@ -552,7 +552,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
   #expect(try await harness.claim()?.jobID == job.jobID)
 }
 
-// MARK: Waking waiting claims (review #9)
+// MARK: Waking waiting claims
 
 @Test(.timeLimit(.minutes(1))) func cancellingAnOfferedJobWakesAClaimItWasHoldingBack() async throws {
   let harness = try Harness()
@@ -592,7 +592,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
   }
 }
 
-// MARK: Development key (review #10)
+// MARK: Development key
 
 @Test(.timeLimit(.minutes(1))) func everyRequestAcceptedUnderTheDevelopmentKeyIsRecorded() async throws {
   for (trust, expected) in [(Fleet.Trust.development, Int64(5)), (.production, 0)] {
@@ -604,7 +604,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
   }
 }
 
-// MARK: Running-attempt hoarding (review probe P15, decision N1)
+// MARK: Running-attempt hoarding (docs/spec/job-queue.md, "Runtime deadline")
 
 @Test(.timeLimit(.minutes(1))) func aNodeThatStartsJobsAndNeverFinishesLosesThemAfterTheDeadline()
   async throws
@@ -631,23 +631,60 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
   let retaken = [try await harness.claim(Fleet.otherMac), try await harness.claim(Fleet.otherMac)]
   #expect(retaken.compactMap(\.?.attempt) == [2, 2])
   #expect(
-    try await harness.heartbeat(Fleet.mac, running: hoarded).map(\.reason) == [.superseded, .superseded])
+    try await harness.heartbeat(Fleet.mac, running: hoarded).statuses == [
+      .stop(.superseded, cancelObject: nil), .stop(.superseded, cancelObject: nil),
+    ])
 }
 
-// MARK: Side-effects double run on a lapsed offer (decision N2)
+// MARK: Side-effects double run on a lapsed offer (docs/spec/job-queue.md, "Offers that lapse")
 
 @Test(.timeLimit(.minutes(1))) func aSideEffectsJobWhoseOfferLapsedIsNeverRunTwice() async throws {
   let harness = try Harness()
   var sideEffects = Fleet.defaultSchedule
   sideEffects.retrySafety = .sideEffects
   _ = try await harness.submit(schedule: sideEffects)
-  // The node runs the job without acknowledging the offer, which then lapses.
+  // The offer lapses before the node acknowledges it.
   let offer = try await harness.offer()
   try await harness.sweep(after: 61)
   try await harness.heartbeat(Fleet.otherMac)
   #expect(try await harness.claim(Fleet.otherMac) == nil)
-  try await harness.heartbeat(Fleet.mac, running: [AttemptReference(jobID: offer.jobID, attempt: 1)])
+  // Listing it asks to start it: a late start, so the job is never offered elsewhere.
+  #expect(
+    try await harness.heartbeat(Fleet.mac, running: [AttemptReference(jobID: offer.jobID, attempt: 1)])
+      .statuses == [.started])
   #expect(try await harness.claim(Fleet.otherMac) == nil)
   #expect(try harness.scalar("SELECT count(*) FROM attempts") == 1)
   #expect(try await harness.report(offer, .succeeded).state == .succeeded)
+  #expect(harness.alerts.all.isEmpty)
+}
+
+/// A heartbeat signed while the offer stood but received after it lapsed: the node asked to start it in
+/// time, and runs it only if the reply says `started`.
+@Test(.timeLimit(.minutes(1)), arguments: RetrySafety.allCases)
+func aHeartbeatInFlightAsTheOfferLapsesNeitherRunsTheJobTwiceNorRaisesAnAlert(safety: RetrySafety)
+  async throws
+{
+  let harness = try Harness()
+  var schedule = Fleet.defaultSchedule
+  schedule.retrySafety = safety
+  _ = try await harness.submit(schedule: schedule)
+  let offer = try await harness.offer()
+  let signed = try harness.fleet.heartbeat(
+    running: [AttemptReference(jobID: offer.jobID, attempt: 1)], issuedAt: offer.offerExpiresAt - 1)
+  harness.clock.advance(by: TimeInterval(offer.offerExpiresAt + 2 - harness.clock.unixSeconds))
+  let replies = try await harness.queue.heartbeat(signed)
+  try await harness.heartbeat(Fleet.otherMac)
+  let elsewhere = try await harness.claim(Fleet.otherMac)
+  if safety == .sideEffects {
+    // Held, so the late request starts it, and it runs on this node only.
+    #expect(replies.statuses == [.started])
+    #expect(elsewhere == nil)
+    #expect(try await harness.job(offer.jobID).state == .running)
+  } else {
+    // Requeued as it lapsed: the node is told not to run it, and another node may.
+    #expect(replies.statuses == [.withdrawn])
+    #expect(elsewhere?.attempt == 2)
+  }
+  #expect(harness.alerts.all.isEmpty)
+  #expect(try harness.scalar("SELECT count(*) FROM node_events") == 0)
 }

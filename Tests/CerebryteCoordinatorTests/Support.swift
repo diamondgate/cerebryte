@@ -80,12 +80,13 @@ struct AssignmentBody: Decodable {
 }
 
 struct HeartbeatBody: Decodable {
-  struct Stop: Decodable {
+  struct Reply: Decodable {
     let job_id: String
     let attempt: Int64
-    let reason: String
+    let status: String
+    let reason: String?
     let cancel_object: String?
   }
 
-  let stop: [Stop]
+  let attempts: [Reply]
 }

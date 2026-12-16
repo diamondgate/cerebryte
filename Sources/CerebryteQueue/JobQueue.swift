@@ -395,34 +395,27 @@ public actor JobQueue {
     let (job, attempt) = try nodeAttempt(reference, node: request.signer.id)
     if request.isRepeat { return try repeatedResult(request, job: job, attempt: attempt) }
     let outcome = request.body.outcome
-    let late: Bool
-    switch attempt.state {
-    case .offered:
-      guard outcome == .refused else { throw .outcomeNotAllowed }
-      late = false
-    case .running:
-      guard outcome != .refused else { throw .outcomeNotAllowed }
-      late = false
-    case .lost where job.state == .outcomeUnknown:
-      // Whether a side-effects job ran is exactly what its node can still tell; nothing else would resolve it.
-      // A late result moves the job on, so it is taken once; the schema refuses a second as well.
-      guard [.succeeded, .failed, .cancelled].contains(outcome) else { throw .outcomeNotAllowed }
-      late = true
-    default:
-      throw .staleAttempt
-    }
     let now = self.now
+    // Anything but a refusal says the node ran the attempt; if it was never told `started`, that breaks the
+    // worker contract, whether or not the result can be taken.
+    let unacknowledged = attempt.startedAt == nil && outcome != .refused
+    let late = attempt.state == .lost
+    if let rejection = Self.rejection(of: outcome, for: attempt, of: job) {
+      if unacknowledged,
+        let alert = try write({ try violation(by: attempt.nodeID, of: attempt, at: now, in: $0) })
+      {
+        alerts(alert)
+      }
+      throw rejection
+    }
     var raised: [QueueAlert] = []
     let updated = try accept(request) { connection, _ in
       var job = job
       var attempt = attempt
+      if unacknowledged, let alert = try violation(by: attempt.nodeID, of: attempt, at: now, in: connection) {
+        raised.append(alert)
+      }
       if late {
-        // A result for an attempt never acknowledged shows the node ran it anyway.
-        if attempt.startedAt == nil,
-          let alert = try violation(by: attempt.nodeID, of: attempt, at: now, in: connection)
-        {
-          raised.append(alert)
-        }
         try applyExpected(
           .lateResult(outcome), to: &job, attempt: attempt.number, node: attempt.nodeID, at: now,
           in: connection)
@@ -454,6 +447,21 @@ public actor JobQueue {
     return updated
   }
 
+  /// Why a result cannot be taken for the attempt in its current state, or nil if it can.
+  private static func rejection(of outcome: Outcome, for attempt: AttemptRow, of job: JobRow)
+    -> QueueRejection?
+  {
+    switch attempt.state {
+    case .offered: outcome == .refused ? nil : .outcomeNotAllowed
+    case .running: outcome == .refused ? .outcomeNotAllowed : nil
+    case .lost where job.state == .outcomeUnknown:
+      // Whether a side-effects job ran is exactly what its node can still tell; nothing else would resolve it.
+      // A late result moves the job on, so it is taken once; the schema refuses a second as well.
+      [.succeeded, .failed, .cancelled].contains(outcome) ? nil : .outcomeNotAllowed
+    default: .staleAttempt
+    }
+  }
+
   private func repeatedResult(
     _ request: CheckedRequest<ResultBody>, job: JobRow, attempt: AttemptRow
   ) throws(QueueRejection) -> JobRecord {
@@ -477,8 +485,8 @@ public actor JobQueue {
 
   // MARK: Heartbeat
 
-  /// Records a node's liveness and capacity, and returns the attempts it must stop.
-  public nonisolated func heartbeat(_ encoded: Data) async throws(QueueRejection) -> [StopInstruction] {
+  /// Records a node's liveness and capacity, and answers each attempt it lists, in the order listed.
+  public nonisolated func heartbeat(_ encoded: Data) async throws(QueueRejection) -> [AttemptReply] {
     let request = try gate.check(encoded, as: .heartbeat, from: [.node], body: HeartbeatBody.self)
     try request.body.capacity.validated()
     guard request.body.running.allSatisfy({ $0.attempt > 0 }) else {
@@ -494,7 +502,7 @@ public actor JobQueue {
 
   private func heartbeat(
     _ request: CheckedRequest<HeartbeatBody>, listing listed: [AttemptReference]
-  ) throws(QueueRejection) -> [StopInstruction] {
+  ) throws(QueueRejection) -> [AttemptReply] {
     guard !request.isRepeat else { throw .object(.replayed) }
     let node = request.signer.id
     let issuedAt = request.object.header.issuedAt
@@ -502,15 +510,14 @@ public actor JobQueue {
       throw .staleHeartbeat
     }
     let now = self.now
-    var raised: [QueueAlert] = []
-    let stops = try accept(request) { connection, _ in
+    let replies = try accept(request) { connection, _ in
       try connection.saveNode(
         NodeRow(
           nodeID: node, lastHeartbeatIssuedAt: issuedAt, lastHeartbeatReceivedAt: now,
           capacity: request.body.capacity, liveness: .alive))
       // Attempts the node does not list are left alone: their results may still be on the way.
-      let stops = try listed.compactMap { reference in
-        try stopInstruction(for: reference, from: node, at: now, raising: &raised, in: connection)
+      let replies = try listed.map { reference in
+        try reply(to: reference, from: node, at: now, in: connection)
       }
       // A held offer the node does not list never ran: it can go to another node now.
       for var attempt in try connection.heldOffers(on: node, at: now) {
@@ -520,16 +527,15 @@ public actor JobQueue {
           .offerAbandoned(.offerTimedOut), to: &job, attempt: attempt.number, node: node, at: now,
           in: connection)
       }
-      return stops
+      return replies
     }
-    guard let stops else { throw .object(.replayed) }
-    raised.forEach(alerts)
+    guard let replies else { throw .object(.replayed) }
     wakeWaiters()
-    return stops
+    return replies
   }
 
-  /// Logs, once per attempt, that `node` ran it without the coordinator's acknowledgement; the alert to raise
-  /// if this is the first time.
+  /// Logs, once per attempt, that `node` reported a result for it without having been told `started`; the
+  /// alert to raise if this is the first time.
   private func violation(
     by node: String, of attempt: AttemptRow, at now: Int64, in connection: Connection
   ) throws -> QueueAlert? {
@@ -542,62 +548,43 @@ public actor JobQueue {
       node: node, jobID: attempt.jobID.lowercaseHex, attempt: attempt.number)
   }
 
-  /// What the node must do about an attempt it lists; nil to carry on. The coordinator stops work on its own
-  /// word only for an attempt that is another node's, or superseded by a newer attempt or a terminal job, and
-  /// logs each such fence once.
-  private func stopInstruction(
-    for reference: AttemptReference, from node: String, at now: Int64, raising raised: inout [QueueAlert],
-    in connection: Connection
-  ) throws -> StopInstruction? {
-    func stop(_ reason: StopReason, cancelObject: Data? = nil) -> StopInstruction {
-      StopInstruction(
-        jobID: reference.jobID, attempt: reference.attempt, reason: reason, cancelObject: cancelObject)
+  /// What the node may do with an attempt it lists. Listing an offer asks to start it. The coordinator stops
+  /// work on its own word only for an attempt that is another node's, or superseded by a newer attempt or a
+  /// terminal job, and logs each such fence once.
+  private func reply(
+    to reference: AttemptReference, from node: String, at now: Int64, in connection: Connection
+  ) throws -> AttemptReply {
+    func reply(_ status: AttemptStatus) -> AttemptReply {
+      AttemptReply(jobID: reference.jobID, attempt: reference.attempt, status: status)
     }
     guard let id = Data(lowercaseHex: reference.jobID, count: 32), var job = try connection.job(id),
       var attempt = try connection.attempt(job: id, number: reference.attempt)
-    else { return stop(.unknownAttempt) }
+    else { return reply(.stop(.unknownAttempt, cancelObject: nil)) }
     guard attempt.nodeID == node else {
       // Logged on the node: another submitter's history is not the place for this node's claims.
       try connection.recordNodeEvent(
         node: node, job: id, attempt: attempt.number, reason: .fencedNotAssignedToNode, at: now)
-      return stop(.notAssignedToNode)
-    }
-    let standingOffer = attempt.state == .offered && now <= attempt.offerExpiresAt
-    if attempt.startedAt == nil, !standingOffer,
-      let alert = try violation(by: node, of: attempt, at: now, in: connection)
-    {
-      // Listed as running, but never acknowledged and no longer a standing offer (docs/spec/job-queue.md).
-      raised.append(alert)
+      return reply(.stop(.notAssignedToNode, cancelObject: nil))
     }
     if attempt.state == .offered {
       if now > job.expiresAt {
         try end(&attempt, as: .abandoned, reason: .specExpired, at: now, in: connection)
         try applyExpected(
           .specExpired, to: &job, attempt: attempt.number, node: node, at: now, in: connection)
-      } else if !standingOffer, job.schedule.retrySafety == .sideEffects {
-        // A held offer the node ran unacknowledged: its late start, tracked as normal from here.
-        attempt.state = .running
-        attempt.startedAt = now
-        try connection.updateAttempt(attempt)
-        try applyExpected(
-          .startedWithoutAcknowledgement, to: &job, attempt: attempt.number, node: node, at: now,
-          in: connection)
-        return nil
-      } else if !standingOffer {
-        // As an offer timeout; not stopped, since nothing newer exists yet.
-        try end(&attempt, as: .abandoned, reason: .offerTimedOut, at: now, in: connection)
-        try applyExpected(
-          .offerAbandoned(.offerTimedOut), to: &job, attempt: attempt.number, node: node, at: now,
-          in: connection)
-        return nil
-      } else {
-        // Listing a standing offer means the node started it.
+      } else if now <= attempt.offerExpiresAt || job.schedule.retrySafety == .sideEffects {
+        // Started while the offer stands, and late for a held side-effects offer, which no one else has had.
         attempt.state = .running
         attempt.startedAt = now
         try connection.updateAttempt(attempt)
         try applyExpected(
           .startedByHeartbeat, to: &job, attempt: attempt.number, node: node, at: now, in: connection)
-        return nil
+        return reply(.started)
+      } else {
+        // As an offer timeout.
+        try end(&attempt, as: .abandoned, reason: .offerTimedOut, at: now, in: connection)
+        try applyExpected(
+          .offerAbandoned(.offerTimedOut), to: &job, attempt: attempt.number, node: node, at: now,
+          in: connection)
       }
     }
     let newest = try connection.nextAttemptNumber(of: id) - 1
@@ -607,12 +594,14 @@ public actor JobQueue {
           job: id, at: now, from: job.state, to: job.state, attempt: attempt.number, node: node,
           reason: .fencedSuperseded)
       }
-      return stop(.superseded)
+      return reply(attempt.startedAt == nil ? .withdrawn : .stop(.superseded, cancelObject: nil))
     }
+    // Never told `started`, and no longer offered: nothing to stop, and nothing to run.
+    if attempt.startedAt == nil { return reply(.withdrawn) }
     if attempt.state == .running, job.state == .cancelRequested {
-      return stop(.cancelled, cancelObject: job.cancelObject)
+      return reply(.stop(.cancelled, cancelObject: job.cancelObject))
     }
-    return nil
+    return reply(.started)
   }
 
   // MARK: Sweep

@@ -36,6 +36,13 @@ import Testing
     Fleet.mac, running: [AttemptReference(jobID: theirs.jobID, attempt: theirs.attempt)])
   #expect(try harness.scalar("SELECT count(*) FROM node_events") == 1)
   #expect(try harness.scalar("SELECT count(*) FROM development_key_acceptances") > 0)
+  // Rows here carry the test clock's time, but the 14-day rule reads SQLite's own clock; a row written at host
+  // time keeps the delete refused whatever the date.
+  try harness.database.withConnection {
+    try $0.run(
+      "INSERT INTO development_key_acceptances (signer, unique_id, object_type, at) VALUES ('x', ?1, 'heartbeat', ?2)",
+      [.blob(Data(repeating: 1, count: 16)), .integer(hostNow())])
+  }
   let refused: [(Connection) throws -> Void] = [
     { try $0.run("UPDATE node_events SET at = 0") }, { try $0.run("DELETE FROM node_events") },
     { try $0.run("UPDATE development_key_acceptances SET at = 0") },

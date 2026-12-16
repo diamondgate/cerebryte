@@ -15,7 +15,6 @@ private let events: [(String, QueueEvent)] = [
   ("late_cancelled", .lateResult(.cancelled)),
   ("late_infrastructure_failure", .lateResult(.infrastructureFailure)),
   ("late_refused", .lateResult(.refused)), ("runtime_exceeded", .runtimeExceeded),
-  ("started_without_acknowledgement", .startedWithoutAcknowledgement),
 ]
 
 /// "state event" -> "to reason" for an idempotent job whose retry is allowed; absent pairs do not apply.
@@ -28,7 +27,6 @@ private let table: [String: String] = [
   "assigned cancel": "cancelled cancelled_by_submitter",
   "assigned started": "running started",
   "assigned started_by_heartbeat": "running started_by_heartbeat",
-  "assigned started_without_acknowledgement": "running started_without_acknowledgement",
   "assigned offer_timed_out": "queued offer_timed_out",
   "assigned node_suspect": "queued node_suspect",
   "assigned refused": "queued refused_by_worker",

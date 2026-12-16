@@ -43,7 +43,7 @@ struct Harness {
   @discardableResult
   func heartbeat(
     _ node: String = Fleet.mac, capacity: Capacity = Fleet.defaultCapacity, running: [AttemptReference] = []
-  ) async throws -> [StopInstruction] {
+  ) async throws -> [AttemptReply] {
     try await queue.heartbeat(try fleet.heartbeat(by: node, capacity: capacity, running: running))
   }
 
@@ -114,6 +114,10 @@ func expectRejection<T>(
   } catch {
     #expect(error as? QueueRejection == expected, sourceLocation: sourceLocation)
   }
+}
+
+extension [AttemptReply] {
+  var statuses: [AttemptStatus] { map(\.status) }
 }
 
 extension JobRecord {

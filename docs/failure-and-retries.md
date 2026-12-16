@@ -19,9 +19,9 @@ Silence is measured from no earlier than the coordinator's own start, so nodes a
 
 Every attempt has a number. A reconnecting worker reports what it is running. If its attempt is stale it must stop the job, and its results and logs are refused.
 
-A job is offered to one node at a time. The node verifies the job spec, then acknowledges the offer and only then starts the job, or refuses it. A worker never runs a job before the coordinator acknowledges its start; a heartbeat that lists a standing offer counts as its start. A node that refused a job, or let three of its offers lapse, is never offered it again.
+A job is offered to one node at a time. The node verifies the job spec, then acknowledges the offer and only then starts the job, or refuses it. A worker runs an attempt only once the coordinator tells it `started`, in answer to its start or to a heartbeat listing the offer; a heartbeat listing an offer asks to start it. A node that refused a job, or let three of its offers lapse, is never offered it again.
 
-An offer not acknowledged within 60 seconds lapses. An idempotent or checkpointed job is requeued at once. A side-effects job is held until the node's next heartbeat, so that a node which ran it without acknowledgement cannot cause it to run twice: if the heartbeat does not list it, it is requeued; if it does, the run is recorded as a protocol violation and tracked from then on; if the node is lost first, the job is outcome unknown ([job queue](spec/job-queue.md#offers-that-lapse)).
+An offer not acknowledged within 60 seconds lapses. An idempotent or checkpointed job is requeued at once. A side-effects job is held until the node's next heartbeat, so that a request to start still in flight cannot cause it to run twice: if the heartbeat does not list it, it is requeued; if it does, it is started late and tracked from then on; if the node is lost first, the job is outcome unknown. A result for an attempt the node was never told `started` is recorded as a protocol violation ([job queue](spec/job-queue.md#offers-that-lapse)).
 
 The coordinator stops an attempt on its own word only when a newer attempt of the job exists, the job is terminal, or the attempt is another node's. It logs each fence once: in the job's history, or for another node's attempt, on the reporting node ([job queue](spec/job-queue.md#fencing)). A lost attempt whose job was requeued keeps running until a newer attempt supersedes it.
 
@@ -63,7 +63,7 @@ Pre-emptions are counted separately from failure retries. See [scheduling.md](sc
 
 Metrics: suspect and lost nodes, retries by cause (including runtime deadlines), duplicate runs prevented, jobs in outcome unknown, time waiting for the vault.
 
-Alerts: a lost node, any outcome-unknown job, frequent retries in a class, any attempt a node ran without acknowledgement.
+Alerts: a lost node, any outcome-unknown job, frequent retries in a class, any result for an attempt its node was never told `started`.
 
 ## Open questions
 
