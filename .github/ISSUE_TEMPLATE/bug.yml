@@ -1,0 +1,38 @@
+name: Bug
+description: Something isn't working
+title: "Area: symptom in plain words"
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Title as `Area: plain sentence` stating the symptom. **Report security vulnerabilities privately**, not here.
+  - type: textarea
+    id: origin
+    attributes:
+      label: Where this came from
+      description: How it was found, and any related issue or pull request.
+      placeholder: "Found during #…"
+  - type: textarea
+    id: what-happens
+    attributes:
+      label: What happens
+      description: Numbered steps to reproduce, and what you saw (versions, platform, logs).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: not-affected
+    attributes:
+      label: Not affected
+      description: Cases that work, which narrow the cause.
+  - type: textarea
+    id: investigate
+    attributes:
+      label: To investigate
+      description: Leads, as a checklist.

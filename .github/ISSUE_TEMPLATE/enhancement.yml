@@ -1,0 +1,34 @@
+name: Enhancement
+description: New or changed behaviour
+title: "Area: outcome in plain words"
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Title as `Area: plain sentence` stating the outcome.
+  - type: textarea
+    id: origin
+    attributes:
+      label: Where this came from
+      description: Why now, and any related issue, pull request or decision.
+      placeholder: "Follow-up from #…"
+  - type: textarea
+    id: today
+    attributes:
+      label: Today
+      description: How it works now, and what's missing.
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: Plan
+      description: What changes, as a checklist.
+      value: "- [ ] "
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Checks
+      description: Tests and checks that show it works.
