@@ -82,7 +82,7 @@ Linux runners run in containers; macOS runners run in ephemeral macOS VMs, never
 ## Components and request flow
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph Clients
     CLI[CLI]
     APP["macOS app: workstation and vault console"]
@@ -110,21 +110,22 @@ flowchart LR
 ```
 
 ```mermaid
+%%{init: {"sequence": {"diagramMarginX": 160}}}%%
 sequenceDiagram
   participant C as Client
   participant Q as Coordinator
   participant W as Worker
   participant V as Vault
-  C->>Q: signed job spec with signed scheduling header, body encrypted to worker
+  C->>Q: signed job spec:<br/>signed scheduling header,<br/>body encrypted to worker
   Q->>Q: queue and place using header only
-  W->>Q: long-poll for jobs matching labels
+  W->>Q: long-poll for jobs<br/>matching labels
   Q-->>W: job spec
-  W->>W: verify signature, grants, roster and expiry
+  W->>W: verify signature, grants,<br/>roster and expiry
   W->>V: signed lease request
-  V->>V: verify grants, ceremony level, entitlements
-  V-->>W: lease sealed to a short-lived key signed by the worker identity, with TTL
+  V->>V: verify grants, ceremony<br/>level, entitlements
+  V-->>W: lease sealed to a short-lived key<br/>signed by the worker identity, with TTL
   W->>W: run in container or VM
-  W-->>Q: signed heartbeats, status, signed log head
+  W-->>Q: signed heartbeats, status,<br/>signed log head
   C->>W: fetch logs, served from the worker
 ```
 
