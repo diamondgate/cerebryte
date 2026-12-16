@@ -1,0 +1,259 @@
+import Foundation
+
+/// The roster body: the fleet's identities, roles and grants, tiers, release keys and floors. It travels as
+/// the I-JSON (RFC 7493) body of a signed object of type "roster"; see docs/spec/roster.md for the field
+/// reference.
+///
+/// Verifiers check grants, never role names. Permission evaluation is not part of loading a roster.
+public struct RosterDocument: Codable, Equatable, Sendable {
+  public var fleetID: UUID
+  /// Strictly increases with every change.
+  public var version: UInt64
+  /// Content hash of the roster this one replaces (``SignedObject/contentHash``); absent only at version 1.
+  public var previousHash: Data?
+  public var epoch: UInt64
+  public var minimumEngineVersion: String
+  public var minimumSuite: UInt16
+  public var tiers: [RosterTier]
+  public var roles: [RosterRole]
+  public var identities: [RosterIdentity]
+  /// Ids of the `node` identities whose identity key, with a console's presence key, signs the next roster.
+  public var vaultNodes: [String]
+  public var releaseKeys: [RosterReleaseKey]
+  public var recoveryKey: RosterRecoveryKey?
+
+  public init(
+    fleetID: UUID, version: UInt64, previousHash: Data?, epoch: UInt64, minimumEngineVersion: String,
+    minimumSuite: UInt16, tiers: [RosterTier], roles: [RosterRole], identities: [RosterIdentity],
+    vaultNodes: [String], releaseKeys: [RosterReleaseKey], recoveryKey: RosterRecoveryKey?
+  ) {
+    self.fleetID = fleetID
+    self.version = version
+    self.previousHash = previousHash
+    self.epoch = epoch
+    self.minimumEngineVersion = minimumEngineVersion
+    self.minimumSuite = minimumSuite
+    self.tiers = tiers
+    self.roles = roles
+    self.identities = identities
+    self.vaultNodes = vaultNodes
+    self.releaseKeys = releaseKeys
+    self.recoveryKey = recoveryKey
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case fleetID = "fleet_id"
+    case version
+    case previousHash = "previous_hash"
+    case epoch
+    case minimumEngineVersion = "minimum_engine_version"
+    case minimumSuite = "minimum_suite"
+    case tiers, roles, identities
+    case vaultNodes = "vault_nodes"
+    case releaseKeys = "release_keys"
+    case recoveryKey = "recovery_key"
+  }
+}
+
+/// An operator-named secret tier and the ceremony it requires.
+public struct RosterTier: Codable, Equatable, Sendable {
+  public var name: String
+  public var ceremony: CeremonyLevel
+
+  public init(name: String, ceremony: CeremonyLevel) {
+    self.name = name
+    self.ceremony = ceremony
+  }
+}
+
+public enum CeremonyLevel: String, Codable, Sendable {
+  case auto, touch, template, deploy
+}
+
+/// A named list of grants. Built-in roles are written out in full like any other.
+public struct RosterRole: Codable, Equatable, Sendable {
+  /// Names the engine defines; `builtin` may be set only on these (docs/permissions.md, "Roles").
+  static let builtinNames: Set<String> = ["operator-admin", "operator-submit", "client", "agent"]
+
+  public var name: String
+  public var builtin: Bool
+  public var grants: [Grant]
+
+  public init(name: String, builtin: Bool, grants: [Grant]) {
+    self.name = name
+    self.builtin = builtin
+    self.grants = grants
+  }
+}
+
+/// One permission, the scope it applies to and the condition it needs. There are no deny rules.
+public struct Grant: Codable, Equatable, Sendable {
+  public var permission: String
+  public var scope: GrantScope
+  public var condition: GrantCondition
+
+  public init(permission: String, scope: GrantScope, condition: GrantCondition) {
+    self.permission = permission
+    self.scope = scope
+    self.condition = condition
+  }
+}
+
+public enum GrantCondition: String, Codable, Sendable {
+  case none, device, vault, console
+}
+
+/// Where a grant applies. An absent dimension is unrestricted. Each list holds exact values or prefix
+/// patterns ending in a single `*`; there are no regular expressions.
+public struct GrantScope: Codable, Equatable, Sendable {
+  public var jobClasses: [String]?
+  public var tiers: [String]?
+  public var nodeLabels: [String]?
+  public var repos: [String]?
+  public var templates: [String]?
+  public var endpoints: [String]?
+  /// Restricts the grant to the requester's own objects; its exact meaning is set with permission evaluation.
+  public var own: Bool?
+
+  public init(
+    jobClasses: [String]? = nil, tiers: [String]? = nil, nodeLabels: [String]? = nil, repos: [String]? = nil,
+    templates: [String]? = nil, endpoints: [String]? = nil, own: Bool? = nil
+  ) {
+    self.jobClasses = jobClasses
+    self.tiers = tiers
+    self.nodeLabels = nodeLabels
+    self.repos = repos
+    self.templates = templates
+    self.endpoints = endpoints
+    self.own = own
+  }
+
+  var patternLists: [[String]?] { [jobClasses, tiers, nodeLabels, repos, templates, endpoints] }
+
+  enum CodingKeys: String, CodingKey {
+    case jobClasses = "job_classes"
+    case tiers
+    case nodeLabels = "node_labels"
+    case repos, templates, endpoints, own
+  }
+}
+
+public struct RosterIdentity: Codable, Equatable, Sendable {
+  public var id: String
+  public var kind: IdentityKind
+  public var owner: String
+  public var identityKey: RosterPublicKey
+  /// Touch ID-gated key for the `device` condition and console approvals.
+  public var presenceKey: RosterPublicKey?
+  public var deviceClass: String
+  public var labels: [String]
+  public var bindings: [RoleBinding]
+  public var status: IdentityStatus
+  /// Unix seconds; valid through this second.
+  public var expires: Int64?
+
+  public init(
+    id: String, kind: IdentityKind, owner: String, identityKey: RosterPublicKey,
+    presenceKey: RosterPublicKey?,
+    deviceClass: String, labels: [String], bindings: [RoleBinding], status: IdentityStatus, expires: Int64?
+  ) {
+    self.id = id
+    self.kind = kind
+    self.owner = owner
+    self.identityKey = identityKey
+    self.presenceKey = presenceKey
+    self.deviceClass = deviceClass
+    self.labels = labels
+    self.bindings = bindings
+    self.status = status
+    self.expires = expires
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id, kind, owner
+    case identityKey = "identity_key"
+    case presenceKey = "presence_key"
+    case deviceClass = "device_class"
+    case labels, bindings, status, expires
+  }
+}
+
+public enum IdentityKind: String, Codable, Sendable {
+  case operatorDevice = "operator-device"
+  case clientDevice = "client-device"
+  case agent, node, console
+}
+
+public enum IdentityStatus: String, Codable, Sendable {
+  case active, suspended, revoked
+}
+
+/// A composite public key (RFC 10073 encoding) and how each half is held: the visible protection record for
+/// software-held keys.
+public struct RosterPublicKey: Codable, Equatable, Sendable {
+  public var publicKey: Data
+  public var protection: KeyProtection
+
+  public init(publicKey: Data, protection: KeyProtection) {
+    self.publicKey = publicKey
+    self.protection = protection
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case publicKey = "public_key"
+    case protection
+  }
+}
+
+public struct KeyProtection: Codable, Equatable, Sendable {
+  public var mldsa: KeyStorage
+  public var ecdsa: KeyStorage
+
+  public init(mldsa: KeyStorage, ecdsa: KeyStorage) {
+    self.mldsa = mldsa
+    self.ecdsa = ecdsa
+  }
+}
+
+public enum KeyStorage: String, Codable, Sendable {
+  case hardware, software
+}
+
+/// Binds a role to an identity, optionally narrowed further and with its own expiry.
+public struct RoleBinding: Codable, Equatable, Sendable {
+  public var role: String
+  public var scope: GrantScope?
+  /// Unix seconds.
+  public var expires: Int64?
+
+  public init(role: String, scope: GrantScope?, expires: Int64?) {
+    self.role = role
+    self.scope = scope
+    self.expires = expires
+  }
+}
+
+public struct RosterReleaseKey: Codable, Equatable, Sendable {
+  public var id: String
+  public var publicKey: Data
+
+  public init(id: String, publicKey: Data) {
+    self.id = id
+    self.publicKey = publicKey
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id
+    case publicKey = "public_key"
+  }
+}
+
+public struct RosterRecoveryKey: Codable, Equatable, Sendable {
+  public var publicKey: Data
+
+  public init(publicKey: Data) { self.publicKey = publicKey }
+
+  enum CodingKeys: String, CodingKey {
+    case publicKey = "public_key"
+  }
+}

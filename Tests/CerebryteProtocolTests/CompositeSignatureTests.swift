@@ -256,8 +256,8 @@ private let message = Data("cerebryte composite signature test message".utf8)
 private let context = Data("cerebryte.test".utf8)
 
 /// ML-DSA-65 signatures are 3309 bytes (RFC 10073 §4.3); the DER ECDSA half follows.
-private func mldsaHalf(of signature: Data) -> Data { Data(signature.prefix(3309)) }
-private func ecdsaHalf(of signature: Data) -> Data { Data(signature.dropFirst(3309)) }
+func mldsaHalf(of signature: Data) -> Data { Data(signature.prefix(3309)) }
+func ecdsaHalf(of signature: Data) -> Data { Data(signature.dropFirst(3309)) }
 
 /// secp256r1 group order n (SEC 2 §2.4.2).
 private let p256Order: [UInt8] = [
@@ -277,7 +277,7 @@ private func orderMinus(_ value: some Collection<UInt8>) -> [UInt8] {
 }
 
 /// (r, s) and (r, n − s) are both valid ECDSA signatures for the same message and key.
-private func mirrorS(of der: Data) throws -> Data {
+func mirrorS(of der: Data) throws -> Data {
   let raw = try P256.Signing.ECDSASignature(derRepresentation: der).rawRepresentation
   let mirrored = Data(raw.prefix(32)) + orderMinus(raw.suffix(32))
   return try P256.Signing.ECDSASignature(rawRepresentation: mirrored).derRepresentation

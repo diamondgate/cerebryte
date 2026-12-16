@@ -1,0 +1,190 @@
+# Signed objects
+
+Status: implemented in `CerebryteProtocol` (protocol version 1.0, suite 1), with test vectors in [`spec/vectors/signed-object.json`](../../spec/vectors/signed-object.json) and [`spec/vectors/roster.json`](../../spec/vectors/roster.json).
+
+This is the wire format for every durable signed object: job specs, lease requests, roster changes and the like. It is written so another implementation can produce and verify objects from this page and the vectors alone. Design background is in [protocol.md](../protocol.md).
+
+## Conventions
+
+- Integers are unsigned and big-endian: `u8`, `u16`, `u32`, `u64`. `i64` is two's complement, big-endian.
+- `short(x)` is a `u8` byte count followed by the bytes of `x`. `long(x)` is a `u32` byte count followed by the bytes of `x`.
+- A **token** is 1 to 255 bytes, each in the printable ASCII range `0x21`–`0x7E` (no spaces, no control characters, no non-ASCII). Identifiers, names and the audience are tokens. Check the raw bytes before any text decoding: a decoder that drops a UTF-8 byte-order mark would otherwise accept one.
+- `||` is concatenation. SHA-256 is FIPS 180-4.
+
+## Layout
+
+The framing is COSE-shaped (protected header, payload, signatures) so a post-quantum COSE profile can replace it later as a new protocol version.
+
+```
+SignedObject =
+  long(ProtectedHeader)
+  BodyDigest                 32 bytes: SHA-256(Salt || Body)
+  long(BodySection)          BodySection = Salt (32 bytes) || Body (0 or more bytes)
+  u8 SignatureCount          1 or 2
+  Signature[SignatureCount]
+
+Signature =
+  SignatureLabel
+  long(SignatureBytes)       RFC 10073 MLDSA65-ECDSA-P256-SHA512 signature
+
+SignatureLabel =
+  SignerReference
+  u8 Role                    1 = identity key, 2 = presence key
+```
+
+A body section shorter than the 32-byte salt is malformed.
+
+| COSE_Sign | Here |
+|---|---|
+| protected | `ProtectedHeader` |
+| unprotected | none |
+| payload | `BodySection`, with `BodyDigest` carried beside it |
+| signatures | `Signature` list; each `SignatureLabel` plays the part of a signature's `kid`, and the protected header lists them all |
+
+`BodyDigest` sits outside the body section so that, once bodies are sealed (the body section becomes ciphertext), a router can still check who signed the header without seeing the body. The salt travels inside the body section, which stops anyone without the body from confirming a guessed body against the digest.
+
+### Protected header
+
+| # | Field | Encoding | Notes |
+|---|---|---|---|
+| 1 | protocol version, major | `u16` | 1 |
+| 2 | protocol version, minor | `u16` | 0 |
+| 3 | suite | `u16` | 1 = RFC 10073 MLDSA65-ECDSA-P256-SHA512 |
+| 4 | object type | `short(token)` | Also selects the signature context; at most 235 bytes for major version 1 |
+| 5 | fleet id | 16 bytes | UUID bytes in RFC 9562 order |
+| 6 | unique id | 16 bytes | 128 random bits, fresh per object |
+| 7 | issued-at | `i64` | Unix seconds |
+| 8 | expiry | `i64` | Unix seconds; must be greater than issued-at |
+| 9 | epoch | `u64` | Vault epoch; nodes refuse older ones |
+| 10 | roster version | `u64` | The roster the signer's authority comes from (see [Rosters](#rosters)) |
+| 11 | signer list | `u8 count` then `SignatureLabel[count]` | Every signature slot, in slot order; see below |
+| 12 | audience | `short(token)` | Who the object is for |
+
+The header must be consumed exactly: no trailing bytes inside `long(ProtectedHeader)`.
+
+The signer list has one or two labels. The first has role identity; its signer is **the header signer**, the object's author. A second, if present, has role presence. Any other shape is `malformed`.
+
+### Signer reference
+
+```
+SignerReference =
+    u8 1  short(token)   roster key: a roster identity's id; Role picks its identity or presence key
+  | u8 2  32 bytes       session certificate: SHA-256 of the certificate (reserved; refused today)
+  | u8 3                 development key (accepted only by a verifier in development mode)
+```
+
+Any other kind byte is malformed.
+
+## Signatures
+
+Every signature covers the same message and context:
+
+```
+M   = ProtectedHeader || BodyDigest
+ctx = "cerebryte/v" || decimal(major) || "/object/" || objectType     (ASCII, at most 255 bytes)
+SignatureBytes = RFC 10073 Sign(sk, M, ctx)
+```
+
+For protocol 1.x and object type `job-spec` the context is `cerebryte/v1/object/job-spec`. Because the object type is in the context, a signature over one type never verifies as another. Contexts outside `cerebryte/v<major>/object/` are reserved for signatures that are not signed objects.
+
+Rules for the signature list:
+
+- The labels of the signatures, in order, must equal the header's signer list exactly. Stripping, adding, duplicating, reordering or relabelling a slot is `signer_list_mismatch`. Because the header is signed, every signature commits to the full set of signers.
+- The presence signature is by the header signer (the `device` condition). Only roster verification accepts a presence signature by another identity, which must then be a console ([Rosters](#rosters)); everywhere else it is `presence_signer_mismatch`.
+- Every signature must verify. An object is never accepted on a subset of its signatures.
+
+A label selects the key a verifier checks the signature with. Signer directories must never hold the same public key twice, including an identity's presence key equal to its identity key, so each label selects exactly one key; roster loading enforces this.
+
+## Identity, replay and hashing
+
+Signatures are malleable (see the design note in [protocol.md](../protocol.md)): a mirrored ECDSA half or recombined halves verify. So signature bytes are never an identifier.
+
+- **Object identity and replay key:** (header signer, unique id).
+- **Content hash:** `SHA-256(M)`, that is SHA-256 over the protected header and body digest. Use it for chaining and addressing. It never covers signatures.
+
+## Verification
+
+A verifier holds: its fleet id, the audiences it answers to, the suite floor from its roster, a maximum lifetime per object type (default 86400 seconds), the highest epoch it has seen, a signer directory (its current roster, at some roster version), a replay store and a clock. It verifies in this order and stops at the first failure. Reasons are stable strings, used as metric labels.
+
+**Step 1: structure, floors, signatures**
+
+| Check | Reason |
+|---|---|
+| Framing parses exactly, with no trailing bytes | `malformed` |
+| Protocol version is at least the floor (current or previous minor) | `protocol_version_below_floor` |
+| Protocol version is not newer than this verifier's | `unsupported_protocol_version` |
+| Rest of the header parses (tokens, signer list shape, expiry after issued-at, no trailing bytes) | `malformed` |
+| Signature labels equal the header's signer list, in order | `signer_list_mismatch` |
+| Suite is one this verifier implements | `unknown_suite` |
+| Suite is at least the roster's minimum | `suite_below_floor` |
+| Object type is the one the caller expects | `unexpected_object_type` |
+| The presence signer, if any, is the header signer (except under roster verification) | `presence_signer_mismatch` |
+| Signer reference is a session certificate | `unsupported_signer_reference` |
+| Signer reference is the development key and the directory does not resolve it | `development_signer_not_accepted` |
+| Signer, or the key for the role, is in the directory; if not and the header names a newer roster version than the directory's | `roster_stale` |
+| ... otherwise | `unknown_signer` |
+| Every signature verifies over `M` with `ctx` | `invalid_signature` |
+| `SHA-256(Salt || Body)` equals `BodyDigest` | `body_digest_mismatch` |
+
+**Step 2: freshness**
+
+| Check | Reason |
+|---|---|
+| Fleet id equals the verifier's | `wrong_fleet` |
+| Audience is one the verifier answers to | `wrong_audience` |
+| Epoch is at least the highest seen | `stale_epoch` |
+| `expiry - issuedAt` is at most the maximum lifetime for the object type | `lifetime_too_long` |
+| `issuedAt - 120 <= now` | `not_yet_valid` |
+| `now <= expiry + 120` | `expired` |
+| (signer, unique id) is not in the replay store | `replayed` |
+| The replay store answered | `replay_store_unavailable` |
+
+**Step 3: the signer in the verifier's roster**
+
+| Check | Reason |
+|---|---|
+| Header roster version is not newer than the directory's | `roster_stale` |
+| Every signer is active (not suspended or revoked) | `signer_not_active` |
+| Every signer's expiry, if any, is not before `now` (valid through that second) | `signer_expired` |
+
+Finally, the verifier commits. It re-reads its clock and refuses the object as `expired` if `now > expiry + 120` (time passes between check and commit), then inserts (header signer, unique id) into the replay store, retained until `expiry + 120` seconds inclusive. The insert is atomic; if the key is already present (a concurrent copy won), the result is `replayed`. Nothing is recorded for a refused object, so an object refused as `roster_stale` is accepted once the verifier has the newer roster. A caller with further checks of its own (roster verification is one) runs every check, then its own, and commits only if all pass; the Swift API splits this into `check` and `commit`. A checked object can only be committed by the verifier that checked it, so it is recorded in that verifier's replay store under that verifier's policy; anything else is `checked_by_another_verifier`. The maximum lifetime bounds how long any entry stays in the store.
+
+`now` is the verifier's clock floored to whole Unix seconds before any comparison. The tolerance of 120 seconds applies in both directions and the boundaries are inclusive. Arithmetic on header times must not overflow: an implementation saturates or rejects. Grant and permission evaluation follows verification and is specified separately.
+
+An accepted object is marked as accepted under the development key when any signature is by the development key or the signer directory is a roster accepted under the development key. Callers log the mark on every acceptance.
+
+`roster_stale` can be returned before any signature is checked, when the signer or key is missing and the header names a newer roster. Anyone can therefore cause it, and a caller that fetches a roster in response must rate-limit those fetches.
+
+## Rosters
+
+A roster is a signed object of type `roster` whose body is the JSON roster document described in [roster.md](roster.md).
+
+- Body: I-JSON ([RFC 7493](https://www.rfc-editor.org/rfc/rfc7493)), checked on the exact bytes before decoding; see [roster.md](roster.md). When a body breaks more than one rule, the verifier reports the first problem the byte scan meets in document order, and otherwise follows the precedence in [roster.md](roster.md).
+- Header: the roster version field must equal the version of the current roster, or 0 for the first roster (`not_based_on_current_roster`). The fleet id and epoch must equal the body's (`header_mismatch`).
+- Epoch: never lower than the current roster's (`epoch_regressed`). The highest epoch seen, which every verifier compares objects against, is raised only by rosters accepted here, which are vault-signed, never by other objects.
+- Chain: the first roster has version 1 and no `previous_hash` (`invalid_genesis`). Each later roster has a version greater than the current one (`version_not_increasing`) and `previous_hash` equal to the current roster object's content hash (`chain_broken`).
+- Floors: the roster's `minimum_suite` must be a suite the verifier implements.
+- Recording: the roster object is committed to the replay store only after every roster check has passed. A refused roster, for example one with a console signature stripped, never prevents the genuine one from being accepted.
+
+Who must sign depends on the verifier's trust mode, fixed when the verifier is constructed:
+
+| Mode | Required signatures | Result |
+|---|---|---|
+| Production | The header signer is a vault node named in the current roster's `vault_nodes`, signing with its identity key; the presence signer is a `console` identity in the current roster, signing with its presence key. For the first roster, the signers and keys come from the enrollment anchor instead, and the roster must list both with those keys and name the vault node in `vault_nodes` (`anchor_mismatch`). Anything else is `signers_not_authorized`. | Accepted |
+| Development (insecure) | The development key alone, as the identity signature. | Accepted and marked as accepted under the development key, every time |
+
+A production verifier refuses development-key signatures (`development_signer_not_accepted`). A roster accepted in one mode never chains to a roster accepted in the other.
+
+The production signers are declared by the roster itself; the only out-of-band trust is the enrollment anchor for the first roster ([roster.md](roster.md#genesis-anchor)).
+
+Liveness: every roster, the first included, must leave at least one active identity named in `vault_nodes` (`no_active_vault_node`) and at least one active `console` identity with a presence key (`no_active_console`), the signers of the next roster. Active means status `active` and not past its `expires` at verification time. In a first roster, the anchored vault node and console must themselves be active (`anchor_not_active`).
+
+Roster rejection reasons, after the signed-object reasons above: `not_based_on_current_roster`, `signers_not_authorized`, `trust_mode_mismatch`, `genesis_not_anchored`, `anchor_mismatch`, `anchor_not_active`, `malformed_body`, `duplicate_member_name`, `non_ascii_member_name`, `non_integer_number`, `unknown_field`, `integer_out_of_range`, `header_mismatch`, `epoch_regressed`, `invalid_genesis`, `version_not_increasing`, `chain_broken`, `unsupported_minimum_suite`, `invalid_name`, `duplicate_name`, `unknown_role`, `unknown_tier`, `invalid_pattern`, `empty_scope_list`, `invalid_builtin_role`, `malformed_key`, `duplicate_key`, `invalid_vault_node`, `console_only_permission_bound_remotely`, `no_active_vault_node` and `no_active_console`.
+
+## Test vectors
+
+[`spec/vectors/signed-object.json`](../../spec/vectors/signed-object.json) holds a `verifier` block (fleet id, audiences, minimum suite, expected object type, maximum lifetime, `now`, highest epoch seen, roster version and signers with base64 public keys and status), an `objects` map from name to base64 object, holding each distinct object once, and a list of cases. Run each case with a fresh replay store, processing its steps in order. Each step names an entry in `objects` and has an `expect` value: `accepted` or a rejection reason from the tables above. Accepted steps also carry the hex `content_hash`.
+
+[`spec/vectors/roster.json`](../../spec/vectors/roster.json) holds a production `verifier` block (fleet id, audiences, `now`, console-only permissions and the genesis anchor with base64 public keys), an `objects` map and cases in the same shape. Its rosters hold only the identities each case needs. Run each case with a fresh replay store, no current roster and a highest epoch seen of 0; each accepted step becomes the current roster and raises the highest epoch seen to its epoch.
+
+ML-DSA signing is hedged, so check implementations by verifying the vectors, never by comparing freshly produced signatures. The Swift tests regenerate both files, with new throwaway keys, but leave a file untouched while its cases and settings are unchanged and its objects still verify, so the files change only when the vectors do. Regenerate with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write` (with the test flags in [getting-started.md](../getting-started.md#clone-and-build) if you have only the Command Line Tools). The vectors include the mirrored-ECDSA and recombined-halves cases: each verifies cryptographically and is refused as `replayed` after the original.

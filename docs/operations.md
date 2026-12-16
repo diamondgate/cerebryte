@@ -9,7 +9,7 @@ Status: designed, not yet implemented. Sections marked "to be written" are not y
 - Cluster mode: macOS 26.2 or later and Thunderbolt 5 cabling in a ring, kept alongside normal Ethernet.
 - Macs that may hold the deploy tier or be promoted to vault primary need their own Touch ID keyboard, not shared through a KVM.
 - At most 2 concurrent macOS VMs per Mac under the macOS licence.
-- Build toolchain: Swift 6; the Command Line Tools alone are enough to build.
+- Build toolchain (only on the Mac you build on, not on every node): Swift 6.2 or later, from Xcode 26 or later (recommended) or the Command Line Tools. The Command Line Tools can build the engine; running its tests with them needs an extra flag, and building the macOS app (from M1) needs full Xcode. Details in [Getting started](getting-started.md).
 
 ## Node bootstrap outline
 

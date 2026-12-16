@@ -1,0 +1,450 @@
+import Foundation
+
+/// Why a roster was refused. ``reason`` is a stable string suitable as a metric label.
+public enum RosterRejection: Error, Equatable, Sendable {
+  /// The signed object itself failed verification.
+  case object(SignedObjectRejection)
+  /// The header's roster version is not the version being replaced (the current one, or 0 for a first roster).
+  case notBasedOnCurrentRoster
+  /// The signatures are valid but not the ones the trust mode and current roster require.
+  case signersNotAuthorized
+  /// The current roster was accepted under the other trust mode; rosters never chain across modes.
+  case trustModeMismatch
+  /// A production verifier has no roster yet and no enrollment anchor to accept a first one.
+  case genesisNotAnchored
+  /// A first roster does not list the anchored vault node and console keys, or does not name the anchored
+  /// vault node in `vault_nodes`.
+  case anchorMismatch
+  /// The anchored vault node or console is not active (suspended, revoked or expired) in a first roster.
+  case anchorNotActive
+  /// The body is not JSON text (RFC 8259, UTF-8, no byte-order mark) or not a roster document.
+  case malformedBody
+  /// An object in the body has two members with the same name (RFC 7493).
+  case duplicateMemberName
+  /// A member name, after escapes are resolved, is not ASCII.
+  case nonASCIIMemberName
+  /// A number is written with a fraction or exponent; every roster number is an integer.
+  case nonIntegerNumber
+  /// The body has a field this engine does not know. Ignoring it could loosen a newer roster's rules.
+  case unknownField
+  /// An integer is outside 0 to 2^53 − 1 (RFC 7493).
+  case integerOutOfRange
+  /// The body's fleet or epoch differs from the signed header's.
+  case headerMismatch
+  /// The epoch is older than the current roster's.
+  case epochRegressed
+  /// A first roster must be version 1 with no previous hash.
+  case invalidGenesis
+  case versionNotIncreasing
+  /// The previous hash is not the current roster's content hash.
+  case chainBroken
+  case unsupportedMinimumSuite
+  case invalidName
+  case duplicateName
+  case unknownRole
+  case unknownTier
+  case invalidPattern
+  case emptyScopeList
+  /// `builtin` is set on a role the engine does not define.
+  case invalidBuiltinRole
+  case malformedKey
+  /// The same public key appears twice anywhere in the roster.
+  case duplicateKey
+  /// A `vault_nodes` entry is not the id of a `node` identity.
+  case invalidVaultNode
+  /// A role holding a console-only permission is bound to an identity other than a console.
+  case consoleOnlyPermissionBoundRemotely
+  /// No `vault_nodes` entry is an active identity, so no roster could follow this one.
+  case noActiveVaultNode
+  /// No `console` identity is active with a presence key, so no roster could follow this one.
+  case noActiveConsole
+
+  public var reason: String {
+    switch self {
+    case .object(let rejection): rejection.rawValue
+    case .notBasedOnCurrentRoster: "not_based_on_current_roster"
+    case .signersNotAuthorized: "signers_not_authorized"
+    case .trustModeMismatch: "trust_mode_mismatch"
+    case .genesisNotAnchored: "genesis_not_anchored"
+    case .anchorMismatch: "anchor_mismatch"
+    case .anchorNotActive: "anchor_not_active"
+    case .malformedBody: "malformed_body"
+    case .duplicateMemberName: "duplicate_member_name"
+    case .nonASCIIMemberName: "non_ascii_member_name"
+    case .nonIntegerNumber: "non_integer_number"
+    case .unknownField: "unknown_field"
+    case .integerOutOfRange: "integer_out_of_range"
+    case .headerMismatch: "header_mismatch"
+    case .epochRegressed: "epoch_regressed"
+    case .invalidGenesis: "invalid_genesis"
+    case .versionNotIncreasing: "version_not_increasing"
+    case .chainBroken: "chain_broken"
+    case .unsupportedMinimumSuite: "unsupported_minimum_suite"
+    case .invalidName: "invalid_name"
+    case .duplicateName: "duplicate_name"
+    case .unknownRole: "unknown_role"
+    case .unknownTier: "unknown_tier"
+    case .invalidPattern: "invalid_pattern"
+    case .emptyScopeList: "empty_scope_list"
+    case .invalidBuiltinRole: "invalid_builtin_role"
+    case .malformedKey: "malformed_key"
+    case .duplicateKey: "duplicate_key"
+    case .invalidVaultNode: "invalid_vault_node"
+    case .consoleOnlyPermissionBoundRemotely: "console_only_permission_bound_remotely"
+    case .noActiveVaultNode: "no_active_vault_node"
+    case .noActiveConsole: "no_active_console"
+    }
+  }
+}
+
+/// Which signatures a verifier requires on a roster.
+public enum RosterTrust: Sendable {
+  /// The decided signers: the identity key of a vault node named in the current roster's `vault_nodes`, and
+  /// the presence key of a `console` identity in the current roster. A first roster is accepted against the
+  /// enrollment anchor instead.
+  case production(genesisAnchor: GenesisAnchor?)
+  /// **Insecure, development only.** Accepts rosters signed by the development signing key alone, and nothing
+  /// else. Every roster accepted this way is marked ``VerifiedRoster/acceptedUnderDevelopmentKey``.
+  case insecureDevelopment(developmentKey: CompositePublicKey)
+}
+
+/// What a node learns at enrollment, against which it accepts its first roster: the out-of-band trust that
+/// starts a production chain (docs/spec/roster.md, "Genesis anchor"). Enrollment itself is not implemented
+/// yet; callers construct the anchor from its result.
+public struct GenesisAnchor: Sendable {
+  public var vaultNode: String
+  public var vaultNodeKey: CompositePublicKey
+  public var console: String
+  public var consolePresenceKey: CompositePublicKey
+
+  public init(
+    vaultNode: String, vaultNodeKey: CompositePublicKey, console: String,
+    consolePresenceKey: CompositePublicKey
+  ) {
+    self.vaultNode = vaultNode
+    self.vaultNodeKey = vaultNodeKey
+    self.console = console
+    self.consolePresenceKey = consolePresenceKey
+  }
+}
+
+/// A roster that passed verification, usable as the ``SignerDirectory`` for the objects that follow. It
+/// resolves roster identities only, never the development key or session certificates.
+public struct VerifiedRoster: SignerDirectory {
+  public let document: RosterDocument
+  /// ``SignedObject/contentHash`` of the roster object; the next roster's `previous_hash`.
+  public let contentHash: Data
+  /// True when accepted under ``RosterTrust/insecureDevelopment(developmentKey:)``. Callers log it on every
+  /// acceptance.
+  public let acceptedUnderDevelopmentKey: Bool
+  fileprivate let entries: [String: DirectoryEntry]
+
+  public var rosterVersion: UInt64 { document.version }
+
+  public func entry(for reference: SignerReference) -> DirectoryEntry? {
+    guard case .rosterKey(let id) = reference else { return nil }
+    return entries[id]
+  }
+
+  fileprivate func kind(of id: String) -> IdentityKind? { document.identities.first { $0.id == id }?.kind }
+}
+
+/// Verifies roster objects and their chain (docs/spec/signed-object.md, "Rosters"). The roster object is
+/// recorded against replay only after every roster check has passed.
+public struct RosterVerifier: Sendable {
+  /// RFC 7493 §2.2: integers that every I-JSON implementation represents exactly.
+  static let maximumInteger: Int64 = (1 << 53) - 1
+
+  private let fleetID: UUID
+  private let audiences: Set<String>
+  private let trust: RosterTrust
+  private let consoleOnlyPermissions: Set<String>
+  private let clock: any WallClock
+  private let replayStore: any ReplayStore
+
+  /// - Parameter consoleOnlyPermissions: permissions that may only be bound to a console identity. Required
+  ///   until the permission catalogue exists; there is deliberately no default.
+  public init(
+    fleetID: UUID, audiences: Set<String>, trust: RosterTrust, consoleOnlyPermissions: Set<String>,
+    clock: any WallClock, replayStore: any ReplayStore
+  ) {
+    self.fleetID = fleetID
+    self.audiences = audiences
+    self.trust = trust
+    self.consoleOnlyPermissions = consoleOnlyPermissions
+    self.clock = clock
+    self.replayStore = replayStore
+  }
+
+  private var isDevelopment: Bool {
+    if case .insecureDevelopment = trust { return true }
+    return false
+  }
+
+  /// Verifies `encoded` as the successor of `current`, or as the first roster when `current` is nil.
+  ///
+  /// - Parameter highestEpochSeen: the highest epoch of any roster this node has accepted.
+  public func verify(
+    _ encoded: Data, current: VerifiedRoster?, highestEpochSeen: UInt64
+  ) throws(RosterRejection) -> VerifiedRoster {
+    if let current, current.acceptedUnderDevelopmentKey != isDevelopment { throw .trustModeMismatch }
+    let directory = try signerDirectory(current: current)
+    let minimumSuite =
+      current.map { SignatureSuite(rawValue: $0.document.minimumSuite) } ?? .compositeMLDSA65ECDSAP256
+    let verifier = SignedObjectVerifier(
+      policy: VerifierPolicy(fleetID: fleetID, audiences: audiences, minimumSuite: minimumSuite),
+      clock: clock,
+      replayStore: replayStore)
+    let checked: CheckedObject
+    do {
+      checked = try verifier.check(
+        encoded, expecting: .roster, signers: directory, highestEpochSeen: highestEpochSeen,
+        presenceMayBeAnotherSigner: true)
+    } catch {
+      throw .object(error)
+    }
+
+    let header = checked.object.header
+    guard header.rosterVersion == current?.rosterVersion ?? 0 else { throw .notBasedOnCurrentRoster }
+    try checkSigners(header, current: current)
+    let document = try decode(checked.object.body)
+    guard document.fleetID == header.fleetID, document.epoch == header.epoch else { throw .headerMismatch }
+    if let current {
+      guard document.epoch >= current.document.epoch else { throw .epochRegressed }
+      guard document.version > current.document.version else { throw .versionNotIncreasing }
+      guard document.previousHash == current.contentHash else { throw .chainBroken }
+    } else {
+      guard document.version == 1, document.previousHash == nil else { throw .invalidGenesis }
+      if case .production(let anchor?) = trust { try check(document, lists: anchor) }
+    }
+    let entries = try validate(document)
+
+    do {
+      _ = try verifier.commit(checked)
+    } catch {
+      throw .object(error)
+    }
+    return VerifiedRoster(
+      document: document, contentHash: checked.object.contentHash, acceptedUnderDevelopmentKey: isDevelopment,
+      entries: entries)
+  }
+
+  // MARK: Signers
+
+  private func signerDirectory(current: VerifiedRoster?) throws(RosterRejection) -> RosterSigners {
+    var directory = RosterSigners(
+      rosterVersion: current?.rosterVersion ?? 0, acceptedUnderDevelopmentKey: isDevelopment, entries: [:])
+    for (id, entry) in current?.entries ?? [:] { directory.entries[.rosterKey(id)] = entry }
+    switch trust {
+    case .insecureDevelopment(let developmentKey):
+      directory.entries[.developmentKey] = DirectoryEntry(
+        identityKey: developmentKey, presenceKey: nil, isActive: true, expiresAt: nil)
+    case .production(let anchor):
+      guard current == nil else { break }
+      guard let anchor else { throw .genesisNotAnchored }
+      directory.entries[.rosterKey(anchor.vaultNode)] = DirectoryEntry(
+        identityKey: anchor.vaultNodeKey, presenceKey: nil, isActive: true, expiresAt: nil)
+      directory.entries[.rosterKey(anchor.console)] = DirectoryEntry(
+        identityKey: nil, presenceKey: anchor.consolePresenceKey, isActive: true, expiresAt: nil)
+    }
+    return directory
+  }
+
+  /// The signatures are already verified and match the header's signer list; this checks whose they are.
+  private func checkSigners(_ header: SignedObjectHeader, current: VerifiedRoster?) throws(RosterRejection) {
+    switch trust {
+    case .insecureDevelopment:
+      guard header.signer == .developmentKey, header.presenceSigner == nil else {
+        throw .signersNotAuthorized
+      }
+    case .production(let anchor):
+      guard case .rosterKey(let vaultNode) = header.signer,
+        case .rosterKey(let console) = header.presenceSigner
+      else { throw .signersNotAuthorized }
+      if let current {
+        guard current.document.vaultNodes.contains(vaultNode), current.kind(of: console) == .console else {
+          throw .signersNotAuthorized
+        }
+      } else {
+        guard vaultNode == anchor?.vaultNode, console == anchor?.console else { throw .signersNotAuthorized }
+      }
+    }
+  }
+
+  private func check(_ document: RosterDocument, lists anchor: GenesisAnchor) throws(RosterRejection) {
+    let vaultNode = document.identities.first { $0.id == anchor.vaultNode }
+    let console = document.identities.first { $0.id == anchor.console }
+    guard document.vaultNodes.contains(anchor.vaultNode), vaultNode?.kind == .node,
+      vaultNode?.identityKey.publicKey == anchor.vaultNodeKey.rawRepresentation,
+      console?.kind == .console,
+      console?.presenceKey?.publicKey == anchor.consolePresenceKey.rawRepresentation
+    else { throw .anchorMismatch }
+    let now = wholeSeconds(clock.now())
+    guard [vaultNode, console].allSatisfy({ $0?.isActive(at: now) == true }) else { throw .anchorNotActive }
+  }
+
+  // MARK: Body
+
+  private func decode(_ body: Data) throws(RosterRejection) -> RosterDocument {
+    do {
+      try StrictJSON.validate(body)
+    } catch .duplicateMemberName {
+      throw .duplicateMemberName
+    } catch .nonASCIIMemberName {
+      throw .nonASCIIMemberName
+    } catch .nonIntegerNumber {
+      throw .nonIntegerNumber
+    } catch {
+      throw .malformedBody
+    }
+    let document: RosterDocument
+    do {
+      document = try JSONDecoder().decode(RosterDocument.self, from: body)
+    } catch {
+      throw .malformedBody
+    }
+    // Codable ignores unknown keys; compare against what the model can represent.
+    guard let original = try? JSONSerialization.jsonObject(with: body),
+      let encoded = try? JSONEncoder().encode(document),
+      let known = try? JSONSerialization.jsonObject(with: encoded),
+      keys(of: original, areWithin: known)
+    else { throw .unknownField }
+    let integers =
+      [Int64(clamping: document.version), Int64(clamping: document.epoch)]
+      + document.identities.flatMap { identity in [identity.expires] + identity.bindings.map(\.expires) }
+      .compactMap { $0 }
+    guard integers.allSatisfy({ (0...Self.maximumInteger).contains($0) }) else { throw .integerOutOfRange }
+    return document
+  }
+
+  /// Structural checks; returns the parsed keys by identity id.
+  private func validate(_ document: RosterDocument) throws(RosterRejection) -> [String: DirectoryEntry] {
+    guard SignatureSuite.supported.contains(SignatureSuite(rawValue: document.minimumSuite)) else {
+      throw .unsupportedMinimumSuite
+    }
+    guard Token.isValid(document.minimumEngineVersion) else { throw .invalidName }
+    try checkNames(document.tiers.map(\.name))
+    try checkNames(document.roles.map(\.name))
+    try checkNames(document.identities.map(\.id))
+    try checkNames(document.releaseKeys.map(\.id))
+    try checkNames(document.vaultNodes)
+    let nodes = Set(document.identities.filter { $0.kind == .node }.map(\.id))
+    guard document.vaultNodes.allSatisfy(nodes.contains) else { throw .invalidVaultNode }
+
+    let tierNames = Set(document.tiers.map(\.name))
+    var roles: [String: RosterRole] = [:]
+    for role in document.roles {
+      guard !role.builtin || RosterRole.builtinNames.contains(role.name) else { throw .invalidBuiltinRole }
+      for grant in role.grants {
+        guard Token.isValid(grant.permission), !grant.permission.contains("*") else { throw .invalidName }
+        try check(grant.scope, tiers: tierNames)
+      }
+      roles[role.name] = role
+    }
+
+    var keys = KeyRegistry()
+    var entries: [String: DirectoryEntry] = [:]
+    for identity in document.identities {
+      guard Token.isValid(identity.owner), Token.isValid(identity.deviceClass),
+        identity.labels.allSatisfy(Token.isValid)
+      else { throw .invalidName }
+      for binding in identity.bindings {
+        guard let role = roles[binding.role] else { throw .unknownRole }
+        if let scope = binding.scope { try check(scope, tiers: tierNames) }
+        if identity.kind != .console,
+          role.grants.contains(where: { consoleOnlyPermissions.contains($0.permission) })
+        {
+          throw .consoleOnlyPermissionBoundRemotely
+        }
+      }
+      entries[identity.id] = DirectoryEntry(
+        identityKey: try keys.register(identity.identityKey.publicKey),
+        presenceKey: try identity.presenceKey.map { key throws(RosterRejection) in
+          try keys.register(key.publicKey)
+        },
+        isActive: identity.status == .active, expiresAt: identity.expires)
+    }
+    for releaseKey in document.releaseKeys { _ = try keys.register(releaseKey.publicKey) }
+    if let recoveryKey = document.recoveryKey { _ = try keys.register(recoveryKey.publicKey) }
+    try checkLiveness(document)
+    return entries
+  }
+
+  /// Refuses a roster that no roster could follow: it must leave an active vault node and an active console
+  /// with a presence key, the signers of the next roster.
+  private func checkLiveness(_ document: RosterDocument) throws(RosterRejection) {
+    let now = wholeSeconds(clock.now())
+    let active = document.identities.filter { $0.isActive(at: now) }
+    guard active.contains(where: { document.vaultNodes.contains($0.id) }) else { throw .noActiveVaultNode }
+    guard active.contains(where: { $0.kind == .console && $0.presenceKey != nil }) else {
+      throw .noActiveConsole
+    }
+  }
+
+  private func checkNames(_ names: [String]) throws(RosterRejection) {
+    guard names.allSatisfy(Token.isValid) else { throw .invalidName }
+    guard Set(names).count == names.count else { throw .duplicateName }
+  }
+
+  private func check(_ scope: GrantScope, tiers: Set<String>) throws(RosterRejection) {
+    for list in scope.patternLists {
+      guard let list else { continue }
+      guard !list.isEmpty else { throw .emptyScopeList }
+      guard list.allSatisfy(isPattern) else { throw .invalidPattern }
+    }
+    for tier in scope.tiers ?? [] where !tier.hasSuffix("*") {
+      guard tiers.contains(tier) else { throw .unknownTier }
+    }
+  }
+
+  /// An exact value, or a prefix followed by one trailing `*`.
+  private func isPattern(_ value: String) -> Bool {
+    Token.isValid(value) && !value.dropLast().contains("*")
+  }
+}
+
+/// The signers a roster object is checked against.
+private struct RosterSigners: SignerDirectory {
+  let rosterVersion: UInt64
+  let acceptedUnderDevelopmentKey: Bool
+  var entries: [SignerReference: DirectoryEntry]
+
+  func entry(for reference: SignerReference) -> DirectoryEntry? { entries[reference] }
+}
+
+/// Parses every key once and refuses any key seen before.
+private struct KeyRegistry {
+  private var seen: Set<Data> = []
+
+  mutating func register(_ raw: Data) throws(RosterRejection) -> CompositePublicKey {
+    let key: CompositePublicKey
+    do {
+      key = try CompositePublicKey(rawRepresentation: raw)
+    } catch {
+      throw .malformedKey
+    }
+    guard seen.insert(raw).inserted else { throw .duplicateKey }
+    return key
+  }
+}
+
+/// Whether every object key in `value` also appears at the same place in `known`.
+private func keys(of value: Any, areWithin known: Any) -> Bool {
+  if let object = value as? [String: Any] {
+    guard let knownObject = known as? [String: Any] else { return false }
+    return object.allSatisfy { key, child in knownObject[key].map { keys(of: child, areWithin: $0) } ?? false
+    }
+  }
+  if let array = value as? [Any] {
+    guard let knownArray = known as? [Any], array.count == knownArray.count else { return false }
+    return zip(array, knownArray).allSatisfy { keys(of: $0, areWithin: $1) }
+  }
+  return true
+}
+
+extension RosterIdentity {
+  /// Active status and not past its expiry, if any, at `now` (Unix seconds).
+  fileprivate func isActive(at now: Int64) -> Bool {
+    status == .active && (expires.map { now <= $0 } ?? true)
+  }
+}
