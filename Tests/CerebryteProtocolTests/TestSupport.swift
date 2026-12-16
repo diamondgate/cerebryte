@@ -93,7 +93,7 @@ func label(_ signer: SignerReference, _ role: SignatureRole) -> Data {
 /// Replaces the header's signer list and audience (fields 11 and 12), keeping fields 1 to 10.
 func header(_ object: SignedObject, signerList: Data, audience: Data) -> Data {
   let fixedPrefix = 6 + 1 + object.header.objectType.name.utf8.count + 16 + 16 + 8 + 8 + 8 + 8
-  return object.encodedHeader.prefix(fixedPrefix) + signerList + [UInt8(audience.count)] + audience
+  return object.encodedHeader.prefix(fixedPrefix) + signerList + Data([UInt8(audience.count)]) + audience
 }
 
 private func appendLength(_ count: Int, to bytes: inout Data) {
