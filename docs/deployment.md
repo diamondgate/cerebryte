@@ -1,0 +1,50 @@
+# Deployment
+
+How to go from nothing to a working Cerebryte fleet. This guide grows with each milestone; sections marked *to be written* are not possible yet because the engine parts they depend on are not built.
+
+Status: M0 in progress. A fleet cannot be deployed yet.
+
+## Overview
+
+A Cerebryte installation has three parts:
+
+1. **This repository** (public): the engine you build or download.
+2. **Your Macs**: one or more Apple silicon Macs, each prepared with the [node bootstrap](operations.md) steps. One Mac may be coordinator, vault and worker at once.
+3. **Your private ops repository**: the configuration your fleet is deployed from. It holds no secrets in plain text.
+
+Optional parts: a relay for reaching the fleet from outside your network, and a cloud-hosted coordinator. Both are later work and documented separately when they exist. The mobile app is distributed by its maintainers; building it from source is possible but not covered here.
+
+## 1. Plan the fleet
+
+*To be written (M0–M2).* Choosing roles per Mac, which Mac holds the vault, Touch ID keyboards, network layout. See [Architecture](architecture.md) and [Operations](operations.md) for the design.
+
+## 2. Create your private ops repository
+
+Your fleet's configuration lives in a **private** git repository that you own. Deployment reads from it; the engine repository stays generic.
+
+*Structure to be written as M0–M2 define the configuration formats.* What it will hold, per the design:
+
+- Node inventory: names, roles, labels, capacity caps.
+- Job classes, the secret-tier and network-policy matrix, templates and session types.
+- Service definitions (launchd property lists) for each node.
+- Runner policy for GitHub repositories.
+- Encrypted-only material, such as the break-glass export. Secret values never appear in plain text in any repository.
+- Your own runbooks and operating notes.
+
+Recommended repository settings: private visibility, a ruleset requiring pull requests and code-owner review on the default branch, secret scanning and push protection, and the same gitleaks pre-commit hook this repository uses.
+
+## 3. Prepare each Mac
+
+*To be written.* The node bootstrap (macOS setup, FileVault, Touch ID keyboard, time sync, hardening, RDMA for cluster mode) is outlined in [Operations](operations.md).
+
+## 4. Install the engine
+
+*To be written (M0).* Building from source today is covered in [Getting started](getting-started.md). Signed and notarized releases arrive in M2.
+
+## 5. Initialise the vault and enroll nodes
+
+*To be written (M0 enrollment, M2 vault).*
+
+## 6. Verify the fleet
+
+*To be written (M1).* Health checks, metrics endpoint and dashboard.

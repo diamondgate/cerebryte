@@ -1,0 +1,54 @@
+# Getting started
+
+How to get from nothing to a built and tested checkout of the engine. For standing up a fleet, continue with [Deployment](deployment.md).
+
+Status: the engine is at its first milestone (M0). What exists today builds, tests and runs a coordinator with a health endpoint; this page grows with each milestone.
+
+## Prerequisites
+
+| Requirement | Version | Why |
+|---|---|---|
+| Mac with Apple silicon | any | The coordinator, worker and vault are macOS-only. |
+| macOS | 26 or later | Post-quantum Secure Enclave keys (CryptoKit) and the build's deployment target. |
+| Swift toolchain | 6.2 or later | Xcode 26+, or the Command Line Tools alone (`xcode-select --install`). Check with `swift --version`. |
+| git | any recent | Clone and contribute. |
+| [gitleaks](https://github.com/gitleaks/gitleaks) | 8.30.1 (CI) | Pre-commit secret scanning; installed by `scripts/setup-dev.sh` via Homebrew. |
+| [Homebrew](https://brew.sh) | optional | Used by `scripts/setup-dev.sh` to install gitleaks. |
+
+`swift-format` ships with the toolchain (`swift format`).
+
+Linux (optional): the portable targets (`CerebryteCore`, `CerebryteProtocol`, `CerebryteAPI`) also build and test on Linux with Swift 6.2+, for example in the `swift:6.2-noble` container image.
+
+## Clone and build
+
+```sh
+git clone https://github.com/diamondgate/cerebryte.git
+cd cerebryte
+scripts/setup-dev.sh        # only needed if you will commit
+swift build
+swift test
+```
+
+The first build downloads Swift package dependencies (pinned in `Package.resolved`) and generates the API code from `Sources/CerebryteAPI/openapi.yaml`.
+
+## Run the coordinator
+
+```sh
+swift run cerebryte-coordinator            # listens on 127.0.0.1:23732 (CEREB on a phone keypad)
+curl http://127.0.0.1:23732/health          # returns {"status": "ok", "version": "0.1.0-dev"}
+```
+
+The coordinator listens on the loopback address by default. Use `--host` and `--port` to change that.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `Sources/CerebryteCore` | Shared types; later the queue and scheduler. Linux-portable. |
+| `Sources/CerebryteProtocol` | Signed objects, envelope and roster. Linux-portable. |
+| `Sources/CerebryteAPI` | The OpenAPI spec (source of truth) and generated types, server stubs and client. Linux-portable. |
+| `Sources/CerebryteCoordinator`, `Sources/cerebryte-coordinator` | Coordinator library and executable. macOS only. |
+| `Sources/CerebryteWorker`, `Sources/cerebryte-worker` | Worker agent library and executable. macOS only. |
+| `Sources/cerebryte` | The `cerebryte` CLI. macOS only. |
+| `Tests/` | Swift Testing suites, one per target. |
+| `docs/` | Design reference, this guide and the deployment guide. |

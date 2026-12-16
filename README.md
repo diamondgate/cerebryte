@@ -37,6 +37,8 @@ flowchart LR
 | Page | Covers |
 |---|---|
 | [Design reference index](docs/README.md) | Reading order and glossary |
+| [Getting started](docs/getting-started.md) | Prerequisites, build and test |
+| [Deployment](docs/deployment.md) | From nothing to a working fleet |
 | [Architecture](docs/architecture.md) | Goals, roles, job shapes, placement, interfaces, milestones |
 | [Permissions](docs/permissions.md) | Grants, roles, ceremony levels, console-only operations, revocation |
 | [Vault](docs/vault.md) | Key hierarchy, unsealing, Touch ID and deploy windows, standby, break-glass |
@@ -67,18 +69,12 @@ See [Architecture → Milestones](docs/architecture.md#milestones) for details.
 
 The full list is maintained in [Operations](docs/operations.md).
 
-## Contributing
+## Getting started and contributing
 
-After cloning, run once:
-
-```sh
-scripts/setup-dev.sh
-```
-
-It installs [gitleaks](https://github.com/gitleaks/gitleaks) (via Homebrew where available) and enables the repo's git hooks from `.githooks/`. The pre-commit hook blocks any commit whose staged changes contain a secret. The `gitleaks` GitHub Actions workflow runs the same check on every pull request and push to `main`, and GitHub push protection blocks known secret formats at push time.
-
-When bumping gitleaks, keep the local version and `GITLEAKS_VERSION` in `.github/workflows/gitleaks.yml` in step.
+- [Getting started](docs/getting-started.md): prerequisites, clone, build, test and run what exists today.
+- [Deployment](docs/deployment.md): from nothing to a working fleet, including your private ops repository (grows with each milestone).
+- [Contributing](CONTRIBUTING.md): setup, DCO sign-off, and the rules for changes.
 
 ## License
 
-[Apache License 2.0](LICENSE).
+[Apache License 2.0](LICENSE). Copyright 2026 Diamondgate Networks Inc.; see [NOTICE](NOTICE).
