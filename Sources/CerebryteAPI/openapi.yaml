@@ -1,0 +1,45 @@
+openapi: 3.1.0
+info:
+  title: Cerebryte control API
+  version: 0.1.0
+  description: |
+    Control API for a Cerebryte fleet. This spec is the source of truth: server
+    stubs and client types are generated from it, so no endpoint exists without
+    documentation. Every operation declares its required permission in
+    `x-cerebryte-authz` (see docs/permissions.md).
+# Registry of permissions operations may name. `public` is reserved for
+# unauthenticated liveness checks and is restricted by a guard test.
+x-cerebryte-permissions:
+  - public
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Liveness check
+      description: Reports that the process is up. Reveals nothing about fleet state.
+      x-cerebryte-authz:
+        permission: public
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+      responses:
+        "200":
+          description: The process is up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+components:
+  schemas:
+    Health:
+      type: object
+      required: [status, version]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        version:
+          type: string
+          description: Engine version (SemVer).

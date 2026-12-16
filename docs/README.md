@@ -15,6 +15,8 @@ These documents describe the design of the Cerebryte engine: a dispatch front-en
 7. [data-lifecycle.md](data-lifecycle.md): outputs, retention, caches, exports, logs.
 8. [operations.md](operations.md): prerequisites, bootstrap, hardening, observability.
 
+Setup guides: [Getting started](getting-started.md) and [Deployment](deployment.md).
+
 ## Glossary
 
 | Term | Meaning |
