@@ -6,11 +6,42 @@ info:
     Control API for a Cerebryte fleet. This spec is the source of truth: server
     stubs and client types are generated from it, so no endpoint exists without
     documentation. Every operation declares its required permission in
-    `x-cerebryte-authz` (see docs/permissions.md).
+    `x-cerebryte-authz` (see docs/permissions.md), with `enforced` stating what
+    is checked today and `tracking` naming the issue for what is not yet:
+    `kind-gates-only` checks the signer's identity kind; `kind-gates-and-own`
+    also checks that a submitter acts on its own jobs and a node on its own
+    attempts. Grants are not yet evaluated.
+
+    Authentication. Every state-changing request body is one signed object
+    (docs/spec/signed-object.md), media type
+    `application/vnd.cerebryte.signed-object`, so it authenticates itself on any
+    transport. Reads are answered only to a peer authenticated by an encrypted
+    session; until sessions exist they answer 401 `session_required`.
+
+    The coordinator holds no authority. It checks signed requests as a courtesy
+    against its current roster, and verifiers (workers, the vault) re-check the
+    same bytes. Queue semantics are in docs/spec/job-queue.md; the signed bodies
+    are in docs/spec/job-spec.md.
+
+    Errors carry a `Problem` with a stable `reason`. Status codes: 400 malformed
+    or out-of-policy requests (including `expired` and `not_yet_valid`); 401
+    signatures and signers the roster cannot resolve, and reads without a
+    session; 403 signers or requests outside what the coordinator accepts from
+    them; 404 unknown jobs, including jobs of another submitter; 409 replays,
+    conflicts and stale attempts; 413 bodies over the size limit (1 MiB for a
+    job spec, 64 KiB otherwise); 415 other media types; 429 per-identity
+    limits; 503 with `Retry-After` when the coordinator has no roster, a stale
+    roster or an unavailable store.
 # Registry of permissions operations may name. `public` is reserved for
 # unauthenticated liveness checks and is restricted by a guard test.
 x-cerebryte-permissions:
   - public
+  - jobs.submit
+  - jobs.status.read
+  - jobs.cancel
+  - node.jobs.run
+  - node.heartbeat
+  - node.results.report
 paths:
   /health:
     get:
@@ -24,6 +55,7 @@ paths:
         verifiers: [coordinator]
         transport: any
         audit: log
+        enforced: full
       responses:
         "200":
           description: The process is up.
@@ -31,7 +63,311 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Health"
+  /jobs:
+    post:
+      operationId: submitJob
+      summary: Submit a job
+      description: |
+        Queues a signed `job-spec`. Idempotent: the same signed object (or a copy
+        whose signature was re-encoded) returns the existing job with 200. The same
+        signer and unique id with different content is refused with 409
+        `conflicting_resubmission`.
+      x-cerebryte-authz:
+        permission: jobs.submit
+        scopes: [job_classes, tiers, node_labels, repos]
+        condition: by-tier
+        verifiers: [worker, vault]
+        transport: any
+        audit: log
+        enforced: kind-gates-only
+        tracking: "diamondgate/cerebryte#9"
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "201":
+          description: Queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "200":
+          description: Already queued by this same object.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        default:
+          $ref: "#/components/responses/Problem"
+    get:
+      operationId: listJobs
+      summary: List your jobs
+      description: The authenticated peer's own jobs, oldest submission first.
+      x-cerebryte-authz:
+        permission: jobs.status.read
+        scopes: [job_classes, own]
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: kind-gates-and-own
+        tracking: "diamondgate/cerebryte#9"
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/JobState"
+        - name: band
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/Band"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque; the `next_cursor` of the previous page.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: One page of jobs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobPage"
+        default:
+          $ref: "#/components/responses/Problem"
+  /jobs/{jobId}:
+    get:
+      operationId: getJob
+      summary: Get one of your jobs
+      x-cerebryte-authz:
+        permission: jobs.status.read
+        scopes: [job_classes, own]
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: kind-gates-and-own
+        tracking: "diamondgate/cerebryte#9"
+      parameters:
+        - $ref: "#/components/parameters/JobID"
+      responses:
+        "200":
+          description: The job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        default:
+          $ref: "#/components/responses/Problem"
+  /jobs/{jobId}/cancel:
+    post:
+      operationId: cancelJob
+      summary: Cancel a job
+      description: |
+        Takes a `job-cancel` signed by the job's submitter. A queued or offered job
+        is cancelled at once; a running job moves to `cancel_requested` and the
+        signed cancel is relayed to its worker, which verifies it and stops.
+        Cancelling a running side-effects job leaves it `outcome_unknown`.
+      x-cerebryte-authz:
+        permission: jobs.cancel
+        scopes: [job_classes, own]
+        condition: none
+        verifiers: [coordinator, worker]
+        transport: any
+        audit: log
+        enforced: kind-gates-and-own
+        tracking: "diamondgate/cerebryte#9"
+      parameters:
+        - $ref: "#/components/parameters/JobID"
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The job after the cancel.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        default:
+          $ref: "#/components/responses/Problem"
+  /attempts/claim:
+    post:
+      operationId: claimJob
+      summary: Claim work (worker long-poll)
+      description: |
+        Takes a `job-claim` signed by a node. Waits up to the claim's
+        `wait_seconds` for a job that fits the node, then offers it as a new
+        attempt. The worker verifies the returned job spec and calls `startAttempt`
+        before running anything. Re-sending the same claim returns the same offer.
+      x-cerebryte-authz:
+        permission: node.jobs.run
+        scopes: [job_classes, node_labels]
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: kind-gates-only
+        tracking: "diamondgate/cerebryte#9"
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: An offer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Assignment"
+        "204":
+          description: No work within the wait.
+        default:
+          $ref: "#/components/responses/Problem"
+  /jobs/{jobId}/attempts/{attempt}/start:
+    post:
+      operationId: startAttempt
+      summary: Acknowledge the start of an offered attempt
+      description: |
+        Takes an `attempt-start` signed by the node the attempt was offered to.
+        The worker starts the job only after this succeeds.
+      x-cerebryte-authz:
+        permission: node.jobs.run
+        scopes: [job_classes, node_labels]
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: kind-gates-and-own
+        tracking: "diamondgate/cerebryte#9"
+      parameters:
+        - $ref: "#/components/parameters/JobID"
+        - $ref: "#/components/parameters/Attempt"
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The job, now running.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        default:
+          $ref: "#/components/responses/Problem"
+  /jobs/{jobId}/attempts/{attempt}/result:
+    post:
+      operationId: reportAttemptResult
+      summary: Report how an attempt ended
+      description: |
+        Takes an `attempt-result` signed by the node running the attempt. Results
+        for an attempt that is no longer live are refused with 409 `stale_attempt`,
+        except a late result for an `outcome_unknown` job from its node, which
+        resolves the job.
+      x-cerebryte-authz:
+        permission: node.results.report
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: kind-gates-and-own
+        tracking: "diamondgate/cerebryte#9"
+      parameters:
+        - $ref: "#/components/parameters/JobID"
+        - $ref: "#/components/parameters/Attempt"
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The job after the result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        default:
+          $ref: "#/components/responses/Problem"
+  /nodes/heartbeat:
+    post:
+      operationId: reportHeartbeat
+      summary: Node heartbeat
+      description: |
+        Takes a `heartbeat` signed by a node: its allocatable capacity and the
+        attempts it has started or asks to start, at most 256 (duplicates are
+        ignored). Listing an offer asks to start it; the coordinator may start it,
+        as `startAttempt` would, so a heartbeat also needs `node.jobs.run`
+        (`also_requires`). The response answers every listed attempt, in order:
+        `started` (run it), `withdrawn` (never started and no longer offered: do
+        not run it) or `stop` (with a reason). A worker runs an attempt only once
+        told `started`, here or by `startAttempt`. The attempt of an
+        `outcome_unknown` job is never stopped.
+      x-cerebryte-authz:
+        permission: node.heartbeat
+        also_requires: [node.jobs.run]
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: kind-gates-only
+        tracking: "diamondgate/cerebryte#9"
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: Accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HeartbeatResponse"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
+  parameters:
+    JobID:
+      name: jobId
+      in: path
+      required: true
+      description: Lowercase hex SHA-256 content hash of the job-spec object.
+      schema:
+        type: string
+        pattern: "^[0-9a-f]{64}$"
+    Attempt:
+      name: attempt
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+  requestBodies:
+    SignedObject:
+      required: true
+      description: One signed object (docs/spec/signed-object.md), exact bytes.
+      content:
+        application/vnd.cerebryte.signed-object:
+          schema:
+            type: string
+            contentEncoding: binary
+  responses:
+    Problem:
+      description: The request was refused; see `reason`.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying (503 only).
+          schema:
+            type: integer
+            format: int64
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
   schemas:
     Health:
       type: object
@@ -43,3 +379,234 @@ components:
         version:
           type: string
           description: Engine version (SemVer).
+    Problem:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          description: Stable reason code, suitable as a metric label.
+        detail:
+          type: string
+    Band:
+      type: string
+      enum: [urgent, interactive, ci, batch, background]
+    JobState:
+      type: string
+      enum:
+        - queued
+        - assigned
+        - running
+        - cancel_requested
+        - succeeded
+        - failed
+        - cancelled
+        - expired
+        - outcome_unknown
+    AttemptState:
+      type: string
+      enum: [offered, running, succeeded, failed, cancelled, abandoned, refused, lost]
+    RetrySafety:
+      type: string
+      enum: [idempotent, side_effects, checkpointed]
+    Resources:
+      type: object
+      required: [memory_bytes, cpu_millis, gpus, macos_vm_slots]
+      properties:
+        memory_bytes:
+          type: integer
+          format: int64
+        cpu_millis:
+          type: integer
+          format: int64
+        gpus:
+          type: integer
+          format: int64
+        macos_vm_slots:
+          type: integer
+          format: int64
+    Attempt:
+      type: object
+      required: [number, node_id, state, offered_at, offer_expires_at]
+      properties:
+        number:
+          type: integer
+          format: int64
+        node_id:
+          type: string
+        state:
+          $ref: "#/components/schemas/AttemptState"
+        offered_at:
+          type: integer
+          format: int64
+        offer_expires_at:
+          type: integer
+          format: int64
+        started_at:
+          type: integer
+          format: int64
+        ended_at:
+          type: integer
+          format: int64
+        end_reason:
+          type: string
+    JobEvent:
+      type: object
+      required: [sequence, at, to_state, reason]
+      properties:
+        sequence:
+          type: integer
+          format: int64
+        at:
+          type: integer
+          format: int64
+        from_state:
+          $ref: "#/components/schemas/JobState"
+        to_state:
+          $ref: "#/components/schemas/JobState"
+        attempt:
+          type: integer
+          format: int64
+        node_id:
+          type: string
+        reason:
+          type: string
+    Job:
+      type: object
+      description: Queue state, advisory. Times are Unix seconds.
+      required:
+        - job_id
+        - state
+        - state_reason
+        - job_class
+        - band
+        - node_labels
+        - resources
+        - retry_safety
+        - max_runtime_seconds
+        - submitter
+        - issued_at
+        - expires_at
+        - submitted_at
+        - not_before
+        - infrastructure_retries
+        - attempts
+        - history
+      properties:
+        job_id:
+          type: string
+        state:
+          $ref: "#/components/schemas/JobState"
+        state_reason:
+          type: string
+        job_class:
+          type: string
+        band:
+          $ref: "#/components/schemas/Band"
+        node_labels:
+          type: array
+          items:
+            type: string
+        resources:
+          $ref: "#/components/schemas/Resources"
+        retry_safety:
+          $ref: "#/components/schemas/RetrySafety"
+        max_runtime_seconds:
+          type: integer
+          format: int64
+        submitter:
+          type: string
+          description: The roster id of the job spec's signer.
+        issued_at:
+          type: integer
+          format: int64
+        expires_at:
+          type: integer
+          format: int64
+        submitted_at:
+          type: integer
+          format: int64
+        not_before:
+          type: integer
+          format: int64
+        infrastructure_retries:
+          type: integer
+          format: int64
+        attempts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Attempt"
+        history:
+          type: array
+          items:
+            $ref: "#/components/schemas/JobEvent"
+        result_object:
+          type: string
+          contentEncoding: base64
+          description: The worker-signed `attempt-result`, exact bytes; verify it before trusting it.
+    JobPage:
+      type: object
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: "#/components/schemas/Job"
+        next_cursor:
+          type: string
+    Assignment:
+      type: object
+      required: [job_id, attempt, job_spec, offer_expires_at]
+      properties:
+        job_id:
+          type: string
+        attempt:
+          type: integer
+          format: int64
+        job_spec:
+          type: string
+          contentEncoding: base64
+          description: The signed job spec, exact bytes, for the worker to verify.
+        offer_expires_at:
+          type: integer
+          format: int64
+    AttemptStatus:
+      type: string
+      enum: [started, withdrawn, stop]
+      description: |
+        `started`: run it (started by this heartbeat, or already running).
+        `withdrawn`: never started, and no longer offered (the offer lapsed, was
+        superseded or was cancelled); do not run it. `stop`: stop it, for `reason`.
+    StopReason:
+      type: string
+      enum: [superseded, not_assigned_to_node, unknown_attempt, cancelled, job_expired]
+      description: |
+        `cancelled` carries the submitter's signed cancel; `job_expired` is
+        checked against the job spec's own expiry. A worker told to stop an
+        attempt it never ran answers with a `refused` result.
+    AttemptReply:
+      type: object
+      required: [job_id, attempt, status]
+      properties:
+        job_id:
+          type: string
+        attempt:
+          type: integer
+          format: int64
+        status:
+          $ref: "#/components/schemas/AttemptStatus"
+        reason:
+          $ref: "#/components/schemas/StopReason"
+        cancel_object:
+          type: string
+          contentEncoding: base64
+          description: For `stop` with `cancelled`, the submitter-signed cancel for the worker to verify.
+    HeartbeatResponse:
+      type: object
+      required: [attempts]
+      properties:
+        attempts:
+          type: array
+          description: One answer per listed attempt, in the order listed.
+          items:
+            $ref: "#/components/schemas/AttemptReply"

@@ -2,6 +2,6 @@ import CerebryteCore
 import CerebryteWorker
 import Testing
 
-@Test func workerReportsEngineVersion() {
+@Test(.timeLimit(.minutes(1))) func workerReportsEngineVersion() {
   #expect(WorkerIdentity().version == CerebryteVersion.current)
 }

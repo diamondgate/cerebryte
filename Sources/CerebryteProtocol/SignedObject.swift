@@ -34,6 +34,13 @@ public struct ObjectType: Hashable, Sendable {
   private init(unchecked name: String) { self.name = name }
 
   public static let roster = ObjectType(unchecked: "roster")
+  /// A job and its scheduling header (docs/spec/job-spec.md).
+  public static let jobSpec = ObjectType(unchecked: "job-spec")
+  public static let jobCancel = ObjectType(unchecked: "job-cancel")
+  public static let jobClaim = ObjectType(unchecked: "job-claim")
+  public static let attemptStart = ObjectType(unchecked: "attempt-start")
+  public static let heartbeat = ObjectType(unchecked: "heartbeat")
+  public static let attemptResult = ObjectType(unchecked: "attempt-result")
 
   /// Composite signature context for this type under a protocol major version (docs/spec/signed-object.md).
   /// The `object/` namespace leaves room for other kinds of signature later.
@@ -376,6 +383,13 @@ extension SignerReference {
     case developmentKey = 3
   }
 
+  /// The wire encoding of the reference: a stable key for storage, such as a persistent replay store.
+  public var wireEncoding: Data {
+    var writer = ByteWriter()
+    encode(into: &writer)
+    return writer.bytes
+  }
+
   var isEncodable: Bool {
     switch self {
     case .rosterKey(let id): Token.isValid(Data(id.utf8))
@@ -418,12 +432,12 @@ extension SignerReference {
 /// Names on the wire and in the roster: 1–255 bytes of printable ASCII without spaces, so no two
 /// differently-encoded strings look alike. Checked on raw bytes, before any string decoding, which could
 /// otherwise drop a byte-order mark.
-enum Token {
+public enum Token {
   static func isValid(_ bytes: Data) -> Bool {
     (1...255).contains(bytes.count) && bytes.allSatisfy { (0x21...0x7E).contains($0) }
   }
 
-  static func isValid(_ value: String) -> Bool { isValid(Data(value.utf8)) }
+  public static func isValid(_ value: String) -> Bool { isValid(Data(value.utf8)) }
 }
 
 extension ByteReader {

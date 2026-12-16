@@ -54,6 +54,8 @@ Build requirements, detailed in [Getting started](getting-started.md):
   The Command Line Tools alone (`xcode-select --install`) can build the engine, but running its tests needs an extra flag, and the macOS app (from M1) needs full Xcode.
 - Git, and the setup in Getting started (clone, build, test).
 
+The coordinator Mac needs a state directory for the queue: an existing directory owned by the account the coordinator runs as, mode 0700, with no symbolic links in its path, used by this one coordinator only. Pass it with `--state-dir`. Do not edit its database directly, and back it up only while the coordinator is stopped. Snapshots and restoring them are described in [Operations](operations.md#coordinator-state).
+
 ## 5. Initialise the vault and enroll nodes
 
 *To be written (M0 enrollment, M2 vault).*

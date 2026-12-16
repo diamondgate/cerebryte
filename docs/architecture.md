@@ -169,7 +169,7 @@ The full milestone plan will be published here as it is finalised.
 
 ## Open questions
 
-- Queue/worker protocol details: long-poll versus SSE, job spec schema, artifact handling.
+- Queue/worker protocol details: artifact handling. (Decided: long-poll transport and the job spec schema, in [protocol.md](protocol.md#job-objects-and-transport).)
 - Webhook ingestion for `workflow_job`: a small edge function forwarding to a poll queue, or direct API polling.
 - MCP server surface: which verbs, and how results stream back.
 - Web client post-quantum story: browser passkeys sign with P-256 only.

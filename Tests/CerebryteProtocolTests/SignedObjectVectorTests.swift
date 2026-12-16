@@ -1,4 +1,5 @@
 import CerebryteProtocol
+import CerebryteStorage
 import Foundation
 import Testing
 
@@ -7,13 +8,24 @@ import Testing
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 // A file whose cases are unchanged and still verify is left as it is.
 
-@Test func signedObjectVectorsVerifyAsSpecified() throws {
+@Test(.timeLimit(.minutes(1))) func signedObjectVectorsVerifyAsSpecified() throws {
   #expect(try VectorFile.load().mismatches() == [])
+}
+
+// The persistent store must give the same results as the in-memory one, replay cases included.
+@Test(.timeLimit(.minutes(1))) func signedObjectVectorsVerifyAsSpecifiedWithTheSQLiteReplayStore() throws {
+  #expect(try VectorFile.load().mismatches(replayStore: makeSQLiteReplayStore) == [])
+}
+
+private func makeSQLiteReplayStore() throws -> any ReplayStore {
+  let connection = try Connection.openInMemory()
+  try Migrator.apply(Migrator.pending(SQLiteReplayStore.migrations, in: connection), to: connection, at: 0)
+  return SQLiteReplayStore(database: Database(connection))
 }
 
 // Every reason a vector can exercise has one. Unreachable through vectors: a suite floor above the only suite,
 // a failing replay store, and committing through another verifier (an API misuse, not an object property).
-@Test func signedObjectVectorsCoverEveryReachableRejection() throws {
+@Test(.timeLimit(.minutes(1))) func signedObjectVectorsCoverEveryReachableRejection() throws {
   let expected = Set(try VectorFile.load().cases.flatMap { $0.steps.map(\.expect) })
   let unreachable: Set<SignedObjectRejection> = [
     .suiteBelowFloor, .replayStoreUnavailable, .checkedByAnotherVerifier,
@@ -23,7 +35,9 @@ import Testing
   }
 }
 
-@Test(.enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1"))
+@Test(
+  .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
+)
 func writeSignedObjectVectors() throws {
   try writeVectors(try VectorGenerator().file(), to: VectorFile.url)
 }
@@ -113,7 +127,10 @@ struct VectorFile: VectorDocument {
     return copy
   }
 
-  func mismatches() throws -> [String] {
+  func mismatches() throws -> [String] { try mismatches(replayStore: { InMemoryReplayStore() }) }
+
+  /// - Parameter replayStore: makes a fresh, empty store for each case.
+  func mismatches(replayStore: () throws -> any ReplayStore) throws -> [String] {
     let directory = try verifier.directory()
     let policy = VerifierPolicy(
       fleetID: verifier.fleetID, audiences: Set(verifier.audiences),
@@ -123,7 +140,7 @@ struct VectorFile: VectorDocument {
     var found: [String] = []
     for vectorCase in cases {
       let objectVerifier = SignedObjectVerifier(
-        policy: policy, clock: ManualClock(verifier.now), replayStore: InMemoryReplayStore())
+        policy: policy, clock: ManualClock(verifier.now), replayStore: try replayStore())
       for (index, step) in vectorCase.steps.enumerated() {
         let encoded = try object(step.object)
         var result = "accepted"

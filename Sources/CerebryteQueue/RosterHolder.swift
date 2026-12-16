@@ -1,0 +1,26 @@
+import CerebryteProtocol
+import Synchronization
+
+/// The roster the coordinator checks signed requests against, and the highest roster epoch it has seen.
+/// Empty until a roster is loaded; every signed request is then refused as `roster_unavailable`.
+public final class RosterHolder: Sendable {
+  public struct Trust: Sendable {
+    public let roster: VerifiedRoster
+    /// Raised only from vault-signed rosters, never from other objects.
+    public let highestEpochSeen: UInt64
+
+    public init(roster: VerifiedRoster, highestEpochSeen: UInt64) {
+      self.roster = roster
+      self.highestEpochSeen = highestEpochSeen
+    }
+  }
+
+  private let trust: Mutex<Trust?>
+
+  public init(_ trust: Trust? = nil) { self.trust = Mutex(trust) }
+
+  public var current: Trust? { trust.withLock { $0 } }
+
+  /// Takes a newer roster. The caller verified it as the successor of the current one.
+  public func replace(with newer: Trust) { trust.withLock { $0 = newer } }
+}

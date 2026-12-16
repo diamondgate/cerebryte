@@ -4,7 +4,7 @@ import Testing
 
 // MARK: - Development mode
 
-@Test func developmentModeAcceptsADevelopmentSignedGenesisVisibly() throws {
+@Test(.timeLimit(.minutes(1))) func developmentModeAcceptsADevelopmentSignedGenesisVisibly() throws {
   let fleet = try RosterFixture()
   let genesis = try fleet.genesis()
   let roster = try fleet.developmentVerifier().verify(
@@ -13,7 +13,7 @@ import Testing
   #expect(roster.document == genesis)
 }
 
-@Test func productionModeRefusesADevelopmentSignedRoster() throws {
+@Test(.timeLimit(.minutes(1))) func productionModeRefusesADevelopmentSignedRoster() throws {
   let fleet = try RosterFixture()
   let genesis = try fleet.signedByDevelopmentKey(fleet.genesis())
   #expect(throws: RosterRejection.object(.developmentSignerNotAccepted)) {
@@ -26,7 +26,7 @@ import Testing
   }
 }
 
-@Test func developmentModeRequiresTheDevelopmentKeyAlone() throws {
+@Test(.timeLimit(.minutes(1))) func developmentModeRequiresTheDevelopmentKeyAlone() throws {
   let fleet = try RosterFixture()
   let current = try fleet.developmentGenesis()
   let productionSigned = try fleet.signedByVaultAndConsole(fleet.update(of: current), rosterVersion: 1)
@@ -43,7 +43,7 @@ import Testing
   }
 }
 
-@Test func developmentSignedRosterUnderAnotherDevelopmentKeyIsInvalid() throws {
+@Test(.timeLimit(.minutes(1))) func developmentSignedRosterUnderAnotherDevelopmentKeyIsInvalid() throws {
   let fleet = try RosterFixture()
   let other = try SoftwareCompositeSigningKey()
   #expect(throws: RosterRejection.object(.invalidSignature)) {
@@ -52,7 +52,7 @@ import Testing
   }
 }
 
-@Test func rostersNeverChainAcrossTrustModes() throws {
+@Test(.timeLimit(.minutes(1))) func rostersNeverChainAcrossTrustModes() throws {
   let fleet = try RosterFixture()
   let developmentRoster = try fleet.developmentGenesis()
   let update = try fleet.signedByVaultAndConsole(fleet.update(of: developmentRoster), rosterVersion: 1)
@@ -67,7 +67,7 @@ import Testing
   }
 }
 
-@Test func verifiedRosterNeverResolvesTheDevelopmentKey() throws {
+@Test(.timeLimit(.minutes(1))) func verifiedRosterNeverResolvesTheDevelopmentKey() throws {
   let fleet = try RosterFixture()
   let roster = try fleet.developmentGenesis()
   #expect(roster.entry(for: .developmentKey) == nil)
@@ -86,14 +86,14 @@ import Testing
 
 // MARK: - Production signers, declared by the current roster
 
-@Test func productionGenesisIsAcceptedAgainstItsEnrollmentAnchor() throws {
+@Test(.timeLimit(.minutes(1))) func productionGenesisIsAcceptedAgainstItsEnrollmentAnchor() throws {
   let fleet = try RosterFixture()
   let roster = try fleet.productionGenesis()
   #expect(!roster.acceptedUnderDevelopmentKey)
   #expect(roster.document.version == 1)
 }
 
-@Test func productionGenesisNeedsAnAnchor() throws {
+@Test(.timeLimit(.minutes(1))) func productionGenesisNeedsAnAnchor() throws {
   let fleet = try RosterFixture()
   #expect(throws: RosterRejection.genesisNotAnchored) {
     try fleet.productionVerifier(anchored: false).verify(
@@ -101,7 +101,7 @@ import Testing
   }
 }
 
-@Test func productionGenesisMustListTheAnchoredKeysAndVaultNode() throws {
+@Test(.timeLimit(.minutes(1))) func productionGenesisMustListTheAnchoredKeysAndVaultNode() throws {
   let fleet = try RosterFixture()
   var otherKey = try fleet.genesis()
   otherKey.identities[0].identityKey.publicKey = try SoftwareCompositeSigningKey().publicKey.rawRepresentation
@@ -115,7 +115,7 @@ import Testing
   }
 }
 
-@Test func productionGenesisAnchorsMustBeActive() throws {
+@Test(.timeLimit(.minutes(1))) func productionGenesisAnchorsMustBeActive() throws {
   let fleet = try RosterFixture()
   for index in [0, 1] {
     var genesis = try fleet.genesis()
@@ -129,7 +129,7 @@ import Testing
 
 // MARK: - Liveness: every roster can be replaced
 
-@Test func rosterLeavingNoActiveVaultNodeIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func rosterLeavingNoActiveVaultNodeIsRefused() throws {
   let fleet = try RosterFixture()
   let current = try fleet.productionGenesis()
   var suspended = try fleet.update(of: current)
@@ -146,7 +146,7 @@ import Testing
   }
 }
 
-@Test func rosterLeavingNoActiveConsoleWithAPresenceKeyIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func rosterLeavingNoActiveConsoleWithAPresenceKeyIsRefused() throws {
   let fleet = try RosterFixture()
   let current = try fleet.productionGenesis()
   var suspended = try fleet.update(of: current)
@@ -163,7 +163,7 @@ import Testing
   }
 }
 
-@Test func livenessAppliesToDevelopmentRostersToo() throws {
+@Test(.timeLimit(.minutes(1))) func livenessAppliesToDevelopmentRostersToo() throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
   genesis.vaultNodes = []
@@ -173,7 +173,7 @@ import Testing
   }
 }
 
-@Test func productionUpdateSignedByVaultNodeAndConsolePresenceIsAccepted() throws {
+@Test(.timeLimit(.minutes(1))) func productionUpdateSignedByVaultNodeAndConsolePresenceIsAccepted() throws {
   let fleet = try RosterFixture()
   let current = try fleet.productionGenesis()
   let next = try fleet.productionVerifier().verify(
@@ -184,7 +184,7 @@ import Testing
   #expect(!next.acceptedUnderDevelopmentKey)
 }
 
-@Test func productionUpdateWithoutConsolePresenceIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func productionUpdateWithoutConsolePresenceIsRefused() throws {
   let fleet = try RosterFixture()
   let current = try fleet.productionGenesis()
   let vaultOnly = try fleet.sign(
@@ -194,7 +194,8 @@ import Testing
   }
 }
 
-@Test func productionUpdateSignedByANodeTheCurrentRosterDoesNotNameIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func productionUpdateSignedByANodeTheCurrentRosterDoesNotNameIsRefused() throws
+{
   let fleet = try RosterFixture()
   let current = try fleet.productionGenesis()
   let workerSigned = try fleet.sign(
@@ -208,7 +209,9 @@ import Testing
   }
 }
 
-@Test func productionUpdateWithAPresenceSignatureFromANonConsoleIdentityIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func productionUpdateWithAPresenceSignatureFromANonConsoleIdentityIsRefused()
+  throws
+{
   let fleet = try RosterFixture()
   let current = try fleet.productionGenesis()
   let operatorPresence = try fleet.sign(
@@ -223,7 +226,7 @@ import Testing
 }
 
 // The roster that is current decides who signs the next one, not verifier configuration.
-@Test func vaultSignersFollowTheCurrentRoster() throws {
+@Test(.timeLimit(.minutes(1))) func vaultSignersFollowTheCurrentRoster() throws {
   let fleet = try RosterFixture()
   let verifier = try fleet.productionVerifier()
   let first = try fleet.productionGenesis()
@@ -246,7 +249,7 @@ import Testing
 
 // MARK: - Nothing is recorded against replay until every roster check passes
 
-@Test func strippedConsoleSignatureDoesNotBurnTheGenuineRoster() throws {
+@Test(.timeLimit(.minutes(1))) func strippedConsoleSignatureDoesNotBurnTheGenuineRoster() throws {
   let fleet = try RosterFixture()
   let verifier = try fleet.productionVerifier()
   let current = try fleet.productionGenesis()
@@ -259,7 +262,7 @@ import Testing
   _ = try verifier.verify(genuine, current: current, highestEpochSeen: 1)
 }
 
-@Test func rosterRefusedAfterTheObjectChecksRecordsNothing() throws {
+@Test(.timeLimit(.minutes(1))) func rosterRefusedAfterTheObjectChecksRecordsNothing() throws {
   let fleet = try RosterFixture()
   let store = InMemoryReplayStore()
   let encoded = try fleet.encode(fleet.genesis())
@@ -284,7 +287,7 @@ import Testing
 
 // MARK: - Chain
 
-@Test func versionRollbackIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func versionRollbackIsRefused() throws {
   let fleet = try RosterFixture()
   let current = try fleet.developmentGenesis()
   for version: UInt64 in [0, 1] {
@@ -297,7 +300,7 @@ import Testing
   }
 }
 
-@Test func brokenChainIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func brokenChainIsRefused() throws {
   let fleet = try RosterFixture()
   let current = try fleet.developmentGenesis()
   for previous in [nil, Data(repeating: 0, count: 32), current.contentHash.dropLast()] as [Data?] {
@@ -310,7 +313,7 @@ import Testing
   }
 }
 
-@Test func chainSkipsNoRosterBecauseEachHashCoversItsPredecessor() throws {
+@Test(.timeLimit(.minutes(1))) func chainSkipsNoRosterBecauseEachHashCoversItsPredecessor() throws {
   let fleet = try RosterFixture()
   let first = try fleet.developmentGenesis()
   let verifier = try fleet.developmentVerifier()
@@ -326,7 +329,7 @@ import Testing
     try fleet.signedByDevelopmentKey(third, rosterVersion: 2), current: second, highestEpochSeen: 1)
 }
 
-@Test func headerRosterVersionMustNameTheRosterBeingReplaced() throws {
+@Test(.timeLimit(.minutes(1))) func headerRosterVersionMustNameTheRosterBeingReplaced() throws {
   let fleet = try RosterFixture()
   let store = InMemoryReplayStore()
   let current = try fleet.developmentGenesis()
@@ -347,7 +350,7 @@ import Testing
   }
 }
 
-@Test func rosterEpochNeverGoesBackwards() throws {
+@Test(.timeLimit(.minutes(1))) func rosterEpochNeverGoesBackwards() throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
   genesis.epoch = 3
@@ -362,7 +365,7 @@ import Testing
   }
 }
 
-@Test func genesisMustBeVersionOneWithoutAPreviousHash() throws {
+@Test(.timeLimit(.minutes(1))) func genesisMustBeVersionOneWithoutAPreviousHash() throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
   genesis.version = 2
@@ -378,7 +381,7 @@ import Testing
   }
 }
 
-@Test func bodyMustAgreeWithTheSignedHeader() throws {
+@Test(.timeLimit(.minutes(1))) func bodyMustAgreeWithTheSignedHeader() throws {
   let fleet = try RosterFixture()
   var otherFleet = try fleet.genesis()
   otherFleet.fleetID = Fixture.otherFleet
@@ -392,7 +395,7 @@ import Testing
   }
 }
 
-@Test func replayedRosterObjectIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func replayedRosterObjectIsRefused() throws {
   let fleet = try RosterFixture()
   let verifier = try fleet.developmentVerifier()
   let genesis = try fleet.signedByDevelopmentKey(fleet.genesis())
@@ -402,7 +405,7 @@ import Testing
   }
 }
 
-@Test func minimumSuiteMustBeAKnownSuite() throws {
+@Test(.timeLimit(.minutes(1))) func minimumSuiteMustBeAKnownSuite() throws {
   let fleet = try RosterFixture()
   for suite: UInt16 in [0, 2] {
     var genesis = try fleet.genesis()
@@ -416,7 +419,7 @@ import Testing
 
 // MARK: - Console-only permissions
 
-@Test func consoleOnlyPermissionBoundToANonConsoleIdentityIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func consoleOnlyPermissionBoundToANonConsoleIdentityIsRefused() throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
   genesis.roles.append(
@@ -430,7 +433,7 @@ import Testing
   }
 }
 
-@Test func consoleOnlyPermissionBoundToTheConsoleIdentityIsAccepted() throws {
+@Test(.timeLimit(.minutes(1))) func consoleOnlyPermissionBoundToTheConsoleIdentityIsAccepted() throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
   genesis.roles.append(
@@ -444,7 +447,7 @@ import Testing
 
 // MARK: - Structure
 
-@Test(arguments: StructuralCase.allCases)
+@Test(.timeLimit(.minutes(1)), arguments: StructuralCase.allCases)
 func structurallyInvalidRostersAreRefused(_ structuralCase: StructuralCase) throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
@@ -506,7 +509,7 @@ enum StructuralCase: CaseIterable, Sendable {
   }
 }
 
-@Test func integersAboveTheIJSONLimitAreRefused() throws {
+@Test(.timeLimit(.minutes(1))) func integersAboveTheIJSONLimitAreRefused() throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
   genesis.epoch = 1 << 53
@@ -519,7 +522,7 @@ enum StructuralCase: CaseIterable, Sendable {
     try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
 }
 
-@Test func unknownFieldsAreRefused() throws {
+@Test(.timeLimit(.minutes(1))) func unknownFieldsAreRefused() throws {
   let fleet = try RosterFixture()
   let encoded = try fleet.encode(fleet.genesis())
   var json = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
@@ -534,11 +537,13 @@ enum StructuralCase: CaseIterable, Sendable {
 }
 
 // RFC 7493 (I-JSON): no duplicate member names, compared after unescaping, at any depth.
-@Test(arguments: [
-  (#""version":1"#, #""version":1,"version":2"#),
-  (#""version":1"#, #""version":1,"\u0076ersion":2"#),
-  (#""name":"routine""#, #""name":"routine","name":"sensitive""#),
-])
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (#""version":1"#, #""version":1,"version":2"#),
+    (#""version":1"#, #""version":1,"\u0076ersion":2"#),
+    (#""name":"routine""#, #""name":"routine","name":"sensitive""#),
+  ])
 func duplicateMemberNamesAreRefused(original: String, duplicated: String) throws {
   let fleet = try RosterFixture()
   let encoded = String(decoding: try fleet.encode(fleet.genesis()), as: UTF8.self)
@@ -550,7 +555,7 @@ func duplicateMemberNamesAreRefused(original: String, duplicated: String) throws
   }
 }
 
-@Test func numbersWithAFractionOrExponentAreRefused() throws {
+@Test(.timeLimit(.minutes(1))) func numbersWithAFractionOrExponentAreRefused() throws {
   let fleet = try RosterFixture()
   let encoded = String(decoding: try fleet.encode(fleet.genesis()), as: UTF8.self)
   #expect(encoded.contains(#""version":1"#))
@@ -563,7 +568,7 @@ func duplicateMemberNamesAreRefused(original: String, duplicated: String) throws
   }
 }
 
-@Test func nonASCIIMemberNamesAreRefused() throws {
+@Test(.timeLimit(.minutes(1))) func nonASCIIMemberNamesAreRefused() throws {
   let fleet = try RosterFixture()
   for body in [#"{"v\#u{E9}rsion":1}"#, #"{"vérsion":1}"#, #"{"a":{"😀":1}}"#] {
     #expect(throws: RosterRejection.nonASCIIMemberName) {
@@ -573,7 +578,7 @@ func duplicateMemberNamesAreRefused(original: String, duplicated: String) throws
   }
 }
 
-@Test func malformedBodyIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func malformedBodyIsRefused() throws {
   let fleet = try RosterFixture()
   let tooDeep = "{\"a\":" + String(repeating: "[", count: 64) + String(repeating: "]", count: 64) + "}"
   for body in ["{\"version\":", "\u{FEFF}{}", "{} {}", "[1,]", "{\"a\":01}", "{\"a\":\"\\ud800\"}", tooDeep] {
@@ -586,7 +591,7 @@ func duplicateMemberNamesAreRefused(original: String, duplicated: String) throws
 
 // MARK: - The roster as a signer directory
 
-@Test func verifiedRosterResolvesItsIdentitiesForObjectVerification() throws {
+@Test(.timeLimit(.minutes(1))) func verifiedRosterResolvesItsIdentitiesForObjectVerification() throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
   genesis.identities[2].status = .suspended
@@ -609,7 +614,7 @@ func duplicateMemberNamesAreRefused(original: String, duplicated: String) throws
   }
 }
 
-@Test func objectsVerifiedAgainstADevelopmentRosterAreMarked() throws {
+@Test(.timeLimit(.minutes(1))) func objectsVerifiedAgainstADevelopmentRosterAreMarked() throws {
   let fleet = try RosterFixture()
   let verifier = SignedObjectVerifier(
     policy: Fixture.policy(), clock: fleet.clock, replayStore: InMemoryReplayStore())

@@ -10,7 +10,7 @@ import Testing
   import Musl
 #endif
 
-@Test func keyIsCreatedOnFirstRunAndReloadedAfterwards() throws {
+@Test(.timeLimit(.minutes(1))) func keyIsCreatedOnFirstRunAndReloadedAfterwards() throws {
   try withTemporaryDirectory { directory in
     let path = directory.appendingPathComponent("development-signing-key").path
     let created = try DevelopmentSigningKeyFile.loadOrCreate(at: path)
@@ -26,7 +26,7 @@ import Testing
   }
 }
 
-@Test(arguments: [0o644, 0o640, 0o604, 0o620, 0o602, 0o700, 0o601] as [mode_t])
+@Test(.timeLimit(.minutes(1)), arguments: [0o644, 0o640, 0o604, 0o620, 0o602, 0o700, 0o601] as [mode_t])
 func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   try withTemporaryDirectory { directory in
     let path = directory.appendingPathComponent("key").path
@@ -42,7 +42,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   }
 }
 
-@Test func symlinkedKeyFileIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func symlinkedKeyFileIsRefused() throws {
   try withTemporaryDirectory { directory in
     let target = directory.appendingPathComponent("real").path
     let link = directory.appendingPathComponent("link").path
@@ -54,7 +54,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   }
 }
 
-@Test func directoryAtTheKeyPathIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func directoryAtTheKeyPathIsRefused() throws {
   try withTemporaryDirectory { directory in
     try FileManager.default.createDirectory(
       at: directory.appendingPathComponent("key"), withIntermediateDirectories: false,
@@ -65,7 +65,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   }
 }
 
-@Test func malformedKeyFilesAreRefused() throws {
+@Test(.timeLimit(.minutes(1))) func malformedKeyFilesAreRefused() throws {
   try withTemporaryDirectory { directory in
     let path = directory.appendingPathComponent("key").path
     _ = try DevelopmentSigningKeyFile.loadOrCreate(at: path)
@@ -87,7 +87,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   }
 }
 
-@Test func missingParentDirectoryIsAnIOError() throws {
+@Test(.timeLimit(.minutes(1))) func missingParentDirectoryIsAnIOError() throws {
   try withTemporaryDirectory { directory in
     let path = directory.appendingPathComponent("absent/key").path
     #expect(throws: DevelopmentSigningKeyFileError.io(errno: ENOENT)) {

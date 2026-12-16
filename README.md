@@ -2,7 +2,7 @@
 
 Dispatch and orchestration engine for small Apple Silicon fleets — queued builds, tests, data jobs, gang-scheduled MLX cluster runs, JIT CI runners, and a first-party secrets vault.
 
-> **Status: design phase.** The design is decided and documented in [`docs/`](docs/README.md); no engine code exists yet. Nothing here is ready to run.
+> **Status: early implementation (M0).** The design is decided and documented in [`docs/`](docs/README.md). Implemented so far: signed objects and roster verification, and the coordinator's job queue and API. Nothing here is ready to run a fleet.
 
 ## What it is
 

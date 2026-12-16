@@ -1,0 +1,73 @@
+import CerebryteProtocol
+
+/// Why the queue refused a request. ``reason`` is stable: clients act on it and it labels metrics.
+public enum QueueRejection: Error, Equatable, Sendable {
+  /// The signed object failed verification; the signed-object reason is used as is.
+  case object(SignedObjectRejection)
+  /// The body is not strict I-JSON for its type.
+  case body(StrictJSONBodyError)
+  /// The body parsed but a value is out of range or not a token.
+  case invalidBody(String)
+  /// A job id or attempt number in the path differs from the signed body's.
+  case pathBodyMismatch
+  /// `urgent` (class-assigned only), or a band above `batch` from an agent.
+  case bandNotAllowed
+  /// The submitter has its maximum of queued jobs.
+  case quotaExceeded
+  /// The signer's identity kind may not make this request.
+  case wrongIdentityKind
+  /// The attempt is assigned to another node.
+  case notOwn
+  /// No such job or attempt, or another submitter's job.
+  case notFound
+  /// The same signer and unique id were submitted with different content.
+  case conflictingResubmission
+  case alreadyTerminal
+  /// The attempt is no longer live: lost, abandoned, cancelled or ended.
+  case staleAttempt
+  case offerExpired
+  case jobExpired
+  /// The reported outcome does not fit the attempt: `refused` after start, or anything else before it.
+  case outcomeNotAllowed
+  /// The node has no accepted heartbeat, or is suspect or lost.
+  case heartbeatRequired
+  /// The heartbeat is older than the node's last accepted one.
+  case staleHeartbeat
+  /// The coordinator has no roster yet, so it cannot check signers.
+  case rosterUnavailable
+  case storeUnavailable
+  /// A list query's limit or cursor is invalid.
+  case invalidQuery(String)
+
+  public var reason: String {
+    switch self {
+    case .object(let rejection): rejection.rawValue
+    case .body(let error): error.rawValue
+    case .invalidBody: "invalid_body"
+    case .pathBodyMismatch: "path_body_mismatch"
+    case .bandNotAllowed: "band_not_allowed"
+    case .quotaExceeded: "quota_exceeded"
+    case .wrongIdentityKind: "wrong_identity_kind"
+    case .notOwn: "not_own"
+    case .notFound: "not_found"
+    case .conflictingResubmission: "conflicting_resubmission"
+    case .alreadyTerminal: "already_terminal"
+    case .staleAttempt: "stale_attempt"
+    case .offerExpired: "offer_expired"
+    case .jobExpired: "job_expired"
+    case .outcomeNotAllowed: "outcome_not_allowed"
+    case .heartbeatRequired: "heartbeat_required"
+    case .staleHeartbeat: "stale_heartbeat"
+    case .rosterUnavailable: "roster_unavailable"
+    case .storeUnavailable: "store_unavailable"
+    case .invalidQuery: "invalid_query"
+    }
+  }
+
+  public var detail: String? {
+    switch self {
+    case .invalidBody(let detail), .invalidQuery(let detail): detail
+    default: nil
+    }
+  }
+}

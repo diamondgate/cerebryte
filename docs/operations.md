@@ -9,6 +9,7 @@ Status: designed, not yet implemented. Sections marked "to be written" are not y
 - Cluster mode: macOS 26.2 or later and Thunderbolt 5 cabling in a ring, kept alongside normal Ethernet.
 - Macs that may hold the deploy tier or be promoted to vault primary need their own Touch ID keyboard, not shared through a KVM.
 - At most 2 concurrent macOS VMs per Mac under the macOS licence.
+- SQLite 3.37 or later on coordinator nodes: the system library, which macOS includes. A Linux build needs `libsqlite3-dev` ([Getting started](getting-started.md)).
 - Build toolchain (only on the Mac you build on, not on every node): Swift 6.2 or later, from Xcode 26 or later (recommended) or the Command Line Tools. The Command Line Tools can build the engine; running its tests with them needs an extra flag, and building the macOS app (from M1) needs full Xcode. Details in [Getting started](getting-started.md).
 
 ## Node bootstrap outline
@@ -24,6 +25,35 @@ A step-by-step guide from first power-on to enrollment will be part of the publi
 7. Wire GitHub JIT runners. To be written.
 
 Still to be written: job-class, secret and network matrix template with worked examples.
+
+## Coordinator state
+
+The coordinator keeps its queue, and the replay records of every signed object it accepted, in `coordinator.sqlite` inside the directory given with `--state-dir`. The option is required.
+
+The directory must:
+
+- exist already, and be given as an absolute path with no symbolic links anywhere in it (on macOS, `/tmp` and `/var` are symbolic links: use `/private/tmp` and `/private/var`, or a directory under your home);
+- be owned by the user the coordinator runs as, with no group or other permissions (mode 0700);
+- hold one coordinator only. The coordinator locks the database exclusively; a second one on the same directory stops with an error (`lockedByAnotherProcess`, or `alreadyOpenInThisProcess` within one process).
+
+The coordinator refuses to start, naming the problem, when any of these fail, when the database is not a coordinator database, or when it fails its integrity check. It also refuses a database written by a newer engine.
+
+Never edit the database directly; every change goes through the API, which logs it in each job's history.
+
+### Snapshots
+
+Before applying schema migrations to an existing database, the coordinator saves a snapshot in `snapshots/` inside the state directory, named `coordinator-<time>-pre-migration.sqlite`. Snapshots are complete, self-contained database files. Nothing deletes them; remove old ones yourself when you no longer need them.
+
+To go back to a snapshot, stop the coordinator, then:
+
+```sh
+cerebryte-coordinator restore-snapshot --state-dir <dir>                      # the newest snapshot
+cerebryte-coordinator restore-snapshot --state-dir <dir> --snapshot <name>    # a named one
+```
+
+The restore first checks the snapshot is a sound coordinator database, then saves the current database as a new `pre-restore` snapshot, then replaces it. Running the restore again without `--snapshot` therefore undoes it. If the coordinator is still running, the restore stops with an error and changes nothing. A restored coordinator forgets jobs newer than the snapshot, but not that their signed objects were spent: the restore carries every replay record of the database it replaces into the restored one, and holds each of its jobs' signer and unique id until the job spec expires. Holds are added only for jobs whose spec, plus the 120 s clock tolerance, has not yet expired. The restore also forgets every start acknowledged after the snapshot. For an attempt offered before the snapshot and started after it, its node's result is refused and recorded as `started_without_acknowledgement`, which raises a violation alert; for one offered after the snapshot, the result is refused as `not_found`. After a restore, expect such alerts for attempts that were running at the time, and check them against the nodes rather than treating them as misbehaviour. If that step fails, the restore puts the current database back and stops with an error. If putting it back fails too, the restore stops with `restoreNotRolledBack`, which reports both failures and names the `pre-restore` snapshot to restore by hand (`restore-snapshot --snapshot <name>`) before starting the coordinator.
+
+To back up the state directory, stop the coordinator and copy the directory, or copy a snapshot.
 
 ## Time sync
 
@@ -68,6 +98,8 @@ Core alerts decided so far:
 - disk space on log stores and partitions,
 - lost node, outcome-unknown job, frequent retries in a class,
 - secret age past the per-tier maximum.
+
+The coordinator's decision log is the history of each job: every state change, and every attempt the coordinator fenced, with its time, node, attempt and a stable reason ([job queue](spec/job-queue.md#transitions)). The reasons are the planned labels for queue metrics.
 
 Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
 

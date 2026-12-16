@@ -1,5 +1,8 @@
+import CerebryteQueue
 import Hummingbird
+import Logging
 import OpenAPIHummingbird
+import OpenAPIRuntime
 
 /// Builds the coordinator's HTTP application.
 public enum CoordinatorServer {
@@ -9,15 +12,38 @@ public enum CoordinatorServer {
   /// 23732 spells CEREB on a phone keypad.
   public static let defaultPort = 23732
 
+  public struct Configuration: Sendable {
+    public var host: String
+    public var port: Int
+    /// Closes connections idle this long. Longer than the longest claim wait, which the server does not
+    /// count as idle anyway: a request is in progress.
+    public var idleTimeoutSeconds: Int64
+
+    public init(
+      host: String = CoordinatorServer.defaultHost, port: Int = CoordinatorServer.defaultPort,
+      idleTimeoutSeconds: Int64 = 60
+    ) {
+      self.host = host
+      self.port = port
+      self.idleTimeoutSeconds = idleTimeoutSeconds
+    }
+  }
+
   public static func makeApplication(
-    host: String = defaultHost,
-    port: Int = defaultPort
+    queue: JobQueue, configuration: Configuration = Configuration()
   ) throws -> some ApplicationProtocol {
     let router = Router()
-    try CoordinatorAPI().registerHandlers(on: router)
+    // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
+    // their 4xx status instead of a 500.
+    try CoordinatorAPI(queue: queue).registerHandlers(on: router, middlewares: [ErrorHandlingMiddleware()])
+    let logger = Logger(label: "cerebryte-coordinator")
     return Application(
       router: router,
-      configuration: .init(address: .hostname(host, port: port), serverName: "cerebryte-coordinator")
+      server: .http1(configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds))),
+      configuration: .init(
+        address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator"),
+      services: [SweepService(queue: queue, interval: .seconds(queue.policy.sweepInterval), logger: logger)],
+      logger: logger
     )
   }
 }
