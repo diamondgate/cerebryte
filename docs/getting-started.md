@@ -17,7 +17,7 @@ Status: the engine is at its first milestone (M0). What exists today builds, tes
 
 `swift-format` ships with the toolchain (`swift format`).
 
-Linux (optional): the portable targets (`CerebryteCore`, `CerebryteProtocol`, `CerebryteAPI`) also build and test on Linux with Swift 6.2+, for example in the `swift:6.2-noble` container image.
+Linux (optional): the portable targets (`CerebryteCore`, `CerebryteProtocol`, `CerebryteAPI`) also build and test on Linux with Swift 6.2+, for example in the `swift:6.2-noble` container image. `CerebryteProtocol`'s signatures use [swift-crypto](https://github.com/apple/swift-crypto) 5.2.0 or later, which SwiftPM fetches: it is CryptoKit on macOS and vendored BoringSSL on Linux, so no system crypto packages are needed.
 
 ## Clone and build
 

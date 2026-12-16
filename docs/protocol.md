@@ -1,6 +1,6 @@
 # Protocol
 
-Status: designed, not yet implemented. The written envelope spec and JSON test vectors (including negative cases) are still to be produced and will live in this repo.
+Status: designed. The composite signature primitive is implemented in `CerebryteProtocol` and checked against the RFC 10073 test vectors; the rest is not yet implemented. The written envelope spec and JSON test vectors (including negative cases) are still to be produced and will live in this repo.
 
 ## Encryption termination
 
@@ -12,7 +12,7 @@ Logs stay on the worker that ran the job and are served from there. The coordina
 
 ## Building blocks
 
-No bespoke crypto.
+No bespoke crypto. Every cryptographic primitive comes from CryptoKit on Apple platforms or swift-crypto (BoringSSL) elsewhere; first-party code only builds message representatives, concatenates components and applies encoding policy.
 
 | Block | Construction |
 |---|---|
@@ -34,7 +34,10 @@ Framing is first-party, laid out COSE-shaped so a post-quantum COSE profile can 
 Wire-format details:
 
 - Hybrid signatures follow the RFC 10073 composite construction exactly (`MLDSA65-ECDSA-P256-SHA512`), including its DER encoding of the ECDSA half, so they can be checked against the RFC's test vectors. Both halves must verify.
-- Low-S is enforced in code. ECDSA is malleable, so replay protection never keys on signature bytes.
+- Low-S is deliberately not enforced: RFC 10073 does not require it, and its own test vectors include a high-S ECDSA half. Signatures are therefore malleable: an ECDSA half `(r, s)` can be replaced by its mirror `(r, n − s)`, and halves of two signatures over the same message recombine.
+- **Signature bytes are never an identifier.** They are never used as, or hashed into, replay or deduplication keys, journal or log-head chain links, content addresses or cache keys. Those commit to the signed content and use the signed unique id or the session counter.
+- Encodings are canonical: a public key or ECDSA half must re-encode to exactly the bytes received, or it is rejected as malformed (stricter than RFC 10073 §4 requires).
+- The application context is at most 255 bytes (RFC 10073 §3.2), which bounds object-type names used for domain separation.
 - ML-DSA signing is hedged, so test vectors are checked by verifying, not by byte comparison.
 - Domain separation: the object type goes into the composite signature's context string (RFC 10073 places its own label in the ML-DSA context).
 - Exchange 32-byte X-Wing seeds; do not rely on HPKE DeriveKeyPair.
@@ -45,6 +48,21 @@ Wire-format details:
 - Software-held post-quantum keys (Linux workers, phones without hardware support) are allowed with a visible protection record and a default ceiling.
 
 Signature use: each session starts with a signed handshake; reads and streams use session counters; every state-changing or journaled operation is signed individually.
+
+## Design note: signature malleability
+
+**The quirk.** An ECDSA signature is a pair of numbers `(r, s)`. Because of a symmetry in elliptic-curve arithmetic, if `(r, s)` is valid for a message then so is `(r, n − s)`, where `n` is the curve order. Anyone can compute that mirror from a public signature, without the private key. It does not allow forging a signature on a different message or changing a signed message: it is a second valid spelling of the same signature. The two spellings are called *low-S* (`s` in the lower half of the range) and *high-S*.
+
+**Why it has mattered elsewhere.** Bitcoin originally identified a transaction by a hash that included its signature. An attacker could mirror the signature on a pending transaction and rebroadcast it: the payment was identical and valid, but its transaction ID changed, and software that tracked payments by ID could believe a payment had failed and send it again. Bitcoin and Ethereum fixed this by accepting only low-S signatures, so each signature has exactly one valid spelling.
+
+**What Cerebryte does instead.** Cerebryte verifies signatures exactly as RFC 10073 specifies, which accepts both spellings; the RFC's own test vectors include a high-S signature. Requiring low-S would break conformance with the standard, and because the platform signing libraries produce high-S signatures roughly 40% of the time, it would force signers to retry. For keys protected by Touch ID that would mean a second touch on many approvals. Instead, the design removes the condition that made malleability dangerous:
+
+- Every signed object carries a unique id, issued-at and expiry *inside* the signed content. Replay protection and deduplication use that id (or, inside a session, the session counter).
+- Journal chain links, log heads, content addresses and cache keys commit to the signed content, never to signature bytes.
+
+A mirrored or recombined signature therefore verifies, but it carries the same unique id as the original and is rejected as a replay. It changes nothing any part of the system relies on.
+
+**The rule for contributors.** Never use signature bytes as, or hash them into, an identifier of any kind. Tests document that mirrored signatures and recombined halves verify, so a change that starts relying on signature uniqueness has no hidden safety net. If a future feature genuinely needs a unique signature encoding, raise it as a design change; do not add a low-S check to the verifier on its own.
 
 ## Replay and freshness
 

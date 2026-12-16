@@ -10,7 +10,7 @@ var targets: [Target] = [
   .target(name: "CerebryteCore", swiftSettings: strict),
   .target(
     name: "CerebryteProtocol",
-    dependencies: ["CerebryteCore"],
+    dependencies: ["CerebryteCore", .product(name: "Crypto", package: "swift-crypto")],
     swiftSettings: strict
   ),
   // Generated code only: not held to warnings-as-errors, since generator output
@@ -23,7 +23,8 @@ var targets: [Target] = [
   .testTarget(name: "CerebryteCoreTests", dependencies: ["CerebryteCore"], swiftSettings: strict),
   .testTarget(
     name: "CerebryteProtocolTests",
-    dependencies: ["CerebryteProtocol"],
+    dependencies: ["CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto")],
+    resources: [.copy("Resources")],
     swiftSettings: strict
   ),
   .testTarget(
@@ -106,6 +107,7 @@ let package = Package(
     .package(url: "https://github.com/swift-server/swift-openapi-hummingbird", from: "2.1.0"),
     .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.2"),
     .package(url: "https://github.com/jpsim/Yams", from: "6.3.0"),
+    .package(url: "https://github.com/apple/swift-crypto", from: "5.2.0"),
   ],
   targets: targets
 )
