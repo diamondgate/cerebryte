@@ -6,7 +6,7 @@ Status: designed. Implemented in `CerebryteProtocol`: the composite signature pr
 
 End-to-end encryption ends at the verifier that acts: a worker, the vault or the session proxy. The coordinator and any relay route ciphertext.
 
-The coordinator also reads a signed scheduling header: class, labels, resources, priority, retry safety, expiry and submitter. It never sees job bodies, parameters, leases or logs. It checks signed job specs and cancels as a courtesy; the workers and the vault that act on them always re-check. For the requests it is the only verifier of (claims, starts, heartbeats, results and status reads), it will also evaluate the signer's grants: scheduling-plane control only, tracked in diamondgate/cerebryte#9 ([permissions.md](permissions.md#x-cerebryte-authz)).
+The coordinator also reads a signed scheduling header: class, labels, resources, priority, retry safety, expiry and submitter. It never sees job bodies, parameters, leases or logs. It checks signed job specs and cancels as a courtesy; the workers and the vault that act on them always re-check. It also evaluates the signer's grants for claims, starts, heartbeats, results, cancels and status reads ([spec/grants.md](spec/grants.md)): scheduling-plane control only ([permissions.md](permissions.md#x-cerebryte-authz)).
 
 Logs stay on the worker that ran the job and are served from there. The coordinator holds only signed log heads.
 

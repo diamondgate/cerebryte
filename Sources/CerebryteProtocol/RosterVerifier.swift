@@ -45,6 +45,14 @@ public enum RosterRejection: Error, Equatable, Sendable {
   case unknownTier
   case invalidPattern
   case emptyScopeList
+  /// `own` is `false`. Only `true` restricts; absent is unrestricted.
+  case invalidScope
+  /// A grant of a catalogued permission restricts a dimension that permission does not have, or a binding
+  /// narrows a dimension none of its role's permissions has.
+  case scopeNotAllowed
+  /// A grant of a node-only permission has a condition other than `none`: nodes act unattended, so no
+  /// condition could ever be met.
+  case conditionNotAllowed
   /// `builtin` is set on a role the engine does not define.
   case invalidBuiltinRole
   case malformedKey
@@ -54,6 +62,12 @@ public enum RosterRejection: Error, Equatable, Sendable {
   case invalidVaultNode
   /// A role holding a console-only permission is bound to an identity other than a console.
   case consoleOnlyPermissionBoundRemotely
+  /// A role holding a node-only permission is bound to an identity other than a node.
+  case nodeOnlyPermissionBoundToNonNode
+  /// A node has no `capacity_caps`, or its caps lack `memory_bytes` or `cpu_millis`.
+  case missingCapacityCaps
+  /// `capacity_caps` is on an identity other than a node, or a cap is beyond what any node can have.
+  case invalidCapacityCaps
   /// No `vault_nodes` entry is an active identity, so no roster could follow this one.
   case noActiveVaultNode
   /// No `console` identity is active with a presence key, so no roster could follow this one.
@@ -86,11 +100,17 @@ public enum RosterRejection: Error, Equatable, Sendable {
     case .unknownTier: "unknown_tier"
     case .invalidPattern: "invalid_pattern"
     case .emptyScopeList: "empty_scope_list"
+    case .invalidScope: "invalid_scope"
+    case .scopeNotAllowed: "scope_not_allowed"
+    case .conditionNotAllowed: "condition_not_allowed"
     case .invalidBuiltinRole: "invalid_builtin_role"
     case .malformedKey: "malformed_key"
     case .duplicateKey: "duplicate_key"
     case .invalidVaultNode: "invalid_vault_node"
     case .consoleOnlyPermissionBoundRemotely: "console_only_permission_bound_remotely"
+    case .nodeOnlyPermissionBoundToNonNode: "node_only_permission_bound_to_non_node"
+    case .missingCapacityCaps: "missing_capacity_caps"
+    case .invalidCapacityCaps: "invalid_capacity_caps"
     case .noActiveVaultNode: "no_active_vault_node"
     case .noActiveConsole: "no_active_console"
     }
@@ -140,6 +160,7 @@ public struct VerifiedRoster: SignerDirectory {
   fileprivate let entries: [String: DirectoryEntry]
 
   public var rosterVersion: UInt64 { document.version }
+  public var rosterContentHash: Data { contentHash }
 
   public func entry(for reference: SignerReference) -> DirectoryEntry? {
     guard case .rosterKey(let id) = reference else { return nil }
@@ -163,7 +184,7 @@ public struct RosterVerifier: Sendable {
   private let replayStore: any ReplayStore
 
   /// - Parameter consoleOnlyPermissions: permissions that may only be bound to a console identity. Required
-  ///   until the permission catalogue exists; there is deliberately no default.
+  ///   until the permission catalogue lists the console permissions; there is deliberately no default.
   public init(
     fleetID: UUID, audiences: Set<String>, trust: RosterTrust, consoleOnlyPermissions: Set<String>,
     clock: any WallClock, replayStore: any ReplayStore
@@ -233,7 +254,8 @@ public struct RosterVerifier: Sendable {
 
   private func signerDirectory(current: VerifiedRoster?) throws(RosterRejection) -> RosterSigners {
     var directory = RosterSigners(
-      rosterVersion: current?.rosterVersion ?? 0, acceptedUnderDevelopmentKey: isDevelopment, entries: [:])
+      rosterVersion: current?.rosterVersion ?? 0, rosterContentHash: current?.contentHash ?? Data(),
+      acceptedUnderDevelopmentKey: isDevelopment, entries: [:])
     for (id, entry) in current?.entries ?? [:] { directory.entries[.rosterKey(id)] = entry }
     switch trust {
     case .insecureDevelopment(let developmentKey):
@@ -309,11 +331,15 @@ public struct RosterVerifier: Sendable {
       let known = try? JSONSerialization.jsonObject(with: encoded),
       keys(of: original, areWithin: known)
     else { throw .unknownField }
+    let caps = document.identities.compactMap(\.capacityCaps).flatMap { caps in
+      [caps.memoryBytes, caps.cpuMillis, caps.gpus, caps.macosVMSlots]
+    }
     let integers =
       [Int64(clamping: document.version), Int64(clamping: document.epoch)]
       + document.identities.flatMap { identity in [identity.expires] + identity.bindings.map(\.expires) }
-      .compactMap { $0 }
-    guard integers.allSatisfy({ (0...Self.maximumInteger).contains($0) }) else { throw .integerOutOfRange }
+      + caps
+    let present = integers.compactMap { $0 }
+    guard present.allSatisfy({ (0...Self.maximumInteger).contains($0) }) else { throw .integerOutOfRange }
     return document
   }
 
@@ -323,8 +349,8 @@ public struct RosterVerifier: Sendable {
       throw .unsupportedMinimumSuite
     }
     guard Token.isValid(document.minimumEngineVersion) else { throw .invalidName }
-    try checkNames(document.tiers.map(\.name))
-    try checkNames(document.roles.map(\.name))
+    try checkNames(document.tiers.map(\.name), matchable: true)
+    try checkNames(document.roles.map(\.name), matchable: true)
     try checkNames(document.identities.map(\.id))
     try checkNames(document.releaseKeys.map(\.id))
     try checkNames(document.vaultNodes)
@@ -338,6 +364,10 @@ public struct RosterVerifier: Sendable {
       for grant in role.grants {
         guard Token.isValid(grant.permission), !grant.permission.contains("*") else { throw .invalidName }
         try check(grant.scope, tiers: tierNames)
+        if let permission = Permission.named(grant.permission) {
+          guard grant.scope.restricted.isSubset(of: permission.scopes) else { throw .scopeNotAllowed }
+          guard !permission.nodeOnly || grant.condition == .none else { throw .conditionNotAllowed }
+        }
       }
       roles[role.name] = role
     }
@@ -346,15 +376,25 @@ public struct RosterVerifier: Sendable {
     var entries: [String: DirectoryEntry] = [:]
     for identity in document.identities {
       guard Token.isValid(identity.owner), Token.isValid(identity.deviceClass),
-        identity.labels.allSatisfy(Token.isValid)
+        identity.labels.allSatisfy(isMatchable)
       else { throw .invalidName }
+      try checkCaps(of: identity)
       for binding in identity.bindings {
         guard let role = roles[binding.role] else { throw .unknownRole }
-        if let scope = binding.scope { try check(scope, tiers: tierNames) }
+        if let scope = binding.scope {
+          try check(scope, tiers: tierNames)
+          // A narrowing that no permission of the role can apply would silently narrow nothing.
+          guard scope.restricted.isSubset(of: Self.dimensions(of: role)) else { throw .scopeNotAllowed }
+        }
         if identity.kind != .console,
           role.grants.contains(where: { consoleOnlyPermissions.contains($0.permission) })
         {
           throw .consoleOnlyPermissionBoundRemotely
+        }
+        if identity.kind != .node,
+          role.grants.contains(where: { Permission.named($0.permission)?.nodeOnly == true })
+        {
+          throw .nodeOnlyPermissionBoundToNonNode
         }
       }
       entries[identity.id] = DirectoryEntry(
@@ -381,9 +421,31 @@ public struct RosterVerifier: Sendable {
     }
   }
 
-  private func checkNames(_ names: [String]) throws(RosterRejection) {
-    guard names.allSatisfy(Token.isValid) else { throw .invalidName }
+  /// - Parameter matchable: the names are values scopes match against, so they may not contain `*`.
+  private func checkNames(_ names: [String], matchable: Bool = false) throws(RosterRejection) {
+    guard names.allSatisfy(matchable ? isMatchable : Token.isValid) else { throw .invalidName }
     guard Set(names).count == names.count else { throw .duplicateName }
+  }
+
+  private func isMatchable(_ name: String) -> Bool { Token.isValid(name) && !name.contains("*") }
+
+  private func checkCaps(of identity: RosterIdentity) throws(RosterRejection) {
+    guard identity.kind == .node else {
+      guard identity.capacityCaps == nil else { throw .invalidCapacityCaps }
+      return
+    }
+    guard let caps = identity.capacityCaps, caps.memoryBytes != nil, caps.cpuMillis != nil else {
+      throw .missingCapacityCaps
+    }
+    guard (caps.gpus ?? 0) <= 1, (caps.macosVMSlots ?? 0) <= 2 else { throw .invalidCapacityCaps }
+  }
+
+  /// The dimensions a binding of `role` may narrow: those of its catalogued permissions. A permission outside
+  /// the catalogue has none, since no operation asks for it.
+  private static func dimensions(of role: RosterRole) -> Set<ScopeDimension> {
+    role.grants.reduce(into: []) { dimensions, grant in
+      dimensions.formUnion(Permission.named(grant.permission)?.scopes ?? [])
+    }
   }
 
   private func check(_ scope: GrantScope, tiers: Set<String>) throws(RosterRejection) {
@@ -395,6 +457,7 @@ public struct RosterVerifier: Sendable {
     for tier in scope.tiers ?? [] where !tier.hasSuffix("*") {
       guard tiers.contains(tier) else { throw .unknownTier }
     }
+    guard scope.own != false else { throw .invalidScope }
   }
 
   /// An exact value, or a prefix followed by one trailing `*`.
@@ -406,6 +469,7 @@ public struct RosterVerifier: Sendable {
 /// The signers a roster object is checked against.
 private struct RosterSigners: SignerDirectory {
   let rosterVersion: UInt64
+  let rosterContentHash: Data
   let acceptedUnderDevelopmentKey: Bool
   var entries: [SignerReference: DirectoryEntry]
 

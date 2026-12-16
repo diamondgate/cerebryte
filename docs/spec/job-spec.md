@@ -44,9 +44,9 @@ Another identity kind signing an object is `wrong_identity_kind`.
 | Field | Type | Rule |
 |---|---|---|
 | `schedule` | object | What the coordinator schedules on. |
-| `schedule.job_class` | token | Required. |
+| `schedule.job_class` | token without `*` | Required. Grant scopes match it by prefix, so it may not contain `*`. |
 | `schedule.band` | `urgent`, `interactive`, `ci`, `batch`, `background` | Optional, default `batch`. `urgent` is refused for every submitter until job classes carry their bands; agents may use only `batch` and `background`. Both are `band_not_allowed`. |
-| `schedule.node_labels` | array of tokens | Optional. Every label must be one of the node's roster labels. Duplicates are ignored. |
+| `schedule.node_labels` | array of tokens without `*` | Optional. Every label must be one of the node's roster labels. Duplicates are ignored. |
 | `schedule.resources.memory_bytes` | integer | Required, more than 0. |
 | `schedule.resources.cpu_millis` | integer | Optional, default 0. Recorded, not yet used for placement. |
 | `schedule.resources.gpus` | integer | Optional, default 0; at most 1. |

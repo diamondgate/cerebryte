@@ -41,6 +41,12 @@ public enum TransitionReason: String, Codable, Sendable, CaseIterable {
   case submitterNotActive = "submitter_not_active"
   case offerTimedOut = "offer_timed_out"
   case nodeSuspect = "node_suspect"
+  /// The node asked to start an offer its grants no longer allow (docs/spec/job-queue.md, "What the
+  /// coordinator checks"). It never ran, so the job is requeued with no retry counted and no exclusion.
+  case startNotPermitted = "start_not_permitted"
+  /// Refused at start because the node's live attempts exceed what it reports itself; counts toward excluding
+  /// the node from the job.
+  case overCapacity = "over_capacity"
   case refusedByWorker = "refused_by_worker"
   case succeeded
   case jobFailed = "job_failed"
@@ -72,7 +78,7 @@ enum QueueEvent: Equatable {
   case submitterNotActive
   case started
   case startedByHeartbeat
-  /// The offer was never started: `offerTimedOut` or `nodeSuspect`.
+  /// The offer was never started: `offerTimedOut`, `nodeSuspect`, `startNotPermitted` or `overCapacity`.
   case offerAbandoned(TransitionReason)
   case refused
   /// A worker's result other than `refused`.
@@ -133,7 +139,8 @@ func transition(
   case (.assigned, .nodeLost) where sideEffects:
     // A held offer: whether its node ran it unacknowledged is unknown.
     return Transition(to: .outcomeUnknown, reason: .nodeLost)
-  case (.assigned, .offerAbandoned(let reason)) where [.offerTimedOut, .nodeSuspect].contains(reason):
+  case (.assigned, .offerAbandoned(let reason))
+  where [.offerTimedOut, .nodeSuspect, .startNotPermitted, .overCapacity].contains(reason):
     return Transition(to: .queued, reason: reason)
   case (.assigned, .refused): return Transition(to: .queued, reason: .refusedByWorker)
   // A held side-effects offer gets no definite outcome until its node answers (docs/spec/job-queue.md).

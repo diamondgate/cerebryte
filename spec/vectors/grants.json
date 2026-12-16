@@ -1,0 +1,945 @@
+{
+  "cases" : [
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A class matching the build-* prefix, on the subject's own job.",
+      "expect" : "allowed",
+      "name" : "read-in-scope",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "alice"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "deploy",
+        "own" : true
+      },
+      "description" : "A class outside the grant's prefix.",
+      "expect" : "out_of_scope",
+      "name" : "read-other-class",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "alice"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "own" : true
+      },
+      "description" : "build-* does not match build, which lacks the dash.",
+      "expect" : "out_of_scope",
+      "name" : "read-prefix-is-not-the-value",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "alice"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : false
+      },
+      "description" : "A grant restricted to own jobs, on someone else's.",
+      "expect" : "out_of_scope",
+      "name" : "read-not-own",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "alice"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "own" : true
+      },
+      "description" : "A grant restricting job class, on a request naming none.",
+      "expect" : "out_of_scope",
+      "name" : "read-class-not-supplied",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "alice"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A device grant with no presence signature.",
+      "expect" : "presence_required",
+      "name" : "read-without-presence",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "bob"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A device grant with the subject's presence signature.",
+      "expect" : "allowed",
+      "name" : "read-with-presence",
+      "permission" : "jobs.status.read",
+      "presence" : true,
+      "subject" : "bob"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A presence signature by a key held wholly in software.",
+      "expect" : "presence_key_not_hardware",
+      "name" : "read-software-presence-key",
+      "permission" : "jobs.status.read",
+      "presence" : true,
+      "subject" : "carol"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A presence claim by a subject with no presence key.",
+      "expect" : "presence_required",
+      "name" : "read-no-presence-key",
+      "permission" : "jobs.status.read",
+      "presence" : true,
+      "subject" : "dave"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A presence key with only its ML-DSA half in hardware: a composite signature needs both halves.",
+      "expect" : "allowed",
+      "name" : "read-one-hardware-half",
+      "permission" : "jobs.status.read",
+      "presence" : true,
+      "subject" : "kim"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "deploy",
+        "own" : true
+      },
+      "description" : "A lone * matches any class.",
+      "expect" : "allowed",
+      "name" : "read-lone-wildcard",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "mia"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "Build-ios",
+        "own" : true
+      },
+      "description" : "Matching is by bytes: Build-ios is not build-*.",
+      "expect" : "out_of_scope",
+      "name" : "read-case-differs",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "alice"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "Signatures checked against another roster than the one evaluated.",
+      "evidence_roster_content_hash" : "2222222222222222222222222222222222222222222222222222222222222222",
+      "expect" : "evidence_roster_mismatch",
+      "name" : "read-evidence-from-another-roster",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "alice"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A suspended subject.",
+      "expect" : "subject_not_active",
+      "name" : "read-suspended",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "erin"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A subject counts through its expiry second.",
+      "expect" : "allowed",
+      "name" : "read-expires-at-now",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "liam"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A subject past its expiry.",
+      "expect" : "subject_not_active",
+      "name" : "read-expired-subject",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "frank"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A subject whose roles do not grant the permission.",
+      "expect" : "permission_not_granted",
+      "name" : "read-not-granted",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "grace"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A subject the roster does not list.",
+      "expect" : "unknown_subject",
+      "name" : "read-unknown-subject",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "mallory"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "deploy",
+        "own" : true
+      },
+      "description" : "Only the device grant covers class deploy, so its unmet condition is the reason.",
+      "expect" : "presence_required",
+      "name" : "read-second-grant-names-the-denial",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "judy"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "The unconditioned grant covers build-ios, whatever the device grant needs.",
+      "expect" : "allowed",
+      "name" : "read-any-grant-allows",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "judy"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "own" : true
+      },
+      "description" : "A console grant, which no remote request meets.",
+      "expect" : "console_required",
+      "name" : "read-console-condition",
+      "permission" : "jobs.status.read",
+      "presence" : true,
+      "subject" : "console-1"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "own" : true
+      },
+      "description" : "A vault grant, which no coordinator request meets.",
+      "expect" : "vault_approval_required",
+      "name" : "cancel-vault-condition",
+      "permission" : "jobs.cancel",
+      "presence" : true,
+      "subject" : "heidi"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "own" : true
+      },
+      "description" : "jobs.submit, whose condition is set by tier ceremonies.",
+      "expect" : "condition_not_supported",
+      "name" : "submit-by-tier",
+      "permission" : "jobs.submit",
+      "presence" : true,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "node_labels" : [
+          "arm64",
+          "macos"
+        ]
+      },
+      "description" : "A class and label inside the binding's narrowing.",
+      "expect" : "allowed",
+      "name" : "run-narrowed-in-scope",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-1"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "deploy",
+        "node_labels" : [
+          "macos"
+        ]
+      },
+      "description" : "A class outside the binding's narrowing of an unrestricted grant.",
+      "expect" : "out_of_scope",
+      "name" : "run-narrowed-class",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-1"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "node_labels" : [
+          "linux"
+        ]
+      },
+      "description" : "No node label inside the binding's narrowing.",
+      "expect" : "out_of_scope",
+      "name" : "run-narrowed-labels",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-1"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "node_labels" : [
+
+        ]
+      },
+      "description" : "A node with no labels against a label restriction.",
+      "expect" : "out_of_scope",
+      "name" : "run-no-labels",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-1"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "node_labels" : [
+          "macos"
+        ]
+      },
+      "description" : "The only binding expired a second ago.",
+      "expect" : "binding_expired",
+      "name" : "run-expired-binding",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-2"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "node_labels" : [
+          "macos"
+        ]
+      },
+      "description" : "A binding counts through its expiry second.",
+      "expect" : "allowed",
+      "name" : "run-binding-last-second",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-3"
+    },
+    {
+      "at" : 1800000001,
+      "attributes" : {
+        "job_class" : "build-ios",
+        "node_labels" : [
+          "macos"
+        ]
+      },
+      "description" : "One second after the binding's expiry.",
+      "expect" : "binding_expired",
+      "name" : "run-binding-after-expiry",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-3"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "deploy",
+        "node_labels" : [
+          "macos"
+        ]
+      },
+      "description" : "A binding narrowing to * does not widen the role's build-only grant.",
+      "expect" : "out_of_scope",
+      "name" : "run-narrowing-cannot-widen",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-4"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ]
+      },
+      "description" : "The same binding, on the class the grant allows.",
+      "expect" : "allowed",
+      "name" : "run-narrowing-to-any-keeps-the-grant",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-4"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ]
+      },
+      "description" : "Class build from one grant and label macos from another: no single grant covers both.",
+      "expect" : "out_of_scope",
+      "name" : "run-grants-do-not-combine",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-5"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "test",
+        "node_labels" : [
+          "macos"
+        ]
+      },
+      "description" : "Class test and label macos, both from the second grant.",
+      "expect" : "allowed",
+      "name" : "run-one-grant-covers",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-5"
+    },
+    {
+      "at" : 1800000000,
+      "description" : "A narrowing on class and labels does not apply to a permission without those dimensions.",
+      "expect" : "allowed",
+      "name" : "heartbeat-narrowing-not-applicable",
+      "permission" : "node.heartbeat",
+      "presence" : false,
+      "subject" : "node-1"
+    },
+    {
+      "at" : 1800000000,
+      "description" : "Holding node.jobs.run, whatever the scope.",
+      "expect" : "allowed",
+      "name" : "holds-run",
+      "permission" : "node.jobs.run",
+      "presence" : false,
+      "subject" : "node-1"
+    },
+    {
+      "at" : 1800000000,
+      "description" : "Holding through an expired binding only.",
+      "expect" : "binding_expired",
+      "name" : "holds-expired",
+      "permission" : "node.results.report",
+      "presence" : false,
+      "subject" : "node-2"
+    },
+    {
+      "at" : 1800000000,
+      "description" : "Holding needs the grant's condition met as well.",
+      "expect" : "presence_required",
+      "name" : "holds-device-without-presence",
+      "permission" : "jobs.status.read",
+      "presence" : false,
+      "subject" : "bob"
+    }
+  ],
+  "description" : "Grant evaluation vectors (docs/spec/grants.md). Build a roster from roles and identities; identities carry no keys, only their presence key's protection record. For each case, evaluate permission for subject at time at, with a presence signature by the subject when presence is true. The request's signatures were checked against the roster whose content hash is roster_content_hash, or evidence_roster_content_hash when present. With attributes, evaluate the request; without, ask whether the subject holds the permission whatever the scope. expect is \"allowed\" or a denial reason.",
+  "identities" : [
+    {
+      "bindings" : [
+        {
+          "role" : "reader"
+        }
+      ],
+      "id" : "alice",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "touch-reader"
+        }
+      ],
+      "id" : "bob",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "touch-reader"
+        }
+      ],
+      "id" : "carol",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "software",
+        "mldsa" : "software"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "touch-reader"
+        }
+      ],
+      "id" : "dave",
+      "kind" : "operator-device",
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "reader"
+        }
+      ],
+      "id" : "erin",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "suspended"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "reader"
+        }
+      ],
+      "expires" : 1799999999,
+      "id" : "frank",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "canceller"
+        }
+      ],
+      "id" : "grace",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "vaulted"
+        }
+      ],
+      "id" : "heidi",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "submitter"
+        }
+      ],
+      "id" : "ivan",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "reader"
+        },
+        {
+          "role" : "touch-reader"
+        }
+      ],
+      "id" : "judy",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "touch-reader"
+        }
+      ],
+      "id" : "kim",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "software",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "reader"
+        }
+      ],
+      "expires" : 1800000000,
+      "id" : "liam",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "any-reader"
+        }
+      ],
+      "id" : "mia",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "console-reader"
+        }
+      ],
+      "id" : "console-1",
+      "kind" : "console",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "worker",
+          "scope" : {
+            "job_classes" : [
+              "build-*"
+            ],
+            "node_labels" : [
+              "mac*"
+            ]
+          }
+        }
+      ],
+      "id" : "node-1",
+      "kind" : "node",
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "expires" : 1799999999,
+          "role" : "worker"
+        }
+      ],
+      "id" : "node-2",
+      "kind" : "node",
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "expires" : 1800000000,
+          "role" : "worker"
+        }
+      ],
+      "id" : "node-3",
+      "kind" : "node",
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "build-runner",
+          "scope" : {
+            "job_classes" : [
+              "*"
+            ]
+          }
+        }
+      ],
+      "id" : "node-4",
+      "kind" : "node",
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "split-runner"
+        }
+      ],
+      "id" : "node-5",
+      "kind" : "node",
+      "status" : "active"
+    }
+  ],
+  "roles" : [
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "jobs.status.read",
+          "scope" : {
+            "job_classes" : [
+              "build-*"
+            ],
+            "own" : true
+          }
+        }
+      ],
+      "name" : "reader"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "device",
+          "permission" : "jobs.status.read",
+          "scope" : {
+
+          }
+        }
+      ],
+      "name" : "touch-reader"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "console",
+          "permission" : "jobs.status.read",
+          "scope" : {
+
+          }
+        }
+      ],
+      "name" : "console-reader"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "jobs.cancel",
+          "scope" : {
+            "own" : true
+          }
+        }
+      ],
+      "name" : "canceller"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "vault",
+          "permission" : "jobs.cancel",
+          "scope" : {
+
+          }
+        }
+      ],
+      "name" : "vaulted"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "jobs.submit",
+          "scope" : {
+
+          }
+        }
+      ],
+      "name" : "submitter"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "jobs.status.read",
+          "scope" : {
+            "job_classes" : [
+              "*"
+            ],
+            "own" : true
+          }
+        }
+      ],
+      "name" : "any-reader"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "node.jobs.run",
+          "scope" : {
+            "job_classes" : [
+              "build"
+            ]
+          }
+        }
+      ],
+      "name" : "build-runner"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "node.jobs.run",
+          "scope" : {
+            "job_classes" : [
+              "build"
+            ],
+            "node_labels" : [
+              "linux"
+            ]
+          }
+        },
+        {
+          "condition" : "none",
+          "permission" : "node.jobs.run",
+          "scope" : {
+            "job_classes" : [
+              "test"
+            ],
+            "node_labels" : [
+              "macos"
+            ]
+          }
+        }
+      ],
+      "name" : "split-runner"
+    },
+    {
+      "builtin" : true,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "node.jobs.run",
+          "scope" : {
+
+          }
+        },
+        {
+          "condition" : "none",
+          "permission" : "node.heartbeat",
+          "scope" : {
+
+          }
+        },
+        {
+          "condition" : "none",
+          "permission" : "node.results.report",
+          "scope" : {
+
+          }
+        }
+      ],
+      "name" : "worker"
+    }
+  ],
+  "roster_content_hash" : "1111111111111111111111111111111111111111111111111111111111111111"
+}

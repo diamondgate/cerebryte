@@ -14,6 +14,8 @@ struct CheckedRequest<Body: Sendable>: Sendable {
   let signer: RosterIdentity
   let body: Body
   let trust: RosterHolder.Trust
+  /// What the object's signatures prove, checked against ``trust``; a repeat's as much as a first copy's.
+  let evidence: AuthorizationEvidence
 
   var isRepeat: Bool { checked == nil }
   var contentHash: Data { object.contentHash }
@@ -42,15 +44,22 @@ struct RequestGate: Sendable {
       clock: clock, replayStore: replayStore)
     let checked: CheckedObject?
     let object: SignedObject
+    let evidence: AuthorizationEvidence
     do {
-      let result = try verifier.check(
-        encoded, expecting: type, signers: trust.roster, highestEpochSeen: trust.highestEpochSeen)
-      checked = result
-      object = result.object
-    } catch .replayed {
-      // Signatures, freshness and audience passed before the replay check; the roster standing did not.
-      object = try repeatedObject(encoded, trust: trust)
-      checked = nil
+      do {
+        let result = try verifier.check(
+          encoded, expecting: type, signers: trust.roster, highestEpochSeen: trust.highestEpochSeen)
+        checked = result
+        object = result.object
+        evidence = AuthorizationEvidence(result)
+      } catch .replayed {
+        // A repeat is answered only once it passes every other check again, its signers' standing included.
+        let repeated = try verifier.checkRepeat(
+          encoded, expecting: type, signers: trust.roster, highestEpochSeen: trust.highestEpochSeen)
+        checked = nil
+        object = repeated.object
+        evidence = AuthorizationEvidence(repeated)
+      }
     } catch {
       throw .object(error)
     }
@@ -66,27 +75,7 @@ struct RequestGate: Sendable {
     }
     return CheckedRequest(
       encoded: encoded, checked: checked, verifier: verifier, object: object, signer: signer, body: decoded,
-      trust: trust)
-  }
-
-  /// A repeat is answered only while its signers are still in good standing.
-  private func repeatedObject(_ encoded: Data, trust: RosterHolder.Trust) throws(QueueRejection)
-    -> SignedObject
-  {
-    let object: SignedObject
-    do {
-      object = try SignedObject(parsing: encoded)
-    } catch {
-      throw .object(error)
-    }
-    guard object.header.rosterVersion <= trust.roster.rosterVersion else { throw .object(.rosterStale) }
-    let now = wholeSeconds(clock.now())
-    for slot in object.signatures {
-      guard let entry = trust.roster.entry(for: slot.signer) else { throw .object(.unknownSigner) }
-      guard entry.isActive else { throw .object(.signerNotActive) }
-      if let expiresAt = entry.expiresAt, now > expiresAt { throw .object(.signerExpired) }
-    }
-    return object
+      trust: trust, evidence: evidence)
   }
 }
 

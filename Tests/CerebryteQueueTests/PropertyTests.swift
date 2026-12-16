@@ -28,7 +28,7 @@ private let allowedPairs: Set<String> = {
       .nodeLost, .runtimeExceeded, .cancelWhileHeld, .stoppedAfterExpiry, .neverRanCancelled,
       .neverRanExpired, .lateRefusal, .lateRefusalCancelled, .lateRefusalExpired,
     ]
-    + [.offerTimedOut, .nodeSuspect].map { QueueEvent.offerAbandoned($0) }
+    + [.offerTimedOut, .nodeSuspect, .startNotPermitted, .overCapacity].map { QueueEvent.offerAbandoned($0) }
     + Outcome.allCases.map { QueueEvent.result($0) } + Outcome.allCases.map { QueueEvent.lateResult($0) }
   for state in JobState.allCases {
     pairs.insert("\(state.rawValue) \(state.rawValue)")

@@ -24,11 +24,12 @@ private func makeSQLiteReplayStore() throws -> any ReplayStore {
 }
 
 // Every reason a vector can exercise has one. Unreachable through vectors: a suite floor above the only suite,
-// a failing replay store, and committing through another verifier (an API misuse, not an object property).
+// a failing replay store, and two API misuses, not object properties: committing through another verifier,
+// and a repeat check of an object never recorded.
 @Test(.timeLimit(.minutes(1))) func signedObjectVectorsCoverEveryReachableRejection() throws {
   let expected = Set(try VectorFile.load().cases.flatMap { $0.steps.map(\.expect) })
   let unreachable: Set<SignedObjectRejection> = [
-    .suiteBelowFloor, .replayStoreUnavailable, .checkedByAnotherVerifier,
+    .suiteBelowFloor, .replayStoreUnavailable, .checkedByAnotherVerifier, .notRecorded,
   ]
   for reason in SignedObjectRejection.allCases where !unreachable.contains(reason) {
     #expect(expected.contains(reason.rawValue), "no vector for \(reason.rawValue)")

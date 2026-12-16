@@ -547,8 +547,8 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
   harness.roster.replace(with: RosterHolder.Trust(roster: suspended, highestEpochSeen: 1))
   try await harness.heartbeat()
   #expect(try await harness.claim() == nil)
-  #expect(try await harness.job(job.jobID, for: Fleet.otherAgent).state == .queued)
   harness.roster.replace(with: RosterHolder.Trust(roster: reinstated, highestEpochSeen: 1))
+  #expect(try await harness.job(job.jobID, for: Fleet.otherAgent).state == .queued)
   #expect(try await harness.claim()?.jobID == job.jobID)
 }
 

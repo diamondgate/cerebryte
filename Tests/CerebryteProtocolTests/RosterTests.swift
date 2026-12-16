@@ -463,11 +463,24 @@ enum StructuralCase: CaseIterable, Sendable {
   case invalidPattern, wildcardPermission, emptyScopeList, customBuiltinRole, duplicateKey
   case presenceEqualsIdentityKey, malformedKey, malformedReleaseKey, vaultNodeUnknown, vaultNodeNotANode
   case duplicateVaultNode, identityExpiryBeyondIJSON, bindingExpiryBeyondIJSON, negativeExpiry
+  case wildcardTierName, wildcardRoleName, wildcardLabel, ownFalseInGrant, ownFalseInBinding
+  case scopeNotInCatalogue, nodeOnlyPermissionOnOperator, nodeOnlyPermissionOnConsole
+  case capsOnOperator, capsWithTwoGPUs, capsWithThreeVMSlots, capBeyondIJSON, negativeCap
+  case nodeWithoutCaps, capsWithoutCPU, capsWithoutMemory, bindingNarrowsADimensionItsRoleLacks
+  case nodeGrantWithDeviceCondition, nodeGrantWithVaultCondition
 
   var expected: RosterRejection {
     switch self {
     case .duplicateIdentity, .duplicateRole, .duplicateTier, .duplicateVaultNode: .duplicateName
-    case .invalidIdentityID, .wildcardPermission: .invalidName
+    case .invalidIdentityID, .wildcardPermission, .wildcardTierName, .wildcardRoleName, .wildcardLabel:
+      .invalidName
+    case .ownFalseInGrant, .ownFalseInBinding: .invalidScope
+    case .scopeNotInCatalogue, .bindingNarrowsADimensionItsRoleLacks: .scopeNotAllowed
+    case .nodeWithoutCaps, .capsWithoutCPU, .capsWithoutMemory: .missingCapacityCaps
+    case .nodeGrantWithDeviceCondition, .nodeGrantWithVaultCondition: .conditionNotAllowed
+    case .nodeOnlyPermissionOnOperator, .nodeOnlyPermissionOnConsole: .nodeOnlyPermissionBoundToNonNode
+    case .capsOnOperator, .capsWithTwoGPUs, .capsWithThreeVMSlots: .invalidCapacityCaps
+    case .capBeyondIJSON, .negativeCap: .integerOutOfRange
     case .unknownRole: .unknownRole
     case .unknownTier: .unknownTier
     case .invalidPattern: .invalidPattern
@@ -505,7 +518,134 @@ enum StructuralCase: CaseIterable, Sendable {
     case .identityExpiryBeyondIJSON: roster.identities[2].expires = 1 << 53
     case .bindingExpiryBeyondIJSON: roster.identities[2].bindings[0].expires = 1 << 53
     case .negativeExpiry: roster.identities[2].expires = -1
+    case .wildcardTierName: roster.tiers[1].name = "sensitive*"
+    case .wildcardRoleName: roster.roles[1].name = "work*"
+    case .wildcardLabel: roster.identities[2].labels = ["gpu*"]
+    case .ownFalseInGrant: roster.roles[1].grants[0].scope.own = false
+    case .ownFalseInBinding: roster.identities[3].bindings[0].scope = GrantScope(own: false)
+    case .scopeNotInCatalogue: roster.roles[0].grants[0].scope.endpoints = ["/v1/jobs"]
+    case .nodeOnlyPermissionOnOperator, .nodeOnlyPermissionOnConsole:
+      roster.roles.append(
+        RosterRole(
+          name: "runner", builtin: false,
+          grants: [Grant(permission: "node.heartbeat", scope: GrantScope(), condition: .none)]))
+      let index = self == .nodeOnlyPermissionOnOperator ? 3 : 1
+      roster.identities[index].bindings.append(RoleBinding(role: "runner", scope: nil, expires: nil))
+    case .capsOnOperator: roster.identities[3].capacityCaps = CapacityCaps(memoryBytes: 1, cpuMillis: 1)
+    case .capsWithTwoGPUs:
+      roster.identities[2].capacityCaps = CapacityCaps(memoryBytes: 1, cpuMillis: 1, gpus: 2)
+    case .capsWithThreeVMSlots:
+      roster.identities[2].capacityCaps = CapacityCaps(memoryBytes: 1, cpuMillis: 1, macosVMSlots: 3)
+    case .capBeyondIJSON: roster.identities[2].capacityCaps = CapacityCaps(memoryBytes: 1 << 53, cpuMillis: 1)
+    case .nodeWithoutCaps: roster.identities[2].capacityCaps = nil
+    case .capsWithoutCPU: roster.identities[2].capacityCaps = CapacityCaps(memoryBytes: 1, cpuMillis: nil)
+    case .capsWithoutMemory: roster.identities[2].capacityCaps = CapacityCaps(memoryBytes: nil, cpuMillis: 1)
+    case .nodeGrantWithDeviceCondition, .nodeGrantWithVaultCondition:
+      roster.roles.append(
+        RosterRole(
+          name: "runner", builtin: false,
+          grants: [
+            Grant(
+              permission: "node.jobs.run", scope: GrantScope(),
+              condition: self == .nodeGrantWithDeviceCondition ? .device : .vault)
+          ]))
+    case .bindingNarrowsADimensionItsRoleLacks:
+      roster.identities[3].bindings[0].scope = GrantScope(endpoints: ["/v1/jobs"])
+    case .negativeCap: roster.identities[2].capacityCaps = CapacityCaps(memoryBytes: 1, cpuMillis: -1)
     }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func capacityCapsAtTheirLimitsAreAccepted() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].capacityCaps = CapacityCaps(
+    memoryBytes: (1 << 53) - 1, cpuMillis: (1 << 53) - 1, gpus: 1, macosVMSlots: 2)
+  genesis.identities[0].capacityCaps = CapacityCaps(memoryBytes: 0, cpuMillis: 0)
+  let verified = try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  #expect(verified.document.identities[2].capacityCaps == genesis.identities[2].capacityCaps)
+}
+
+/// A binding may narrow only dimensions some catalogued permission of its role has. A permission outside the
+/// catalogue has none, so it never makes a narrowing allowed.
+@Test(.timeLimit(.minutes(1))) func aBindingMayNarrowOnlyDimensionsItsRolesPermissionsHave() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].bindings[0].scope = GrantScope(endpoints: ["/v1/jobs"], own: true)
+  #expect(throws: RosterRejection.scopeNotAllowed) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+  genesis.identities[2].bindings[0].scope = nil
+  genesis.identities[3].bindings[0].scope = GrantScope(
+    jobClasses: ["build"], tiers: ["routine"], repos: ["x"])
+  _ = try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  genesis.identities[3].bindings[0].scope = GrantScope(own: true)
+  #expect(throws: RosterRejection.scopeNotAllowed) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+  // The dimensions of every grant of the role count, not only the first's.
+  genesis.identities[3].bindings[0].scope = nil
+  genesis.roles.append(
+    RosterRole(
+      name: "beater-runner", builtin: false,
+      grants: ["node.heartbeat", "node.jobs.run"].map {
+        Grant(permission: $0, scope: GrantScope(), condition: .none)
+      }))
+  genesis.identities[2].bindings = [
+    RoleBinding(role: "beater-runner", scope: GrantScope(nodeLabels: ["apple-*"]), expires: nil)
+  ]
+  _ = try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+}
+
+@Test(.timeLimit(.minutes(1))) func theWorkerRoleIsBuiltInAndNodePermissionsBindToNodes() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles.append(
+    RosterRole(
+      name: "worker", builtin: true,
+      grants: ["node.jobs.run", "node.heartbeat", "node.results.report"].map {
+        Grant(permission: $0, scope: GrantScope(), condition: .none)
+      }))
+  genesis.roles.remove(at: 1)
+  genesis.identities[2].bindings = [
+    RoleBinding(
+      role: "worker", scope: GrantScope(jobClasses: ["build-*"], nodeLabels: ["apple-*"]), expires: nil)
+  ]
+  _ = try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  // None of the node permissions has `own`.
+  genesis.identities[2].bindings[0].scope?.own = true
+  #expect(throws: RosterRejection.scopeNotAllowed) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+}
+
+/// Caps are fixed keys, so a misspelled cap is refused rather than ignored; a missing required cap has its own
+/// reason.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (#"{"memory_bytes":1,"cpu_millis":1,"gpu":1}"#, RosterRejection.unknownField),
+    (#"{"cpu_millis":1}"#, .missingCapacityCaps), (#"{"memory_bytes":1,"cpu_millis":null}"#, .unknownField),
+    (#"{"memory_bytes":"1","cpu_millis":1}"#, .malformedBody),
+  ])
+func malformedCapacityCapsAreRefused(caps: String, expected: RosterRejection) throws {
+  let fleet = try RosterFixture()
+  var json = try #require(
+    try JSONSerialization.jsonObject(with: try fleet.encode(fleet.genesis())) as? [String: Any])
+  var identities = try #require(json["identities"] as? [[String: Any]])
+  identities[2]["capacity_caps"] = try JSONSerialization.jsonObject(with: Data(caps.utf8))
+  json["identities"] = identities
+  let body = try JSONSerialization.data(withJSONObject: json)
+  #expect(throws: expected) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(body: body), current: nil, highestEpochSeen: 0)
   }
 }
 
@@ -669,8 +809,9 @@ struct RosterFixture {
       RosterIdentity(
         id: id, kind: kind, owner: "operator", identityKey: key(identityKey),
         presenceKey: presence.map { key($0) }, deviceClass: "mac", labels: ["apple-silicon"],
-        bindings: roles.map { RoleBinding(role: $0, scope: nil, expires: nil) }, status: .active, expires: nil
-      )
+        bindings: roles.map { RoleBinding(role: $0, scope: nil, expires: nil) }, status: .active,
+        expires: nil,
+        capacityCaps: kind == .node ? CapacityCaps(memoryBytes: 64 << 30, cpuMillis: 16_000) : nil)
     }
     return RosterDocument(
       fleetID: Fixture.fleet, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
@@ -684,9 +825,7 @@ struct RosterFixture {
           grants: [
             Grant(
               permission: "jobs.submit",
-              scope: GrantScope(
-                tiers: ["routine"], repos: ["diamondgate/*"], endpoints: ["/v1/jobs"], own: true),
-              condition: .device)
+              scope: GrantScope(tiers: ["routine"], repos: ["diamondgate/*"]), condition: .device)
           ]),
         RosterRole(
           name: "worker", builtin: false,

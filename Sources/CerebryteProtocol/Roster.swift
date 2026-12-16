@@ -73,7 +73,7 @@ public enum CeremonyLevel: String, Codable, Sendable {
 /// A named list of grants. Built-in roles are written out in full like any other.
 public struct RosterRole: Codable, Equatable, Sendable {
   /// Names the engine defines; `builtin` may be set only on these (docs/permissions.md, "Roles").
-  static let builtinNames: Set<String> = ["operator-admin", "operator-submit", "client", "agent"]
+  static let builtinNames: Set<String> = ["operator-admin", "operator-submit", "client", "agent", "worker"]
 
   public var name: String
   public var builtin: Bool
@@ -112,7 +112,8 @@ public struct GrantScope: Codable, Equatable, Sendable {
   public var repos: [String]?
   public var templates: [String]?
   public var endpoints: [String]?
-  /// Restricts the grant to the requester's own objects; its exact meaning is set with permission evaluation.
+  /// When present, must be `true`: the grant covers only objects the requester submitted. There are no deny
+  /// rules, so `false` would mean nothing and is refused.
   public var own: Bool?
 
   public init(
@@ -129,6 +130,15 @@ public struct GrantScope: Codable, Equatable, Sendable {
   }
 
   var patternLists: [[String]?] { [jobClasses, tiers, nodeLabels, repos, templates, endpoints] }
+
+  /// The dimensions this scope restricts.
+  var restricted: Set<ScopeDimension> {
+    let lists: [(ScopeDimension, [String]?)] = [
+      (.jobClasses, jobClasses), (.tiers, tiers), (.nodeLabels, nodeLabels), (.repos, repos),
+      (.templates, templates), (.endpoints, endpoints),
+    ]
+    return Set(lists.filter { $0.1 != nil }.map(\.0) + (own == nil ? [] : [.own]))
+  }
 
   enum CodingKeys: String, CodingKey {
     case jobClasses = "job_classes"
@@ -151,11 +161,14 @@ public struct RosterIdentity: Codable, Equatable, Sendable {
   public var status: IdentityStatus
   /// Unix seconds; valid through this second.
   public var expires: Int64?
+  /// Required on `node` identities, and allowed on no others.
+  public var capacityCaps: CapacityCaps?
 
   public init(
     id: String, kind: IdentityKind, owner: String, identityKey: RosterPublicKey,
     presenceKey: RosterPublicKey?,
-    deviceClass: String, labels: [String], bindings: [RoleBinding], status: IdentityStatus, expires: Int64?
+    deviceClass: String, labels: [String], bindings: [RoleBinding], status: IdentityStatus, expires: Int64?,
+    capacityCaps: CapacityCaps? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -167,6 +180,7 @@ public struct RosterIdentity: Codable, Equatable, Sendable {
     self.bindings = bindings
     self.status = status
     self.expires = expires
+    self.capacityCaps = capacityCaps
   }
 
   enum CodingKeys: String, CodingKey {
@@ -175,6 +189,31 @@ public struct RosterIdentity: Codable, Equatable, Sendable {
     case presenceKey = "presence_key"
     case deviceClass = "device_class"
     case labels, bindings, status, expires
+    case capacityCaps = "capacity_caps"
+  }
+}
+
+/// The most of each resource the coordinator assumes a node has, whatever it reports. Memory and CPU are
+/// required, and checked when the roster is loaded so that a missing one has its own reason; an absent GPU or
+/// macOS VM slot cap leaves that dimension uncapped.
+public struct CapacityCaps: Codable, Equatable, Sendable {
+  public var memoryBytes: Int64?
+  public var cpuMillis: Int64?
+  public var gpus: Int64?
+  public var macosVMSlots: Int64?
+
+  public init(memoryBytes: Int64?, cpuMillis: Int64?, gpus: Int64? = nil, macosVMSlots: Int64? = nil) {
+    self.memoryBytes = memoryBytes
+    self.cpuMillis = cpuMillis
+    self.gpus = gpus
+    self.macosVMSlots = macosVMSlots
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case memoryBytes = "memory_bytes"
+    case cpuMillis = "cpu_millis"
+    case gpus
+    case macosVMSlots = "macos_vm_slots"
   }
 }
 

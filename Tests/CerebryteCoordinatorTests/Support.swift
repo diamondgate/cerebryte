@@ -8,13 +8,14 @@ import HummingbirdTesting
 /// A coordinator application over an in-memory queue and a test fleet.
 struct Coordinator {
   let fleet: Fleet
+  let roster: RosterHolder
   let queue: JobQueue
 
   init(roster: RosterHolder? = nil, sleeper: any Clock<Duration> = ManualSleepClock()) throws {
     fleet = try Fleet()
+    self.roster = roster ?? fleet.rosterHolder()
     queue = JobQueue(
-      database: try inMemoryCoordinatorDatabase(), roster: roster ?? fleet.rosterHolder(), clock: fleet.clock,
-      sleeper: sleeper)
+      database: try inMemoryCoordinatorDatabase(), roster: self.roster, clock: fleet.clock, sleeper: sleeper)
   }
 
   func application(

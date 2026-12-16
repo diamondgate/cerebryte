@@ -95,6 +95,14 @@ private let minimal =
       "invalid_body"
     ),
     (
+      #"{"job_class": "build*", "resources": {"memory_bytes": 1}, "retry_safety": "idempotent", "max_runtime_seconds": 1}"#,
+      "invalid_body"
+    ),
+    (
+      #"{"job_class": "build", "node_labels": ["mac*"], "resources": {"memory_bytes": 1}, "retry_safety": "idempotent", "max_runtime_seconds": 1}"#,
+      "invalid_body"
+    ),
+    (
       #"{"job_class": "build", "band": "urgent", "resources": {"memory_bytes": 1}, "retry_safety": "idempotent", "max_runtime_seconds": 1}"#,
       "band_not_allowed"
     ),

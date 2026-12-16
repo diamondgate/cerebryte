@@ -82,7 +82,7 @@ var targets: [Target] = [
     dependencies: [
       "CerebryteCoordinator", "CerebryteAPI", "CerebryteCore", "CerebryteProtocol", "CerebryteQueue",
       "CerebryteStorage", "CerebryteTestSupport",
-      .product(name: "HummingbirdTesting", package: "hummingbird"),
+      .product(name: "HummingbirdTesting", package: "hummingbird"), .product(name: "Yams", package: "Yams"),
     ],
     swiftSettings: strict
   ),

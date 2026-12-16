@@ -8,9 +8,10 @@ info:
     documentation. Every operation declares its required permission in
     `x-cerebryte-authz` (see docs/permissions.md), with `enforced` stating what
     is checked today and `tracking` naming the issue for what is not yet:
-    `kind-gates-only` checks the signer's identity kind; `kind-gates-and-own`
-    also checks that a submitter acts on its own jobs and a node on its own
-    attempts. Grants are not yet evaluated.
+    `full` means every listed verifier that exists evaluates the requester's
+    roster grants (docs/spec/grants.md); `coordinator-grants` means the
+    coordinator evaluates them but another listed verifier does not yet;
+    `kind-gates-only` checks only the signer's identity kind.
 
     Authentication. Every state-changing request body is one signed object
     (docs/spec/signed-object.md), media type
@@ -27,11 +28,12 @@ info:
     or out-of-policy requests (including `expired` and `not_yet_valid`); 401
     signatures and signers the roster cannot resolve, and reads without a
     session; 403 signers or requests outside what the coordinator accepts from
-    them; 404 unknown jobs, including jobs of another submitter; 409 replays,
-    conflicts and stale attempts; 413 bodies over the size limit (1 MiB for a
-    job spec, 64 KiB otherwise); 415 other media types; 429 per-identity
-    limits; 503 with `Retry-After` when the coordinator has no roster, a stale
-    roster or an unavailable store.
+    them, including requests the requester's grants do not allow, whose
+    `reason` is the evaluator's denial reason; 404 unknown jobs, including jobs
+    of another submitter; 409 replays, conflicts and stale attempts; 413
+    bodies over the size limit (1 MiB for a job spec, 64 KiB otherwise); 415
+    other media types; 429 per-identity limits; 503 with `Retry-After` when the
+    coordinator has no roster, a stale roster or an unavailable store.
 # Registry of permissions operations may name. `public` is reserved for
 # unauthenticated liveness checks and is restricted by a guard test.
 x-cerebryte-permissions:
@@ -80,7 +82,7 @@ paths:
         transport: any
         audit: log
         enforced: kind-gates-only
-        tracking: "diamondgate/cerebryte#9"
+        tracking: "diamondgate/cerebryte#12"
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -109,8 +111,7 @@ paths:
         verifiers: [coordinator]
         transport: any
         audit: log
-        enforced: kind-gates-and-own
-        tracking: "diamondgate/cerebryte#9"
+        enforced: full
       parameters:
         - name: state
           in: query
@@ -156,8 +157,7 @@ paths:
         verifiers: [coordinator]
         transport: any
         audit: log
-        enforced: kind-gates-and-own
-        tracking: "diamondgate/cerebryte#9"
+        enforced: full
       parameters:
         - $ref: "#/components/parameters/JobID"
       responses:
@@ -185,8 +185,8 @@ paths:
         verifiers: [coordinator, worker]
         transport: any
         audit: log
-        enforced: kind-gates-and-own
-        tracking: "diamondgate/cerebryte#9"
+        enforced: coordinator-grants
+        tracking: "diamondgate/cerebryte#12"
       parameters:
         - $ref: "#/components/parameters/JobID"
       requestBody:
@@ -216,8 +216,7 @@ paths:
         verifiers: [coordinator]
         transport: any
         audit: log
-        enforced: kind-gates-only
-        tracking: "diamondgate/cerebryte#9"
+        enforced: full
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -237,7 +236,12 @@ paths:
       summary: Acknowledge the start of an offered attempt
       description: |
         Takes an `attempt-start` signed by the node the attempt was offered to.
-        The worker starts the job only after this succeeds.
+        The worker starts the job only after this succeeds. A start the node's
+        grants deny (403), or that no longer fits the node's capacity, ends the
+        offer and requeues the job (docs/spec/job-queue.md, "What the
+        coordinator checks"). A capacity refusal is 409: `over_capacity` when
+        the node's own report is exceeded, `roster_cap_exceeded` when only its
+        roster caps are.
       x-cerebryte-authz:
         permission: node.jobs.run
         scopes: [job_classes, node_labels]
@@ -245,8 +249,7 @@ paths:
         verifiers: [coordinator]
         transport: any
         audit: log
-        enforced: kind-gates-and-own
-        tracking: "diamondgate/cerebryte#9"
+        enforced: full
       parameters:
         - $ref: "#/components/parameters/JobID"
         - $ref: "#/components/parameters/Attempt"
@@ -277,8 +280,7 @@ paths:
         verifiers: [coordinator]
         transport: any
         audit: log
-        enforced: kind-gates-and-own
-        tracking: "diamondgate/cerebryte#9"
+        enforced: full
       parameters:
         - $ref: "#/components/parameters/JobID"
         - $ref: "#/components/parameters/Attempt"
@@ -315,8 +317,7 @@ paths:
         verifiers: [coordinator]
         transport: any
         audit: log
-        enforced: kind-gates-only
-        tracking: "diamondgate/cerebryte#9"
+        enforced: full
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:

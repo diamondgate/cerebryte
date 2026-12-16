@@ -55,6 +55,10 @@ The restore first checks the snapshot is a sound coordinator database, then save
 
 To back up the state directory, stop the coordinator and copy the directory, or copy a snapshot.
 
+### Going back to an older engine
+
+An older coordinator may be unable to read what a newer one wrote, so never go back by swapping the binary alone. From the release that added grant evaluation, an attempt refused at start for its node's grants or capacity ends with the reason `start_not_permitted` or `over_capacity`, values an older coordinator reports as corrupt rows. Before upgrading, stop the coordinator and back up the state directory (above); to go back, stop the coordinator, put that copy back, or restore a snapshot taken before the upgrade, and only then start the older binary.
+
 ## Time sync
 
 Clock offset is measured from signed heartbeats, with a metric and alert. Nodes outside the plus or minus 120 s tolerance are refused. Node bootstrap verifies time sync.

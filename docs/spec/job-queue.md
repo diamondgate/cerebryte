@@ -11,12 +11,37 @@ The coordinator holds no authority ([architecture.md](../architecture.md)). It v
 1. Every check of [signed-object.md](signed-object.md#verification) against the coordinator's current roster: its fleet id, the audience for the object type, the roster's minimum suite and the lifetimes in [job-spec.md](job-spec.md#object-types). With no roster loaded, every signed request is refused with `roster_unavailable` (HTTP 503).
 2. The signer's identity kind (`wrong_identity_kind`).
 3. The body ([job-spec.md](job-spec.md)).
-4. The rules on this page: ownership, limits, the state machine.
-5. Only then is the object recorded against replay, in the same database transaction as the change it makes. A request whose change fails, or is interrupted by a crash, leaves no replay record: the client may send the same object again.
+4. The signer's grants and ownership, in an order fixed per operation (below). A grant denial is HTTP 403 with the evaluator's reason ([grants.md](grants.md)).
+5. The other rules on this page: limits, the state machine, and for a start the node's capacity.
+6. Only then is the object recorded against replay, in the same database transaction as the change it makes. A request whose change fails, or is interrupted by a crash, leaves no replay record: the client may send the same object again.
 
 Every object accepted under a development roster or the development key is also logged, in the same transaction, with its signer, unique id and type.
 
-The coordinator does not evaluate grants yet. It will for the operations where it is the only verifier (claim, start, heartbeat, result and the status reads), which is scheduling-plane control only; job specs and cancels are evaluated by the workers and the vault that act on them. Grant evaluation is tracked in diamondgate/cerebryte#9, and each operation's `x-cerebryte-authz` says what is enforced today ([permissions.md](../permissions.md)). That issue also checks `node.jobs.run` for a heartbeat that starts an offer, and caps the capacity a node reports at its roster enrollment's caps; until then a node's heartbeat capacity is taken as reported.
+The coordinator evaluates grants for scheduling-plane control only. It gains no authority over what runs: the workers and the vault decide that on the job spec and cancel they verify (diamondgate/cerebryte#12). Each operation's `x-cerebryte-authz` says what is enforced today ([permissions.md](../permissions.md#x-cerebryte-authz)).
+
+| Request | Permission | Order of checks |
+|---|---|---|
+| claim | `node.jobs.run` | The grant, held at all whatever the scope, before anything else. Which jobs the node may run is decided per job at [placement](#placement). |
+| start | `node.jobs.run` | First held at all, before the attempt is looked up, so a node without it gets the same 403 for any attempt. Then ownership (`not_found`, `not_own`), then the grant against the job's class and the node's roster labels, then capacity. |
+| heartbeat | `node.heartbeat`; and `node.jobs.run` for each listed offer it would start | `node.heartbeat` before anything else; then, per listed offer, as for a start. |
+| result | `node.results.report` | The grant, held, before the attempt is looked up; then ownership. |
+| cancel | `jobs.cancel` | Ownership first (`not_found`), then the grant against the job's class and `own`. |
+| status reads | `jobs.status.read` | Ownership first (`not_found`), then the grant against the job's class and `own`. A listing first checks the grant is held at all. |
+| submit | not evaluated here | The workers and the vault evaluate `jobs.submit`, whose condition depends on tier ceremonies. |
+
+A refusal for grants or ownership changes nothing, except at start. There a refusal after the attempt was found, for an offer that was still standing, ends the attempt as `abandoned` and requeues the job: it never ran. No retry is counted. The reason depends on what refused it:
+
+- The grants deny the job (403 with the evaluator's reason): `start_not_permitted`.
+- The node's live attempts, this one among them, no longer fit its capacity (HTTP 409). Capacity is what the node last reported, capped by its `capacity_caps` in the roster the start was checked against, in the dimensions [placement](#placement) checks. If they exceed the node's own report, the HTTP reason and the attempt's end reason are both `over_capacity`. If they would fit the node's report and only the roster's caps refuse them, the HTTP reason is `roster_cap_exceeded` and the end reason `start_not_permitted`.
+
+`start_not_permitted` is not held against the node: it does not count toward [excluding](#limits-on-what-a-node-holds) it from the job, and placement under the same roster and report will not offer it to that node again. `over_capacity` is the node's own doing, so it counts toward exclusion like a lapsed offer; a node that keeps reporting too little for what it claims is excluded from the job, which then goes to another node. A heartbeat that lists such an offer is answered `withdrawn`, with the same effect, judged against the capacity that heartbeat reports; listed offers are judged in the order listed, each counting the offers still held after those before it. A running attempt is not re-checked: revoking a grant or lowering a cap does not stop work already started.
+
+A worker must therefore report stable, allocatable capacity: what it is configured to give to jobs, not live free memory. A report that dips below what the node has already claimed costs it offers, and three dips on one job exclude it from that job. If every eligible node dips, the job waits until its spec expires. `over_capacity` ends are recorded on the attempt, so they can be counted per node.
+
+Revoking a node's other grants has effects of its own, so drain a node (let its running attempts finish and stop it claiming) before revoking them:
+
+- Without `node.heartbeat`, its heartbeats are refused, so it goes suspect and then lost ([Node liveness](#node-liveness)). Its unstarted offers are abandoned as `node_suspect`, which counts toward [excluding](#limits-on-what-a-node-holds) it from those jobs (held `side_effects` offers end `outcome_unknown` once it is lost), and its running attempts are `lost`.
+- Without `node.results.report`, its results are refused and never recorded. Its running attempts run on until their [runtime deadline](#runtime-deadline) and end as `runtime_exceeded`: retried if `idempotent` or `checkpointed`, `outcome_unknown` if `side_effects`.
 
 Reads (`getJob`, `listJobs`) are not signed individually; they belong to an encrypted session, which identifies the peer. Until sessions exist, reads are refused with `session_required` (HTTP 401).
 
@@ -45,7 +70,7 @@ Every offer of a job to a node is an attempt, numbered from 1 per job. A job has
 | `offered` | Offered to the node in answer to a claim. |
 | `running` | The node acknowledged the offer and started the job. |
 | `succeeded`, `failed`, `cancelled` | Ended as the node reported. An `infrastructure_failure` report ends the attempt as `failed`. |
-| `abandoned` | Offered, never started: the offer timed out, the node went suspect, or the spec expired. |
+| `abandoned` | Offered, never started: the offer timed out, the node went suspect, the spec expired, the node's grants or caps no longer let it start the job, or the job exceeded the capacity the node reported. |
 | `refused` | The node refused the job before starting it. |
 | `lost` | The coordinator stopped tracking it: the node was lost while it ran (or while holding a side-effects offer), or it ran past its [runtime deadline](#runtime-deadline). |
 
@@ -97,7 +122,7 @@ A node must have sent a heartbeat and be alive to claim (`heartbeat_required`).
 |---|---|---|
 | Waiting claims per node | 1 | A newer claim replaces the node's oldest waiting one, which ends with HTTP 204. |
 | Unstarted offers per node | 4 | A node holding this many is offered nothing more until it starts or loses one. |
-| Lapsed offers before exclusion | 3 | A node that let this many offers of one job lapse (timed out, or abandoned when it went suspect) is never offered that job again. |
+| Lapsed offers before exclusion | 3 | A node that let this many offers of one job lapse (timed out, abandoned when it went suspect, or refused at start as `over_capacity`) is never offered that job again. |
 | Running attempts | the runtime deadline | An attempt past its deadline is taken back ([runtime deadline](#runtime-deadline)). |
 
 ## Transitions
@@ -122,6 +147,8 @@ Every change is one row in the job's history, with the time, the states, the att
 | `cancel_requested` (`side_effects`, stopped after the spec expired) | a start or a refusal from its node | `expired` | `spec_expired` |
 | `assigned` | offer timed out | `queued` | `offer_timed_out` |
 | `assigned` | node suspect | `queued` | `node_suspect` |
+| `assigned` | start, or a heartbeat listing the offer, that the node's grants or only its roster caps do not allow | `queued` (not a retry) | `start_not_permitted` |
+| `assigned` | start, or a heartbeat listing the offer, beyond the capacity the node itself reports | `queued` (not a retry) | `over_capacity` |
 | `assigned` | refused | `queued` | `refused_by_worker` |
 | `running` | cancel | `cancel_requested` | `cancel_requested` |
 | `running`, `cancel_requested` | result `succeeded` | `succeeded` | `succeeded` |
@@ -150,10 +177,13 @@ When a node claims, the coordinator places against the roster it holds at that m
 
 The coordinator considers every `queued` job whose back-off has ended and whose spec has not expired. A job fits the node when:
 
+- the node's grants allow it to run the job: `node.jobs.run` covering the job's class and at least one of the node's roster labels ([grants.md](grants.md)),
 - the node has not refused it, nor let its offers lapse too often ([limits](#limits-on-what-a-node-holds)),
 - every label it asks for is one of the node's labels **in the roster** (never the node's own claim),
-- its memory, GPUs and macOS VM slots fit in the node's capacity from its last heartbeat, less what the node's live attempts hold, and
+- its memory, GPUs and macOS VM slots fit in the node's capacity, less what the node's live attempts hold, and
 - its submitter is below the live-attempt limit, if limited.
+
+The node's capacity is, per dimension, the lower of what its last heartbeat reported and its `capacity_caps` in the roster ([roster.md](roster.md#identities)); an optional cap that is absent leaves that dimension as reported. The reported capacity is stored as reported. The roster requires memory and CPU caps on every node; should a node have none, it is offered no work. A cap lowered below what the node's live attempts hold leaves nothing free, and an offer it no longer fits is refused at start ([What the coordinator checks](#what-the-coordinator-checks)).
 
 Of the jobs that fit, the node is offered the one with the most urgent band, then the earliest submission, then the lowest job id (byte order). The order uses integers only; nothing is random, so two implementations make the same choice.
 
@@ -218,7 +248,9 @@ Anything else is refused as `replayed` (HTTP 409). A repeat is answered only whi
 
 ## Ownership
 
-A submitter sees and cancels only its own jobs: another submitter's job is reported as `not_found` (HTTP 404), so job ids do not leak. A node may start and report only its own attempts (`not_own`, HTTP 403).
+A submitter sees and cancels only its own jobs: another submitter's job is reported as `not_found` (HTTP 404), so job ids do not leak, before any grant is checked. One's own job that the grants do not allow is HTTP 403. A listing leaves out the jobs the grants do not allow; a page can then hold fewer jobs than its limit while more follow, and its cursor continues after the last job scanned. A node may start and report only its own attempts (`not_own`, HTTP 403).
+
+A repeat is evaluated like the first object, and keeps the first object's presence. Before answering a repeat, the coordinator checks it again in full, its presence signature included, except for the replay lookup; a repeat whose presence signature does not verify is refused (`invalid_signature`). A client retrying a cancel under a `device` grant may therefore resend the same bytes. A repeat only ever answers with what the first object did, and is evaluated under the current roster, so it is never allowed more than the first object was.
 
 ## Tunable values
 

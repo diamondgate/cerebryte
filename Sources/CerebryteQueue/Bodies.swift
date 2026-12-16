@@ -119,9 +119,14 @@ extension JobSpecBody {
   func validated() throws(QueueRejection) -> ValidSchedule {
     let schedule = schedule
     guard Data(base64Encoded: payload) != nil else { throw .invalidBody("payload is not base64") }
-    guard Token.isValid(schedule.jobClass) else { throw .invalidBody("job_class is not a token") }
+    // Grant scopes match these by prefix pattern; a `*` in the value would read as one.
+    guard Token.isValid(schedule.jobClass), !schedule.jobClass.contains("*") else {
+      throw .invalidBody("job_class must be a token without *")
+    }
     let labels = schedule.nodeLabels ?? []
-    guard labels.allSatisfy(Token.isValid) else { throw .invalidBody("node_labels must be tokens") }
+    guard labels.allSatisfy({ Token.isValid($0) && !$0.contains("*") }) else {
+      throw .invalidBody("node_labels must be tokens without *")
+    }
     let request = schedule.resources
     let resources = Resources(
       memoryBytes: request.memoryBytes, cpuMillis: request.cpuMillis ?? 0, gpus: request.gpus ?? 0,
