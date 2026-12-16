@@ -429,19 +429,6 @@ private struct KeyRegistry {
 }
 
 /// Whether every object key in `value` also appears at the same place in `known`.
-private func keys(of value: Any, areWithin known: Any) -> Bool {
-  if let object = value as? [String: Any] {
-    guard let knownObject = known as? [String: Any] else { return false }
-    return object.allSatisfy { key, child in knownObject[key].map { keys(of: child, areWithin: $0) } ?? false
-    }
-  }
-  if let array = value as? [Any] {
-    guard let knownArray = known as? [Any], array.count == knownArray.count else { return false }
-    return zip(array, knownArray).allSatisfy { keys(of: $0, areWithin: $1) }
-  }
-  return true
-}
-
 extension RosterIdentity {
   /// Active status and not past its expiry, if any, at `now` (Unix seconds).
   fileprivate func isActive(at now: Int64) -> Bool {

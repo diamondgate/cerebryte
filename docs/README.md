@@ -2,7 +2,7 @@
 
 These documents describe the design of the Cerebryte engine: a dispatch front-end and orchestration engine for a small fleet of Apple silicon Macs.
 
-**Status: designed, not yet implemented.** No engine code and no OpenAPI spec exist yet. These pages describe decided design, not shipped behaviour. Numeric defaults are starting values to be tuned with real runtime data, and items still undecided are listed in an "Open questions" section in the relevant document.
+**Status: designed; implementation at M0.** Implemented so far: signed objects and roster verification, and the coordinator's job queue and API (spec in `Sources/CerebryteAPI/openapi.yaml`). Each page's status line says what of it is implemented; the rest describes decided design, not shipped behaviour. Numeric defaults are starting values to be tuned with real runtime data, and items still undecided are listed in an "Open questions" section in the relevant document.
 
 ## Reading order
 
@@ -17,7 +17,7 @@ These documents describe the design of the Cerebryte engine: a dispatch front-en
 
 Setup guides: [Getting started](getting-started.md) and [Deployment](deployment.md).
 
-Wire-format specifications: [signed objects](spec/signed-object.md) and the [roster document](spec/roster.md).
+Wire-format specifications: [signed objects](spec/signed-object.md), the [roster document](spec/roster.md) and the [job objects](spec/job-spec.md). Behaviour specification: the [job queue](spec/job-queue.md).
 
 ## Glossary
 
@@ -34,6 +34,8 @@ Wire-format specifications: [signed objects](spec/signed-object.md) and the [ros
 | Template | A job or session type registered at the vault console with Touch ID. Submitters fill typed parameters. |
 | Session | Either an encrypted protocol session (two HPKE contexts from a signed handshake) or a supervised agent session. Context says which. |
 | Band | One of five fixed scheduling priority levels. |
+| Attempt | One offer of a job to one node, numbered per job. Fencing works on attempt numbers. |
+| Claim | A node's signed request for work, held open while it waits (long-poll). |
 | Reservation | The single primitive behind gang runs and whole-node model services. |
 | Epoch | Counter started by every vault promotion; nodes refuse leases from older epochs. |
 | Break-glass | Offline encrypted export used to recover after losing every vault node. |

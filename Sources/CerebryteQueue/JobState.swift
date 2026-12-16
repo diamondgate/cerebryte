@@ -1,0 +1,135 @@
+/// Job states (docs/spec/job-queue.md).
+public enum JobState: String, Codable, Sendable, CaseIterable {
+  case queued, assigned, running
+  case cancelRequested = "cancel_requested"
+  case succeeded, failed, cancelled, expired
+  /// A side-effects job whose run may or may not have happened. Waits for the operator.
+  case outcomeUnknown = "outcome_unknown"
+
+  /// Terminal states never change; the database refuses it too.
+  public var isTerminal: Bool { [.succeeded, .failed, .cancelled, .expired].contains(self) }
+}
+
+public enum AttemptState: String, Codable, Sendable, CaseIterable {
+  case offered, running, succeeded, failed, cancelled
+  /// Offered, never started: the offer timed out or the node went suspect.
+  case abandoned
+  /// The worker refused the job before starting it.
+  case refused
+  /// The node was lost while it ran.
+  case lost
+
+  /// At most one live attempt per job.
+  public var isLive: Bool { self == .offered || self == .running }
+}
+
+/// Why a job changed state, or why the coordinator acted on one of its attempts. Stable: stored in the
+/// decision log and used as metric labels.
+public enum TransitionReason: String, Codable, Sendable, CaseIterable {
+  case submitted
+  /// As `submitted`, under a development roster; recorded on every such acceptance.
+  case submittedUnderDevelopmentKey = "submitted_under_development_key"
+  case offered, started
+  /// The node listed an offer it held in a heartbeat while the offer stood: that is its start.
+  case startedByHeartbeat = "started_by_heartbeat"
+  case specExpired = "spec_expired"
+  case cancelledBySubmitter = "cancelled_by_submitter"
+  case cancelRequested = "cancel_requested"
+  case cancelledByWorker = "cancelled_by_worker"
+  case submitterNotActive = "submitter_not_active"
+  case offerTimedOut = "offer_timed_out"
+  case nodeSuspect = "node_suspect"
+  case refusedByWorker = "refused_by_worker"
+  case succeeded
+  case jobFailed = "job_failed"
+  case infrastructureFailure = "infrastructure_failure"
+  case nodeLost = "node_lost"
+  case retriesExhausted = "retries_exhausted"
+  case expiredBeforeRetry = "expired_before_retry"
+  /// The assigned node's result for an outcome-unknown job, arriving after the node was lost.
+  case lateResult = "late_result"
+  /// Stop instructions the coordinator gave on its own word (docs/spec/job-queue.md, "Fencing"). A fence for
+  /// another node's attempt is logged on the reporting node, not in the job's history.
+  case fencedSuperseded = "fenced_superseded"
+  case fencedNotAssignedToNode = "fenced_not_assigned_to_node"
+}
+
+/// What happened to a job.
+enum QueueEvent: Equatable {
+  case offered
+  case specExpired
+  case cancel
+  case submitterNotActive
+  case started
+  case startedByHeartbeat
+  /// The offer was never started: `offerTimedOut` or `nodeSuspect`.
+  case offerAbandoned(TransitionReason)
+  case refused
+  /// A worker's result other than `refused`.
+  case result(Outcome)
+  case nodeLost
+  /// The assigned node's result for an attempt lost while running a `side_effects` job.
+  case lateResult(Outcome)
+}
+
+/// Whether a job hit by an infrastructure failure may run again.
+enum RetryDecision: Equatable {
+  case allowed
+  case exhausted
+  /// The spec expires before the back-off ends; a worker would refuse it.
+  case expiresFirst
+}
+
+struct Transition: Equatable {
+  let to: JobState
+  let reason: TransitionReason
+  /// Counted against the infrastructure retry limit.
+  var countsAsRetry = false
+}
+
+/// The job state machine, in one place (docs/spec/job-queue.md, "Transitions"). Nil means the event does not
+/// apply in that state.
+func transition(
+  from state: JobState, on event: QueueEvent, retrySafety: RetrySafety, retry: RetryDecision
+) -> Transition? {
+  let sideEffects = retrySafety == .sideEffects
+  switch (state, event) {
+  case (.queued, .offered): return Transition(to: .assigned, reason: .offered)
+  case (.queued, .submitterNotActive): return Transition(to: .cancelled, reason: .submitterNotActive)
+  case (.queued, .specExpired), (.assigned, .specExpired):
+    return Transition(to: .expired, reason: .specExpired)
+  case (.queued, .cancel), (.assigned, .cancel):
+    return Transition(to: .cancelled, reason: .cancelledBySubmitter)
+  case (.assigned, .started): return Transition(to: .running, reason: .started)
+  case (.assigned, .startedByHeartbeat): return Transition(to: .running, reason: .startedByHeartbeat)
+  case (.assigned, .offerAbandoned(let reason)) where [.offerTimedOut, .nodeSuspect].contains(reason):
+    return Transition(to: .queued, reason: reason)
+  case (.assigned, .refused): return Transition(to: .queued, reason: .refusedByWorker)
+  case (.running, .cancel): return Transition(to: .cancelRequested, reason: .cancelRequested)
+  case (.running, .result(.succeeded)), (.cancelRequested, .result(.succeeded)):
+    return Transition(to: .succeeded, reason: .succeeded)
+  case (.running, .result(.failed)), (.cancelRequested, .result(.failed)):
+    return Transition(to: .failed, reason: .jobFailed)
+  case (.running, .result(.cancelled)):
+    return Transition(to: sideEffects ? .outcomeUnknown : .cancelled, reason: .cancelledByWorker)
+  case (.cancelRequested, .result(.cancelled)):
+    return Transition(to: sideEffects ? .outcomeUnknown : .cancelled, reason: .cancelledBySubmitter)
+  case (.running, .result(.infrastructureFailure)), (.running, .nodeLost):
+    let cause: TransitionReason = event == .nodeLost ? .nodeLost : .infrastructureFailure
+    if sideEffects { return Transition(to: .outcomeUnknown, reason: cause) }
+    switch retry {
+    case .allowed: return Transition(to: .queued, reason: cause, countsAsRetry: true)
+    case .exhausted: return Transition(to: .failed, reason: .retriesExhausted)
+    case .expiresFirst: return Transition(to: .failed, reason: .expiredBeforeRetry)
+    }
+  case (.cancelRequested, .result(.infrastructureFailure)), (.cancelRequested, .nodeLost):
+    // The submitter wanted it stopped: never retried.
+    let cause: TransitionReason = event == .nodeLost ? .nodeLost : .infrastructureFailure
+    return Transition(to: sideEffects ? .outcomeUnknown : .cancelled, reason: cause)
+  case (.outcomeUnknown, .lateResult(.succeeded)): return Transition(to: .succeeded, reason: .lateResult)
+  case (.outcomeUnknown, .lateResult(.failed)): return Transition(to: .failed, reason: .lateResult)
+  case (.outcomeUnknown, .lateResult(.cancelled)): return Transition(to: .cancelled, reason: .lateResult)
+  default:
+    return nil
+  }
+}

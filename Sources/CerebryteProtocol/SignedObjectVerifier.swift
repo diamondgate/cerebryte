@@ -240,15 +240,23 @@ public struct SignedObjectVerifier: Sendable {
   /// Records the object against replay, atomically. A copy committed first makes this one a replay. The
   /// object's and the signers' expiry are checked again, since time passes between check and commit.
   public func commit(_ checked: CheckedObject) throws(SignedObjectRejection) -> VerifiedObject {
+    try commit(checked) { key, retainUntil, now in
+      try replayStore.insert(key, retainUntil: retainUntil, at: now)
+    }
+  }
+
+  /// ``commit(_:)``, recording through `insert` instead of the verifier's replay store, so a caller can make
+  /// the replay record part of its own transaction. `insert` has the contract of ``ReplayStore/insert(_:retainUntil:at:)``
+  /// against the same records the verifier's store checks.
+  public func commit(
+    _ checked: CheckedObject, recording insert: (ReplayKey, _ retainUntil: Date, _ now: Date) throws -> Bool
+  ) throws(SignedObjectRejection) -> VerifiedObject {
     guard checked.checkedBy === instance else { throw .checkedByAnotherVerifier }
     let committedAt = clock.now()
     let now = wholeSeconds(committedAt)
     guard now <= plusTolerance(checked.object.header.expiresAt) else { throw .expired }
     if let signersExpireAt = checked.signersExpireAt, now > signersExpireAt { throw .signerExpired }
-    guard
-      try replayStoreCall({
-        try replayStore.insert(checked.replayKey, retainUntil: checked.retainUntil, at: committedAt)
-      })
+    guard try replayStoreCall({ try insert(checked.replayKey, checked.retainUntil, committedAt) })
     else { throw .replayed }
     return VerifiedObject(
       object: checked.object, signedBy: checked.object.signatures.map(\.label),
@@ -284,7 +292,7 @@ public struct SignedObjectVerifier: Sendable {
 
 /// The clock floored to whole Unix seconds, the resolution of every timestamp it is compared with. Values
 /// outside Int64 saturate; a NaN clock reads as the earliest time, so nothing is yet valid.
-func wholeSeconds(_ date: Date) -> Int64 {
+public func wholeSeconds(_ date: Date) -> Int64 {
   let seconds = date.timeIntervalSince1970.rounded(.down)
   guard !seconds.isNaN else { return .min }
   guard seconds < 0x1p63 else { return .max }

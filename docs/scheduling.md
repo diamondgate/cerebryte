@@ -1,6 +1,6 @@
 # Scheduling
 
-Status: designed, not yet implemented.
+Status: partly implemented. M0 has one queue with bands, placement by fit, per-identity limits and the fencing rules; the queue's exact behaviour is specified in [the job queue](spec/job-queue.md). Promotion after wait targets, reserves, pre-emption, reservations and deploys are M1 or later. Until job classes carry their bands, `urgent` is refused for every submitter.
 
 ## Bands
 
@@ -14,7 +14,34 @@ One queue with five fixed priority bands.
 | `batch` | Default. |
 | `background` | Pre-emptible by consent. |
 
-Operators assign job classes to bands at the vault console. Jobs may lower their own band. A waiting job is promoted one band, once, after a per-band wait target.
+Operators assign job classes to bands at the vault console. Jobs may lower their own band. A waiting job is promoted one band, once, after a per-band wait target; never into `urgent`. A job waiting twice its band's target raises an alert.
+
+| Band | Wait target |
+|---|---|
+| `interactive` | 2 minutes |
+| `ci` | 10 minutes |
+| `batch` | 4 hours |
+| `background` | 24 hours |
+
+Agents may submit only to `batch` and `background`.
+
+Within a band, jobs run in submission order. The order uses integers only and nothing random ([job queue](spec/job-queue.md#placement)).
+
+## Per-identity limits
+
+Every submitter except an operator device may have at most 20 jobs queued and 2 offered or running at once. The operator has no limit.
+
+## Limits on what a node holds
+
+So that one node cannot hoard work it does not run:
+
+- a node has one waiting claim; a newer claim replaces the older one;
+- a node holds at most 4 offers it has not started;
+- a node that lets 3 offers of the same job lapse is never offered that job again.
+
+## Tunable values
+
+The queue's numbers are tunable: the per-identity limits and the node limits above, the retry back-off, the offer timeout, the longest claim wait and the sweep interval. Bounds are set at the vault console; tuning within them is done from a workstation with Touch ID, as a presence-signed tuning object. The engine also enforces a hard safety range on each value. The tuning object, the bounds in the roster and the permission check are not built yet (diamondgate/cerebryte#9); until then the coordinator runs with the defaults. The defaults and safety ranges are listed in [the job queue](spec/job-queue.md#tunable-values).
 
 ## Reserves
 
@@ -32,7 +59,7 @@ A worker stops a running job only on:
 2. the job's own opt-in, or
 3. the cancel, suspension, fencing and max-runtime rules.
 
-The coordinator can never stop work on its own word. Jobs with side effects and GitHub runner jobs are never pre-empted. Pre-emptions are counted separately from failure retries.
+The coordinator can never stop work on its own word. Jobs with side effects and GitHub runner jobs are never pre-empted. Pre-emptions are counted separately from failure retries, with a budget of 3 per job.
 
 ## Resource model and detection
 
@@ -44,7 +71,7 @@ The coordinator can never stop work on its own word. Jobs with side effects and 
 
 ## Max runtime
 
-Every job class has a mandatory maximum runtime, enforced by the worker.
+Every job class has a mandatory maximum runtime, enforced by the worker; every job spec carries one ([job objects](spec/job-spec.md#job-spec)). CI jobs have a maximum of 2 hours.
 
 ## Gang runs and reservations
 
@@ -91,5 +118,4 @@ A single-node fleet's only node is a vault node, so it cannot run public-reposit
 
 ## Open questions
 
-- Per-band wait targets and default reserve sizes are not specified.
-- Queue/worker protocol details (long-poll versus SSE, job spec schema).
+- Default reserve sizes are not specified.

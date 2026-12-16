@@ -1,12 +1,12 @@
 # Protocol
 
-Status: designed. Implemented in `CerebryteProtocol`: the composite signature primitive (checked against the RFC 10073 test vectors), signed objects with freshness and replay checks, and roster verification. The byte layout, verification order and rejection reasons are specified in [spec/signed-object.md](spec/signed-object.md), with JSON test vectors (including negative cases) in [`spec/vectors/`](../spec/vectors/); the roster body is specified in [spec/roster.md](spec/roster.md). Sealed boxes, sessions and enrollment are not yet implemented.
+Status: designed. Implemented in `CerebryteProtocol`: the composite signature primitive (checked against the RFC 10073 test vectors), signed objects with freshness and replay checks, and roster verification. The byte layout, verification order and rejection reasons are specified in [spec/signed-object.md](spec/signed-object.md), with JSON test vectors (including negative cases) in [`spec/vectors/`](../spec/vectors/); the roster body is specified in [spec/roster.md](spec/roster.md). The job objects are specified in [spec/job-spec.md](spec/job-spec.md). Sealed boxes, sessions and enrollment are not yet implemented.
 
 ## Encryption termination
 
 End-to-end encryption ends at the verifier that acts: a worker, the vault or the session proxy. The coordinator and any relay route ciphertext.
 
-The coordinator also reads a signed scheduling header: class, labels, resources, priority, retry safety, expiry and submitter. It never sees job bodies, parameters, leases or logs. It may check signatures as a courtesy; verifiers always re-check.
+The coordinator also reads a signed scheduling header: class, labels, resources, priority, retry safety, expiry and submitter. It never sees job bodies, parameters, leases or logs. It checks signed job specs and cancels as a courtesy; the workers and the vault that act on them always re-check. For the requests it is the only verifier of (claims, starts, heartbeats, results and status reads), it will also evaluate the signer's grants: scheduling-plane control only, tracked in diamondgate/cerebryte#9 ([permissions.md](permissions.md#x-cerebryte-authz)).
 
 Logs stay on the worker that ran the job and are served from there. The coordinator holds only signed log heads.
 
@@ -73,6 +73,12 @@ A mirrored or recombined signature therefore verifies, but it carries the same u
 - Every signed request carries a fleet id, unique id, expiry and a reserved epoch field.
 - Clock offset is measured continuously from signed heartbeats, with a metric and alert. Nodes outside tolerance are refused. Node bootstrap verifies time sync.
 
+## Job objects and transport
+
+Job specs, cancels, claims, starts, heartbeats and results are signed objects ([spec/job-spec.md](spec/job-spec.md)), each sent as its exact bytes with media type `application/vnd.cerebryte.signed-object`. A job spec's body has two parts: `schedule`, which the coordinator reads to place the job, and `payload`, which it passes to the worker unread. Job specs and cancels are addressed to the audience `workers`, because the worker re-verifies them; the node's own objects are addressed to `coordinator`.
+
+Workers pull work by long-polling: a claim waits up to 25 seconds for a job that fits. Server-sent events are not used.
+
 ## Releases
 
 Nodes verify a hybrid-signed (ML-DSA-65 + P-256) release manifest against release keys pinned in the roster before installing. Vault-node upgrades need Touch ID at the vault. Git tag signatures are for humans, not what nodes trust. At least two release keys should be pinned; setup warns if only one is.
@@ -117,4 +123,3 @@ Pushes carry only a category and a random reference. The app never acts on a pus
 ## Open questions
 
 - Web-client post-quantum signing.
-- Queue/worker transport: long-poll versus SSE.

@@ -1,22 +1,33 @@
+import CerebryteProtocol
 import Foundation
 import Testing
 import Yams
 
 /// Guards the rule that every operation declares its required permission
 /// (docs/permissions.md, `x-cerebryte-authz`).
+@Suite(.timeLimit(.minutes(1)))
 struct AuthzGuardTests {
   static let httpMethods: Set<String> = ["get", "put", "post", "delete", "patch", "head", "options", "trace"]
   static let requiredKeys: Set<String> = [
-    "permission", "scopes", "condition", "verifiers", "transport", "audit",
+    "permission", "scopes", "condition", "verifiers", "transport", "audit", "enforced",
   ]
+  /// What is enforced today. Anything short of `full` names the issue that completes it.
+  static let enforcementLevels: Set<String> = ["full", "kind-gates-only", "kind-gates-and-own"]
   static let conditions: Set<String> = ["none", "device", "vault", "console", "by-tier"]
   static let transports: Set<String> = ["any", "vault-local"]
   /// Operations allowed to be unauthenticated. Keep this list short and reviewed.
   static let publicOperations: Set<String> = ["getHealth"]
+  /// Parties that act on a request (docs/permissions.md); clients route by this list.
+  static let verifiers: Set<String> = ["coordinator", "worker", "vault", "session-proxy"]
+  /// State-changing requests are individually signed (docs/protocol.md), whatever the transport.
+  static let signedObjectMediaType = "application/vnd.cerebryte.signed-object"
+  static let stateChangingMethods: Set<String> = ["put", "post", "delete", "patch"]
 
   struct Operation {
     let id: String
+    let method: String
     let authz: [String: Any]?
+    let requestMediaTypes: Set<String>?
   }
 
   let registry: Set<String>
@@ -30,40 +41,62 @@ struct AuthzGuardTests {
       try Yams.load(yaml: String(contentsOf: specURL, encoding: .utf8)) as? [String: Any])
     registry = Set(try #require(spec["x-cerebryte-permissions"] as? [String]))
     let paths = try #require(spec["paths"] as? [String: [String: Any]])
+    let components = spec["components"] as? [String: Any]
+    let requestBodies = components?["requestBodies"] as? [String: [String: Any]] ?? [:]
     operations = paths.values.flatMap { item in
       item.compactMap { method, value -> Operation? in
         guard Self.httpMethods.contains(method), let op = value as? [String: Any] else { return nil }
         return Operation(
-          id: op["operationId"] as? String ?? "?", authz: op["x-cerebryte-authz"] as? [String: Any])
+          id: op["operationId"] as? String ?? "?", method: method,
+          authz: op["x-cerebryte-authz"] as? [String: Any],
+          requestMediaTypes: Self.mediaTypes(of: op["requestBody"], resolvingIn: requestBodies))
       }
     }
   }
 
-  @Test func specHasOperations() {
+  /// The request body's media types, following a `#/components/requestBodies/` reference.
+  static func mediaTypes(of body: Any?, resolvingIn requestBodies: [String: [String: Any]]) -> Set<String>? {
+    guard var body = body as? [String: Any] else { return nil }
+    if let reference = body["$ref"] as? String {
+      body = requestBodies[String(reference.split(separator: "/").last ?? "")] ?? [:]
+    }
+    return Set((body["content"] as? [String: Any] ?? [:]).keys)
+  }
+
+  /// The scope dimensions a roster grant can carry, read from the roster model itself.
+  static func grantScopeDimensions() throws -> Set<String> {
+    let every = GrantScope(
+      jobClasses: ["x"], tiers: ["x"], nodeLabels: ["x"], repos: ["x"], templates: ["x"], endpoints: ["x"],
+      own: true)
+    let encoded = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(every))
+    return Set(try #require(encoded as? [String: Any]).keys)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func specHasOperations() {
     #expect(!operations.isEmpty)
   }
 
-  @Test func everyOperationDeclaresAuthz() throws {
+  @Test(.timeLimit(.minutes(1))) func everyOperationDeclaresAuthz() throws {
     for op in operations {
       let authz = try #require(op.authz, "\(op.id) has no x-cerebryte-authz")
       #expect(Set(authz.keys).isSuperset(of: Self.requiredKeys), "\(op.id) is missing authz keys")
     }
   }
 
-  @Test func permissionsAreRegistered() {
+  @Test(.timeLimit(.minutes(1))) func permissionsAreRegistered() {
     for op in operations {
       let permission = op.authz?["permission"] as? String ?? ""
       #expect(registry.contains(permission), "\(op.id) names unregistered permission \(permission)")
     }
   }
 
-  @Test func onlyAllowlistedOperationsArePublic() {
+  @Test(.timeLimit(.minutes(1))) func onlyAllowlistedOperationsArePublic() {
     for op in operations where op.authz?["permission"] as? String == "public" {
       #expect(Self.publicOperations.contains(op.id), "\(op.id) is public but not allowlisted")
     }
   }
 
-  @Test func conditionsAndTransportsAreValid() {
+  @Test(.timeLimit(.minutes(1))) func conditionsAndTransportsAreValid() {
     for op in operations {
       let condition = op.authz?["condition"] as? String ?? ""
       let transport = op.authz?["transport"] as? String ?? ""
@@ -72,6 +105,48 @@ struct AuthzGuardTests {
       if condition == "console" {
         #expect(transport == "vault-local", "\(op.id) is console-only but not vault-local")
       }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func scopesNameRosterGrantDimensions() throws {
+    let dimensions = try Self.grantScopeDimensions()
+    for op in operations {
+      let scopes = try #require(op.authz?["scopes"] as? [String], "\(op.id) scopes is not a list")
+      #expect(Set(scopes).isSubset(of: dimensions), "\(op.id) names unknown scopes \(scopes)")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func verifiersAreKnownParties() throws {
+    for op in operations {
+      let verifiers = try #require(op.authz?["verifiers"] as? [String], "\(op.id) verifiers is not a list")
+      #expect(!verifiers.isEmpty, "\(op.id) names no verifier")
+      #expect(Set(verifiers).isSubset(of: Self.verifiers), "\(op.id) names unknown verifiers \(verifiers)")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func operationsNotFullyEnforcedCarryATrackingIssue() {
+    for op in operations {
+      let enforced = op.authz?["enforced"] as? String ?? ""
+      let tracking = op.authz?["tracking"] as? String
+      #expect(Self.enforcementLevels.contains(enforced), "\(op.id) has unknown enforcement \(enforced)")
+      if enforced == "full" {
+        #expect(tracking == nil, "\(op.id) is fully enforced but names a tracking issue")
+      } else {
+        #expect(
+          tracking?.wholeMatch(of: /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+/) != nil,
+          "\(op.id) is not fully enforced and names no tracking issue as owner/repo#number")
+      }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func stateChangingOperationsCarryOneSignedObject() {
+    for op in operations where Self.stateChangingMethods.contains(op.method) {
+      #expect(
+        op.requestMediaTypes == [Self.signedObjectMediaType],
+        "\(op.id) must take exactly one \(Self.signedObjectMediaType) body")
+    }
+    for op in operations where !Self.stateChangingMethods.contains(op.method) {
+      #expect(op.requestMediaTypes == nil, "\(op.id) is a read and must not take a body")
     }
   }
 }

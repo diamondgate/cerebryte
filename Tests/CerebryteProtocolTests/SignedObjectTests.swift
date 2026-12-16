@@ -5,7 +5,7 @@ import Testing
 
 // MARK: - Round trip and layout
 
-@Test func signedObjectRoundTripsThroughItsEncoding() throws {
+@Test(.timeLimit(.minutes(1))) func signedObjectRoundTripsThroughItsEncoding() throws {
   let key = try SoftwareCompositeSigningKey()
   let header = try Fixture.header()
   let object = try SignedObject.sign(
@@ -19,7 +19,7 @@ import Testing
   #expect(parsed.signatures.map(\.role) == [.identity])
 }
 
-@Test func protectedHeaderLayoutMatchesTheSpec() throws {
+@Test(.timeLimit(.minutes(1))) func protectedHeaderLayoutMatchesTheSpec() throws {
   let header = SignedObjectHeader(
     protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: try ObjectType("t"),
     fleetID: Fixture.fleet, uniqueID: Fixture.otherFleet, issuedAt: 0x0102, expiresAt: 0x0304, epoch: 5,
@@ -41,12 +41,13 @@ import Testing
   #expect(object.encoded.prefix(4) == Data([0, 0, 0, UInt8(expected.count)]))
 }
 
-@Test func bodyDigestIsSaltedSHA256OfTheBody() throws {
+@Test(.timeLimit(.minutes(1))) func bodyDigestIsSaltedSHA256OfTheBody() throws {
   let object = try signed()
   #expect(object.bodyDigest == Data(SHA256.hash(data: object.salt + object.body)))
 }
 
-@Test func signatureCoversHeaderAndBodyDigestUnderTheObjectNamespaceContext() throws {
+@Test(.timeLimit(.minutes(1))) func signatureCoversHeaderAndBodyDigestUnderTheObjectNamespaceContext() throws
+{
   let key = try SoftwareCompositeSigningKey()
   let object = try signed(key: key)
   let signature = try #require(object.signatures.first?.signature)
@@ -59,7 +60,7 @@ import Testing
   }
 }
 
-@Test func freshSaltAndUniqueIDOnEverySigning() throws {
+@Test(.timeLimit(.minutes(1))) func freshSaltAndUniqueIDOnEverySigning() throws {
   let key = try SoftwareCompositeSigningKey()
   let header = try Fixture.header()
   let first = try SignedObject.sign(
@@ -72,7 +73,7 @@ import Testing
 
 // MARK: - Content hash never covers signatures
 
-@Test func contentHashIgnoresSignatureBytes() throws {
+@Test(.timeLimit(.minutes(1))) func contentHashIgnoresSignatureBytes() throws {
   let object = try signed()
   let slot = try #require(object.signatures.first)
   let mirrored = SignatureSlot(
@@ -86,19 +87,19 @@ import Testing
 
 // MARK: - Strict parsing
 
-@Test func everyTruncationIsMalformed() throws {
+@Test(.timeLimit(.minutes(1))) func everyTruncationIsMalformed() throws {
   let encoded = try signed().encoded
   for length in 0..<encoded.count {
     #expect(throws: SignedObjectRejection.malformed) { try SignedObject(parsing: encoded.prefix(length)) }
   }
 }
 
-@Test func trailingBytesAreMalformed() throws {
+@Test(.timeLimit(.minutes(1))) func trailingBytesAreMalformed() throws {
   let encoded = try signed().encoded
   #expect(throws: SignedObjectRejection.malformed) { try SignedObject(parsing: encoded + [0x00]) }
 }
 
-@Test func bodySectionShorterThanTheSaltIsMalformed() throws {
+@Test(.timeLimit(.minutes(1))) func bodySectionShorterThanTheSaltIsMalformed() throws {
   let object = try signed()
   var bytes = Data()
   bytes += withUnsafeBytes(of: UInt32(object.encodedHeader.count).bigEndian) { Data($0) }
@@ -109,7 +110,7 @@ import Testing
   #expect(throws: SignedObjectRejection.malformed) { try SignedObject(parsing: bytes) }
 }
 
-@Test(arguments: [(1, 1), (2, 0)])
+@Test(.timeLimit(.minutes(1)), arguments: [(1, 1), (2, 0)])
 func newerProtocolVersionsAreUnsupported(major: Int, minor: Int) throws {
   let object = try signed(header: try Fixture.header(version: ProtocolVersion(major: major, minor: minor)))
   #expect(throws: SignedObjectRejection.unsupportedProtocolVersion) {
@@ -117,14 +118,14 @@ func newerProtocolVersionsAreUnsupported(major: Int, minor: Int) throws {
   }
 }
 
-@Test func protocolVersionBelowTheFloorIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func protocolVersionBelowTheFloorIsRefused() throws {
   let object = try signed(header: try Fixture.header(version: ProtocolVersion(major: 0, minor: 9)))
   #expect(throws: SignedObjectRejection.protocolVersionBelowFloor) {
     try SignedObject(parsing: object.encoded)
   }
 }
 
-@Test func signatureCountMustBeOneOrTwo() throws {
+@Test(.timeLimit(.minutes(1))) func signatureCountMustBeOneOrTwo() throws {
   let object = try signed()
   let slot = try #require(object.signatures.first)
   let presence = SignatureSlot(signer: .rosterKey("bob"), role: .presence, signature: slot.signature)
@@ -136,7 +137,7 @@ func newerProtocolVersionsAreUnsupported(major: Int, minor: Int) throws {
   }
 }
 
-@Test func unknownRoleAndSignerKindBytesAreMalformed() throws {
+@Test(.timeLimit(.minutes(1))) func unknownRoleAndSignerKindBytesAreMalformed() throws {
   let encoded = try signed().encoded
   let header = try SignedObject(parsing: encoded)
   // Single slot for "alice": kind byte, length, five id bytes, role byte, then the signature.
@@ -149,7 +150,7 @@ func newerProtocolVersionsAreUnsupported(major: Int, minor: Int) throws {
   }
 }
 
-@Test func headerTrailingBytesAreMalformed() throws {
+@Test(.timeLimit(.minutes(1))) func headerTrailingBytesAreMalformed() throws {
   let object = try signed()
   #expect(throws: SignedObjectRejection.malformed) {
     try SignedObject(
@@ -159,7 +160,7 @@ func newerProtocolVersionsAreUnsupported(major: Int, minor: Int) throws {
 
 // MARK: - Signer list (protected header field 11)
 
-@Test func strippingAddingOrRelabellingASlotIsASignerListMismatch() throws {
+@Test(.timeLimit(.minutes(1))) func strippingAddingOrRelabellingASlotIsASignerListMismatch() throws {
   let alice = try SoftwareCompositeSigningKey()
   let presenceKey = try SoftwareCompositeSigningKey()
   let cosigned = try SignedObject.sign(
@@ -193,7 +194,7 @@ func newerProtocolVersionsAreUnsupported(major: Int, minor: Int) throws {
   }
 }
 
-@Test func headerSignerListMustBeOneIdentityThenAtMostOnePresence() throws {
+@Test(.timeLimit(.minutes(1))) func headerSignerListMustBeOneIdentityThenAtMostOnePresence() throws {
   let object = try signed()
   let audience = Data(Fixture.audience.utf8)
   let alice = SignerReference.rosterKey("alice")
@@ -218,7 +219,7 @@ func newerProtocolVersionsAreUnsupported(major: Int, minor: Int) throws {
 // MARK: - Header field rules
 
 // Tokens are checked on the raw bytes: a UTF-8 BOM must not be stripped by string decoding.
-@Test func nonTokenBytesInTheHeaderAreMalformed() throws {
+@Test(.timeLimit(.minutes(1))) func nonTokenBytesInTheHeaderAreMalformed() throws {
   let object = try signed()
   let signerList = Data([0x01]) + label(.rosterKey("alice"), .identity)
   for audience in [
@@ -240,7 +241,7 @@ func newerProtocolVersionsAreUnsupported(major: Int, minor: Int) throws {
   }
 }
 
-@Test func expiryNotAfterIssuedAtIsMalformed() throws {
+@Test(.timeLimit(.minutes(1))) func expiryNotAfterIssuedAtIsMalformed() throws {
   let object = try signed()
   var bytes = object.encodedHeader
   let issuedAtOffset = 6 + 1 + Fixture.objectType.utf8.count + 32
@@ -251,14 +252,14 @@ func newerProtocolVersionsAreUnsupported(major: Int, minor: Int) throws {
   }
 }
 
-@Test func objectTypeNamesAreBoundedByTheContextLimit() throws {
+@Test(.timeLimit(.minutes(1))) func objectTypeNamesAreBoundedByTheContextLimit() throws {
   _ = try ObjectType(String(repeating: "a", count: 235))
   for invalid in ["", String(repeating: "a", count: 236), "job spec", "jöb", "job\u{0}", "\u{FEFF}job"] {
     #expect(throws: SignedObjectRejection.malformed) { try ObjectType(invalid) }
   }
 }
 
-@Test func encoderRefusesInvalidHeaders() throws {
+@Test(.timeLimit(.minutes(1))) func encoderRefusesInvalidHeaders() throws {
   let key = try SoftwareCompositeSigningKey()
   var header = try Fixture.header()
   header.expiresAt = header.issuedAt
@@ -276,7 +277,7 @@ func newerProtocolVersionsAreUnsupported(major: Int, minor: Int) throws {
   }
 }
 
-@Test func encoderRequiresSignersMatchingTheHeaderInOrder() throws {
+@Test(.timeLimit(.minutes(1))) func encoderRequiresSignersMatchingTheHeaderInOrder() throws {
   let key = try SoftwareCompositeSigningKey()
   let header = try Fixture.header(presenceSigner: .rosterKey("carol"))
   let attempts: [[ObjectSigner]] = [

@@ -1,12 +1,11 @@
-import CerebryteCoordinator
 import CerebryteCore
 import Foundation
 import Hummingbird
 import HummingbirdTesting
 import Testing
 
-@Test func healthReportsOkAndVersion() async throws {
-  let app = try CoordinatorServer.makeApplication()
+@Test(.timeLimit(.minutes(1))) func healthReportsOkAndVersion() async throws {
+  let app = try Coordinator().application()
   try await app.test(.router) { client in
     try await client.execute(uri: "/health", method: .get) { response in
       #expect(response.status == .ok)

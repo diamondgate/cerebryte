@@ -1,0 +1,91 @@
+import CerebryteCoordinator
+import CerebryteQueue
+import CerebryteTestSupport
+import Foundation
+import Hummingbird
+import HummingbirdTesting
+
+/// A coordinator application over an in-memory queue and a test fleet.
+struct Coordinator {
+  let fleet: Fleet
+  let queue: JobQueue
+
+  init(roster: RosterHolder? = nil, sleeper: any Clock<Duration> = ManualSleepClock()) throws {
+    fleet = try Fleet()
+    queue = JobQueue(
+      database: try inMemoryCoordinatorDatabase(), roster: roster ?? fleet.rosterHolder(), clock: fleet.clock,
+      sleeper: sleeper)
+  }
+
+  func application(
+    _ configuration: CoordinatorServer.Configuration = .init()
+  ) throws -> some ApplicationProtocol {
+    try CoordinatorServer.makeApplication(queue: queue, configuration: configuration)
+  }
+}
+
+let signedObjectMediaType = "application/vnd.cerebryte.signed-object"
+
+extension TestClientProtocol {
+  /// POSTs one signed object, exact bytes.
+  func post(
+    _ uri: String, _ object: Data, mediaType: String = signedObjectMediaType
+  ) async throws -> TestResponse {
+    try await execute(
+      uri: uri, method: .post, headers: [.contentType: mediaType], body: ByteBuffer(bytes: object))
+  }
+}
+
+struct Problem: Decodable, Equatable {
+  let reason: String
+  let detail: String?
+}
+
+extension TestResponse {
+  func json<T: Decodable>(_ type: T.Type = T.self) throws -> T {
+    try JSONDecoder().decode(T.self, from: Data(buffer: body))
+  }
+
+  var problem: Problem? { try? json() }
+}
+
+/// The subset of the Job schema the tests read.
+struct JobBody: Decodable {
+  let job_id: String
+  let state: String
+  let state_reason: String
+  let submitter: String
+  let attempts: [AttemptBody]
+  let history: [EventBody]
+  let result_object: String?
+
+  struct AttemptBody: Decodable {
+    let number: Int64
+    let node_id: String
+    let state: String
+    let offer_expires_at: Int64
+  }
+
+  struct EventBody: Decodable {
+    let to_state: String
+    let reason: String
+  }
+}
+
+struct AssignmentBody: Decodable {
+  let job_id: String
+  let attempt: Int64
+  let job_spec: String
+  let offer_expires_at: Int64
+}
+
+struct HeartbeatBody: Decodable {
+  struct Stop: Decodable {
+    let job_id: String
+    let attempt: Int64
+    let reason: String
+    let cancel_object: String?
+  }
+
+  let stop: [Stop]
+}

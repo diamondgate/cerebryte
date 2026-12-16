@@ -85,9 +85,25 @@ A session certificate names the fleet, the session, the session type (registered
 
 ## `x-cerebryte-authz`
 
-Every operation in the OpenAPI spec declares its required permission with the `x-cerebryte-authz` extension. The enforcement table and the permissions reference are generated from the spec, guarded by tests and a reviewed golden file. No spec exists yet.
+Every operation in the OpenAPI spec (`Sources/CerebryteAPI/openapi.yaml`) declares its required permission with the `x-cerebryte-authz` extension: the permission, the grant scopes it is checked against, the strictest condition, the transport and audit requirements, which roles verify it, and what is enforced today (`enforced`: `full`, `kind-gates-only` for the signer's identity kind, or `kind-gates-and-own` for that plus ownership of the job or attempt). A guard test refuses an operation without one, a permission missing from the spec's registry, a scope that is not a grant scope, and a state-changing operation whose request is not a signed object. The enforcement table and the permissions reference are to be generated from the spec.
+
+Permissions in the registry so far:
+
+| Permission | Operations | Verified by |
+|---|---|---|
+| `public` | health | |
+| `jobs.submit` | submit a job | worker, vault |
+| `jobs.status.read` | read and list one's own jobs | coordinator |
+| `jobs.cancel` | cancel one's own job | coordinator, worker |
+| `node.jobs.run` | claim work, start an attempt | coordinator |
+| `node.heartbeat` | report liveness and capacity | coordinator |
+| `node.results.report` | report how an attempt ended | coordinator |
+
+Each operation's annotation also says what is enforced today (`enforced`) and, where that falls short of the declared permission, names the issue that completes it (`tracking`); the guard test refuses an operation that is not fully enforced and names no issue.
+
+Grant evaluation is not yet implemented (diamondgate/cerebryte#9). When it is, the coordinator evaluates grants for the operations where it is the only verifier: claiming work, starting an attempt, heartbeats, results and status reads. That is scheduling-plane control only; it gives the coordinator no authority over what runs, which the workers and the vault decide on the job spec and cancel they verify. Until then, the coordinator checks the signer's identity kind and that a submitter acts on its own jobs and a node on its own attempts ([job queue](spec/job-queue.md#what-the-coordinator-checks)).
 
 ## Open questions
 
 - Succession for the single operator runs through the offline recovery path; details are in [vault.md](vault.md).
-- Exact permission names and the full built-in role contents are not yet defined.
+- The full permission catalogue and the built-in role contents are not yet defined.

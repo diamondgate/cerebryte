@@ -6,7 +6,7 @@ import Testing
 // with no roster; every accepted step becomes the current roster. Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 
-@Test func rosterVectorsVerifyAsSpecified() throws {
+@Test(.timeLimit(.minutes(1))) func rosterVectorsVerifyAsSpecified() throws {
   #expect(try RosterVectorFile.load().mismatches() == [])
 }
 
@@ -19,7 +19,7 @@ private let unreachableRosterRejections: [String: String] = [
     "the highest epoch seen rises with every accepted roster, so stale_epoch or header_mismatch comes first",
 ]
 
-@Test func rosterVectorsCoverEveryReachableRosterRejection() throws {
+@Test(.timeLimit(.minutes(1))) func rosterVectorsCoverEveryReachableRosterRejection() throws {
   let expected = Set(try RosterVectorFile.load().cases.flatMap { $0.steps.map(\.expect) })
   #expect(everyRosterRejection.allSatisfy(isRosterLevel))
   for rejection in everyRosterRejection where unreachableRosterRejections[rejection.reason] == nil {
@@ -55,7 +55,9 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
   }
 }
 
-@Test(.enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1"))
+@Test(
+  .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
+)
 func writeRosterVectors() throws {
   try writeVectors(try RosterVectorGenerator().file(), to: RosterVectorFile.url)
 }

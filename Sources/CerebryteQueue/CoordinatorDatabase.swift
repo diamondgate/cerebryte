@@ -1,0 +1,166 @@
+import CerebryteProtocol
+import CerebryteStorage
+
+/// The coordinator's database: `coordinator.sqlite` in its state directory, with the job queue and the replay
+/// store of the objects it has accepted.
+public enum CoordinatorDatabase {
+  /// "CBCO" in the file header.
+  public static let applicationID: Int32 = 0x4342_434F
+
+  public static let kind = DatabaseKind(
+    name: "coordinator", applicationID: applicationID,
+    migrations: SQLiteReplayStore.migrations + queueMigrations, replayHolds: replayHolds)
+
+  /// What a restore must keep spent: every replay record still held, and each job's own (submitter, unique id)
+  /// until its spec expires, in case its replay record is gone.
+  @Sendable static func replayHolds(in connection: Connection, at now: Int64) throws -> [ReplayHold] {
+    var holds = try SQLiteReplayStore.holds(in: connection, at: now)
+    let hasJobs = try connection.row("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jobs'") {
+      _ in true
+    }
+    guard hasJobs == true else { return holds }
+    holds += try connection.rows("SELECT submitter, unique_id, expires_at FROM jobs") { row in
+      ReplayHold(
+        signer: SignerReference.rosterKey(try row.text(0)).wireEncoding, uniqueID: try row.blob(1),
+        retainUntil: try row.integer(2) + SignedObjectVerifier.clockTolerance)
+    }
+    return holds
+  }
+
+  static let queueMigrations = [
+    Migration(
+      component: "queue", version: 1,
+      sql: """
+        CREATE TABLE jobs (
+          job_id                 BLOB    PRIMARY KEY CHECK (length(job_id) = 32),
+          submitter              TEXT    NOT NULL,
+          unique_id              BLOB    NOT NULL CHECK (length(unique_id) = 16),
+          spec                   BLOB    NOT NULL,
+          job_class              TEXT    NOT NULL,
+          band                   TEXT    NOT NULL
+                                 CHECK (band IN ('urgent', 'interactive', 'ci', 'batch', 'background')),
+          node_labels            TEXT    NOT NULL,
+          memory_bytes           INTEGER NOT NULL CHECK (memory_bytes > 0),
+          cpu_millis             INTEGER NOT NULL CHECK (cpu_millis >= 0),
+          gpus                   INTEGER NOT NULL CHECK (gpus BETWEEN 0 AND 1),
+          macos_vm_slots         INTEGER NOT NULL CHECK (macos_vm_slots BETWEEN 0 AND 2),
+          retry_safety           TEXT    NOT NULL
+                                 CHECK (retry_safety IN ('idempotent', 'side_effects', 'checkpointed')),
+          max_runtime_seconds    INTEGER NOT NULL CHECK (max_runtime_seconds > 0),
+          issued_at              INTEGER NOT NULL,
+          expires_at             INTEGER NOT NULL CHECK (expires_at > issued_at),
+          submitted_at           INTEGER NOT NULL,
+          roster_version         INTEGER NOT NULL CHECK (roster_version >= 0),
+          not_before             INTEGER NOT NULL,
+          state                  TEXT    NOT NULL CHECK (state IN ('queued', 'assigned', 'running',
+                                   'cancel_requested', 'succeeded', 'failed', 'cancelled', 'expired',
+                                   'outcome_unknown')),
+          state_reason           TEXT    NOT NULL,
+          infrastructure_retries INTEGER NOT NULL CHECK (infrastructure_retries >= 0),
+          cancel_object          BLOB,
+          UNIQUE (submitter, unique_id)
+        ) STRICT;
+        CREATE INDEX jobs_by_state ON jobs (state, not_before);
+        CREATE INDEX jobs_by_submitter ON jobs (submitter, state);
+        CREATE INDEX jobs_by_submission ON jobs (submitter, submitted_at, job_id);
+
+        CREATE TABLE attempts (
+          job_id           BLOB    NOT NULL REFERENCES jobs (job_id) ON DELETE RESTRICT,
+          number           INTEGER NOT NULL CHECK (number > 0),
+          node_id          TEXT    NOT NULL,
+          claim_unique_id  BLOB    NOT NULL CHECK (length(claim_unique_id) = 16),
+          state            TEXT    NOT NULL CHECK (state IN ('offered', 'running', 'succeeded', 'failed',
+                                     'cancelled', 'abandoned', 'refused', 'lost')),
+          offered_at       INTEGER NOT NULL,
+          offer_expires_at INTEGER NOT NULL,
+          started_at       INTEGER,
+          ended_at         INTEGER,
+          end_reason       TEXT,
+          result_object    BLOB,
+          PRIMARY KEY (job_id, number),
+          UNIQUE (node_id, claim_unique_id)
+        ) STRICT;
+        CREATE UNIQUE INDEX attempts_one_live_per_job ON attempts (job_id) WHERE state IN ('offered', 'running');
+        CREATE INDEX attempts_by_node ON attempts (node_id, state);
+
+        CREATE TABLE nodes (
+          node_id                    TEXT    PRIMARY KEY,
+          last_heartbeat_issued_at   INTEGER NOT NULL,
+          last_heartbeat_received_at INTEGER NOT NULL,
+          memory_bytes               INTEGER NOT NULL CHECK (memory_bytes >= 0),
+          cpu_millis                 INTEGER NOT NULL CHECK (cpu_millis >= 0),
+          gpus                       INTEGER NOT NULL CHECK (gpus BETWEEN 0 AND 1),
+          macos_vm_slots             INTEGER NOT NULL CHECK (macos_vm_slots BETWEEN 0 AND 2),
+          liveness                   TEXT    NOT NULL CHECK (liveness IN ('alive', 'suspect', 'lost'))
+        ) STRICT;
+
+        CREATE TABLE job_refusals (
+          job_id     BLOB    NOT NULL REFERENCES jobs (job_id) ON DELETE RESTRICT,
+          node_id    TEXT    NOT NULL,
+          refused_at INTEGER NOT NULL,
+          PRIMARY KEY (job_id, node_id)
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE TABLE job_events (
+          job_id     BLOB    NOT NULL REFERENCES jobs (job_id) ON DELETE RESTRICT,
+          sequence   INTEGER NOT NULL CHECK (sequence > 0),
+          at         INTEGER NOT NULL,
+          from_state TEXT,
+          to_state   TEXT    NOT NULL,
+          attempt    INTEGER,
+          node_id    TEXT,
+          reason     TEXT    NOT NULL,
+          PRIMARY KEY (job_id, sequence)
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE TRIGGER jobs_terminal_states_are_final BEFORE UPDATE ON jobs
+        WHEN OLD.state IN ('succeeded', 'failed', 'cancelled', 'expired')
+        BEGIN SELECT RAISE(ABORT, 'a job in a terminal state never changes'); END;
+
+        CREATE TRIGGER attempts_ended_are_final BEFORE UPDATE ON attempts
+        WHEN OLD.state NOT IN ('offered', 'running') AND NOT (
+          OLD.state = 'lost' AND OLD.result_object IS NULL AND NEW.result_object IS NOT NULL
+          AND NEW.job_id IS OLD.job_id AND NEW.number IS OLD.number AND NEW.node_id IS OLD.node_id
+          AND NEW.claim_unique_id IS OLD.claim_unique_id AND NEW.state IS OLD.state
+          AND NEW.offered_at IS OLD.offered_at AND NEW.offer_expires_at IS OLD.offer_expires_at
+          AND NEW.started_at IS OLD.started_at AND NEW.ended_at IS OLD.ended_at
+          AND NEW.end_reason IS OLD.end_reason)
+        BEGIN SELECT RAISE(ABORT, 'an ended attempt never changes'); END;
+
+        CREATE TRIGGER job_events_no_update BEFORE UPDATE ON job_events
+        BEGIN SELECT RAISE(ABORT, 'job_events is append-only'); END;
+
+        CREATE TRIGGER job_events_no_delete BEFORE DELETE ON job_events
+        BEGIN SELECT RAISE(ABORT, 'job_events is append-only'); END;
+
+        CREATE TABLE node_events (
+          node_id TEXT    NOT NULL,
+          job_id  BLOB    NOT NULL CHECK (length(job_id) = 32),
+          attempt INTEGER NOT NULL,
+          reason  TEXT    NOT NULL,
+          at      INTEGER NOT NULL,
+          PRIMARY KEY (node_id, job_id, attempt, reason)
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE TRIGGER node_events_no_update BEFORE UPDATE ON node_events
+        BEGIN SELECT RAISE(ABORT, 'node_events is append-only'); END;
+
+        CREATE TRIGGER node_events_no_delete BEFORE DELETE ON node_events
+        BEGIN SELECT RAISE(ABORT, 'node_events is append-only'); END;
+
+        CREATE TABLE development_key_acceptances (
+          signer      TEXT    NOT NULL,
+          unique_id   BLOB    NOT NULL CHECK (length(unique_id) = 16),
+          object_type TEXT    NOT NULL,
+          at          INTEGER NOT NULL,
+          PRIMARY KEY (signer, unique_id)
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE TRIGGER development_key_acceptances_no_update BEFORE UPDATE ON development_key_acceptances
+        BEGIN SELECT RAISE(ABORT, 'development_key_acceptances is append-only'); END;
+
+        CREATE TRIGGER development_key_acceptances_no_delete BEFORE DELETE ON development_key_acceptances
+        BEGIN SELECT RAISE(ABORT, 'development_key_acceptances is append-only'); END;
+        """)
+  ]
+}

@@ -1,0 +1,163 @@
+import CerebryteAPI
+import CerebryteCore
+import CerebryteQueue
+import Foundation
+import OpenAPIRuntime
+
+/// Implements the generated API protocol for the coordinator. Every handler maps the queue's typed
+/// outcomes onto the spec's responses; refusals become a `Problem` with a stable reason.
+public struct CoordinatorAPI: APIProtocol {
+  /// Job specs carry their payload; every other signed request is small.
+  static let jobSpecBodyLimit = 1 << 20
+  static let requestBodyLimit = 64 << 10
+  static let defaultPageSize: Int64 = 50
+
+  let queue: JobQueue
+
+  public init(queue: JobQueue) { self.queue = queue }
+
+  public func getHealth(_ input: Operations.getHealth.Input) async throws
+    -> Operations.getHealth.Output
+  {
+    .ok(.init(body: .json(.init(status: .ok, version: CerebryteVersion.current))))
+  }
+
+  public func submitJob(_ input: Operations.submitJob.Input) async throws -> Operations.submitJob.Output {
+    await respond(or: Operations.submitJob.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.jobSpecBodyLimit)
+      let outcome = try await queued { try await queue.submit(object) }
+      switch outcome {
+      case .created(let job): return .created(.init(body: .json(try Components.Schemas.Job(job))))
+      case .existing(let job): return .ok(.init(body: .json(try Components.Schemas.Job(job))))
+      }
+    }
+  }
+
+  public func listJobs(_ input: Operations.listJobs.Input) async throws -> Operations.listJobs.Output {
+    await respond(or: Operations.listJobs.Output.default) { () async throws(APIProblem) in
+      let principal = try RequestPrincipal.required()
+      let query = input.query
+      let page = try await queued {
+        try await queue.jobs(
+          for: principal, state: try query.state.map { state throws in try converted(state) },
+          band: try query.band.map { band throws in try converted(band) },
+          limit: Int(clamping: query.limit ?? Self.defaultPageSize), cursor: query.cursor)
+      }
+      return .ok(
+        .init(
+          body: .json(
+            .init(jobs: try page.jobs.map(Components.Schemas.Job.init), next_cursor: page.nextCursor))))
+    }
+  }
+
+  public func getJob(_ input: Operations.getJob.Input) async throws -> Operations.getJob.Output {
+    await respond(or: Operations.getJob.Output.default) { () async throws(APIProblem) in
+      let principal = try RequestPrincipal.required()
+      let job = try await queued { try await queue.job(input.path.jobId, for: principal) }
+      return .ok(.init(body: .json(try Components.Schemas.Job(job))))
+    }
+  }
+
+  public func cancelJob(_ input: Operations.cancelJob.Input) async throws -> Operations.cancelJob.Output {
+    await respond(or: Operations.cancelJob.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      let job = try await queued { try await queue.cancel(object, jobID: input.path.jobId) }
+      return .ok(.init(body: .json(try Components.Schemas.Job(job))))
+    }
+  }
+
+  public func claimJob(_ input: Operations.claimJob.Input) async throws -> Operations.claimJob.Output {
+    await respond(or: Operations.claimJob.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      let outcome = try await queued { try await queue.claim(object) }
+      switch outcome {
+      case .offer(let offer):
+        return .ok(
+          .init(
+            body: .json(
+              .init(
+                job_id: offer.jobID, attempt: offer.attempt, job_spec: Base64EncodedData(offer.jobSpec),
+                offer_expires_at: offer.offerExpiresAt))))
+      case .noWork:
+        return .noContent(.init())
+      }
+    }
+  }
+
+  public func startAttempt(_ input: Operations.startAttempt.Input) async throws
+    -> Operations.startAttempt.Output
+  {
+    await respond(or: Operations.startAttempt.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      let job = try await queued {
+        try await queue.start(object, jobID: input.path.jobId, attempt: input.path.attempt)
+      }
+      return .ok(.init(body: .json(try Components.Schemas.Job(job))))
+    }
+  }
+
+  public func reportAttemptResult(
+    _ input: Operations.reportAttemptResult.Input
+  ) async throws -> Operations.reportAttemptResult.Output {
+    await respond(or: Operations.reportAttemptResult.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      let job = try await queued {
+        try await queue.report(object, jobID: input.path.jobId, attempt: input.path.attempt)
+      }
+      return .ok(.init(body: .json(try Components.Schemas.Job(job))))
+    }
+  }
+
+  public func reportHeartbeat(
+    _ input: Operations.reportHeartbeat.Input
+  ) async throws -> Operations.reportHeartbeat.Output {
+    await respond(or: Operations.reportHeartbeat.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      let stops = try await queued { try await queue.heartbeat(object) }
+      return .ok(.init(body: .json(.init(stop: try stops.map(Components.Schemas.StopInstruction.init)))))
+    }
+  }
+}
+
+/// Runs a handler body; a refusal becomes the operation's `default` response with a `Problem`.
+private func respond<Output>(
+  or problem: (Int, Components.Responses.Problem) -> Output, _ body: () async throws(APIProblem) -> Output
+) async -> Output {
+  do {
+    return try await body()
+  } catch {
+    return problem(error.status, error.response)
+  }
+}
+
+/// Lifts the queue's refusals into API problems. The queue throws nothing else.
+private func queued<T>(_ body: () async throws -> T) async throws(APIProblem) -> T {
+  do {
+    return try await body()
+  } catch let rejection as QueueRejection {
+    throw .queue(rejection)
+  } catch {
+    throw .unrepresentable
+  }
+}
+
+/// The exact bytes of a signed-object body, refused once it exceeds `limit`.
+private func collect(_ body: Components.RequestBodies.SignedObject, upTo limit: Int) async throws(APIProblem)
+  -> Data
+{
+  guard case .application_vnd_period_cerebryte_period_signed_hyphen_object(let stream) = body else {
+    throw .unsupportedMediaType
+  }
+  var bytes = Data()
+  do {
+    for try await chunk in stream {
+      guard bytes.count + chunk.count <= limit else { throw APIProblem.bodyTooLarge }
+      bytes.append(contentsOf: chunk)
+    }
+  } catch let problem as APIProblem {
+    throw problem
+  } catch {
+    throw .bodyUnreadable
+  }
+  return bytes
+}

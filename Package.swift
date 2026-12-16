@@ -20,21 +20,75 @@ var targets: [Target] = [
     dependencies: [.product(name: "OpenAPIRuntime", package: "swift-openapi-runtime")],
     plugins: [.plugin(name: "OpenAPIGenerator", package: "swift-openapi-generator")]
   ),
+  // The system SQLite library: the macOS SDK ships it; Linux needs the development package.
+  .systemLibrary(name: "CSQLite", providers: [.apt(["libsqlite3-dev"])]),
+  .target(
+    name: "CerebryteStorage",
+    dependencies: ["CSQLite", "CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto")],
+    swiftSettings: strict
+  ),
+  .target(
+    name: "CerebryteQueue",
+    dependencies: ["CerebryteProtocol", "CerebryteStorage"],
+    swiftSettings: strict
+  ),
+  .target(
+    name: "CerebryteCoordinator",
+    dependencies: [
+      "CerebryteCore", "CerebryteProtocol", "CerebryteAPI", "CerebryteQueue", "CerebryteStorage",
+      .product(name: "Hummingbird", package: "hummingbird"),
+      .product(name: "OpenAPIHummingbird", package: "swift-openapi-hummingbird"),
+      .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
+      .product(name: "Logging", package: "swift-log"),
+      .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
+    ],
+    swiftSettings: strict
+  ),
+  // Throwaway keys, rosters and signed requests for tests. No executable links it.
+  .target(
+    name: "CerebryteTestSupport",
+    dependencies: [
+      "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage",
+      .product(name: "Crypto", package: "swift-crypto"),
+    ],
+    swiftSettings: strict
+  ),
   .testTarget(name: "CerebryteCoreTests", dependencies: ["CerebryteCore"], swiftSettings: strict),
   .testTarget(
     name: "CerebryteProtocolTests",
-    dependencies: ["CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto")],
+    dependencies: [
+      "CerebryteProtocol", "CerebryteStorage", .product(name: "Crypto", package: "swift-crypto"),
+    ],
     resources: [.copy("Resources")],
     swiftSettings: strict
   ),
   .testTarget(
     name: "CerebryteAPITests",
-    dependencies: ["CerebryteAPI", .product(name: "Yams", package: "Yams")],
+    dependencies: ["CerebryteAPI", "CerebryteProtocol", .product(name: "Yams", package: "Yams")],
+    swiftSettings: strict
+  ),
+  .testTarget(
+    name: "CerebryteStorageTests",
+    dependencies: ["CerebryteStorage", "CerebryteProtocol", "CerebryteTestSupport", "CSQLite"],
+    swiftSettings: strict
+  ),
+  .testTarget(
+    name: "CerebryteQueueTests",
+    dependencies: ["CerebryteQueue", "CerebryteStorage", "CerebryteProtocol", "CerebryteTestSupport"],
+    swiftSettings: strict
+  ),
+  .testTarget(
+    name: "CerebryteCoordinatorTests",
+    dependencies: [
+      "CerebryteCoordinator", "CerebryteAPI", "CerebryteCore", "CerebryteProtocol", "CerebryteQueue",
+      "CerebryteStorage", "CerebryteTestSupport",
+      .product(name: "HummingbirdTesting", package: "hummingbird"),
+    ],
     swiftSettings: strict
   ),
 ]
 
-// Coordinator, worker and CLI are macOS-only by design (Secure Enclave, Touch ID, Containerization).
+// Executables, the worker and the CLI are macOS-only by design (Secure Enclave, Touch ID, Containerization).
 #if os(macOS)
   products += [
     .executable(name: "cerebryte", targets: ["cerebryte"]),
@@ -42,15 +96,6 @@ var targets: [Target] = [
     .executable(name: "cerebryte-worker", targets: ["cerebryte-worker"]),
   ]
   targets += [
-    .target(
-      name: "CerebryteCoordinator",
-      dependencies: [
-        "CerebryteCore", "CerebryteProtocol", "CerebryteAPI",
-        .product(name: "Hummingbird", package: "hummingbird"),
-        .product(name: "OpenAPIHummingbird", package: "swift-openapi-hummingbird"),
-      ],
-      swiftSettings: strict
-    ),
     .target(
       name: "CerebryteWorker",
       dependencies: ["CerebryteCore", "CerebryteProtocol"],
@@ -67,7 +112,7 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte-coordinator",
       dependencies: [
-        "CerebryteCoordinator",
+        "CerebryteCoordinator", "CerebryteCore", "CerebryteQueue", "CerebryteStorage",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ],
       swiftSettings: strict
@@ -77,14 +122,6 @@ var targets: [Target] = [
       dependencies: [
         "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
-      ],
-      swiftSettings: strict
-    ),
-    .testTarget(
-      name: "CerebryteCoordinatorTests",
-      dependencies: [
-        "CerebryteCoordinator",
-        .product(name: "HummingbirdTesting", package: "hummingbird"),
       ],
       swiftSettings: strict
     ),
@@ -108,6 +145,9 @@ let package = Package(
     .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.2"),
     .package(url: "https://github.com/jpsim/Yams", from: "6.3.0"),
     .package(url: "https://github.com/apple/swift-crypto", from: "5.2.0"),
+    // Already in the graph through Hummingbird; declared because the coordinator uses them directly.
+    .package(url: "https://github.com/apple/swift-log", from: "1.18.0"),
+    .package(url: "https://github.com/swift-server/swift-service-lifecycle", from: "2.13.0"),
   ],
   targets: targets
 )

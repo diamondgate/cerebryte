@@ -1,6 +1,6 @@
 # Failure and retries
 
-Status: designed, not yet implemented.
+Status: partly implemented. M0's coordinator implements heartbeats and node states, attempts with fencing, and retries by retry-safety class, as specified in [the job queue](spec/job-queue.md). Leases, gang jobs, services and the worker side are later work.
 
 ## Heartbeats and node states
 
@@ -11,11 +11,17 @@ Workers send signed heartbeats every 15 s. They also feed clock-offset checks.
 | suspect | 1 min of silence | Nothing is rescheduled. |
 | lost | 3 min of silence | Attempts on the node are treated as infrastructure failures. |
 
-Thresholds are configurable per fleet and per job class.
+Thresholds are configurable per fleet and per job class. M0 uses the defaults above for every class.
+
+Silence is measured from no earlier than the coordinator's own start, so nodes are not marked lost because the coordinator was down. A heartbeat older than the last one accepted is refused.
 
 ## Attempt fencing
 
 Every attempt has a number. A reconnecting worker reports what it is running. If its attempt is stale it must stop the job, and its results and logs are refused.
+
+A job is offered to one node at a time. The node verifies the job spec, then acknowledges the offer and only then starts the job, or refuses it. An offer not acknowledged within 60 seconds is withdrawn and the job requeued; a heartbeat that lists a standing offer counts as its start. A node that refused a job, or let three of its offers lapse, is never offered it again.
+
+The coordinator stops an attempt on its own word only when a newer attempt of the job exists, the job is terminal, or the attempt is another node's. It logs each fence once: in the job's history, or for another node's attempt, on the reporting node ([job queue](spec/job-queue.md#fencing)). A lost attempt whose job was requeued keeps running until a newer attempt supersedes it.
 
 Secret leases are bound to the attempt. A new attempt gets a new lease, the old lease is revoked, and tokens minted from it are revoked at the provider.
 
@@ -25,13 +31,15 @@ Declared per job class in the job spec.
 
 | Class | Examples | After an infrastructure failure |
 |---|---|---|
-| idempotent (default) | builds, tests, read-only analysis | Retried automatically on another node, up to 2 times, with back-off. |
+| idempotent (default) | builds, tests, read-only analysis | Retried automatically on another node, up to 2 times, after a back-off of 30 seconds, then 120 seconds. M0 does not yet avoid the node that failed. |
 | side effects | deploys, production writes, exports to external systems | Never retried automatically. |
-| checkpointed | long MLX runs, large data jobs | Resumes from the last checkpoint. |
+| checkpointed | long MLX runs, large data jobs | Retried as idempotent; the worker resumes from the last checkpoint. |
 
 ## Outcome unknown
 
 A side-effects job that hits an infrastructure failure is marked outcome unknown. The operator is alerted to retry, mark done, or investigate.
+
+Its attempt is never stopped by the coordinator. If the node that ran it comes back and reports `succeeded`, `failed` or `cancelled`, that late result resolves the job to the reported outcome, with the reason `late_result`, and the signed result is kept on the attempt.
 
 ## Infrastructure failures versus job failures
 
@@ -58,4 +66,3 @@ Alerts: a lost node, any outcome-unknown job, frequent retries in a class.
 ## Open questions
 
 - The local buffer limit for a coordinator outage is not specified.
-- Back-off parameters are not specified.

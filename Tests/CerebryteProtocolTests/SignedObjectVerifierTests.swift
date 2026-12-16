@@ -4,7 +4,7 @@ import Testing
 
 // MARK: - Acceptance
 
-@Test func validObjectIsAcceptedAndReportsItsSigners() throws {
+@Test(.timeLimit(.minutes(1))) func validObjectIsAcceptedAndReportsItsSigners() throws {
   let harness = try VerifierHarness()
   let verified = try harness.verify(try harness.sign())
   #expect(verified.object.body == Fixture.body)
@@ -12,7 +12,7 @@ import Testing
   #expect(!verified.acceptedUnderDevelopmentKey)
 }
 
-@Test func presenceSignatureIsVerifiedAndReported() throws {
+@Test(.timeLimit(.minutes(1))) func presenceSignatureIsVerifiedAndReported() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header(presenceSigner: .rosterKey("alice"))
   let object = try SignedObject.sign(
@@ -24,7 +24,7 @@ import Testing
   #expect(verified.signedBy.map(\.role) == [.identity, .presence])
 }
 
-@Test func presenceSignatureMustBeByTheHeaderSigner() throws {
+@Test(.timeLimit(.minutes(1))) func presenceSignatureMustBeByTheHeaderSigner() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header(signer: .rosterKey("bob"), presenceSigner: .rosterKey("alice"))
   let object = try SignedObject.sign(
@@ -37,7 +37,7 @@ import Testing
 
 // Only roster verification may accept another signer's presence key (the console's); the plain verifier
 // refuses it whatever the object type.
-@Test func plainVerifierRefusesAnotherSignersPresenceEvenOnARoster() throws {
+@Test(.timeLimit(.minutes(1))) func plainVerifierRefusesAnotherSignersPresenceEvenOnARoster() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header(
     signer: .rosterKey("bob"), presenceSigner: .rosterKey("alice"), type: "roster")
@@ -54,24 +54,24 @@ import Testing
 
 // MARK: - Step 1: parse, floors, signatures
 
-@Test func unknownSuiteIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func unknownSuiteIsRefused() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(suite: SignatureSuite(rawValue: 2)))
   #expect(throws: SignedObjectRejection.unknownSuite) { try harness.verify(object) }
 }
 
-@Test func suiteBelowTheRosterFloorIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func suiteBelowTheRosterFloorIsRefused() throws {
   let harness = try VerifierHarness(policy: Fixture.policy(minimumSuite: SignatureSuite(rawValue: 2)))
   #expect(throws: SignedObjectRejection.suiteBelowFloor) { try harness.verify(try harness.sign()) }
 }
 
-@Test func unexpectedObjectTypeIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func unexpectedObjectTypeIsRefused() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(type: "lease-request"))
   #expect(throws: SignedObjectRejection.unexpectedObjectType) { try harness.verify(object) }
 }
 
-@Test func signatureUnderAnotherObjectTypeContextIsInvalid() throws {
+@Test(.timeLimit(.minutes(1))) func signatureUnderAnotherObjectTypeContextIsInvalid() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   let forged = try harness.alice.signature(
@@ -81,7 +81,7 @@ import Testing
   #expect(throws: SignedObjectRejection.invalidSignature) { try harness.verify(tampered) }
 }
 
-@Test func tamperedHeaderBreaksTheSignature() throws {
+@Test(.timeLimit(.minutes(1))) func tamperedHeaderBreaksTheSignature() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   // The last header byte is the audience's final character: "worker-1" becomes "worker-0".
@@ -91,7 +91,7 @@ import Testing
   #expect(throws: SignedObjectRejection.invalidSignature) { try harness.verify(tampered) }
 }
 
-@Test func tamperedBodyDigestBreaksTheSignature() throws {
+@Test(.timeLimit(.minutes(1))) func tamperedBodyDigestBreaksTheSignature() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   #expect(throws: SignedObjectRejection.invalidSignature) {
@@ -99,7 +99,7 @@ import Testing
   }
 }
 
-@Test func tamperedBodyOrSaltFailsTheDigestCheck() throws {
+@Test(.timeLimit(.minutes(1))) func tamperedBodyOrSaltFailsTheDigestCheck() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   let saltOffset = 4 + object.encodedHeader.count + 32 + 4
@@ -111,7 +111,7 @@ import Testing
   }
 }
 
-@Test func tamperingEitherSignatureHalfIsInvalid() throws {
+@Test(.timeLimit(.minutes(1))) func tamperingEitherSignatureHalfIsInvalid() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   let signature = object.signatures[0].signature
@@ -124,19 +124,19 @@ import Testing
   }
 }
 
-@Test func signatureByAnotherKeyIsInvalid() throws {
+@Test(.timeLimit(.minutes(1))) func signatureByAnotherKeyIsInvalid() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(key: try SoftwareCompositeSigningKey())
   #expect(throws: SignedObjectRejection.invalidSignature) { try harness.verify(object) }
 }
 
-@Test func unknownSignerIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func unknownSignerIsRefused() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(signer: .rosterKey("mallory")))
   #expect(throws: SignedObjectRejection.unknownSigner) { try harness.verify(object) }
 }
 
-@Test func presenceSignatureWithoutAPresenceKeyIsAnUnknownSigner() throws {
+@Test(.timeLimit(.minutes(1))) func presenceSignatureWithoutAPresenceKeyIsAnUnknownSigner() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header(signer: .rosterKey("bob"), presenceSigner: .rosterKey("bob"))
   let object = try SignedObject.sign(
@@ -145,14 +145,14 @@ import Testing
   #expect(throws: SignedObjectRejection.unknownSigner) { try harness.verify(object) }
 }
 
-@Test func sessionCertificateSignersAreNotYetSupported() throws {
+@Test(.timeLimit(.minutes(1))) func sessionCertificateSignersAreNotYetSupported() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(
     try Fixture.header(signer: .sessionCertificate(Data(repeating: 7, count: 32))))
   #expect(throws: SignedObjectRejection.unsupportedSignerReference) { try harness.verify(object) }
 }
 
-@Test func developmentKeyIsRefusedByARosterDirectory() throws {
+@Test(.timeLimit(.minutes(1))) func developmentKeyIsRefusedByARosterDirectory() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(signer: .developmentKey))
   #expect(throws: SignedObjectRejection.developmentSignerNotAccepted) { try harness.verify(object) }
@@ -160,20 +160,20 @@ import Testing
 
 // MARK: - Step 2: freshness
 
-@Test func wrongFleetIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func wrongFleetIsRefused() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(fleet: Fixture.otherFleet))
   #expect(throws: SignedObjectRejection.wrongFleet) { try harness.verify(object) }
 }
 
-@Test func wrongAudienceIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func wrongAudienceIsRefused() throws {
   let harness = try VerifierHarness()
   #expect(throws: SignedObjectRejection.wrongAudience) {
     try harness.verify(try harness.sign(try Fixture.header(audience: "worker-2")))
   }
 }
 
-@Test func epochOlderThanTheHighestSeenIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func epochOlderThanTheHighestSeenIsRefused() throws {
   let harness = try VerifierHarness()
   #expect(throws: SignedObjectRejection.staleEpoch) {
     try harness.verify(try harness.sign(try Fixture.header(epoch: 4)), highestEpochSeen: 5)
@@ -182,7 +182,7 @@ import Testing
   _ = try harness.verify(try harness.sign(try Fixture.header(epoch: 6)), highestEpochSeen: 5)
 }
 
-@Test func issuedAtToleranceIsExactly120Seconds() throws {
+@Test(.timeLimit(.minutes(1))) func issuedAtToleranceIsExactly120Seconds() throws {
   let harness = try VerifierHarness()
   let now = Fixture.now
   _ = try harness.verify(try harness.sign(try Fixture.header(issuedAt: now + 120, expiresAt: now + 3600)))
@@ -191,7 +191,7 @@ import Testing
   }
 }
 
-@Test func expiryToleranceIsExactly120Seconds() throws {
+@Test(.timeLimit(.minutes(1))) func expiryToleranceIsExactly120Seconds() throws {
   let harness = try VerifierHarness()
   let now = Fixture.now
   _ = try harness.verify(try harness.sign(try Fixture.header(issuedAt: now - 3600, expiresAt: now - 120)))
@@ -201,7 +201,7 @@ import Testing
 }
 
 // Boundaries compare whole seconds: a clock half a second past the boundary is still at it.
-@Test func clockIsFlooredToWholeSecondsBeforeComparing() throws {
+@Test(.timeLimit(.minutes(1))) func clockIsFlooredToWholeSecondsBeforeComparing() throws {
   let harness = try VerifierHarness()
   harness.clock.set(TimeInterval(Fixture.now) + 0.5)
   _ = try harness.verify(
@@ -210,7 +210,7 @@ import Testing
   _ = try harness.verify(try harness.sign())
 }
 
-@Test func lifetimeAboveTheDefaultMaximumOf24HoursIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func lifetimeAboveTheDefaultMaximumOf24HoursIsRefused() throws {
   let harness = try VerifierHarness()
   #expect(VerifierPolicy.defaultMaximumLifetime == 86_400)
   _ = try harness.verify(try harness.sign(try Fixture.header(expiresAt: Fixture.now + 86_400)))
@@ -219,7 +219,7 @@ import Testing
   }
 }
 
-@Test func lifetimeMaximumIsSetPerObjectType() throws {
+@Test(.timeLimit(.minutes(1))) func lifetimeMaximumIsSetPerObjectType() throws {
   var policy = Fixture.policy()
   policy.maximumLifetimes[try ObjectType(Fixture.objectType)] = 900
   let harness = try VerifierHarness(policy: policy)
@@ -229,7 +229,7 @@ import Testing
   }
 }
 
-@Test func extremeTimestampsAreRefusedWithoutOverflow() throws {
+@Test(.timeLimit(.minutes(1))) func extremeTimestampsAreRefusedWithoutOverflow() throws {
   let harness = try VerifierHarness()
   #expect(throws: SignedObjectRejection.lifetimeTooLong) {
     try harness.verify(try harness.sign(try Fixture.header(issuedAt: .min, expiresAt: .max)))
@@ -245,7 +245,7 @@ import Testing
   }
 }
 
-@Test func replayedObjectIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func replayedObjectIsRefused() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   _ = try harness.verify(object)
@@ -253,7 +253,7 @@ import Testing
 }
 
 // docs/protocol.md design note: a mirrored ECDSA half verifies, but carries the same unique id.
-@Test func mirroredSignatureVerifiesButIsRejectedAsAReplay() throws {
+@Test(.timeLimit(.minutes(1))) func mirroredSignatureVerifiesButIsRejectedAsAReplay() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   let slot = object.signatures[0]
@@ -272,7 +272,7 @@ import Testing
   #expect(throws: SignedObjectRejection.replayed) { try harness.verify(mirrored) }
 }
 
-@Test func recombinedSignatureHalvesAreRejectedAsAReplay() throws {
+@Test(.timeLimit(.minutes(1))) func recombinedSignatureHalvesAreRejectedAsAReplay() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   let second = try harness.alice.signature(
@@ -287,7 +287,7 @@ import Testing
   }
 }
 
-@Test func sameUniqueIDWithDifferentContentIsAReplay() throws {
+@Test(.timeLimit(.minutes(1))) func sameUniqueIDWithDifferentContentIsAReplay() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header()
   let first = try SignedObject.sign(
@@ -300,7 +300,7 @@ import Testing
   #expect(throws: SignedObjectRejection.replayed) { try harness.verify(second) }
 }
 
-@Test func replayKeyIsPerSigner() throws {
+@Test(.timeLimit(.minutes(1))) func replayKeyIsPerSigner() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header()
   var bobHeader = header
@@ -310,12 +310,12 @@ import Testing
 }
 
 // Two copies verified concurrently both pass the step 2 lookup; the atomic insert must refuse the second.
-@Test func losingTheReplayInsertRaceIsAReplay() throws {
+@Test(.timeLimit(.minutes(1))) func losingTheReplayInsertRaceIsAReplay() throws {
   let harness = try VerifierHarness(replayStore: RacingReplayStore())
   #expect(throws: SignedObjectRejection.replayed) { try harness.verify(try harness.sign()) }
 }
 
-@Test func checkRecordsNothingAndCommitRecordsOnce() throws {
+@Test(.timeLimit(.minutes(1))) func checkRecordsNothingAndCommitRecordsOnce() throws {
   let harness = try VerifierHarness()
   let encoded = try harness.sign().encoded
   let verifier = harness.verifier()
@@ -329,7 +329,7 @@ import Testing
   }
 }
 
-@Test func commitThroughAnotherVerifierIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func commitThroughAnotherVerifierIsRefused() throws {
   let store = InMemoryReplayStore()
   let harness = try VerifierHarness(replayStore: store)
   let checked = try harness.verifier().check(
@@ -339,7 +339,32 @@ import Testing
   #expect(store.count == 0)
 }
 
-@Test func commitRechecksExpiryAgainstTheClock() throws {
+@Test(.timeLimit(.minutes(1))) func commitCanRecordThroughTheCallersOwnInsert() throws {
+  let store = InMemoryReplayStore()
+  let harness = try VerifierHarness(replayStore: store)
+  let verifier = harness.verifier()
+  let type = try ObjectType(Fixture.objectType)
+  let checked = try verifier.check(
+    try harness.sign().encoded, expecting: type, signers: harness.directory, highestEpochSeen: 1)
+  var recorded: [ReplayKey] = []
+  _ = try verifier.commit(checked) { key, _, _ in
+    recorded.append(key)
+    return true
+  }
+  #expect(recorded.count == 1)
+  // The verifier's own store was not used; the caller's insert decides.
+  #expect(store.count == 0)
+  #expect(throws: SignedObjectRejection.replayed) { try verifier.commit(checked) { _, _, _ in false } }
+  struct Unavailable: Error {}
+  #expect(throws: SignedObjectRejection.replayStoreUnavailable) {
+    try verifier.commit(checked) { _, _, _ in throw Unavailable() }
+  }
+  #expect(throws: SignedObjectRejection.checkedByAnotherVerifier) {
+    try harness.verifier().commit(checked) { _, _, _ in true }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func commitRechecksExpiryAgainstTheClock() throws {
   let store = InMemoryReplayStore()
   let harness = try VerifierHarness(replayStore: store)
   let verifier = harness.verifier()
@@ -357,7 +382,7 @@ import Testing
   #expect(store.count == 1)
 }
 
-@Test func commitRechecksTheSignersExpiryAgainstTheClock() throws {
+@Test(.timeLimit(.minutes(1))) func commitRechecksTheSignersExpiryAgainstTheClock() throws {
   let store = InMemoryReplayStore()
   let harness = try VerifierHarness(replayStore: store)
   harness.directory.entries[.rosterKey("alice")]?.expiresAt = Fixture.now + 10
@@ -375,13 +400,13 @@ import Testing
   #expect(store.count == 1)
 }
 
-@Test func objectsVerifiedAgainstADevelopmentDirectoryAreMarked() throws {
+@Test(.timeLimit(.minutes(1))) func objectsVerifiedAgainstADevelopmentDirectoryAreMarked() throws {
   let harness = try VerifierHarness()
   harness.directory.acceptedUnderDevelopmentKey = true
   #expect(try harness.verify(try harness.sign()).acceptedUnderDevelopmentKey)
 }
 
-@Test func objectsSignedByTheDevelopmentKeyAreMarked() throws {
+@Test(.timeLimit(.minutes(1))) func objectsSignedByTheDevelopmentKeyAreMarked() throws {
   let harness = try VerifierHarness()
   let developmentKey = try SoftwareCompositeSigningKey()
   harness.directory.entries[.developmentKey] = DirectoryEntry(
@@ -391,14 +416,14 @@ import Testing
   #expect(verified.acceptedUnderDevelopmentKey)
 }
 
-@Test func replayStoreFailureFailsClosed() throws {
+@Test(.timeLimit(.minutes(1))) func replayStoreFailureFailsClosed() throws {
   let harness = try VerifierHarness(replayStore: FailingReplayStore())
   #expect(throws: SignedObjectRejection.replayStoreUnavailable) { try harness.verify(try harness.sign()) }
 }
 
 // MARK: - Step 3: roster
 
-@Test func objectNamingANewerRosterIsReportedAsRosterStale() throws {
+@Test(.timeLimit(.minutes(1))) func objectNamingANewerRosterIsReportedAsRosterStale() throws {
   let harness = try VerifierHarness()
   let known = try harness.sign(try Fixture.header(rosterVersion: 2))
   let unknown = try harness.sign(try Fixture.header(signer: .rosterKey("carol"), rosterVersion: 2))
@@ -407,7 +432,7 @@ import Testing
 }
 
 // A rejected object must stay acceptable once the verifier catches up, so nothing is recorded early.
-@Test func rosterStaleObjectIsAcceptedAfterTheRosterCatchesUp() throws {
+@Test(.timeLimit(.minutes(1))) func rosterStaleObjectIsAcceptedAfterTheRosterCatchesUp() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(rosterVersion: 2))
   #expect(throws: SignedObjectRejection.rosterStale) { try harness.verify(object) }
@@ -415,13 +440,13 @@ import Testing
   _ = try harness.verify(object)
 }
 
-@Test func suspendedOrRevokedSignerIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func suspendedOrRevokedSignerIsRefused() throws {
   let harness = try VerifierHarness()
   harness.directory.entries[.rosterKey("alice")]?.isActive = false
   #expect(throws: SignedObjectRejection.signerNotActive) { try harness.verify(try harness.sign()) }
 }
 
-@Test func expiredSignerIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func expiredSignerIsRefused() throws {
   let harness = try VerifierHarness()
   harness.directory.entries[.rosterKey("alice")]?.expiresAt = Fixture.now
   _ = try harness.verify(try harness.sign())

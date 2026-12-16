@@ -1,0 +1,116 @@
+import Testing
+
+@testable import CerebryteQueue
+
+/// The transition table of docs/spec/job-queue.md, written out independently of the state machine.
+private let events: [(String, QueueEvent)] = [
+  ("offered", .offered), ("spec_expired", .specExpired), ("cancel", .cancel),
+  ("submitter_not_active", .submitterNotActive), ("started", .started),
+  ("offer_timed_out", .offerAbandoned(.offerTimedOut)), ("node_suspect", .offerAbandoned(.nodeSuspect)),
+  ("refused", .refused), ("result_succeeded", .result(.succeeded)), ("result_failed", .result(.failed)),
+  ("result_cancelled", .result(.cancelled)),
+  ("result_infrastructure_failure", .result(.infrastructureFailure)),
+  ("node_lost", .nodeLost), ("started_by_heartbeat", .startedByHeartbeat),
+  ("late_succeeded", .lateResult(.succeeded)), ("late_failed", .lateResult(.failed)),
+  ("late_cancelled", .lateResult(.cancelled)),
+  ("late_infrastructure_failure", .lateResult(.infrastructureFailure)),
+  ("late_refused", .lateResult(.refused)),
+]
+
+/// "state event" -> "to reason" for an idempotent job whose retry is allowed; absent pairs do not apply.
+private let table: [String: String] = [
+  "queued offered": "assigned offered",
+  "queued spec_expired": "expired spec_expired",
+  "queued cancel": "cancelled cancelled_by_submitter",
+  "queued submitter_not_active": "cancelled submitter_not_active",
+  "assigned spec_expired": "expired spec_expired",
+  "assigned cancel": "cancelled cancelled_by_submitter",
+  "assigned started": "running started",
+  "assigned started_by_heartbeat": "running started_by_heartbeat",
+  "assigned offer_timed_out": "queued offer_timed_out",
+  "assigned node_suspect": "queued node_suspect",
+  "assigned refused": "queued refused_by_worker",
+  "running cancel": "cancel_requested cancel_requested",
+  "running result_succeeded": "succeeded succeeded",
+  "running result_failed": "failed job_failed",
+  "running result_cancelled": "cancelled cancelled_by_worker",
+  "running result_infrastructure_failure": "queued infrastructure_failure",
+  "running node_lost": "queued node_lost",
+  "cancel_requested result_succeeded": "succeeded succeeded",
+  "cancel_requested result_failed": "failed job_failed",
+  "cancel_requested result_cancelled": "cancelled cancelled_by_submitter",
+  "cancel_requested result_infrastructure_failure": "cancelled infrastructure_failure",
+  "cancel_requested node_lost": "cancelled node_lost",
+  "outcome_unknown late_succeeded": "succeeded late_result",
+  "outcome_unknown late_failed": "failed late_result",
+  "outcome_unknown late_cancelled": "cancelled late_result",
+]
+
+@Test(.timeLimit(.minutes(1))) func everyStateAndEventPairMatchesTheTable() {
+  for state in JobState.allCases {
+    for (name, event) in events {
+      let next = transition(from: state, on: event, retrySafety: .idempotent, retry: .allowed)
+      let actual = next.map { "\($0.to.rawValue) \($0.reason.rawValue)" }
+      #expect(actual == table["\(state.rawValue) \(name)"], "\(state.rawValue) on \(name)")
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func terminalStatesAcceptNoEventAndOutcomeUnknownOnlyALateResult() {
+  for state in JobState.allCases where state.isTerminal || state == .outcomeUnknown {
+    for (name, event) in events where state.isTerminal || !name.hasPrefix("late_") {
+      #expect(transition(from: state, on: event, retrySafety: .idempotent, retry: .allowed) == nil)
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func onlyInfrastructureCausesCountAsRetries() {
+  for state in JobState.allCases {
+    for (_, event) in events {
+      guard let next = transition(from: state, on: event, retrySafety: .idempotent, retry: .allowed),
+        next.countsAsRetry
+      else { continue }
+      #expect(state == .running)
+      #expect(event == .nodeLost || event == .result(.infrastructureFailure))
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [QueueEvent.result(.infrastructureFailure), .nodeLost])
+func infrastructureFailuresFollowRetrySafety(event: QueueEvent) {
+  let cause: TransitionReason = event == .nodeLost ? .nodeLost : .infrastructureFailure
+  #expect(
+    transition(from: .running, on: event, retrySafety: .sideEffects, retry: .allowed)
+      == Transition(to: .outcomeUnknown, reason: cause))
+  for safety in [RetrySafety.idempotent, .checkpointed] {
+    #expect(
+      transition(from: .running, on: event, retrySafety: safety, retry: .allowed)
+        == Transition(to: .queued, reason: cause, countsAsRetry: true))
+    #expect(
+      transition(from: .running, on: event, retrySafety: safety, retry: .exhausted)
+        == Transition(to: .failed, reason: .retriesExhausted))
+    #expect(
+      transition(from: .running, on: event, retrySafety: safety, retry: .expiresFirst)
+        == Transition(to: .failed, reason: .expiredBeforeRetry))
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func cancellingARunningSideEffectsJobLeavesItsOutcomeUnknown() {
+  for event in [QueueEvent.result(.cancelled), .result(.infrastructureFailure), .nodeLost] {
+    #expect(
+      transition(from: .cancelRequested, on: event, retrySafety: .sideEffects, retry: .allowed)?.to
+        == .outcomeUnknown)
+  }
+  #expect(
+    transition(from: .running, on: .result(.cancelled), retrySafety: .sideEffects, retry: .allowed)?.to
+      == .outcomeUnknown)
+  #expect(
+    transition(from: .cancelRequested, on: .result(.succeeded), retrySafety: .sideEffects, retry: .allowed)?
+      .to == .succeeded)
+}
+
+@Test(.timeLimit(.minutes(1))) func refusedIsNeverAResultAfterStart() {
+  for state in JobState.allCases {
+    #expect(transition(from: state, on: .result(.refused), retrySafety: .idempotent, retry: .allowed) == nil)
+  }
+}

@@ -1,0 +1,119 @@
+import Foundation
+
+/// A job as the queue reports it. Advisory: verifiers trust signed objects, not this.
+public struct JobRecord: Equatable, Sendable {
+  /// Lowercase hex SHA-256 content hash of the job-spec object.
+  public let jobID: String
+  public let state: JobState
+  public let stateReason: TransitionReason
+  /// Roster id of the job spec's signer.
+  public let submitter: String
+  public let jobClass: String
+  public let band: Band
+  public let nodeLabels: [String]
+  public let resources: Resources
+  public let retrySafety: RetrySafety
+  public let maxRuntimeSeconds: Int64
+  public let issuedAt: Int64
+  public let expiresAt: Int64
+  public let submittedAt: Int64
+  public let notBefore: Int64
+  public let infrastructureRetries: Int64
+  public let attempts: [AttemptRecord]
+  public let history: [JobHistoryEntry]
+  /// The worker-signed `attempt-result` of the latest attempt that has one, exact bytes.
+  public let resultObject: Data?
+}
+
+public struct AttemptRecord: Equatable, Sendable {
+  public let number: Int64
+  public let nodeID: String
+  public let state: AttemptState
+  public let offeredAt: Int64
+  public let offerExpiresAt: Int64
+  public let startedAt: Int64?
+  public let endedAt: Int64?
+  public let endReason: TransitionReason?
+}
+
+/// One entry of a job's append-only decision log.
+public struct JobHistoryEntry: Equatable, Sendable {
+  public let sequence: Int64
+  public let at: Int64
+  public let fromState: JobState?
+  public let toState: JobState
+  public let attempt: Int64?
+  public let nodeID: String?
+  public let reason: TransitionReason
+}
+
+public enum SubmitOutcome: Equatable, Sendable {
+  case created(JobRecord)
+  /// The same job spec was already queued; resubmitting it changes nothing.
+  case existing(JobRecord)
+}
+
+/// An attempt offered to the claiming node. The worker verifies `jobSpec` and acknowledges with
+/// `startAttempt` before running anything.
+public struct Offer: Equatable, Sendable {
+  public let jobID: String
+  public let attempt: Int64
+  /// The signed job spec, exact bytes.
+  public let jobSpec: Data
+  public let offerExpiresAt: Int64
+}
+
+public enum ClaimOutcome: Equatable, Sendable {
+  case offer(Offer)
+  /// Nothing fit within the wait.
+  case noWork
+}
+
+public enum StopReason: String, Sendable, CaseIterable {
+  /// A newer attempt of the job exists, or the job is terminal.
+  case superseded
+  case notAssignedToNode = "not_assigned_to_node"
+  case unknownAttempt = "unknown_attempt"
+  /// The submitter cancelled the job; the signed cancel is attached for the worker to verify.
+  case cancelled
+}
+
+/// An attempt a heartbeat listed that its node must stop.
+public struct StopInstruction: Equatable, Sendable {
+  public let jobID: String
+  public let attempt: Int64
+  public let reason: StopReason
+  public let cancelObject: Data?
+}
+
+public struct JobPage: Equatable, Sendable {
+  public let jobs: [JobRecord]
+  /// Opaque; present when more jobs follow.
+  public let nextCursor: String?
+}
+
+extension Data {
+  var lowercaseHex: String { map { String(format: "%02x", $0) }.joined() }
+
+  /// Exactly `count` bytes of lowercase hex, or nil.
+  init?(lowercaseHex text: String, count: Int) {
+    let digits = Array(text.utf8)
+    guard digits.count == count * 2 else { return nil }
+    var bytes = Data(capacity: count)
+    for index in stride(from: 0, to: digits.count, by: 2) {
+      guard let high = Self.nibble(digits[index]), let low = Self.nibble(digits[index + 1]) else {
+        return nil
+      }
+      bytes.append(high << 4 | low)
+    }
+    self = bytes
+  }
+
+  private static func nibble(_ digit: UInt8) -> UInt8? {
+    switch digit {
+    case UInt8(ascii: "0")...UInt8(ascii: "9"): digit - UInt8(ascii: "0")
+    case UInt8(ascii: "a")...UInt8(ascii: "f"): digit - UInt8(ascii: "a") + 10
+    default: nil
+    }
+  }
+}

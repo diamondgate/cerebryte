@@ -2,7 +2,7 @@
 
 How to get from nothing to a built and tested checkout of the engine. For standing up a fleet, continue with [Deployment](deployment.md).
 
-Status: the engine is at its first milestone (M0). What exists today builds, tests and runs a coordinator with a health endpoint; this page grows with each milestone.
+Status: the engine is at its first milestone (M0). What exists today builds, tests and runs a coordinator with its job queue and API; it cannot load a roster yet, so its job endpoints answer `roster_unavailable`. This page grows with each milestone.
 
 ## Prerequisites
 
@@ -14,6 +14,7 @@ Status: the engine is at its first milestone (M0). What exists today builds, tes
 | git | any recent | Clone and contribute. |
 | [gitleaks](https://github.com/gitleaks/gitleaks) | 8.30.1 (CI) | Pre-commit secret scanning; installed by `scripts/setup-dev.sh` via Homebrew. |
 | [Homebrew](https://brew.sh) | optional | Used by `scripts/setup-dev.sh` to install gitleaks. |
+| SQLite | 3.37 or later | The coordinator's queue. macOS ships it; nothing to install. |
 
 `swift-format` ships with the toolchain (`swift format`).
 
@@ -24,7 +25,13 @@ sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 sudo xcodebuild -license accept
 ```
 
-Linux (optional): the portable targets (`CerebryteCore`, `CerebryteProtocol`, `CerebryteAPI`) also build and test on Linux with Swift 6.2+, for example in the `swift:6.2-noble` container image. `CerebryteProtocol`'s signatures use [swift-crypto](https://github.com/apple/swift-crypto) 5.2.0 or later, which SwiftPM fetches: it is CryptoKit on macOS and vendored BoringSSL on Linux, so no system crypto packages are needed.
+Linux (optional): the portable targets (`CerebryteCore`, `CerebryteProtocol`, `CerebryteAPI`, `CerebryteStorage`, `CerebryteQueue`, `CerebryteCoordinator`) also build and test on Linux with Swift 6.2+, for example in the `swift:6.2-noble` container image. They need the SQLite development package (SQLite 3.37 or later):
+
+```sh
+apt-get install libsqlite3-dev     # Debian and Ubuntu
+```
+
+`CerebryteProtocol`'s signatures use [swift-crypto](https://github.com/apple/swift-crypto) 5.2.0 or later, which SwiftPM fetches: it is CryptoKit on macOS and vendored BoringSSL on Linux, so no system crypto packages are needed.
 
 ## Clone and build
 
@@ -46,21 +53,31 @@ The first build downloads Swift package dependencies (pinned in `Package.resolve
 
 ## Run the coordinator
 
+The coordinator keeps its queue in a state directory you create, owned by you and closed to everyone else:
+
 ```sh
-swift run cerebryte-coordinator            # listens on 127.0.0.1:23732 (CEREB on a phone keypad)
+mkdir -m 700 "$HOME/cerebryte-state"
+swift run cerebryte-coordinator --state-dir "$HOME/cerebryte-state"   # listens on 127.0.0.1:23732 (CEREB on a phone keypad)
 curl http://127.0.0.1:23732/health          # returns {"status": "ok", "version": "0.1.0-dev"}
 ```
 
-The coordinator listens on the loopback address by default. Use `--host` and `--port` to change that.
+The coordinator listens on the loopback address by default. Use `--host` and `--port` to change that. The state directory's rules, and restoring from a snapshot, are in [Operations](operations.md#coordinator-state).
+
+The job API is described by `Sources/CerebryteAPI/openapi.yaml` and specified in [the job queue](spec/job-queue.md). Until roster loading lands, every job endpoint answers HTTP 503 `roster_unavailable`; the tests exercise it with a generated throwaway fleet.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `Sources/CerebryteCore` | Shared types; later the queue and scheduler. Linux-portable. |
+| `Sources/CerebryteCore` | Shared types. Linux-portable. |
 | `Sources/CerebryteProtocol` | Signed objects, envelope and roster. Linux-portable. |
 | `Sources/CerebryteAPI` | The OpenAPI spec (source of truth) and generated types, server stubs and client. Linux-portable. |
-| `Sources/CerebryteCoordinator`, `Sources/cerebryte-coordinator` | Coordinator library and executable. macOS only. |
+| `Sources/CSQLite` | Module map for the system SQLite library. |
+| `Sources/CerebryteStorage` | SQLite wrapper, migrations, snapshots and the persistent replay store. Linux-portable. |
+| `Sources/CerebryteQueue` | The job queue: state machine, placement, fencing. Linux-portable. |
+| `Sources/CerebryteCoordinator` | Coordinator API handlers and server. Linux-portable. |
+| `Sources/cerebryte-coordinator` | Coordinator executable. macOS only. |
+| `Sources/CerebryteTestSupport` | Throwaway test fleets, clocks and fixtures, for tests only. |
 | `Sources/CerebryteWorker`, `Sources/cerebryte-worker` | Worker agent library and executable. macOS only. |
 | `Sources/cerebryte` | The `cerebryte` CLI. macOS only. |
 | `Tests/` | Swift Testing suites, one per target. |

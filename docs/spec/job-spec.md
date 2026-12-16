@@ -1,0 +1,108 @@
+# Job objects
+
+Status: implemented in `CerebryteQueue` (`Bodies.swift`), with the coordinator API in [`openapi.yaml`](../../Sources/CerebryteAPI/openapi.yaml). Workers do not consume these objects yet.
+
+The bodies of the signed objects that make up the job protocol: the submitter's job spec and cancel, and the node's claim, start, heartbeat and result. Each is the body of a signed object ([signed-object.md](signed-object.md)), sent to the coordinator as the exact bytes with media type `application/vnd.cerebryte.signed-object`. How the coordinator acts on them is in [job-queue.md](job-queue.md).
+
+## Encoding
+
+Every body is I-JSON, under the same rules as the roster body ([roster.md](roster.md)): UTF-8, no byte-order mark, no duplicate member names (`duplicate_member_name`), ASCII member names (`non_ascii_member_name`), integers only, with no fraction or exponent (`non_integer_number`). Unknown fields are refused (`unknown_field`), and anything else that does not decode is `malformed_body`. Optional fields are omitted when absent, never `null`.
+
+A body that decodes but breaks a rule on this page is refused as `invalid_body`, with a detail naming the field. Integers are between 0 and 2^53 − 1 unless stated otherwise. Labels, classes and reasons are tokens ([signed-object.md](signed-object.md#conventions)).
+
+## Object types
+
+| Object type | Signed by | Audience | Longest lifetime | Body limit |
+|---|---|---|---|---|
+| `job-spec` | operator device, client device or agent | `workers` | 86 400 s | 1 MiB |
+| `job-cancel` | operator device, client device or agent | `workers` | 300 s | 64 KiB |
+| `job-claim` | node | `coordinator` | 120 s | 64 KiB |
+| `attempt-start` | node | `coordinator` | 120 s | 64 KiB |
+| `heartbeat` | node | `coordinator` | 120 s | 64 KiB |
+| `attempt-result` | node | `coordinator` | 600 s | 64 KiB |
+
+The lifetime is the header's expiry less its issue time; a longer one is `lifetime_too_long`. Body limits are on the whole signed object as sent; a larger one is refused with HTTP 413 `body_too_large` before it is parsed. Job specs and cancels are addressed to `workers` because the worker that runs the job verifies the same bytes again; the coordinator only passes them on.
+
+Another identity kind signing an object is `wrong_identity_kind`.
+
+## `job-spec`
+
+```json
+{
+  "schedule": {
+    "job_class": "build",
+    "band": "batch",
+    "node_labels": ["macos"],
+    "resources": { "memory_bytes": 1073741824, "cpu_millis": 4000, "gpus": 0, "macos_vm_slots": 0 },
+    "retry_safety": "idempotent",
+    "max_runtime_seconds": 600
+  },
+  "payload": "<base64>"
+}
+```
+
+| Field | Type | Rule |
+|---|---|---|
+| `schedule` | object | What the coordinator schedules on. |
+| `schedule.job_class` | token | Required. |
+| `schedule.band` | `urgent`, `interactive`, `ci`, `batch`, `background` | Optional, default `batch`. `urgent` is refused for every submitter until job classes carry their bands; agents may use only `batch` and `background`. Both are `band_not_allowed`. |
+| `schedule.node_labels` | array of tokens | Optional. Every label must be one of the node's roster labels. Duplicates are ignored. |
+| `schedule.resources.memory_bytes` | integer | Required, more than 0. |
+| `schedule.resources.cpu_millis` | integer | Optional, default 0. Recorded, not yet used for placement. |
+| `schedule.resources.gpus` | integer | Optional, default 0; at most 1. |
+| `schedule.resources.macos_vm_slots` | integer | Optional, default 0; at most 2. |
+| `schedule.retry_safety` | `idempotent`, `side_effects`, `checkpointed` | Required. See [failure-and-retries.md](../failure-and-retries.md). |
+| `schedule.max_runtime_seconds` | integer | Required, more than 0. Enforced by the worker. |
+| `payload` | base64 string | Required. What the worker runs; the coordinator never reads it. |
+
+The job id is the lowercase hex of the object's content hash ([signed-object.md](signed-object.md#identity-replay-and-hashing)): it commits to the header and body, never to the signatures, so a re-signed or mirrored copy of the same object is the same job.
+
+## `job-cancel`
+
+```json
+{ "job_id": "<64 lowercase hex digits>" }
+```
+
+The job id must equal the one in the request path (`path_body_mismatch`). Only the job's submitter may cancel it.
+
+## `job-claim`
+
+```json
+{ "wait_seconds": 25 }
+```
+
+`wait_seconds` is 0 to 25: how long the coordinator may hold the request open waiting for work.
+
+## `attempt-start`
+
+```json
+{ "job_id": "<64 lowercase hex digits>", "attempt": 1 }
+```
+
+Both must equal the request path (`path_body_mismatch`). Attempt numbers start at 1.
+
+## `heartbeat`
+
+```json
+{
+  "capacity": { "memory_bytes": 17179869184, "cpu_millis": 8000, "gpus": 1, "macos_vm_slots": 2 },
+  "running": [{ "job_id": "<64 lowercase hex digits>", "attempt": 1 }]
+}
+```
+
+`capacity` is what the node detects it can allocate to jobs, all four fields required; `gpus` is at most 1 and `macos_vm_slots` at most 2. `running` lists every attempt the node has started and not yet reported; it may be empty, and lists at most 256 distinct attempts (duplicates are ignored). Listing an offer that still stands counts as starting it ([job-queue.md](job-queue.md#offer-then-start)).
+
+## `attempt-result`
+
+```json
+{ "job_id": "<64 lowercase hex digits>", "attempt": 1, "outcome": "succeeded", "exit_code": 0 }
+```
+
+| Field | Type | Rule |
+|---|---|---|
+| `job_id`, `attempt` | | Must equal the request path. |
+| `outcome` | `succeeded`, `failed`, `cancelled`, `refused`, `infrastructure_failure` | `refused` only for an attempt not yet started; every other outcome only for a running one, or `succeeded`, `failed` or `cancelled` as the late result of a lost attempt of an `outcome_unknown` job (`outcome_not_allowed`). |
+| `exit_code` | integer | Optional. May be negative; magnitude at most 2^53 − 1. |
+| `reason` | token | Optional, free-form for the operator, for example why a job was refused. |
+
+The coordinator stores the whole signed result and returns it with the job, so a client can verify the worker's signature itself.

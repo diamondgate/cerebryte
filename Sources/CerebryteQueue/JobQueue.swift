@@ -1,0 +1,771 @@
+import CerebryteProtocol
+import CerebryteStorage
+import Foundation
+
+/// The coordinator's job queue (docs/spec/job-queue.md).
+///
+/// Signed requests are checked outside the actor, where signature verification costs nothing to other
+/// requests. Inside it, each decision runs without suspending: admission checks, then one database
+/// transaction that records the object against replay and makes the change. A request whose change fails is
+/// not spent; the client may send it again.
+public actor JobQueue {
+  static let submitterKinds: Set<IdentityKind> = [.operatorDevice, .clientDevice, .agent]
+
+  public nonisolated let policy: QueuePolicy
+  private let database: Database
+  private let gate: RequestGate
+  private let clock: any WallClock
+  private let sleeper: any Clock<Duration>
+  /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
+  /// lost at restart.
+  private let startedAt: Int64
+  private var waiters: [UUID: Waiter] = [:]
+  private var arrivals: UInt64 = 0
+
+  /// A claim waiting for work: woken when work may fit, expired when its wait ends or a newer claim from its
+  /// node replaces it.
+  private struct Waiter {
+    let node: String
+    let arrival: UInt64
+    var expired = false
+    var continuation: CheckedContinuation<Void, Never>?
+  }
+
+  /// - Parameters:
+  ///   - database: the coordinator database (``CoordinatorDatabase``); it also holds the replay store.
+  ///   - clock: wall time for timestamps and signed-object checks.
+  ///   - sleeper: times claim waits.
+  public init(
+    database: Database, roster: RosterHolder, clock: any WallClock, sleeper: any Clock<Duration>,
+    policy: QueuePolicy = QueuePolicy()
+  ) {
+    self.database = database
+    self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
+    self.clock = clock
+    self.sleeper = sleeper
+    self.policy = policy
+    self.startedAt = wholeSeconds(clock.now())
+  }
+
+  private var now: Int64 { wholeSeconds(clock.now()) }
+
+  // MARK: Submit
+
+  /// Queues a signed `job-spec`, or returns the job it already queued.
+  public nonisolated func submit(_ encoded: Data) async throws(QueueRejection) -> SubmitOutcome {
+    let request = try gate.check(encoded, as: .jobSpec, from: Self.submitterKinds, body: JobSpecBody.self)
+    let schedule = try request.body.validated()
+    // Agents may only lower their priority below the class default (docs/scheduling.md).
+    if request.signer.kind == .agent, ![.batch, .background].contains(schedule.band) {
+      throw .bandNotAllowed
+    }
+    return try await submit(request, schedule: schedule)
+  }
+
+  private func submit(
+    _ request: CheckedRequest<JobSpecBody>, schedule: ValidSchedule
+  ) throws(QueueRejection) -> SubmitOutcome {
+    let submitter = request.signer.id
+    let header = request.object.header
+    if request.isRepeat { return try existingJob(request) }
+    if request.signer.kind != .operatorDevice {
+      let queued = try read { try $0.queuedJobCount(submitter: submitter) }
+      if queued >= policy.queuedLimit {
+        // An object already queued is answered with its job even at the limit, replay record or not.
+        if try read({ try $0.job(submitter: submitter, uniqueID: header.uniqueID.bytes) }) != nil {
+          return try existingJob(request)
+        }
+        throw .quotaExceeded
+      }
+    }
+    let now = self.now
+    let outcome = try accept(request) { connection, verified -> SubmitOutcome in
+      // Reached only when the first object's replay record is gone (lapsed, or lost to a restore).
+      if let existing = try connection.job(submitter: submitter, uniqueID: header.uniqueID.bytes) {
+        guard existing.id == request.contentHash else { throw QueueRejection.conflictingResubmission }
+        return .existing(try record(existing, in: connection))
+      }
+      let job = JobRow(
+        id: request.contentHash, submitter: submitter, uniqueID: header.uniqueID.bytes, spec: request.encoded,
+        schedule: schedule, issuedAt: header.issuedAt, expiresAt: header.expiresAt, submittedAt: now,
+        notBefore: now, state: .queued,
+        stateReason: verified.acceptedUnderDevelopmentKey ? .submittedUnderDevelopmentKey : .submitted,
+        infrastructureRetries: 0, cancelObject: nil, rosterVersion: request.trust.roster.rosterVersion)
+      try connection.insertJob(job)
+      try connection.appendEvent(
+        job: job.id, at: now, from: nil, to: .queued, attempt: nil, node: nil, reason: job.stateReason)
+      return .created(try record(job, in: connection))
+    }
+    guard let outcome else { return try existingJob(request) }
+    wakeWaiters()
+    return outcome
+  }
+
+  /// A repeat of a submitted object: the same content is the same job; other content under the same signer
+  /// and unique id is a conflict.
+  private func existingJob(_ request: CheckedRequest<JobSpecBody>) throws(QueueRejection) -> SubmitOutcome {
+    try read { connection in
+      guard
+        let job = try connection.job(
+          submitter: request.signer.id, uniqueID: request.object.header.uniqueID.bytes)
+      else { throw QueueRejection.object(.replayed) }
+      guard job.id == request.contentHash else { throw QueueRejection.conflictingResubmission }
+      return .existing(try record(job, in: connection))
+    }
+  }
+
+  // MARK: Cancel
+
+  /// Cancels the submitter's own job: at once when not started, through its worker when running.
+  public nonisolated func cancel(_ encoded: Data, jobID: String) async throws(QueueRejection) -> JobRecord {
+    let request = try gate.check(encoded, as: .jobCancel, from: Self.submitterKinds, body: CancelBody.self)
+    guard request.body.jobID == jobID else { throw .pathBodyMismatch }
+    return try await cancel(request)
+  }
+
+  private func cancel(_ request: CheckedRequest<CancelBody>) throws(QueueRejection) -> JobRecord {
+    let job = try ownJob(request.body.jobID, submitter: request.signer.id)
+    if request.isRepeat { return try repeatedCancel(request, of: job) }
+    if job.state == .cancelled || job.state == .cancelRequested {
+      return try read { try record(job, in: $0) }
+    }
+    guard !job.state.isTerminal, job.state != .outcomeUnknown else { throw .alreadyTerminal }
+    let now = self.now
+    let cancelled = try accept(request) { connection, _ in
+      var job = job
+      job.cancelObject = request.encoded
+      var attemptNumber: Int64?
+      var node: String?
+      if var live = try connection.liveAttempt(of: job.id) {
+        attemptNumber = live.number
+        node = live.nodeID
+        if live.state == .offered {
+          try end(&live, as: .cancelled, reason: .cancelledBySubmitter, at: now, in: connection)
+        }
+      }
+      try applyExpected(.cancel, to: &job, attempt: attemptNumber, node: node, at: now, in: connection)
+      return try record(job, in: connection)
+    }
+    guard let cancelled else { return try repeatedCancel(request, of: job) }
+    // A cancelled offer frees its node's capacity and its submitter's live-attempt slot.
+    wakeWaiters()
+    return cancelled
+  }
+
+  private func repeatedCancel(
+    _ request: CheckedRequest<CancelBody>, of job: JobRow
+  ) throws(QueueRejection) -> JobRecord {
+    let sameObject =
+      job.cancelObject.flatMap { try? SignedObject(parsing: $0).contentHash } == request.contentHash
+    guard sameObject || job.state == .cancelled || job.state == .cancelRequested else {
+      throw .object(.replayed)
+    }
+    return try read { try record(job, in: $0) }
+  }
+
+  // MARK: Claim
+
+  /// Offers the claiming node the next job that fits it, waiting up to the claim's `wait_seconds` for one.
+  public nonisolated func claim(_ encoded: Data) async throws(QueueRejection) -> ClaimOutcome {
+    let request = try gate.check(encoded, as: .jobClaim, from: [.node], body: ClaimBody.self)
+    guard (0...policy.maximumClaimWait).contains(request.body.waitSeconds) else {
+      throw .invalidBody("wait_seconds must be 0 to \(policy.maximumClaimWait)")
+    }
+    return try await claim(request)
+  }
+
+  private func claim(_ request: CheckedRequest<ClaimBody>) async throws(QueueRejection) -> ClaimOutcome {
+    let node = request.signer.id
+    let claimID = request.object.header.uniqueID.bytes
+    if request.isRepeat { return try repeatedClaim(node: node, claimID: claimID) }
+    guard try read({ try $0.node(node) })?.liveness == .alive else { throw .heartbeatRequired }
+    guard try accept(request, { _, _ in true }) != nil else {
+      return try repeatedClaim(node: node, claimID: claimID)
+    }
+    let wait = request.body.waitSeconds
+    if wait == 0 { return try offer(to: node, claimID: claimID).map { .offer($0) } ?? .noWork }
+
+    let waiter = UUID()
+    arrivals += 1
+    waiters[waiter] = Waiter(node: node, arrival: arrivals)
+    replaceOlderClaims(of: node)
+    let timer = Task { [sleeper] in
+      guard (try? await sleeper.sleep(for: .seconds(wait))) != nil else { return }
+      self.expire(waiter)
+    }
+    defer {
+      timer.cancel()
+      waiters[waiter] = nil
+    }
+    while !Task.isCancelled {
+      if let offer = try offer(to: node, claimID: claimID) { return .offer(offer) }
+      guard waiters[waiter]?.expired == false else { break }
+      await suspend(waiter)
+    }
+    return .noWork
+  }
+
+  /// Keeps the node's newest waiting claims, up to its limit; older ones end with no work.
+  private func replaceOlderClaims(of node: String) {
+    let waiting = waiters.filter { $0.value.node == node && !$0.value.expired }
+      .sorted { $0.value.arrival > $1.value.arrival }
+    for (id, _) in waiting.dropFirst(Int(policy.waitingClaimsPerNode)) { expire(id) }
+  }
+
+  /// A repeated claim gets the offer it already produced, while that offer stands.
+  private func repeatedClaim(node: String, claimID: Data) throws(QueueRejection) -> ClaimOutcome {
+    try read { connection in
+      guard let attempt = try connection.attempt(node: node, claimUniqueID: claimID),
+        attempt.state == .offered,
+        let job = try connection.job(attempt.jobID)
+      else { throw QueueRejection.object(.replayed) }
+      return .offer(
+        Offer(
+          jobID: job.id.lowercaseHex, attempt: attempt.number, jobSpec: job.spec,
+          offerExpiresAt: attempt.offerExpiresAt))
+    }
+  }
+
+  /// Placement against the roster current now, never the one a waiting claim arrived under.
+  private func offer(to node: String, claimID: Data) throws(QueueRejection) -> Offer? {
+    let now = self.now
+    guard let roster = gate.roster.current?.roster, Self.isActive(node, in: roster, at: now),
+      let identity = roster.document.identities.first(where: { $0.id == node })
+    else { return nil }
+    return try write { connection in
+      guard let nodeRow = try connection.node(node), nodeRow.liveness == .alive,
+        try connection.unstartedOffers(on: node) < policy.unstartedOffersPerNode
+      else { return nil }
+      var candidates: [JobRow] = []
+      for var job in try connection.dispatchableJobs(at: now) where job.expiresAt >= now {
+        if Self.isActive(job.submitter, in: roster, at: now) {
+          candidates.append(job)
+        } else if roster.rosterVersion >= job.rosterVersion {
+          // Suspension drops the submitter's queued jobs (docs/permissions.md); a roster older than the one
+          // the job was accepted under never does.
+          try applyExpected(.submitterNotActive, to: &job, attempt: nil, node: nil, at: now, in: connection)
+        }
+      }
+      let inUse = try connection.resourcesInUse(on: node)
+      let capacity = nodeRow.capacity
+      let placementNode = PlacementNode(
+        labels: Set(identity.labels),
+        free: Resources(
+          memoryBytes: capacity.memoryBytes - inUse.memoryBytes,
+          cpuMillis: capacity.cpuMillis - inUse.cpuMillis,
+          gpus: capacity.gpus - inUse.gpus, macosVMSlots: capacity.macosVMSlots - inUse.macosVMSlots),
+        excluded: try connection.jobsExcluded(
+          for: node, abandonedThreshold: policy.abandonedOffersBeforeExclusion))
+      let identities = Dictionary(
+        roster.document.identities.map { ($0.id, $0.kind) }, uniquingKeysWith: { first, _ in first })
+      let limits = PlacementLimits(
+        liveAttempts: try connection.liveAttemptCounts(),
+        limited: Set(candidates.map(\.submitter).filter { identities[$0] != .operatorDevice }),
+        liveAttemptLimit: Int(policy.liveAttemptLimit))
+      guard var job = place(candidates, on: placementNode, limits: limits) else { return nil }
+      let attempt = AttemptRow(
+        jobID: job.id, number: try connection.nextAttemptNumber(of: job.id), nodeID: node,
+        claimUniqueID: claimID, state: .offered, offeredAt: now, offerExpiresAt: now + policy.offerTimeout,
+        startedAt: nil, endedAt: nil, endReason: nil, resultObject: nil)
+      try connection.insertAttempt(attempt)
+      try applyExpected(.offered, to: &job, attempt: attempt.number, node: node, at: now, in: connection)
+      return Offer(
+        jobID: job.id.lowercaseHex, attempt: attempt.number, jobSpec: job.spec,
+        offerExpiresAt: attempt.offerExpiresAt)
+    }
+  }
+
+  private static func isActive(_ id: String, in roster: VerifiedRoster, at now: Int64) -> Bool {
+    guard let entry = roster.entry(for: .rosterKey(id)), entry.isActive else { return false }
+    return entry.expiresAt.map { now <= $0 } ?? true
+  }
+
+  private func suspend(_ id: UUID) async {
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        if Task.isCancelled || waiters[id]?.expired != false {
+          continuation.resume()
+        } else {
+          waiters[id]?.continuation = continuation
+        }
+      }
+    } onCancel: {
+      Task { await self.expire(id) }
+    }
+  }
+
+  private func expire(_ id: UUID) {
+    waiters[id]?.expired = true
+    resume(id)
+  }
+
+  private func resume(_ id: UUID) {
+    let continuation = waiters[id]?.continuation
+    waiters[id]?.continuation = nil
+    continuation?.resume()
+  }
+
+  /// Claims currently waiting for work.
+  var waitingClaims: Int { waiters.values.filter { $0.continuation != nil }.count }
+
+  /// Wakes every waiting claim to look again: work was queued or capacity freed.
+  private func wakeWaiters() {
+    for id in waiters.keys { resume(id) }
+  }
+
+  // MARK: Start
+
+  /// Acknowledges an offer: the node starts the job only after this succeeds.
+  public nonisolated func start(
+    _ encoded: Data, jobID: String, attempt: Int64
+  ) async throws(QueueRejection) -> JobRecord {
+    let request = try gate.check(encoded, as: .attemptStart, from: [.node], body: AttemptReference.self)
+    guard request.body == AttemptReference(jobID: jobID, attempt: attempt) else { throw .pathBodyMismatch }
+    return try await start(request)
+  }
+
+  private func start(_ request: CheckedRequest<AttemptReference>) throws(QueueRejection) -> JobRecord {
+    let (job, attempt) = try nodeAttempt(request.body, node: request.signer.id)
+    if attempt.state == .running { return try read { try record(job, in: $0) } }
+    guard !request.isRepeat else { throw .object(.replayed) }
+    guard attempt.state == .offered else { throw .staleAttempt }
+    let now = self.now
+    if now > job.expiresAt {
+      try write { connection in
+        var job = job
+        var attempt = attempt
+        try end(&attempt, as: .abandoned, reason: .specExpired, at: now, in: connection)
+        try applyExpected(
+          .specExpired, to: &job, attempt: attempt.number, node: attempt.nodeID, at: now, in: connection)
+      }
+      wakeWaiters()
+      throw .jobExpired
+    }
+    if now > attempt.offerExpiresAt {
+      try abandon(attempt, of: job, reason: .offerTimedOut, at: now)
+      throw .offerExpired
+    }
+    let started = try accept(request) { connection, _ in
+      var job = job
+      var attempt = attempt
+      attempt.state = .running
+      attempt.startedAt = now
+      try connection.updateAttempt(attempt)
+      try applyExpected(
+        .started, to: &job, attempt: attempt.number, node: attempt.nodeID, at: now, in: connection)
+      return try record(job, in: connection)
+    }
+    guard let started else { throw .object(.replayed) }
+    // The node holds one unstarted offer fewer.
+    wakeWaiters()
+    return started
+  }
+
+  private func abandon(
+    _ attempt: AttemptRow, of job: JobRow, reason: TransitionReason, at now: Int64
+  ) throws(QueueRejection) {
+    try write { connection in
+      var job = job
+      var attempt = attempt
+      try end(&attempt, as: .abandoned, reason: reason, at: now, in: connection)
+      try applyExpected(
+        .offerAbandoned(reason), to: &job, attempt: attempt.number, node: attempt.nodeID, at: now,
+        in: connection)
+    }
+    wakeWaiters()
+  }
+
+  // MARK: Result
+
+  /// Records how an attempt ended, as its node reports it.
+  public nonisolated func report(
+    _ encoded: Data, jobID: String, attempt: Int64
+  ) async throws(QueueRejection) -> JobRecord {
+    let request = try gate.check(encoded, as: .attemptResult, from: [.node], body: ResultBody.self)
+    try request.body.validated()
+    guard request.body.jobID == jobID, request.body.attempt == attempt else { throw .pathBodyMismatch }
+    return try await report(request)
+  }
+
+  private func report(_ request: CheckedRequest<ResultBody>) throws(QueueRejection) -> JobRecord {
+    let reference = AttemptReference(jobID: request.body.jobID, attempt: request.body.attempt)
+    let (job, attempt) = try nodeAttempt(reference, node: request.signer.id)
+    if request.isRepeat { return try repeatedResult(request, job: job, attempt: attempt) }
+    let outcome = request.body.outcome
+    let late: Bool
+    switch attempt.state {
+    case .offered:
+      guard outcome == .refused else { throw .outcomeNotAllowed }
+      late = false
+    case .running:
+      guard outcome != .refused else { throw .outcomeNotAllowed }
+      late = false
+    case .lost where job.state == .outcomeUnknown:
+      // Whether a side-effects job ran is exactly what its node can still tell; nothing else would resolve it.
+      // A late result moves the job on, so it is taken once; the schema refuses a second as well.
+      guard [.succeeded, .failed, .cancelled].contains(outcome) else { throw .outcomeNotAllowed }
+      late = true
+    default:
+      throw .staleAttempt
+    }
+    let now = self.now
+    let updated = try accept(request) { connection, _ in
+      var job = job
+      var attempt = attempt
+      if late {
+        try applyExpected(
+          .lateResult(outcome), to: &job, attempt: attempt.number, node: attempt.nodeID, at: now,
+          in: connection)
+        attempt.resultObject = request.encoded
+        try connection.updateAttempt(attempt)
+      } else if outcome == .refused {
+        try connection.recordRefusal(job: job.id, node: attempt.nodeID, at: now)
+        try end(
+          &attempt, as: .refused, reason: .refusedByWorker, at: now, result: request.encoded, in: connection)
+        try applyExpected(
+          .refused, to: &job, attempt: attempt.number, node: attempt.nodeID, at: now, in: connection)
+      } else {
+        try applyExpected(
+          .result(outcome), to: &job, attempt: attempt.number, node: attempt.nodeID, at: now, in: connection)
+        let (state, reason): (AttemptState, TransitionReason) =
+          switch outcome {
+          case .succeeded: (.succeeded, .succeeded)
+          case .failed: (.failed, .jobFailed)
+          case .cancelled: (.cancelled, job.stateReason)
+          case .infrastructureFailure, .refused: (.failed, .infrastructureFailure)
+          }
+        try end(&attempt, as: state, reason: reason, at: now, result: request.encoded, in: connection)
+      }
+      return try record(job, in: connection)
+    }
+    guard let updated else { return try repeatedResult(request, job: job, attempt: attempt) }
+    wakeWaiters()
+    return updated
+  }
+
+  private func repeatedResult(
+    _ request: CheckedRequest<ResultBody>, job: JobRow, attempt: AttemptRow
+  ) throws(QueueRejection) -> JobRecord {
+    guard attempt.resultObject.flatMap({ try? SignedObject(parsing: $0).contentHash }) == request.contentHash
+    else { throw .object(.replayed) }
+    return try read { try record(job, in: $0) }
+  }
+
+  /// The attempt, which must be the requesting node's.
+  private func nodeAttempt(
+    _ reference: AttemptReference, node: String
+  ) throws(QueueRejection) -> (JobRow, AttemptRow) {
+    try read { connection in
+      guard let id = Data(lowercaseHex: reference.jobID, count: 32), let job = try connection.job(id),
+        let attempt = try connection.attempt(job: id, number: reference.attempt)
+      else { throw QueueRejection.notFound }
+      guard attempt.nodeID == node else { throw QueueRejection.notOwn }
+      return (job, attempt)
+    }
+  }
+
+  // MARK: Heartbeat
+
+  /// Records a node's liveness and capacity, and returns the attempts it must stop.
+  public nonisolated func heartbeat(_ encoded: Data) async throws(QueueRejection) -> [StopInstruction] {
+    let request = try gate.check(encoded, as: .heartbeat, from: [.node], body: HeartbeatBody.self)
+    try request.body.capacity.validated()
+    guard request.body.running.allSatisfy({ $0.attempt > 0 }) else {
+      throw .invalidBody("attempt numbers start at 1")
+    }
+    var seen: Set<AttemptReference> = []
+    let listed = request.body.running.filter { seen.insert($0).inserted }
+    guard listed.count <= QueuePolicy.maximumListedAttempts else {
+      throw .invalidBody("running lists at most \(QueuePolicy.maximumListedAttempts) attempts")
+    }
+    return try await heartbeat(request, listing: listed)
+  }
+
+  private func heartbeat(
+    _ request: CheckedRequest<HeartbeatBody>, listing listed: [AttemptReference]
+  ) throws(QueueRejection) -> [StopInstruction] {
+    guard !request.isRepeat else { throw .object(.replayed) }
+    let node = request.signer.id
+    let issuedAt = request.object.header.issuedAt
+    if let known = try read({ try $0.node(node) }), issuedAt < known.lastHeartbeatIssuedAt {
+      throw .staleHeartbeat
+    }
+    let now = self.now
+    let stops = try accept(request) { connection, _ in
+      try connection.saveNode(
+        NodeRow(
+          nodeID: node, lastHeartbeatIssuedAt: issuedAt, lastHeartbeatReceivedAt: now,
+          capacity: request.body.capacity, liveness: .alive))
+      // Attempts the node does not list are left alone: their results may still be on the way.
+      return try listed.compactMap { reference in
+        try stopInstruction(for: reference, from: node, at: now, in: connection)
+      }
+    }
+    guard let stops else { throw .object(.replayed) }
+    wakeWaiters()
+    return stops
+  }
+
+  /// What the node must do about an attempt it lists; nil to carry on. The coordinator stops work on its own
+  /// word only for an attempt that is another node's, or superseded by a newer attempt or a terminal job, and
+  /// logs each such fence once.
+  private func stopInstruction(
+    for reference: AttemptReference, from node: String, at now: Int64, in connection: Connection
+  ) throws -> StopInstruction? {
+    func stop(_ reason: StopReason, cancelObject: Data? = nil) -> StopInstruction {
+      StopInstruction(
+        jobID: reference.jobID, attempt: reference.attempt, reason: reason, cancelObject: cancelObject)
+    }
+    guard let id = Data(lowercaseHex: reference.jobID, count: 32), var job = try connection.job(id),
+      var attempt = try connection.attempt(job: id, number: reference.attempt)
+    else { return stop(.unknownAttempt) }
+    guard attempt.nodeID == node else {
+      // Logged on the node: another submitter's history is not the place for this node's claims.
+      try connection.recordNodeEvent(
+        node: node, job: id, attempt: attempt.number, reason: .fencedNotAssignedToNode, at: now)
+      return stop(.notAssignedToNode)
+    }
+    if attempt.state == .offered {
+      if now > job.expiresAt {
+        try end(&attempt, as: .abandoned, reason: .specExpired, at: now, in: connection)
+        try applyExpected(
+          .specExpired, to: &job, attempt: attempt.number, node: node, at: now, in: connection)
+      } else if now > attempt.offerExpiresAt {
+        // As an offer timeout; not stopped, since nothing newer exists yet.
+        try end(&attempt, as: .abandoned, reason: .offerTimedOut, at: now, in: connection)
+        try applyExpected(
+          .offerAbandoned(.offerTimedOut), to: &job, attempt: attempt.number, node: node, at: now,
+          in: connection)
+        return nil
+      } else {
+        // Listing a standing offer means the node started it.
+        attempt.state = .running
+        attempt.startedAt = now
+        try connection.updateAttempt(attempt)
+        try applyExpected(
+          .startedByHeartbeat, to: &job, attempt: attempt.number, node: node, at: now, in: connection)
+        return nil
+      }
+    }
+    let newest = try connection.nextAttemptNumber(of: id) - 1
+    if job.state.isTerminal || attempt.number < newest {
+      if try !connection.hasEvent(job: id, attempt: attempt.number, reason: .fencedSuperseded) {
+        try connection.appendEvent(
+          job: id, at: now, from: job.state, to: job.state, attempt: attempt.number, node: node,
+          reason: .fencedSuperseded)
+      }
+      return stop(.superseded)
+    }
+    if attempt.state == .running, job.state == .cancelRequested {
+      return stop(.cancelled, cancelObject: job.cancelObject)
+    }
+    return nil
+  }
+
+  // MARK: Sweep
+
+  /// Applies what time alone decides: spec expiry, node liveness and offer timeouts. Run every
+  /// ``QueuePolicy/Tuning/sweepInterval`` seconds.
+  public func sweep() throws(QueueRejection) {
+    let now = self.now
+    let requeued = try write { connection in
+      for var job in try connection.expiredJobs(at: now) {
+        var live = try connection.liveAttempt(of: job.id)
+        if var offered = live {
+          try end(&offered, as: .abandoned, reason: .specExpired, at: now, in: connection)
+          live = offered
+        }
+        try applyExpected(
+          .specExpired, to: &job, attempt: live?.number, node: live?.nodeID, at: now, in: connection)
+      }
+      var requeued = false
+      for var node in try connection.nodes() {
+        let silence = now - max(node.lastHeartbeatReceivedAt, startedAt)
+        let liveness: Liveness =
+          silence > policy.nodeLostAfter ? .lost : silence > policy.nodeSuspectAfter ? .suspect : .alive
+        guard liveness > node.liveness else { continue }
+        node.liveness = liveness
+        try connection.saveNode(node)
+        for var attempt in try connection.liveAttempts(on: node.nodeID) {
+          guard var job = try connection.job(attempt.jobID) else { throw CorruptRow() }
+          if attempt.state == .offered {
+            try end(&attempt, as: .abandoned, reason: .nodeSuspect, at: now, in: connection)
+            try applyExpected(
+              .offerAbandoned(.nodeSuspect), to: &job, attempt: attempt.number, node: node.nodeID, at: now,
+              in: connection)
+            requeued = true
+          } else if liveness == .lost {
+            try end(&attempt, as: .lost, reason: .nodeLost, at: now, in: connection)
+            try applyExpected(
+              .nodeLost, to: &job, attempt: attempt.number, node: node.nodeID, at: now, in: connection)
+            requeued = requeued || job.state == .queued
+          }
+        }
+      }
+      for var attempt in try connection.expiredOffers(at: now) {
+        guard var job = try connection.job(attempt.jobID) else { throw CorruptRow() }
+        try end(&attempt, as: .abandoned, reason: .offerTimedOut, at: now, in: connection)
+        try applyExpected(
+          .offerAbandoned(.offerTimedOut), to: &job, attempt: attempt.number, node: attempt.nodeID, at: now,
+          in: connection)
+        requeued = true
+      }
+      return requeued
+    }
+    if requeued { wakeWaiters() }
+  }
+
+  // MARK: Reads
+
+  /// One of `principal`'s jobs. Another submitter's job is reported as not found.
+  public func job(_ jobID: String, for principal: String) throws(QueueRejection) -> JobRecord {
+    try read { connection in
+      guard let job = try connection.job(try ownJobID(jobID)), job.submitter == principal else {
+        throw QueueRejection.notFound
+      }
+      return try record(job, in: connection)
+    }
+  }
+
+  public static let maximumPageSize = 100
+
+  /// `principal`'s jobs in submission order, one page at a time.
+  public func jobs(
+    for principal: String, state: JobState?, band: Band?, limit: Int, cursor: String?
+  ) throws(QueueRejection) -> JobPage {
+    guard (1...Self.maximumPageSize).contains(limit) else {
+      throw .invalidQuery("limit must be 1 to \(Self.maximumPageSize)")
+    }
+    let position = try cursor.map(Self.position(of:)) ?? (submittedAt: Int64.min, jobID: Data())
+    return try read { connection in
+      let rows = try connection.jobs(
+        submitter: principal, state: state, band: band, after: position, limit: limit + 1)
+      let page = Array(rows.prefix(limit))
+      let next = rows.count > limit ? page.last.map { "\($0.submittedAt):\($0.id.lowercaseHex)" } : nil
+      return JobPage(jobs: try page.map { try record($0, in: connection) }, nextCursor: next)
+    }
+  }
+
+  private static func position(of cursor: String) throws(QueueRejection) -> (submittedAt: Int64, jobID: Data)
+  {
+    let parts = cursor.split(separator: ":", omittingEmptySubsequences: false)
+    guard parts.count == 2, let submittedAt = Int64(parts[0]),
+      let jobID = Data(lowercaseHex: String(parts[1]), count: 32)
+    else { throw .invalidQuery("invalid cursor") }
+    return (submittedAt, jobID)
+  }
+
+  // MARK: Helpers
+
+  private func ownJobID(_ jobID: String) throws(QueueRejection) -> Data {
+    guard let id = Data(lowercaseHex: jobID, count: 32) else { throw .notFound }
+    return id
+  }
+
+  private func ownJob(_ jobID: String, submitter: String) throws(QueueRejection) -> JobRow {
+    let id = try ownJobID(jobID)
+    return try read { connection in
+      guard let job = try connection.job(id), job.submitter == submitter else {
+        throw QueueRejection.notFound
+      }
+      return job
+    }
+  }
+
+  /// Records `request` against replay and makes `change`, in one transaction, logging an acceptance under
+  /// the development key. Nil when a copy of the object was recorded first.
+  private func accept<Body, T: Sendable>(
+    _ request: CheckedRequest<Body>, _ change: (Connection, VerifiedObject) throws -> T
+  ) throws(QueueRejection) -> T? {
+    let now = self.now
+    return try write { connection -> T? in
+      guard let verified = try request.commit(in: connection) else { return nil }
+      if verified.acceptedUnderDevelopmentKey {
+        try connection.recordDevelopmentKeyAcceptance(
+          signer: request.signer.id, uniqueID: request.object.header.uniqueID.bytes,
+          objectType: request.object.header.objectType, at: now)
+      }
+      return try change(connection, verified)
+    }
+  }
+
+  /// Applies `event` through the state machine and logs it. An event that does not apply means the stored
+  /// state contradicts the caller's checks: the transaction is rolled back.
+  private func applyExpected(
+    _ event: QueueEvent, to job: inout JobRow, attempt: Int64?, node: String?, at now: Int64,
+    in connection: Connection
+  ) throws {
+    let retry: RetryDecision
+    if job.infrastructureRetries >= policy.maximumInfrastructureRetries {
+      retry = .exhausted
+    } else {
+      retry =
+        now + policy.retryBackoff[Int(job.infrastructureRetries)] <= job.expiresAt ? .allowed : .expiresFirst
+    }
+    guard
+      let next = transition(from: job.state, on: event, retrySafety: job.schedule.retrySafety, retry: retry)
+    else { throw CorruptRow() }
+    let from = job.state
+    if next.countsAsRetry {
+      job.notBefore = now + policy.retryBackoff[Int(job.infrastructureRetries)]
+      job.infrastructureRetries += 1
+    }
+    job.state = next.to
+    job.stateReason = next.reason
+    try connection.updateJob(job)
+    try connection.appendEvent(
+      job: job.id, at: now, from: from, to: next.to, attempt: attempt, node: node, reason: next.reason)
+  }
+
+  private func end(
+    _ attempt: inout AttemptRow, as state: AttemptState, reason: TransitionReason, at now: Int64,
+    result: Data? = nil, in connection: Connection
+  ) throws {
+    attempt.state = state
+    attempt.endedAt = now
+    attempt.endReason = reason
+    attempt.resultObject = result
+    try connection.updateAttempt(attempt)
+  }
+
+  private func record(_ job: JobRow, in connection: Connection) throws -> JobRecord {
+    let attempts = try connection.attempts(of: job.id)
+    let schedule = job.schedule
+    return JobRecord(
+      jobID: job.id.lowercaseHex, state: job.state, stateReason: job.stateReason, submitter: job.submitter,
+      jobClass: schedule.jobClass, band: schedule.band, nodeLabels: schedule.nodeLabels,
+      resources: schedule.resources, retrySafety: schedule.retrySafety,
+      maxRuntimeSeconds: schedule.maxRuntimeSeconds, issuedAt: job.issuedAt, expiresAt: job.expiresAt,
+      submittedAt: job.submittedAt, notBefore: job.notBefore,
+      infrastructureRetries: job.infrastructureRetries,
+      attempts: attempts.map {
+        AttemptRecord(
+          number: $0.number, nodeID: $0.nodeID, state: $0.state, offeredAt: $0.offeredAt,
+          offerExpiresAt: $0.offerExpiresAt, startedAt: $0.startedAt, endedAt: $0.endedAt,
+          endReason: $0.endReason)
+      },
+      history: try connection.events(of: job.id),
+      resultObject: attempts.last { $0.resultObject != nil }?.resultObject)
+  }
+
+  /// Database work in one transaction. Queue refusals pass through and roll it back; any other failure is
+  /// reported as `store_unavailable`.
+  private func write<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
+    try read { connection in try connection.transaction { try body(connection) } }
+  }
+
+  private func read<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
+    do {
+      return try database.withConnection(body)
+    } catch let rejection as QueueRejection {
+      throw rejection
+    } catch {
+      throw .storeUnavailable
+    }
+  }
+}
+
+extension UUID {
+  /// The 16 bytes in RFC 9562 order.
+  var bytes: Data { withUnsafeBytes(of: uuid) { Data($0) } }
+}

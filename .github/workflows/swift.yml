@@ -33,7 +33,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
             echo "swift=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if git diff --name-only "$BASE" HEAD | grep -qE '^(Sources/|Tests/|Package\.swift|Package\.resolved|\.swift-format|\.github/workflows/swift\.yml)'; then
+          if git diff --name-only "$BASE" HEAD | grep -qE '^(Sources/|Tests/|spec/vectors/|Package\.swift|Package\.resolved|\.swift-format|\.github/workflows/swift\.yml)'; then
             echo "swift=true" >> "$GITHUB_OUTPUT"
           else
             echo "swift=false" >> "$GITHUB_OUTPUT"
@@ -44,7 +44,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.swift == 'true'
     runs-on: macos-26
-    timeout-minutes: 30
+    # Runs take 2-3 minutes warm; a cold build of the server dependencies takes longer.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
@@ -68,10 +69,19 @@ jobs:
     if: needs.changes.outputs.swift == 'true'
     runs-on: ubuntu-24.04-arm
     container: swift:6.2-noble
-    timeout-minutes: 30
+    # Runs take 2-3 minutes warm; a cold build of the server dependencies takes longer.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
+      # The coordinator storage links the system SQLite (CSQLite) and needs its development headers.
+      - name: Install SQLite headers (retried on transient failure)
+        run: |
+          for i in 1 2 3; do
+            apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev && exit 0
+            sleep $((i * 15))
+          done
+          exit 1
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
