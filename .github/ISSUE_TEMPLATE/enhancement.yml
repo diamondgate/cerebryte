@@ -5,7 +5,7 @@ labels: [enhancement]
 body:
   - type: markdown
     attributes:
-      value: Title as `Area: plain sentence` stating the outcome.
+      value: "Title as `Area: plain sentence` stating the outcome."
   - type: textarea
     id: origin
     attributes:
