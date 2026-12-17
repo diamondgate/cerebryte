@@ -272,10 +272,6 @@ struct EngineSetup {
   }
 }
 
-extension WorkerEngine {
-  var heldRosterVersion: UInt64? { heldRoster?.head.rosterVersion }
-}
-
 extension String {
   /// A job id made from this label: its bytes in hex, padded to 32 bytes.
   var jobID: String {

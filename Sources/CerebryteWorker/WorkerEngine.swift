@@ -469,6 +469,9 @@ public actor WorkerEngine {
 
   var heldRoster: HeldRoster? { roster.held }
 
+  /// The version of the roster held; nil before the first.
+  var heldRosterVersion: UInt64? { roster.held?.head.rosterVersion }
+
   /// The verifier for the roster held now.
   var currentVerifier: WorkerVerifier? { roster.verifier }
 
