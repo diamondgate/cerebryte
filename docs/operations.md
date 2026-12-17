@@ -141,12 +141,14 @@ Roster log lines carry a stable token as their message:
 | `roster_load_failed` | error | `version`, `reason`; the coordinator does not start |
 | `roster_apply_failed` | error | `version`, `reason`: the stored roster verified, but computing the policy under it or dropping the jobs of submitters it suspends failed; the coordinator does not start |
 | `roster_adopted` | info | `version`, `epoch`, `content_hash`, `source` (`publish`), `development` |
-| `roster_refused` | warning (alert) | `reason`, `source` (`publish`), `claimed_version` |
-| `roster_checkpoint_refused` | warning (alert) | `reason`, `source` (`load`: dropped at start; or `publish`) |
+| `roster_publication_refused` | info | `reason`; every refused `PUT /roster` |
+| `roster_checkpoint_publication_refused` | info | `reason`; every refused `PUT /roster/checkpoint` |
+| `roster_refused` | warning (alert) | `reason`, `source` (`publish`), `claimed_version`; only once the roster's signatures verified |
+| `roster_checkpoint_refused` | warning (alert) | `reason`, `source` (`load`: dropped at start; or `publish`, only once its signature verified) |
 | `roster_fork_detected` | warning (alert) | `version`, `held_hash`, `published_hash` |
 | `roster_stale` | warning (alert) | `age_seconds` (`none` with no checkpoint), `bound_seconds`; once each time the age crosses 15 minutes or 24 hours, or with no checkpoint for the current roster |
 
-Every refused publication raises an alert, so anyone who can reach the API can raise them; rate-limit at the alert receiver. Reserved metric names, exported with the metrics endpoint: `authz_roster_version{verifier}`, `authz_roster_age_seconds{verifier}`, `roster_epoch`, `roster_chain_length`, `roster_load_seconds`, `roster_adoptions_total{source}`, `roster_rejections_total{source,reason}`, `roster_checkpoint_rejections_total{source,reason}`, `roster_delivered_total` and `roster_delivery_bytes`. Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
+A refused publication raises an alert only when it is refused after its signatures verified, so a key the roster names made it: out of order, from the wrong signers, misaddressed, or a fork. Anyone who can reach the API can send objects refused before that (malformed, unknown or invalid signatures, the development key under production trust); those are only logged at info and counted, so they cannot flood the alerts. Anyone holding a copy of a genuine roster or checkpoint can still raise `replayed`, and for an old checkpoint `expired`, since those refusals come after the signatures verify. The queue counts every refusal by its labels until the metrics endpoint exports them. Reserved metric names, exported with the metrics endpoint: `authz_roster_version{verifier}`, `authz_roster_age_seconds{verifier}`, `roster_epoch`, `roster_chain_length`, `roster_load_seconds`, `roster_adoptions_total{source}`, `roster_rejections_total{source,reason}`, `roster_checkpoint_rejections_total{source,reason}`, `roster_delivered_total` and `roster_delivery_bytes`. Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
 
 ## Environment hardening
 

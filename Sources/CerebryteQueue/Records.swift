@@ -148,6 +148,21 @@ public struct RosterPublication: Sendable {
   public let adopted: VerifiedRoster?
 }
 
+/// The labels of `roster_rejections_total` and `roster_checkpoint_rejections_total` (docs/operations.md):
+/// which kind of object was refused, where it came from and why.
+public struct RosterRejectionLabels: Hashable, Sendable {
+  /// ``ObjectType/roster`` or ``ObjectType/rosterCheckpoint``.
+  public let objectType: ObjectType
+  public let source: RosterSource
+  public let reason: String
+
+  public init(objectType: ObjectType, source: RosterSource, reason: String) {
+    self.objectType = objectType
+    self.source = source
+    self.reason = reason
+  }
+}
+
 /// Where a roster or checkpoint came from.
 public enum RosterSource: String, Equatable, Sendable {
   /// The coordinator's own store, at start.

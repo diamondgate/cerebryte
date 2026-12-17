@@ -332,6 +332,26 @@ public struct RosterVerifier: Sendable {
       checked: checked, verifier: verifier, checkedBy: instance)
   }
 
+  /// Whether `rejection`, which ``check(_:current:highestEpochSeen:)`` returned for `encoded` after
+  /// `current`, came after the object's signatures verified: a key `current` (or the fleet trust, for a
+  /// genesis) names signed it. Anyone can send an object refused before that.
+  public func refusalFollowsSignatures(
+    _ rejection: RosterRejection, of encoded: Data, after current: VerifiedRoster?
+  ) -> Bool {
+    switch rejection {
+    case .trustModeMismatch, .genesisNotAnchored:
+      return false
+    case .object(let reason):
+      if let follows = reason.followsSignatures { return follows }
+      guard let object = try? SignedObject(parsing: encoded),
+        let directory = try? signerDirectory(current: current)
+      else { return false }
+      return SignedObjectVerifier.resolvesEverySigner(of: object, in: directory)
+    default:
+      return true
+    }
+  }
+
   // MARK: Signers
 
   private func signerDirectory(current: VerifiedRoster?) throws(RosterRejection) -> RosterSigners {

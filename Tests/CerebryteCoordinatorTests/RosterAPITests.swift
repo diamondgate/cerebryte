@@ -138,3 +138,26 @@ private struct RosterCarrier: Decodable {
     #expect(refusal.roster_checkpoint == nil)
   }
 }
+
+/// Every refused publication is logged and counted; only the queue decides which are raised.
+@Test(.timeLimit(.minutes(1))) func refusedPublicationsAreLoggedAndCounted() async throws {
+  let coordinator = try Coordinator()
+  let log = CapturedLog()
+  try await coordinator.application(log: log).test(.router) { client in
+    for _ in 0..<100 {
+      let response = try await client.put("/roster", Data("junk".utf8))
+      #expect(response.status == .badRequest)
+    }
+    let response = try await client.put("/roster/checkpoint", Data("junk".utf8))
+    #expect(response.status == .badRequest)
+  }
+  let refused = log.all.filter { $0.1 == "roster_publication_refused" }
+  #expect(refused.count == 100)
+  #expect(refused.allSatisfy { $0.0 == .info && $0.2["reason"] == "malformed" })
+  #expect(log.all.filter { $0.1 == "roster_checkpoint_publication_refused" }.count == 1)
+  #expect(
+    coordinator.queue.rosterRejections == [
+      RosterRejectionLabels(objectType: .roster, source: .publish, reason: "malformed"): 100,
+      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "malformed"): 1,
+    ])
+}

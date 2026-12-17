@@ -165,7 +165,9 @@ extension CoordinatorAPI {
   {
     await respond(or: Operations.publishRoster.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.rosterBodyLimit)
-      let publication = try await queued { try await queue.publishRoster(object) }
+      let publication = try await logged("roster_publication_refused") { () async throws(APIProblem) in
+        try await queued { try await queue.publishRoster(object) }
+      }
       if let roster = publication.adopted {
         logger.info(
           "roster_adopted",
@@ -184,8 +186,25 @@ extension CoordinatorAPI {
   ) async throws -> Operations.publishRosterCheckpoint.Output {
     await respond(or: Operations.publishRosterCheckpoint.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let state = try await queued { try await queue.publishCheckpoint(object) }
+      let state = try await logged("roster_checkpoint_publication_refused") { () async throws(APIProblem) in
+        try await queued { try await queue.publishCheckpoint(object) }
+      }
       return .ok(.init(body: .json(Components.Schemas.RosterState(state))))
+    }
+  }
+}
+
+extension CoordinatorAPI {
+  /// Logs a refused publication as `message` with its reason. The queue raises only those refused after their
+  /// signatures verified; this line is the trace of the rest (docs/operations.md, "Observability").
+  fileprivate func logged<T>(
+    _ message: Logger.Message, _ body: () async throws(APIProblem) -> T
+  ) async throws(APIProblem) -> T {
+    do {
+      return try await body()
+    } catch {
+      logger.info(message, metadata: ["reason": "\(error.reason)"])
+      throw error
     }
   }
 }

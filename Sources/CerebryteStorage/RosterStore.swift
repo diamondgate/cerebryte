@@ -100,6 +100,14 @@ public struct RosterStore: Sendable {
     try rosterVerifier.check(encoded, current: head, highestEpochSeen: head?.document.epoch ?? 0)
   }
 
+  /// Whether a refusal by ``check(_:after:)`` came after the object's signatures verified
+  /// (``RosterVerifier/refusalFollowsSignatures(_:of:after:)``).
+  public func refusalFollowsSignatures(
+    _ rejection: RosterRejection, of encoded: Data, after head: VerifiedRoster?
+  ) -> Bool {
+    rosterVerifier.refusalFollowsSignatures(rejection, of: encoded, after: head)
+  }
+
   /// Records `checked` against replay and stores it, inside the caller's transaction on `connection`, so both
   /// commit or neither does. Throws ``RosterRejection`` or a storage error.
   public func adopt(_ checked: CheckedRoster, in connection: Connection, at now: Int64) throws
@@ -196,6 +204,14 @@ public struct RosterStore: Sendable {
     _ encoded: Data, of head: VerifiedRoster
   ) throws(RosterCheckpointRejection) -> CheckedCheckpoint {
     try checkpointVerifier.check(encoded, current: head, highestEpochSeen: head.document.epoch)
+  }
+
+  /// Whether a refusal by ``checkCheckpoint(_:of:)`` came after the object's signature verified
+  /// (``RosterCheckpointVerifier/refusalFollowsSignatures(_:of:current:)``).
+  public func refusalFollowsSignatures(
+    _ rejection: RosterCheckpointRejection, of encoded: Data, checkpointOf head: VerifiedRoster
+  ) -> Bool {
+    checkpointVerifier.refusalFollowsSignatures(rejection, of: encoded, current: head)
   }
 
   /// Records `checked` against replay and keeps it if it supersedes the stored checkpoint, inside the

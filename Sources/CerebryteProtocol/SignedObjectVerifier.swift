@@ -43,6 +43,26 @@ public enum SignedObjectRejection: String, Error, Equatable, Sendable, CaseItera
   case checkedByAnotherVerifier = "checked_by_another_verifier"
 }
 
+extension SignedObjectRejection {
+  /// Whether the verifier returns this reason only once every signature has verified over the body it
+  /// carries, so a key the verifier's roster names made the object. Nil for ``rosterStale``, which it
+  /// returns from either side; ``SignedObjectVerifier/resolvesEverySigner(of:in:)`` tells which.
+  public var followsSignatures: Bool? {
+    switch self {
+    case .malformed, .unsupportedProtocolVersion, .protocolVersionBelowFloor, .signerListMismatch,
+      .unknownSuite,
+      .suiteBelowFloor, .unexpectedObjectType, .presenceSignerMismatch, .unsupportedSignerReference,
+      .developmentSignerNotAccepted, .unknownSigner, .invalidSignature, .bodyDigestMismatch:
+      false
+    case .rosterStale:
+      nil
+    case .wrongFleet, .wrongAudience, .staleEpoch, .lifetimeTooLong, .notYetValid, .expired, .replayed,
+      .replayStoreUnavailable, .notRecorded, .signerNotActive, .signerExpired, .checkedByAnotherVerifier:
+      true
+    }
+  }
+}
+
 /// What a verifier knows about one signer.
 public struct DirectoryEntry: Sendable {
   public var identityKey: CompositePublicKey?
@@ -365,6 +385,12 @@ public struct SignedObjectVerifier: Sendable {
     let now = wholeSeconds(date)
     guard now <= plusTolerance(object.header.expiresAt) else { throw .expired }
     if let signersExpireAt, now > signersExpireAt { throw .signerExpired }
+  }
+
+  /// Whether every signature slot of `object` names a key in `signers`. Of an object refused as
+  /// ``SignedObjectRejection/rosterStale``, true means the refusal came after its signatures verified.
+  static func resolvesEverySigner(of object: SignedObject, in signers: some SignerDirectory) -> Bool {
+    object.signatures.allSatisfy { signers.entry(for: $0.signer)?.key(for: $0.role) != nil }
   }
 
   /// A signer or key missing from a roster older than the one the object names is reported as a stale

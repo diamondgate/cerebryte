@@ -28,6 +28,7 @@ public actor JobQueue {
   private let clock: any WallClock
   private let sleeper: any Clock<Duration>
   private let alerts: @Sendable (QueueAlert) -> Void
+  private let rejectionCounts = Mutex<[RosterRejectionLabels: Int]>([:])
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
   /// lost at restart.
   private let startedAt: Int64
@@ -844,6 +845,7 @@ public actor JobQueue {
       throw .load(error)
     }
     if let refusal = loaded.checkpointRefusal {
+      count(.rosterCheckpoint, .load, refusal.reason)
       alerts(.rosterCheckpointRefused(reason: refusal.reason, source: .load))
     }
     guard let held = loaded.held else { return loaded }
@@ -969,11 +971,25 @@ public actor JobQueue {
       let claimed = (try? SignedObject(parsing: encoded)).flatMap {
         try? JSONDecoder().decode(RosterDocument.self, from: $0.body)
       }
-      alerts(.rosterRefused(reason: refusal.reason, source: .publish, claimedVersion: claimed?.version))
+      count(.roster, .publish, refusal.reason)
+      if rosters.refusalFollowsSignatures(error, of: encoded, after: head) {
+        alerts(.rosterRefused(reason: refusal.reason, source: .publish, claimedVersion: claimed?.version))
+      }
       if let claimed, let head, let fork = fork(error, claimed: claimed, encoded: encoded, head: head) {
         alerts(fork)
       }
       throw .roster(refusal)
+    }
+  }
+
+  /// Refused roster and checkpoint publications since the queue started, by their labels.
+  public nonisolated var rosterRejections: [RosterRejectionLabels: Int] { rejectionCounts.withLock { $0 } }
+
+  /// Counts a refusal. Only one after the signatures verified is also raised: anyone who can reach the API can
+  /// send objects refused before that (docs/operations.md, "Observability").
+  private nonisolated func count(_ objectType: ObjectType, _ source: RosterSource, _ reason: String) {
+    rejectionCounts.withLock {
+      $0[RosterRejectionLabels(objectType: objectType, source: source, reason: reason), default: 0] += 1
     }
   }
 
@@ -1037,7 +1053,10 @@ public actor JobQueue {
     do {
       return try rosters.checkCheckpoint(encoded, of: head)
     } catch {
-      alerts(.rosterCheckpointRefused(reason: error.reason, source: .publish))
+      count(.rosterCheckpoint, .publish, error.reason)
+      if rosters.refusalFollowsSignatures(error, of: encoded, checkpointOf: head) {
+        alerts(.rosterCheckpointRefused(reason: error.reason, source: .publish))
+      }
       // Refused only after a vault node's signature verified: that vault node holds another roster at this
       // version.
       if error == .rosterMismatch,

@@ -258,6 +258,74 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(harness.roster.current?.roster.rosterVersion == 1)
 }
 
+/// Anyone who can reach the API can send objects whose signatures fail: those are counted, not raised.
+@Test(.timeLimit(.minutes(1))) func refusalsBeforeTheSignaturesVerifyRaiseNoAlert() async throws {
+  let harness = try Harness(trust: .production, published: false)
+  try await publish([harness.fleet.roster], to: harness)
+  let next = try chain(harness, 2)[1]
+  let stranger = try SoftwareCompositeSigningKey()
+  let junk: [(Data, QueueRejection)] = [
+    (Data("junk".utf8), .roster(.object(.malformed))),
+    (try Fleet().roster.encoded, .roster(.object(.developmentSignerNotAccepted))),
+    (try Fleet(trust: .production).roster.encoded, .roster(.object(.invalidSignature))),
+    (
+      // An unknown signer naming a newer roster: refused before any signature is checked.
+      try harness.fleet.sign(
+        .roster, body: harness.fleet.encode(next.document), by: "stranger", lifetime: 3600,
+        audience: RosterVerifier.audience, rosterVersion: 5, signingKey: stranger),
+      .roster(.notBasedOnCurrentRoster)
+    ),
+  ]
+  let checkpointJunk: [(Data, QueueRejection)] = [
+    (Data("junk".utf8), .checkpoint(.object(.malformed))),
+    (
+      try Fleet(trust: .production).checkpoint(of: harness.fleet.roster),
+      .checkpoint(.object(.invalidSignature))
+    ),
+  ]
+  for round in 0..<100 {
+    let (object, rejection) = junk[round % junk.count]
+    await expectRejection(rejection) { try await harness.queue.publishRoster(object) }
+    let (checkpoint, refusal) = checkpointJunk[round % checkpointJunk.count]
+    await expectRejection(refusal) { try await harness.queue.publishCheckpoint(checkpoint) }
+  }
+  #expect(harness.alerts.all.isEmpty)
+  let counts = harness.queue.rosterRejections
+  #expect(counts.filter { $0.key.objectType == .roster }.values.reduce(0, +) == 100)
+  #expect(counts.filter { $0.key.objectType == .rosterCheckpoint }.values.reduce(0, +) == 100)
+  #expect(counts[RosterRejectionLabels(objectType: .roster, source: .publish, reason: "malformed")] == 25)
+  #expect(counts.keys.allSatisfy { $0.source == .publish })
+}
+
+/// A refusal after the signatures verified means a key the roster names signed it: raised, and counted.
+@Test(.timeLimit(.minutes(1))) func refusalsAfterTheSignaturesVerifyAreRaised() async throws {
+  let harness = try Harness(trust: .production, published: false)
+  try await publish([harness.fleet.roster], to: harness)
+  let rosters = try chain(harness, 3)
+  let byNode = try harness.fleet.sign(
+    .roster, body: harness.fleet.encode(rosters[1].document), by: Fleet.mac, lifetime: 3600,
+    audience: RosterVerifier.audience)
+  let misaddressed = try harness.fleet.sign(
+    .roster, body: harness.fleet.encode(rosters[1].document), by: Fleet.mac, lifetime: 3600,
+    audience: Fleet.mac)
+  let cases: [(Data, QueueRejection, String, UInt64)] = [
+    (rosters[2].encoded, .roster(.notBasedOnCurrentRoster), "not_based_on_current_roster", 3),
+    (byNode, .roster(.signersNotAuthorized), "signers_not_authorized", 2),
+    (misaddressed, .roster(.object(.wrongAudience)), "wrong_audience", 2),
+  ]
+  for (object, rejection, reason, claimed) in cases {
+    await expectRejection(rejection) { try await harness.queue.publishRoster(object) }
+    #expect(
+      harness.alerts.all.last == .rosterRefused(reason: reason, source: .publish, claimedVersion: claimed))
+  }
+  await expectRejection(.checkpoint(.object(.rosterStale))) {
+    try await harness.queue.publishCheckpoint(try harness.fleet.checkpoint(of: rosters[1]))
+  }
+  #expect(harness.alerts.all.last == .rosterCheckpointRefused(reason: "roster_stale", source: .publish))
+  #expect(harness.alerts.all.count == 4)
+  #expect(harness.queue.rosterRejections.values.reduce(0, +) == 4)
+}
+
 // The row commits before the holder changes: a store failure leaves the coordinator on the old roster, and
 // the same roster is accepted when sent again.
 @Test(.timeLimit(.minutes(1))) func aRosterIsHeldOnlyOnceStored() async throws {

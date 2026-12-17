@@ -141,6 +141,25 @@ public struct RosterCheckpointVerifier: Sendable {
     ).pending
   }
 
+  /// Whether `rejection`, which ``check(_:current:highestEpochSeen:)`` returned for `encoded` as a
+  /// checkpoint of `current`, came after the object's signature verified: a key `current` (or the fleet trust)
+  /// names signed it. Anyone can send an object refused before that.
+  public func refusalFollowsSignatures(
+    _ rejection: RosterCheckpointRejection, of encoded: Data, current: VerifiedRoster
+  ) -> Bool {
+    switch rejection {
+    case .trustModeMismatch:
+      return false
+    case .object(let reason):
+      if let follows = reason.followsSignatures { return follows }
+      guard let object = try? SignedObject(parsing: encoded) else { return false }
+      return SignedObjectVerifier.resolvesEverySigner(
+        of: object, in: CheckpointSigners(roster: current, developmentKey: developmentKey))
+    default:
+      return true
+    }
+  }
+
   private var developmentKey: CompositePublicKey? {
     if case .insecureDevelopment(let key) = trust { return key }
     return nil

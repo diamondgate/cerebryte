@@ -3,7 +3,6 @@ import CerebryteQueue
 import CerebryteTestSupport
 import Foundation
 import Logging
-import Synchronization
 import Testing
 
 @testable import CerebryteCoordinator
@@ -37,25 +36,6 @@ import Testing
   fleet.clock.advance(by: 61)
   sleeper.advance(by: .seconds(2))
   try await eventually { try await queue.job(job.jobID, for: Fleet.laptop).state == .queued }
-}
-
-/// What a test logger was given.
-private final class CapturedLog: LogHandler, @unchecked Sendable {
-  private let entries = Mutex<[(Logger.Level, String, Logger.Metadata)]>([])
-  var metadata: Logger.Metadata = [:]
-  var metadataProvider: Logger.MetadataProvider?
-  var logLevel: Logger.Level = .trace
-
-  var all: [(Logger.Level, String, Logger.Metadata)] { entries.withLock { $0 } }
-
-  subscript(metadataKey key: String) -> Logger.Metadata.Value? {
-    get { metadata[key] }
-    set { metadata[key] = newValue }
-  }
-
-  func log(event: LogEvent) {
-    entries.withLock { $0.append((event.level, event.message.description, event.metadata ?? [:])) }
-  }
 }
 
 @Test(.timeLimit(.minutes(1))) func queueAlertsAreLoggedAsWarningsWithTheirDetails() throws {
