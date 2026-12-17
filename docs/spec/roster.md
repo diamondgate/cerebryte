@@ -131,7 +131,7 @@ A node only ever moves forward: the version strictly increases and `previous_has
 
 Rosters arrive one version at a time. A roster whose header names an older roster version than the node holds is `not_based_on_current_roster`; one whose header names a version the node does not hold yet is `roster_stale`, so the missing versions must be sent first. The coordinator answers a roster published ahead of a missing version with HTTP 409 `not_based_on_current_roster`, since the publisher holds the versions it skipped.
 
-**Residual.** Signer expiry is judged at `issued_at`, and a successor may be dated no earlier than 120 seconds before the current roster. So a vault node key used after it expired can still sign a backdated successor only while the current roster was issued within 120 seconds after that expiry; once a later roster is current, it can sign nothing. It also needs a console presence signature, and a console presence key in an attacker's hands is total compromise under any rule.
+**Residual.** Signer expiry is judged at `issued_at`, and a successor may be dated no earlier than 120 seconds before the current roster. So a vault node key used after it expired can still sign a backdated successor until a roster issued more than 120 seconds after that expiry is current; from then on it can sign nothing. It also needs a console presence signature, and a console presence key in an attacker's hands is total compromise under any rule.
 
 ## Persistence and catch-up
 

@@ -273,7 +273,8 @@ private func reverified(_ stored: [Data], by verifier: RosterVerifier) throws ->
 }
 
 /// A successor is never issued more than the clock tolerance before the roster it replaces, so a vault node
-/// key cannot date a roster to before its own expiry once a roster issued after that expiry exists.
+/// key cannot date a roster to before its own expiry once a roster issued more than the clock tolerance after
+/// that expiry is current.
 @Test(.timeLimit(.minutes(1))) func aRosterIssuedBeforeItsPredecessorIsRefused() throws {
   let chain = try Chain()
   chain.clock.set(TimeInterval(Fixture.now + 700))
