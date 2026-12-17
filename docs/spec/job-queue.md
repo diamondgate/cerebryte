@@ -22,15 +22,15 @@ The coordinator evaluates grants for scheduling-plane control only. It gains no 
 
 | Request | Permission | Order of checks |
 |---|---|---|
-| claim | `node.jobs.run` | The grant, held at all whatever the scope, before anything else. Which jobs the node may run is decided per job at [placement](#placement). |
+| claim | `node.jobs.run` | The grant, held at all whatever the scope, first among the grant checks. Which jobs the node may run is decided per job at [placement](#placement). |
 | start | `node.jobs.run` | First held at all, before the attempt is looked up, so a node without it gets the same 403 for any attempt. Then ownership (`not_found`, `not_own`), then the grant against the job's class and the node's roster labels, then capacity. |
-| heartbeat | `node.heartbeat`; and `node.jobs.run` for each listed offer it would start | `node.heartbeat` before anything else; then, per listed offer, as for a start. |
+| heartbeat | `node.heartbeat`; and `node.jobs.run` for each listed offer it would start | `node.heartbeat` first among the grant checks; then, per listed offer, as for a start. |
 | result | `node.results.report` | The grant, held, before the attempt is looked up; then ownership. |
 | cancel | `jobs.cancel` | Ownership first (`not_found`), then the grant against the job's class and `own`. |
 | status reads | `jobs.status.read` | Ownership first (`not_found`), then the grant against the job's class and `own`. A listing first checks the grant is held at all. |
 | submit | not evaluated here | The workers and the vault evaluate `jobs.submit`, whose condition depends on tier ceremonies. |
-| tuning | `schedule.tuning.write` | The grant, with the signer's presence signature (its floor is `device`), before anything else; then the checks in [Tunable values](#tunable-values). |
-| policy read | `policy.read` | The grant, held, before anything else. |
+| tuning | `schedule.tuning.write` | The grant, with the signer's presence signature (its floor is `device`), first among the grant checks; then the checks in [Tunable values](#tunable-values). |
+| policy read | `policy.read` | The grant, held, first among the grant checks. |
 
 A refusal for grants or ownership changes nothing, except at start. There a refusal after the attempt was found, for an offer that was still standing, ends the attempt as `abandoned` and requeues the job: it never ran. No retry is counted. The reason depends on what refused it:
 

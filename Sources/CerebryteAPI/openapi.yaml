@@ -39,8 +39,9 @@ info:
     A signed request is checked against the roster held when it arrives and
     applied under the roster held when the queue takes it. If a roster was
     adopted in between, it is refused with 409 `roster_changed`, before
-    anything is recorded, and its `detail` names both roster versions: send
-    the same bytes again, and they are checked under the roster held then
+    anything is recorded (a tuning may first log policy events for the new
+    roster), and its `detail` names both roster versions: send the same bytes
+    again, and they are checked under the roster held then
     (docs/spec/job-queue.md, "What the coordinator checks").
 # Registry of permissions operations may name. `public` is reserved for
 # unauthenticated liveness checks, and `roster-signers` for publishing rosters
