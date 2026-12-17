@@ -120,6 +120,14 @@ func aNodeOrConsoleCancelIsNotObeyed(signer: String) throws {
   }
 }
 
+@Test(.timeLimit(.minutes(1))) func aTouchedCancelMeetsADeviceGrant() throws {
+  let scene = try Scene { Fleet.condition("jobs.cancel", of: "operator-submit", to: .device, in: &$0) }
+  #expect(try !scene.worker.checkCancel(try scene.cancel(touched: true), for: scene.target).isRedelivery)
+  expectCancelRefusal(.permissionDenied(.presenceRequired)) {
+    try scene.worker.checkCancel(try scene.cancel(), for: scene.target)
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func aCancelOfAClassOutsideTheGrantIsNotObeyed() throws {
   let scene = try Scene {
     Fleet.scope(

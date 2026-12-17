@@ -121,6 +121,12 @@ func invalidPayloadsAreRefused(json: String, detail: String) {
     refusal(#"{"tiers": \#(list(17).replacingOccurrences(of: "/", with: "-")), "task": \#(diagnostic)}"#)
       == "tiers lists at most 16 entries")
   #expect(refusal(#"{"repos": \#(list(17)), "task": \#(diagnostic)}"#) == "repos lists at most 16 entries")
+  // Counted as listed: a duplicate counts toward the limit.
+  let repeated = "[" + (Array(0..<16) + [0]).map { #""github.com/o/r\#($0)""# }.joined(separator: ",") + "]"
+  #expect(refusal(#"{"repos": \#(repeated), "task": \#(diagnostic)}"#) == "repos lists at most 16 entries")
+  #expect(
+    refusal(#"{"tiers": \#(repeated.replacingOccurrences(of: "/", with: "-")), "task": \#(diagnostic)}"#)
+      == "tiers lists at most 16 entries")
 }
 
 @Test(.timeLimit(.minutes(1))) func aPayloadWithAByteOrderMarkIsRefused() {

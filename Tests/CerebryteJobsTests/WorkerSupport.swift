@@ -50,6 +50,18 @@ extension Fleet {
       roster: roster, highestEpochSeen: highestEpochSeen, node: node, clock: clock, replayStore: replayStore)
   }
 
+  /// Sets the condition of the grant of `permission` held through the built-in role `role`.
+  static func condition(
+    _ permission: String, of role: String, to condition: GrantCondition, in document: inout RosterDocument
+  ) {
+    for index in document.roles.indices where document.roles[index].name == role {
+      for grant in document.roles[index].grants.indices
+      where document.roles[index].grants[grant].permission == permission {
+        document.roles[index].grants[grant].condition = condition
+      }
+    }
+  }
+
   /// Replaces the grant of `permission` held through the built-in role `role`.
   static func scope(
     _ permission: String, of role: String, to scope: GrantScope, in document: inout RosterDocument

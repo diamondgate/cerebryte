@@ -92,6 +92,18 @@ func aWorkerTakesOnlyALaterAttemptAndNeverRerunsSideEffects(
   }
 }
 
+/// A repeat proves what its own signatures prove: a touched spec meets a `device` grant again on its next attempt.
+@Test(.timeLimit(.minutes(1))) func aRepeatKeepsThePresenceOfItsOwnSignatures() throws {
+  let fleet = try Fleet()
+  let worker = fleet.worker(
+    try fleet.tieredRoster { Fleet.condition("jobs.submit", of: "operator-submit", to: .device, in: &$0) })
+  let seen = JobHistory(highestAttempt: 1, executed: false)
+  let touched = try fleet.spec(touched: true)
+  try worker.commit(try worker.admit(touched))
+  #expect(try worker.admit(touched, attempt: 2, history: seen).isRepeat)
+  expectRefusal(.submitterNotPermitted(.presenceRequired)) { try worker.admit(try fleet.spec()) }
+}
+
 @Test(.timeLimit(.minutes(1))) func aSpecWithSideEffectsThatRanHereIsNeverRunAgain() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
@@ -376,6 +388,8 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
       JobPayload(repos: ["github.com/evil/app"], task: diagnosticTask), nil
     ),
     (GrantScope(nodeLabels: ["linux"]), labelled, JobPayload(task: diagnosticTask), nil),
+    // Labels confine where the submitter's work may land, by the labels the job requests, never by the node's.
+    (GrantScope(nodeLabels: ["macos"]), diagnosticSchedule, JobPayload(task: diagnosticTask), nil),
   ]
   for (scope, schedule, payload, unrestricted) in cases {
     let spec = try fleet.spec(schedule: schedule, payload: payload, touched: true)

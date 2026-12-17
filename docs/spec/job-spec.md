@@ -72,8 +72,8 @@ The payload decodes from base64 to an object under the same encoding rules as ev
 
 | Field | Type | Rule |
 |---|---|---|
-| `tiers` | array of tokens without `*` | Optional, default none; at most 16 entries. Duplicates are ignored. The secret tiers the job will lease. Grants restrict them by the `tiers` scope, and each tier's ceremony sets the condition `jobs.submit` needs ([grants.md](grants.md#tier-ceremonies)). Until leases exist, the worker refuses a job naming any tier (`leases_unavailable`). |
-| `repos` | array of `host/owner/name` | Optional, default none; at most 16 entries. Duplicates are ignored. The repositories the job uses, for example `github.com/example/app`: three non-empty parts, a token without `*`. Grants restrict them by the `repos` scope, matched as bytes with no case folding. |
+| `tiers` | array of tokens without `*` | Optional, default none; at most 16 entries, counted as listed, duplicates included. Duplicates are then ignored. The secret tiers the job will lease. Grants restrict them by the `tiers` scope, and each tier's ceremony sets the condition `jobs.submit` needs ([grants.md](grants.md#tier-ceremonies)). Until leases exist, the worker refuses a job naming any tier (`leases_unavailable`). |
+| `repos` | array of `host/owner/name` | Optional, default none; at most 16 entries, counted as listed, duplicates included. Duplicates are then ignored. The repositories the job uses, for example `github.com/example/app`: three non-empty parts, a token without `*`. Grants restrict them by the `repos` scope, matched as bytes with no case folding. |
 | `task` | object | Required. A built-in task, selected by `kind`. |
 | `task.kind` | token | Required. `diagnostic` is the only kind so far. |
 | `task.run_seconds` | integer | For `diagnostic`: required, 0 to 86 400. How long the task waits. |
