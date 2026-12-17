@@ -63,7 +63,28 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
   .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writeRosterVectors() throws {
-  try writeVectors(try RosterVectorGenerator().file(), to: RosterVectorFile.url)
+  // Two parts, each kept while its cases are unchanged: the cases with the file's anchor, and those added
+  // later with their own, so adding a case never re-signs the others.
+  let existing = try? RosterVectorFile.load()
+  let shared = try kept(existing?.part(anchored: false), else: try RosterVectorGenerator().file())
+  let anchored = try kept(existing?.part(anchored: true), else: try RosterVectorGenerator().anchoredFile())
+  try write(try shared.merged(with: anchored), to: RosterVectorFile.url)
+}
+
+/// A case with its own anchor names only objects no case under the file's anchor names, so each part can be
+/// kept or regenerated alone.
+@Test(.timeLimit(.minutes(1))) func rosterVectorCasesWithTheirOwnAnchorShareNoObjects() throws {
+  let file = try RosterVectorFile.load()
+  let shared = file.part(anchored: false)
+  let anchored = file.part(anchored: true)
+  #expect(!anchored.cases.isEmpty)
+  #expect(Set(shared.objects.keys).isDisjoint(with: anchored.objects.keys))
+  #expect(Set(shared.objects.keys).union(anchored.objects.keys) == Set(file.objects.keys))
+  for vectorCase in anchored.cases {
+    #expect(
+      vectorCase.genesisAnchor?.vaultNodeKey != file.verifier.genesisAnchor.vaultNodeKey, "\(vectorCase.name)"
+    )
+  }
 }
 
 // MARK: - File format
@@ -82,18 +103,38 @@ struct RosterVectorFile: VectorDocument {
     var copy = self
     copy.verifier.genesisAnchor.vaultNodeKey = ""
     copy.verifier.genesisAnchor.consolePresenceKey = ""
+    for index in copy.cases.indices {
+      copy.cases[index].genesisAnchor?.vaultNodeKey = ""
+      copy.cases[index].genesisAnchor?.consolePresenceKey = ""
+    }
+    return copy
+  }
+
+  /// The cases verified against an anchor of their own, or against the file's, with the objects they name.
+  func part(anchored: Bool) -> RosterVectorFile {
+    var copy = self
+    copy.cases = cases.filter { ($0.genesisAnchor != nil) == anchored }
+    let named = Set(copy.cases.flatMap { $0.steps.map(\.object) })
+    copy.objects = objects.filter { named.contains($0.key) }
+    return copy
+  }
+
+  /// This file with `other`'s cases after its own, and both sets of objects.
+  func merged(with other: RosterVectorFile) throws -> RosterVectorFile {
+    var copy = self
+    copy.cases += other.cases
+    try copy.objects.merge(other.objects) { _, _ in throw VectorError(description: "object named twice") }
     return copy
   }
 
   func mismatches() throws -> [String] {
     let settings = verifier
-    let anchor = GenesisAnchor(
-      vaultNode: settings.genesisAnchor.vaultNode,
-      vaultNodeKey: try publicKey(base64: settings.genesisAnchor.vaultNodeKey),
-      console: settings.genesisAnchor.console,
-      consolePresenceKey: try publicKey(base64: settings.genesisAnchor.consolePresenceKey))
     var found: [String] = []
     for vectorCase in cases {
+      let caseAnchor = vectorCase.genesisAnchor ?? settings.genesisAnchor
+      let anchor = GenesisAnchor(
+        vaultNode: caseAnchor.vaultNode, vaultNodeKey: try publicKey(base64: caseAnchor.vaultNodeKey),
+        console: caseAnchor.console, consolePresenceKey: try publicKey(base64: caseAnchor.consolePresenceKey))
       let rosterVerifier = RosterVerifier(
         fleetID: settings.fleetID, audiences: Set(settings.audiences),
         trust: .production(genesisAnchor: anchor),
@@ -160,6 +201,19 @@ struct RosterVectorGenerator {
   let fleet: RosterFixture
 
   init() throws { fleet = try RosterFixture() }
+
+  /// The cases added after the file's anchor was fixed, each verified against this generator's own anchor.
+  func anchoredFile() throws -> RosterVectorFile {
+    var file = try file()
+    let objects = VectorObjects()
+    file.cases = try anchoredCases(objects).map { vectorCase in
+      var vectorCase = vectorCase
+      vectorCase.genesisAnchor = file.verifier.genesisAnchor
+      return vectorCase
+    }
+    file.objects = objects.byName
+    return file
+  }
 
   func file() throws -> RosterVectorFile {
     let objects = VectorObjects()
@@ -247,6 +301,51 @@ struct RosterVectorGenerator {
 
   private func readGrant(_ scope: GrantScope) -> Grant {
     Grant(permission: "jobs.read", scope: scope, condition: .none)
+  }
+
+  /// Scheduling bounds: added after the file's other cases, so verified against an anchor of their own.
+  private func anchoredCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    let genesisBody = try fleet.encode(genesis())
+    func single(_ name: String, _ description: String, _ object: Data, _ expect: String) throws -> VectorCase
+    {
+      VectorCase(name: name, description: description, steps: [try objects.step(name, object, expect)])
+    }
+    return try [
+      single(
+        "valid-scheduling-bounds",
+        "Scheduling bounds for some settings, one pinned with min equal to max, and the retry back-off.",
+        try signed(
+          genesis {
+            $0.scheduling = SchedulingBounds(
+              offerTimeoutSeconds: TuningBound(min: 30, max: 300),
+              nodeSuspectAfterSeconds: TuningBound(min: 30, max: 300),
+              nodeLostAfterSeconds: TuningBound(min: 120, max: 900),
+              queuedLimit: TuningBound(min: 20, max: 20),
+              retryBackoffSeconds: BackoffBound(min: 10, max: 3600, maxSteps: 3))
+          }, rosterVersion: 0),
+        "accepted"),
+      single(
+        "invalid-scheduling-bounds", "A queued_limit bound whose min is above its max.",
+        try signed(
+          genesis { $0.scheduling = SchedulingBounds(queuedLimit: TuningBound(min: 5, max: 4)) },
+          rosterVersion: 0),
+        "invalid_scheduling_bounds"),
+      single(
+        "scheduling-bounds-without-a-liveness-pair",
+        "node_lost_after_seconds can be at most 300 while node_suspect_after_seconds is at least 300.",
+        try signed(
+          genesis {
+            $0.scheduling = SchedulingBounds(
+              nodeSuspectAfterSeconds: TuningBound(min: 300, max: 600),
+              nodeLostAfterSeconds: TuningBound(min: 120, max: 300))
+          }, rosterVersion: 0),
+        "invalid_scheduling_bounds"),
+      single(
+        "scheduling-bounds-unknown-setting", "A scheduling bound for a setting this engine does not know.",
+        try signed(
+          body: Data(#"{"scheduling":{"offer_timeout":{"max":2,"min":1}},"#.utf8) + genesisBody.dropFirst()),
+        "unknown_field"),
+    ]
   }
 
   private func cases(_ objects: VectorObjects) throws -> [VectorCase] {
@@ -509,40 +608,6 @@ struct RosterVectorGenerator {
             ]
           }, rosterVersion: 0),
         "scope_not_allowed"),
-      single(
-        "valid-scheduling-bounds",
-        "Scheduling bounds for some settings, one pinned with min equal to max, and the retry back-off.",
-        try signed(
-          genesis {
-            $0.scheduling = SchedulingBounds(
-              offerTimeoutSeconds: TuningBound(min: 30, max: 300),
-              nodeSuspectAfterSeconds: TuningBound(min: 30, max: 300),
-              nodeLostAfterSeconds: TuningBound(min: 120, max: 900),
-              queuedLimit: TuningBound(min: 20, max: 20),
-              retryBackoffSeconds: BackoffBound(min: 10, max: 3600, maxSteps: 3))
-          }, rosterVersion: 0),
-        "accepted"),
-      single(
-        "invalid-scheduling-bounds", "A queued_limit bound whose min is above its max.",
-        try signed(
-          genesis { $0.scheduling = SchedulingBounds(queuedLimit: TuningBound(min: 5, max: 4)) },
-          rosterVersion: 0),
-        "invalid_scheduling_bounds"),
-      single(
-        "scheduling-bounds-without-a-liveness-pair",
-        "node_lost_after_seconds can be at most 300 while node_suspect_after_seconds is at least 300.",
-        try signed(
-          genesis {
-            $0.scheduling = SchedulingBounds(
-              nodeSuspectAfterSeconds: TuningBound(min: 300, max: 600),
-              nodeLostAfterSeconds: TuningBound(min: 120, max: 300))
-          }, rosterVersion: 0),
-        "invalid_scheduling_bounds"),
-      single(
-        "scheduling-bounds-unknown-setting", "A scheduling bound for a setting this engine does not know.",
-        try signed(
-          body: Data(#"{"scheduling":{"offer_timeout":{"max":2,"min":1}},"#.utf8) + genesisBody.dropFirst()),
-        "unknown_field"),
       afterGenesis(
         "non-vault-signer", "Version 2 signed by console-1's identity key; console-1 is not in vault_nodes.",
         try signed(

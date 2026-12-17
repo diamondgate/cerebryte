@@ -93,16 +93,28 @@ extension VectorDocument {
 /// Writes `generated` unless the file already has the same cases and settings and still verifies: signing is
 /// randomized, so rewriting would change every object without changing what the vectors test.
 func writeVectors<File: VectorDocument>(_ generated: File, to url: URL) throws {
-  let encoder = JSONEncoder()
-  encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-  if let existing = try? File.load(from: url),
-    try encoder.encode(existing.manifest) == encoder.encode(generated.manifest),
+  try write(kept(try? File.load(from: url), else: generated), to: url)
+}
+
+/// `existing` while it has the same cases and settings as `generated` and still verifies; otherwise `generated`.
+func kept<File: VectorDocument>(_ existing: File?, else generated: File) throws -> File {
+  if let existing, try vectorEncoder.encode(existing.manifest) == vectorEncoder.encode(generated.manifest),
     try existing.mismatches().isEmpty
   {
-    return
+    return existing
   }
-  try (encoder.encode(generated) + Data("\n".utf8)).write(to: url)
+  return generated
 }
+
+func write<File: VectorDocument>(_ file: File, to url: URL) throws {
+  try (vectorEncoder.encode(file) + Data("\n".utf8)).write(to: url)
+}
+
+private let vectorEncoder: JSONEncoder = {
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+  return encoder
+}()
 
 func publicKey(base64 value: String) throws -> CompositePublicKey {
   guard let raw = Data(base64Encoded: value) else { throw VectorError(description: "key is not base64") }
@@ -216,6 +228,13 @@ struct VectorCase: Codable {
   var name: String
   var description: String
   var steps: [VectorStep]
+  /// Roster vectors only: the anchor this case is verified against, in place of the file's.
+  var genesisAnchor: VectorAnchor? = nil
+
+  enum CodingKeys: String, CodingKey {
+    case name, description, steps
+    case genesisAnchor = "genesis_anchor"
+  }
 }
 
 struct VectorStep: Codable {
