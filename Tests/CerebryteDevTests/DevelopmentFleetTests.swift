@@ -92,3 +92,29 @@ private struct Made {
     try DevelopmentFleet.writeNew(Data(), to: fleet.made.roster)
   }
 }
+
+/// Every path is checked before anything is written, so a refused init leaves nothing behind.
+@Test(.timeLimit(.minutes(1))) func anInitThatWouldReplaceAnythingWritesNothing() throws {
+  let root = try TemporaryDirectory()
+  let state = try TemporaryDirectory()
+  try Fleet().writeTrustFile(in: state.path)
+  let fleetDirectory = root.file("fleet")
+  #expect(throws: DevelopmentFleetError.exists(FleetTrustFile.path(in: state.path))) {
+    try DevelopmentFleet.initialize(
+      fleetDirectory: fleetDirectory, coordinatorStateDirectory: state.path, at: Fleet.start)
+  }
+  #expect(!FileManager.default.fileExists(atPath: fleetDirectory))
+  // A fleet directory already holding a key: refused, and the key is not reused.
+  let other = try TemporaryDirectory()
+  _ = try DevelopmentSigningKeyFile.loadOrCreate(at: "\(fleetDirectory)-key")
+  try FileManager.default.createDirectory(atPath: fleetDirectory, withIntermediateDirectories: false)
+  try FileManager.default.moveItem(
+    atPath: "\(fleetDirectory)-key", toPath: "\(fleetDirectory)/\(DevelopmentFleet.keyFileName)")
+  #expect(throws: DevelopmentFleetError.exists("\(fleetDirectory)/\(DevelopmentFleet.keyFileName)")) {
+    try DevelopmentFleet.initialize(
+      fleetDirectory: fleetDirectory, coordinatorStateDirectory: other.path, at: Fleet.start)
+  }
+  #expect(
+    try FileManager.default.contentsOfDirectory(atPath: fleetDirectory) == [DevelopmentFleet.keyFileName])
+  #expect(try FileManager.default.contentsOfDirectory(atPath: other.path).isEmpty)
+}

@@ -20,20 +20,25 @@ enum DevelopmentFleet {
 
   /// Creates the development key in `fleetDirectory` (mode 0600), a version 1 roster document with throwaway
   /// vault-node and console public keys, the roster signed, its checkpoint, and `fleet-trust.json` in the
-  /// coordinator's state directory. Refuses to replace any of them.
+  /// coordinator's state directory. Refuses, before writing anything, if any of them exists.
   static func initialize(
     fleetDirectory: String, coordinatorStateDirectory: String, at now: Int64
   ) throws -> Initialized {
-    if mkdir(fleetDirectory, 0o700) != 0, errno != EEXIST {
-      throw DevelopmentFleetError.cannotCreate(fleetDirectory)
-    }
-    let key = try DevelopmentSigningKeyFile.loadOrCreate(at: "\(fleetDirectory)/\(keyFileName)")
     let fleetID = UUID()
-    let body = try encoded(try genesis(fleetID: fleetID))
+    let keyPath = "\(fleetDirectory)/\(keyFileName)"
     let paths = Initialized(
       fleetID: fleetID, document: "\(fleetDirectory)/roster-1.json", roster: "\(fleetDirectory)/roster-1.cbo",
       checkpoint: "\(fleetDirectory)/checkpoint-1.cbo",
       trust: FleetTrustFile.path(in: coordinatorStateDirectory))
+    for path in [paths.trust, keyPath, paths.document, paths.roster, paths.checkpoint] {
+      var status = stat()
+      guard lstat(path, &status) != 0, errno == ENOENT else { throw DevelopmentFleetError.exists(path) }
+    }
+    if mkdir(fleetDirectory, 0o700) != 0, errno != EEXIST {
+      throw DevelopmentFleetError.cannotCreate(fleetDirectory)
+    }
+    let key = try DevelopmentSigningKeyFile.loadOrCreate(at: keyPath)
+    let body = try encoded(try genesis(fleetID: fleetID))
     let roster = try signRoster(body, previous: nil, key: key, at: now)
     try writeNew(body, to: paths.document)
     try writeNew(roster, to: paths.roster)
@@ -125,13 +130,15 @@ enum DevelopmentFleet {
   }
 }
 
-enum DevelopmentFleetError: Error, CustomStringConvertible {
+enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case cannotCreate(String)
+  case exists(String)
   case noKey(String)
 
   var description: String {
     switch self {
     case .cannotCreate(let path): "cannot create \(path)"
+    case .exists(let path): "\(path) exists already; nothing was written"
     case .noKey(let path): "no development key at \(path); run `cerebryte-dev fleet init` first"
     }
   }
