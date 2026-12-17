@@ -418,15 +418,60 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 @Test(.timeLimit(.minutes(1))) func aRosterThatRemovesABoundPinsTheSettingToItsDefault() async throws {
   let harness = try Harness()
   try harness.bound()
-  _ = try await harness.tune { $0.retryBackoffSeconds = [10] }
+  _ = try await harness.tune {
+    $0.offerTimeoutSeconds = 90
+    $0.retryBackoffSeconds = [10]
+  }
   var fewer = Fleet.schedulingBounds
+  fewer.offerTimeoutSeconds = nil
   fewer.retryBackoffSeconds = nil
   try harness.bound(fewer)
   try await harness.queue.sweep()
+  #expect(harness.queue.policy.offerTimeout == 60)
   #expect(harness.queue.policy.retryBackoff == [30, 120])
   #expect(
-    try harness.policyEvents().last == [
-      "tuning_pinned_by_roster", "retry_backoff_seconds", "[10]", "[30,120]",
+    try harness.policyEvents().suffix(2) == [
+      ["tuning_pinned_by_roster", "offer_timeout_seconds", "90", "60"],
+      ["tuning_pinned_by_roster", "retry_backoff_seconds", "[10]", "[30,120]"],
+    ])
+}
+
+/// Fewer retry steps allowed is a clamp and more a widening, even when the steps that remain are unchanged.
+@Test(.timeLimit(.minutes(1))) func aChangeInTheRetryStepsAllowedIsLoggedByItsDirection() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  _ = try await harness.tune { $0.retryBackoffSeconds = [10, 20, 30] }
+  var fewer = Fleet.schedulingBounds
+  fewer.retryBackoffSeconds = BackoffBound(min: 10, max: 3_600, maxSteps: 1)
+  try harness.bound(fewer)
+  try await harness.queue.sweep()
+  #expect(
+    try harness.policyEvents().last == ["bounds_clamped", "retry_backoff_seconds", "[10,20,30]", "[10]"])
+  try harness.bound()
+  try await harness.queue.sweep()
+  #expect(
+    try harness.policyEvents().last == ["bounds_widened", "retry_backoff_seconds", "[10]", "[10,20,30]"])
+}
+
+/// A bound that moves the value from one side of the tuned value to the other, no nearer to it, still holds
+/// it away from it: `bounds_clamped`.
+@Test(.timeLimit(.minutes(1))) func aBoundMovingTheValueNoNearerTheTunedValueIsLoggedAsClamped() async throws
+{
+  let harness = try Harness()
+  try harness.bound()
+  _ = try await harness.tune { $0.offerTimeoutSeconds = 50 }
+  var below = Fleet.schedulingBounds
+  below.offerTimeoutSeconds = TuningBound(min: 30, max: 40)
+  try harness.bound(below)
+  try await harness.queue.sweep()
+  var above = Fleet.schedulingBounds
+  above.offerTimeoutSeconds = TuningBound(min: 60, max: 70)
+  try harness.bound(above)
+  try await harness.queue.sweep()
+  #expect(
+    try harness.policyEvents().suffix(2) == [
+      ["bounds_clamped", "offer_timeout_seconds", "50", "40"],
+      ["bounds_clamped", "offer_timeout_seconds", "40", "60"],
     ])
 }
 
