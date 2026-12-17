@@ -210,11 +210,11 @@ final class CountingExecutor: TaskExecutor {
   let busy = SQLiteError(kind: .busy, code: 5, message: "database is locked")
   // SQLITE_LOCKED is contention too: SQLite reports both as busy.
   let lockedTable = SQLiteError(kind: .busy, code: 6, message: "database table is locked")
-  let calls = Mutex(0)
+  let calls = CallCount()
   let succeeding = Task {
     try await WorkerEngine.retryingTransient(on: clock, random: { 0.5 }) {
-      calls.withLock { $0 += 1 }
-      if calls.withLock({ $0 }) < WorkerEngine.recoveryAttempts { throw busy }
+      calls.increment()
+      if calls.value < WorkerEngine.recoveryAttempts { throw busy }
     }
   }
   for _ in 1..<WorkerEngine.recoveryAttempts {
@@ -222,12 +222,12 @@ final class CountingExecutor: TaskExecutor {
     clock.advance(by: .seconds(60))
   }
   try await value(of: succeeding)
-  #expect(calls.withLock { $0 } == WorkerEngine.recoveryAttempts)
+  #expect(calls.value == WorkerEngine.recoveryAttempts)
 
-  calls.withLock { $0 = 0 }
+  calls.reset()
   let lasting = Task {
     try await WorkerEngine.retryingTransient(on: clock, random: { 0.5 }) {
-      calls.withLock { $0 += 1 }
+      calls.increment()
       throw lockedTable
     }
   }
@@ -236,14 +236,24 @@ final class CountingExecutor: TaskExecutor {
     clock.advance(by: .seconds(60))
   }
   await #expect(throws: lockedTable) { try await lasting.value }
-  #expect(calls.withLock { $0 } == WorkerEngine.recoveryAttempts)
+  #expect(calls.value == WorkerEngine.recoveryAttempts)
 
-  calls.withLock { $0 = 0 }
+  calls.reset()
   await #expect(throws: StorageError.noSnapshot) {
     try await WorkerEngine.retryingTransient(on: clock, random: { 0.5 }) {
-      calls.withLock { $0 += 1 }
+      calls.increment()
       throw StorageError.noSnapshot
     }
   }
-  #expect(calls.withLock { $0 } == 1)
+  #expect(calls.value == 1)
+}
+
+/// A call count shared with the tasks a test starts. A class, so each task captures a reference that is Sendable,
+/// rather than a non-copyable local.
+private final class CallCount: Sendable {
+  private let count = Mutex(0)
+
+  var value: Int { count.withLock { $0 } }
+  func increment() { count.withLock { $0 += 1 } }
+  func reset() { count.withLock { $0 = 0 } }
 }
