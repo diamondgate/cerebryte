@@ -322,6 +322,14 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
   }
 }
 
+/// The reason is the evaluator's either way; the detail tells an operator whose grant refused.
+@Test(.timeLimit(.minutes(1))) func aGrantRefusalNamesThePermissionThatRefused() {
+  #expect(WorkerRefusal.nodeNotPermitted(.outOfScope).reason == "out_of_scope")
+  #expect(WorkerRefusal.nodeNotPermitted(.outOfScope).detail == "node.jobs.run")
+  #expect(WorkerRefusal.submitterNotPermitted(.outOfScope).reason == "out_of_scope")
+  #expect(WorkerRefusal.submitterNotPermitted(.outOfScope).detail == "jobs.submit")
+}
+
 @Test(.timeLimit(.minutes(1))) func everyRequestedLabelMustBeOneOfTheNodesRosterLabels() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())

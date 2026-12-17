@@ -18,11 +18,13 @@ public enum WorkerRefusal: Error, Equatable, Sendable {
   /// The body decoded but breaks a rule of the job objects.
   case invalidBody(JobBodyError)
   case invalidPayload(InvalidPayload)
-  /// This node's own `node.jobs.run` does not cover the job; the reason is the evaluator's.
+  /// This node's own `node.jobs.run` does not cover the job; the reason is the evaluator's, the detail the
+  /// permission.
   case nodeNotPermitted(AuthorizationDenial)
   /// The job requests a label this node does not have in the roster.
   case labelsNotMatched
-  /// The submitter's `jobs.submit` does not cover the job; the reason is the evaluator's.
+  /// The submitter's `jobs.submit` does not cover the job; the reason is the evaluator's, the detail the
+  /// permission.
   case submitterNotPermitted(AuthorizationDenial)
   /// This engine does not run the task, or not as the job's class.
   case unsupportedTask(String)
@@ -50,6 +52,8 @@ public enum WorkerRefusal: Error, Equatable, Sendable {
     case .offerMismatch(let detail), .unsupportedTask(let detail): detail
     case .invalidBody(let error): error.detail
     case .invalidPayload(let error): error.detail
+    case .nodeNotPermitted: Permission.nodeJobsRun.name
+    case .submitterNotPermitted: Permission.jobsSubmit.name
     default: nil
     }
   }
