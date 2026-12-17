@@ -56,8 +56,13 @@ extension WorkerEngine {
       case .failed:
         try finish(reference, .infrastructureFailure, exitCode: nil, reason: "executor_failed")
       case .cancelled:
-        // Stopped by the worker, or by its own shutdown, which records nothing.
-        if let request = stopRequests[reference] { try end(reference, from: .executing, request) }
+        // Stopped by the worker, or by its own shutdown, which records nothing. An executor that reports itself
+        // cancelled when neither stopped it failed.
+        if let request = stopRequests[reference] {
+          try end(reference, from: .executing, request)
+        } else if !Task.isCancelled {
+          try finish(reference, .infrastructureFailure, exitCode: nil, reason: "executor_cancelled")
+        }
       }
     } catch {
       environment.logger.error(

@@ -68,23 +68,30 @@ func aRunEndsInItsOutcome(runSeconds: Int64, exitCode: Int64, advance: Int64, ex
   try await eventually { try setup.attempt(offer.reference)?.phase == .reported }
 }
 
-/// An executor that fails for reasons not the job's own reports an infrastructure failure.
-@Test(.timeLimit(.minutes(1))) func anExecutorFailureIsAnInfrastructureFailure() async throws {
-  let setup = try EngineSetup(executor: FailingExecutor())
+/// An executor that fails for reasons not the job's own reports an infrastructure failure; one that reports
+/// itself cancelled when nothing stopped it does too, rather than leaving the attempt executing.
+@Test(.timeLimit(.minutes(1)), arguments: [("executor_failed", false), ("executor_cancelled", true)])
+func anExecutorFailureIsAnInfrastructureFailure(reason: String, throwsCancellation: Bool) async throws {
+  let setup = try EngineSetup(executor: FailingExecutor(throwsCancellation: throwsCancellation))
   let engine = try await setup.readyEngine()
   let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
   try await setup.started(offer, on: engine)
   let result = try await setup.transport.next()
   let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
   #expect(body.outcome == .infrastructureFailure)
-  #expect(body.reason == "executor_failed")
+  #expect(body.reason == reason)
   result.answer(.accepted)
   try await eventually { try setup.attempt(offer.reference)?.phase == .reported }
 }
 
 struct FailingExecutor: TaskExecutor {
   struct Failure: Error {}
-  func run(_ task: JobTask) async throws -> Int64 { throw Failure() }
+  let throwsCancellation: Bool
+
+  func run(_ task: JobTask) async throws -> Int64 {
+    if throwsCancellation { throw CancellationError() }
+    throw Failure()
+  }
 }
 
 extension ResultBody {
