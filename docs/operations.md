@@ -111,7 +111,7 @@ The worker's alert thresholds and safety limits can be set when it starts, each 
 | `clock_skew_backoff_floor_seconds` | 60 | 10 to 300, and at most the cap | The first wait after the coordinator refuses a request for its time window (`expired`, `not_yet_valid`). |
 | `clock_skew_backoff_cap_seconds` | 900 | 60 to 3 600 | The longest such wait; the waits double from the floor. |
 
-`--system-reserve-bytes` replaces the computed system reserve ([scheduling.md](scheduling.md#reserves)); it must not be negative, and must be below physical memory. `--coordinator` names the coordinator's address: plain HTTP to a loopback address of this Mac only (`127.0.0.1` or `[::1]`), by default `http://127.0.0.1:23732`. The worker follows no redirects and uses no proxy. The roster staleness bounds are compiled in, not settings ([permissions.md](permissions.md#roster-staleness)).
+`--system-reserve-bytes` replaces the computed system reserve ([scheduling.md](scheduling.md#reserves)); it must not be negative, and must be below physical memory. `--coordinator` names the coordinator's address: plain HTTP to a loopback address of this Mac only, by default `http://127.0.0.1:23732`. The host must be an IPv4 address in 127.0.0.0/8 written out in full, such as `127.0.0.1`, or `[::1]`. A name such as `localhost`, a shortened or numeric form, an IPv4-mapped address or a zone id is refused. The port must be 1 to 65535. The address is only a scheme, a host and a port. The worker follows no redirects and uses no proxy. The roster staleness bounds are compiled in, not settings ([permissions.md](permissions.md#roster-staleness)).
 
 ## Time sync
 
