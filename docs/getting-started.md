@@ -119,7 +119,7 @@ curl -X POST -H 'Content-Type: application/vnd.cerebryte.signed-object' \
   --data-binary @"$F/job-1.cbo" http://127.0.0.1:23732/jobs
 ```
 
-`job sign` prints the job id; it signs nothing until the newest signed roster in the fleet directory lists `operator-1` with the key in `operator-1-key`. The coordinator answers with the job. The worker logs `offer_admitted` and then `attempt_finished` with the outcome: `succeeded` for exit code 0, `failed` otherwise, and `failed` with `max_runtime_exceeded` for a job that runs past `--max-runtime-seconds`. A job spec is valid for an hour. To cancel a job, sign a cancel (valid 5 minutes) and send it:
+`job sign` prints the job id; it signs nothing until the newest signed roster in the fleet directory lists `operator-1` with the key in `operator-1-key`. The coordinator answers with the job. The worker logs `offer_admitted` and then `attempt_finished` with the outcome: `succeeded` for exit code 0, `failed` otherwise, and `failed` with `max_runtime_exceeded` for a job that runs past `--max-runtime-seconds`. A job whose `--run-seconds` equals its `--max-runtime-seconds` may fail on the limit too, so leave headroom. A job spec is valid for an hour. To cancel a job, sign a cancel (valid 5 minutes) and send it:
 
 ```sh
 swift run cerebryte-dev job cancel --dir "$F" --job-id <job id> --output "$F/cancel-1.cbo"

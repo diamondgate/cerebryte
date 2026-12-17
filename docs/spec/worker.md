@@ -146,7 +146,7 @@ How a run ends:
 |---|---|
 | exit code 0 | `succeeded` |
 | any other exit code | `failed`, with the exit code |
-| `max_runtime_seconds` reached, measured on the worker's monotonic clock | `failed`, reason `max_runtime_exceeded`; not retried |
+| `max_runtime_seconds` reached, measured on the worker's monotonic clock | `failed`, reason `max_runtime_exceeded`; not retried. The limit and the task race, so a task that takes exactly `max_runtime_seconds` may fail on the limit: give the limit headroom over the task's expected run |
 | a cancel that verifies ([above](#verifying-a-cancel)) | `cancelled` |
 | a roster that suspends or revokes the job's submitter | `cancelled`, reason `submitter_not_active` |
 | a roster that takes the node itself out of service | `infrastructure_failure`, reason `node_not_active`; the worker claims nothing more |
