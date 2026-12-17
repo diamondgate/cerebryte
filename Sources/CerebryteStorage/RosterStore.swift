@@ -182,14 +182,24 @@ public struct RosterStore: Sendable {
       ?? false
   }
 
-  /// Whether the stored roster at `version` has this content hash and epoch.
-  public static func storesRoster(
-    version: UInt64, contentHash: Data, epoch: UInt64, in connection: Connection
-  ) throws -> Bool {
-    try connection.row(
-      "SELECT 1 FROM rosters WHERE version = ?1 AND content_hash = ?2 AND epoch = ?3",
-      [.integer(Int64(clamping: version)), .blob(contentHash), .integer(Int64(clamping: epoch))]
-    ) { _ in true } ?? false
+  /// What a genuine checkpoint of the stored roster at `version` would have to agree with; nil when no roster
+  /// is stored at `version`.
+  public static func checkpointFacts(ofVersion version: UInt64, in connection: Connection) throws
+    -> CheckpointFacts?
+  {
+    guard
+      let (contentHash, epoch, object) = try connection.row(
+        "SELECT content_hash, epoch, object FROM rosters WHERE version = ?1",
+        [.integer(Int64(clamping: version))],
+        { (try $0.blob(0), try $0.integer(1), try $0.blob(2)) })
+    else { return nil }
+    let document = try JSONDecoder().decode(RosterDocument.self, from: try SignedObject(parsing: object).body)
+    let successorIssuedAt = try connection.row(
+      "SELECT issued_at FROM rosters WHERE version = ?1", [.integer(Int64(clamping: version &+ 1))]
+    ) { try $0.integer(0) }
+    return CheckpointFacts(
+      contentHash: contentHash, epoch: UInt64(clamping: epoch), vaultNodes: Set(document.vaultNodes),
+      successorIssuedAt: successorIssuedAt)
   }
 
   /// Stored rosters above `version`, exact bytes, oldest first, while their total size stays within `budget`
@@ -542,6 +552,16 @@ public struct RosterLoadError: Error, Equatable, Sendable, CustomStringConvertib
   }
 
   public var description: String { version.map { "roster version \($0): \(token)" } ?? token }
+}
+
+/// A stored roster as a checkpoint of it sees it.
+public struct CheckpointFacts: Equatable, Sendable {
+  public let contentHash: Data
+  public let epoch: UInt64
+  /// The vault nodes the roster lists: only they sign checkpoints of it.
+  public let vaultNodes: Set<String>
+  /// When the next stored roster was issued; nil when this one is the newest.
+  public let successorIssuedAt: Int64?
 }
 
 struct StoredRoster {

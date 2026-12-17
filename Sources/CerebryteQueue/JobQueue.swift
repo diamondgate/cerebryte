@@ -1070,7 +1070,9 @@ public actor JobQueue {
       count(.rosterCheckpoint, .publish, error.reason)
       let object = try? SignedObject(parsing: encoded)
       let named = object.flatMap { try? StrictJSONBody.decode(CheckpointBody.self, from: $0.body).rosterHash }
-      if let object, let named, isCopy(checkpoint: object.header, naming: named) { throw .checkpoint(error) }
+      if let object, let named, isCopy(error, checkpoint: object.header, naming: named, head: head) {
+        throw .checkpoint(error)
+      }
       if rosters.refusalFollowsSignatures(error, of: encoded, checkpointOf: head) {
         alerts(.rosterCheckpointRefused(reason: error.reason, source: .publish))
       }
@@ -1081,14 +1083,35 @@ public actor JobQueue {
     }
   }
 
-  /// Whether a checkpoint names a stored roster at the version and epoch it claims, as every genuine one does:
-  /// anyone holding an old checkpoint can send a copy of it, whatever it is refused for. Only the newest
-  /// checkpoint is stored, so its own content hash would not recognise copies of older ones.
-  private nonisolated func isCopy(checkpoint header: SignedObjectHeader, naming rosterHash: Data) -> Bool {
-    (try? database.withConnection {
-      try RosterStore.storesRoster(
-        version: header.rosterVersion, contentHash: rosterHash, epoch: header.epoch, in: $0)
-    }) ?? false
+  /// Whether a refused checkpoint is a copy of a genuine one, which anyone holding it can send: refused only as
+  /// a copy can be, signed as genuine checkpoints of the roster it names are (by one of that roster's vault
+  /// nodes, or the development key under development trust), naming a stored roster at the version and epoch
+  /// it claims and, when refused for being old, issued before the next roster was (a vault node signs a
+  /// checkpoint with every roster). Only the newest checkpoint is stored, so its own content hash would not
+  /// recognise copies of older ones.
+  private nonisolated func isCopy(
+    _ rejection: RosterCheckpointRejection, checkpoint header: SignedObjectHeader, naming rosterHash: Data,
+    head: VerifiedRoster
+  ) -> Bool {
+    let old = rejection == .rosterNotCurrent || rejection == .object(.staleEpoch)
+    guard old || rejection == .object(.replayed) || rejection == .object(.expired),
+      header.presenceSigner == nil,
+      let named = try? database.withConnection({
+        try RosterStore.checkpointFacts(ofVersion: header.rosterVersion, in: $0)
+      }),
+      named.contentHash == rosterHash, named.epoch == header.epoch
+    else { return false }
+    switch header.signer {
+    case .developmentKey where head.acceptedUnderDevelopmentKey: break
+    case .rosterKey(let vaultNode)
+    where !head.acceptedUnderDevelopmentKey && named.vaultNodes.contains(vaultNode):
+      break
+    default: return false
+    }
+    guard old else { return true }
+    guard let successor = named.successorIssuedAt else { return false }
+    return header.issuedAt
+      <= successor.addingReportingOverflow(SignedObjectVerifier.clockTolerance).partialValue
   }
 
   /// A fork: a checkpoint by a vault node of `head` (the development key under development trust) naming

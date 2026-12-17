@@ -373,6 +373,82 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
     ])
 }
 
+/// A checkpoint naming a stored roster at its version and epoch is still no copy when a copy could not be
+/// refused that way, a vault node of that roster did not sign it, or it was issued after the next roster:
+/// each of these is a key holder's doing, and raised.
+@Test(.timeLimit(.minutes(1))) func keyHolderMisuseOfACheckpointIsRaised() async throws {
+  let harness = try Harness(trust: .production, published: false)
+  let rosters = try chain(harness, 2) { version, document in
+    // Lets the vault node's key expire while version 2 is current.
+    guard version == 2 else { return }
+    for index in document.identities.indices where document.identities[index].id == Fleet.vault {
+      document.identities[index].expires = Fleet.start + 1000
+    }
+  }
+  try await publish(rosters, to: harness)
+  let names = { (roster: VerifiedRoster) in
+    try harness.fleet.encode(CheckpointBody(rosterHash: roster.contentHash))
+  }
+  func byVault(
+    _ roster: VerifiedRoster, issuedAt: Int64? = nil, lifetime: Int64 = 300,
+    audience: String = RosterVerifier.audience,
+    fleetID: UUID = Fleet.fleetID
+  ) throws -> Data {
+    try harness.fleet.sign(
+      .rosterCheckpoint, body: try names(roster), by: Fleet.vault, issuedAt: issuedAt, lifetime: lifetime,
+      audience: audience, fleetID: fleetID, rosterVersion: roster.rosterVersion)
+  }
+  harness.clock.advance(by: 200)
+  let cases: [(Data, RosterCheckpointRejection)] = [
+    (
+      try harness.fleet.sign(
+        .rosterCheckpoint, body: try names(rosters[1]), by: Fleet.mac, lifetime: 300,
+        audience: RosterVerifier.audience, rosterVersion: 2),
+      .signersNotAuthorized
+    ),
+    (try byVault(rosters[1], issuedAt: harness.fleet.clock.unixSeconds + 86_400), .object(.notYetValid)),
+    (try byVault(rosters[1], lifetime: 86_400), .object(.lifetimeTooLong)),
+    (try byVault(rosters[0]), .rosterNotCurrent),
+    (try byVault(rosters[1], audience: Fleet.mac), .object(.wrongAudience)),
+    (try byVault(rosters[1], fleetID: UUID()), .object(.wrongFleet)),
+    (
+      // The test fleet's vault node has no presence key; the laptop has both.
+      try harness.fleet.sign(
+        .rosterCheckpoint, body: try names(rosters[1]), by: Fleet.laptop, lifetime: 300,
+        audience: RosterVerifier.audience, rosterVersion: 2, presenceKey: harness.fleet.laptopPresenceKey),
+      .signersNotAuthorized
+    ),
+  ]
+  for (checkpoint, rejection) in cases {
+    await expectRejection(.checkpoint(rejection)) { try await harness.queue.publishCheckpoint(checkpoint) }
+    #expect(
+      harness.alerts.all.last == .rosterCheckpointRefused(reason: rejection.reason, source: .publish),
+      "\(rejection)")
+  }
+  harness.clock.advance(by: 1000)
+  await expectRejection(.checkpoint(.object(.signerExpired))) {
+    try await harness.queue.publishCheckpoint(try byVault(rosters[1]))
+  }
+  #expect(harness.alerts.all.last == .rosterCheckpointRefused(reason: "signer_expired", source: .publish))
+  #expect(harness.alerts.all.count == cases.count + 1)
+}
+
+/// A genuine checkpoint of an older roster, issued before the next roster was, is a copy anyone holding it can
+/// send, here one the coordinator never saw: counted, not raised.
+@Test(.timeLimit(.minutes(1))) func aGenuineCheckpointOfAnOlderRosterIsACopy() async throws {
+  let harness = try Harness(trust: .production, published: false)
+  let rosters = try chain(harness, 2)
+  let old = try harness.fleet.checkpoint(of: rosters[0])
+  try await publish(rosters, to: harness)
+  harness.clock.advance(by: 100)
+  await expectRejection(.checkpoint(.rosterNotCurrent)) { try await harness.queue.publishCheckpoint(old) }
+  #expect(harness.alerts.all.isEmpty)
+  #expect(
+    harness.queue.rosterRejections == [
+      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "roster_not_current"): 1
+    ])
+}
+
 /// A checkpoint naming the held roster under another epoch is no copy of a genuine one: raised.
 @Test(.timeLimit(.minutes(1))) func aCheckpointUnderAnotherEpochIsNoCopy() async throws {
   let harness = try Harness(published: false)
@@ -564,10 +640,12 @@ private func signedByDevelopmentKey(
   await expectRejection(.checkpoint(.rosterNotCurrent)) {
     try await harness.queue.publishCheckpoint(try harness.fleet.checkpoint(of: rosters[0]))
   }
-  // The mirrored checkpoint and the one of an older stored roster are copies anyone could send.
+  // The mirrored checkpoint is a copy anyone could send; one of the older roster signed an hour after the
+  // next roster was issued is not.
   #expect(
     harness.alerts.all.filter { if case .rosterCheckpointRefused = $0 { true } else { false } } == [
-      .rosterCheckpointRefused(reason: "roster_stale", source: .publish)
+      .rosterCheckpointRefused(reason: "roster_stale", source: .publish),
+      .rosterCheckpointRefused(reason: "roster_not_current", source: .publish),
     ])
 }
 
