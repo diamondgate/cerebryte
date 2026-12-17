@@ -145,8 +145,9 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteWorkerTests",
       dependencies: [
-        "CerebryteWorker", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue",
-        "CerebryteStorage", "CerebryteTestSupport", .product(name: "Logging", package: "swift-log"),
+        "CerebryteWorker", "CerebryteCoordinator", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol",
+        "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
+        .product(name: "Logging", package: "swift-log"),
       ],
       swiftSettings: strict
     ),

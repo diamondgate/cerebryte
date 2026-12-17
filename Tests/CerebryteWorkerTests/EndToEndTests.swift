@@ -1,0 +1,465 @@
+import CerebryteCoordinator
+import CerebryteJobs
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Logging
+import Testing
+
+@testable import CerebryteWorker
+
+/// The coordinator as `serve` runs it, from its state directory on a loopback port, and a worker as `run` starts
+/// it, from the state directory `init` set up, reaching the coordinator through the HTTP transport. Both share
+/// the fleet's wall clock. The worker's heartbeat cadence, back-off and task runs go by a manual clock that
+/// ``until(_:)`` moves on, so a scenario takes as many heartbeats and claims as it needs; the coordinator waits
+/// for claims in real time, at most the 1 s its roster allows, so stopping it never waits long.
+private final class EndToEnd {
+  let fleet: Fleet
+  let coordinatorDirectory: TemporaryDirectory
+  let workerDirectory: TemporaryDirectory
+  let workerClock = ManualSleepClock()
+  let workerLog = CapturedLog()
+  let address: CoordinatorAddress
+  let port: Int
+  /// Published in order; the last is the current roster.
+  private(set) var rosters: [VerifiedRoster]
+  private(set) var queue: JobQueue?
+  private(set) var engine: WorkerEngine?
+  private var coordinatorRun: Task<Void, any Error>?
+  private var workerRun: Task<Void, Never>?
+
+  /// A coordinator holding the genesis roster and its successor, which lists the worker's key, and a worker that
+  /// has adopted it.
+  private init() async throws {
+    fleet = try Fleet()
+    coordinatorDirectory = try TemporaryDirectory()
+    workerDirectory = try TemporaryDirectory()
+    try fleet.writeTrustFile(in: coordinatorDirectory.path)
+    try fleet.writeTrustFile(in: workerDirectory.path)
+    let identity = try WorkerStartup.initialize(
+      stateDirectory: workerDirectory.path, nodeID: Fleet.mac, at: fleet.clock.unixSeconds)
+    let enrolled = try fleet.successor(of: fleet.roster) { document in
+      for index in document.identities.indices {
+        switch document.identities[index].id {
+        case Fleet.mac:
+          document.identities[index].identityKey = RosterPublicKey(
+            publicKey: identity.publicKey.rawRepresentation,
+            protection: KeyProtection(mldsa: .software, ecdsa: .software))
+        case Fleet.agent:
+          document.identities[index].bindings = [
+            RoleBinding(role: "agent", scope: GrantScope(jobClasses: ["build"]), expires: nil)
+          ]
+        default:
+          break
+        }
+      }
+      document.tiers = [
+        RosterTier(name: "routine", ceremony: .auto), RosterTier(name: "guarded", ceremony: .touch),
+      ]
+      document.scheduling = SchedulingBounds(
+        maximumClaimWaitSeconds: TuningBound(min: 1, max: 1),
+        retryBackoffSeconds: BackoffBound(min: 1, max: 1, maxSteps: 3))
+    }
+    rosters = [fleet.roster, enrolled]
+    port = try freeLoopbackPort()
+    address = try CoordinatorAddress("http://127.0.0.1:\(port)")
+  }
+
+  /// Runs `body` against a fresh pair, and stops both whether or not it succeeds.
+  static func scenario(_ body: (EndToEnd) async throws -> Void) async throws {
+    let pair = try await EndToEnd()
+    do {
+      try await pair.startCoordinator()
+      for roster in pair.rosters { try await pair.publish(roster) }
+      try await pair.startWorker()
+      try await pair.until { await pair.engine?.heldRosterVersion == 2 }
+      try await body(pair)
+    } catch {
+      await pair.stop()
+      throw error
+    }
+    await pair.stop()
+  }
+
+  func stop() async {
+    await stopWorker()
+    await stopCoordinator()
+  }
+
+  // MARK: Processes
+
+  /// Opens the queue as `serve` does, once a coordinator stopped before has let go of the database.
+  func startCoordinator() async throws {
+    var opened: JobQueue?
+    try await eventually {
+      do throws(CoordinatorStartupError) {
+        opened = try await CoordinatorServer.openQueue(
+          stateDirectory: coordinatorDirectory.path, clock: fleet.clock, sleeper: ContinuousClock(),
+          alerts: { _ in }, logger: Self.quiet)
+        return true
+      } catch .storage(.alreadyOpenInThisProcess) {
+        return false
+      }
+    }
+    let queue = try #require(opened)
+    let application = try CoordinatorServer.makeApplication(
+      queue: queue, configuration: .init(port: port), logger: Self.quiet)
+    coordinatorRun = Task { try await application.run() }
+    self.queue = queue
+    try await eventually { (try? await send("GET", "/health")) == 200 }
+  }
+
+  func stopCoordinator() async {
+    coordinatorRun?.cancel()
+    _ = await coordinatorRun?.result
+    coordinatorRun = nil
+    queue = nil
+  }
+
+  /// Opens the worker as `run` does, once a worker stopped before has let go of the database.
+  func startWorker() async throws {
+    var opened: WorkerEngine?
+    try await eventually {
+      do throws(WorkerStartupError) {
+        opened = try await WorkerStartup.open(
+          stateDirectory: workerDirectory.path, coordinator: address, systemReserveBytes: nil,
+          alertThresholds: .standard, limits: .standard,
+          detector: FixedCapacityDetector(physicalMemoryBytes: 32 << 30, processorCount: 8, hasGPU: false),
+          memory: FakeMemoryWatch(), wallClock: fleet.clock, clock: workerClock, logger: workerLog.logger)
+        return true
+      } catch .storage(.alreadyOpenInThisProcess) {
+        return false
+      }
+    }
+    let engine = try #require(opened)
+    workerRun = Task { try? await engine.run() }
+    self.engine = engine
+  }
+
+  func stopWorker() async {
+    workerRun?.cancel()
+    await workerRun?.value
+    workerRun = nil
+    engine = nil
+  }
+
+  /// Moves the worker's clock on, a heartbeat interval at a time, until `condition` holds.
+  func until(_ condition: () async throws -> Bool) async throws {
+    try await eventually {
+      if try await condition() { return true }
+      workerClock.advance(by: .seconds(JobObjects.heartbeatInterval + 1))
+      try await Task.sleep(for: .milliseconds(10))
+      return false
+    }
+  }
+
+  /// Waits until the worker sleeps in each of its loops, and in the task it runs when `running`, so no request
+  /// is in flight.
+  func quiescent(running: Bool) async throws {
+    try await eventually { workerClock.sleeperCount >= (running ? 4 : 3) }
+  }
+
+  /// One heartbeat and one claim, at least, with nothing running.
+  func round() async throws {
+    workerClock.advance(by: .seconds(JobObjects.heartbeatInterval + 1))
+    try await quiescent(running: false)
+  }
+
+  // MARK: The operator's side
+
+  static let quiet = Logger(label: "end-to-end") { _ in SwiftLogNoOpLogHandler() }
+
+  /// Sends one signed object, or none, and answers the status.
+  func send(_ method: String, _ path: String, _ object: Data? = nil) async throws -> Int {
+    var request = URLRequest(url: address.url.appending(path: path))
+    request.httpMethod = method
+    if let object {
+      request.setValue("application/vnd.cerebryte.signed-object", forHTTPHeaderField: "Content-Type")
+      request.httpBody = object
+    }
+    let (_, response) = try await URLSession.shared.data(for: request)
+    return try #require(response as? HTTPURLResponse).statusCode
+  }
+
+  func publish(_ roster: VerifiedRoster) async throws {
+    #expect(try await send("PUT", "/roster", roster.encoded) == 200)
+    #expect(try await send("PUT", "/roster/checkpoint", fleet.checkpoint(of: roster)) == 200)
+  }
+
+  /// Publishes the current roster's successor with `change` applied.
+  func publishNext(_ change: (inout RosterDocument) -> Void) async throws {
+    let next = try fleet.successor(of: rosters[rosters.count - 1], change)
+    try await publish(next)
+    rosters.append(next)
+  }
+
+  var rosterVersion: UInt64 { rosters[rosters.count - 1].rosterVersion }
+
+  /// A diagnostic job by `submitter`, submitted; answers its job id.
+  func submit(
+    runSeconds: Int64, exitCode: Int64 = 0, maxRuntimeSeconds: Int64 = 90_000, tiers: [String]? = nil,
+    retrySafety: RetrySafety = .idempotent, by submitter: String = Fleet.laptop, touched: Bool = false
+  ) async throws -> String {
+    let body = JobSpecBody(
+      schedule: Schedule(
+        jobClass: DiagnosticTask.jobClass, resources: ResourceRequest(memoryBytes: 1 << 30),
+        retrySafety: retrySafety, maxRuntimeSeconds: maxRuntimeSeconds),
+      payload: try fleet.encode(
+        JobPayload(
+          tiers: tiers, task: .diagnostic(DiagnosticTask(runSeconds: runSeconds, exitCode: exitCode)))))
+    let spec = try fleet.sign(
+      .jobSpec, body: fleet.encode(body), by: submitter, lifetime: 3600, rosterVersion: rosterVersion,
+      presenceKey: touched ? fleet.laptopPresenceKey : nil)
+    #expect(try await send("POST", "/jobs", spec) == 201)
+    return try SignedObject(parsing: spec).contentHash.lowercaseHex
+  }
+
+  /// A cancel of `jobID` by `signer`, issued at `issuedAt`, sent; answers the status.
+  func cancel(_ jobID: String, by signer: String = Fleet.laptop, issuedAt: Int64? = nil) async throws -> Int {
+    let cancel = try fleet.sign(
+      .jobCancel, body: fleet.encode(CancelBody(jobID: jobID)), by: signer, issuedAt: issuedAt, lifetime: 300,
+      rosterVersion: rosterVersion)
+    return try await send("POST", "/jobs/\(jobID)/cancel", cancel)
+  }
+
+  // MARK: State on each side
+
+  func job(_ jobID: String, of submitter: String = Fleet.laptop) async throws -> JobRecord {
+    try await #require(queue).job(jobID, for: submitter)
+  }
+
+  func state(_ jobID: String) async throws -> JobState { try await job(jobID).state }
+
+  /// The result the coordinator holds for the job.
+  func result(_ jobID: String) async throws -> ResultBody {
+    let object = try #require(try await job(jobID).resultObject)
+    return try JSONDecoder().decode(ResultBody.self, from: try SignedObject(parsing: object).body)
+  }
+
+  var database: Database {
+    get async throws {
+      let engine = try #require(engine)
+      return await engine.environment.database
+    }
+  }
+
+  func phase(_ jobID: String, attempt: Int64 = 1) async throws -> AttemptPhase? {
+    try await database.withConnection {
+      try $0.attempt(AttemptReference(jobID: jobID, attempt: attempt))
+    }?.phase
+  }
+
+  /// Running at the coordinator, and executing at the worker.
+  func isRunning(_ jobID: String, attempt: Int64 = 1) async throws -> Bool {
+    let state = try await state(jobID)
+    let phase = try await phase(jobID, attempt: attempt)
+    return state == .running && phase == .executing
+  }
+
+  func events() async throws -> [WorkerEvent] { try await database.withConnection { try $0.events() } }
+}
+
+/// A free TCP port on 127.0.0.1, found by binding to port 0 and closing again.
+private func freeLoopbackPort() throws -> Int {
+  let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+  guard descriptor >= 0 else { throw POSIXError(.EMFILE) }
+  defer { close(descriptor) }
+  var address = sockaddr_in()
+  address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+  address.sin_family = sa_family_t(AF_INET)
+  address.sin_addr.s_addr = inet_addr("127.0.0.1")
+  var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+  let bound = withUnsafeMutablePointer(to: &address) { pointer in
+    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+      bind(descriptor, address, length) == 0 && getsockname(descriptor, address, &length) == 0
+    }
+  }
+  guard bound else { throw POSIXError(.EADDRNOTAVAIL) }
+  return Int(UInt16(bigEndian: address.sin_port))
+}
+
+// MARK: Scenarios
+
+@Test(.timeLimit(.minutes(1))) func aJobRunsToSuccessOverHTTP() async throws {
+  try await EndToEnd.scenario { pair in
+    let job = try await pair.submit(runSeconds: 5)
+    try await pair.until { try await pair.state(job) == .succeeded }
+    #expect(try await pair.result(job).outcome == .succeeded)
+    #expect(try await pair.result(job).exitCode == 0)
+    #expect(try await pair.phase(job) == .reported)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aJobThatExitsNonZeroFails() async throws {
+  try await EndToEnd.scenario { pair in
+    let job = try await pair.submit(runSeconds: 5, exitCode: 3)
+    try await pair.until { try await pair.state(job) == .failed }
+    #expect(try await pair.result(job) == ResultBody(jobID: job, attempt: 1, outcome: .failed, exitCode: 3))
+  }
+}
+
+/// The coordinator relays the submitter's cancel with a heartbeat reply; the worker verifies it and stops.
+@Test(.timeLimit(.minutes(1))) func aCancelStopsARunningJob() async throws {
+  try await EndToEnd.scenario { pair in
+    let job = try await pair.submit(runSeconds: 86_400)
+    try await pair.until { try await pair.isRunning(job) }
+    #expect(try await pair.cancel(job) == 200)
+    try await pair.until { try await pair.state(job) == .cancelled }
+    #expect(try await pair.result(job).outcome == .cancelled)
+    #expect(try await pair.events().contains { $0.event == .cancelObeyed })
+  }
+}
+
+/// A cancel that expired before the worker heard of it is refused there and the job runs on; a newer cancel the
+/// coordinator holds instead stops it.
+@Test(.timeLimit(.minutes(1))) func aNewerCancelReplacesOneThatExpiredWhileHeld() async throws {
+  try await EndToEnd.scenario { pair in
+    let job = try await pair.submit(runSeconds: 86_400)
+    try await pair.until { try await pair.isRunning(job) }
+    try await pair.quiescent(running: true)
+    // Still within the verifiers' clock tolerance when sent, past it a second later.
+    let now = pair.fleet.clock.unixSeconds
+    #expect(try await pair.cancel(job, issuedAt: now - 300 - SignedObjectVerifier.clockTolerance + 1) == 200)
+    pair.fleet.clock.advance(by: 2)
+    try await pair.until { !pair.workerLog.entries("cancel_refused").isEmpty }
+    #expect(pair.workerLog.entries("cancel_refused").first?.metadata["reason"] == "expired")
+    #expect(try await pair.state(job) == .cancelRequested)
+    #expect(try await pair.phase(job) == .executing)
+    #expect(try await pair.cancel(job) == 200)
+    try await pair.until { try await pair.state(job) == .cancelled }
+  }
+}
+
+/// A cancel by anyone but the submitter is refused at the coordinator and never reaches the worker.
+@Test(.timeLimit(.minutes(1))) func aCancelByAnotherIdentityIsRefusedAndTheJobRunsOn() async throws {
+  try await EndToEnd.scenario { pair in
+    let job = try await pair.submit(runSeconds: 60)
+    try await pair.until { try await pair.isRunning(job) }
+    #expect(try await pair.cancel(job, by: Fleet.phone) == 404)
+    try await pair.until { try await pair.state(job) == .succeeded }
+    #expect(try await !pair.events().contains { $0.event == .cancelObeyed || $0.event == .cancelRefused })
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aJobPastItsMaximumRuntimeIsStoppedAsFailed() async throws {
+  try await EndToEnd.scenario { pair in
+    let job = try await pair.submit(runSeconds: 600, maxRuntimeSeconds: 30)
+    try await pair.until { try await pair.state(job) == .failed }
+    #expect(
+      try await pair.result(job)
+        == ResultBody(jobID: job, attempt: 1, outcome: .failed, reason: "max_runtime_exceeded"))
+  }
+}
+
+/// A result finished while the coordinator is down waits in the outbox, and is delivered once it serves again
+/// from the same database.
+@Test(.timeLimit(.minutes(1))) func aResultFinishedWhileTheCoordinatorIsDownIsDeliveredAfterItRestarts()
+  async throws
+{
+  try await EndToEnd.scenario { pair in
+    let job = try await pair.submit(runSeconds: 60)
+    try await pair.until { try await pair.isRunning(job) }
+    await pair.stopCoordinator()
+    try await pair.until {
+      let pending = try await pair.database.withConnection { try $0.pendingResults() }
+      return try await pair.phase(job) == .finished && pending.count == 1
+    }
+    try await pair.startCoordinator()
+    try await pair.until { try await pair.state(job) == .succeeded }
+    #expect(try await pair.phase(job) == .reported)
+  }
+}
+
+/// An attempt that was executing when the worker stopped is reported as an infrastructure failure after its
+/// restart, never run again, and the coordinator retries the job as a new attempt.
+@Test(.timeLimit(.minutes(1))) func anAttemptCutShortByAWorkerRestartIsRetried() async throws {
+  try await EndToEnd.scenario { pair in
+    let job = try await pair.submit(runSeconds: 300)
+    try await pair.until { try await pair.isRunning(job) }
+    await pair.stopWorker()
+    // The claim the stopped worker left waits out its 1 s at the coordinator; the retry offered to it would be
+    // lost until the offer timed out, on a wall clock this test holds still.
+    try await Task.sleep(for: .milliseconds(1500))
+    try await pair.startWorker()
+    try await pair.until { try await pair.job(job).attempts.first?.state == .failed }
+    #expect(try await pair.job(job).attempts.first?.endReason == .infrastructureFailure)
+    // The retry waits out its back-off on the coordinator's clock.
+    pair.fleet.clock.advance(by: 2)
+    try await pair.until { try await pair.state(job) == .succeeded }
+    #expect(try await pair.job(job).attempts.map(\.number) == [1, 2])
+    #expect(try await pair.result(job).attempt == 2)
+    #expect(
+      try await pair.events().contains {
+        $0.reference?.attempt == 1 && $0.event == .finished && $0.reason == "worker_restarted"
+      })
+  }
+}
+
+/// A job its submitter's grant does not cover is queued by the coordinator, which checks only who may submit at
+/// all, and refused by the worker; the coordinator does not offer it to that node again, even once a roster
+/// widens the grant.
+@Test(.timeLimit(.minutes(1))) func aSpecOutsideTheSubmittersScopeIsRefusedAndTheNodeExcluded() async throws {
+  try await EndToEnd.scenario { pair in
+    let job = try await pair.submit(runSeconds: 5, by: Fleet.agent)
+    try await pair.until { try await pair.events().contains { $0.event == .refused } }
+    #expect(pair.workerLog.entries("offer_refused").first?.metadata["reason"] == "out_of_scope")
+    // The narrowed binding covers reading only build jobs too.
+    try await pair.publishNext { document in
+      for index in document.identities.indices where document.identities[index].id == Fleet.agent {
+        document.identities[index].bindings = [RoleBinding(role: "agent", scope: nil, expires: nil)]
+      }
+    }
+    try await pair.until { await pair.engine?.heldRosterVersion == 3 }
+    for _ in 0..<3 { try await pair.round() }
+    let after = try await pair.job(job, of: Fleet.agent)
+    #expect(after.state == .queued)
+    #expect(after.attempts.map(\.state) == [.refused])
+    #expect(pair.workerLog.entries("offer_refused").count == 1)
+  }
+}
+
+/// A job naming a tier whose ceremony is `touch` needs its submitter's presence signature; with it, the worker
+/// still refuses, since it holds no leases for any tier.
+@Test(.timeLimit(.minutes(1))) func aTouchTierNeedsPresenceAndThenLeases() async throws {
+  try await EndToEnd.scenario { pair in
+    let untouched = try await pair.submit(runSeconds: 5, tiers: ["guarded"])
+    try await pair.until { try await pair.job(untouched).attempts.first?.state == .refused }
+    let touched = try await pair.submit(runSeconds: 5, tiers: ["guarded"], touched: true)
+    try await pair.until { try await pair.job(touched).attempts.first?.state == .refused }
+    let reasons = try await pair.events().filter { $0.event == .refused }.map {
+      [$0.reference?.jobID ?? "", $0.reason]
+    }
+    #expect(reasons == [[untouched, "presence_required"], [touched, "leases_unavailable"]])
+  }
+}
+
+/// A roster that suspends a running job's submitter reaches the worker with a heartbeat reply; the worker stops
+/// the job and reports it cancelled.
+@Test(.timeLimit(.minutes(1))) func aRosterSuspendingTheSubmitterStopsItsRunningJob() async throws {
+  try await EndToEnd.scenario { pair in
+    let job = try await pair.submit(runSeconds: 86_400)
+    try await pair.until { try await pair.isRunning(job) }
+    func setLaptop(_ status: IdentityStatus) -> (inout RosterDocument) -> Void {
+      { document in
+        for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
+          document.identities[index].status = status
+        }
+      }
+    }
+    try await pair.publishNext(setLaptop(.suspended))
+    try await pair.until {
+      let version = await pair.engine?.heldRosterVersion
+      return try await pair.phase(job) == .reported && version == 3
+    }
+    #expect(
+      try await pair.events().contains { $0.event == .finished && $0.reason == "submitter_not_active" })
+    // Reinstated, the submitter can read what the coordinator recorded.
+    try await pair.publishNext(setLaptop(.active))
+    #expect(try await pair.state(job) == .cancelled)
+    #expect(
+      try await pair.result(job)
+        == ResultBody(jobID: job, attempt: 1, outcome: .cancelled, reason: "submitter_not_active"))
+  }
+}
