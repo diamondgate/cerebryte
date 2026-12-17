@@ -1,6 +1,6 @@
 # Permissions
 
-Status: designed. Grant evaluation is implemented for the scheduling-plane permissions below ([spec/grants.md](spec/grants.md)); tier ceremonies, the vault and the workers' checks are not yet.
+Status: designed. Grant evaluation is implemented ([spec/grants.md](spec/grants.md)), tier ceremonies for `jobs.submit` included. The coordinator evaluates the scheduling-plane permissions below. The worker's checks of job specs and cancels are implemented ([spec/worker.md](spec/worker.md)), but the worker agent that runs them is not built yet. The vault is not built yet.
 
 ## Grants
 
@@ -104,7 +104,7 @@ Permissions in the registry so far:
 | `schedule.tuning.write` | tune the queue within the roster's scheduling bounds, with a touch | coordinator |
 | `policy.read` | read the scheduling bounds, the current tuning and the values in force | coordinator |
 
-The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions, `schedule.tuning.write` and `policy.read`. `jobs.submit` is evaluated by the workers and the vault, and the workers' check of cancels is tracked in diamondgate/cerebryte#12.
+The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions, `schedule.tuning.write` and `policy.read`. `jobs.submit` is evaluated by the workers and the vault, and workers check cancels again ([spec/worker.md](spec/worker.md)). The worker agent that runs those checks is tracked in diamondgate/cerebryte#12; until it exists, `submitJob` and `cancelJob` are not fully enforced.
 
 Each operation's annotation also says what is enforced today (`enforced`) and, where that falls short of the declared permission, names the issue that completes it (`tracking`); the guard test refuses an operation that is not fully enforced and names no issue.
 

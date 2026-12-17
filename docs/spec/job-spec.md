@@ -1,6 +1,6 @@
 # Job objects
 
-Status: implemented in `CerebryteJobs` (`JobBodies.swift`, `JobObjects.swift`), with the scheduling tuning in `CerebryteQueue` (`Bodies.swift`), and the coordinator API in [`openapi.yaml`](../../Sources/CerebryteAPI/openapi.yaml). Workers do not consume these objects yet.
+Status: implemented in `CerebryteJobs` (`JobBodies.swift`, `JobObjects.swift`), with the scheduling tuning in `CerebryteQueue` (`Bodies.swift`), and the coordinator API in [`openapi.yaml`](../../Sources/CerebryteAPI/openapi.yaml). Workers check job specs and cancels with the same code ([worker.md](worker.md)); the worker agent that runs those checks is not built yet.
 
 The bodies of the signed objects that make up the job protocol: the submitter's job spec and cancel, the node's claim, start, heartbeat and result, and the operator's tuning of the queue. Each is the body of a signed object ([signed-object.md](signed-object.md)), sent to the coordinator as the exact bytes with media type `application/vnd.cerebryte.signed-object`. How the coordinator acts on them is in [job-queue.md](job-queue.md).
 
@@ -54,9 +54,36 @@ Another identity kind signing an object is `wrong_identity_kind`.
 | `schedule.resources.macos_vm_slots` | integer | Optional, default 0; at most 2. |
 | `schedule.retry_safety` | `idempotent`, `side_effects`, `checkpointed` | Required. See [failure-and-retries.md](../failure-and-retries.md). |
 | `schedule.max_runtime_seconds` | integer | Required, more than 0. Enforced by the worker. |
-| `payload` | base64 string | Required. What the worker runs; the coordinator never reads it. |
+| `payload` | base64 string | Required. The [payload](#payload): what the worker runs. The coordinator checks only that it is base64, and never reads it. |
 
 The job id is the lowercase hex of the object's content hash ([signed-object.md](signed-object.md#identity-replay-and-hashing)): it commits to the header and body, never to the signatures, so a re-signed or mirrored copy of the same object is the same job.
+
+### Payload
+
+The payload decodes from base64 to an object under the same encoding rules as every body. Only the worker reads it, and it checks the job spec as a whole ([worker.md](worker.md#verifying-a-job-spec)). Payloads are not sealed yet, so they may carry only built-in tasks with no data. Sealing must land before the first task that carries user data or code, and before the CLI's `submit`. Once it exists, the base64 holds a sealed box whose plaintext is this object.
+
+```json
+{
+  "tiers": ["routine"],
+  "repos": ["github.com/example/app"],
+  "task": { "kind": "diagnostic", "run_seconds": 5, "exit_code": 0 }
+}
+```
+
+| Field | Type | Rule |
+|---|---|---|
+| `tiers` | array of tokens without `*` | Optional, default none; at most 16 entries. Duplicates are ignored. The secret tiers the job will lease. Grants restrict them by the `tiers` scope, and each tier's ceremony sets the condition `jobs.submit` needs ([grants.md](grants.md#tier-ceremonies)). Until leases exist, the worker refuses a job naming any tier (`leases_unavailable`). |
+| `repos` | array of `host/owner/name` | Optional, default none; at most 16 entries. Duplicates are ignored. The repositories the job uses, for example `github.com/example/app`: three non-empty parts, a token without `*`. Grants restrict them by the `repos` scope, matched as bytes with no case folding. |
+| `task` | object | Required. A built-in task, selected by `kind`. |
+| `task.kind` | token | Required. `diagnostic` is the only kind so far. |
+| `task.run_seconds` | integer | For `diagnostic`: required, 0 to 86 400. How long the task waits. |
+| `task.exit_code` | integer | For `diagnostic`: required, 0 to 255. The exit code it reports. |
+
+`diagnostic` uses no network, files or processes. It waits, then reports its exit code, so it shows a node can run work and nothing more. A task whose `kind` this engine does not know still decodes, members unread, so the worker refuses it as `unsupported_task` rather than as a broken payload.
+
+The engine reserves the job-class prefix `cerebryte.`. Each built-in task runs only as its own class there, and that class runs nothing else: `diagnostic` runs only as `cerebryte.diagnostic`.
+
+A payload that breaks a rule is refused by the worker as `invalid_payload`. The detail is the decoding reason (`malformed_body`, `duplicate_member_name`, `non_ascii_member_name`, `non_integer_number`, `unknown_field`) or the rule broken. Since the coordinator never reads payloads, a broken payload is never a submit error.
 
 ## `job-cancel`
 
@@ -64,7 +91,7 @@ The job id is the lowercase hex of the object's content hash ([signed-object.md]
 { "job_id": "<64 lowercase hex digits>" }
 ```
 
-The job id must equal the one in the request path (`path_body_mismatch`). Only the job's submitter may cancel it.
+The job id must equal the one in the request path (`path_body_mismatch`). Only the job's submitter may cancel it. The worker running the job checks the same bytes before it stops anything ([worker.md](worker.md#verifying-a-cancel)).
 
 ## `job-claim`
 
