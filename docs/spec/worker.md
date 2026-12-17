@@ -86,7 +86,7 @@ A cancel reaches a worker only inside a heartbeat reply. The reply carries `stop
 
 | # | Check | Reason it is not obeyed |
 |---|---|---|
-| 0 | The cancel this worker already obeyed for the attempt is obeyed again without another check (below). | |
+| 0 | A cancel whose content hash equals the one stored with this attempt is obeyed again without another check (below). | |
 | 1 | Every check of [signed-object.md](signed-object.md#verification): object type `job-cancel`, audience `workers`, a lifetime of at most 300 s, fleet, epoch, clock tolerance, and a signer that is active and not expired. | the signed-object reason |
 | 2 | The signer is an operator device, a client device or an agent. | `wrong_identity_kind` |
 | 3 | The body is strict ([job-spec.md](job-spec.md#job-cancel)), and its `job_id` is the attempt's job. | the body reason; `job_mismatch` |
@@ -95,6 +95,8 @@ A cancel reaches a worker only inside a heartbeat reply. The reply carries `stop
 
 A cancel that fails is not obeyed: the attempt keeps running. A cancel from another identity is never obeyed, whatever that identity's grants say.
 
-The same cancel arrives with every heartbeat reply until the attempt's result lands. When the worker first obeys a cancel, it records it against replay and keeps its content hash with the attempt, in one transaction. Recorded without the hash, the cancel would be refused as `replayed` on every later delivery, and never obeyed. A later delivery with the same content hash is that cancel, so it is obeyed again without another check, even after it expires. The content hash commits to the header and body, so a copy with mirrored signatures is the same cancel too. Any other cancel already recorded is refused as `replayed`, for example a recorded cancel relayed for another attempt.
+The same cancel arrives with every heartbeat reply until the attempt's result lands. When the worker first obeys a cancel, it records it against replay and keeps its content hash with the attempt, in one transaction. Recorded without the hash, the cancel would be refused as `replayed` on every later delivery, and never obeyed. A later delivery for that attempt whose content hash equals the stored one is that cancel. It is obeyed again with no check beyond parsing it and comparing the hash, even after it expires. The content hash commits to the header and body, so a copy with mirrored signatures is the same cancel too.
+
+The match is by content hash alone. What ties a cancel to its attempt is how the worker stores the hash: once per attempt, compared only with deliveries for that same attempt, and never with a hash stored for another attempt. Any other cancel already recorded is refused as `replayed`, for example a recorded cancel relayed for another attempt.
 
 The worker never relaxes a cancel's expiry: an expired cancel is not obeyed. `roster_stale`, `replay_store_unavailable` and `checked_by_another_verifier` refuse nothing here either: the worker fetches the roster, retries, or checks again under its new roster, and the cancel arrives again with the next reply.

@@ -380,7 +380,8 @@ public struct CancelTarget: Equatable, Sendable {
   /// The roster id that signed the job spec.
   public var submitter: String
   public var jobClass: String
-  /// The content hash of the cancel this worker already obeyed for the attempt, if any.
+  /// The content hash stored with this attempt when this worker first obeyed a cancel for it, if it did. The
+  /// match is by content hash alone, so take it from this attempt's own record, never from another attempt's.
   public var obeyedCancel: Data?
 
   public init(jobID: String, submitter: String, jobClass: String, obeyedCancel: Data? = nil) {
