@@ -423,6 +423,67 @@
       }
     },
     {
+      "bounds" : {
+        "retry_backoff_seconds" : {
+          "max" : 0,
+          "max_steps" : 2,
+          "min" : 0
+        }
+      },
+      "description" : "Retry bounds below the safety range: each default wait is clamped to 0, then raised to 1.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          1,
+          1
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "retry-steps-below-safety-range"
+    },
+    {
+      "apply" : "tuning_out_of_bounds",
+      "bounds" : {
+        "retry_backoff_seconds" : {
+          "max" : 0,
+          "max_steps" : 2,
+          "min" : 0
+        }
+      },
+      "description" : "A retry wait inside its bounds but below the safety range is refused.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          1
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "retry-step-below-safety-range-refused",
+      "tuning" : {
+        "retry_backoff_seconds" : [
+          0
+        ]
+      }
+    },
+    {
       "apply" : "accepted",
       "bounds" : {
         "retry_backoff_seconds" : {

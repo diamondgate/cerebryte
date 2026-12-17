@@ -223,6 +223,16 @@ extension SchedulingPolicyVectorFile {
           bounds: SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 10, max: 3_600, maxSteps: 2)),
           tuning: settings { $0.retryBackoffSeconds = [10, 60, 600] }),
         vector(
+          "retry-steps-below-safety-range",
+          "Retry bounds below the safety range: each default wait is clamped to 0, then raised to 1.",
+          bounds: SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 0, max: 0, maxSteps: 2)),
+          tuning: nil),
+        vector(
+          "retry-step-below-safety-range-refused",
+          "A retry wait inside its bounds but below the safety range is refused.",
+          bounds: SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 0, max: 0, maxSteps: 2)),
+          tuning: settings { $0.retryBackoffSeconds = [0] }),
+        vector(
           "no-retries", "max_steps 0 and an empty list: no infrastructure retries.",
           bounds: SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 10, max: 3_600, maxSteps: 0)),
           tuning: settings { $0.retryBackoffSeconds = [] }),

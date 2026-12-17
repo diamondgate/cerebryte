@@ -69,6 +69,11 @@ private func effective(
   #expect(result.policy.queuedLimit == 40)
 }
 
+@Test(.timeLimit(.minutes(1))) func retryStepsAreRaisedIntoTheSafetyRangeAfterTheBounds() {
+  let bounds = SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 0, max: 0, maxSteps: 2))
+  #expect(effective(bounds, nil).policy.retryBackoff == [1, 1])
+}
+
 @Test(.timeLimit(.minutes(1))) func theSafetyRangeAppliesAfterTheBounds() {
   let bounds = SchedulingBounds(
     offerTimeoutSeconds: TuningBound(min: 1, max: 5),
@@ -153,6 +158,41 @@ func everySettingIsRefusedJustOutsideItsBoundsAndTakenAtThem(name: String) throw
   #expect(throws: QueueRejection.tuningOutOfBounds("retry_backoff_seconds")) {
     try check { $0.retryBackoffSeconds = [30, 86_401] }
   }
+  // Within bounds that reach below the safety range.
+  #expect(throws: QueueRejection.tuningOutOfBounds("retry_backoff_seconds")) {
+    try check(
+      { $0.retryBackoffSeconds = [0] },
+      against: SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 0, max: 0, maxSteps: 2)))
+  }
+}
+
+/// Settings are checked in the order of the settings table, with retry back-off last: the first refused is
+/// the one reported.
+@Test(.timeLimit(.minutes(1))) func tunedValuesAreCheckedInAFixedOrderRetryBackOffLast() {
+  var names = QueuePolicy.settings.map(\.wireName) + [QueuePolicy.retryBackoffWireName]
+  #expect(
+    names == [
+      "offer_timeout_seconds", "maximum_claim_wait_seconds", "sweep_interval_seconds",
+      "node_suspect_after_seconds", "node_lost_after_seconds", "runtime_grace_seconds", "queued_limit",
+      "live_attempt_limit", "waiting_claims_per_node", "unstarted_offers_per_node",
+      "abandoned_offers_before_exclusion", "retry_backoff_seconds",
+    ])
+  // Every setting out of bounds at first; each round fixes the one reported.
+  var tuning = SchedulingSettings()
+  for setting in QueuePolicy.settings { tuning[keyPath: setting.tuned] = 0 }
+  tuning.retryBackoffSeconds = [0]
+  while !names.isEmpty {
+    #expect(throws: QueueRejection.tuningOutOfBounds(names[0])) {
+      try tuning.check(against: everyBound, defaults: QueuePolicy())
+    }
+    let fixed = names.removeFirst()
+    if let setting = QueuePolicy.settings.first(where: { $0.wireName == fixed }) {
+      tuning[keyPath: setting.tuned] = nil
+    } else {
+      tuning.retryBackoffSeconds = nil
+    }
+  }
+  #expect(throws: Never.self) { try tuning.check(against: everyBound, defaults: QueuePolicy()) }
 }
 
 @Test(.timeLimit(.minutes(1))) func aSettingWithoutBoundsIsNotTunable() {
