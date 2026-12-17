@@ -38,23 +38,27 @@ extension DevelopmentFleet {
     }
     let developmentKey = try loadKey(fleetDirectory: fleetDirectory)
     let latest = try latestRoster(in: fleetDirectory)
-    var next = latest.document
-    guard !next.identities.contains(where: { $0.id == nodeID }) else {
+    // The checks read `current`, never the `next` being built: Swift 6.3's mandatory optimiser crashes on
+    // closures that capture a local var which is mutated around them.
+    let current = latest.document
+    guard !current.identities.contains(where: { $0.id == nodeID }) else {
       throw DevelopmentFleetError.identityExists(nodeID)
     }
-    guard !next.identities.contains(where: { $0.identityKey.publicKey == publicKey }) else {
+    guard !current.identities.contains(where: { $0.identityKey.publicKey == publicKey }) else {
       throw DevelopmentFleetError.keyListed
     }
-    let document = "\(fleetDirectory)/roster-\(next.version + 1).json"
+    let document = "\(fleetDirectory)/roster-\(current.version + 1).json"
     let submitterKey = "\(fleetDirectory)/\(submitterKeyFileName)"
     let trust = FleetTrustFile.path(in: workerStateDirectory)
-    let submitter = next.identities.first { $0.id == submitterID }
+    let submitter = current.identities.first { $0.id == submitterID }
     for path in [document, trust] + (submitter == nil ? [submitterKey] : []) where try exists(path) {
       throw DevelopmentFleetError.exists(path)
     }
+    let roleNames = Set(current.roles.map(\.name))
+    var next = current
     next.version += 1
     next.previousHash = latest.contentHash
-    next.roles += Self.builtinRoles.filter { role in !next.roles.contains { $0.name == role.name } }
+    next.roles += Self.builtinRoles.filter { !roleNames.contains($0.name) }
     next.identities.append(
       RosterIdentity(
         id: nodeID, kind: .node, owner: "operator", identityKey: softwareKey(publicKey), presenceKey: nil,
