@@ -625,8 +625,6 @@ func malformedSchedulingBoundsAreRefused(scheduling: String, expected: RosterRej
   }
 }
 
-/// A binding may narrow only dimensions some catalogued permission of its role has. A permission outside the
-/// catalogue has none, so it never makes a narrowing allowed.
 /// A repository scope entry is a repository name or the prefix of one followed by `*`, so a value no job could
 /// name is refused rather than matching nothing (docs/spec/roster.md, "Roles").
 @Test(
@@ -663,6 +661,8 @@ func repositoryScopeEntriesFollowTheRepositoryGrammar(entry: String, accepted: B
   }
 }
 
+/// A binding may narrow only dimensions some catalogued permission of its role has. A permission outside the
+/// catalogue has none, so it never makes a narrowing allowed.
 @Test(.timeLimit(.minutes(1))) func aBindingMayNarrowOnlyDimensionsItsRolesPermissionsHave() throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()

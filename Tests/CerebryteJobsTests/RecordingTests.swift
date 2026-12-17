@@ -22,7 +22,39 @@ private final class Transactions: @unchecked Sendable {
     }
   }
 
+  /// The replay insert of a transaction that succeeds, but whose transaction then rolls back: the record never
+  /// reaches the store.
+  func insertThenRollBack() -> (ReplayKey, Date, Date) throws -> Bool {
+    { key, retainUntil, now in
+      self.inserts += 1
+      return InMemoryReplayStore().insert(key, retainUntil: retainUntil, at: now)
+    }
+  }
+
   struct RolledBack: Error {}
+}
+
+/// The verifier keeps nothing of a commit itself: if the caller's transaction rolls back after the insert
+/// succeeded, the same offer or cancel is checked and recorded again as new.
+@Test(.timeLimit(.minutes(1))) func aTransactionRolledBackAfterTheInsertRecordsNothing() throws {
+  let fleet = try Fleet()
+  let transactions = Transactions()
+  let worker = fleet.worker(try fleet.tieredRoster(), replayStore: transactions.store)
+  let spec = try fleet.spec()
+  try worker.commit(try worker.admit(spec), recording: transactions.insertThenRollBack())
+  let job = try worker.admit(spec)
+  #expect(!job.isRepeat)
+  try worker.commit(job, recording: transactions.insert())
+  expectRefusal(.object(.replayed)) { try worker.admit(spec) }
+
+  let target = CancelTarget(jobID: job.jobID, submitter: job.submitter, jobClass: job.schedule.jobClass)
+  let cancel = try fleet.cancel(job.jobID)
+  try worker.commit(try worker.checkCancel(cancel, for: target), recording: transactions.insertThenRollBack())
+  let obeyed = try worker.checkCancel(cancel, for: target)
+  #expect(!obeyed.isRedelivery)
+  try worker.commit(obeyed, recording: transactions.insert())
+  expectCancelRefusal(.object(.replayed)) { try worker.checkCancel(cancel, for: target) }
+  #expect(transactions.inserts == 4)
 }
 
 @Test(.timeLimit(.minutes(1))) func aSpecIsRecordedInTheCallersTransaction() throws {

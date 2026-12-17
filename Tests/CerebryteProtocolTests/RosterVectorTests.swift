@@ -74,6 +74,7 @@ func writeRosterVectors() throws {
 @Test(.timeLimit(.minutes(1))) func rosterVectorGroupsShareNoAnchorsOrObjects() throws {
   let file = try RosterVectorFile.load()
   let groups = file.groups()
+  #expect(groups[0].cases.allSatisfy { $0.genesisAnchor == nil })
   #expect(groups.dropFirst().allSatisfy { $0.cases.allSatisfy { $0.genesisAnchor != nil } })
   var objects: Set<String> = []
   var keys: Set<String> = []
@@ -111,6 +112,14 @@ func writeRosterVectors() throws {
     added.cases[0].genesisAnchor?.vaultNodeKey
       != groups[groups.count - 1].cases[0].genesisAnchor?.vaultNodeKey)
   #expect(try appended.mismatches() == [])
+
+  // Groups are matched by their cases, not their position: with a group missing, the groups after it are kept.
+  let withoutSecond = try groups[0].merged(with: groups[2])
+  let refilled = try RosterVectorFile(keeping: withoutSecond, generated: generated).groups()
+  #expect(try encodedVector(refilled[0]) == encodedVector(groups[0]))
+  #expect(refilled[1].cases.map(\.name) == groups[1].cases.map(\.name))
+  #expect(refilled[1].cases[0].genesisAnchor?.vaultNodeKey != groups[1].cases[0].genesisAnchor?.vaultNodeKey)
+  #expect(try encodedVector(refilled[2]) == encodedVector(groups[2]))
 
   // A group whose cases changed, or whose objects no longer verify, is re-signed alone.
   var changed = file
@@ -216,14 +225,16 @@ struct RosterVectorFile: VectorDocument {
 }
 
 extension RosterVectorFile {
-  /// The file from the generated groups, in order, keeping each existing group whose cases and settings are
-  /// unchanged and whose objects still verify, so adding a group never re-signs another.
+  /// The file from the generated groups, in order, keeping each existing group with the same cases and settings
+  /// whose objects still verify, wherever it was in the file, so adding a group never re-signs another.
   init(keeping existing: RosterVectorFile?, generated: [RosterVectorFile]) throws {
     let existingGroups = existing?.groups() ?? []
     var file: RosterVectorFile?
-    for (index, group) in generated.enumerated() {
-      let keptGroup = try kept(
-        existingGroups.indices.contains(index) ? existingGroups[index] : nil, else: group)
+    for group in generated {
+      // Matched by its cases and settings, so a group missing or moved never re-signs the others.
+      let manifest = try encodedVector(group.manifest)
+      let match = try existingGroups.first { try encodedVector($0.manifest) == manifest }
+      let keptGroup = try kept(match, else: group)
       file = try file.map { try $0.merged(with: keptGroup) } ?? keptGroup
     }
     guard let file else { throw VectorError(description: "no roster vector groups") }
@@ -382,7 +393,7 @@ struct RosterVectorGenerator {
     Grant(permission: "jobs.read", scope: scope, condition: .none)
   }
 
-  /// Scheduling bounds: added after the file's other cases, so verified against an anchor of their own.
+  /// Repository scope entries: a group of its own, added after the scheduling bounds.
   private func repositoryScopeCases(_ objects: VectorObjects) throws -> [VectorCase] {
     func single(_ name: String, _ description: String, _ repos: [String], _ expect: String) throws
       -> VectorCase
@@ -407,6 +418,7 @@ struct RosterVectorGenerator {
     ]
   }
 
+  /// Scheduling bounds: added after the file's other cases, so verified against an anchor of their own.
   private func anchoredCases(_ objects: VectorObjects) throws -> [VectorCase] {
     let genesisBody = try fleet.encode(genesis())
     func single(_ name: String, _ description: String, _ object: Data, _ expect: String) throws -> VectorCase
