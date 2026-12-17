@@ -312,13 +312,77 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   }
   let old = try harness.fleet.checkpoint(of: harness.fleet.roster, issuedAt: Fleet.start - 1000)
   await expectRejection(.checkpoint(.object(.expired))) { try await harness.queue.publishCheckpoint(old) }
+  // After a new epoch, copies from before it are refused as stale before any replay or expiry check.
+  let next = try harness.fleet.successor(of: harness.fleet.roster) { $0.epoch = 2 }
+  try await publish([next], to: harness)
+  await expectRejection(.roster(.object(.staleEpoch))) {
+    try await harness.queue.publishRoster(try mirrored(harness.fleet.roster.encoded))
+  }
+  await expectRejection(.checkpoint(.object(.staleEpoch))) {
+    try await harness.queue.publishCheckpoint(try mirrored(checkpoint))
+  }
+  // Once its replay record has lapsed, a copy is refused for its place in the chain.
+  harness.clock.advance(by: 3600 + 120 + 1)
+  await expectRejection(.roster(.notBasedOnCurrentRoster)) {
+    try await harness.queue.publishRoster(try mirrored(next.encoded))
+  }
   #expect(harness.alerts.all.isEmpty)
   #expect(
     harness.queue.rosterRejections == [
       RosterRejectionLabels(objectType: .roster, source: .publish, reason: "replayed"): 1,
       RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "replayed"): 1,
       RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "expired"): 1,
+      RosterRejectionLabels(objectType: .roster, source: .publish, reason: "stale_epoch"): 1,
+      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "stale_epoch"): 1,
+      RosterRejectionLabels(objectType: .roster, source: .publish, reason: "not_based_on_current_roster"): 1,
     ])
+}
+
+/// A key holder who reuses a genuine object's unique id is refused as a replay, but the object is no copy:
+/// raised, and checked for a fork.
+@Test(.timeLimit(.minutes(1))) func aReusedUniqueIDHidesNoFork() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let checkpoint = try harness.fleet.checkpoint(of: rosters[1])
+  _ = try await harness.queue.publishCheckpoint(checkpoint)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let forged = try signedByDevelopmentKey(
+    .roster, body: try SignedObject(parsing: other.encoded).body,
+    reusing: rosters[1].encoded, rosterVersion: 1, in: harness)
+  await expectRejection(.roster(.object(.replayed))) { try await harness.queue.publishRoster(forged) }
+  let held = rosters[1].contentHash.lowercaseHex
+  #expect(
+    harness.alerts.all == [
+      .rosterRefused(reason: "replayed", source: .publish, claimedVersion: 2),
+      .rosterForkDetected(
+        version: 2, held: held, published: try SignedObject(parsing: forged).contentHash.lowercaseHex),
+    ])
+  let forgedCheckpoint = try signedByDevelopmentKey(
+    .rosterCheckpoint, body: try harness.fleet.encode(CheckpointBody(rosterHash: other.contentHash)),
+    reusing: checkpoint, rosterVersion: 2, in: harness)
+  await expectRejection(.checkpoint(.object(.replayed))) {
+    try await harness.queue.publishCheckpoint(forgedCheckpoint)
+  }
+  #expect(
+    harness.alerts.all.suffix(2) == [
+      .rosterCheckpointRefused(reason: "replayed", source: .publish),
+      .rosterForkDetected(version: 2, held: held, published: other.contentHash.lowercaseHex),
+    ])
+}
+
+/// An object signed by the development key with the unique id of `original`.
+private func signedByDevelopmentKey(
+  _ type: ObjectType, body: Data, reusing original: Data, rosterVersion: UInt64, in harness: Harness
+) throws -> Data {
+  let now = harness.fleet.clock.unixSeconds
+  let header = SignedObjectHeader(
+    protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: Fleet.fleetID,
+    uniqueID: try SignedObject(parsing: original).header.uniqueID, issuedAt: now, expiresAt: now + 600,
+    epoch: 1, rosterVersion: rosterVersion, signer: .developmentKey, audience: RosterVerifier.audience)
+  return try SignedObject.sign(
+    header: header, body: body, signers: [.identity(.developmentKey, harness.fleet.developmentKey)]
+  ).encoded
 }
 
 /// A refusal after the signatures verified means a key the roster names signed it: raised, and counted.
@@ -467,10 +531,10 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   await expectRejection(.checkpoint(.rosterNotCurrent)) {
     try await harness.queue.publishCheckpoint(try harness.fleet.checkpoint(of: rosters[0]))
   }
+  // The mirrored checkpoint and the one of an older stored roster are copies anyone could send.
   #expect(
     harness.alerts.all.filter { if case .rosterCheckpointRefused = $0 { true } else { false } } == [
-      .rosterCheckpointRefused(reason: "roster_stale", source: .publish),
-      .rosterCheckpointRefused(reason: "roster_not_current", source: .publish),
+      .rosterCheckpointRefused(reason: "roster_stale", source: .publish)
     ])
 }
 
@@ -519,8 +583,6 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(try await delivered(at: 4) == RosterDelivery(rosters: [], rosterVersion: 4, checkpoint: checkpoint))
 }
 
-/// A suspended, expired or no longer permitted node is told why, with the roster that says so; a heartbeat
-/// whose signatures do not verify is told nothing.
 /// A repeat is answered only while its signer is in standing now, not when it signed.
 @Test(.timeLimit(.minutes(1))) func aRepeatIsRefusedOnceItsSignerHasExpired() async throws {
   let harness = try Harness(published: false)
@@ -554,6 +616,8 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   }
 }
 
+/// A suspended, expired or no longer permitted node is told why, with the roster that says so; a heartbeat
+/// whose signatures do not verify is told nothing.
 @Test(.timeLimit(.minutes(1))) func onlyAnAuthenticatedRefusalCarriesRosters() async throws {
   let harness = try Harness(published: false)
   try await publish([harness.fleet.roster], to: harness)

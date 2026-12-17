@@ -968,32 +968,35 @@ public actor JobQueue {
       // A roster naming a version the coordinator lacks was published out of order: the publisher holds the
       // versions before it (docs/spec/job-queue.md, "Rosters").
       let refusal: RosterRejection = error == .object(.rosterStale) ? .notBasedOnCurrentRoster : error
-      let claimed = (try? SignedObject(parsing: encoded)).flatMap {
-        try? JSONDecoder().decode(RosterDocument.self, from: $0.body)
-      }
+      let object = try? SignedObject(parsing: encoded)
+      let claimed = object.flatMap { try? JSONDecoder().decode(RosterDocument.self, from: $0.body) }
       count(.roster, .publish, refusal.reason)
-      if !Self.copyRefusals.contains(where: { error == .object($0) }),
-        rosters.refusalFollowsSignatures(error, of: encoded, after: head)
-      {
-        alerts(.rosterRefused(reason: refusal.reason, source: .publish, claimedVersion: claimed?.version))
-      }
-      if let claimed, let head, let fork = fork(error, claimed: claimed, encoded: encoded, head: head) {
-        alerts(fork)
+      // A roster already stored is a copy, whatever it is refused for: anyone holding it can send one.
+      let isCopy =
+        object.map { object in
+          (try? database.withConnection {
+            try RosterStore.storesRoster(contentHash: object.contentHash, in: $0)
+          })
+            ?? false
+        } ?? false
+      if !isCopy {
+        if rosters.refusalFollowsSignatures(error, of: encoded, after: head) {
+          alerts(.rosterRefused(reason: refusal.reason, source: .publish, claimedVersion: claimed?.version))
+        }
+        if let claimed, let head, let fork = fork(error, claimed: claimed, encoded: encoded, head: head) {
+          alerts(fork)
+        }
       }
       throw .roster(refusal)
     }
   }
 
-  /// Refusals anyone holding a genuine roster or checkpoint can cause by sending a copy (a mirrored ECDSA
-  /// signature makes new bytes) or an old one: they come after the signatures verified but show no key holder,
-  /// so they raise no alert. Rosters never expire, so only `replayed` reaches them.
-  private static let copyRefusals: [SignedObjectRejection] = [.replayed, .expired]
-
   /// Refused roster and checkpoint publications since the queue started, by their labels.
   public nonisolated var rosterRejections: [RosterRejectionLabels: Int] { rejectionCounts.withLock { $0 } }
 
-  /// Counts a refusal. Only one after the signatures verified, and not of a copy, is also raised: anyone who
-  /// can reach the API can send objects refused before that (docs/operations.md, "Observability").
+  /// Counts a refusal. Only one after the signatures verified, and not of a copy of a genuine object (a
+  /// mirrored ECDSA signature makes new bytes), is also raised: anyone who can reach the API can send the rest
+  /// (docs/operations.md, "Observability").
   private nonisolated func count(_ objectType: ObjectType, _ source: RosterSource, _ reason: String) {
     rejectionCounts.withLock {
       $0[RosterRejectionLabels(objectType: objectType, source: source, reason: reason), default: 0] += 1
@@ -1012,8 +1015,9 @@ public actor JobQueue {
         published: claimed.previousHash?.lowercaseHex ?? "none")
     case .versionNotIncreasing:
       return heldElsewhere(claimed.version, encoded)
-    case .notBasedOnCurrentRoster:
-      // Comes before the signers are checked: any identity of the roster can sign such an object.
+    case .notBasedOnCurrentRoster, .object(.replayed):
+      // Both come before the signers are checked: any identity of the roster can sign such an object. Not a
+      // copy, a replay reuses a genuine object's unique id.
       guard let header = try? SignedObject(parsing: encoded).header,
         Self.isSignedByRosterSigners(header, of: head)
       else { return nil }
@@ -1061,25 +1065,50 @@ public actor JobQueue {
       return try rosters.checkCheckpoint(encoded, of: head)
     } catch {
       count(.rosterCheckpoint, .publish, error.reason)
-      if !Self.copyRefusals.contains(where: { error == .object($0) }),
-        rosters.refusalFollowsSignatures(error, of: encoded, checkpointOf: head)
-      {
+      let object = try? SignedObject(parsing: encoded)
+      let named = object.flatMap { try? StrictJSONBody.decode(CheckpointBody.self, from: $0.body).rosterHash }
+      if let object, let named, isCopy(checkpoint: object.header, naming: named) { throw .checkpoint(error) }
+      if rosters.refusalFollowsSignatures(error, of: encoded, checkpointOf: head) {
         alerts(.rosterCheckpointRefused(reason: error.reason, source: .publish))
       }
-      // Refused only after a vault node's signature verified: that vault node holds another roster at this
-      // version.
-      if error == .rosterMismatch,
-        let named = try? StrictJSONBody.decode(
-          CheckpointBody.self, from: SignedObject(parsing: encoded).body
-        ).rosterHash,
-        named != head.contentHash
-      {
-        alerts(
-          .rosterForkDetected(
-            version: head.rosterVersion, held: head.contentHash.lowercaseHex, published: named.lowercaseHex))
+      if let object, let named, let fork = fork(error, checkpoint: object.header, naming: named, head: head) {
+        alerts(fork)
       }
       throw .checkpoint(error)
     }
+  }
+
+  /// Whether a checkpoint names a stored roster at the version and epoch it claims, as every genuine one does:
+  /// anyone holding an old checkpoint can send a copy of it, whatever it is refused for. Only the newest
+  /// checkpoint is stored, so its own content hash would not recognise copies of older ones.
+  private nonisolated func isCopy(checkpoint header: SignedObjectHeader, naming rosterHash: Data) -> Bool {
+    (try? database.withConnection {
+      try RosterStore.storesRoster(
+        version: header.rosterVersion, contentHash: rosterHash, epoch: header.epoch, in: $0)
+    }) ?? false
+  }
+
+  /// A fork: a checkpoint by a vault node of `head` (the development key under development trust) naming
+  /// another roster at a version held here. A mismatch comes after the signer check; a replay, which reuses a
+  /// genuine checkpoint's unique id, before it.
+  private nonisolated func fork(
+    _ rejection: RosterCheckpointRejection, checkpoint header: SignedObjectHeader, naming rosterHash: Data,
+    head: VerifiedRoster
+  ) -> QueueAlert? {
+    guard rejection == .rosterMismatch || rejection == .object(.replayed) else { return nil }
+    switch header.signer {
+    case .developmentKey where head.acceptedUnderDevelopmentKey: break
+    case .rosterKey(let vaultNode) where head.document.vaultNodes.contains(vaultNode): break
+    default: return nil
+    }
+    guard
+      let held = try? database.withConnection({
+        try RosterStore.contentHash(ofVersion: header.rosterVersion, in: $0)
+      }),
+      held != rosterHash
+    else { return nil }
+    return .rosterForkDetected(
+      version: header.rosterVersion, held: held.lowercaseHex, published: rosterHash.lowercaseHex)
   }
 
   /// Raises each staleness bound the roster has newly gone past; one the roster is back within can be raised

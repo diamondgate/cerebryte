@@ -176,6 +176,22 @@ public struct RosterStore: Sendable {
     ) { try $0.blob(0) }
   }
 
+  /// Whether a stored roster has this content hash.
+  public static func storesRoster(contentHash: Data, in connection: Connection) throws -> Bool {
+    try connection.row("SELECT 1 FROM rosters WHERE content_hash = ?1", [.blob(contentHash)]) { _ in true }
+      ?? false
+  }
+
+  /// Whether the stored roster at `version` has this content hash and epoch.
+  public static func storesRoster(
+    version: UInt64, contentHash: Data, epoch: UInt64, in connection: Connection
+  ) throws -> Bool {
+    try connection.row(
+      "SELECT 1 FROM rosters WHERE version = ?1 AND content_hash = ?2 AND epoch = ?3",
+      [.integer(Int64(clamping: version)), .blob(contentHash), .integer(Int64(clamping: epoch))]
+    ) { _ in true } ?? false
+  }
+
   /// Stored rosters above `version`, exact bytes, oldest first, while their total size stays within `budget`
   /// bytes; always at least one when any is newer, however large.
   public static func rosters(after version: UInt64, budget: Int, in connection: Connection) throws -> [Data] {
