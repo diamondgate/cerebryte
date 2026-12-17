@@ -80,15 +80,14 @@ public struct QueuePolicy: Sendable, Equatable {
     Setting(
       name: "sweep_interval", wireName: "sweep_interval_seconds", value: \.sweepInterval,
       tuned: \.sweepIntervalSeconds, bound: \.sweepIntervalSeconds, safetyRange: 1...60),
-    // Never suspect before a missed heartbeat, nor lost before three.
     Setting(
       name: "node_suspect_after", wireName: "node_suspect_after_seconds", value: \.nodeSuspectAfter,
       tuned: \.nodeSuspectAfterSeconds, bound: \.nodeSuspectAfterSeconds,
-      safetyRange: (2 * heartbeatInterval)...3_600),
+      safetyRange: nodeSuspectAfterSafetyRange),
     Setting(
       name: "node_lost_after", wireName: "node_lost_after_seconds", value: \.nodeLostAfter,
       tuned: \.nodeLostAfterSeconds, bound: \.nodeLostAfterSeconds,
-      safetyRange: (4 * heartbeatInterval)...86_400),
+      safetyRange: nodeLostAfterSafetyRange),
     // At least a minute, so a result still in flight is not overtaken by the deadline.
     Setting(
       name: "runtime_grace", wireName: "runtime_grace_seconds", value: \.runtimeGrace,
@@ -115,6 +114,9 @@ public struct QueuePolicy: Sendable, Equatable {
   /// The retry back-off, the one setting with a list of values.
   static let retryBackoffWireName = "retry_backoff_seconds"
   static let retryBackoffSafetyRange: ClosedRange<Int64> = 1...86_400
+  /// Never suspect before a missed heartbeat, nor lost before three.
+  static let nodeSuspectAfterSafetyRange: ClosedRange<Int64> = (2 * heartbeatInterval)...3_600
+  static let nodeLostAfterSafetyRange: ClosedRange<Int64> = (4 * heartbeatInterval)...86_400
 
   /// Hard limits no tuning may leave, by setting name; `retry_backoff` is the range of each step.
   public static let safetyRanges: [String: ClosedRange<Int64>] = Dictionary(

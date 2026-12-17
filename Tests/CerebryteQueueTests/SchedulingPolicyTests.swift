@@ -93,13 +93,48 @@ private func effective(
   #expect(effective(none, nil).policy.retryBackoff == [])
 }
 
-@Test(.timeLimit(.minutes(1))) func aBrokenLivenessPairFallsBackToTheBoundedDefaultsThenTheEngines() {
+@Test(.timeLimit(.minutes(1))) func aBrokenLivenessPairWithBothBoundedRaisesLostJustAboveSuspect() {
   let pair = SchedulingBounds(
     nodeSuspectAfterSeconds: TuningBound(min: 30, max: 300),
     nodeLostAfterSeconds: TuningBound(min: 120, max: 900))
   var tuning = SchedulingSettings()
   tuning.nodeSuspectAfterSeconds = 200
-  let bounded = effective(pair, tuning)
+  let result = effective(pair, tuning)
+  #expect(result.livenessFallback == .adjustedWithinBounds)
+  #expect(result.policy.nodeSuspectAfter == 200)
+  #expect(result.policy.nodeLostAfter == 201)
+}
+
+@Test(.timeLimit(.minutes(1))) func aBrokenLivenessPairLowersSuspectWhenLostCannotRiseAboveIt() {
+  let pair = SchedulingBounds(
+    nodeSuspectAfterSeconds: TuningBound(min: 30, max: 100),
+    nodeLostAfterSeconds: TuningBound(min: 50, max: 60))
+  // Defaults: suspect 60 and lost 180, clamped to 60.
+  let defaults = effective(pair, nil)
+  #expect(defaults.livenessFallback == .adjustedWithinBounds)
+  #expect(defaults.policy.nodeSuspectAfter == 59)
+  #expect(defaults.policy.nodeLostAfter == 60)
+  var tuning = SchedulingSettings()
+  tuning.nodeSuspectAfterSeconds = 100
+  let tuned = effective(pair, tuning)
+  #expect(tuned.policy.nodeSuspectAfter == 59)
+  #expect(tuned.policy.nodeLostAfter == 60)
+  // Lost bounded below its safety range is raised to 60 first, which is then the most it can be.
+  let raised = effective(
+    SchedulingBounds(
+      nodeSuspectAfterSeconds: TuningBound(min: 30, max: 70),
+      nodeLostAfterSeconds: TuningBound(min: 10, max: 59)),
+    nil)
+  #expect(raised.livenessFallback == .adjustedWithinBounds)
+  #expect(raised.policy.nodeSuspectAfter == 59)
+  #expect(raised.policy.nodeLostAfter == 60)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aBrokenLivenessPairWithOneBoundedFallsBackToTheBoundedDefaultsThenTheEngines() {
+  var tuning = SchedulingSettings()
+  tuning.nodeSuspectAfterSeconds = 200
+  let bounded = effective(SchedulingBounds(nodeSuspectAfterSeconds: TuningBound(min: 30, max: 300)), tuning)
   #expect(bounded.livenessFallback == .boundedDefaults)
   #expect(bounded.policy.nodeSuspectAfter == 60)
   #expect(bounded.policy.nodeLostAfter == 180)
@@ -109,6 +144,18 @@ private func effective(
   #expect(unbounded.livenessFallback == .engineDefaults)
   #expect(unbounded.policy.nodeSuspectAfter == 60)
   #expect(unbounded.policy.nodeLostAfter == 180)
+}
+
+/// Roster load refuses bounds with no valid pair, so this is for the pure function alone: it still never
+/// returns a pair with lost not after suspect, or one outside the bounds.
+@Test(.timeLimit(.minutes(1))) func boundsWithNoValidPairFallBackToTheEngineDefaults() {
+  let none = SchedulingBounds(
+    nodeSuspectAfterSeconds: TuningBound(min: 300, max: 600),
+    nodeLostAfterSeconds: TuningBound(min: 120, max: 300))
+  let result = effective(none, nil)
+  #expect(result.livenessFallback == .engineDefaults)
+  #expect(result.policy.nodeSuspectAfter == 60)
+  #expect(result.policy.nodeLostAfter == 180)
 }
 
 @Test(.timeLimit(.minutes(1))) func theDefaultsAreTheQueuesBasePolicy() throws {

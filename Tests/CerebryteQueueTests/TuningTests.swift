@@ -394,6 +394,20 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   #expect(try harness.policyEvents() == [])
 }
 
+@Test(.timeLimit(.minutes(1))) func aRosterBoundingBothLivenessThresholdsGetsAValidPairWithinThem()
+  async throws
+{
+  let harness = try Harness()
+  try harness.bound(
+    SchedulingBounds(
+      nodeSuspectAfterSeconds: TuningBound(min: 30, max: 100),
+      nodeLostAfterSeconds: TuningBound(min: 50, max: 60)))
+  try await harness.queue.sweep()
+  #expect(harness.queue.policy.nodeSuspectAfter == 59)
+  #expect(harness.queue.policy.nodeLostAfter == 60)
+  #expect(!harness.alerts.all.contains(.livenessThresholdsAtEngineDefaults(rosterVersion: 2)))
+}
+
 @Test(.timeLimit(.minutes(1))) func aDefaultOutsideNewBoundsIsClampedIntoThemAndLogged() async throws {
   let harness = try Harness()
   try harness.bound(SchedulingBounds(queuedLimit: TuningBound(min: 40, max: 50)))

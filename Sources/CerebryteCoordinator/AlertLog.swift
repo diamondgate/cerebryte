@@ -16,7 +16,7 @@ extension QueueAlert {
     case .startedWithoutAcknowledgement: "a node reported a result for an attempt it was never told to start"
     case .schedulingSettingChanged: "a new roster moved a scheduling setting in force"
     case .livenessThresholdsAtEngineDefaults:
-      "the roster's bounds leave no valid node liveness thresholds; both are at the engine defaults"
+      "the roster bounds one node liveness threshold so that no valid pair exists; both are at the engine defaults"
     }
   }
 

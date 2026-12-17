@@ -8,7 +8,10 @@ public struct EffectivePolicy: Equatable, Sendable {
 
 /// How the node liveness thresholds were chosen when the bounds and tuning left lost not after suspect.
 public enum LivenessFallback: String, Equatable, Sendable {
-  /// Both thresholds at their defaults, clamped into their bounds and safety ranges.
+  /// Both thresholds bounded: suspect kept and lost raised to one second after it, or, when lost's bound and
+  /// safety range do not reach that far, lost at its highest and suspect one second before it.
+  case adjustedWithinBounds = "adjusted_within_bounds"
+  /// One threshold bounded: both at their defaults, clamped into their bounds and safety ranges.
   case boundedDefaults = "bounded_defaults"
   /// Both thresholds at their defaults, unclamped: no pair within the bounds was valid.
   case engineDefaults = "engine_defaults"
@@ -37,9 +40,14 @@ extension QueuePolicy {
     var fallback: LivenessFallback?
     if result.nodeLostAfter <= result.nodeSuspectAfter {
       let pair = settings.filter { [\Tuning.nodeSuspectAfter, \Tuning.nodeLostAfter].contains($0.value) }
-      fallback = .boundedDefaults
-      for setting in pair {
-        result[keyPath: setting.value] = value(of: setting, defaults: defaults, bounds: bounds, tuning: nil)
+      if let suspect = bounds?.nodeSuspectAfterSeconds, let lost = bounds?.nodeLostAfterSeconds {
+        fallback = .adjustedWithinBounds
+        adjustLiveness(&result, suspect: suspect, lost: lost)
+      } else {
+        fallback = .boundedDefaults
+        for setting in pair {
+          result[keyPath: setting.value] = value(of: setting, defaults: defaults, bounds: bounds, tuning: nil)
+        }
       }
       if result.nodeLostAfter <= result.nodeSuspectAfter {
         fallback = .engineDefaults
@@ -47,6 +55,20 @@ extension QueuePolicy {
       }
     }
     return EffectivePolicy(policy: QueuePolicy(clamped: result), livenessFallback: fallback)
+  }
+
+  /// Makes lost after suspect within both bounds and safety ranges: lost one second after suspect if it can
+  /// reach that far, else lost at its highest and suspect one second before it. Roster load refuses bounds
+  /// where lost's highest is not after suspect's lowest, so suspect stays within its bound; for bounds that
+  /// were never checked it stops at its lowest and the caller falls back to the engine defaults.
+  private static func adjustLiveness(_ result: inout Tuning, suspect: TuningBound, lost: TuningBound) {
+    let lostHighest = clamp(lost.max, into: nodeLostAfterSafetyRange)
+    if result.nodeSuspectAfter < lostHighest {
+      result.nodeLostAfter = result.nodeSuspectAfter + 1
+    } else {
+      result.nodeLostAfter = lostHighest
+      result.nodeSuspectAfter = max(lostHighest - 1, clamp(suspect.min, into: nodeSuspectAfterSafetyRange))
+    }
   }
 
   private static func value(

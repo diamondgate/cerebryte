@@ -295,7 +295,8 @@ The value in force for each setting is a function of three inputs: the defaults,
 - A setting the roster does not bound is at its default; any tuned value for it is ignored.
 - Any other is the tuned value, or its default when the tuning leaves it out, clamped into its bounds and then into the safety range. A default outside the bounds is clamped into them.
 - Retry back-off steps are clamped one by one, then cut to the bound's `max_steps`.
-- If lost is then not later than suspect, both take their defaults clamped into their bounds; if that pair fails too, both take the engine defaults, and the coordinator raises an alert. The roster refuses bounds in which lost can never be later than suspect, so this happens only when one of the two is unbounded.
+- If lost is then not later than suspect and the roster bounds both, suspect keeps its value and lost becomes one second later; if lost's bound and safety range do not reach that far, lost takes the highest value they allow and suspect one second less. The roster refuses bounds in which lost can never be later than suspect, so this always gives a valid pair within the bounds.
+- If lost is not later than suspect and the roster bounds only one of the two, both take their defaults clamped into their bounds; if that pair fails too, both take the engine defaults, and the coordinator raises an alert.
 
 The coordinator recomputes the policy when it first sees a roster it has not computed it under (at the next request or sweep) and when a tuning is applied. A new roster never discards the tuning, which stays the head of the chain: each value is clamped into the new bounds, and a setting the roster no longer bounds goes back to its default. Each setting a new roster moves is logged as a policy event, `bounds_clamped` if the roster bounds it and `tuning_pinned_by_roster` if not, with its old and new values and the roster version, and raised as an alert, which the coordinator logs.
 

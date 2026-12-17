@@ -25,7 +25,9 @@ import Testing
     #expect(applied.contains(outcome), "no vector applying a tuning with \(outcome)")
   }
   let fallbacks = Set(file.cases.compactMap(\.livenessFallback))
-  #expect(fallbacks == Set([LivenessFallback.boundedDefaults, .engineDefaults].map(\.rawValue)))
+  #expect(
+    fallbacks
+      == Set([LivenessFallback.adjustedWithinBounds, .boundedDefaults, .engineDefaults].map(\.rawValue)))
 }
 
 @Test(
@@ -165,10 +167,13 @@ extension SchedulingPolicyVectorFile {
         "tuning's settings (absent: none applied): a setting without a bound is its default; otherwise the",
         "tuned value, or the default when the tuning omits it, clamped into the bound and then into the safety",
         "range. Retry steps are clamped one by one, then cut to the bound's max_steps. When the liveness pair",
-        "leaves node_lost_after_seconds not greater than node_suspect_after_seconds, both take their defaults",
-        "clamped as above (liveness_fallback bounded_defaults), and if that still fails, the defaults",
-        "unclamped (engine_defaults). apply is what a scheduling-tuning object with these settings gives under",
-        "these bounds: accepted or the refusal reason.",
+        "leaves node_lost_after_seconds not greater than node_suspect_after_seconds and both are bounded, lost",
+        "becomes suspect plus 1 if its bound and safety range reach that far, and otherwise lost takes the top",
+        "of its bound and safety range and suspect that minus 1, but not below the bottom of its own",
+        "(liveness_fallback adjusted_within_bounds). When only one is bounded, both take their defaults",
+        "clamped as above (bounded_defaults). If the pair still fails, both take their defaults unclamped",
+        "(engine_defaults). apply is what a scheduling-tuning object with these settings gives under these",
+        "bounds: accepted or the refusal reason.",
       ].joined(separator: " "),
       defaults: QueuePolicy().settings, safetyRanges: engineSafetyRanges,
       cases: [
@@ -243,9 +248,22 @@ extension SchedulingPolicyVectorFile {
             $0.nodeLostAfterSeconds = 300
           }),
         vector(
-          "liveness-bounded-defaults",
-          "Suspect tuned to 200 while lost keeps its default of 180: both fall back to their defaults.",
+          "liveness-lost-raised",
+          "Suspect tuned to 200 while lost keeps its default of 180: lost is raised to 201. The tuning itself "
+            + "is refused.",
           bounds: liveness, tuning: settings { $0.nodeSuspectAfterSeconds = 200 }),
+        vector(
+          "liveness-suspect-lowered",
+          "Defaults of 60 and 180, lost clamped to 60: lost cannot reach 61, so suspect is lowered to 59.",
+          bounds: SchedulingBounds(
+            nodeSuspectAfterSeconds: TuningBound(min: 30, max: 100),
+            nodeLostAfterSeconds: TuningBound(min: 50, max: 60)),
+          tuning: nil),
+        vector(
+          "liveness-bounded-defaults",
+          "Only suspect bounded, tuned to 200 while lost keeps its default of 180: both take their defaults.",
+          bounds: SchedulingBounds(nodeSuspectAfterSeconds: TuningBound(min: 30, max: 300)),
+          tuning: settings { $0.nodeSuspectAfterSeconds = 200 }),
         vector(
           "liveness-engine-defaults",
           "Lost bounded to at most 50, raised to 60 by its safety range, with suspect unbounded at 60: no pair "
