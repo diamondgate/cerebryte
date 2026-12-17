@@ -36,7 +36,8 @@ private let everyRosterRejection: [RosterRejection] = [
   .integerOutOfRange, .headerMismatch, .epochRegressed, .invalidGenesis, .versionNotIncreasing, .chainBroken,
   .unsupportedMinimumSuite, .invalidName, .duplicateName, .unknownRole, .unknownTier, .invalidPattern,
   .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
-  .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole,
+  .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope, .scopeNotAllowed,
+  .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps, .conditionNotAllowed,
 ]
 
 private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
@@ -50,7 +51,9 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
     .chainBroken,
     .unsupportedMinimumSuite, .invalidName, .duplicateName, .unknownRole, .unknownTier, .invalidPattern,
     .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
-    .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole:
+    .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope,
+    .scopeNotAllowed, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps,
+    .conditionNotAllowed:
     true
   }
 }
@@ -191,7 +194,8 @@ struct RosterVectorGenerator {
       identities: [
         RosterIdentity(
           id: "vault-1", kind: .node, owner: "operator", identityKey: key(fleet.vaultNode), presenceKey: nil,
-          deviceClass: "mac", labels: [], bindings: [], status: .active, expires: nil),
+          deviceClass: "mac", labels: [], bindings: [], status: .active, expires: nil,
+          capacityCaps: CapacityCaps(memoryBytes: 68_719_476_736, cpuMillis: 16_000)),
         RosterIdentity(
           id: "console-1", kind: .console, owner: "operator", identityKey: key(fleet.console),
           presenceKey: key(fleet.consolePresence), deviceClass: "mac", labels: [], bindings: [],
@@ -417,6 +421,93 @@ struct RosterVectorGenerator {
             $0.identities[0].bindings = [RoleBinding(role: "unsealer", scope: nil, expires: nil)]
           }, rosterVersion: 0),
         "console_only_permission_bound_remotely"),
+      single(
+        "valid-caps-and-worker",
+        "Node capacity caps with every field, and the built-in worker role bound to the vault node.",
+        try signed(
+          genesis {
+            $0.roles = [
+              RosterRole(
+                name: "worker", builtin: true,
+                grants: ["node.jobs.run", "node.heartbeat", "node.results.report"].map {
+                  Grant(permission: $0, scope: GrantScope(), condition: .none)
+                })
+            ]
+            $0.identities[0].bindings = [
+              RoleBinding(role: "worker", scope: GrantScope(jobClasses: ["build-*"]), expires: nil)
+            ]
+            $0.identities[0].capacityCaps = CapacityCaps(
+              memoryBytes: 68_719_476_736, cpuMillis: 16_000, gpus: 1, macosVMSlots: 2)
+          }, rosterVersion: 0),
+        "accepted"),
+      single(
+        "invalid-name-wildcard-label", "A label containing *, which scope patterns could not match exactly.",
+        try signed(genesis { $0.identities[0].labels = ["gpu*"] }, rosterVersion: 0), "invalid_name"),
+      single(
+        "invalid-scope", "A grant scope with own set to false.",
+        try signed(
+          genesis { $0.roles = [role("reader", readGrant(GrantScope(own: false)))] }, rosterVersion: 0),
+        "invalid_scope"),
+      single(
+        "scope-not-allowed", "node.heartbeat scoped by job class, which that permission does not have.",
+        try signed(
+          genesis {
+            $0.roles = [
+              role(
+                "beater",
+                Grant(
+                  permission: "node.heartbeat", scope: GrantScope(jobClasses: ["build"]), condition: .none))
+            ]
+          }, rosterVersion: 0),
+        "scope_not_allowed"),
+      single(
+        "node-only-permission-bound-to-non-node", "node.jobs.run granted to the console.",
+        try signed(
+          genesis {
+            $0.roles = [
+              role("runner", Grant(permission: "node.jobs.run", scope: GrantScope(), condition: .none))
+            ]
+            $0.identities[1].bindings = [RoleBinding(role: "runner", scope: nil, expires: nil)]
+          }, rosterVersion: 0),
+        "node_only_permission_bound_to_non_node"),
+      single(
+        "invalid-capacity-caps", "Capacity caps on the console, which is not a node.",
+        try signed(
+          genesis { $0.identities[1].capacityCaps = CapacityCaps(memoryBytes: 1, cpuMillis: 1) },
+          rosterVersion: 0),
+        "invalid_capacity_caps"),
+      single(
+        "condition-not-allowed", "node.heartbeat granted with the device condition, which no node can meet.",
+        try signed(
+          genesis {
+            $0.roles = [
+              role("beater", Grant(permission: "node.heartbeat", scope: GrantScope(), condition: .device))
+            ]
+          }, rosterVersion: 0),
+        "condition_not_allowed"),
+      single(
+        "missing-capacity-caps", "The vault node's caps lack cpu_millis.",
+        try signed(
+          genesis { $0.identities[0].capacityCaps = CapacityCaps(memoryBytes: 1, cpuMillis: nil) },
+          rosterVersion: 0),
+        "missing_capacity_caps"),
+      single(
+        "binding-scope-not-allowed",
+        "The worker role bound to the vault node narrowed by own, which no node permission has.",
+        try signed(
+          genesis {
+            $0.roles = [
+              RosterRole(
+                name: "worker", builtin: true,
+                grants: ["node.jobs.run", "node.heartbeat", "node.results.report"].map {
+                  Grant(permission: $0, scope: GrantScope(), condition: .none)
+                })
+            ]
+            $0.identities[0].bindings = [
+              RoleBinding(role: "worker", scope: GrantScope(own: true), expires: nil)
+            ]
+          }, rosterVersion: 0),
+        "scope_not_allowed"),
       afterGenesis(
         "non-vault-signer", "Version 2 signed by console-1's identity key; console-1 is not in vault_nodes.",
         try signed(

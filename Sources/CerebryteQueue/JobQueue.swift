@@ -128,6 +128,8 @@ public actor JobQueue {
 
   private func cancel(_ request: CheckedRequest<CancelBody>) throws(QueueRejection) -> JobRecord {
     let job = try ownJob(request.body.jobID, submitter: request.signer.id)
+    try authorize(
+      .jobsCancel, request, attributes: RequestAttributes(jobClass: job.schedule.jobClass, own: true))
     if request.isRepeat { return try repeatedCancel(request, of: job) }
     // A job stopped for its spec's expiry holds no cancel yet; this one is kept, and wins.
     if job.state == .cancelled || (job.state == .cancelRequested && job.cancelObject != nil) {
@@ -183,6 +185,8 @@ public actor JobQueue {
   }
 
   private func claim(_ request: CheckedRequest<ClaimBody>) async throws(QueueRejection) -> ClaimOutcome {
+    // Which jobs the node may run is decided per job, at placement.
+    try authorize(.nodeJobsRun, request, attributes: nil)
     let node = request.signer.id
     let claimID = request.object.header.uniqueID.bytes
     if request.isRepeat { return try repeatedClaim(node: node, claimID: claimID) }
@@ -234,12 +238,16 @@ public actor JobQueue {
     }
   }
 
-  /// Placement against the roster current now, never the one a waiting claim arrived under.
+  /// Placement against the roster current now, never the one a waiting claim arrived under: only jobs the
+  /// node's grants let it run, within its capacity as capped by the roster.
   private func offer(to node: String, claimID: Data) throws(QueueRejection) -> Offer? {
     let now = self.now
     guard let roster = gate.roster.current?.roster, Self.isActive(node, in: roster, at: now),
-      let identity = roster.document.identities.first(where: { $0.id == node })
+      let identity = roster.document.identities.first(where: { $0.id == node }),
+      let caps = identity.capacityCaps, let memoryCap = caps.memoryBytes, let cpuCap = caps.cpuMillis
     else { return nil }
+    let grants = GrantEvaluator(roster: roster)
+    let labels = Set(identity.labels)
     return try write { connection in
       guard let nodeRow = try connection.node(node), nodeRow.liveness == .alive,
         try connection.unstartedOffers(on: node) < policy.unstartedOffersPerNode
@@ -247,7 +255,10 @@ public actor JobQueue {
       var candidates: [JobRow] = []
       for var job in try connection.dispatchableJobs(at: now) where job.expiresAt >= now {
         if Self.isActive(job.submitter, in: roster, at: now) {
-          candidates.append(job)
+          let run = grants.evaluate(
+            .nodeJobsRun, by: node, attributes: Self.runAttributes(of: job, labels: labels), evidence: .none,
+            at: now)
+          if run == .allowed { candidates.append(job) }
         } else if roster.rosterVersion >= job.rosterVersion {
           // Suspension drops the submitter's queued jobs (docs/permissions.md); a roster older than the one
           // the job was accepted under never does.
@@ -255,7 +266,7 @@ public actor JobQueue {
         }
       }
       let inUse = try connection.resourcesInUse(on: node)
-      let capacity = nodeRow.capacity
+      let capacity = Self.capacity(nodeRow.capacity, memory: memoryCap, cpu: cpuCap, cappedBy: caps)
       let placementNode = PlacementNode(
         labels: Set(identity.labels),
         free: Resources(
@@ -281,6 +292,43 @@ public actor JobQueue {
         jobID: job.id.lowercaseHex, attempt: attempt.number, jobSpec: job.spec,
         offerExpiresAt: attempt.offerExpiresAt)
     }
+  }
+
+  /// What placement assumes a node has: what it reports, never more than its roster caps. A cap lowered
+  /// below what is in use leaves nothing free.
+  private static func capacity(
+    _ reported: Capacity, memory: Int64, cpu: Int64, cappedBy caps: CapacityCaps
+  ) -> Capacity {
+    Capacity(
+      memoryBytes: min(reported.memoryBytes, memory),
+      cpuMillis: min(reported.cpuMillis, cpu),
+      gpus: min(reported.gpus, caps.gpus ?? reported.gpus),
+      macosVMSlots: min(reported.macosVMSlots, caps.macosVMSlots ?? reported.macosVMSlots))
+  }
+
+  /// Why the node's live attempts, an offer about to start among them, do not fit its last reported capacity
+  /// as capped by `roster`, or nil when they fit. ``TransitionReason/overCapacity`` when they exceed the node's
+  /// own report, which counts against the node; ``TransitionReason/startNotPermitted`` when only the roster's
+  /// caps refuse them, or the node has no caps or no report.
+  private static func capacityShortfall(
+    of node: String, under roster: VerifiedRoster, in connection: Connection
+  ) throws -> TransitionReason? {
+    guard let caps = roster.document.identities.first(where: { $0.id == node })?.capacityCaps,
+      let memory = caps.memoryBytes, let cpu = caps.cpuMillis,
+      let reported = try connection.node(node)?.capacity
+    else { return .startNotPermitted }
+    let inUse = try connection.resourcesInUse(on: node)
+    guard fits(inUse, in: reported) else { return .overCapacity }
+    guard fits(inUse, in: capacity(reported, memory: memory, cpu: cpu, cappedBy: caps)) else {
+      return .startNotPermitted
+    }
+    return nil
+  }
+
+  /// In the dimensions placement checks.
+  private static func fits(_ inUse: Resources, in capacity: Capacity) -> Bool {
+    inUse.memoryBytes <= capacity.memoryBytes && inUse.gpus <= capacity.gpus
+      && inUse.macosVMSlots <= capacity.macosVMSlots
   }
 
   private static func isActive(_ id: String, in roster: VerifiedRoster, at now: Int64) -> Bool {
@@ -333,6 +381,8 @@ public actor JobQueue {
   }
 
   private func start(_ request: CheckedRequest<AttemptReference>) throws(QueueRejection) -> JobRecord {
+    // Before the attempt is looked up, so a node that may run nothing learns nothing about attempts.
+    try authorize(.nodeJobsRun, request, attributes: nil)
     let (job, attempt) = try nodeAttempt(request.body, node: request.signer.id)
     // Only a start its node was told of is acknowledged again: a held offer told to stop never was.
     if attempt.state == .running, try read({ try $0.wasToldStarted(job: job.id, attempt: attempt.number) }) {
@@ -372,6 +422,20 @@ public actor JobQueue {
     if now > attempt.offerExpiresAt {
       try abandon(attempt, of: job, reason: .offerTimedOut, at: now)
       throw .offerExpired
+    }
+    // Refused before it ran: the job goes back to the queue for a node that may run it.
+    do {
+      try authorize(
+        .nodeJobsRun, request, attributes: Self.runAttributes(of: job, labels: Set(request.signer.labels)))
+    } catch {
+      try abandon(attempt, of: job, reason: .startNotPermitted, at: now)
+      throw error
+    }
+    if let shortfall = try read({
+      try Self.capacityShortfall(of: attempt.nodeID, under: request.trust.roster, in: $0)
+    }) {
+      try abandon(attempt, of: job, reason: shortfall, at: now)
+      throw shortfall == .overCapacity ? .overCapacity : .rosterCapExceeded
     }
     let started = try accept(request) { connection, _ in
       var job = job
@@ -416,6 +480,7 @@ public actor JobQueue {
   }
 
   private func report(_ request: CheckedRequest<ResultBody>) throws(QueueRejection) -> JobRecord {
+    try authorize(.nodeResultsReport, request, attributes: RequestAttributes())
     let reference = AttemptReference(jobID: request.body.jobID, attempt: request.body.attempt)
     let (job, attempt) = try nodeAttempt(reference, node: request.signer.id)
     if request.isRepeat { return try repeatedResult(request, job: job, attempt: attempt) }
@@ -549,7 +614,16 @@ public actor JobQueue {
     _ request: CheckedRequest<HeartbeatBody>, listing listed: [AttemptReference]
   ) throws(QueueRejection) -> [AttemptReply] {
     guard !request.isRepeat else { throw .object(.replayed) }
+    try authorize(.nodeHeartbeat, request, attributes: RequestAttributes())
     let node = request.signer.id
+    let labels = Set(request.signer.labels)
+    let refusal = { [self] (job: JobRow, connection: Connection) throws -> TransitionReason? in
+      let attributes = Self.runAttributes(of: job, labels: labels)
+      guard decision(.nodeJobsRun, request, attributes: attributes) == .allowed else {
+        return .startNotPermitted
+      }
+      return try Self.capacityShortfall(of: node, under: request.trust.roster, in: connection)
+    }
     let issuedAt = request.object.header.issuedAt
     let known = try read { try $0.node(node) }
     if let known, issuedAt < known.lastHeartbeatIssuedAt { throw .staleHeartbeat }
@@ -562,7 +636,8 @@ public actor JobQueue {
           capacity: request.body.capacity, liveness: .alive))
       // Attempts the node does not list are left alone: their results may still be on the way.
       let replies = try listed.map { reference in
-        try reply(to: reference, from: node, wasSuspect: wasSuspect, at: now, in: connection)
+        try reply(
+          to: reference, from: node, wasSuspect: wasSuspect, refusal: refusal, at: now, in: connection)
       }
       // A held offer the node does not list never ran: what was pending applies, a cancel first, and
       // otherwise it can go to another node now.
@@ -609,12 +684,13 @@ public actor JobQueue {
       node: node, jobID: attempt.jobID.lowercaseHex, attempt: attempt.number)
   }
 
-  /// What the node may do with an attempt it lists. Listing an offer asks to start it. The coordinator stops
-  /// work on its own word only for an attempt that is another node's, or superseded by a newer attempt or a
-  /// terminal job, and logs each such fence once.
+  /// What the node may do with an attempt it lists. Listing an offer asks to start it, which its grants and
+  /// capacity must allow. The coordinator stops work on its own word only for an attempt that is another node's, or
+  /// superseded by a newer attempt or a terminal job, and logs each such fence once.
   private func reply(
-    to reference: AttemptReference, from node: String, wasSuspect: Bool, at now: Int64,
-    in connection: Connection
+    to reference: AttemptReference, from node: String, wasSuspect: Bool,
+    refusal: (JobRow, Connection) throws -> TransitionReason?,
+    at now: Int64, in connection: Connection
   ) throws -> AttemptReply {
     func reply(_ status: AttemptStatus) -> AttemptReply {
       AttemptReply(jobID: reference.jobID, attempt: reference.attempt, status: status)
@@ -647,6 +723,13 @@ public actor JobQueue {
         try applyExpected(
           .specExpired, to: &job, attempt: attempt.number, node: node, at: now, in: connection)
       } else if now <= attempt.offerExpiresAt || job.schedule.retrySafety == .sideEffects {
+        if let refusal = try refusal(job, connection) {
+          // As a refused start: it was never told `started`, so it never ran.
+          try end(&attempt, as: .abandoned, reason: refusal, at: now, in: connection)
+          try applyExpected(
+            .offerAbandoned(refusal), to: &job, attempt: attempt.number, node: node, at: now, in: connection)
+          return reply(.withdrawn)
+        }
         // Started while the offer stands, and late for a held side-effects offer, which no one else has had.
         attempt.state = .running
         attempt.startedAt = now
@@ -755,11 +838,19 @@ public actor JobQueue {
 
   // MARK: Reads
 
-  /// One of `principal`'s jobs. Another submitter's job is reported as not found.
+  /// One of `principal`'s jobs, if its grants let it read the job. Another submitter's job is reported as not
+  /// found.
   public func job(_ jobID: String, for principal: String) throws(QueueRejection) -> JobRecord {
-    try read { connection in
+    let grants = try readGrants()
+    let now = self.now
+    return try read { connection in
       guard let job = try connection.job(try ownJobID(jobID)), job.submitter == principal else {
         throw QueueRejection.notFound
+      }
+      if case .denied(let denial) = grants.evaluate(
+        .jobsStatusRead, by: principal, attributes: Self.readAttributes(of: job), evidence: .none, at: now)
+      {
+        throw QueueRejection.permissionDenied(denial)
       }
       return try record(job, in: connection)
     }
@@ -767,7 +858,8 @@ public actor JobQueue {
 
   public static let maximumPageSize = 100
 
-  /// `principal`'s jobs in submission order, one page at a time.
+  /// `principal`'s jobs in submission order, one page at a time, without those its grants do not let it read.
+  /// A page can hold fewer jobs than `limit` while more follow: the cursor follows the last job scanned.
   public func jobs(
     for principal: String, state: JobState?, band: Band?, limit: Int, cursor: String?
   ) throws(QueueRejection) -> JobPage {
@@ -775,12 +867,22 @@ public actor JobQueue {
       throw .invalidQuery("limit must be 1 to \(Self.maximumPageSize)")
     }
     let position = try cursor.map(Self.position(of:)) ?? (submittedAt: Int64.min, jobID: Data())
+    let grants = try readGrants()
+    let now = self.now
+    if case .denied(let denial) = grants.holds(.jobsStatusRead, by: principal, evidence: .none, at: now) {
+      throw .permissionDenied(denial)
+    }
     return try read { connection in
       let rows = try connection.jobs(
         submitter: principal, state: state, band: band, after: position, limit: limit + 1)
-      let page = Array(rows.prefix(limit))
-      let next = rows.count > limit ? page.last.map { "\($0.submittedAt):\($0.id.lowercaseHex)" } : nil
-      return JobPage(jobs: try page.map { try record($0, in: connection) }, nextCursor: next)
+      let scanned = Array(rows.prefix(limit))
+      let readable = scanned.filter { job in
+        grants.evaluate(
+          .jobsStatusRead, by: principal, attributes: Self.readAttributes(of: job), evidence: .none, at: now)
+          == .allowed
+      }
+      let next = rows.count > limit ? scanned.last.map { "\($0.submittedAt):\($0.id.lowercaseHex)" } : nil
+      return JobPage(jobs: try readable.map { try record($0, in: connection) }, nextCursor: next)
     }
   }
 
@@ -791,6 +893,49 @@ public actor JobQueue {
       let jobID = Data(lowercaseHex: String(parts[1]), count: 32)
     else { throw .invalidQuery("invalid cursor") }
     return (submittedAt, jobID)
+  }
+
+  // MARK: Grants
+
+  /// The requester's grants for `permission` (docs/spec/grants.md), under the roster its request was checked
+  /// against, with what its signatures prove. A repeat was checked again in full, so it proves as much as the
+  /// first copy.
+  ///
+  /// - Parameter attributes: nil when the request names nothing to scope by; the requester need only hold the
+  ///   permission.
+  private func decision<Body>(
+    _ permission: Permission, _ request: CheckedRequest<Body>, attributes: RequestAttributes?
+  ) -> AuthorizationDecision {
+    let grants = GrantEvaluator(roster: request.trust.roster)
+    guard let attributes else {
+      return grants.holds(permission, by: request.signer.id, evidence: request.evidence, at: now)
+    }
+    return grants.evaluate(
+      permission, by: request.signer.id, attributes: attributes, evidence: request.evidence, at: now)
+  }
+
+  private func authorize<Body>(
+    _ permission: Permission, _ request: CheckedRequest<Body>, attributes: RequestAttributes?
+  ) throws(QueueRejection) {
+    if case .denied(let denial) = decision(permission, request, attributes: attributes) {
+      throw .permissionDenied(denial)
+    }
+  }
+
+  /// Reads are not signed; they are evaluated against the current roster, with no presence.
+  private func readGrants() throws(QueueRejection) -> GrantEvaluator {
+    guard let roster = gate.roster.current?.roster else { throw .rosterUnavailable }
+    return GrantEvaluator(roster: roster)
+  }
+
+  /// Running a job on a node: its class, and where it lands, which is the node's roster labels.
+  private static func runAttributes(of job: JobRow, labels: Set<String>) -> RequestAttributes {
+    RequestAttributes(jobClass: job.schedule.jobClass, nodeLabels: labels)
+  }
+
+  /// Reads are answered only for the principal's own jobs.
+  private static func readAttributes(of job: JobRow) -> RequestAttributes {
+    RequestAttributes(jobClass: job.schedule.jobClass, own: true)
   }
 
   // MARK: Helpers

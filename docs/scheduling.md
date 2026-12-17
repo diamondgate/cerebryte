@@ -40,7 +40,7 @@ So that one node cannot hoard work it does not run:
 - a node that lets 3 offers of the same job lapse is never offered that job again;
 - a running attempt is taken back once it runs past its job's `max_runtime_seconds` plus a grace period (300 s), as an infrastructure failure, so a node cannot hold started work it never finishes ([job queue](spec/job-queue.md#runtime-deadline)).
 
-The capacity a node reports in its heartbeats is taken as reported for now. Capping it at the caps in the node's roster enrollment is part of diamondgate/cerebryte#9.
+The coordinator places work on a node only where the node's own roster grant (`node.jobs.run`) allows that job class on that node's labels, and never beyond the node's capacity caps in the roster: per resource, the lower of what the node reports and its cap. Every node must have memory and CPU caps in the roster, so caps are set at enrollment ([job queue](spec/job-queue.md#placement)).
 
 ## Tunable values
 

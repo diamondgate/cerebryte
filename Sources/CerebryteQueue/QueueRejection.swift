@@ -16,6 +16,12 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case quotaExceeded
   /// The signer's identity kind may not make this request.
   case wrongIdentityKind
+  /// The roster grants the requester no permission for this request; the reason is the evaluator's.
+  case permissionDenied(AuthorizationDenial)
+  /// The node's live attempts, this one among them, exceed the capacity the node itself last reported.
+  case overCapacity
+  /// The node's live attempts, this one among them, fit what the node reported but exceed its roster caps.
+  case rosterCapExceeded
   /// The attempt is assigned to another node.
   case notOwn
   /// No such job or attempt, or another submitter's job.
@@ -48,6 +54,9 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .bandNotAllowed: "band_not_allowed"
     case .quotaExceeded: "quota_exceeded"
     case .wrongIdentityKind: "wrong_identity_kind"
+    case .permissionDenied(let denial): denial.rawValue
+    case .overCapacity: "over_capacity"
+    case .rosterCapExceeded: "roster_cap_exceeded"
     case .notOwn: "not_own"
     case .notFound: "not_found"
     case .conflictingResubmission: "conflicting_resubmission"

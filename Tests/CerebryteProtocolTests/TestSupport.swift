@@ -17,6 +17,7 @@ final class ManualClock: WallClock {
 /// A fixed signer directory, standing in for a roster.
 struct TestDirectory: SignerDirectory {
   var rosterVersion: UInt64
+  var rosterContentHash = Fixture.rosterContentHash
   var entries: [SignerReference: DirectoryEntry]
   var acceptedUnderDevelopmentKey = false
 
@@ -30,6 +31,8 @@ enum Fixture {
   static let otherFleet = UUID(
     uuid: (0x0B, 0x9E, 0x7A, 0x61, 0x2C, 0x3D, 0x4E, 0x5F, 0x8A, 0x9B, 0x0C, 0x1D, 0x2E, 0x3F, 0x4A, 0x5B))
   static let audience = "worker-1"
+  /// The content hash test directories and evaluation-only rosters stand for.
+  static let rosterContentHash = Data(repeating: 0x11, count: 32)
   static let objectType = "job-spec"
   static let body = Data(#"{"job":"build","class":"ci"}"#.utf8)
 

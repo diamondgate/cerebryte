@@ -1,0 +1,87 @@
+# Grant evaluation
+
+Status: implemented in `CerebryteProtocol` (`Permission`, `GrantEvaluator`), with test vectors in [`spec/vectors/grants.json`](../../spec/vectors/grants.json). The coordinator evaluates grants for the scheduling plane ([job-queue.md](job-queue.md#what-the-coordinator-checks)). Workers and the vault will evaluate the same way, against the same vectors (diamondgate/cerebryte#12). Tier ceremonies, and with them `jobs.submit`, are not evaluated yet.
+
+A verifier asks one question: may this subject do this, on this, with this evidence, now? The answer comes only from the verified roster ([roster.md](roster.md)). It is a pure function of the roster, the request and the time. Allow or deny never depends on the order of roles, grants or bindings.
+
+## Inputs
+
+- **Permission:** one of the catalogue below. A roster grant that names any other permission loads, but no operation asks for it, so it never matches.
+- **Subject:** the roster id of the signer, or of the session peer for a read.
+- **Attributes:** what the request acts on, per scope dimension: the job class, where the work lands (the node's roster labels), and whether the object is the subject's own. A dimension the request does not supply is never covered by a grant that restricts it.
+- **Evidence:** whether the request carries a presence signature by the subject itself, verified with the object, and the content hash of the roster the object's signers were resolved in, so another roster of the same version never counts. A presence signature by any other identity never counts. A read over a session carries no evidence. A repeat of an object already recorded is checked again in full, replay aside, so it carries the same evidence as the first copy ([job-queue.md](job-queue.md#ownership)).
+- **Time:** the verifier's clock, in whole seconds.
+
+## Catalogue
+
+| Permission | Scopes a grant may restrict | Floor | Bound to |
+|---|---|---|---|
+| `jobs.submit` | `job_classes`, `tiers`, `node_labels`, `repos` | by tier ceremony | anyone |
+| `jobs.status.read` | `job_classes`, `own` | none | anyone |
+| `jobs.cancel` | `job_classes`, `own` | none | anyone |
+| `node.jobs.run` | `job_classes`, `node_labels` | none | nodes only |
+| `node.heartbeat` | none | none | nodes only |
+| `node.results.report` | none | none | nodes only |
+
+The floor is the condition the permission needs whatever the roster says. A floor set by tier ceremony is not evaluated yet: every request for such a permission is denied, `condition_not_supported`.
+
+The roster refuses a grant of a catalogued permission that restricts any other dimension (`scope_not_allowed`), a binding whose scope restricts a dimension none of its role's permissions has (`scope_not_allowed`; a permission outside the catalogue has no dimensions, so it never makes a narrowing allowed), a grant of a node-only permission with a condition other than `none` (`condition_not_allowed`), and a node-only permission bound to an identity that is not a node (`node_only_permission_bound_to_non_node`). The OpenAPI spec's permission registry lists exactly this catalogue, plus `public`, and each operation's declared scopes and condition match its permission's entry. A guard test checks both.
+
+## Steps
+
+```mermaid
+flowchart TD
+  start([permission, subject, attributes, evidence, now]) --> roster{evidence from this roster?}
+  roster -- yes --> floor{floor evaluated?}
+  roster -- no --> erm[evidence_roster_mismatch]
+  floor -- yes --> known{subject in roster?}
+  floor -- by tier --> cns[condition_not_supported]
+  known -- yes --> active{active and not expired?}
+  known -- no --> us[unknown_subject]
+  active -- yes --> any{any binding reaches a grant of the permission?}
+  active -- no --> sna[subject_not_active]
+  any -- yes --> live{any such binding live?}
+  any -- no --> png[permission_not_granted]
+  live -- yes --> covers{any live grant covers the request?}
+  live -- no --> be[binding_expired]
+  covers -- yes --> met{any covering grant's conditions met?}
+  covers -- no --> oos[out_of_scope]
+  met -- yes --> allowed([allowed])
+  met -- no --> first[first covering grant's first unmet condition]
+```
+
+1. Evidence from a signed object must have been checked against the roster being evaluated, by content hash; otherwise `evidence_roster_mismatch`, whatever the grants. No evidence, as for a read, fits any roster.
+2. The permission's floor must be one this engine evaluates; otherwise `condition_not_supported`.
+3. The subject must be in the roster (`unknown_subject`), `active` and not past its `expires` (`subject_not_active`).
+4. Collect the grants of the permission reached through the subject's bindings. None: `permission_not_granted`. A binding counts through its `expires` second, and not after. If every one has expired: `binding_expired`.
+5. A live grant covers the request when the grant's scope covers it and the binding's scope, if any, also covers it. A binding narrows only the dimensions the permission has, so one role can be narrowed per identity without breaking its other permissions; for example a `worker` binding narrowed by job class still lets the node send heartbeats. The same holds the other way: a role holding `node.jobs.run`, `node.heartbeat` and `jobs.status.read`, bound with the scope `{"own": true}`, loads because `jobs.status.read` has `own`, and the narrowing restricts only that permission; the node still runs every class its `node.jobs.run` grant allows. None covers: `out_of_scope`.
+6. A covering grant allows when all of its conditions are met: the permission's floor and the grant's own condition. Any one allowing grant allows. Grants never combine: one grant must cover every dimension and meet every condition by itself.
+7. Otherwise the first covering grant, in roster order (bindings in order, then each role's grants in order), names the denial: its first unmet condition, in the order `presence_required`, `presence_key_not_hardware`, `vault_approval_required`, `console_required`.
+
+## Scopes
+
+An absent list is unrestricted. Each entry is an exact value or a prefix followed by a single trailing `*`. Values and entries are compared as UTF-8 bytes, with no case folding or Unicode equivalence. `build-*` covers `build-ios` and `build-` but not `build`; `build*` also covers `buildevil`, so prefixes should end with a separator. `*` alone covers every value. The roster refuses `*` inside tier names, role names and identity labels, and job specs refuse it in `job_class` and `node_labels`, so a value can never read as a pattern.
+
+| Dimension | Covered when |
+|---|---|
+| `job_classes` | The request's job class matches an entry. |
+| `node_labels` | At least one of the request's labels matches an entry. An empty label set is not covered. For running work, the labels are the node's own roster labels: the grant confines where the work lands. |
+| `own` | `true` only: the object is the subject's own. The roster refuses `own: false` (`invalid_scope`). |
+| `tiers`, `repos`, `templates`, `endpoints` | No operation supplies these yet, so a grant restricting them covers nothing. |
+
+## Conditions
+
+| Condition | Met when |
+|---|---|
+| `none` | Always. |
+| `device` | The request carries a presence signature by the subject, and the subject's presence key has at least one half held in hardware in its protection record. A presence key held wholly in software proves no touch: `presence_key_not_hardware`. |
+| `vault` | Never outside the vault: no vault approval evidence exists yet. |
+| `console` | Never remotely: console operations happen only at the vault console. |
+
+## Denial reasons
+
+Stable strings, returned as the `reason` of a 403 Problem and suitable as metric labels: `evidence_roster_mismatch`, `condition_not_supported`, `unknown_subject`, `subject_not_active`, `permission_not_granted`, `binding_expired`, `out_of_scope`, `presence_required`, `presence_key_not_hardware`, `vault_approval_required`, `console_required`.
+
+## Test vectors
+
+[`spec/vectors/grants.json`](../../spec/vectors/grants.json) holds `roles` in the roster format, `identities` without keys (each with `id`, `kind`, `bindings`, `status`, optional `expires` and an optional `presence_key_protection`), and a list of cases. Each case names a `permission`, a `subject`, the time `at`, whether the request carries the subject's own presence signature (`presence`) and, optionally, `attributes` (`job_class`, `node_labels`, `own`). The top-level `roster_content_hash` (hex) stands for the content hash of the roster the file describes; a case's signatures were checked against that roster, or against the one named by `evidence_roster_content_hash` when present. With attributes, evaluate the request; without, ask whether the subject holds the permission whatever the scope. `expect` is `allowed` or a denial reason. The file holds no keys, so the Swift tests generate it deterministically and fail if it differs from what they would write; regenerate with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write`.

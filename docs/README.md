@@ -17,7 +17,7 @@ These documents describe the design of the Cerebryte engine: a dispatch front-en
 
 Setup guides: [Getting started](getting-started.md) and [Deployment](deployment.md).
 
-Wire-format specifications: [signed objects](spec/signed-object.md), the [roster document](spec/roster.md) and the [job objects](spec/job-spec.md). Behaviour specification: the [job queue](spec/job-queue.md).
+Wire-format specifications: [signed objects](spec/signed-object.md), the [roster document](spec/roster.md) and the [job objects](spec/job-spec.md). Behaviour specifications: the [job queue](spec/job-queue.md) and [grant evaluation](spec/grants.md).
 
 ## Glossary
 

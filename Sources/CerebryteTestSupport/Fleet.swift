@@ -3,7 +3,8 @@ import CerebryteQueue
 import Foundation
 
 /// A small fleet with throwaway keys: a vault node, a console, three worker nodes, an operator laptop, two
-/// agents and a client device, under a roster verified the way a node verifies one.
+/// agents and a client device, under a roster verified the way a node verifies one. Every identity is bound to
+/// the built-in role for its kind, and every node has capacity caps above ``defaultCapacity``.
 public struct Fleet: Sendable {
   public enum Trust: Sendable {
     /// Roster signed by the development key alone; every acceptance is marked as development.
@@ -33,6 +34,8 @@ public struct Fleet: Sendable {
   public let clock: ManualClock
   public let developmentKey: SoftwareCompositeSigningKey
   public let consolePresenceKey: SoftwareCompositeSigningKey
+  /// The laptop's presence key, for requests that need the `device` condition.
+  public let laptopPresenceKey: SoftwareCompositeSigningKey
   private let keys: [String: SoftwareCompositeSigningKey]
   /// The genesis roster.
   public let roster: VerifiedRoster
@@ -42,6 +45,7 @@ public struct Fleet: Sendable {
     clock = ManualClock(Self.start)
     developmentKey = try SoftwareCompositeSigningKey()
     consolePresenceKey = try SoftwareCompositeSigningKey()
+    laptopPresenceKey = try SoftwareCompositeSigningKey()
     var keys: [String: SoftwareCompositeSigningKey] = [:]
     for id in [
       Self.vault, Self.console, Self.mac, Self.otherMac, Self.linux, Self.laptop, Self.agent, Self.otherAgent,
@@ -51,7 +55,9 @@ public struct Fleet: Sendable {
     }
     self.keys = keys
     roster = try Self.verify(
-      Self.genesisDocument(keys: keys, consolePresenceKey: consolePresenceKey), current: nil, trust: trust,
+      Self.genesisDocument(
+        keys: keys, consolePresenceKey: consolePresenceKey, laptopPresenceKey: laptopPresenceKey),
+      current: nil, trust: trust,
       clock: clock, developmentKey: developmentKey, keys: keys, consolePresenceKey: consolePresenceKey)
   }
 
@@ -85,15 +91,18 @@ public struct Fleet: Sendable {
   // MARK: Signing
 
   /// Signs `body` as `type` by `signer` with the fleet's defaults, each overridable.
+  ///
+  /// - Parameter presenceKey: adds a presence signature by `signer` with this key.
   public func sign(
     _ type: ObjectType, body: Data, by signer: String, issuedAt: Int64? = nil, lifetime: Int64 = 60,
     audience: String? = nil, uniqueID: UUID = SignedObjectHeader.newUniqueID(), fleetID: UUID = Fleet.fleetID,
-    epoch: UInt64 = 1, rosterVersion: UInt64 = 1, signingKey: SoftwareCompositeSigningKey? = nil
+    epoch: UInt64 = 1, rosterVersion: UInt64 = 1, signingKey: SoftwareCompositeSigningKey? = nil,
+    presenceKey: SoftwareCompositeSigningKey? = nil
   ) throws -> Data {
     try sign(
       type, body: body, signer: .rosterKey(signer), key: signingKey ?? key(signer), issuedAt: issuedAt,
       lifetime: lifetime, audience: audience, uniqueID: uniqueID, fleetID: fleetID, epoch: epoch,
-      rosterVersion: rosterVersion)
+      rosterVersion: rosterVersion, presenceKey: presenceKey)
   }
 
   /// Signs with the development key as the signer.
@@ -105,15 +114,17 @@ public struct Fleet: Sendable {
     _ type: ObjectType, body: Data, signer: SignerReference, key: SoftwareCompositeSigningKey,
     issuedAt: Int64? = nil, lifetime: Int64 = 60, audience: String? = nil,
     uniqueID: UUID = SignedObjectHeader.newUniqueID(), fleetID: UUID = Fleet.fleetID, epoch: UInt64 = 1,
-    rosterVersion: UInt64 = 1
+    rosterVersion: UInt64 = 1, presenceKey: SoftwareCompositeSigningKey? = nil
   ) throws -> Data {
     let issued = issuedAt ?? clock.unixSeconds
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: fleetID,
       uniqueID: uniqueID, issuedAt: issued, expiresAt: issued + lifetime, epoch: epoch,
-      rosterVersion: rosterVersion, signer: signer, presenceSigner: nil,
+      rosterVersion: rosterVersion, signer: signer, presenceSigner: presenceKey.map { _ in signer },
       audience: audience ?? QueuePolicy.audience(for: type))
-    return try SignedObject.sign(header: header, body: body, signers: [.identity(signer, key)]).encoded
+    let signers: [ObjectSigner] =
+      [.identity(signer, key)] + (presenceKey.map { [.presence(signer, $0)] } ?? [])
+    return try SignedObject.sign(header: header, body: body, signers: signers).encoded
   }
 
   // MARK: Requests
@@ -133,8 +144,11 @@ public struct Fleet: Sendable {
       uniqueID: uniqueID)
   }
 
-  public func cancel(_ jobID: String, by signer: String = Fleet.laptop) throws -> Data {
-    try sign(.jobCancel, body: encode(CancelBody(jobID: jobID)), by: signer, lifetime: 300)
+  public func cancel(
+    _ jobID: String, by signer: String = Fleet.laptop, presenceKey: SoftwareCompositeSigningKey? = nil
+  ) throws -> Data {
+    try sign(
+      .jobCancel, body: encode(CancelBody(jobID: jobID)), by: signer, lifetime: 300, presenceKey: presenceKey)
   }
 
   public func claim(by node: String = Fleet.mac, waitSeconds: Int64 = 0) throws -> Data {
@@ -147,6 +161,11 @@ public struct Fleet: Sendable {
 
   public static let defaultCapacity = Capacity(
     memoryBytes: 16 << 30, cpuMillis: 8000, gpus: 1, macosVMSlots: 2)
+
+  /// Every node's caps in the genesis roster: above ``defaultCapacity`` in every dimension, so only a test
+  /// that lowers them sees them.
+  public static let defaultCaps = CapacityCaps(
+    memoryBytes: 64 << 30, cpuMillis: 16_000, gpus: 1, macosVMSlots: 2)
 
   public func heartbeat(
     by node: String = Fleet.mac, capacity: Capacity = Fleet.defaultCapacity, running: [AttemptReference] = [],
@@ -171,35 +190,56 @@ public struct Fleet: Sendable {
 
   // MARK: Roster
 
+  /// The built-in roles as the fleet's roster writes them out.
+  public static let roles: [RosterRole] = {
+    func grant(_ permission: String, _ scope: GrantScope = GrantScope()) -> Grant {
+      Grant(permission: permission, scope: scope, condition: .none)
+    }
+    let own = GrantScope(own: true)
+    let submitter = [grant("jobs.submit"), grant("jobs.status.read", own), grant("jobs.cancel", own)]
+    return [
+      RosterRole(
+        name: "worker", builtin: true,
+        grants: [grant("node.jobs.run"), grant("node.heartbeat"), grant("node.results.report")]),
+      RosterRole(name: "operator-submit", builtin: true, grants: submitter),
+      RosterRole(name: "agent", builtin: true, grants: submitter),
+      RosterRole(name: "client", builtin: true, grants: submitter),
+    ]
+  }()
+
   private static func genesisDocument(
-    keys: [String: SoftwareCompositeSigningKey], consolePresenceKey: SoftwareCompositeSigningKey
+    keys: [String: SoftwareCompositeSigningKey], consolePresenceKey: SoftwareCompositeSigningKey,
+    laptopPresenceKey: SoftwareCompositeSigningKey
   ) -> RosterDocument {
     let hardware = KeyProtection(mldsa: .hardware, ecdsa: .hardware)
     func key(_ signingKey: SoftwareCompositeSigningKey) -> RosterPublicKey {
       RosterPublicKey(publicKey: signingKey.publicKey.rawRepresentation, protection: hardware)
     }
     func identity(
-      _ id: String, _ kind: IdentityKind, labels: [String] = [], presence: SoftwareCompositeSigningKey? = nil
+      _ id: String, _ kind: IdentityKind, labels: [String] = [], presence: SoftwareCompositeSigningKey? = nil,
+      role: String? = nil
     ) -> RosterIdentity {
       RosterIdentity(
         id: id, kind: kind, owner: "operator", identityKey: key(Self.key(id, in: keys)),
         presenceKey: presence.map(key),
-        deviceClass: "mac", labels: labels, bindings: [], status: .active, expires: nil)
+        deviceClass: "mac", labels: labels,
+        bindings: role.map { [RoleBinding(role: $0, scope: nil, expires: nil)] } ?? [], status: .active,
+        expires: nil, capacityCaps: kind == .node ? defaultCaps : nil)
     }
     return RosterDocument(
       fleetID: fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
       minimumSuite: 1,
-      tiers: [RosterTier(name: "routine", ceremony: .auto)], roles: [],
+      tiers: [RosterTier(name: "routine", ceremony: .auto)], roles: roles,
       identities: [
-        identity(vault, .node, labels: ["apple-silicon"]),
+        identity(vault, .node, labels: ["apple-silicon"], role: "worker"),
         identity(console, .console, presence: consolePresenceKey),
-        identity(mac, .node, labels: ["apple-silicon", "macos"]),
-        identity(otherMac, .node, labels: ["apple-silicon", "macos"]),
-        identity(linux, .node, labels: ["linux"]),
-        identity(laptop, .operatorDevice),
-        identity(agent, .agent),
-        identity(otherAgent, .agent),
-        identity(phone, .clientDevice),
+        identity(mac, .node, labels: ["apple-silicon", "macos"], role: "worker"),
+        identity(otherMac, .node, labels: ["apple-silicon", "macos"], role: "worker"),
+        identity(linux, .node, labels: ["linux"], role: "worker"),
+        identity(laptop, .operatorDevice, presence: laptopPresenceKey, role: "operator-submit"),
+        identity(agent, .agent, role: "agent"),
+        identity(otherAgent, .agent, role: "agent"),
+        identity(phone, .clientDevice, role: "client"),
       ],
       vaultNodes: [vault], releaseKeys: [], recoveryKey: nil)
   }

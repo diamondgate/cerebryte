@@ -12,7 +12,7 @@ struct AuthzGuardTests {
     "permission", "scopes", "condition", "verifiers", "transport", "audit", "enforced",
   ]
   /// What is enforced today. Anything short of `full` names the issue that completes it.
-  static let enforcementLevels: Set<String> = ["full", "kind-gates-only", "kind-gates-and-own"]
+  static let enforcementLevels: Set<String> = ["full", "coordinator-grants", "kind-gates-only"]
   static let conditions: Set<String> = ["none", "device", "vault", "console", "by-tier"]
   static let transports: Set<String> = ["any", "vault-local"]
   /// Operations allowed to be unauthenticated. Keep this list short and reviewed.
@@ -96,6 +96,28 @@ struct AuthzGuardTests {
   @Test(.timeLimit(.minutes(1))) func aHeartbeatDeclaresThatItCanStartAnAttempt() throws {
     let heartbeat = try #require(operations.first { $0.id == "reportHeartbeat" })
     #expect(heartbeat.authz?["also_requires"] as? [String] == ["node.jobs.run"])
+  }
+
+  /// The permissions verifiers evaluate are compiled in; the registry must name exactly those.
+  @Test(.timeLimit(.minutes(1))) func theRegistryIsTheCompiledCatalogue() {
+    #expect(registry == Set(["public"] + Permission.catalogue.map(\.name)))
+  }
+
+  /// What an operation declares is what its permission's catalogue entry enforces.
+  @Test(.timeLimit(.minutes(1))) func operationsDeclareTheirPermissionsCatalogueEntry() throws {
+    for op in operations where op.authz?["permission"] as? String != "public" {
+      let name = op.authz?["permission"] as? String
+      let permission = try #require(Permission.catalogue.first { $0.name == name }, "\(op.id)")
+      let scopes = try #require(op.authz?["scopes"] as? [String], "\(op.id) scopes is not a list")
+      #expect(
+        Set(scopes) == Set(permission.scopes.map(\.rawValue)), "\(op.id) scopes differ from the catalogue")
+      let floor =
+        switch permission.floor {
+        case .byTier: "by-tier"
+        case .condition(let condition): condition.rawValue
+        }
+      #expect(op.authz?["condition"] as? String == floor, "\(op.id) condition differs from the catalogue")
+    }
   }
 
   @Test(.timeLimit(.minutes(1))) func onlyAllowlistedOperationsArePublic() {

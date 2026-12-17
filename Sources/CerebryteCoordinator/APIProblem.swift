@@ -35,11 +35,12 @@ enum APIProblem: Error {
       .queue(.invalidQuery), .bodyUnreadable:
       400
     case .sessionRequired: 401
-    case .queue(.wrongIdentityKind), .queue(.notOwn): 403
+    case .queue(.wrongIdentityKind), .queue(.notOwn), .queue(.permissionDenied): 403
     case .queue(.notFound): 404
     case .queue(.conflictingResubmission), .queue(.alreadyTerminal), .queue(.staleAttempt),
       .queue(.offerExpired),
-      .queue(.jobExpired), .queue(.outcomeNotAllowed), .queue(.heartbeatRequired), .queue(.staleHeartbeat):
+      .queue(.jobExpired), .queue(.outcomeNotAllowed), .queue(.heartbeatRequired), .queue(.staleHeartbeat),
+      .queue(.overCapacity), .queue(.rosterCapExceeded):
       409
     case .bodyTooLarge: 413
     case .unsupportedMediaType: 415
@@ -59,7 +60,7 @@ enum APIProblem: Error {
       .presenceSignerMismatch:
       401
     case .wrongFleet, .wrongAudience, .staleEpoch, .signerNotActive, .signerExpired: 403
-    case .replayed: 409
+    case .replayed, .notRecorded: 409
     case .rosterStale, .replayStoreUnavailable: 503
     case .checkedByAnotherVerifier: 500
     }

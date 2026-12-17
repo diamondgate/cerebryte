@@ -24,7 +24,7 @@ Your fleet's configuration lives in a **private** git repository that you own. D
 
 *Structure to be written as M0–M2 define the configuration formats.* What it will hold, per the design:
 
-- Node inventory: names, roles, labels, capacity caps.
+- Node inventory: names, roles, labels, capacity caps. Each node needs `capacity_caps` with at least memory and CPU, or the roster is refused, and a `worker` binding, without which the coordinator offers it no work ([roster.md](spec/roster.md#identities)).
 - Job classes, the secret-tier and network-policy matrix, templates and session types.
 - Service definitions (launchd property lists) for each node.
 - Runner policy for GitHub repositories.

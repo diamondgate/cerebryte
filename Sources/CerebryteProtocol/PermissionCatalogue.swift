@@ -1,0 +1,52 @@
+/// A dimension a grant's scope can restrict (docs/spec/roster.md, "Tiers, roles and grants").
+public enum ScopeDimension: String, CaseIterable, Hashable, Sendable {
+  case jobClasses = "job_classes"
+  case tiers
+  case nodeLabels = "node_labels"
+  case repos, templates, endpoints, own
+}
+
+/// The condition a permission needs whatever the roster says: its floor. A roster can add to it, never remove
+/// it.
+public enum PermissionFloor: Hashable, Sendable {
+  case condition(GrantCondition)
+  /// Set per tier by the tier's ceremony level.
+  case byTier
+}
+
+/// A permission verifiers check, with what the catalogue allows for it (docs/permissions.md). The set is closed:
+/// operations ask only for these, and a roster grant naming any other permission never matches.
+public struct Permission: Hashable, Sendable {
+  public let name: String
+  /// The dimensions a grant of this permission may restrict.
+  public let scopes: Set<ScopeDimension>
+  public let floor: PermissionFloor
+  /// May be bound only to `node` identities.
+  public let nodeOnly: Bool
+
+  private init(
+    _ name: String, scopes: Set<ScopeDimension> = [], floor: PermissionFloor = .condition(.none),
+    nodeOnly: Bool = false
+  ) {
+    self.name = name
+    self.scopes = scopes
+    self.floor = floor
+    self.nodeOnly = nodeOnly
+  }
+
+  public static let jobsSubmit = Permission(
+    "jobs.submit", scopes: [.jobClasses, .tiers, .nodeLabels, .repos], floor: .byTier)
+  public static let jobsStatusRead = Permission("jobs.status.read", scopes: [.jobClasses, .own])
+  public static let jobsCancel = Permission("jobs.cancel", scopes: [.jobClasses, .own])
+  public static let nodeJobsRun = Permission(
+    "node.jobs.run", scopes: [.jobClasses, .nodeLabels], nodeOnly: true)
+  public static let nodeHeartbeat = Permission("node.heartbeat", nodeOnly: true)
+  public static let nodeResultsReport = Permission("node.results.report", nodeOnly: true)
+
+  /// Every permission in the catalogue. The API's permission registry lists exactly these, plus `public`.
+  public static let catalogue: [Permission] = [
+    .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat, .nodeResultsReport,
+  ]
+
+  static func named(_ name: String) -> Permission? { catalogue.first { $0.name == name } }
+}

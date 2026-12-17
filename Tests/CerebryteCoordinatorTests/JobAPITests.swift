@@ -222,6 +222,24 @@ import Testing
   }
 }
 
+@Test(.timeLimit(.minutes(1))) func aRequestTheGrantsDoNotAllowIsForbiddenWithTheDenialReason() async throws {
+  let coordinator = try Coordinator()
+  let fleet = coordinator.fleet
+  try await coordinator.application().test(.router) { client in
+    let created = try await client.post("/jobs", try fleet.jobSpec())
+    let job = try created.json(JobBody.self)
+    let withoutCancel = try fleet.successor(of: fleet.roster) { document in
+      for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
+        document.identities[index].bindings = []
+      }
+    }
+    coordinator.roster.replace(with: RosterHolder.Trust(roster: withoutCancel, highestEpochSeen: 1))
+    let response = try await client.post("/jobs/\(job.job_id)/cancel", try fleet.cancel(job.job_id))
+    #expect(response.status == .forbidden)
+    #expect(response.problem?.reason == "permission_not_granted")
+  }
+}
+
 enum CoordinatorTestError: Error {
   case notCreated, unexpected
 }
@@ -238,6 +256,15 @@ enum CoordinatorTestError: Error {
   #expect(APIProblem.queue(.object(.expired)).status == 400)
   #expect(APIProblem.queue(.object(.wrongAudience)).status == 403)
   #expect(APIProblem.queue(.object(.unknownSigner)).status == 401)
+  for denial in AuthorizationDenial.allCases {
+    #expect(APIProblem.queue(.permissionDenied(denial)).status == 403)
+    #expect(APIProblem.queue(.permissionDenied(denial)).reason == denial.rawValue)
+  }
+  // Which side of a capacity check failed shows in the reason.
+  #expect(APIProblem.queue(.overCapacity).status == 409)
+  #expect(APIProblem.queue(.overCapacity).reason == "over_capacity")
+  #expect(APIProblem.queue(.rosterCapExceeded).status == 409)
+  #expect(APIProblem.queue(.rosterCapExceeded).reason == "roster_cap_exceeded")
   #expect(APIProblem.queue(.storeUnavailable).response.headers.Retry_hyphen_After == 5)
   #expect(APIProblem.queue(.quotaExceeded).response.headers.Retry_hyphen_After == nil)
 }

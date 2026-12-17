@@ -1,12 +1,14 @@
 # Permissions
 
-Status: designed, not yet implemented.
+Status: designed. Grant evaluation is implemented for the scheduling-plane permissions below ([spec/grants.md](spec/grants.md)); tier ceremonies, the vault and the workers' checks are not yet.
 
 ## Grants
 
 Authority is a list of grants in the signed roster. A grant is a permission, a scope and a condition. Verifiers check grants, never role names.
 
 The condition applied is the strictest of three: the permission's floor, the tier's ceremony level and the grant's own condition. A roster can tighten, never loosen.
+
+A request is allowed when one grant reached through one live binding covers all of it and has all of its conditions met. Grants never combine, and a binding's scope can only narrow its role. The exact rules, scope matching, conditions and denial reasons are in [spec/grants.md](spec/grants.md), with test vectors every verifier runs.
 
 ## Roles
 
@@ -18,9 +20,10 @@ A role is a named list of grants.
 | operator-submit | Built in. Additional operators get submit-level roles only. |
 | client | Built in. |
 | agent | Built in. Coding agents and the MCP server get their own identity, limited to job classes without secrets. |
+| worker | Built in. The node permissions (`node.jobs.run`, `node.heartbeat`, `node.results.report`), bound only to nodes and narrowed per node by job class and labels. |
 | custom | Operator-defined, fine-grained, edited only at the vault console. |
 
-Built-in roles are written out in full in the roster, so any change to what a role allows is a visible change the operator approves at the vault console. Console-only permissions can never be bound to a remote identity. Workers hold their own entitlements (which job classes and tiers they may receive), checked by the vault on every lease.
+Built-in roles are written out in full in the roster, so any change to what a role allows is a visible change the operator approves at the vault console. Console-only permissions can never be bound to a remote identity, and node permissions only to nodes, with the condition `none`, since nodes act unattended. A binding may narrow its role only on dimensions the role's catalogued permissions have, so a narrowing never silently narrows nothing. Workers hold their own entitlements (which job classes and tiers they may receive), checked by the vault on every lease; the coordinator places work only where a node's `node.jobs.run` grant allows it.
 
 ## Ceremony levels
 
@@ -85,7 +88,7 @@ A session certificate names the fleet, the session, the session type (registered
 
 ## `x-cerebryte-authz`
 
-Every operation in the OpenAPI spec (`Sources/CerebryteAPI/openapi.yaml`) declares its required permission with the `x-cerebryte-authz` extension: the permission, the grant scopes it is checked against, the strictest condition, the transport and audit requirements, which roles verify it, and what is enforced today (`enforced`: `full`, `kind-gates-only` for the signer's identity kind, or `kind-gates-and-own` for that plus ownership of the job or attempt). A guard test refuses an operation without one, a permission missing from the spec's registry, a scope that is not a grant scope, and a state-changing operation whose request is not a signed object. The enforcement table and the permissions reference are to be generated from the spec.
+Every operation in the OpenAPI spec (`Sources/CerebryteAPI/openapi.yaml`) declares its required permission with the `x-cerebryte-authz` extension: the permission, the grant scopes it is checked against, the strictest condition, the transport and audit requirements, which roles verify it, and what is enforced today (`enforced`: `full` when every listed verifier that exists evaluates grants, `coordinator-grants` when the coordinator does and another listed verifier does not yet, or `kind-gates-only` for the signer's identity kind alone). A guard test refuses an operation without one, a permission missing from the spec's registry, a registry that differs from the compiled [catalogue](spec/grants.md#catalogue), scopes or a condition that differ from the permission's catalogue entry, and a state-changing operation whose request is not a signed object. The enforcement table and the permissions reference are to be generated from the spec.
 
 Permissions in the registry so far:
 
@@ -99,11 +102,13 @@ Permissions in the registry so far:
 | `node.heartbeat` | report liveness and capacity | coordinator |
 | `node.results.report` | report how an attempt ended | coordinator |
 
+The coordinator evaluates `jobs.status.read`, `jobs.cancel` and the node permissions. `jobs.submit` is evaluated by the workers and the vault, and the workers' check of cancels is tracked in diamondgate/cerebryte#12.
+
 Each operation's annotation also says what is enforced today (`enforced`) and, where that falls short of the declared permission, names the issue that completes it (`tracking`); the guard test refuses an operation that is not fully enforced and names no issue.
 
-Grant evaluation is not yet implemented (diamondgate/cerebryte#9). When it is, the coordinator evaluates grants for the operations where it is the only verifier: claiming work, starting an attempt, heartbeats, results and status reads. That is scheduling-plane control only; it gives the coordinator no authority over what runs, which the workers and the vault decide on the job spec and cancel they verify. A heartbeat can start a standing offer, so it is checked against `node.jobs.run` as well as `node.heartbeat` (its `also_requires`). The same issue caps the capacity a node reports at the caps in its roster enrollment. Until then, the coordinator checks the signer's identity kind and that a submitter acts on its own jobs and a node on its own attempts ([job queue](spec/job-queue.md#what-the-coordinator-checks)).
+The coordinator's grant checks are scheduling-plane control only: they give it no authority over what runs, which the workers and the vault decide on the job spec and cancel they verify. A heartbeat can start a standing offer, so it is checked against `node.jobs.run` as well as `node.heartbeat` (its `also_requires`). Which operation checks what is listed in [the job queue](spec/job-queue.md#what-the-coordinator-checks).
 
 ## Open questions
 
 - Succession for the single operator runs through the offline recovery path; details are in [vault.md](vault.md).
-- The full permission catalogue and the built-in role contents are not yet defined.
+- The full permission catalogue and the contents of the built-in roles other than `worker` are not yet defined.

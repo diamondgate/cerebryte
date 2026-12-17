@@ -29,6 +29,9 @@ public enum SignedObjectRejection: String, Error, Equatable, Sendable, CaseItera
   case expired = "expired"
   case replayed = "replayed"
   case replayStoreUnavailable = "replay_store_unavailable"
+  /// ``SignedObjectVerifier/checkRepeat(_:expecting:signers:highestEpochSeen:)`` was given an object the replay
+  /// store does not hold: it is no repeat.
+  case notRecorded = "not_recorded"
   // Step 3: the signer in the verifier's roster.
   /// The object names a newer roster than the verifier holds: fetch the roster and retry. May be returned
   /// before signatures are checked, so callers rate-limit the fetches it triggers.
@@ -74,6 +77,8 @@ public struct DirectoryEntry: Sendable {
 public protocol SignerDirectory: Sendable {
   /// The roster version the directory reflects.
   var rosterVersion: UInt64 { get }
+  /// ``SignedObject/contentHash`` of the roster the directory reflects; empty when there is none yet.
+  var rosterContentHash: Data { get }
   /// True when the directory comes from a roster accepted under the development key. Every object verified
   /// against it is marked ``VerifiedObject/acceptedUnderDevelopmentKey``.
   var acceptedUnderDevelopmentKey: Bool { get }
@@ -130,6 +135,24 @@ public struct CheckedObject: Sendable {
   /// The earliest expiry among the signers, if any has one.
   fileprivate let signersExpireAt: Int64?
   fileprivate let acceptedUnderDevelopmentKey: Bool
+  /// The content hash of the roster the signers were resolved in.
+  let rosterContentHash: Data
+}
+
+/// An object the replay store holds that passed every other check again: a repeat, which a caller answers
+/// with what the first copy did and never acts on anew. It cannot be committed.
+public struct RepeatedObject: Sendable {
+  public let object: SignedObject
+  /// The content hash of the roster the signers were resolved in.
+  let rosterContentHash: Data
+}
+
+/// What the replay store must say of an object for it to pass.
+enum ReplayExpectation {
+  /// Not recorded: a first copy, the default.
+  case notRecorded
+  /// Recorded: a repeat.
+  case recorded
 }
 
 /// Identifies one verifier (and its copies), so a checked object cannot be committed to another verifier's
@@ -173,12 +196,27 @@ public struct SignedObjectVerifier: Sendable {
       presenceMayBeAnotherSigner: false)
   }
 
+  /// Every check, for an object ``check(_:expecting:signers:highestEpochSeen:)`` refused as
+  /// ``SignedObjectRejection/replayed``, except that the replay store must hold it
+  /// (``SignedObjectRejection/notRecorded`` otherwise). Each signature, presence included, is verified again, so
+  /// a repeat proves exactly what its own bytes prove.
+  public func checkRepeat(
+    _ encoded: Data, expecting objectType: ObjectType, signers: some SignerDirectory, highestEpochSeen: UInt64
+  ) throws(SignedObjectRejection) -> RepeatedObject {
+    let checked = try check(
+      encoded, expecting: objectType, signers: signers, highestEpochSeen: highestEpochSeen,
+      presenceMayBeAnotherSigner: false, replay: .recorded)
+    return RepeatedObject(object: checked.object, rosterContentHash: checked.rosterContentHash)
+  }
+
   /// - Parameter presenceMayBeAnotherSigner: true only for roster verification, which then requires the
   ///   presence signer to be a console itself.
+  /// - Parameter replay: ``ReplayExpectation/recorded`` only for
+  ///   ``checkRepeat(_:expecting:signers:highestEpochSeen:)``.
   func check(
     _ encoded: Data, expecting objectType: ObjectType, signers: some SignerDirectory,
     highestEpochSeen: UInt64,
-    presenceMayBeAnotherSigner: Bool
+    presenceMayBeAnotherSigner: Bool, replay: ReplayExpectation = .notRecorded
   ) throws(SignedObjectRejection) -> CheckedObject {
     let object = try SignedObject(parsing: encoded)
     let header = object.header
@@ -218,8 +256,10 @@ public struct SignedObjectVerifier: Sendable {
     }
     guard header.issuedAt <= plusTolerance(now) else { throw .notYetValid }
     guard now <= plusTolerance(header.expiresAt) else { throw .expired }
-    guard try !replayStoreCall({ try replayStore.contains(replayKey, at: checkedAt) }) else {
-      throw .replayed
+    let recorded = try replayStoreCall { try replayStore.contains(replayKey, at: checkedAt) }
+    switch replay {
+    case .notRecorded: guard !recorded else { throw .replayed }
+    case .recorded: guard recorded else { throw .notRecorded }
     }
 
     // Step 3.
@@ -234,7 +274,8 @@ public struct SignedObjectVerifier: Sendable {
       retainUntil: Date(timeIntervalSince1970: TimeInterval(plusTolerance(header.expiresAt))),
       signersExpireAt: resolved.compactMap(\.signer.entry.expiresAt).min(),
       acceptedUnderDevelopmentKey: signers.acceptedUnderDevelopmentKey
-        || object.signatures.contains { $0.signer == .developmentKey })
+        || object.signatures.contains { $0.signer == .developmentKey },
+      rosterContentHash: signers.rosterContentHash)
   }
 
   /// Records the object against replay, atomically. A copy committed first makes this one a replay. The
