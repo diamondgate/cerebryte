@@ -294,6 +294,21 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(try await harness.job(mine.jobID).state == .queued)
 }
 
+/// A queued job whose spec has expired by the time its submitter is suspended ends as the sweep would end it.
+@Test(.timeLimit(.minutes(1))) func aSuspendedSubmittersExpiredJobEndsExpired() async throws {
+  let harness = try Harness(published: false)
+  try await publish([harness.fleet.roster], to: harness)
+  let theirs = try await harness.submit(by: Fleet.agent, lifetime: 60)
+  harness.clock.advance(by: 61)
+  try await publish([try suspending(Fleet.agent, after: harness.fleet.roster, in: harness)], to: harness)
+  let job = try harness.database.withConnection { connection in
+    try connection.row(
+      "SELECT state || ' ' || state_reason FROM jobs WHERE lower(hex(job_id)) = ?1", [.text(theirs.jobID)]
+    ) { try $0.text(0) }
+  }
+  #expect(job == "expired spec_expired")
+}
+
 @Test(.timeLimit(.minutes(1))) func aWaitingClaimIsPlacedOnceARosterLetsTheNodeRunTheJob() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2) { _, document in

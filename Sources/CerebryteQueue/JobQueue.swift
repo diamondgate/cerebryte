@@ -1071,7 +1071,9 @@ public actor JobQueue {
     try write { connection in
       for var job in try connection.dispatchableJobs(at: .max)
       where roster.rosterVersion >= job.rosterVersion && !Self.isActive(job.submitter, in: roster, at: now) {
-        try applyExpected(.submitterNotActive, to: &job, attempt: nil, node: nil, at: now, in: connection)
+        // A spec already expired ends as the sweep would end it.
+        let event: QueueEvent = job.expiresAt < now ? .specExpired : .submitterNotActive
+        try applyExpected(event, to: &job, attempt: nil, node: nil, at: now, in: connection)
       }
     }
   }
