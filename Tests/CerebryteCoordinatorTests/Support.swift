@@ -35,6 +35,12 @@ extension TestClientProtocol {
     try await execute(
       uri: uri, method: .post, headers: [.contentType: mediaType], body: ByteBuffer(bytes: object))
   }
+
+  /// PUTs one signed object, exact bytes.
+  func put(_ uri: String, _ object: Data) async throws -> TestResponse {
+    try await execute(
+      uri: uri, method: .put, headers: [.contentType: signedObjectMediaType], body: ByteBuffer(bytes: object))
+  }
 }
 
 struct Problem: Decodable, Equatable {
@@ -90,4 +96,33 @@ struct HeartbeatBody: Decodable {
   }
 
   let attempts: [Reply]
+  let maximum_claim_wait_seconds: Int64
+}
+
+/// The subset of the SchedulingPolicy schema the tests read.
+struct SchedulingPolicyBody: Decodable {
+  struct Tuning: Decodable {
+    let content_hash: String
+    let signer: String
+    let object: String
+  }
+
+  let roster_version: Int64
+  let tuning: Tuning?
+  let effective: [String: JSONValue]
+}
+
+/// A JSON number or array of numbers, as the settings in force are.
+enum JSONValue: Decodable, Equatable {
+  case number(Int64)
+  case numbers([Int64])
+
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    if let number = try? container.decode(Int64.self) {
+      self = .number(number)
+    } else {
+      self = .numbers(try container.decode([Int64].self))
+    }
+  }
 }

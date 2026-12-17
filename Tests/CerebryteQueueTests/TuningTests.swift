@@ -1,0 +1,442 @@
+import CerebryteProtocol
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteQueue
+
+// Tuning the queue with a signed `scheduling-tuning` (docs/spec/job-queue.md, "Tunable values"): within the
+// roster's bounds, from an operator device with a touch, chained to the tuning it replaces.
+
+extension Harness {
+  /// Gives the roster scheduling bounds.
+  func bound(_ bounds: SchedulingBounds? = Fleet.schedulingBounds) throws {
+    try changeRoster { $0.scheduling = bounds }
+  }
+
+  @discardableResult
+  func tune(
+    previous: Data? = nil, _ change: (inout SchedulingSettings) -> Void = { _ in }
+  ) async throws -> SchedulingState {
+    try await queue.tune(try fleet.tuning(settings(change), previous: previous))
+  }
+
+  /// The policy events, oldest first: reason, setting, old and new value.
+  func policyEvents() throws -> [[String?]] {
+    try database.withConnection { connection in
+      try connection.rows(
+        "SELECT reason, setting, old_value, new_value FROM scheduling_policy_events ORDER BY sequence"
+      ) { row in [try row.text(0), try row.optionalText(1), try row.optionalText(2), try row.optionalText(3)]
+      }
+    }
+  }
+}
+
+func settings(_ change: (inout SchedulingSettings) -> Void) -> SchedulingSettings {
+  var settings = SchedulingSettings()
+  change(&settings)
+  return settings
+}
+
+private func grant(_ permission: String, _ condition: GrantCondition = .none) -> Grant {
+  Grant(permission: permission, scope: GrantScope(), condition: condition)
+}
+
+// MARK: - Applying a tuning
+
+@Test(.timeLimit(.minutes(1))) func aTuningWithinTheBoundsAppliesToTheNextDecision() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  let object = try harness.fleet.tuning(settings { $0.offerTimeoutSeconds = 90 })
+  let state = try await harness.queue.tune(object)
+  #expect(state.effective.offerTimeout == 90)
+  #expect(state.effective.queuedLimit == 20)
+  #expect(state.rosterVersion == 2)
+  #expect(state.bounds == Fleet.schedulingBounds)
+  let applied = try #require(state.tuning)
+  #expect(applied.object == object)
+  #expect(applied.contentHash == (try SignedObject(parsing: object)).contentHash)
+  #expect(applied.signer == Fleet.laptop)
+  #expect(applied.appliedAt == Fleet.start)
+  #expect(harness.queue.policy.offerTimeout == 90)
+  _ = try await harness.submit()
+  let offer = try await harness.offer()
+  #expect(offer.offerExpiresAt == Fleet.start + 90)
+  #expect(try harness.policyEvents() == [["tuning_applied", nil, nil, nil]])
+  #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aTuningReplacesTheWholeTuningAndAbsentSettingsTakeTheirDefaults()
+  async throws
+{
+  let harness = try Harness()
+  try harness.bound()
+  let first = try await harness.tune {
+    $0.offerTimeoutSeconds = 90
+    $0.queuedLimit = 40
+  }
+  let second = try await harness.tune(previous: first.tuning?.contentHash) { $0.queuedLimit = 50 }
+  #expect(second.effective.offerTimeout == 60)
+  #expect(second.effective.queuedLimit == 50)
+  #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) func aSettingWithoutBoundsIsNotTunableAndTheObjectIsNotSpent() async throws {
+  let harness = try Harness()
+  let object = try harness.fleet.tuning(settings { $0.offerTimeoutSeconds = 90 })
+  await expectRejection(.settingNotTunable("offer_timeout_seconds")) { try await harness.queue.tune(object) }
+  #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 0)
+  // Once the roster bounds it, the same object is taken.
+  try harness.bound()
+  #expect(try await harness.queue.tune(object).effective.offerTimeout == 90)
+}
+
+@Test(.timeLimit(.minutes(1))) func valuesOutsideTheBoundsOrTheSafetyRangeAreRefusedNotClamped() async throws
+{
+  let harness = try Harness()
+  try harness.bound(SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 1, max: 300)))
+  await expectRejection(.tuningOutOfBounds("offer_timeout_seconds")) {
+    try await harness.tune { $0.offerTimeoutSeconds = 301 }
+  }
+  // Inside the bounds, below the safety range.
+  await expectRejection(.tuningOutOfBounds("offer_timeout_seconds")) {
+    try await harness.tune { $0.offerTimeoutSeconds = 9 }
+  }
+  try harness.bound()
+  let lostBeforeSuspect = QueueRejection.invalidTuning(
+    "node_lost_after_seconds must be greater than node_suspect_after_seconds")
+  await expectRejection(lostBeforeSuspect) { try await harness.tune { $0.nodeSuspectAfterSeconds = 200 } }
+  #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 0)
+  #expect(harness.queue.policy == QueuePolicy())
+}
+
+@Test(.timeLimit(.minutes(1))) func malformedTuningBodiesAreRefused() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  func object(_ body: String) throws -> Data {
+    try harness.fleet.sign(
+      .schedulingTuning, body: Data(body.utf8), by: Fleet.laptop, lifetime: 300,
+      presenceKey: harness.fleet.laptopPresenceKey)
+  }
+  await expectRejection(.body(.unknownField)) {
+    try await harness.queue.tune(try object(#"{"settings":{"offer_timeout":90}}"#))
+  }
+  await expectRejection(.body(.nonIntegerNumber)) {
+    try await harness.queue.tune(try object(#"{"settings":{"offer_timeout_seconds":90.5}}"#))
+  }
+  await expectRejection(.body(.malformedBody)) {
+    try await harness.queue.tune(try object(#"{"settings":{"offer_timeout_seconds":"90"}}"#))
+  }
+  await expectRejection(.invalidBody("previous_hash must be a 32-byte content hash")) {
+    try await harness.queue.tune(try object(#"{"previous_hash":"AAAA","settings":{}}"#))
+  }
+}
+
+// MARK: - Who may tune
+
+@Test(.timeLimit(.minutes(1))) func aTuningNeedsThePresenceOfItsSigner() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  // The laptop's grant has the condition none: the permission's floor still needs a touch.
+  await expectRejection(.permissionDenied(.presenceRequired)) {
+    try await harness.queue.tune(try harness.fleet.tuning(touched: false))
+  }
+  await expectRejection(.object(.invalidSignature)) {
+    try await harness.queue.tune(try harness.fleet.tuning(presenceKey: harness.fleet.consolePresenceKey))
+  }
+  #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 0)
+}
+
+/// The signed-object layer refuses a presence signature by any identity but the signer.
+@Test(.timeLimit(.minutes(1))) func aPresenceSignatureByAnotherIdentityIsRefused() async throws {
+  let harness = try Harness()
+  let fleet = harness.fleet
+  let header = SignedObjectHeader(
+    protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .schedulingTuning,
+    fleetID: Fleet.fleetID, uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: Fleet.start,
+    expiresAt: Fleet.start + 300, epoch: 1, rosterVersion: 1, signer: .rosterKey(Fleet.laptop),
+    presenceSigner: .rosterKey(Fleet.console), audience: "coordinator")
+  let object = try SignedObject.sign(
+    header: header,
+    body: fleet.encode(SchedulingTuningBody(previousHash: nil, settings: SchedulingSettings())),
+    signers: [
+      .identity(.rosterKey(Fleet.laptop), fleet.key(Fleet.laptop)),
+      .presence(.rosterKey(Fleet.console), fleet.consolePresenceKey),
+    ]
+  ).encoded
+  await expectRejection(.object(.presenceSignerMismatch)) { try await harness.queue.tune(object) }
+}
+
+@Test(.timeLimit(.minutes(1))) func aTuningNeedsTheTuningGrant() async throws {
+  let harness = try Harness()
+  try harness.changeRoster { $0.bind(Fleet.laptop, toRoleWith: [grant("policy.read")]) }
+  await expectRejection(.permissionDenied(.permissionNotGranted)) {
+    try await harness.queue.tune(try harness.fleet.tuning())
+  }
+  try harness.changeRoster { $0.bind(Fleet.laptop, toRoleWith: [grant("schedule.tuning.write", .console)]) }
+  await expectRejection(.permissionDenied(.consoleRequired)) {
+    try await harness.queue.tune(try harness.fleet.tuning())
+  }
+  try harness.changeRoster {
+    $0.update(Fleet.laptop) { $0.presenceKey?.protection = KeyProtection(mldsa: .software, ecdsa: .software) }
+  }
+  await expectRejection(.permissionDenied(.presenceKeyNotHardware)) {
+    try await harness.queue.tune(try harness.fleet.tuning())
+  }
+}
+
+@Test(
+  .timeLimit(.minutes(1)), arguments: [Fleet.agent, Fleet.phone, Fleet.mac, Fleet.console])
+func onlyAnOperatorDeviceMayTune(signer: String) async throws {
+  let harness = try Harness()
+  try harness.bound()
+  await expectRejection(.wrongIdentityKind) {
+    try await harness.queue.tune(try harness.fleet.tuning(by: signer, touched: false))
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aTuningObjectIsCheckedLikeAnyOther() async throws {
+  let harness = try Harness()
+  let fleet = harness.fleet
+  let body = try fleet.encode(SchedulingTuningBody(previousHash: nil, settings: SchedulingSettings()))
+  func object(lifetime: Int64 = 300, issuedAt: Int64? = nil, audience: String? = nil) throws -> Data {
+    try fleet.sign(
+      .schedulingTuning, body: body, by: Fleet.laptop, issuedAt: issuedAt, lifetime: lifetime,
+      audience: audience,
+      presenceKey: fleet.laptopPresenceKey)
+  }
+  await expectRejection(.object(.lifetimeTooLong)) { try await harness.queue.tune(try object(lifetime: 301)) }
+  await expectRejection(.object(.wrongAudience)) {
+    try await harness.queue.tune(try object(audience: "workers"))
+  }
+  await expectRejection(.object(.expired)) {
+    try await harness.queue.tune(try object(issuedAt: Fleet.start - 1_000))
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aTuningAcceptedUnderTheDevelopmentRosterIsLogged() async throws {
+  let harness = try Harness()
+  try await harness.tune()
+  #expect(
+    try harness.scalar(
+      "SELECT count(*) FROM development_key_acceptances WHERE object_type = 'scheduling-tuning'") == 1)
+}
+
+// MARK: - The chain
+
+@Test(.timeLimit(.minutes(1))) func anIdenticalRepeatOfTheCurrentTuningIsAnsweredAndAnyOtherRepeatIsReplayed()
+  async throws
+{
+  let harness = try Harness()
+  try harness.bound()
+  let first = try harness.fleet.tuning(settings { $0.queuedLimit = 40 })
+  let applied = try await harness.queue.tune(first)
+  #expect(try await harness.queue.tune(first) == applied)
+  #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 1)
+  let second = try harness.fleet.tuning(
+    settings { $0.queuedLimit = 50 }, previous: applied.tuning?.contentHash)
+  _ = try await harness.queue.tune(second)
+  // The older object, after a newer one: never a rollback.
+  await expectRejection(.object(.replayed)) { try await harness.queue.tune(first) }
+  #expect(harness.queue.policy.queuedLimit == 50)
+}
+
+@Test(.timeLimit(.minutes(1))) func aTuningMustNameTheTuningItReplaces() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  await expectRejection(.tuningChainBroken) {
+    try await harness.tune(previous: Data(repeating: 1, count: 32)) { $0.queuedLimit = 40 }
+  }
+  let first = try await harness.tune { $0.queuedLimit = 40 }
+  let parent = try #require(first.tuning?.contentHash)
+  // A new first tuning, and two tunings of the same parent: only the first of those two is taken.
+  await expectRejection(.tuningChainBroken) { try await harness.tune { $0.queuedLimit = 45 } }
+  _ = try await harness.tune(previous: parent) { $0.queuedLimit = 50 }
+  await expectRejection(.tuningChainBroken) {
+    try await harness.tune(previous: parent) { $0.queuedLimit = 60 }
+  }
+  #expect(harness.queue.policy.queuedLimit == 50)
+}
+
+@Test(.timeLimit(.minutes(1))) func theDatabaseRefusesATuningThatDoesNotReplaceTheCurrentOne() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  _ = try await harness.tune { $0.queuedLimit = 40 }
+  #expect(throws: (any Error).self) {
+    try harness.database.withConnection {
+      try $0.run(
+        """
+        INSERT INTO scheduling_tunings (sequence, content_hash, previous_hash, signer, unique_id, roster_version,
+          object, applied_at)
+        VALUES (2, ?1, NULL, 'laptop', ?2, 1, x'00', 1)
+        """, [.blob(Data(repeating: 2, count: 32)), .blob(Data(count: 16))])
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func theTuningLogsAreAppendOnly() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  _ = try await harness.tune { $0.queuedLimit = 40 }
+  let refused: [(Connection) throws -> Void] = [
+    { try $0.run("UPDATE scheduling_tunings SET applied_at = 0") },
+    { try $0.run("DELETE FROM scheduling_tunings") },
+    { try $0.run("UPDATE scheduling_policy_events SET at = 0") },
+    { try $0.run("DELETE FROM scheduling_policy_events") },
+  ]
+  for change in refused {
+    #expect(throws: (any Error).self) { try harness.database.withConnection(change) }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func theTuningOutlivesARestartOfTheCoordinator() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  let applied = try await harness.tune { $0.offerTimeoutSeconds = 90 }
+  let restarted = JobQueue(
+    database: harness.database, roster: harness.roster, clock: harness.clock, sleeper: ManualSleepClock())
+  #expect(try await restarted.schedulingState(for: Fleet.laptop) == applied)
+  #expect(restarted.policy.offerTimeout == 90)
+  // Nothing moved, so nothing more is logged.
+  #expect(try harness.policyEvents().count == 1)
+}
+
+// MARK: - The roster changes under the tuning
+
+@Test(.timeLimit(.minutes(1))) func aRosterThatNarrowsTheBoundsClampsTheTunedValueAndLogsIt() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  let applied = try await harness.tune {
+    $0.offerTimeoutSeconds = 90
+    $0.queuedLimit = 40
+  }
+  var narrower = Fleet.schedulingBounds
+  narrower.offerTimeoutSeconds = TuningBound(min: 30, max: 45)
+  try harness.bound(narrower)
+  try await harness.queue.sweep()
+  #expect(harness.queue.policy.offerTimeout == 45)
+  #expect(harness.queue.policy.queuedLimit == 40)
+  #expect(
+    try harness.policyEvents() == [
+      ["tuning_applied", nil, nil, nil], ["bounds_clamped", "offer_timeout_seconds", "90", "45"],
+    ])
+  #expect(
+    harness.alerts.all == [
+      .schedulingSettingChanged(
+        reason: .boundsClamped, setting: "offer_timeout_seconds", from: "90", to: "45", rosterVersion: 2)
+    ])
+  // The stored tuning stays the chain head.
+  let state = try await harness.queue.schedulingState(for: Fleet.laptop)
+  #expect(state.tuning == applied.tuning)
+  // Widened again, the tuned value is back.
+  try harness.bound()
+  _ = try await harness.submit()
+  #expect(harness.queue.policy.offerTimeout == 90)
+  #expect(try harness.policyEvents().last == ["bounds_clamped", "offer_timeout_seconds", "45", "90"])
+}
+
+@Test(.timeLimit(.minutes(1))) func aRosterThatRemovesABoundPinsTheSettingToItsDefault() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  _ = try await harness.tune { $0.retryBackoffSeconds = [10] }
+  var fewer = Fleet.schedulingBounds
+  fewer.retryBackoffSeconds = nil
+  try harness.bound(fewer)
+  try await harness.queue.sweep()
+  #expect(harness.queue.policy.retryBackoff == [30, 120])
+  #expect(
+    try harness.policyEvents().last == [
+      "tuning_pinned_by_roster", "retry_backoff_seconds", "[10]", "[30,120]",
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func aRosterLeavingNoValidLivenessPairFallsBackToTheEngineDefaultsWithAnAlert()
+  async throws
+{
+  let harness = try Harness()
+  try harness.bound(SchedulingBounds(nodeLostAfterSeconds: TuningBound(min: 30, max: 50)))
+  try await harness.queue.sweep()
+  #expect(harness.queue.policy.nodeLostAfter == 180)
+  #expect(harness.alerts.all == [.livenessThresholdsAtEngineDefaults(rosterVersion: 2)])
+  #expect(try harness.policyEvents() == [])
+}
+
+@Test(.timeLimit(.minutes(1))) func aDefaultOutsideNewBoundsIsClampedIntoThemAndLogged() async throws {
+  let harness = try Harness()
+  try harness.bound(SchedulingBounds(queuedLimit: TuningBound(min: 40, max: 50)))
+  _ = try await harness.submit()
+  #expect(harness.queue.policy.queuedLimit == 40)
+  #expect(try harness.policyEvents() == [["bounds_clamped", "queued_limit", "20", "40"]])
+}
+
+// MARK: - When a change takes effect
+
+@Test(.timeLimit(.minutes(1))) func aLowerClaimWaitAppliesToTheNextClaimAndHeartbeatsCarryIt() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  #expect(try await harness.queue.heartbeat(try harness.fleet.heartbeat()).maximumClaimWait == 25)
+  try await harness.tune { $0.maximumClaimWaitSeconds = 10 }
+  await expectRejection(.invalidBody("wait_seconds must be 0 to 10")) {
+    try await harness.queue.claim(try harness.fleet.claim(waitSeconds: 11))
+  }
+  #expect(try await harness.queue.heartbeat(try harness.fleet.heartbeat()).maximumClaimWait == 10)
+}
+
+@Test(.timeLimit(.minutes(1))) func aClaimIsCheckedAgainstTheLimitOfTheRosterItArrivesUnder() async throws {
+  let harness = try Harness()
+  try await harness.heartbeat()
+  // The roster pins the claim wait at 5 before any request has seen it.
+  try harness.bound(SchedulingBounds(maximumClaimWaitSeconds: TuningBound(min: 5, max: 5)))
+  await expectRejection(.invalidBody("wait_seconds must be 0 to 5")) {
+    try await harness.queue.claim(try harness.fleet.claim(waitSeconds: 6))
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aShorterRuntimeGraceTakesBackAnAttemptAtTheNextSweep() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  let offer = try await harness.running()
+  // Past the job's 600 s and a 60 s grace, but not the default 300 s; the node is still heartbeating.
+  harness.clock.advance(by: 600 + 61)
+  try await harness.heartbeat(running: [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)])
+  try await harness.queue.sweep()
+  #expect(try await harness.job(offer.jobID).state == .running)
+  try await harness.tune { $0.runtimeGraceSeconds = 60 }
+  try await harness.queue.sweep()
+  #expect(try await harness.job(offer.jobID).attempts.last?.endReason == .runtimeExceeded)
+}
+
+@Test(.timeLimit(.minutes(1))) func aHigherLimitWakesAWaitingClaim() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  _ = try await harness.running(by: Fleet.agent)
+  _ = try await harness.running(by: Fleet.agent)
+  _ = try await harness.submit(by: Fleet.agent)
+  try await harness.heartbeat(Fleet.otherMac)
+  let claim = Task {
+    try await harness.queue.claim(try harness.fleet.claim(by: Fleet.otherMac, waitSeconds: 20))
+  }
+  try await eventually { await harness.queue.waitingClaims == 1 }
+  try await harness.tune { $0.liveAttemptLimit = 3 }
+  guard case .offer = try await value(of: claim) else {
+    Issue.record("the waiting claim was not offered the job")
+    return
+  }
+}
+
+// MARK: - Reading the policy
+
+@Test(.timeLimit(.minutes(1))) func readingThePolicyNeedsThePolicyReadGrant() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  let state = try await harness.queue.schedulingState(for: Fleet.laptop)
+  #expect(state.tuning == nil)
+  #expect(state.effective == QueuePolicy())
+  #expect(state.bounds == Fleet.schedulingBounds)
+  await expectRejection(.permissionDenied(.permissionNotGranted)) {
+    try await harness.queue.schedulingState(for: Fleet.agent)
+  }
+  let empty = try Harness(roster: RosterHolder())
+  await expectRejection(.rosterUnavailable) { try await empty.queue.schedulingState(for: Fleet.laptop) }
+}

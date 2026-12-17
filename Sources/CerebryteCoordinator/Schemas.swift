@@ -1,4 +1,5 @@
 import CerebryteAPI
+import CerebryteProtocol
 import CerebryteQueue
 import OpenAPIRuntime
 
@@ -67,5 +68,47 @@ extension Components.Schemas.AttemptReply {
     self.init(
       job_id: reply.jobID, attempt: reply.attempt, status: status, reason: reason, cancel_object: cancelObject
     )
+  }
+}
+
+extension Components.Schemas.SchedulingPolicy {
+  init(_ state: SchedulingState) {
+    let policy = state.effective
+    self.init(
+      roster_version: Int64(clamping: state.rosterVersion), bounds: state.bounds.map(Self.bounds),
+      tuning: state.tuning.map {
+        .init(
+          content_hash: Base64EncodedData($0.contentHash), signer: $0.signer, applied_at: $0.appliedAt,
+          object: Base64EncodedData($0.object))
+      },
+      effective: .init(
+        offer_timeout_seconds: policy.offerTimeout, maximum_claim_wait_seconds: policy.maximumClaimWait,
+        sweep_interval_seconds: policy.sweepInterval, node_suspect_after_seconds: policy.nodeSuspectAfter,
+        node_lost_after_seconds: policy.nodeLostAfter, runtime_grace_seconds: policy.runtimeGrace,
+        queued_limit: policy.queuedLimit, live_attempt_limit: policy.liveAttemptLimit,
+        waiting_claims_per_node: policy.waitingClaimsPerNode,
+        unstarted_offers_per_node: policy.unstartedOffersPerNode,
+        abandoned_offers_before_exclusion: policy.abandonedOffersBeforeExclusion,
+        retry_backoff_seconds: policy.retryBackoff))
+  }
+
+  private static func bounds(_ bounds: SchedulingBounds) -> Components.Schemas.SchedulingBounds {
+    func bound(_ bound: TuningBound?) -> Components.Schemas.TuningBound? {
+      bound.map { .init(min: $0.min, max: $0.max) }
+    }
+    return .init(
+      offer_timeout_seconds: bound(bounds.offerTimeoutSeconds),
+      maximum_claim_wait_seconds: bound(bounds.maximumClaimWaitSeconds),
+      sweep_interval_seconds: bound(bounds.sweepIntervalSeconds),
+      node_suspect_after_seconds: bound(bounds.nodeSuspectAfterSeconds),
+      node_lost_after_seconds: bound(bounds.nodeLostAfterSeconds),
+      runtime_grace_seconds: bound(bounds.runtimeGraceSeconds), queued_limit: bound(bounds.queuedLimit),
+      live_attempt_limit: bound(bounds.liveAttemptLimit),
+      waiting_claims_per_node: bound(bounds.waitingClaimsPerNode),
+      unstarted_offers_per_node: bound(bounds.unstartedOffersPerNode),
+      abandoned_offers_before_exclusion: bound(bounds.abandonedOffersBeforeExclusion),
+      retry_backoff_seconds: bounds.retryBackoffSeconds.map {
+        .init(min: $0.min, max: $0.max, max_steps: $0.maxSteps)
+      })
   }
 }

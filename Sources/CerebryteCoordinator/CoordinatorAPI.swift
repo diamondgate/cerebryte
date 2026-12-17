@@ -113,8 +113,33 @@ public struct CoordinatorAPI: APIProtocol {
   ) async throws -> Operations.reportHeartbeat.Output {
     await respond(or: Operations.reportHeartbeat.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let replies = try await queued { try await queue.heartbeat(object) }
-      return .ok(.init(body: .json(.init(attempts: try replies.map(Components.Schemas.AttemptReply.init)))))
+      let reply = try await queued { try await queue.heartbeat(object) }
+      return .ok(
+        .init(
+          body: .json(
+            .init(
+              attempts: try reply.attempts.map(Components.Schemas.AttemptReply.init),
+              maximum_claim_wait_seconds: reply.maximumClaimWait))))
+    }
+  }
+
+  public func getSchedulingTuning(
+    _ input: Operations.getSchedulingTuning.Input
+  ) async throws -> Operations.getSchedulingTuning.Output {
+    await respond(or: Operations.getSchedulingTuning.Output.default) { () async throws(APIProblem) in
+      let principal = try RequestPrincipal.required()
+      let state = try await queued { try await queue.schedulingState(for: principal) }
+      return .ok(.init(body: .json(Components.Schemas.SchedulingPolicy(state))))
+    }
+  }
+
+  public func setSchedulingTuning(
+    _ input: Operations.setSchedulingTuning.Input
+  ) async throws -> Operations.setSchedulingTuning.Output {
+    await respond(or: Operations.setSchedulingTuning.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      let state = try await queued { try await queue.tune(object) }
+      return .ok(.init(body: .json(Components.Schemas.SchedulingPolicy(state))))
     }
   }
 }

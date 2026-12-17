@@ -672,7 +672,7 @@ func aHeartbeatInFlightAsTheOfferLapsesNeitherRunsTheJobTwiceNorRaisesAnAlert(sa
   let signed = try harness.fleet.heartbeat(
     running: [AttemptReference(jobID: offer.jobID, attempt: 1)], issuedAt: offer.offerExpiresAt - 1)
   harness.clock.advance(by: TimeInterval(offer.offerExpiresAt + 2 - harness.clock.unixSeconds))
-  let replies = try await harness.queue.heartbeat(signed)
+  let replies = try await harness.queue.heartbeat(signed).attempts
   try await harness.heartbeat(Fleet.otherMac)
   let elsewhere = try await harness.claim(Fleet.otherMac)
   if safety == .sideEffects {

@@ -4,7 +4,9 @@ import Foundation
 
 /// A small fleet with throwaway keys: a vault node, a console, three worker nodes, an operator laptop, two
 /// agents and a client device, under a roster verified the way a node verifies one. Every identity is bound to
-/// the built-in role for its kind, and every node has capacity caps above ``defaultCapacity``.
+/// the built-in role for its kind, and every node has capacity caps above ``defaultCapacity``. The laptop also
+/// holds the `scheduler` role, to tune the queue and read its policy; the roster sets no scheduling bounds, so
+/// nothing is tunable until a test adds them.
 public struct Fleet: Sendable {
   public enum Trust: Sendable {
     /// Roster signed by the development key alone; every acceptance is marked as development.
@@ -186,6 +188,33 @@ public struct Fleet: Sendable {
       lifetime: 300)
   }
 
+  /// A `scheduling-tuning` with `settings`, replacing the tuning whose content hash is `previous`. Signed by the
+  /// laptop with its presence key unless told otherwise.
+  public func tuning(
+    _ settings: SchedulingSettings = SchedulingSettings(), previous: Data? = nil,
+    by signer: String = Fleet.laptop,
+    touched: Bool = true, presenceKey: SoftwareCompositeSigningKey? = nil, lifetime: Int64 = 300,
+    uniqueID: UUID = SignedObjectHeader.newUniqueID()
+  ) throws -> Data {
+    try sign(
+      .schedulingTuning, body: encode(SchedulingTuningBody(previousHash: previous, settings: settings)),
+      by: signer,
+      lifetime: lifetime, uniqueID: uniqueID, presenceKey: touched ? presenceKey ?? laptopPresenceKey : nil)
+  }
+
+  /// Bounds for every setting that hold every default, so a test may tune any setting.
+  public static let schedulingBounds = SchedulingBounds(
+    offerTimeoutSeconds: TuningBound(min: 30, max: 300),
+    maximumClaimWaitSeconds: TuningBound(min: 5, max: 60),
+    sweepIntervalSeconds: TuningBound(min: 1, max: 30),
+    nodeSuspectAfterSeconds: TuningBound(min: 30, max: 300),
+    nodeLostAfterSeconds: TuningBound(min: 120, max: 900),
+    runtimeGraceSeconds: TuningBound(min: 60, max: 3_600),
+    queuedLimit: TuningBound(min: 1, max: 100), liveAttemptLimit: TuningBound(min: 1, max: 8),
+    waitingClaimsPerNode: TuningBound(min: 1, max: 2), unstartedOffersPerNode: TuningBound(min: 1, max: 8),
+    abandonedOffersBeforeExclusion: TuningBound(min: 1, max: 5),
+    retryBackoffSeconds: BackoffBound(min: 10, max: 3_600, maxSteps: 3))
+
   public func encode(_ value: some Encodable) throws -> Data { try JSONEncoder().encode(value) }
 
   // MARK: Roster
@@ -204,6 +233,9 @@ public struct Fleet: Sendable {
       RosterRole(name: "operator-submit", builtin: true, grants: submitter),
       RosterRole(name: "agent", builtin: true, grants: submitter),
       RosterRole(name: "client", builtin: true, grants: submitter),
+      // The floor of `schedule.tuning.write` needs presence whatever the grant's condition.
+      RosterRole(
+        name: "scheduler", builtin: false, grants: [grant("schedule.tuning.write"), grant("policy.read")]),
     ]
   }()
 
@@ -217,13 +249,13 @@ public struct Fleet: Sendable {
     }
     func identity(
       _ id: String, _ kind: IdentityKind, labels: [String] = [], presence: SoftwareCompositeSigningKey? = nil,
-      role: String? = nil
+      roles: [String] = []
     ) -> RosterIdentity {
       RosterIdentity(
         id: id, kind: kind, owner: "operator", identityKey: key(Self.key(id, in: keys)),
         presenceKey: presence.map(key),
         deviceClass: "mac", labels: labels,
-        bindings: role.map { [RoleBinding(role: $0, scope: nil, expires: nil)] } ?? [], status: .active,
+        bindings: roles.map { RoleBinding(role: $0, scope: nil, expires: nil) }, status: .active,
         expires: nil, capacityCaps: kind == .node ? defaultCaps : nil)
     }
     return RosterDocument(
@@ -231,15 +263,16 @@ public struct Fleet: Sendable {
       minimumSuite: 1,
       tiers: [RosterTier(name: "routine", ceremony: .auto)], roles: roles,
       identities: [
-        identity(vault, .node, labels: ["apple-silicon"], role: "worker"),
+        identity(vault, .node, labels: ["apple-silicon"], roles: ["worker"]),
         identity(console, .console, presence: consolePresenceKey),
-        identity(mac, .node, labels: ["apple-silicon", "macos"], role: "worker"),
-        identity(otherMac, .node, labels: ["apple-silicon", "macos"], role: "worker"),
-        identity(linux, .node, labels: ["linux"], role: "worker"),
-        identity(laptop, .operatorDevice, presence: laptopPresenceKey, role: "operator-submit"),
-        identity(agent, .agent, role: "agent"),
-        identity(otherAgent, .agent, role: "agent"),
-        identity(phone, .clientDevice, role: "client"),
+        identity(mac, .node, labels: ["apple-silicon", "macos"], roles: ["worker"]),
+        identity(otherMac, .node, labels: ["apple-silicon", "macos"], roles: ["worker"]),
+        identity(linux, .node, labels: ["linux"], roles: ["worker"]),
+        identity(
+          laptop, .operatorDevice, presence: laptopPresenceKey, roles: ["operator-submit", "scheduler"]),
+        identity(agent, .agent, roles: ["agent"]),
+        identity(otherAgent, .agent, roles: ["agent"]),
+        identity(phone, .clientDevice, roles: ["client"]),
       ],
       vaultNodes: [vault], releaseKeys: [], recoveryKey: nil)
   }

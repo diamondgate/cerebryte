@@ -27,6 +27,7 @@ import Testing
     let heartbeat = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
     #expect(heartbeat.status == .ok)
     #expect(try heartbeat.json(HeartbeatBody.self).attempts.isEmpty)
+    #expect(try heartbeat.json(HeartbeatBody.self).maximum_claim_wait_seconds == 25)
 
     let claimed = try await client.post("/attempts/claim", try fleet.claim())
     #expect(claimed.status == .ok)
@@ -189,7 +190,7 @@ import Testing
   let coordinator = try Coordinator()
   try await coordinator.application().test(.router) { client in
     let job = try await client.post("/jobs", try coordinator.fleet.jobSpec()).json(JobBody.self)
-    for uri in ["/jobs/\(job.job_id)", "/jobs"] {
+    for uri in ["/jobs/\(job.job_id)", "/jobs", "/scheduling/tuning"] {
       let response = try await client.execute(uri: uri, method: .get)
       #expect(response.status == .unauthorized)
       #expect(response.problem?.reason == "session_required")
@@ -240,6 +241,73 @@ import Testing
   }
 }
 
+// MARK: Tuning
+
+@Test(.timeLimit(.minutes(1))) func aTuningIsAppliedAndReadThroughTheAPI() async throws {
+  let coordinator = try Coordinator()
+  let fleet = coordinator.fleet
+  let bounded = try fleet.successor(of: fleet.roster) { $0.scheduling = Fleet.schedulingBounds }
+  coordinator.roster.replace(with: RosterHolder.Trust(roster: bounded, highestEpochSeen: 1))
+  var settings = SchedulingSettings()
+  settings.offerTimeoutSeconds = 90
+  settings.retryBackoffSeconds = [10, 60]
+  let object = try fleet.tuning(settings)
+  try await coordinator.application().test(.router) { client in
+    let tuned = try await client.put("/scheduling/tuning", object)
+    #expect(tuned.status == .ok)
+    let policy = try tuned.json(SchedulingPolicyBody.self)
+    #expect(policy.roster_version == 2)
+    #expect(policy.effective["offer_timeout_seconds"] == .number(90))
+    #expect(policy.effective["retry_backoff_seconds"] == .numbers([10, 60]))
+    #expect(policy.effective["queued_limit"] == .number(20))
+    #expect(policy.effective.count == 12)
+    let tuning = try #require(policy.tuning)
+    #expect(tuning.signer == Fleet.laptop)
+    #expect(Data(base64Encoded: tuning.object) == object)
+    // The content hash goes into the next tuning's previous_hash as it is.
+    let previous = try #require(Data(base64Encoded: tuning.content_hash))
+    let next = try await client.put("/scheduling/tuning", try fleet.tuning(previous: previous))
+    #expect(try next.json(SchedulingPolicyBody.self).effective["offer_timeout_seconds"] == .number(60))
+
+    let heartbeat = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
+    #expect(try heartbeat.json(HeartbeatBody.self).maximum_claim_wait_seconds == 25)
+
+    try await RequestPrincipal.$current.withValue(Fleet.laptop) {
+      let read = try await CoordinatorAPI(queue: coordinator.queue).getSchedulingTuning(.init())
+      let body = try read.ok.body.json
+      #expect(body.tuning.map { Data($0.content_hash.data) } != previous)
+      #expect(body.bounds?.retry_backoff_seconds?.max_steps == 3)
+      #expect(body.effective.offer_timeout_seconds == 60)
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func tuningRefusalsCarryTheirStatusAndReason() async throws {
+  let coordinator = try Coordinator()
+  let fleet = coordinator.fleet
+  var settings = SchedulingSettings()
+  settings.offerTimeoutSeconds = 90
+  let unbounded = settings
+  settings.offerTimeoutSeconds = 301
+  let tooLong = settings
+  try await coordinator.application().test(.router) { client in
+    let notTunable = try await client.put("/scheduling/tuning", try fleet.tuning(unbounded))
+    #expect(notTunable.status == .badRequest)
+    #expect(notTunable.problem == Problem(reason: "setting_not_tunable", detail: "offer_timeout_seconds"))
+    let bounded = try fleet.successor(of: fleet.roster) { $0.scheduling = Fleet.schedulingBounds }
+    coordinator.roster.replace(with: RosterHolder.Trust(roster: bounded, highestEpochSeen: 1))
+    let outOfBounds = try await client.put("/scheduling/tuning", try fleet.tuning(tooLong))
+    #expect(outOfBounds.status == .badRequest)
+    #expect(outOfBounds.problem == Problem(reason: "tuning_out_of_bounds", detail: "offer_timeout_seconds"))
+    let broken = try await client.put("/scheduling/tuning", try fleet.tuning(previous: Data(count: 32)))
+    #expect(broken.status == .conflict)
+    #expect(broken.problem?.reason == "tuning_chain_broken")
+    let untouched = try await client.put("/scheduling/tuning", try fleet.tuning(touched: false))
+    #expect(untouched.status == .forbidden)
+    #expect(untouched.problem?.reason == "presence_required")
+  }
+}
+
 enum CoordinatorTestError: Error {
   case notCreated, unexpected
 }
@@ -265,6 +333,10 @@ enum CoordinatorTestError: Error {
   #expect(APIProblem.queue(.overCapacity).reason == "over_capacity")
   #expect(APIProblem.queue(.rosterCapExceeded).status == 409)
   #expect(APIProblem.queue(.rosterCapExceeded).reason == "roster_cap_exceeded")
+  #expect(APIProblem.queue(.settingNotTunable("queued_limit")).status == 400)
+  #expect(APIProblem.queue(.tuningOutOfBounds("queued_limit")).status == 400)
+  #expect(APIProblem.queue(.invalidTuning("lost")).status == 400)
+  #expect(APIProblem.queue(.tuningChainBroken).status == 409)
   #expect(APIProblem.queue(.storeUnavailable).response.headers.Retry_hyphen_After == 5)
   #expect(APIProblem.queue(.quotaExceeded).response.headers.Retry_hyphen_After == nil)
 }

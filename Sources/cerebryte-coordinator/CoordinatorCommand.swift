@@ -48,7 +48,9 @@ struct Serve: AsyncParsableCommand {
     let database = try StateDatabase.open(
       CoordinatorDatabase.kind, in: state.stateDir, at: wholeSeconds(clock.now()))
     // Loading the roster is not implemented yet: until it is, signed requests answer roster_unavailable.
-    let queue = JobQueue(database: database, roster: RosterHolder(), clock: clock, sleeper: ContinuousClock())
+    let queue = JobQueue(
+      database: database, roster: RosterHolder(), clock: clock, sleeper: ContinuousClock(),
+      alerts: CoordinatorServer.alertLogger())
     try await CoordinatorServer.makeApplication(
       queue: queue, configuration: .init(host: host, port: port)
     ).runService()

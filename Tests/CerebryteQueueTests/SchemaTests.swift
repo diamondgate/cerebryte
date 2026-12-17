@@ -20,12 +20,31 @@ import Testing
       "index jobs_by_submission",
       "index jobs_by_submitter", "index replay_entries_by_retain_until",
       "table attempts", "table development_key_acceptances", "table job_events", "table job_refusals",
-      "table jobs", "table node_events", "table nodes", "table replay_entries", "table schema_migrations",
+      "table jobs", "table node_events", "table nodes", "table replay_entries",
+      "table scheduling_policy_events", "table scheduling_tunings", "table schema_migrations",
       "trigger attempts_ended_are_final", "trigger development_key_acceptances_kept_14_days",
       "trigger development_key_acceptances_no_update", "trigger job_events_no_delete",
       "trigger job_events_no_update", "trigger jobs_terminal_states_are_final",
       "trigger node_events_no_delete",
-      "trigger node_events_no_update",
+      "trigger node_events_no_update", "trigger scheduling_policy_events_no_delete",
+      "trigger scheduling_policy_events_no_update", "trigger scheduling_tunings_chain",
+      "trigger scheduling_tunings_no_delete", "trigger scheduling_tunings_no_update",
+    ])
+}
+
+/// A shipped migration is never edited; the checksums recorded in every database must stay these.
+@Test(.timeLimit(.minutes(1))) func theQueueMigrationsAreAsShipped() throws {
+  let database = try inMemoryCoordinatorDatabase()
+  let checksums = try database.withConnection { connection in
+    try connection.rows(
+      "SELECT version, lower(hex(checksum)) FROM schema_migrations WHERE component = 'queue' ORDER BY version"
+    ) { "\(try $0.integer(0)) \(try $0.text(1))" }
+  }
+  #expect(
+    checksums == [
+      "1 98ae11560d26dcf42cc4b51b41ba505f29b496f1545a45188c79a7c4b8e37387",
+      "2 8eb59fdf4630b7405887e92f952c7d810f44eedfbafe79e96f572a5d130c7e08",
+      "3 e484b46938fa48a6e514f1cef4a1254825f94544877f536e5846f0bd7c2baca8",
     ])
 }
 
@@ -95,6 +114,36 @@ private let fourteenDays: Int64 = 14 * 86_400
       "SELECT count(*) FROM development_key_acceptances WHERE at < ?1", [.integer(now - fourteenDays)])
       == 0)
   #expect(try harness.scalar("SELECT count(*) FROM development_key_acceptances") == 1)
+}
+
+/// The tuning tables are added to a database holding queue data, after a snapshot, and reopening applies
+/// nothing more.
+@Test(.timeLimit(.minutes(1))) func theTuningMigrationAppliesToAnExistingQueueDatabase() async throws {
+  let directory = try TemporaryDirectory()
+  let fleet = try Fleet()
+  let secondRelease = DatabaseKind(
+    name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations.prefix(2))
+  do {
+    let database = try StateDatabase.open(secondRelease, in: directory.path, at: Fleet.start)
+    try database.withConnection {
+      try $0.run(
+        "INSERT INTO development_key_acceptances (signer, unique_id, object_type, at) VALUES ('x', ?1, 'heartbeat', ?2)",
+        [.blob(Data(count: 16)), .integer(hostNow())])
+    }
+  }
+  for reopening in 0..<2 {
+    let database = try StateDatabase.open(
+      CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10 + Int64(reopening))
+    #expect(
+      try database.withConnection {
+        try $0.row("SELECT count(*) FROM development_key_acceptances") { try $0.integer(0) }
+      } == 1)
+    let queue = JobQueue(
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    #expect(try await queue.schedulingState(for: Fleet.laptop).tuning == nil)
+  }
+  #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
 }
 
 @Test(.timeLimit(.minutes(1))) func theRetentionMigrationAppliesToAnExistingQueueDatabase() throws {

@@ -44,7 +44,7 @@ struct Harness {
   func heartbeat(
     _ node: String = Fleet.mac, capacity: Capacity = Fleet.defaultCapacity, running: [AttemptReference] = []
   ) async throws -> [AttemptReply] {
-    try await queue.heartbeat(try fleet.heartbeat(by: node, capacity: capacity, running: running))
+    try await queue.heartbeat(try fleet.heartbeat(by: node, capacity: capacity, running: running)).attempts
   }
 
   func claim(_ node: String = Fleet.mac) async throws -> Offer? {

@@ -1,3 +1,4 @@
+import CerebryteProtocol
 import Foundation
 
 /// A job as the queue reports it. Advisory: verifiers trust signed objects, not this.
@@ -135,4 +136,44 @@ extension Data {
 public enum QueueAlert: Equatable, Sendable {
   /// The node reported a result for an attempt it was never told `started`, against the worker contract.
   case startedWithoutAcknowledgement(node: String, jobID: String, attempt: Int64)
+  /// A new roster moved a setting in force: clamped into its new bounds, or pinned to its default when the
+  /// roster no longer bounds it. Values are as on the wire, in JSON.
+  case schedulingSettingChanged(
+    reason: PolicyEventReason, setting: String, from: String, to: String, rosterVersion: UInt64)
+  /// The roster's bounds leave no valid pair of node liveness thresholds: both are at the engine defaults,
+  /// outside those bounds.
+  case livenessThresholdsAtEngineDefaults(rosterVersion: UInt64)
+}
+
+/// Why the policy in force changed (docs/spec/job-queue.md, "Tunable values").
+public enum PolicyEventReason: String, Equatable, Sendable {
+  case tuningApplied = "tuning_applied"
+  case boundsClamped = "bounds_clamped"
+  case tuningPinnedByRoster = "tuning_pinned_by_roster"
+}
+
+/// A `scheduling-tuning` the coordinator applied.
+public struct AppliedTuning: Equatable, Sendable {
+  /// The next tuning's `previous_hash`.
+  public let contentHash: Data
+  public let signer: String
+  public let appliedAt: Int64
+  /// The exact signed bytes.
+  public let object: Data
+}
+
+/// The queue's scheduling policy: the roster's bounds, the current tuning and the values in force.
+public struct SchedulingState: Equatable, Sendable {
+  public let rosterVersion: UInt64
+  public let bounds: SchedulingBounds?
+  public let tuning: AppliedTuning?
+  public let effective: QueuePolicy
+}
+
+/// The answer to a heartbeat.
+public struct HeartbeatReply: Equatable, Sendable {
+  /// One per attempt the heartbeat listed, in its order.
+  public let attempts: [AttemptReply]
+  /// The longest `wait_seconds` a claim may ask for now; it can change with the tuning.
+  public let maximumClaimWait: Int64
 }

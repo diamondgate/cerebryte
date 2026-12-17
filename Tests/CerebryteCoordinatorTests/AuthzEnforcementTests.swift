@@ -59,7 +59,8 @@ private struct Scene {
 
   /// Who makes each operation's request.
   static func subject(of operation: String) -> String {
-    ["listJobs", "getJob", "cancelJob"].contains(operation) ? Fleet.laptop : Fleet.mac
+    ["listJobs", "getJob", "cancelJob", "getSchedulingTuning", "setSchedulingTuning"].contains(operation)
+      ? Fleet.laptop : Fleet.mac
   }
 
   /// Sets up the scene, binds the operation's subject to a role of `grants` only, and makes the request.
@@ -121,6 +122,14 @@ private struct Scene {
     case "reportHeartbeat":
       return try await signed(
         "/nodes/heartbeat", try fleet.heartbeat(running: [AttemptReference(jobID: offered, attempt: 1)]))
+    case "getSchedulingTuning":
+      let output = try await asLaptop { try await api.getSchedulingTuning(.init()) }
+      guard case .default(let status, let problem) = output else { return Outcome(status: 200) }
+      return Outcome(status: status, reason: try problem.body.json.reason)
+    case "setSchedulingTuning":
+      // With the laptop's presence signature, which the permission's `device` floor needs.
+      let response = try await client.put("/scheduling/tuning", try fleet.tuning())
+      return Outcome(status: Int(response.status.code), reason: response.problem?.reason)
     default: throw OperationMissing(operation: operation)
     }
   }
@@ -184,4 +193,11 @@ private func everyGrant(for operation: String) -> [Grant] {
   #expect(try await Scene.outcome(of: "getJob", grants: laptop).status == 200)
   #expect(try await Scene.outcome(of: "cancelJob", grants: laptop).status == 200)
   #expect(try await Scene.outcome(of: "listJobs", grants: laptop).listed?.count == 2)
+}
+
+/// The tuning operations, unscoped, answer with every grant: the refusals above are for the permission alone.
+@Test(.timeLimit(.minutes(1))) func theTuningOperationsAnswerWithTheirGrants() async throws {
+  let laptop = everyGrant(for: "setSchedulingTuning")
+  #expect(try await Scene.outcome(of: "setSchedulingTuning", grants: laptop) == Outcome(status: 200))
+  #expect(try await Scene.outcome(of: "getSchedulingTuning", grants: laptop) == Outcome(status: 200))
 }

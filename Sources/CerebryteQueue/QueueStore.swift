@@ -486,4 +486,64 @@ extension Connection {
         macosVMSlots: try row.integer(6)),
       liveness: try decoded(try row.text(7)))
   }
+
+  // MARK: Scheduling tuning
+
+  /// Appends `tuning` as the new chain head.
+  func appendTuning(
+    _ tuning: AppliedTuning, previousHash: Data?, uniqueID: Data, rosterVersion: UInt64
+  ) throws {
+    try run(
+      """
+      INSERT INTO scheduling_tunings
+        (content_hash, previous_hash, signer, unique_id, roster_version, object, applied_at)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+      """,
+      .blob(tuning.contentHash), previousHash.map { .blob($0) } ?? .null, .text(tuning.signer),
+      .blob(uniqueID),
+      .integer(Int64(clamping: rosterVersion)), .blob(tuning.object), .integer(tuning.appliedAt))
+  }
+
+  /// The chain head, with the settings its object sets.
+  func currentTuning() throws -> (applied: AppliedTuning, settings: SchedulingSettings)? {
+    try row(
+      "SELECT content_hash, signer, applied_at, object FROM scheduling_tunings ORDER BY sequence DESC LIMIT 1"
+    ) { row in
+      let applied = AppliedTuning(
+        contentHash: try row.blob(0), signer: try row.text(1), appliedAt: try row.integer(2),
+        object: try row.blob(3))
+      let body = try JSONDecoder().decode(
+        SchedulingTuningBody.self, from: try SignedObject(parsing: applied.object).body)
+      return (applied, body.settings)
+    }
+  }
+
+  func appendPolicyEvent(
+    _ reason: PolicyEventReason, setting change: (name: String, from: String, to: String)? = nil,
+    rosterVersion: UInt64, tuningHash: Data?, effective: SchedulingSettings, at now: Int64
+  ) throws {
+    try run(
+      """
+      INSERT INTO scheduling_policy_events
+        (at, reason, roster_version, tuning_hash, setting, old_value, new_value, effective)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+      """,
+      .integer(now), .text(reason.rawValue), .integer(Int64(clamping: rosterVersion)),
+      tuningHash.map { .blob($0) } ?? .null, change.map { .text($0.name) } ?? .null,
+      change.map { .text($0.from) } ?? .null, change.map { .text($0.to) } ?? .null,
+      .text(String(decoding: try Self.canonical.encode(effective), as: UTF8.self)))
+  }
+
+  /// The settings in force after the last policy event, if any.
+  func lastEffectiveSettings() throws -> SchedulingSettings? {
+    try row("SELECT effective FROM scheduling_policy_events ORDER BY sequence DESC LIMIT 1") { row in
+      try JSONDecoder().decode(SchedulingSettings.self, from: Data(try row.text(0).utf8))
+    }
+  }
+
+  private static var canonical: JSONEncoder {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    return encoder
+  }
 }
