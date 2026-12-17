@@ -438,3 +438,26 @@ enum CoordinatorTestError: Error {
     await #expect(throws: (any Error).self) { try await client.execute(uri: "/health", method: .get) }
   }
 }
+
+/// A claim waiting for work when the coordinator is stopped is answered with no work at once, so the coordinator
+/// stops without waiting out the claim. The sleeper never moves, so nothing else could end the claim.
+@Test(.timeLimit(.minutes(1))) func stoppingTheCoordinatorEndsWaitingClaimsAtOnce() async throws {
+  let coordinator = try Coordinator()
+  let claim = try coordinator.fleet.claim(waitSeconds: 20)
+  // Its own client: the test's client is shut down before the coordinator is stopped.
+  let waiting = try await coordinator.application(.init(port: 0)).test(.live) { client in
+    _ = try await client.post("/nodes/heartbeat", try coordinator.fleet.heartbeat())
+    let claimant = TestClient(
+      host: "localhost", port: try #require(client.port), configuration: .init(timeout: .seconds(50)))
+    claimant.connect()
+    let answer = Task {
+      try await claimant.post(
+        "/attempts/claim", headers: [.contentType: signedObjectMediaType], body: ByteBuffer(bytes: claim))
+    }
+    try await eventually { await coordinator.queue.waitingClaims == 1 }
+    return (claimant, answer)
+  }
+  // The coordinator has stopped.
+  #expect(try await waiting.1.value.head.status == .noContent)
+  try await waiting.0.shutdown()
+}

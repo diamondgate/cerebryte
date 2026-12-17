@@ -81,7 +81,7 @@ Ended attempts never change, except that a `lost` attempt of an `outcome_unknown
 
 ### Offer, then start
 
-A node asks for work with a `job-claim`. The coordinator answers with an offer (the job id, the attempt number, the exact job-spec bytes and the offer's expiry) or HTTP 204 when nothing fits within the claim's wait. The node verifies the job spec itself, then either acknowledges with `attempt-start` and only then starts the job, or reports `refused`.
+A node asks for work with a `job-claim`. The coordinator answers with an offer (the job id, the attempt number, the exact job-spec bytes and the offer's expiry) or HTTP 204 when nothing fits within the claim's wait. When the coordinator is stopped (SIGTERM or Ctrl-C), a claim still waiting gets HTTP 204 at once, so the stop is not held up by the claim's wait. The node verifies the job spec itself, then either acknowledges with `attempt-start` and only then starts the job, or reports `refused`.
 
 **Worker contract.** A worker runs an attempt only once the coordinator has told it `started`: an `attempt-start` answered with HTTP 200, or a heartbeat reply of `started` for that attempt. Listing an offer in a heartbeat asks to start it and is never a violation in itself. A result (anything but `refused`) for an attempt the node was never told `started`, or was told `withdrawn`, shows it ran the attempt anyway: a protocol violation (see [Offers that lapse](#offers-that-lapse)). A worker told to `stop` an attempt it never ran answers with a `refused` result.
 

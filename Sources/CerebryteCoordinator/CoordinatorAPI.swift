@@ -5,6 +5,7 @@ import CerebryteQueue
 import Foundation
 import Logging
 import OpenAPIRuntime
+import ServiceLifecycle
 
 /// Implements the generated API protocol for the coordinator. Every handler maps the queue's typed
 /// outcomes onto the spec's responses; refusals become a `Problem` with a stable reason.
@@ -84,7 +85,8 @@ public struct CoordinatorAPI: APIProtocol {
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let outcome = try await loggingRosterChange(of: Operations.claimJob.id, objectType: .jobClaim) {
         () async throws(APIProblem) in
-        try await queued { try await queue.claim(object) }
+        // A waiting claim ends with no work when the coordinator stops, rather than holding the stop up.
+        try await queued { [queue] in try await cancelWhenGracefulShutdown { try await queue.claim(object) } }
       }
       switch outcome {
       case .offer(let offer):
