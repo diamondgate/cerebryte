@@ -160,7 +160,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   let rosters = try chain(harness, 3)
   try await publish([rosters[0]], to: harness)
   // Ahead of the coordinator: published out of order, not a roster the coordinator should fetch.
-  await expectRejection(.roster(.notBasedOnCurrentRoster)) {
+  await expectRejection(.rosterOutOfOrder(basedOn: 2, current: 1)) {
     try await harness.queue.publishRoster(rosters[2].encoded)
   }
   #expect(
@@ -184,7 +184,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
         version: 2, held: rosters[1].contentHash.lowercaseHex, published: other.contentHash.lowercaseHex),
     ])
   // The other version 2 itself does not replace version 2, and is a fork too.
-  await expectRejection(.roster(.notBasedOnCurrentRoster)) {
+  await expectRejection(.rosterOutOfOrder(basedOn: 1, current: 2)) {
     try await harness.queue.publishRoster(other.encoded)
   }
   #expect(
@@ -203,7 +203,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
   let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
-  await expectRejection(.roster(.notBasedOnCurrentRoster)) {
+  await expectRejection(.rosterOutOfOrder(basedOn: 1, current: 2)) {
     try await harness.queue.publishRoster(other.encoded)
   }
   #expect(
@@ -214,7 +214,9 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
     .roster, body: try SignedObject(parsing: other.encoded).body, by: Fleet.agent, lifetime: 3600,
     audience: RosterVerifier.audience)
   let before = harness.alerts.all.count
-  await expectRejection(.roster(.notBasedOnCurrentRoster)) { try await harness.queue.publishRoster(byAgent) }
+  await expectRejection(.rosterOutOfOrder(basedOn: 1, current: 2)) {
+    try await harness.queue.publishRoster(byAgent)
+  }
   #expect(
     !harness.alerts.all.dropFirst(before).contains {
       if case .rosterForkDetected = $0 { true } else { false }
@@ -273,7 +275,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
       try harness.fleet.sign(
         .roster, body: harness.fleet.encode(next.document), by: "stranger", lifetime: 3600,
         audience: RosterVerifier.audience, rosterVersion: 5, signingKey: stranger),
-      .roster(.notBasedOnCurrentRoster)
+      .rosterOutOfOrder(basedOn: 5, current: 1)
     ),
   ]
   let checkpointJunk: [(Data, QueueRejection)] = [
@@ -323,7 +325,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   }
   // Once its replay record has lapsed, a copy is refused for its place in the chain.
   harness.clock.advance(by: 3600 + 120 + 1)
-  await expectRejection(.roster(.notBasedOnCurrentRoster)) {
+  await expectRejection(.rosterOutOfOrder(basedOn: 1, current: 2)) {
     try await harness.queue.publishRoster(try mirrored(next.encoded))
   }
   #expect(harness.alerts.all.isEmpty)
@@ -397,7 +399,7 @@ private func signedByDevelopmentKey(
     .roster, body: harness.fleet.encode(rosters[1].document), by: Fleet.mac, lifetime: 3600,
     audience: Fleet.mac)
   let cases: [(Data, QueueRejection, String, UInt64)] = [
-    (rosters[2].encoded, .roster(.notBasedOnCurrentRoster), "not_based_on_current_roster", 3),
+    (rosters[2].encoded, .rosterOutOfOrder(basedOn: 2, current: 1), "not_based_on_current_roster", 3),
     (byNode, .roster(.signersNotAuthorized), "signers_not_authorized", 2),
     (misaddressed, .roster(.object(.wrongAudience)), "wrong_audience", 2),
   ]

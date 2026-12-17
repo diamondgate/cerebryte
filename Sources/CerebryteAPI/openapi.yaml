@@ -420,11 +420,14 @@ paths:
         scheduling bounds and suspensions at once: queued jobs of submitters it
         no longer has active are cancelled (`submitter_not_active`). The same
         bytes again answer the state as it is; any other copy is checked like a
-        new object. A roster whose header names a roster version the
-        coordinator does not hold yet is 409 `not_based_on_current_roster`:
-        publish the versions before it first. Only the coordinator verifies a roster
-        through this operation; workers verify each roster themselves when it
-        reaches them in a heartbeat reply.
+        new object. A roster not based on the current roster is 409
+        `not_based_on_current_roster`, and its `detail` starts with `ahead`
+        (it names a version the coordinator does not hold yet: publish the
+        versions before it first) or `behind` (it names an older version: sign
+        it again as the current roster's successor), with the version held.
+        Only the coordinator verifies a roster through this operation; workers
+        verify each roster themselves when it reaches them in a heartbeat
+        reply.
       x-cerebryte-authz:
         permission: roster-signers
         scopes: []

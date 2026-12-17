@@ -59,6 +59,10 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case rosterChanged
   /// A published roster was refused; the roster reason is used as is.
   case roster(RosterRejection)
+  /// A published roster is not based on the current roster (`not_based_on_current_roster`): based on a newer
+  /// one, the versions between are missing; on an older one, it must be signed again as the current roster's
+  /// successor.
+  case rosterOutOfOrder(basedOn: UInt64, current: UInt64)
   /// A published roster checkpoint was refused; the checkpoint reason is used as is.
   case checkpoint(RosterCheckpointRejection)
 
@@ -93,6 +97,7 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .tuningChainBroken: "tuning_chain_broken"
     case .rosterChanged: "roster_changed"
     case .roster(let rejection): rejection.reason
+    case .rosterOutOfOrder: RosterRejection.notBasedOnCurrentRoster.reason
     case .checkpoint(let rejection): rejection.reason
     }
   }
@@ -110,6 +115,12 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .invalidBody(let detail), .invalidQuery(let detail), .settingNotTunable(let detail),
       .tuningOutOfBounds(let detail), .invalidTuning(let detail):
       detail
+    case .rosterOutOfOrder(let basedOn, let current) where basedOn > current:
+      "ahead: based on roster version \(basedOn); the coordinator holds version \(current). Publish the versions "
+        + "after \(current) first."
+    case .rosterOutOfOrder(let basedOn, let current):
+      "behind: based on roster version \(basedOn); the coordinator holds version \(current). Sign it again as "
+        + "the successor of version \(current)."
     default: nil
     }
   }

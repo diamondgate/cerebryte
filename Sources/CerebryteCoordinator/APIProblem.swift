@@ -47,7 +47,8 @@ enum APIProblem: Error {
     case .queue(.conflictingResubmission), .queue(.alreadyTerminal), .queue(.staleAttempt),
       .queue(.offerExpired),
       .queue(.jobExpired), .queue(.outcomeNotAllowed), .queue(.heartbeatRequired), .queue(.staleHeartbeat),
-      .queue(.overCapacity), .queue(.rosterCapExceeded), .queue(.tuningChainBroken), .queue(.rosterChanged):
+      .queue(.overCapacity), .queue(.rosterCapExceeded), .queue(.tuningChainBroken), .queue(.rosterChanged),
+      .queue(.rosterOutOfOrder):
       409
     case .bodyTooLarge: 413
     case .unsupportedMediaType: 415

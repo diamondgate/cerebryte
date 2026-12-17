@@ -72,7 +72,18 @@ private struct RosterStateBody: Decodable, Equatable {
       #expect(response.status == status, "\(reason)")
       #expect(response.problem?.reason == reason)
     }
+    // Out of order either way: the detail tells a publisher which.
+    let ahead = try await client.put("/roster", rosters[2].encoded)
+    #expect(
+      ahead.problem?.detail?.hasPrefix("ahead: based on roster version 2; the coordinator holds version 1")
+        == true)
     #expect(try await client.put("/roster", rosters[1].encoded).status == .ok)
+    let behind = try await client.put(
+      "/roster", try fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }.encoded)
+    #expect(behind.problem?.reason == "not_based_on_current_roster")
+    #expect(
+      behind.problem?.detail?.hasPrefix("behind: based on roster version 1; the coordinator holds version 2")
+        == true)
     let outdated = try await client.put("/roster/checkpoint", try fleet.checkpoint(of: rosters[0]))
     #expect(outdated.status == .conflict)
     #expect(outdated.problem?.reason == "roster_not_current")

@@ -987,6 +987,9 @@ public actor JobQueue {
           alerts(fork)
         }
       }
+      if refusal == .notBasedOnCurrentRoster, let object {
+        throw .rosterOutOfOrder(basedOn: object.header.rosterVersion, current: head?.rosterVersion ?? 0)
+      }
       throw .roster(refusal)
     }
   }
