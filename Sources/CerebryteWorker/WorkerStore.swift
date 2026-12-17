@@ -252,6 +252,11 @@ extension Connection {
       .text(reference.jobID), .integer(reference.attempt), .integer(now), .text(answer))
   }
 
+  /// Deletes results answered before `time`.
+  func pruneAnswered(before time: Int64) throws {
+    try run("DELETE FROM outbox WHERE answered_at IS NOT NULL AND answered_at < ?1", .integer(time))
+  }
+
   // MARK: Events
 
   func appendEvent(

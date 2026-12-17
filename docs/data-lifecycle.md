@@ -46,6 +46,7 @@ One cache per trust level. A job writes only its own level's cache and reads cac
 | Coordinator log of queue tunings and scheduling policy changes | indefinite ([job queue](spec/job-queue.md#storage)) | no |
 | Roster chain on the coordinator (every roster from version 1) | the life of the state database ([roster.md](spec/roster.md#persistence-and-catch-up)) | no |
 | Roster checkpoints | only the newest | no |
+| Worker results the coordinator has answered (the worker's outbox) | 24 hours after the answer, then pruned by the worker; a result still waiting is kept until answered ([worker.md](spec/worker.md)) | no |
 
 Logs stay on the worker that ran the job. Leased values and their encoded forms are scrubbed before logs leave a node. Logs of secret-bearing jobs are not served to client roles. Disk-space monitoring on log stores and partitions is a core metric and alert.
 

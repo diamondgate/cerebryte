@@ -81,6 +81,8 @@ public actor WorkerEngine {
   /// Fenced attempts within `fencedAttemptsWindow` that raise `attempts_fenced_repeatedly`.
   static let fencedAttemptsAlertCount = 3
   static let fencedAttemptsWindow: Int64 = 3_600
+  /// How long a result is kept in the outbox once the coordinator has answered it.
+  static let answeredResultRetention: Int64 = 86_400
   /// Refusals for a request's time window: with the clock tolerance, a sign of clocks out of step (cerebryte#23).
   static let clockSkewReasons: Set<String> = ["expired", "not_yet_valid"]
 
@@ -233,13 +235,25 @@ public actor WorkerEngine {
   }
 
   /// Raises each roster staleness bound newly crossed, and an outage once heartbeats have gone unanswered for
-  /// longer than the coordinator's suspect threshold.
+  /// longer than the coordinator's suspect threshold; prunes results answered long enough ago.
   func watch() {
     roster.raiseStaleness(at: now)
+    pruneAnsweredResults()
     let unanswered = now - lastAnsweredAt
     guard unanswered > Self.coordinatorUnreachableAfter, !unreachableRaised else { return }
     unreachableRaised = true
     environment.alerts(.coordinatorUnreachable(unansweredSeconds: unanswered))
+  }
+
+  /// Drops results the coordinator answered more than `answeredResultRetention` ago: the event log keeps the
+  /// record, and a result still waiting is never dropped.
+  private func pruneAnsweredResults() {
+    let before = now - Self.answeredResultRetention
+    do {
+      try environment.database.withConnection { try $0.pruneAnswered(before: before) }
+    } catch {
+      environment.logger.error("outbox_prune_failed", metadata: ["error": "\(error)"])
+    }
   }
 
   /// Notes an answer from the coordinator, ending any outage raised.

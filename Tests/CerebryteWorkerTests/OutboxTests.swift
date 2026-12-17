@@ -161,3 +161,26 @@ func aResultRefusedForItsTimeIsKeptAndSignedAgain(reason: String) async throws {
       .clockSkewSuspected(reason: "not_yet_valid"), .clockSkewSuspected(reason: "expired"),
     ])
 }
+
+/// The worker's own sweep prunes results 24 hours after the coordinator answered them; results still waiting are
+/// never pruned, however old.
+@Test(.timeLimit(.minutes(1))) func answeredResultsArePrunedAfterTheirRetention() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let answered = try await setup.refusedOffer(on: engine)
+  try await setup.nextResult().answer(.accepted)
+  try await eventually { try setup.database.withConnection { try !$0.hasPendingResult(for: answered) } }
+  let waiting = try await setup.refusedOffer(on: engine)
+  _ = try await setup.nextResult()
+  let stored = {
+    try setup.database.withConnection { connection in
+      try [answered, waiting].filter { try connection.hasResult(for: $0) }
+    }
+  }
+  setup.fleet.clock.advance(by: TimeInterval(WorkerEngine.answeredResultRetention))
+  await engine.watch()
+  #expect(try stored() == [answered, waiting])
+  setup.fleet.clock.advance(by: 1)
+  await engine.watch()
+  #expect(try stored() == [waiting])
+}
