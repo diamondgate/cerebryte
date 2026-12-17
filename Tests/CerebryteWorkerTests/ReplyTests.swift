@@ -133,7 +133,8 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
 func refusedCancelsAreRaisedOncePerAttemptPerInterval(thresholds: WorkerAlertThresholds) async throws {
   let setup = try EngineSetup(alertThresholds: thresholds)
   let engine = try await setup.readyEngine()
-  let offer = try await setup.running(on: engine)
+  // Runs longer than the interval, so moving the worker's clock does not end it.
+  let offer = try await setup.running(on: engine, runSeconds: 50_000)
   let interval = thresholds.cancelRefusedAlertIntervalSeconds
   let relay = { (cancel: Data) in
     try await setup.heartbeatRound(
@@ -143,10 +144,12 @@ func refusedCancelsAreRaisedOncePerAttemptPerInterval(thresholds: WorkerAlertThr
       ]))
   }
   for byte in UInt8(1)...3 { try await relay(Data([byte])) }
-  setup.fleet.clock.advance(by: TimeInterval(interval - 1))
+  // The interval is timed on the worker's own clock: a wall clock stepping a day changes nothing.
+  setup.fleet.clock.advance(by: 86_400)
+  setup.clock.advance(by: .seconds(interval - 1))
   try await relay(Data([4]))
   #expect(setup.alerts.all.count == 1)
-  setup.fleet.clock.advance(by: 1)
+  setup.clock.advance(by: .seconds(1))
   try await relay(Data([5]))
   #expect(setup.alerts.all.count == 2)
   #expect(try setup.events().filter { $0.event == .cancelRefused }.count == 2)
@@ -315,9 +318,11 @@ extension EngineSetup {
   }
 
   /// An attempt told started and running a long diagnostic task.
-  func running(on engine: WorkerEngine, lifetime: Int64 = 3600) async throws -> Offer {
+  func running(on engine: WorkerEngine, lifetime: Int64 = 3600, runSeconds: Int64 = 1_000) async throws
+    -> Offer
+  {
     let offer = try fleet.offer(
-      try fleet.diagnosticSpec(runSeconds: 1_000, maxRuntimeSeconds: 2_000, lifetime: lifetime))
+      try fleet.diagnosticSpec(runSeconds: runSeconds, maxRuntimeSeconds: 2 * runSeconds, lifetime: lifetime))
     try await started(offer, on: engine)
     try await eventually { try attempt(offer.reference)?.phase == .executing }
     return offer

@@ -153,12 +153,13 @@ extension WorkerEngine {
         "refusals": "\(refusals.count)",
       ])
     defer { cancelRefusals[reference] = refusals }
+    let raisedAt = uptime.seconds
     if let raised = refusals.raisedAt,
-      now - raised < environment.alertThresholds.cancelRefusedAlertIntervalSeconds
+      raisedAt - raised < environment.alertThresholds.cancelRefusedAlertIntervalSeconds
     {
       return
     }
-    refusals.raisedAt = now
+    refusals.raisedAt = raisedAt
     do {
       try environment.database.withConnection {
         try $0.appendEvent(at: now, .cancelRefused, reference: reference, reason: reason)
@@ -202,14 +203,15 @@ extension WorkerEngine {
   }
 
   /// Raises `attempts_fenced_repeatedly` once enough attempts on this node were fenced within the window, at most
-  /// once per window. Counted from the event log, so a restart does not reset the count.
+  /// once per window, timed on the worker's own clock. Counted from the event log, by its timestamps, so a restart
+  /// does not reset the count.
   private func raiseRepeatedFencing() throws {
-    let now = currentTime
     let window = environment.alertThresholds.fencedAttemptsWindowSeconds
-    if let raised = fencingRaisedAt, now - raised < window { return }
+    if let raised = fencingRaisedAt, uptime.seconds - raised < window { return }
+    let now = currentTime
     let fenced = try environment.database.withConnection { try $0.eventCount(.fenced, after: now - window) }
     guard fenced >= environment.alertThresholds.fencedAttemptsCount else { return }
-    fencingRaisedAt = now
+    fencingRaisedAt = uptime.seconds
     environment.alerts(.attemptsFencedRepeatedly(count: Int(fenced), windowSeconds: window))
   }
 
@@ -257,7 +259,7 @@ extension WorkerEngine {
   }
 }
 
-/// The cancels not obeyed for one attempt: how many, and when one was last raised.
+/// The cancels not obeyed for one attempt: how many, and when one was last raised, in uptime.
 struct CancelRefusals: Equatable, Sendable {
   var count = 0
   var raisedAt: Int64?

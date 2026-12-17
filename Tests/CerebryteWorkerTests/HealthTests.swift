@@ -16,8 +16,9 @@ import Testing
   // The heartbeat and the claim wait on a coordinator that never answers; only the watch sleeps.
   let heartbeat = try await setup.transport.nextHeartbeat()
   try await eventually { setup.clock.sleeperCount == 1 }
+  // Staleness is judged on the wall clock, the outage on the worker's own.
   setup.fleet.clock.advance(by: 86_401)
-  setup.clock.advance(by: .seconds(WorkerEngine.watchInterval))
+  setup.clock.advance(by: .seconds(86_401))
   try await eventually { setup.alerts.all.count == 3 }
   #expect(
     setup.alerts.all == [
@@ -39,10 +40,10 @@ func anOutageIsRaisedOnceAndItsEndLogged(threshold: Int64) async throws {
   let setup = try EngineSetup(
     alertThresholds: try WorkerAlertThresholds(coordinatorUnreachableAfterSeconds: threshold))
   let engine = try await setup.readyEngine()
-  setup.fleet.clock.advance(by: TimeInterval(threshold))
+  setup.clock.advance(by: .seconds(threshold))
   await engine.watch()
   #expect(setup.alerts.all.isEmpty)
-  setup.fleet.clock.advance(by: 1)
+  setup.clock.advance(by: .seconds(1))
   await engine.watch()
   await engine.watch()
   #expect(setup.alerts.all == [.coordinatorUnreachable(unansweredSeconds: threshold + 1)])
@@ -52,15 +53,30 @@ func anOutageIsRaisedOnceAndItsEndLogged(threshold: Int64) async throws {
     .refused(CoordinatorProblem(status: 503, reason: "store_unavailable")))
   try await setup.advanceSleeper(by: .seconds(1))
   #expect(setup.log.entries("coordinator_reachable").isEmpty)
-  setup.fleet.clock.advance(by: 9)
+  setup.clock.advance(by: .seconds(8))
   try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply()))
   try await value(of: unavailable)
   #expect(
     setup.log.entries("coordinator_reachable").map { $0.metadata["unanswered_seconds"] }
       == ["\(threshold + 10)"])
-  setup.fleet.clock.advance(by: TimeInterval(threshold + 1))
+  setup.clock.advance(by: .seconds(threshold + 1))
   await engine.watch()
   #expect(setup.alerts.all.count == 2)
+}
+
+/// Outages and alert intervals are timed on the worker's own clock: a wall clock that steps neither raises an
+/// outage nor ends one.
+@Test(.timeLimit(.minutes(1))) func aSteppingWallClockRaisesNoOutage() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  setup.fleet.clock.advance(by: 600)
+  await engine.watch()
+  setup.fleet.clock.advance(by: -1_200)
+  await engine.watch()
+  #expect(!setup.alerts.all.contains { if case .coordinatorUnreachable = $0 { true } else { false } })
+  setup.clock.advance(by: .seconds(WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds + 1))
+  await engine.watch()
+  #expect(setup.alerts.all.contains(.coordinatorUnreachable(unansweredSeconds: 61)))
 }
 
 /// Fencing now and then is the coordinator doing its job; three fenced attempts within an hour on one node is

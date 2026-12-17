@@ -66,10 +66,12 @@ public actor WorkerEngine {
   var cancelRefusals: [AttemptReference: CancelRefusals] = [:]
   var deliveryTask: Task<Void, Never>?
   var deliveryRequested = false
-  /// When a heartbeat was last answered, or the engine made: the start of any outage.
-  private var lastAnsweredAt: Int64
+  /// The worker's monotonic clock, for outages and alert intervals.
+  let uptime: Uptime
+  /// When a heartbeat was last answered, or the engine made, in uptime: the start of any outage.
+  private var lastAnsweredAt: Int64 = 0
   private var unreachableRaised = false
-  /// When repeated fencing was last raised.
+  /// When repeated fencing was last raised, in uptime.
   var fencingRaisedAt: Int64?
   private var clockSkewRaised = false
 
@@ -96,7 +98,7 @@ public actor WorkerEngine {
         database: environment.database, trust: environment.trust, clock: environment.wallClock),
       identity: environment.identity, replayStore: SQLiteReplayStore(database: environment.database),
       clock: environment.wallClock, alerts: environment.alerts, logger: environment.logger)
-    lastAnsweredAt = wholeSeconds(environment.wallClock.now())
+    uptime = Uptime(environment.clock)
     try roster.load()
   }
 
@@ -259,7 +261,7 @@ public actor WorkerEngine {
   func watch() {
     roster.raiseStaleness(at: now)
     pruneAnsweredResults()
-    let unanswered = now - lastAnsweredAt
+    let unanswered = uptime.seconds - lastAnsweredAt
     guard unanswered > environment.alertThresholds.coordinatorUnreachableAfterSeconds, !unreachableRaised
     else {
       return
@@ -284,9 +286,9 @@ public actor WorkerEngine {
     if unreachableRaised {
       unreachableRaised = false
       environment.logger.info(
-        "coordinator_reachable", metadata: ["unanswered_seconds": "\(now - lastAnsweredAt)"])
+        "coordinator_reachable", metadata: ["unanswered_seconds": "\(uptime.seconds - lastAnsweredAt)"])
     }
-    lastAnsweredAt = now
+    lastAnsweredAt = uptime.seconds
   }
 
   /// Raises `clock_skew_suspected` for a refusal for a request's time window, once per episode.
