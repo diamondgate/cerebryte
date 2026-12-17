@@ -909,6 +909,29 @@ private func signedByDevelopmentKey(
   #expect(await harness.queue.delivery(forRefused: forged, .object(.invalidSignature)) == nil)
 }
 
+/// The epoch is checked before the time window, so a refusal carries rosters only for a heartbeat within its
+/// validity on the coordinator's clock: a captured old heartbeat is not a lasting token for fetching rosters.
+@Test(.timeLimit(.minutes(1)), arguments: [QueueRejection.object(.staleEpoch), .object(.signerNotActive)])
+func aRefusedHeartbeatOutsideItsValidityCarriesNoRosters(rejection: QueueRejection) async throws {
+  let harness = try Harness(published: false)
+  try await publish(try chain(harness, 2), to: harness)
+  let body = try harness.fleet.encode(HeartbeatBody(capacity: Fleet.defaultCapacity, running: []))
+  let now = harness.clock.unixSeconds
+  let tolerance = SignedObjectVerifier.clockTolerance
+  let stale = { (issuedAt: Int64) in
+    try harness.fleet.sign(
+      .heartbeat, body: body, by: Fleet.mac, issuedAt: issuedAt, epoch: 0, rosterVersion: 0)
+  }
+  let lastValid = try stale(now - 60 - tolerance)
+  let expired = try stale(now - 61 - tolerance)
+  let earliestValid = try stale(now + tolerance)
+  let notYetValid = try stale(now + tolerance + 1)
+  #expect(await harness.queue.delivery(forRefused: lastValid, rejection) != nil)
+  #expect(await harness.queue.delivery(forRefused: earliestValid, rejection) != nil)
+  #expect(await harness.queue.delivery(forRefused: expired, rejection) == nil)
+  #expect(await harness.queue.delivery(forRefused: notYetValid, rejection) == nil)
+}
+
 /// A heartbeat checked under the roster held before one was adopted is told of the new roster with its refusal,
 /// so the node can apply it before sending the heartbeat again.
 @Test(.timeLimit(.minutes(1))) func aHeartbeatRefusedForARosterChangeCarriesTheNewRoster() async throws {

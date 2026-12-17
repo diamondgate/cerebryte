@@ -742,12 +742,15 @@ public actor JobQueue {
   /// For a heartbeat refused after its signatures verified, what its reply would have carried, so a suspended
   /// or expired node learns why from a roster it can verify, one refused for a roster change can apply the new
   /// roster before it sends the heartbeat again, and one signed under an epoch the fleet has left (a node with
-  /// no roster yet signs under 0) catches up. Nil for every other refusal, which may answer anyone.
+  /// no roster yet signs under 0) catches up. Nil for every other refusal, which may answer anyone, and for a
+  /// heartbeat outside its validity: the epoch is checked before the time, and a captured old heartbeat must not
+  /// fetch rosters for ever.
   public func delivery(forRefused heartbeat: Data, _ rejection: QueueRejection) -> RosterDelivery? {
     switch rejection {
     case .object(.signerNotActive), .object(.signerExpired), .object(.replayed), .object(.staleEpoch),
       .permissionDenied, .staleHeartbeat, .rosterChanged:
-      guard let header = try? SignedObject(parsing: heartbeat).header, header.objectType == .heartbeat
+      guard let header = try? SignedObject(parsing: heartbeat).header, header.objectType == .heartbeat,
+        header.isWithinValidity(at: now)
       else { return nil }
       return try? delivery(after: header.rosterVersion)
     default:
