@@ -145,8 +145,15 @@ public struct WorkerVerifier: Sendable {
     guard attempt >= 1 else { throw .offerMismatch("attempt numbers start at 1") }
 
     // 1, 2. The signed object, and who signed it.
-    let (object, checked, evidence) = try check(encoded, as: .jobSpec, seenBefore: history.highestAttempt > 0)
-    let submitter = try signer(of: object)
+    let (object, checked, evidence): (SignedObject, CheckedObject?, AuthorizationEvidence)
+    let submitter: RosterIdentity
+    do {
+      (object, checked, evidence) = try check(encoded, seenBefore: history.highestAttempt > 0)
+      submitter = try signer(of: object)
+    } catch {
+      throw .object(error)
+    }
+    guard JobObjects.submitterKinds.contains(submitter.kind) else { throw .wrongIdentityKind }
 
     // 3. The body, and this worker's record of the job.
     let body: JobSpecBody
@@ -214,33 +221,134 @@ public struct WorkerVerifier: Sendable {
     }
   }
 
-  /// The signed-object checks. An object already recorded is taken as a repeat only for a job this worker
-  /// recorded: another object under the same signer and unique id is a replay.
-  private func check(
-    _ encoded: Data, as type: ObjectType, seenBefore: Bool
-  ) throws(WorkerRefusal) -> (SignedObject, CheckedObject?, AuthorizationEvidence) {
+  /// Whether a cancel relayed with a `stop` makes this worker stop the attempt it was relayed for
+  /// (docs/spec/worker.md, "Verifying a cancel"), recording nothing. A cancel that fails is not obeyed: the attempt
+  /// keeps running.
+  public func checkCancel(_ encoded: Data, for target: CancelTarget) throws(CancelRefusal) -> AcceptedCancel {
+    let contentHash: Data
     do {
-      do {
-        let checked = try verifier.check(
-          encoded, expecting: type, signers: roster, highestEpochSeen: highestEpochSeen)
-        return (checked.object, checked, AuthorizationEvidence(checked))
-      } catch .replayed where seenBefore {
-        // A repeat passes every other check again, its signers' standing included.
-        let repeated = try verifier.checkRepeat(
-          encoded, expecting: type, signers: roster, highestEpochSeen: highestEpochSeen)
-        return (repeated.object, nil, AuthorizationEvidence(repeated))
-      }
+      contentHash = try SignedObject(parsing: encoded).contentHash
+    } catch {
+      throw .object(error)
+    }
+    // The cancel already obeyed, relayed again with every heartbeat reply until the result lands.
+    if contentHash == target.obeyedCancel { return AcceptedCancel(contentHash: contentHash, checked: nil) }
+
+    let checked: CheckedObject
+    let canceller: RosterIdentity
+    do {
+      checked = try verifier.check(
+        encoded, expecting: .jobCancel, signers: roster, highestEpochSeen: highestEpochSeen)
+      canceller = try signer(of: checked.object)
+    } catch {
+      throw .object(error)
+    }
+    guard JobObjects.submitterKinds.contains(canceller.kind) else { throw .wrongIdentityKind }
+    let body: CancelBody
+    do {
+      body = try StrictJSONBody.decode(CancelBody.self, from: checked.object.body)
+    } catch {
+      throw .body(error)
+    }
+    guard body.jobID == target.jobID else { throw .jobMismatch }
+    guard canceller.id == target.submitter else { throw .notOwn }
+    let decision = GrantEvaluator(roster: roster).evaluate(
+      .jobsCancel, by: canceller.id, attributes: RequestAttributes(jobClass: target.jobClass, own: true),
+      evidence: AuthorizationEvidence(checked), at: wholeSeconds(clock.now()))
+    if case .denied(let denial) = decision { throw .permissionDenied(denial) }
+    return AcceptedCancel(contentHash: contentHash, checked: checked)
+  }
+
+  /// Records a cancel obeyed for the first time against replay; one delivered again was recorded already.
+  public func commit(_ cancel: AcceptedCancel) throws(CancelRefusal) {
+    guard let checked = cancel.checked else { return }
+    do {
+      _ = try verifier.commit(checked)
     } catch {
       throw .object(error)
     }
   }
 
-  /// The roster identity that signed `object`, which must be of a kind that submits jobs.
-  private func signer(of object: SignedObject) throws(WorkerRefusal) -> RosterIdentity {
+  /// The signed-object checks for a job spec. An object already recorded is taken as a repeat only for a job this
+  /// worker recorded: another object under the same signer and unique id is a replay.
+  private func check(
+    _ encoded: Data, seenBefore: Bool
+  ) throws(SignedObjectRejection) -> (SignedObject, CheckedObject?, AuthorizationEvidence) {
+    do {
+      let checked = try verifier.check(
+        encoded, expecting: .jobSpec, signers: roster, highestEpochSeen: highestEpochSeen)
+      return (checked.object, checked, AuthorizationEvidence(checked))
+    } catch .replayed where seenBefore {
+      // A repeat passes every other check again, its signers' standing included.
+      let repeated = try verifier.checkRepeat(
+        encoded, expecting: .jobSpec, signers: roster, highestEpochSeen: highestEpochSeen)
+      return (repeated.object, nil, AuthorizationEvidence(repeated))
+    }
+  }
+
+  /// The roster identity that signed `object`.
+  private func signer(of object: SignedObject) throws(SignedObjectRejection) -> RosterIdentity {
     guard case .rosterKey(let id) = object.header.signer,
       let identity = roster.document.identities.first(where: { $0.id == id })
-    else { throw .object(.unknownSigner) }
-    guard JobObjects.submitterKinds.contains(identity.kind) else { throw .wrongIdentityKind }
+    else { throw .unknownSigner }
     return identity
   }
+}
+
+/// Why a worker does not obey a relayed cancel (docs/spec/worker.md, "Verifying a cancel"). ``reason`` is the
+/// stable token it logs.
+public enum CancelRefusal: Error, Equatable, Sendable {
+  /// The signed object failed verification; the signed-object reason is used as is.
+  case object(SignedObjectRejection)
+  /// The cancel is not signed by an identity kind that may submit jobs.
+  case wrongIdentityKind
+  /// The body is not strict I-JSON for its type.
+  case body(StrictJSONBodyError)
+  /// The cancel names another job than the attempt's.
+  case jobMismatch
+  /// The cancel is signed by another identity than the one that submitted the job.
+  case notOwn
+  /// The canceller's `jobs.cancel` does not cover the job; the reason is the evaluator's.
+  case permissionDenied(AuthorizationDenial)
+
+  public var reason: String {
+    switch self {
+    case .object(let rejection): rejection.rawValue
+    case .wrongIdentityKind: "wrong_identity_kind"
+    case .body(let error): error.rawValue
+    case .jobMismatch: "job_mismatch"
+    case .notOwn: "not_own"
+    case .permissionDenied(let denial): denial.rawValue
+    }
+  }
+
+  /// The worker fetches the newer roster or retries the store; the cancel arrives again with the next reply.
+  public var isTransient: Bool { self == .object(.rosterStale) || self == .object(.replayStoreUnavailable) }
+}
+
+/// The attempt a relayed cancel arrived for, as the worker recorded it when it admitted the job.
+public struct CancelTarget: Equatable, Sendable {
+  public var jobID: String
+  /// The roster id that signed the job spec.
+  public var submitter: String
+  public var jobClass: String
+  /// The content hash of the cancel this worker already obeyed for the attempt, if any.
+  public var obeyedCancel: Data?
+
+  public init(jobID: String, submitter: String, jobClass: String, obeyedCancel: Data? = nil) {
+    self.jobID = jobID
+    self.submitter = submitter
+    self.jobClass = jobClass
+    self.obeyedCancel = obeyedCancel
+  }
+}
+
+/// A cancel the worker obeys, not yet recorded against replay.
+public struct AcceptedCancel: Sendable {
+  /// Stored on the attempt, so the same cancel relayed again is obeyed without another check.
+  public let contentHash: Data
+  /// Nil for the cancel already obeyed, relayed again.
+  fileprivate let checked: CheckedObject?
+
+  public var isRedelivery: Bool { checked == nil }
 }
