@@ -1014,25 +1014,13 @@ public actor JobQueue {
       let object = try? SignedObject(parsing: encoded)
       let claimed = object.flatMap { try? JSONDecoder().decode(RosterDocument.self, from: $0.body) }
       count(.roster, .publish, refusal.reason)
-      let followsSignatures = rosters.refusalFollowsSignatures(error, of: encoded, after: head)
-      // A roster already stored is a copy, whatever it is refused for: anyone holding it can send one.
-      let isCopy =
-        object.map { object in
-          (try? database.withConnection {
-            try RosterStore.storesRoster(contentHash: object.contentHash, in: $0)
-          })
-            ?? false
-        } ?? false
-      if !isCopy {
-        if followsSignatures, isFirstRaise(of: object) {
-          alerts(.rosterRefused(reason: refusal.reason, source: .publish, claimedVersion: claimed?.version))
-        }
-        if let claimed, let head, let fork = fork(error, claimed: claimed, encoded: encoded, head: head) {
-          alerts(fork)
-        }
+      let assessment = rosters.assess(error, of: encoded, after: head)
+      if assessment.raisesAlert, isFirstRaise(of: object) {
+        alerts(.rosterRefused(reason: refusal.reason, source: .publish, claimedVersion: claimed?.version))
       }
+      if let fork = assessment.fork { alerts(.rosterForkDetected(fork)) }
       // Only a key holder learns which version the coordinator holds.
-      if refusal == .notBasedOnCurrentRoster, followsSignatures, let object {
+      if refusal == .notBasedOnCurrentRoster, assessment.followsSignatures, let object {
         throw .rosterOutOfOrder(basedOn: object.header.rosterVersion, current: head?.rosterVersion ?? 0)
       }
       throw .roster(refusal)
@@ -1057,54 +1045,6 @@ public actor JobQueue {
     }
   }
 
-  /// A fork: a roster whose signatures verified, naming another roster at a version held here. Both reasons
-  /// come after the signature checks.
-  private nonisolated func fork(
-    _ rejection: RosterRejection, claimed: RosterDocument, encoded: Data, head: VerifiedRoster
-  ) -> QueueAlert? {
-    switch rejection {
-    case .chainBroken:
-      return .rosterForkDetected(
-        version: head.rosterVersion, held: head.contentHash.lowercaseHex,
-        published: claimed.previousHash?.lowercaseHex ?? "none")
-    case .versionNotIncreasing:
-      return heldElsewhere(claimed.version, encoded)
-    case .notBasedOnCurrentRoster, .object(.replayed):
-      // Both come before the signers are checked: any identity of the roster can sign such an object. Not a
-      // copy, a replay reuses a genuine object's unique id.
-      guard let header = try? SignedObject(parsing: encoded).header,
-        Self.isSignedByRosterSigners(header, of: head)
-      else { return nil }
-      return heldElsewhere(claimed.version, encoded)
-    default:
-      return nil
-    }
-  }
-
-  /// A fork alert when the version is held under another content hash than `encoded`'s.
-  private nonisolated func heldElsewhere(_ version: UInt64, _ encoded: Data) -> QueueAlert? {
-    guard let published = try? SignedObject(parsing: encoded).contentHash,
-      let held = try? database.withConnection({ try RosterStore.contentHash(ofVersion: version, in: $0) }),
-      held != published
-    else { return nil }
-    return .rosterForkDetected(version: version, held: held.lowercaseHex, published: published.lowercaseHex)
-  }
-
-  /// Whether `header` names signers who may sign a roster under `roster`: one of its vault nodes with one of
-  /// its consoles under production trust, or the development key alone under development trust. Their signatures are already verified.
-  private static func isSignedByRosterSigners(_ header: SignedObjectHeader, of roster: VerifiedRoster) -> Bool
-  {
-    switch (header.signer, header.presenceSigner) {
-    case (.developmentKey, nil):
-      return roster.acceptedUnderDevelopmentKey
-    case (.rosterKey(let vaultNode), .rosterKey(let console)?):
-      return !roster.acceptedUnderDevelopmentKey && roster.document.vaultNodes.contains(vaultNode)
-        && roster.document.identities.contains { $0.id == console && $0.kind == .console }
-    default:
-      return false
-    }
-  }
-
   /// Every check of a published checkpoint of `head`; nil for the stored checkpoint again, byte for byte. A
   /// refusal is raised before it is thrown.
   private nonisolated func checkCheckpoint(
@@ -1117,75 +1057,13 @@ public actor JobQueue {
       // A concurrent publication of the same bytes kept it after this one found it not stored: a repeat.
       if error == .object(.replayed), (try? isStoredCheckpoint(encoded)) == true { return nil }
       count(.rosterCheckpoint, .publish, error.reason)
-      let object = try? SignedObject(parsing: encoded)
-      let named = object.flatMap { try? StrictJSONBody.decode(CheckpointBody.self, from: $0.body).rosterHash }
-      if let object, let named, isCopy(error, checkpoint: object.header, naming: named, head: head) {
-        throw .checkpoint(error)
-      }
-      if rosters.refusalFollowsSignatures(error, of: encoded, checkpointOf: head), isFirstRaise(of: object) {
+      let assessment = rosters.assess(error, of: encoded, checkpointOf: head)
+      if assessment.raisesAlert, isFirstRaise(of: try? SignedObject(parsing: encoded)) {
         alerts(.rosterCheckpointRefused(reason: error.reason, source: .publish))
       }
-      if let object, let named, let fork = fork(error, checkpoint: object.header, naming: named, head: head) {
-        alerts(fork)
-      }
+      if let fork = assessment.fork { alerts(.rosterForkDetected(fork)) }
       throw .checkpoint(error)
     }
-  }
-
-  /// Whether a refused checkpoint is a copy of a genuine one, which anyone holding it can send: refused only as
-  /// a copy can be, signed as genuine checkpoints of the roster it names are (by one of that roster's vault
-  /// nodes, or the development key under development trust), naming a stored roster at the version and epoch
-  /// it claims and, when refused for being old, issued before the next roster was (a vault node signs a
-  /// checkpoint with every roster). Only the newest checkpoint is stored, so its own content hash would not
-  /// recognise copies of older ones.
-  private nonisolated func isCopy(
-    _ rejection: RosterCheckpointRejection, checkpoint header: SignedObjectHeader, naming rosterHash: Data,
-    head: VerifiedRoster
-  ) -> Bool {
-    let old = rejection == .rosterNotCurrent || rejection == .object(.staleEpoch)
-    guard old || rejection == .object(.replayed) || rejection == .object(.expired),
-      header.presenceSigner == nil,
-      let named = try? database.withConnection({
-        try RosterStore.checkpointFacts(ofVersion: header.rosterVersion, in: $0)
-      }),
-      named.contentHash == rosterHash, named.epoch == header.epoch
-    else { return false }
-    switch header.signer {
-    case .developmentKey where head.acceptedUnderDevelopmentKey: break
-    case .rosterKey(let vaultNode)
-    where !head.acceptedUnderDevelopmentKey && named.vaultNodes.contains(vaultNode):
-      break
-    default: return false
-    }
-    guard old else { return true }
-    guard let successor = named.successorIssuedAt else { return false }
-    return header.issuedAt
-      <= successor.addingReportingOverflow(SignedObjectVerifier.clockTolerance).partialValue
-  }
-
-  /// A fork: a checkpoint by a vault node of `head` (the development key under development trust) naming
-  /// another roster at a version held here. A mismatch comes after the signer check; a replay, which reuses a
-  /// genuine checkpoint's unique id, before it.
-  private nonisolated func fork(
-    _ rejection: RosterCheckpointRejection, checkpoint header: SignedObjectHeader, naming rosterHash: Data,
-    head: VerifiedRoster
-  ) -> QueueAlert? {
-    guard rejection == .rosterMismatch || rejection == .object(.replayed) else { return nil }
-    switch header.signer {
-    case .developmentKey where head.acceptedUnderDevelopmentKey: break
-    case .rosterKey(let vaultNode)
-    where !head.acceptedUnderDevelopmentKey && head.document.vaultNodes.contains(vaultNode):
-      break
-    default: return nil
-    }
-    guard
-      let held = try? database.withConnection({
-        try RosterStore.contentHash(ofVersion: header.rosterVersion, in: $0)
-      }),
-      held != rosterHash
-    else { return nil }
-    return .rosterForkDetected(
-      version: header.rosterVersion, held: held.lowercaseHex, published: rosterHash.lowercaseHex)
   }
 
   /// Raises each staleness bound the roster has newly gone past; one the roster is back within can be raised

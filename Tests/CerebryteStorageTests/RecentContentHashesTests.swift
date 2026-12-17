@@ -1,7 +1,6 @@
+import CerebryteStorage
 import Foundation
 import Testing
-
-@testable import CerebryteQueue
 
 @Test(.timeLimit(.minutes(1))) func recentContentHashesForgetTheOldestBeyondTheirCapacity() {
   var recent = RecentContentHashes(capacity: 2)
