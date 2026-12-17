@@ -246,3 +246,37 @@ extension EngineSetup {
   claim.answer(.unreachable)
   _ = await running.value
 }
+
+/// A claim answered with no offer much sooner than the wait it asked for is a coordinator not holding claims:
+/// the next claim waits under the back-off, which a claim that really waited resets.
+@Test(.timeLimit(.minutes(1))) func claimsBackOffAfterAnEmptyAnswerThatDidNotWait() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let isClaim = { (request: CoordinatorRequest) -> Bool in
+    if case .claim = request { return true }
+    return false
+  }
+  let running = Task { try? await engine.run() }
+  try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply()))
+  let claimed = { try await setup.transport.next(where: isClaim) }
+  // Answered at once: backed off, half a second at the first failure.
+  try await claimed().answer(.noOffer)
+  try await eventually { setup.clock.sleeperCount == 3 }
+  setup.clock.advance(by: .milliseconds(499))
+  #expect(!setup.transport.hasPending(where: isClaim))
+  setup.clock.advance(by: .milliseconds(1))
+  // Answered after half the 25 s it asked for: it waited, so the next claim goes at once.
+  let waited = try await claimed()
+  setup.clock.advance(by: .milliseconds(12_500))
+  waited.answer(.noOffer)
+  // Answered at once again: the back-off starts over at half a second.
+  try await claimed().answer(.noOffer)
+  try await eventually { setup.clock.sleeperCount == 3 }
+  setup.clock.advance(by: .milliseconds(499))
+  #expect(!setup.transport.hasPending(where: isClaim))
+  setup.clock.advance(by: .milliseconds(1))
+  let last = try await claimed()
+  running.cancel()
+  last.answer(.unreachable)
+  _ = await running.value
+}

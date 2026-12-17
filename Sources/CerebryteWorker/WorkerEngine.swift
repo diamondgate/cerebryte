@@ -193,24 +193,32 @@ public actor WorkerEngine {
     }
   }
 
-  /// Claims again at once after an empty wait or an admitted offer, and after a back-off once an offer is not
-  /// admitted, so a coordinator offering what the worker refuses cannot drive it in a loop; otherwise waits a
-  /// heartbeat interval, for the roster or room to change.
+  /// Claims again at once after an empty wait that really waited or an admitted offer, and after a back-off once
+  /// an offer is not admitted or an empty answer comes much sooner than the wait asked for, so a coordinator cannot
+  /// drive the worker in a loop of signed claims; otherwise waits a heartbeat interval, for the roster or room to
+  /// change.
   private func claimLoop() async {
-    var notAdmitted = Backoff()
+    var backoff = Backoff()
     while !Task.isCancelled {
       do {
-        switch try await claim() {
+        let asked = Duration.seconds(claimWait)
+        let (outcome, took) = try await Self.timed(on: environment.clock) { try await self.claim() }
+        switch outcome {
         case .offer(let offer):
           guard try await admit(offer) == .admitted else {
             try await environment.clock.sleep(
-              for: notAdmitted.next(retryAfterSeconds: nil, random: environment.random))
+              for: backoff.next(retryAfterSeconds: nil, random: environment.random))
             continue
           }
-          notAdmitted = Backoff()
+          backoff = Backoff()
           _ = try await start(offer.reference)
         case .noOffer:
-          continue
+          guard took < max(asked / 2, Self.shortestClaimAnswer) else {
+            backoff = Backoff()
+            continue
+          }
+          try await environment.clock.sleep(
+            for: backoff.next(retryAfterSeconds: nil, random: environment.random))
         case .refused, .notClaiming:
           try await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
         }
@@ -220,6 +228,18 @@ public actor WorkerEngine {
         await pause(after: error)
       }
     }
+  }
+
+  /// An empty answer sooner than this, or than half the wait asked for, did not wait.
+  static let shortestClaimAnswer: Duration = .seconds(1)
+
+  /// What `body` returned, and how long it took on `clock`.
+  private static func timed<C: Clock<Duration>>(
+    isolation: isolated (any Actor)? = #isolation, on clock: C, _ body: () async throws -> ClaimOutcome
+  ) async throws -> (ClaimOutcome, Duration) {
+    let start = clock.now
+    let outcome = try await body()
+    return (outcome, start.duration(to: clock.now))
   }
 
   /// Watches on its own timer, so a worker whose heartbeats hang or go unanswered still raises what it must.
@@ -359,8 +379,8 @@ public actor WorkerEngine {
   /// Sends one claim, if the worker may claim, and returns its answer. The same bytes are sent again after a
   /// failure while they are valid, so a lost answer gets the same offer again.
   func claim() async throws -> ClaimOutcome {
-    guard let maximumClaimWait, roster.permitsClaims(at: now), try hasRoom() else { return .notClaiming }
-    let wait = min(Self.claimWaitCeiling, maximumClaimWait)
+    guard maximumClaimWait != nil, roster.permitsClaims(at: now), try hasRoom() else { return .notClaiming }
+    let wait = claimWait
     var backoff = Backoff()
     var request = try requestSigner.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
     while true {
@@ -386,6 +406,9 @@ public actor WorkerEngine {
       }
     }
   }
+
+  /// The wait a claim asks for: the coordinator's maximum, within the worker's own ceiling.
+  private var claimWait: Int64 { min(Self.claimWaitCeiling, maximumClaimWait ?? 0) }
 
   /// Whether one more job of the smallest size could fit: any memory not held by admitted or running attempts.
   private func hasRoom() throws -> Bool {
