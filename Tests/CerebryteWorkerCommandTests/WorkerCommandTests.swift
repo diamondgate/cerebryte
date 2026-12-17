@@ -46,7 +46,7 @@ import Testing
   arguments: [
     (["--fenced-attempts-count", "0"], "fenced_attempts_count is 0; it must be from 1 to 100"),
     (
-      ["--claim-wait-maximum-seconds", "121"], "claim_wait_maximum_seconds is 121; it must be from 10 to 120"
+      ["--claim-wait-maximum-seconds", "56"], "claim_wait_maximum_seconds is 56; it must be from 10 to 55"
     ),
     (
       ["--coordinator", "http://192.168.1.5:23732"],

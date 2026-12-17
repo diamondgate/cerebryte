@@ -5,8 +5,9 @@ public struct WorkerLimits: Equatable, Sendable {
   public static let retryAfterCeilingRange: ClosedRange<Int64> = 30...3_600
   /// Never no wait at all, which would let a coordinator drive claims in a loop.
   public static let claimWaitMinimumRange: ClosedRange<Int64> = 1...10
-  /// Starts where the minimum's range ends, so the minimum is never above the maximum.
-  public static let claimWaitMaximumRange: ClosedRange<Int64> = 10...120
+  /// Starts where the minimum's range ends, so the minimum is never above the maximum; ends under the
+  /// coordinator's 60 s idle timeout, so a claim is never dropped while it waits.
+  public static let claimWaitMaximumRange: ClosedRange<Int64> = 10...55
   public static let clockSkewBackoffFloorRange: ClosedRange<Int64> = 10...300
   public static let clockSkewBackoffCapRange: ClosedRange<Int64> = 60...3_600
 
@@ -14,7 +15,8 @@ public struct WorkerLimits: Equatable, Sendable {
   public let answeredResultRetentionSeconds: Int64
   /// The longest `Retry-After` honoured: a coordinator cannot park the worker.
   public let retryAfterCeilingSeconds: Int64
-  /// What the worker takes of the coordinator's `maximum_claim_wait_seconds`.
+  /// What the worker takes of the coordinator's `maximum_claim_wait_seconds`. The maximum is the longest any
+  /// claim waits, and sets how long a request may go unanswered.
   public let claimWaitMinimumSeconds: Int64
   public let claimWaitMaximumSeconds: Int64
   /// The wait after a refusal for a request's time window, doubling from the floor to the cap: a clock out of
@@ -24,7 +26,7 @@ public struct WorkerLimits: Equatable, Sendable {
 
   public static let standard = WorkerLimits(
     unchecked: 86_400, retryAfterCeilingSeconds: 300, claimWaitMinimumSeconds: 1,
-    claimWaitMaximumSeconds: 120,
+    claimWaitMaximumSeconds: 25,
     clockSkewBackoffFloorSeconds: 60, clockSkewBackoffCapSeconds: 900)
 
   public init(

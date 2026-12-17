@@ -78,7 +78,8 @@ public enum WorkerStartup {
       engine = try WorkerEngine(
         WorkerEnvironment(
           identity: identity, trust: trust, database: database, capacity: capacity,
-          transport: HTTPCoordinatorTransport(address: coordinator, logger: logger),
+          transport: HTTPCoordinatorTransport(
+            address: coordinator, claimWaitMaximumSeconds: limits.claimWaitMaximumSeconds, logger: logger),
           executor: DiagnosticExecutor(clock: clock), memory: memory, wallClock: wallClock, clock: clock,
           alertThresholds: alertThresholds, limits: limits, alerts: alertLogger(logger), logger: logger))
     } catch {

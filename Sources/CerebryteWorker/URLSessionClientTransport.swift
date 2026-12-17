@@ -10,21 +10,27 @@ final class URLSessionClientTransport: ClientTransport {
   static let requestBodyLimit = 64 * 1024
   /// Above the largest reply: a heartbeat reply carries at most 1 MiB of rosters, base64-encoded in JSON.
   static let responseBodyLimit = 4 * 1024 * 1024
-  /// Longer than the longest claim wait the worker asks for, so a long poll is never cut short.
-  static let requestTimeout: TimeInterval = 60
+  /// How much longer than the longest claim wait a request may go unanswered, so a long poll is never cut short.
+  static let requestTimeoutMargin: TimeInterval = 35
+  /// Above the longest request timeout the claim wait's range allows.
   static let resourceTimeout: TimeInterval = 120
 
   private let session: URLSession
 
-  /// - Parameter configuration: the base configuration, hardened before use.
-  init(configuration: URLSessionConfiguration = .ephemeral) {
+  /// - Parameters:
+  ///   - configuration: the base configuration, hardened before use.
+  ///   - claimWaitMaximumSeconds: the longest claim wait the worker asks for.
+  init(configuration: URLSessionConfiguration = .ephemeral, claimWaitMaximumSeconds: Int64) {
     session = URLSession(
-      configuration: Self.hardened(configuration), delegate: RedirectRefusal(), delegateQueue: nil)
+      configuration: Self.hardened(configuration, claimWaitMaximumSeconds: claimWaitMaximumSeconds),
+      delegate: RedirectRefusal(), delegateQueue: nil)
   }
 
   deinit { session.finishTasksAndInvalidate() }
 
-  static func hardened(_ base: URLSessionConfiguration) -> URLSessionConfiguration {
+  static func hardened(
+    _ base: URLSessionConfiguration, claimWaitMaximumSeconds: Int64
+  ) -> URLSessionConfiguration {
     // A copy, so the caller's configuration is left as it was.
     guard let configuration = base.copy() as? URLSessionConfiguration else { return .ephemeral }
     configuration.connectionProxyDictionary = [:]
@@ -34,7 +40,7 @@ final class URLSessionClientTransport: ClientTransport {
     configuration.urlCredentialStorage = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
     configuration.waitsForConnectivity = false
-    configuration.timeoutIntervalForRequest = requestTimeout
+    configuration.timeoutIntervalForRequest = TimeInterval(claimWaitMaximumSeconds) + requestTimeoutMargin
     configuration.timeoutIntervalForResource = resourceTimeout
     return configuration
   }

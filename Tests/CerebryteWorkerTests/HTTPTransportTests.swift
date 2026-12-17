@@ -11,7 +11,9 @@ private let jobID = String(repeating: "ab", count: 32)
 private func makeTransport(_ stub: StubCoordinator) throws -> HTTPCoordinatorTransport {
   let configuration = URLSessionConfiguration.ephemeral
   configuration.protocolClasses = [StubURLProtocol.self]
-  return HTTPCoordinatorTransport(address: try CoordinatorAddress(stub.address), configuration: configuration)
+  return HTTPCoordinatorTransport(
+    address: try CoordinatorAddress(stub.address), configuration: configuration,
+    claimWaitMaximumSeconds: WorkerLimits.standard.claimWaitMaximumSeconds)
 }
 
 private func json(_ object: Any) throws -> Data { try JSONSerialization.data(withJSONObject: object) }
@@ -200,11 +202,20 @@ func aMalformedHeartbeatReplyIsUnreachable(status: String) async throws {
 
 /// The session keeps nothing between requests and goes through no proxy.
 @Test(.timeLimit(.minutes(1))) func theSessionKeepsNothingAndUsesNoProxy() {
-  let configuration = URLSessionClientTransport.hardened(.default)
+  let configuration = URLSessionClientTransport.hardened(.default, claimWaitMaximumSeconds: 25)
   #expect(configuration.connectionProxyDictionary?.isEmpty == true)
   #expect(configuration.httpCookieStorage == nil)
   #expect(configuration.urlCache == nil)
   #expect(configuration.urlCredentialStorage == nil)
   #expect(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
-  #expect(configuration.timeoutIntervalForRequest > TimeInterval(WorkerEngine.claimWaitCeiling))
+}
+
+/// A request waits 35 s beyond the longest claim wait configured, so a long poll is never cut short.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: WorkerLimits.claimWaitMaximumRange.lowerBound...WorkerLimits.claimWaitMaximumRange.upperBound)
+func theRequestTimeoutOutlastsTheLongestClaimWait(maximum: Int64) {
+  let configuration = URLSessionClientTransport.hardened(.default, claimWaitMaximumSeconds: maximum)
+  #expect(configuration.timeoutIntervalForRequest == TimeInterval(maximum + 35))
+  #expect(configuration.timeoutIntervalForResource > configuration.timeoutIntervalForRequest)
 }

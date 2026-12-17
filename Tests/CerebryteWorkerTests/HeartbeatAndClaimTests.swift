@@ -145,7 +145,7 @@ import Testing
   try await value(of: round)
   #expect(try await engine.claim() == .notClaiming)
 
-  // The coordinator's maximum is held to 1...120 s by default, so a claim never asks for no wait at all.
+  // The coordinator's maximum is held to 1...25 s by default, so a claim never asks for no wait at all.
   for (maximum, wait) in [(Int64(10), Int64(10)), (60, 25), (0, 1), (-5, 1)] {
     try await setup.heartbeatRound(engine, reply: try setup.reply(maximumClaimWaitSeconds: maximum))
     let claim = Task { try await engine.claim() }

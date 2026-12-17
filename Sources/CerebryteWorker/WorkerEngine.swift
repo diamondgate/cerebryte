@@ -86,8 +86,6 @@ public actor WorkerEngine {
   private(set) var memoryPressureEvents: [MemoryPressureLevel: Int] = [:]
   private(set) var swapUsedBytes: Int64?
 
-  /// The longest a claim waits for work, whatever the coordinator allows.
-  static let claimWaitCeiling: Int64 = 25
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
   static let watchInterval: Int64 = JobObjects.heartbeatInterval
@@ -456,8 +454,8 @@ public actor WorkerEngine {
     }
   }
 
-  /// The wait a claim asks for: the coordinator's maximum, within the worker's own ceiling.
-  private var claimWait: Int64 { min(Self.claimWaitCeiling, maximumClaimWait ?? 0) }
+  /// The wait a claim asks for: the coordinator's maximum, already held to the configured bounds.
+  private var claimWait: Int64 { maximumClaimWait ?? 0 }
 
   /// Whether one more job of the smallest size could fit: any memory not held by admitted or running attempts.
   private func hasRoom() throws -> Bool {

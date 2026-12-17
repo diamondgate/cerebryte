@@ -11,16 +11,24 @@ public struct HTTPCoordinatorTransport: CoordinatorTransport {
   private let client: Client
   private let logger: Logger
 
-  public init(address: CoordinatorAddress, logger: Logger = Logger(label: "cerebryte-worker")) {
-    self.init(address: address, configuration: .ephemeral, logger: logger)
+  /// - Parameter claimWaitMaximumSeconds: the longest claim wait the worker asks for, which a request outlasts.
+  public init(
+    address: CoordinatorAddress, claimWaitMaximumSeconds: Int64,
+    logger: Logger = Logger(label: "cerebryte-worker")
+  ) {
+    self.init(
+      address: address, configuration: .ephemeral, claimWaitMaximumSeconds: claimWaitMaximumSeconds,
+      logger: logger)
   }
 
   init(
-    address: CoordinatorAddress, configuration: URLSessionConfiguration,
+    address: CoordinatorAddress, configuration: URLSessionConfiguration, claimWaitMaximumSeconds: Int64,
     logger: Logger = Logger(label: "cerebryte-worker")
   ) {
     client = Client(
-      serverURL: address.url, transport: URLSessionClientTransport(configuration: configuration))
+      serverURL: address.url,
+      transport: URLSessionClientTransport(
+        configuration: configuration, claimWaitMaximumSeconds: claimWaitMaximumSeconds))
     self.logger = logger
   }
 

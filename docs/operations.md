@@ -107,7 +107,7 @@ The worker's alert thresholds and safety limits can be set when it starts, each 
 | `answered_result_retention_seconds` | 86 400 | 3 600 to 2 592 000 | Keep a result in the outbox this long after the coordinator answered it. |
 | `retry_after_ceiling_seconds` | 300 | 30 to 3 600 | The longest `Retry-After` honoured, so a coordinator cannot park the worker. |
 | `claim_wait_minimum_seconds` | 1 | 1 to 10 | The shortest wait for work the worker takes from the coordinator's `maximum_claim_wait_seconds`. |
-| `claim_wait_maximum_seconds` | 120 | 10 to 120 | The longest; the worker never waits longer than 25 s in one claim either way. |
+| `claim_wait_maximum_seconds` | 25 | 10 to 55 | The longest wait for work in one claim. A request to the coordinator may go unanswered for this plus 35 s before the worker gives up on it. It stays under the coordinator's 60 s idle timeout, so a waiting claim is never dropped. |
 | `clock_skew_backoff_floor_seconds` | 60 | 10 to 300, and at most the cap | The first wait after the coordinator refuses a request for its time window (`expired`, `not_yet_valid`). |
 | `clock_skew_backoff_cap_seconds` | 900 | 60 to 3 600 | The longest such wait; the waits double from the floor. |
 
