@@ -1030,3 +1030,10 @@ struct RosterFixture {
       ], issuedAt: issuedAt)
   }
 }
+
+/// A node passes the compiled catalogue's console-floored permissions to its roster verifier, never
+/// configuration; none of today's catalogue is one, and a node evaluates none.
+@Test(.timeLimit(.minutes(1))) func theConsoleOnlyPermissionsAreTheCataloguesConsoleFloors() {
+  #expect(Permission.consoleOnly.isEmpty)
+  #expect(Permission.catalogue.allSatisfy { $0.floor != .condition(.console) })
+}

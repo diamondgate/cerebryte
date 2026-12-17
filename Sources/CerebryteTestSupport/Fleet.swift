@@ -64,6 +64,38 @@ public struct Fleet: Sendable {
       clock: clock, developmentKey: developmentKey, keys: keys, consolePresenceKey: consolePresenceKey)
   }
 
+  /// What a node of this fleet trusts: the development key, or the genesis anchor.
+  public var fleetTrust: FleetTrust {
+    switch trust {
+    case .development:
+      FleetTrust(
+        fleetID: Self.fleetID, rosters: .insecureDevelopment(developmentKey: developmentKey.publicKey))
+    case .production:
+      FleetTrust(
+        fleetID: Self.fleetID,
+        rosters: .production(
+          genesisAnchor: GenesisAnchor(
+            vaultNode: Self.vault, vaultNodeKey: key(Self.vault).publicKey, console: Self.console,
+            consolePresenceKey: consolePresenceKey.publicKey)))
+    }
+  }
+
+  /// A checkpoint of `roster`, signed as the vault would sign it: by the development key, or the vault node.
+  public func checkpoint(
+    of roster: VerifiedRoster, issuedAt: Int64? = nil, lifetime: Int64 = 300
+  ) throws -> Data {
+    let body = try encode(CheckpointBody(rosterHash: roster.contentHash))
+    let signer: SignerReference = trust == .development ? .developmentKey : .rosterKey(Self.vault)
+    let issued = issuedAt ?? clock.unixSeconds
+    let header = SignedObjectHeader(
+      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .rosterCheckpoint,
+      fleetID: Self.fleetID, uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued,
+      expiresAt: issued + lifetime, epoch: roster.document.epoch, rosterVersion: roster.rosterVersion,
+      signer: signer, audience: RosterVerifier.audience)
+    let key = trust == .development ? developmentKey : key(Self.vault)
+    return try SignedObject.sign(header: header, body: body, signers: [.identity(signer, key)]).encoded
+  }
+
   /// The holder a coordinator would have after loading the genesis roster.
   public func rosterHolder() -> RosterHolder {
     RosterHolder(RosterHolder.Trust(roster: roster, highestEpochSeen: roster.document.epoch))

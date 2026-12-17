@@ -1,0 +1,26 @@
+import Foundation
+
+/// What a node trusts for its roster chain, from outside the chain: its fleet, and either the genesis anchor
+/// it learned at enrollment or, insecurely, the development key. It holds public keys only.
+public struct FleetTrust: Sendable {
+  public let fleetID: UUID
+  public let rosters: RosterTrust
+
+  public init(fleetID: UUID, rosters: RosterTrust) {
+    self.fleetID = fleetID
+    self.rosters = rosters
+  }
+
+  /// Rosters for this fleet, addressed to `fleet`, with the catalogue's console-only permissions.
+  public func rosterVerifier(clock: any WallClock, replayStore: any ReplayStore) -> RosterVerifier {
+    RosterVerifier(
+      fleetID: fleetID, audiences: [RosterVerifier.audience], trust: rosters,
+      consoleOnlyPermissions: Permission.consoleOnly, clock: clock, replayStore: replayStore)
+  }
+
+  public func checkpointVerifier(clock: any WallClock, replayStore: any ReplayStore)
+    -> RosterCheckpointVerifier
+  {
+    RosterCheckpointVerifier(fleetID: fleetID, trust: rosters, clock: clock, replayStore: replayStore)
+  }
+}

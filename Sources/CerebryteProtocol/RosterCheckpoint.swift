@@ -50,8 +50,13 @@ public struct VerifiedCheckpoint: Equatable, Sendable {
   /// later time. Freshness never moves backwards.
   public func supersedes(_ held: VerifiedCheckpoint?) -> Bool {
     guard let held else { return true }
-    if rosterVersion != held.rosterVersion { return rosterVersion > held.rosterVersion }
-    return issuedAt > held.issuedAt
+    return supersedes(heldRosterVersion: held.rosterVersion, heldIssuedAt: held.issuedAt)
+  }
+
+  /// ``supersedes(_:)`` for a held checkpoint known by its roster version and issued-at, as stored.
+  package func supersedes(heldRosterVersion: UInt64, heldIssuedAt: Int64) -> Bool {
+    if rosterVersion != heldRosterVersion { return rosterVersion > heldRosterVersion }
+    return issuedAt > heldIssuedAt
   }
 }
 
