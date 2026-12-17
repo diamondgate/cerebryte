@@ -279,8 +279,16 @@ func aNodeOutOfServiceStopsEverything(removal: NodeRemoval) async throws {
       rosters: DeliveredRosters(
         rosters: [rekeyed.encoded], rosterVersion: 2, checkpoint: try setup.fleet.checkpoint(of: rekeyed))
     ))
+  // Read at one point on the engine: a stop would show as a stop request, or as the run gone.
+  #expect(await engine.isRunningUnstopped(running.reference))
   #expect(try setup.attempt(running.reference)?.phase == .executing)
   #expect(try await engine.claim() == .notClaiming)
+}
+
+extension WorkerEngine {
+  func isRunningUnstopped(_ reference: AttemptReference) -> Bool {
+    executions[reference] != nil && stopRequests[reference] == nil
+  }
 }
 
 extension EngineSetup {
