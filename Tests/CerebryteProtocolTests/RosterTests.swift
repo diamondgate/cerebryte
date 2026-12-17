@@ -101,6 +101,16 @@ import Testing
   }
 }
 
+/// Refused before any signature is checked: anyone could have sent it.
+@Test(.timeLimit(.minutes(1))) func aRefusalBeforeTheSignersAreKnownDoesNotFollowSignatures() throws {
+  let fleet = try RosterFixture()
+  let genesis = try fleet.signedByVaultAndConsole(fleet.genesis(), rosterVersion: 0)
+  let unanchored = try fleet.productionVerifier(anchored: false)
+  #expect(!unanchored.refusalFollowsSignatures(.genesisNotAnchored, of: genesis, after: nil))
+  #expect(!unanchored.refusalFollowsSignatures(.trustModeMismatch, of: genesis, after: nil))
+  #expect(unanchored.refusalFollowsSignatures(.invalidGenesis, of: genesis, after: nil))
+}
+
 @Test(.timeLimit(.minutes(1))) func productionGenesisMustListTheAnchoredKeysAndVaultNode() throws {
   let fleet = try RosterFixture()
   var otherKey = try fleet.genesis()
