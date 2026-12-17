@@ -1,0 +1,25 @@
+/// Something the operator is to be alerted to, raised by the worker once per occurrence; logged as a warning
+/// until the alert webhook exists.
+public enum WorkerAlert: Equatable, Sendable {
+  /// A roster with valid signatures was refused. `claimedVersion` is what its body says, unverified.
+  case rosterRefused(reason: String, claimedVersion: UInt64?)
+  /// A checkpoint was refused: one with valid signatures delivered, or the stored one dropped at start.
+  case rosterCheckpointRefused(reason: String, source: WorkerRosterSource)
+  /// Two rosters with valid signatures share a version. Hashes are lowercase hex; `published` is `none` for a
+  /// roster that names no roster before it.
+  case rosterForkDetected(version: UInt64, held: String, published: String)
+  /// No checkpoint names the worker's roster within `boundSeconds`; `ageSeconds` is nil when none names it at
+  /// all. Raised once per crossing.
+  case rosterStale(ageSeconds: Int64?, boundSeconds: Int64)
+  /// The roster lists this node under another key than the one pinned at init: the worker claims nothing under
+  /// it.
+  case identityKeyMismatch(rosterVersion: UInt64)
+}
+
+/// Where the worker took a roster or checkpoint from.
+public enum WorkerRosterSource: String, Equatable, Sendable {
+  /// Its own store, at start.
+  case load
+  /// A heartbeat reply, or a heartbeat refused after its signatures verified.
+  case heartbeat
+}

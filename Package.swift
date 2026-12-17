@@ -109,7 +109,10 @@ var targets: [Target] = [
   targets += [
     .target(
       name: "CerebryteWorker",
-      dependencies: ["CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage"],
+      dependencies: [
+        "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
+        .product(name: "Logging", package: "swift-log"),
+      ],
       swiftSettings: strict
     ),
     .executableTarget(
@@ -140,7 +143,7 @@ var targets: [Target] = [
       name: "CerebryteWorkerTests",
       dependencies: [
         "CerebryteWorker", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue",
-        "CerebryteStorage", "CerebryteTestSupport",
+        "CerebryteStorage", "CerebryteTestSupport", .product(name: "Logging", package: "swift-log"),
       ],
       swiftSettings: strict
     ),

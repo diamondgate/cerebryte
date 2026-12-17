@@ -1,0 +1,245 @@
+import CerebryteJobs
+import CerebryteProtocol
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteWorker
+
+/// A worker with no roster takes the whole chain from a reply, then the checkpoint naming its head, and builds a
+/// verifier for the head; after a restart it loads the same.
+@Test(.timeLimit(.minutes(1))) func aWorkerWithNoRosterTakesTheChainAndCheckpoint() throws {
+  let fleet = try Fleet()
+  let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  #expect(roster.held == nil)
+  #expect(roster.standing(at: Fleet.start) == .noRoster)
+  #expect(!roster.permitsClaims(at: Fleet.start))
+
+  let delivery = DeliveredRosters(
+    rosters: [fleet.roster.encoded, second.encoded], rosterVersion: 2,
+    checkpoint: try fleet.checkpoint(of: second))
+  let moved = roster.receive(delivery)
+  #expect(moved)
+  #expect(roster.held?.head.contentHash == second.contentHash)
+  #expect(roster.held?.checkpoint != nil)
+  #expect(roster.verifier?.roster.contentHash == second.contentHash)
+  #expect(roster.standing(at: Fleet.start) == .active)
+  #expect(roster.permitsClaims(at: Fleet.start))
+  #expect(roster.counters.adoptions == 2)
+  let adopted = setup.log.entries("roster_adopted")
+  #expect(adopted.map { $0.metadata["version"]?.description } == ["1", "2"])
+  #expect(adopted.allSatisfy { $0.metadata["source"] == "heartbeat" })
+  // The same delivery again changes nothing.
+  let movedAgain = roster.receive(delivery)
+  #expect(!movedAgain)
+  #expect(roster.counters.adoptions == 2)
+  #expect(setup.alerts.all.isEmpty)
+
+  var restarted = setup.roster()
+  try restarted.load()
+  #expect(restarted.held?.head.contentHash == second.contentHash)
+  #expect(restarted.held?.checkpoint != nil)
+  #expect(restarted.verifier?.roster.contentHash == second.contentHash)
+}
+
+/// A reply carries at most a budget of rosters: the worker takes what it carries, and the checkpoint only once it
+/// holds the roster the checkpoint names.
+@Test(.timeLimit(.minutes(1))) func aPartialDeliveryIsKeptAndItsCheckpointWaits() throws {
+  let fleet = try Fleet()
+  let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
+  let third = try fleet.successor(of: second) { $0.identities[0].labels = ["third"] }
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  let checkpoint = try fleet.checkpoint(of: third)
+  let partial = roster.receive(
+    DeliveredRosters(
+      rosters: [fleet.roster.encoded, second.encoded], rosterVersion: 3, checkpoint: checkpoint))
+  #expect(partial)
+  #expect(roster.held?.head.rosterVersion == 2)
+  #expect(roster.held?.checkpoint == nil)
+  #expect(roster.counters.checkpointRejections.isEmpty)
+  let rest = roster.receive(
+    DeliveredRosters(rosters: [third.encoded], rosterVersion: 3, checkpoint: checkpoint))
+  #expect(rest)
+  #expect(roster.held?.head.rosterVersion == 3)
+  #expect(roster.held?.checkpoint != nil)
+  #expect(roster.verifier?.roster.rosterVersion == 3)
+}
+
+/// A roster missing from the chain leaves the worker on what it holds: the refusal is counted and logged, and
+/// raised once, since a key the roster names signed the roster it skipped to.
+@Test(.timeLimit(.minutes(1))) func aGapInTheChainIsKeptAndLogged() throws {
+  let fleet = try Fleet()
+  let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
+  let third = try fleet.successor(of: second) { $0.identities[0].labels = ["third"] }
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  let gap = DeliveredRosters(
+    rosters: [fleet.roster.encoded, third.encoded], rosterVersion: 3, checkpoint: nil)
+  let first = roster.receive(gap)
+  #expect(first)
+  #expect(roster.held?.head.rosterVersion == 1)
+  let again = roster.receive(gap)
+  #expect(!again)
+  #expect(roster.held?.head.rosterVersion == 1)
+  let refusals = setup.log.entries("roster_delivery_refused")
+  #expect(refusals.count == 2)
+  let reason = try #require(refusals.first?.metadata["reason"]?.description)
+  #expect(roster.counters.rejections == [reason: 2])
+  #expect(setup.alerts.all == [.rosterRefused(reason: reason, claimedVersion: 3)])
+}
+
+/// Two rosters with valid signatures at one version: a fork, raised every time it is delivered.
+@Test(.timeLimit(.minutes(1))) func aForkIsRaisedEveryTime() throws {
+  let fleet = try Fleet()
+  let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
+  let otherSecond = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["other"] }
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  _ = roster.receive(
+    DeliveredRosters(rosters: [fleet.roster.encoded, second.encoded], rosterVersion: 2, checkpoint: nil))
+  for _ in 1...2 {
+    let moved = roster.receive(
+      DeliveredRosters(rosters: [otherSecond.encoded], rosterVersion: 2, checkpoint: nil))
+    #expect(!moved)
+  }
+  let fork = WorkerAlert.rosterForkDetected(
+    version: 2, held: second.contentHash.lowercaseHex, published: otherSecond.contentHash.lowercaseHex)
+  #expect(setup.alerts.all.filter { $0 == fork }.count == 2)
+  #expect(roster.held?.head.contentHash == second.contentHash)
+
+  // A checkpoint of the other roster is a fork too.
+  _ = roster.receive(
+    DeliveredRosters(rosters: [], rosterVersion: 2, checkpoint: try fleet.checkpoint(of: otherSecond)))
+  #expect(setup.alerts.all.filter { $0 == fork }.count == 3)
+  #expect(setup.alerts.all.contains(.rosterCheckpointRefused(reason: "roster_mismatch", source: .heartbeat)))
+  #expect(roster.held?.checkpoint == nil)
+}
+
+/// Every reply carries the newest checkpoint until a newer one, so an expired one is relayed for as long as no
+/// vault signs another: a copy of a genuine checkpoint, logged and counted, never raised.
+@Test(.timeLimit(.minutes(1))) func anExpiredRelayedCheckpointIsCountedNotRaised() throws {
+  let fleet = try Fleet()
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  let checkpoint = try fleet.checkpoint(of: fleet.roster, lifetime: 300)
+  fleet.clock.advance(by: 300 + 121)
+  _ = roster.receive(
+    DeliveredRosters(rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: checkpoint))
+  #expect(roster.held?.head.rosterVersion == 1)
+  #expect(roster.held?.checkpoint == nil)
+  #expect(roster.counters.checkpointRejections == ["expired": 1])
+  #expect(
+    setup.log.entries("roster_checkpoint_delivery_refused").map { $0.metadata["reason"] } == ["expired"])
+  #expect(setup.alerts.all.isEmpty)
+  #expect(!roster.permitsClaims(at: fleet.clock.unixSeconds))
+}
+
+/// Claims stop once no checkpoint names the roster within 24 hours; each bound is raised once as it is crossed.
+@Test(.timeLimit(.minutes(1))) func staleRostersStopClaimsAndAreRaisedOncePerCrossing() throws {
+  let fleet = try Fleet()
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  let issued = fleet.clock.unixSeconds
+  _ = roster.receive(
+    DeliveredRosters(
+      rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: try fleet.checkpoint(of: fleet.roster)))
+  for (now, permits, alerts) in [
+    (issued + 900, true, [WorkerAlert]()),
+    (issued + 901, true, [.rosterStale(ageSeconds: 901, boundSeconds: 900)]),
+    (issued + 902, true, []), (issued + 86_400, true, []),
+    (issued + 86_401, false, [.rosterStale(ageSeconds: 86_401, boundSeconds: 86_400)]),
+    (issued + 86_402, false, []),
+  ] {
+    let before = setup.alerts.all.count
+    roster.raiseStaleness(at: now)
+    #expect(roster.permitsClaims(at: now) == permits, "at \(now - issued)")
+    #expect(Array(setup.alerts.all.dropFirst(before)) == alerts, "at \(now - issued)")
+  }
+}
+
+/// The roster must list this node under the key pinned at init, and active, before it claims; a key that differs
+/// is raised once per roster.
+@Test(.timeLimit(.minutes(1))) func theNodeClaimsOnlyUnderItsPinnedKeyWhileActive() throws {
+  let fleet = try Fleet()
+  let otherKey = try SoftwareCompositeSigningKey().publicKey.rawRepresentation
+  let rekeyed = try fleet.successor(of: fleet.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.mac {
+      document.identities[index].identityKey.publicKey = otherKey
+    }
+  }
+  let suspended = try fleet.successor(of: rekeyed) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.mac {
+      document.identities[index].identityKey.publicKey = fleet.key(Fleet.mac).publicKey.rawRepresentation
+      document.identities[index].status = .suspended
+    }
+  }
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  let checkpointed = { (head: VerifiedRoster) in
+    DeliveredRosters(
+      rosters: [], rosterVersion: head.rosterVersion, checkpoint: try fleet.checkpoint(of: head))
+  }
+  _ = roster.receive(DeliveredRosters(rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: nil))
+  _ = roster.receive(try checkpointed(fleet.roster))
+  #expect(roster.standing(at: Fleet.start) == .active)
+
+  _ = roster.receive(DeliveredRosters(rosters: [rekeyed.encoded], rosterVersion: 2, checkpoint: nil))
+  _ = roster.receive(try checkpointed(rekeyed))
+  #expect(roster.standing(at: Fleet.start) == .keyMismatch)
+  #expect(!roster.permitsClaims(at: Fleet.start))
+  _ = roster.receive(try checkpointed(rekeyed))
+  #expect(setup.alerts.all == [.identityKeyMismatch(rosterVersion: 2)])
+
+  _ = roster.receive(DeliveredRosters(rosters: [suspended.encoded], rosterVersion: 3, checkpoint: nil))
+  _ = roster.receive(try checkpointed(suspended))
+  #expect(roster.standing(at: Fleet.start) == .notActive)
+  #expect(!roster.permitsClaims(at: Fleet.start))
+
+  var stranger = setup.roster(identity: NodeIdentity(nodeID: "mac-9", signingKey: fleet.key(Fleet.mac)))
+  try stranger.load()
+  #expect(stranger.standing(at: Fleet.start) == .notInRoster)
+  #expect(setup.alerts.all == [.identityKeyMismatch(rosterVersion: 2)])
+}
+
+/// Bytes that are no signed object are refused before any signature: counted and logged, never raised.
+@Test(.timeLimit(.minutes(1))) func junkIsCountedNotRaised() throws {
+  let fleet = try Fleet()
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  _ = roster.receive(DeliveredRosters(rosters: [Data([1, 2, 3])], rosterVersion: 1, checkpoint: Data([4])))
+  #expect(roster.held == nil)
+  #expect(roster.counters.rejections.values.reduce(0, +) == 1)
+  #expect(setup.alerts.all.isEmpty)
+}
+
+/// A worker database, the roster store on it, and what the worker logged and raised.
+struct RosterSetup {
+  let fleet: Fleet
+  let database: Database
+  let log = CapturedLog()
+  let alerts = CapturedAlerts()
+
+  init(_ fleet: Fleet) throws {
+    self.fleet = fleet
+    database = try inMemoryWorkerDatabase()
+  }
+
+  func roster(identity: NodeIdentity? = nil) -> WorkerRoster {
+    WorkerRoster(
+      store: RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock),
+      identity: identity ?? fleet.nodeIdentity(), replayStore: SQLiteReplayStore(database: database),
+      clock: fleet.clock, alerts: alerts.sink, logger: log.logger)
+  }
+}
