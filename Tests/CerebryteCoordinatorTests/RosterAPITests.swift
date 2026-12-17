@@ -91,3 +91,50 @@ private struct RosterStateBody: Decodable, Equatable {
     #expect(try await client.put("/roster", Data(count: 1 << 20)).problem?.reason == "malformed")
   }
 }
+
+/// The subset of the HeartbeatResponse and Problem schemas the roster tests read.
+private struct RosterCarrier: Decodable {
+  let reason: String?
+  let rosters: [Data]?
+  let roster_version: Int64?
+  let roster_checkpoint: Data?
+}
+
+@Test(.timeLimit(.minutes(1))) func heartbeatsCarryRostersAndASuspendedNodeLearnsWhy() async throws {
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  let suspending = try fleet.successor(of: fleet.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.mac {
+      document.identities[index].status = .suspended
+    }
+  }
+  try await coordinator.application().test(.router) { client in
+    #expect(try await client.put("/roster", fleet.roster.encoded).status == .ok)
+    let checkpoint = try fleet.checkpoint(of: fleet.roster)
+    #expect(try await client.put("/roster/checkpoint", checkpoint).status == .ok)
+    let reply = try await client.post("/nodes/heartbeat", try fleet.heartbeat(rosterVersion: 0))
+    #expect(reply.status == .ok)
+    let body = try reply.json(RosterCarrier.self)
+    #expect(body.rosters == [fleet.roster.encoded])
+    #expect(body.roster_version == 1)
+    #expect(body.roster_checkpoint == checkpoint)
+
+    // Signatures that do not verify are answered with the reason alone.
+    let forged = try await client.post(
+      "/nodes/heartbeat", try fleet.heartbeat(signingKey: SoftwareCompositeSigningKey()))
+    #expect(forged.status == .unauthorized)
+    let forgedBody = try forged.json(RosterCarrier.self)
+    #expect(forgedBody.reason == "invalid_signature")
+    #expect(
+      forgedBody.rosters == nil && forgedBody.roster_version == nil && forgedBody.roster_checkpoint == nil)
+
+    #expect(try await client.put("/roster", suspending.encoded).status == .ok)
+    let refused = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
+    #expect(refused.status == .forbidden)
+    let refusal = try refused.json(RosterCarrier.self)
+    #expect(refusal.reason == "signer_not_active")
+    #expect(refusal.rosters == [suspending.encoded])
+    #expect(refusal.roster_version == 2)
+    #expect(refusal.roster_checkpoint == nil)
+  }
+}

@@ -215,4 +215,15 @@ public struct HeartbeatReply: Equatable, Sendable {
   public let attempts: [AttemptReply]
   /// The longest `wait_seconds` a claim may ask for now; it can change with the tuning.
   public let maximumClaimWait: Int64
+  public let roster: RosterDelivery
+}
+
+/// What a heartbeat reply carries for the node's roster (docs/spec/job-queue.md, "Heartbeat").
+public struct RosterDelivery: Equatable, Sendable {
+  /// Exact signed rosters newer than the heartbeat header's roster version, oldest first.
+  public let rosters: [Data]
+  /// The coordinator's current roster version.
+  public let rosterVersion: UInt64
+  /// The newest checkpoint naming the current roster, exact bytes.
+  public let checkpoint: Data?
 }

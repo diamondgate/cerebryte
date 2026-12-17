@@ -119,13 +119,22 @@ public struct CoordinatorAPI: APIProtocol {
   ) async throws -> Operations.reportHeartbeat.Output {
     await respond(or: Operations.reportHeartbeat.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let reply = try await queued { try await queue.heartbeat(object) }
+      let reply: HeartbeatReply
+      do throws(QueueRejection) {
+        reply = try await queue.heartbeat(object)
+      } catch {
+        guard let delivery = await queue.delivery(forRefused: object, error) else { throw .queue(error) }
+        throw .refusedHeartbeat(error, delivery)
+      }
       return .ok(
         .init(
           body: .json(
             .init(
               attempts: try reply.attempts.map(Components.Schemas.AttemptReply.init),
-              maximum_claim_wait_seconds: reply.maximumClaimWait))))
+              maximum_claim_wait_seconds: reply.maximumClaimWait,
+              rosters: reply.roster.rosters.map(Base64EncodedData.init),
+              roster_version: Int64(clamping: reply.roster.rosterVersion),
+              roster_checkpoint: reply.roster.checkpoint.map(Base64EncodedData.init)))))
     }
   }
 

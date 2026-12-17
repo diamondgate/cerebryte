@@ -1,10 +1,13 @@
 import CerebryteAPI
 import CerebryteProtocol
 import CerebryteQueue
+import OpenAPIRuntime
 
 /// Why the API refused a request: the queue's reasons, plus what only the HTTP layer can tell.
 enum APIProblem: Error {
   case queue(QueueRejection)
+  /// A heartbeat refused after its signatures verified, with the rosters its reply would have carried.
+  case refusedHeartbeat(QueueRejection, RosterDelivery)
   /// A read with no session-authenticated peer.
   case sessionRequired
   case bodyTooLarge
@@ -18,7 +21,7 @@ enum APIProblem: Error {
 
   var reason: String {
     switch self {
-    case .queue(let rejection): rejection.reason
+    case .queue(let rejection), .refusedHeartbeat(let rejection, _): rejection.reason
     case .sessionRequired: "session_required"
     case .bodyTooLarge: "body_too_large"
     case .bodyUnreadable: "body_unreadable"
@@ -30,6 +33,7 @@ enum APIProblem: Error {
   /// The status codes of the spec's description.
   var status: Int {
     switch self {
+    case .refusedHeartbeat(let rejection, _): APIProblem.queue(rejection).status
     case .queue(.object(let rejection)): Self.status(of: rejection)
     case .queue(.roster(let rejection)): Self.status(of: rejection)
     case .queue(.checkpoint(let rejection)): Self.status(of: rejection)
@@ -97,9 +101,19 @@ enum APIProblem: Error {
   }
 
   var response: Components.Responses.Problem {
-    let detail: String? = if case .queue(let rejection) = self { rejection.detail } else { nil }
+    var body = Components.Schemas.Problem(reason: reason)
+    switch self {
+    case .queue(let rejection):
+      body.detail = rejection.detail
+    case .refusedHeartbeat(let rejection, let delivery):
+      body.detail = rejection.detail
+      body.rosters = delivery.rosters.map(Base64EncodedData.init)
+      body.roster_version = Int64(clamping: delivery.rosterVersion)
+      body.roster_checkpoint = delivery.checkpoint.map(Base64EncodedData.init)
+    default:
+      break
+    }
     return Components.Responses.Problem(
-      headers: .init(Retry_hyphen_After: status == 503 ? Self.retryAfter : nil),
-      body: .json(.init(reason: reason, detail: detail)))
+      headers: .init(Retry_hyphen_After: status == 503 ? Self.retryAfter : nil), body: .json(body))
   }
 }

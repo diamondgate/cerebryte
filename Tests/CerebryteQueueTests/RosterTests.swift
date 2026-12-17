@@ -290,3 +290,91 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(harness.alerts.everything.last == .rosterStale(ageSeconds: 86_401, boundSeconds: 86_400))
   #expect(harness.alerts.everything.count == 4)
 }
+
+// MARK: - Delivery with heartbeats
+
+@Test(.timeLimit(.minutes(1))) func aHeartbeatReplyCarriesTheRostersAfterTheNodesOwn() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 4)
+  try await publish(rosters, to: harness)
+  func delivered(at version: UInt64) async throws -> RosterDelivery {
+    try await harness.queue.heartbeat(try harness.fleet.heartbeat(rosterVersion: version)).roster
+  }
+  #expect(
+    try await delivered(at: 0)
+      == RosterDelivery(rosters: rosters.map(\.encoded), rosterVersion: 4, checkpoint: nil))
+  #expect(try await delivered(at: 2).rosters == rosters.suffix(2).map(\.encoded))
+  #expect(try await delivered(at: 4).rosters.isEmpty)
+  await expectRejection(.object(.rosterStale)) {
+    try await harness.queue.heartbeat(try harness.fleet.heartbeat(rosterVersion: 5))
+  }
+  let checkpoint = try harness.fleet.checkpoint(of: rosters[3])
+  _ = try await harness.queue.publishCheckpoint(checkpoint)
+  #expect(try await delivered(at: 4) == RosterDelivery(rosters: [], rosterVersion: 4, checkpoint: checkpoint))
+}
+
+/// A suspended, expired or no longer permitted node is told why, with the roster that says so; a heartbeat
+/// whose signatures do not verify is told nothing.
+@Test(.timeLimit(.minutes(1))) func onlyAnAuthenticatedRefusalCarriesRosters() async throws {
+  let harness = try Harness(published: false)
+  try await publish([harness.fleet.roster], to: harness)
+  let accepted = try harness.fleet.heartbeat()
+  _ = try await harness.queue.heartbeat(accepted)
+  let later = try harness.fleet.heartbeat(issuedAt: Fleet.start - 30)
+  let suspended = try suspending(Fleet.mac, after: harness.fleet.roster, in: harness)
+  let cases: [(QueueRejection, Data, [VerifiedRoster]?)] = [
+    (.object(.replayed), accepted, []),
+    (.staleHeartbeat, later, []),
+    (.object(.invalidSignature), try harness.fleet.heartbeat(signingKey: SoftwareCompositeSigningKey()), nil),
+    (
+      .object(.unknownSigner),
+      try harness.fleet.sign(
+        .heartbeat, body: Data("{}".utf8), by: "stranger", signingKey: SoftwareCompositeSigningKey()), nil
+    ),
+    (
+      .object(.wrongFleet),
+      try harness.fleet.sign(.heartbeat, body: Data("{}".utf8), by: Fleet.mac, fleetID: UUID()), nil
+    ),
+  ]
+  for (rejection, heartbeat, rosters) in cases {
+    await expectRejection(rejection) { try await harness.queue.heartbeat(heartbeat) }
+    #expect(
+      await harness.queue.delivery(forRefused: heartbeat, rejection)?.rosters
+        == rosters.map { $0.map(\.encoded) })
+  }
+  try await publish([suspended], to: harness)
+  let refused = try harness.fleet.heartbeat()
+  await expectRejection(.object(.signerNotActive)) { try await harness.queue.heartbeat(refused) }
+  #expect(
+    await harness.queue.delivery(forRefused: refused, .object(.signerNotActive))
+      == RosterDelivery(rosters: [suspended.encoded], rosterVersion: 2, checkpoint: nil))
+}
+
+@Test(.timeLimit(.minutes(1))) func anExpiredOrUngrantedNodeIsToldWithItsRoster() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 3) { version, document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.mac {
+      if version == 2 { document.identities[index].expires = Fleet.start - 1 }
+      if version == 3 {
+        document.identities[index].expires = nil
+        document.identities[index].bindings = []
+      }
+    }
+  }
+  try await publish(Array(rosters.prefix(2)), to: harness)
+  let expired = try harness.fleet.heartbeat()
+  await expectRejection(.object(.signerExpired)) { try await harness.queue.heartbeat(expired) }
+  #expect(
+    await harness.queue.delivery(forRefused: expired, .object(.signerExpired))?.rosters == [
+      rosters[1].encoded
+    ])
+  try await publish([rosters[2]], to: harness)
+  let ungranted = try harness.fleet.heartbeat(rosterVersion: 2)
+  do {
+    _ = try await harness.queue.heartbeat(ungranted)
+    Issue.record("an ungranted heartbeat was accepted")
+  } catch {
+    guard case .permissionDenied = error else { throw error }
+    #expect(await harness.queue.delivery(forRefused: ungranted, error)?.rosters == [rosters[2].encoded])
+  }
+}

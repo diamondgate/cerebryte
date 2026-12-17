@@ -315,6 +315,18 @@ paths:
         not run it) or `stop` (with a reason). A worker runs an attempt only once
         told `started`, here or by `startAttempt`. The attempt of an
         `outcome_unknown` job is never stopped.
+
+        The response also carries every roster newer than the version the
+        heartbeat's header names, exact signed bytes, oldest first, within a
+        1 MiB budget and always at least one when any is newer; the
+        coordinator's current roster version, so a node still behind after
+        applying them heartbeats again at once; and the newest checkpoint
+        naming the current roster, when one is held. A node with no roster
+        signs under version 0 and receives the chain from version 1. A
+        heartbeat refused after its signatures verified (`signer_not_active`,
+        `signer_expired`, a denied permission, `stale_heartbeat`, `replayed`)
+        carries the same in its `Problem`, so a suspended node learns of its
+        suspension; no other refusal carries them.
       x-cerebryte-authz:
         permission: node.heartbeat
         also_requires: [node.jobs.run]
@@ -522,6 +534,22 @@ components:
           description: Stable reason code, suitable as a metric label.
         detail:
           type: string
+        rosters:
+          type: array
+          description: |
+            Only on a heartbeat refused after its signatures verified: the
+            rosters newer than its header's, as `HeartbeatResponse.rosters`.
+          items:
+            type: string
+            contentEncoding: base64
+        roster_version:
+          type: integer
+          format: int64
+          description: With `rosters`, the coordinator's current roster version.
+        roster_checkpoint:
+          type: string
+          contentEncoding: base64
+          description: With `rosters`, the newest checkpoint naming the current roster, if held.
     Band:
       type: string
       enum: [urgent, interactive, ci, batch, background]
@@ -737,7 +765,7 @@ components:
           description: For `stop` with `cancelled`, the submitter-signed cancel for the worker to verify.
     HeartbeatResponse:
       type: object
-      required: [attempts, maximum_claim_wait_seconds]
+      required: [attempts, maximum_claim_wait_seconds, rosters, roster_version]
       properties:
         attempts:
           type: array
@@ -750,6 +778,25 @@ components:
           description: |
             The longest `wait_seconds` a claim may ask for now. A tuning can
             lower it; a claim above it is refused with 400 `invalid_body`.
+        rosters:
+          type: array
+          description: |
+            Exact signed rosters newer than the heartbeat header's roster
+            version, oldest first, within a 1 MiB budget; at least one when any
+            is newer. Empty when the node is up to date.
+          items:
+            type: string
+            contentEncoding: base64
+        roster_version:
+          type: integer
+          format: int64
+          description: The coordinator's current roster version.
+        roster_checkpoint:
+          type: string
+          contentEncoding: base64
+          description: |
+            The newest signed `roster-checkpoint` naming the current roster.
+            Absent when none is held.
     TuningBound:
       type: object
       required: [min, max]

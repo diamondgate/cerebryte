@@ -228,13 +228,14 @@ public struct Fleet: Sendable {
   public static let defaultCaps = CapacityCaps(
     memoryBytes: 64 << 30, cpuMillis: 16_000, gpus: 1, macosVMSlots: 2)
 
+  /// - Parameter rosterVersion: the roster the node holds; a reply carries every roster after it.
   public func heartbeat(
     by node: String = Fleet.mac, capacity: Capacity = Fleet.defaultCapacity, running: [AttemptReference] = [],
-    issuedAt: Int64? = nil
+    issuedAt: Int64? = nil, rosterVersion: UInt64 = 1, signingKey: SoftwareCompositeSigningKey? = nil
   ) throws -> Data {
     try sign(
       .heartbeat, body: encode(HeartbeatBody(capacity: capacity, running: running)), by: node,
-      issuedAt: issuedAt)
+      issuedAt: issuedAt, rosterVersion: rosterVersion, signingKey: signingKey)
   }
 
   public func result(

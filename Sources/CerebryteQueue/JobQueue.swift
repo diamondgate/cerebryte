@@ -694,7 +694,38 @@ public actor JobQueue {
     }
     guard let replies else { throw .object(.replayed) }
     wakeWaiters()
-    return HeartbeatReply(attempts: replies, maximumClaimWait: policy.maximumClaimWait)
+    return HeartbeatReply(
+      attempts: replies, maximumClaimWait: policy.maximumClaimWait,
+      roster: try delivery(after: request.object.header.rosterVersion))
+  }
+
+  /// The most raw roster bytes one heartbeat reply carries; at least one roster goes whatever its size.
+  static let rosterDeliveryBudget = 1 << 20
+
+  /// The rosters newer than `version`, the current version and the checkpoint, for a node signing under
+  /// `version`.
+  private func delivery(after version: UInt64) throws(QueueRejection) -> RosterDelivery {
+    guard let roster = gate.roster.current?.roster else { throw .rosterUnavailable }
+    return RosterDelivery(
+      rosters: try read {
+        try RosterStore.rosters(after: version, budget: Self.rosterDeliveryBudget, in: $0)
+      },
+      rosterVersion: roster.rosterVersion, checkpoint: checkpoint?.encoded)
+  }
+
+  /// For a heartbeat refused after its signatures verified, what its reply would have carried, so a suspended
+  /// or expired node learns why from a roster it can verify. Nil for every other refusal, which may answer
+  /// anyone.
+  public func delivery(forRefused heartbeat: Data, _ rejection: QueueRejection) -> RosterDelivery? {
+    switch rejection {
+    case .object(.signerNotActive), .object(.signerExpired), .object(.replayed), .permissionDenied,
+      .staleHeartbeat:
+      guard let header = try? SignedObject(parsing: heartbeat).header, header.objectType == .heartbeat
+      else { return nil }
+      return try? delivery(after: header.rosterVersion)
+    default:
+      return nil
+    }
   }
 
   /// A side-effects offer its node may have in hand: lapsed, or its node suspect. Until the node's next
