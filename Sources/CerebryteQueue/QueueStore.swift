@@ -518,27 +518,38 @@ extension Connection {
     }
   }
 
+  /// Records the settings in force and the roster's bounds they were computed under; nil bounds: the roster
+  /// has no scheduling object.
   func appendPolicyEvent(
     _ reason: PolicyEventReason, setting change: (name: String, from: String, to: String)? = nil,
-    rosterVersion: UInt64, tuningHash: Data?, effective: SchedulingSettings, at now: Int64
+    rosterVersion: UInt64, tuningHash: Data?, effective: SchedulingSettings, bounds: SchedulingBounds?,
+    at now: Int64
   ) throws {
     try run(
       """
       INSERT INTO scheduling_policy_events
-        (at, reason, roster_version, tuning_hash, setting, old_value, new_value, effective)
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        (at, reason, roster_version, tuning_hash, setting, old_value, new_value, effective, bounds)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
       """,
       .integer(now), .text(reason.rawValue), .integer(Int64(clamping: rosterVersion)),
       tuningHash.map { .blob($0) } ?? .null, change.map { .text($0.name) } ?? .null,
       change.map { .text($0.from) } ?? .null, change.map { .text($0.to) } ?? .null,
-      .text(String(decoding: try Self.canonical.encode(effective), as: UTF8.self)))
+      .text(try Self.canonicalText(effective)), try bounds.map { .text(try Self.canonicalText($0)) } ?? .null)
   }
 
-  /// The settings in force after the last policy event, if any.
-  func lastEffectiveSettings() throws -> SchedulingSettings? {
-    try row("SELECT effective FROM scheduling_policy_events ORDER BY sequence DESC LIMIT 1") { row in
-      try JSONDecoder().decode(SchedulingSettings.self, from: Data(try row.text(0).utf8))
+  /// The settings in force after the last policy event and the bounds they were computed under, if any.
+  func lastPolicy() throws -> (effective: SchedulingSettings, bounds: SchedulingBounds?)? {
+    try row("SELECT effective, bounds FROM scheduling_policy_events ORDER BY sequence DESC LIMIT 1") { row in
+      let decoder = JSONDecoder()
+      return (
+        try decoder.decode(SchedulingSettings.self, from: Data(try row.text(0).utf8)),
+        try row.optionalText(1).map { try decoder.decode(SchedulingBounds.self, from: Data($0.utf8)) }
+      )
     }
+  }
+
+  private static func canonicalText(_ value: some Encodable) throws -> String {
+    String(decoding: try canonical.encode(value), as: UTF8.self)
   }
 
   private static var canonical: JSONEncoder {

@@ -209,14 +209,16 @@ public enum CoordinatorDatabase {
           sequence       INTEGER PRIMARY KEY CHECK (sequence > 0),
           at             INTEGER NOT NULL,
           reason         TEXT    NOT NULL
-            CHECK (reason IN ('tuning_applied', 'bounds_clamped', 'tuning_pinned_by_roster')),
+            CHECK (reason IN ('baseline', 'tuning_applied', 'bounds_clamped', 'bounds_widened',
+                              'tuning_pinned_by_roster', 'engine_default_changed')),
           roster_version INTEGER NOT NULL CHECK (roster_version >= 0),
           tuning_hash    BLOB    CHECK (tuning_hash IS NULL OR length(tuning_hash) = 32),
           setting        TEXT,
           old_value      TEXT,
           new_value      TEXT,
           effective      TEXT    NOT NULL,
-          CHECK ((reason = 'tuning_applied') = (setting IS NULL)),
+          bounds         TEXT,
+          CHECK ((reason IN ('baseline', 'tuning_applied')) = (setting IS NULL)),
           CHECK (reason <> 'tuning_applied' OR tuning_hash IS NOT NULL),
           CHECK ((setting IS NULL) = (old_value IS NULL) AND (setting IS NULL) = (new_value IS NULL))
         ) STRICT;

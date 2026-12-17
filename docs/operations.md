@@ -44,7 +44,7 @@ Never edit the database directly; every change goes through the API, which logs 
 
 The queue's limits and timings can be tuned within the scheduling bounds in the roster ([job queue](spec/job-queue.md#tunable-values)). To allow tuning, add bounds for the settings you want tunable at the vault console; a setting without bounds stays at its default. Tune from an operator device with `PUT /scheduling/tuning`, signed with its presence key; read the bounds, the current tuning and the values in force with `GET /scheduling/tuning`. Each tuning replaces the whole previous one, so start from the values the read returns.
 
-The coordinator keeps every tuning it applied and a policy event for every change to the values in force, both append-only. When a new roster narrows the bounds, the coordinator keeps the tuning, clamps each value into the new bounds and logs a warning for each setting it moves (`bounds_clamped`, or `tuning_pinned_by_roster` for a setting no longer bounded), with the old and new values and the roster version. If the bounds leave the node liveness thresholds without a valid pair, the coordinator moves them: with both bounded, to the nearest valid pair within the bounds, logged like any other moved setting; with only one bounded, to the engine defaults, with a warning of its own. To control both thresholds, bound both.
+The coordinator keeps every tuning it applied and a policy event for every change to the values in force, both append-only. When a new roster changes the bounds, the coordinator keeps the tuning, clamps each value into the new bounds and logs a warning for each setting it moves, naming the cause: `bounds_clamped` when narrower bounds pulled it, `bounds_widened` when wider bounds let it move back toward its tuned value or default, and `tuning_pinned_by_roster` for a setting the roster no longer bounds. After an upgrade, a setting moved by a changed engine default is logged as `engine_default_changed`. Each warning carries the setting, the old and new values and the roster version. The first time a coordinator computes the policy on a database, it records the values in force as a `baseline` policy event, without a warning. If the bounds leave the node liveness thresholds without a valid pair, the coordinator moves them: with both bounded, to the nearest valid pair within the bounds, logged like any other moved setting; with only one bounded, to the engine defaults, with a warning of its own. To control both thresholds, bound both.
 
 ### Snapshots
 
@@ -108,12 +108,12 @@ Core alerts decided so far:
 - disk space on log stores and partitions,
 - lost node, outcome-unknown job, frequent retries in a class,
 - a node reporting a result for an attempt it was never told to start,
-- a new roster moving a scheduling setting in force, or bounding one node liveness threshold so that the pair falls back to the engine defaults,
+- a new roster or engine default moving a scheduling setting in force, or a roster bounding one node liveness threshold so that the pair falls back to the engine defaults,
 - secret age past the per-tier maximum.
 
 The coordinator's decision log is the history of each job: every state change, and every attempt the coordinator fenced, with its time, node, attempt and a stable reason ([job queue](spec/job-queue.md#transitions)). The reasons are the planned labels for queue metrics.
 
-The coordinator logs each queue alert as a warning, with its details as metadata, until the alert webhook exists. Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
+Until the alert webhook exists, the coordinator logs every queue alert as a warning, with its details as metadata: a node reporting a result for an attempt it was never told to start, a moved scheduling setting and liveness thresholds at the engine defaults alike. Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
 
 ## Environment hardening
 

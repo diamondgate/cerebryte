@@ -74,3 +74,23 @@ private final class CapturedLog: LogHandler, @unchecked Sendable {
     ])
   #expect(entries.last?.2 == ["roster_version": "4"])
 }
+
+@Test(.timeLimit(.minutes(1))) func aMovedSettingsAlertNamesItsCause() throws {
+  let captured = CapturedLog()
+  let log = CoordinatorServer.alertLogger(Logger(label: "test") { _ in captured })
+  let reasons: [SettingMoveReason] = [
+    .boundsClamped, .boundsWidened, .tuningPinnedByRoster, .engineDefaultChanged,
+  ]
+  for reason in reasons {
+    log(
+      .schedulingSettingChanged(
+        reason: reason, setting: "queued_limit", from: "20", to: "40", rosterVersion: 3))
+  }
+  #expect(
+    captured.all.map(\.1) == [
+      "a new roster's narrower scheduling bounds moved a setting in force",
+      "a new roster's wider scheduling bounds let a setting in force move back toward its tuned value or default",
+      "a new roster no longer bounds a scheduling setting, so it is back at its default",
+      "a new engine default moved a scheduling setting in force",
+    ])
+}

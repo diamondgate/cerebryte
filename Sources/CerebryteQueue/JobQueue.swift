@@ -886,7 +886,7 @@ public actor JobQueue {
         rosterVersion: roster.rosterVersion)
       try connection.appendPolicyEvent(
         .tuningApplied, rosterVersion: roster.rosterVersion, tuningHash: tuning.contentHash,
-        effective: computed.settings, at: tuning.appliedAt)
+        effective: computed.settings, bounds: bounds, at: tuning.appliedAt)
       return true
     }
     guard applied != nil else { return try repeatedTuning(request, under: roster) }
@@ -923,9 +923,10 @@ public actor JobQueue {
   }
 
   /// Recomputes the policy in force when the roster has changed since it was last computed. Each setting that
-  /// moves is logged as a policy event, all in one transaction, then raised as an alert; a failure leaves the
-  /// policy as it was, to be recomputed by the next request. Returns the roster the policy is in force under, or
-  /// nil when none is loaded, and the policy stays as it was.
+  /// moves is logged as a policy event with its cause, all in one transaction, then raised as an alert; the
+  /// first policy on a database is logged as a baseline. A failure leaves the policy as it was, to be
+  /// recomputed by the next request. Returns the roster the policy is in force under, or nil when none is
+  /// loaded, and the policy stays as it was.
   @discardableResult
   private func refreshPolicy() throws(QueueRejection) -> VerifiedRoster? {
     guard let roster = gate.roster.current?.roster else { return nil }
@@ -938,16 +939,29 @@ public actor JobQueue {
       let computed = QueuePolicy.effective(defaults: defaults, bounds: bounds, tuning: head?.settings)
       let after = computed.policy.settings
       var raised: [QueueAlert] = []
-      for change in Self.changes(from: try connection.lastEffectiveSettings() ?? defaults.settings, to: after)
-      {
-        let reason: PolicyEventReason = change.bounded(bounds) ? .boundsClamped : .tuningPinnedByRoster
+      func log(_ reason: PolicyEventReason, _ change: SettingChange? = nil) throws {
         try connection.appendPolicyEvent(
-          reason, setting: (change.setting, change.from, change.to), rosterVersion: version,
-          tuningHash: head?.applied.contentHash, effective: after, at: now)
-        raised.append(
-          .schedulingSettingChanged(
-            reason: reason, setting: change.setting, from: change.from, to: change.to, rosterVersion: version)
-        )
+          reason, setting: change.map { ($0.setting, $0.from, $0.to) }, rosterVersion: version,
+          tuningHash: head?.applied.contentHash, effective: after, bounds: bounds, at: now)
+      }
+      if let previous = try connection.lastPolicy() {
+        // The tuning is the same on both sides, since applying one logs its own event, so only the defaults
+        // and the bounds can have moved a setting; this policy, under the old bounds, separates the two.
+        let underOldBounds = QueuePolicy.effective(
+          defaults: defaults, bounds: previous.bounds, tuning: head?.settings
+        ).policy.settings
+        for change in Self.changes(
+          from: previous.effective, to: after, underOldBounds: underOldBounds, tuning: head?.settings,
+          defaults: defaults.settings, oldBounds: previous.bounds, bounds: bounds)
+        {
+          try log(PolicyEventReason(change.reason), change)
+          raised.append(
+            .schedulingSettingChanged(
+              reason: change.reason, setting: change.setting, from: change.from, to: change.to,
+              rosterVersion: version))
+        }
+      } else {
+        try log(.baseline)
       }
       if computed.livenessFallback == .engineDefaults {
         raised.append(.livenessThresholdsAtEngineDefaults(rosterVersion: version))
@@ -965,27 +979,51 @@ public actor JobQueue {
     let setting: String
     let from: String
     let to: String
-    let bounded: (SchedulingBounds?) -> Bool
+    let reason: SettingMoveReason
   }
 
-  private static func changes(from before: SchedulingSettings, to after: SchedulingSettings)
-    -> [SettingChange]
-  {
-    var changes: [SettingChange] = []
-    for setting in QueuePolicy.settings where before[keyPath: setting.tuned] != after[keyPath: setting.tuned]
-    {
-      changes.append(
-        SettingChange(
-          setting: setting.wireName, from: wire(before[keyPath: setting.tuned]),
-          to: wire(after[keyPath: setting.tuned]), bounded: { $0?[keyPath: setting.bound] != nil }))
+  /// Each setting that moved from `before` to `after`, and why: `engine_default_changed` if the defaults alone
+  /// give its new value (`underOldBounds`); otherwise the bounds moved it, `tuning_pinned_by_roster` if they no
+  /// longer bound it, `bounds_widened` if it is now nearer the value it would have without bounds (the tuned
+  /// value, or the default), and `bounds_clamped` if not.
+  private static func changes(
+    from before: SchedulingSettings, to after: SchedulingSettings, underOldBounds: SchedulingSettings,
+    tuning: SchedulingSettings?, defaults: SchedulingSettings, oldBounds: SchedulingBounds?,
+    bounds: SchedulingBounds?
+  ) -> [SettingChange] {
+    func change(
+      _ name: String, _ values: (SchedulingSettings) -> [Int64]?, _ wire: ([Int64]?) -> String,
+      boundRemoved: Bool
+    ) -> SettingChange? {
+      guard values(before) != values(after) else { return nil }
+      let reason: SettingMoveReason
+      if values(after) == values(underOldBounds) {
+        reason = .engineDefaultChanged
+      } else if boundRemoved {
+        reason = .tuningPinnedByRoster
+      } else {
+        let wanted = tuning.flatMap(values) ?? values(defaults) ?? []
+        reason =
+          distance(values(after) ?? [], from: wanted) < distance(values(underOldBounds) ?? [], from: wanted)
+          ? .boundsWidened : .boundsClamped
+      }
+      return SettingChange(setting: name, from: wire(values(before)), to: wire(values(after)), reason: reason)
     }
-    if before.retryBackoffSeconds != after.retryBackoffSeconds {
-      changes.append(
-        SettingChange(
-          setting: QueuePolicy.retryBackoffWireName, from: wire(before.retryBackoffSeconds),
-          to: wire(after.retryBackoffSeconds), bounded: { $0?.retryBackoffSeconds != nil }))
+    let single = QueuePolicy.settings.compactMap { setting in
+      change(
+        setting.wireName, { $0[keyPath: setting.tuned].map { [$0] } }, { wire($0?.first) },
+        boundRemoved: oldBounds?[keyPath: setting.bound] != nil && bounds?[keyPath: setting.bound] == nil)
     }
-    return changes
+    let retry = change(
+      QueuePolicy.retryBackoffWireName, \.retryBackoffSeconds, wire,
+      boundRemoved: oldBounds?.retryBackoffSeconds != nil && bounds?.retryBackoffSeconds == nil)
+    return single + (retry.map { [$0] } ?? [])
+  }
+
+  /// How far `values` is from `target`: first in the number of values (retry steps), then in their sum of
+  /// differences.
+  private static func distance(_ values: [Int64], from target: [Int64]) -> (Int, Int64) {
+    (abs(values.count - target.count), zip(values, target).reduce(0) { $0 + abs($1.0 - $1.1) })
   }
 
   private static func wire(_ value: Int64?) -> String { value.map(String.init) ?? "null" }

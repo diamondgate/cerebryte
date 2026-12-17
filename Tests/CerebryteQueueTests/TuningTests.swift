@@ -63,7 +63,7 @@ private func grant(_ permission: String, _ condition: GrantCondition = .none) ->
   _ = try await harness.submit()
   let offer = try await harness.offer()
   #expect(offer.offerExpiresAt == Fleet.start + 90)
-  #expect(try harness.policyEvents() == [["tuning_applied", nil, nil, nil]])
+  #expect(try harness.policyEvents() == [["baseline", nil, nil, nil], ["tuning_applied", nil, nil, nil]])
   #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 1)
 }
 
@@ -322,6 +322,27 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   }
 }
 
+@Test(.timeLimit(.minutes(1))) func aPolicyEventNamesASettingExactlyWhenItMovedOne() throws {
+  let harness = try Harness()
+  func insert(_ reason: String, setting: String?) throws {
+    try harness.database.withConnection { connection in
+      try connection.run(
+        """
+        INSERT INTO scheduling_policy_events
+          (at, reason, roster_version, tuning_hash, setting, old_value, new_value, effective)
+        VALUES (1, ?1, 1, NULL, ?2, ?2, ?2, '{}')
+        """, [.text(reason), setting.map { .text($0) } ?? .null])
+    }
+  }
+  #expect(throws: (any Error).self) { try insert("baseline", setting: "queued_limit") }
+  #expect(throws: (any Error).self) { try insert("bounds_widened", setting: nil) }
+  #expect(throws: (any Error).self) { try insert("engine_default_changed", setting: nil) }
+  #expect(throws: (any Error).self) { try insert("bounds_moved", setting: "queued_limit") }
+  try insert("baseline", setting: nil)
+  try insert("bounds_widened", setting: "queued_limit")
+  try insert("engine_default_changed", setting: "queued_limit")
+}
+
 @Test(.timeLimit(.minutes(1))) func theTuningOutlivesARestartOfTheCoordinator() async throws {
   let harness = try Harness()
   try harness.bound()
@@ -331,7 +352,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   #expect(try await restarted.schedulingState(for: Fleet.laptop) == applied)
   #expect(restarted.policy.offerTimeout == 90)
   // Nothing moved, so nothing more is logged.
-  #expect(try harness.policyEvents().count == 1)
+  #expect(try harness.policyEvents().count == 2)
 }
 
 // MARK: - The roster changes under the tuning
@@ -351,7 +372,8 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   #expect(harness.queue.policy.queuedLimit == 40)
   #expect(
     try harness.policyEvents() == [
-      ["tuning_applied", nil, nil, nil], ["bounds_clamped", "offer_timeout_seconds", "90", "45"],
+      ["baseline", nil, nil, nil], ["tuning_applied", nil, nil, nil],
+      ["bounds_clamped", "offer_timeout_seconds", "90", "45"],
     ])
   #expect(
     harness.alerts.all == [
@@ -365,7 +387,11 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   try harness.bound()
   _ = try await harness.submit()
   #expect(harness.queue.policy.offerTimeout == 90)
-  #expect(try harness.policyEvents().last == ["bounds_clamped", "offer_timeout_seconds", "45", "90"])
+  #expect(try harness.policyEvents().last == ["bounds_widened", "offer_timeout_seconds", "45", "90"])
+  #expect(
+    harness.alerts.all.last
+      == .schedulingSettingChanged(
+        reason: .boundsWidened, setting: "offer_timeout_seconds", from: "45", to: "90", rosterVersion: 2))
 }
 
 @Test(.timeLimit(.minutes(1))) func aRosterThatRemovesABoundPinsTheSettingToItsDefault() async throws {
@@ -391,7 +417,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   try await harness.queue.sweep()
   #expect(harness.queue.policy.nodeLostAfter == 180)
   #expect(harness.alerts.all == [.livenessThresholdsAtEngineDefaults(rosterVersion: 2)])
-  #expect(try harness.policyEvents() == [])
+  #expect(try harness.policyEvents() == [["baseline", nil, nil, nil]])
 }
 
 @Test(.timeLimit(.minutes(1))) func aRosterBoundingBothLivenessThresholdsGetsAValidPairWithinThem()
@@ -410,10 +436,79 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 @Test(.timeLimit(.minutes(1))) func aDefaultOutsideNewBoundsIsClampedIntoThemAndLogged() async throws {
   let harness = try Harness()
+  try await harness.queue.sweep()
   try harness.bound(SchedulingBounds(queuedLimit: TuningBound(min: 40, max: 50)))
   _ = try await harness.submit()
   #expect(harness.queue.policy.queuedLimit == 40)
-  #expect(try harness.policyEvents() == [["bounds_clamped", "queued_limit", "20", "40"]])
+  #expect(
+    try harness.policyEvents() == [
+      ["baseline", nil, nil, nil], ["bounds_clamped", "queued_limit", "20", "40"],
+    ])
+}
+
+// MARK: - What moved a setting
+
+/// The first time the coordinator computes the policy on a database, there is nothing to compare it with: it
+/// records the values in force and the bounds as a baseline, and raises nothing.
+@Test(.timeLimit(.minutes(1))) func theFirstPolicyOnADatabaseIsRecordedAsABaseline() async throws {
+  let harness = try Harness()
+  try harness.bound(SchedulingBounds(queuedLimit: TuningBound(min: 40, max: 50)))
+  try await harness.queue.sweep()
+  #expect(harness.queue.policy.queuedLimit == 40)
+  #expect(try harness.policyEvents() == [["baseline", nil, nil, nil]])
+  #expect(harness.alerts.all.isEmpty)
+  let recorded = try harness.database.withConnection { connection in
+    try connection.rows("SELECT effective, bounds FROM scheduling_policy_events") { row in
+      [try row.text(0), try row.optionalText(1)]
+    }
+  }
+  #expect(recorded.count == 1)
+  #expect(recorded.first?.first??.contains(#""queued_limit":40"#) == true)
+  #expect(recorded.first?.last == #"{"queued_limit":{"max":50,"min":40}}"#)
+}
+
+/// A new engine with other defaults, under the same roster, logs each setting the defaults moved, bounded or
+/// not, as `engine_default_changed`.
+@Test(.timeLimit(.minutes(1))) func aSettingMovedByANewEngineDefaultIsLoggedAsSuch() async throws {
+  let harness = try Harness()
+  try harness.bound(SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 30, max: 300)))
+  try await harness.queue.sweep()
+  var tuning = QueuePolicy.Tuning()
+  tuning.offerTimeout = 70
+  tuning.liveAttemptLimit = 3
+  let restarted = JobQueue(
+    database: harness.database, roster: harness.roster, clock: harness.clock, sleeper: ManualSleepClock(),
+    policy: try QueuePolicy(tuning), alerts: harness.alerts.record)
+  try await restarted.sweep()
+  #expect(
+    try harness.policyEvents() == [
+      ["baseline", nil, nil, nil], ["engine_default_changed", "offer_timeout_seconds", "60", "70"],
+      ["engine_default_changed", "live_attempt_limit", "2", "3"],
+    ])
+  #expect(
+    harness.alerts.all.first
+      == .schedulingSettingChanged(
+        reason: .engineDefaultChanged, setting: "offer_timeout_seconds", from: "60", to: "70",
+        rosterVersion: 2))
+}
+
+/// A setting that a new default and a narrower bound move together is logged as clamped: the bound is why it
+/// is not at the new default.
+@Test(.timeLimit(.minutes(1))) func aNewDefaultClampedByANarrowerBoundIsLoggedAsClamped() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  try await harness.queue.sweep()
+  var narrower = Fleet.schedulingBounds
+  narrower.offerTimeoutSeconds = TuningBound(min: 30, max: 65)
+  try harness.bound(narrower)
+  var tuning = QueuePolicy.Tuning()
+  tuning.offerTimeout = 70
+  let restarted = JobQueue(
+    database: harness.database, roster: harness.roster, clock: harness.clock, sleeper: ManualSleepClock(),
+    policy: try QueuePolicy(tuning), alerts: harness.alerts.record)
+  try await restarted.sweep()
+  #expect(restarted.policy.offerTimeout == 65)
+  #expect(try harness.policyEvents().last == ["bounds_clamped", "offer_timeout_seconds", "60", "65"])
 }
 
 // MARK: - When a change takes effect
