@@ -867,7 +867,10 @@ public actor JobQueue {
   public nonisolated func publishRoster(_ encoded: Data) async throws(QueueRejection) -> RosterPublication {
     if try isStoredRoster(encoded) { return RosterPublication(state: try await rosterState(), adopted: nil) }
     let head = gate.roster.current?.roster
-    return try await adopt(try checkRoster(encoded, after: head), encoded: encoded, checkedAgainst: head)
+    guard let checked = try checkRoster(encoded, after: head) else {
+      return RosterPublication(state: try await rosterState(), adopted: nil)
+    }
+    return try await adopt(checked, encoded: encoded, checkedAgainst: head)
   }
 
   /// Keeps a signed `roster-checkpoint` of the current roster if it is the newest, or answers the stored one
@@ -891,8 +894,10 @@ public actor JobQueue {
     let current = gate.roster.current?.roster
     if current?.contentHash != head?.contentHash {
       // Another roster was adopted meanwhile: the same bytes are a repeat; anything else is checked again.
-      if try isStoredRoster(encoded) { return RosterPublication(state: try rosterState(), adopted: nil) }
-      checked = try checkRoster(encoded, after: current)
+      guard !(try isStoredRoster(encoded)), let rechecked = try checkRoster(encoded, after: current) else {
+        return RosterPublication(state: try rosterState(), adopted: nil)
+      }
+      checked = rechecked
     }
     let now = self.now
     let roster = try write { connection in
@@ -960,13 +965,16 @@ public actor JobQueue {
     }
   }
 
-  /// Every check of a published roster as the successor of `head`; a refusal is raised before it is thrown.
+  /// Every check of a published roster as the successor of `head`; nil when the same bytes are stored by now. A
+  /// refusal is raised before it is thrown.
   private nonisolated func checkRoster(
     _ encoded: Data, after head: VerifiedRoster?
-  ) throws(QueueRejection) -> CheckedRoster {
+  ) throws(QueueRejection) -> CheckedRoster? {
     do {
       return try rosters.check(encoded, after: head)
     } catch {
+      // A concurrent publication of the same bytes adopted it after this one found it not stored: a repeat.
+      if error == .object(.replayed), (try? isStoredRoster(encoded)) == true { return nil }
       // A roster naming a version the coordinator lacks was published out of order: the publisher holds the
       // versions before it (docs/spec/job-queue.md, "Rosters").
       let refusal: RosterRejection = error == .object(.rosterStale) ? .notBasedOnCurrentRoster : error
