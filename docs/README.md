@@ -2,7 +2,7 @@
 
 These documents describe the design of the Cerebryte engine: a dispatch front-end and orchestration engine for a small fleet of Apple silicon Macs.
 
-**Status: designed; implementation at M0.** Implemented so far: signed objects; roster verification, storage, catch-up and checkpoints; and the coordinator's job queue and API, which stores published rosters and delivers them with heartbeats (spec in `Sources/CerebryteAPI/openapi.yaml`). Each page's status line says what of it is implemented; the rest describes decided design, not shipped behaviour. Numeric defaults are starting values to be tuned with real runtime data, and items still undecided are listed in an "Open questions" section in the relevant document.
+**Status: designed; implementation at M0.** Implemented so far: signed objects; roster verification, storage, catch-up and checkpoints; the coordinator's job queue and API, which stores published rosters and delivers them with heartbeats (spec in `Sources/CerebryteAPI/openapi.yaml`); and the worker agent, which heartbeats, claims, verifies and runs diagnostic jobs, reaching a coordinator on its own Mac over loopback ([worker.md](spec/worker.md)). Each page's status line says what of it is implemented; the rest describes decided design, not shipped behaviour. Numeric defaults are starting values to be tuned with real runtime data, and items still undecided are listed in an "Open questions" section in the relevant document.
 
 ## Reading order
 

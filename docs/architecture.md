@@ -1,6 +1,6 @@
 # Architecture
 
-Status: designed; partly implemented at M0: signed objects, rosters (verification, storage, catch-up and checkpoints), and the coordinator's job queue and API. See each page's status line.
+Status: designed; partly implemented at M0: signed objects, rosters (verification, storage, catch-up and checkpoints), the coordinator's job queue and API, and the worker agent, which runs diagnostic jobs for a coordinator on its own Mac. See each page's status line.
 
 ## Goals
 
