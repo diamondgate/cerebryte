@@ -198,7 +198,7 @@ The worker logs with a stable token as each line's message:
 | `roster_adopted` | info | `version`, `epoch`, `content_hash`, `source` (`heartbeat`), `development` |
 | `roster_delivery_refused`, `roster_checkpoint_delivery_refused` | info | `reason`, `source`; a roster or checkpoint from a reply that is refused before its signatures verified, or is a copy, so it is no alert |
 | `roster_store_unavailable` | warning | `source`; the worker tries again with the next reply |
-| `heartbeat_refused`, `claim_refused` | warning | `reason` |
+| `heartbeat_refused`, `claim_refused` | warning | `reason`. A heartbeat refused as `stale_epoch` while the worker holds no roster yet is logged at info: a new worker's first heartbeat always is, and it catches up from the rosters the refusal carries |
 | `request_resent_roster_changed` | info | `object_type`; a request sent again as the same bytes after a `roster_changed` refusal, counted, no alert |
 | `coordinator_reachable` | info | `unanswered_seconds`; the first accepted heartbeat after `coordinator_unreachable` |
 | `coordinator_request_failed` | warning, then debug | `error`; a request that got no answer, sent again after a back-off. The first since the coordinator last answered is a warning; the rest are debug until it answers again |

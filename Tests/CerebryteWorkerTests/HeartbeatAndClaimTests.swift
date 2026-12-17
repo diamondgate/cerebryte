@@ -8,7 +8,7 @@ import Testing
 @testable import CerebryteWorker
 
 /// A worker with no roster signs under version 0 and epoch 0; the refusal carries the chain, and the worker signs
-/// again at once under what it adopted.
+/// again at once under what it adopted. Every fresh worker starts this way, so the refusal is logged at info.
 @Test(.timeLimit(.minutes(1))) func aWorkerWithNoRosterCatchesUpFromAStaleEpochRefusal() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
@@ -23,6 +23,17 @@ import Testing
   second.answer(.heartbeat(try setup.reply()))
   try await value(of: round)
   #expect(await engine.heldRosterVersion == 1)
+  #expect(setup.log.entries("heartbeat_refused").map(\.level) == [.info])
+}
+
+/// A worker that holds a roster and is refused as `stale_epoch` has fallen behind: a warning.
+@Test(.timeLimit(.minutes(1))) func aStaleEpochRefusalWithARosterHeldIsAWarning() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.next().answer(.refused(CoordinatorProblem(status: 403, reason: "stale_epoch")))
+  try await value(of: round)
+  #expect(setup.log.entries("heartbeat_refused").map(\.level) == [.warning])
 }
 
 /// A reply that leaves the worker behind the coordinator's roster is followed at once by another heartbeat.

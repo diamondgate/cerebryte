@@ -401,6 +401,8 @@ public actor WorkerEngine {
         backoff = Backoff()
       case .refused(let problem):
         _ = suspectClockSkew(problem)
+        // A worker with no roster yet signs under epoch 0, which is always stale: expected, not a warning.
+        let bootstrapping = roster.held == nil && problem.reason == "stale_epoch"
         let moved = problem.rosters.map { roster.receive($0) } ?? false
         if problem.isRosterChanged {
           countResend(of: .heartbeat)
@@ -411,7 +413,9 @@ public actor WorkerEngine {
             for: backoff.next(retryAfterSeconds: honouredRetryAfter(problem), random: environment.random))
           continue
         }
-        environment.logger.warning("heartbeat_refused", metadata: ["reason": "\(problem.reason)"])
+        environment.logger.log(
+          level: bootstrapping ? .info : .warning, "heartbeat_refused",
+          metadata: ["reason": "\(problem.reason)"])
         guard moved else { return }
         backoff = Backoff()
       case .unreachable, .offer, .noOffer, .accepted:
