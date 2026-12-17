@@ -20,6 +20,7 @@ import Testing
     SignedObjectRejection.rosterStale.rawValue, SignedObjectRejection.replayed.rawValue,
     RosterRejection.notBasedOnCurrentRoster.reason, RosterRejection.versionNotIncreasing.reason,
     RosterRejection.chainBroken.reason, RosterRejection.noActiveConsole.reason,
+    RosterRejection.issuedBeforePredecessor.reason,
   ]
   #expect(chainOutcomes.subtracting(expected).isEmpty, "no vector for \(chainOutcomes.subtracting(expected))")
   let cases = try RosterChainVectorFile.load().cases
@@ -36,7 +37,22 @@ import Testing
   .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writeRosterChainVectors() throws {
-  try writeVectors(try RosterChainVectorGenerator().file(), to: RosterChainVectorFile.url)
+  // Two parts, each kept while its cases are unchanged: the cases under the file's anchor, and those added
+  // later with their own, so adding a case never re-signs the others.
+  let existing = try? RosterChainVectorFile.load()
+  let shared = try kept(existing?.part(anchored: false), else: try RosterChainVectorGenerator().file())
+  let anchored = try kept(
+    existing?.part(anchored: true), else: try RosterChainVectorGenerator().anchoredFile())
+  try write(try shared.merged(with: anchored), to: RosterChainVectorFile.url)
+}
+
+@Test(.timeLimit(.minutes(1))) func rosterChainVectorCasesWithTheirOwnAnchorShareNoObjects() throws {
+  let file = try RosterChainVectorFile.load()
+  let shared = file.part(anchored: false)
+  let anchored = file.part(anchored: true)
+  #expect(!anchored.cases.isEmpty)
+  #expect(Set(shared.objects.keys).isDisjoint(with: anchored.objects.keys))
+  #expect(Set(shared.objects.keys).union(anchored.objects.keys) == Set(file.objects.keys))
 }
 
 // MARK: - File format
@@ -56,19 +72,39 @@ struct RosterChainVectorFile: VectorDocument {
     copy.verifier.genesisAnchor.vaultNodeKey = ""
     copy.verifier.genesisAnchor.consolePresenceKey = ""
     copy.verifier.developmentKey = ""
+    for index in copy.cases.indices {
+      copy.cases[index].genesisAnchor?.vaultNodeKey = ""
+      copy.cases[index].genesisAnchor?.consolePresenceKey = ""
+    }
+    return copy
+  }
+
+  /// The cases verified against an anchor of their own, or against the file's, with the objects they name.
+  func part(anchored: Bool) -> RosterChainVectorFile {
+    var copy = self
+    copy.cases = cases.filter { ($0.genesisAnchor != nil) == anchored }
+    let named = Set(copy.cases.flatMap { $0.steps.map(\.object) })
+    copy.objects = objects.filter { named.contains($0.key) }
+    return copy
+  }
+
+  /// This file with `other`'s cases after its own, and both sets of objects.
+  func merged(with other: RosterChainVectorFile) throws -> RosterChainVectorFile {
+    var copy = self
+    copy.cases += other.cases
+    try copy.objects.merge(other.objects) { _, _ in throw VectorError(description: "object named twice") }
     return copy
   }
 
   func mismatches() throws -> [String] {
     let settings = verifier
-    let anchor = GenesisAnchor(
-      vaultNode: settings.genesisAnchor.vaultNode,
-      vaultNodeKey: try publicKey(base64: settings.genesisAnchor.vaultNodeKey),
-      console: settings.genesisAnchor.console,
-      consolePresenceKey: try publicKey(base64: settings.genesisAnchor.consolePresenceKey))
     let developmentKey = try publicKey(base64: settings.developmentKey)
     var found: [String] = []
     for vectorCase in cases {
+      let caseAnchor = vectorCase.genesisAnchor ?? settings.genesisAnchor
+      let anchor = GenesisAnchor(
+        vaultNode: caseAnchor.vaultNode, vaultNodeKey: try publicKey(base64: caseAnchor.vaultNodeKey),
+        console: caseAnchor.console, consolePresenceKey: try publicKey(base64: caseAnchor.consolePresenceKey))
       let clock = ManualClock(0)
       let rosterVerifier = RosterVerifier(
         fleetID: settings.fleetID, audiences: Set(settings.audiences),
@@ -125,6 +161,73 @@ struct RosterChainVectorGenerator {
   let start = Fixture.now
 
   init() throws { fleet = try RosterFixture() }
+
+  /// The cases added after the file's anchor was fixed, each verified against this generator's own anchor.
+  func anchoredFile() throws -> RosterChainVectorFile {
+    var file = try file()
+    let objects = VectorObjects()
+    file.cases = try anchoredCases(objects).map { vectorCase in
+      var vectorCase = vectorCase
+      vectorCase.genesisAnchor = file.verifier.genesisAnchor
+      return vectorCase
+    }
+    file.objects = objects.byName
+    return file
+  }
+
+  private func anchoredCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    let now = start + 700
+    let secondVaultNode = try SoftwareCompositeSigningKey()
+    let byVaultNode2: [ObjectSigner] = [
+      .identity(.rosterKey("vault-2"), secondVaultNode),
+      .presence(.rosterKey("console-1"), fleet.consolePresence),
+    ]
+    let genesis = try signed(document(version: 1, after: nil), after: nil, issuedAt: start)
+    let second = try signed(
+      document(version: 2, after: genesis) { document in
+        document.identities.append(
+          try! RosterChainVectorGenerator.vaultNode(
+            "vault-2", key: secondVaultNode, like: document.identities[0]))
+        document.vaultNodes.append("vault-2")
+        document.identities[0].expires = start + 300
+      }, after: genesis, issuedAt: start + 600)
+    let backdated = try signed(document(version: 3, after: second), after: second, issuedAt: start + 200)
+    let earliest = start + 600 - SignedObjectVerifier.clockTolerance
+    let justBefore = try fleet.sign(
+      document(version: 3, after: second), rosterVersion: 2, signers: byVaultNode2, issuedAt: earliest - 1)
+    let atEarliest = try fleet.sign(
+      document(version: 3, after: second), rosterVersion: 2, signers: byVaultNode2, issuedAt: earliest)
+    return [
+      VectorCase(
+        name: "issued-before-predecessor",
+        description: [
+          "Version 2, issued 600 seconds after the start, adds a second vault node and makes the first expire",
+          "300 seconds after the start. A version 3 the first vault node dated 200 seconds after the start,",
+          "while it was still valid, is refused; so is one by the second vault node dated 121 seconds before",
+          "version 2, and one dated 120 seconds before it is accepted.",
+        ].joined(separator: " "),
+        steps: [
+          try objects.step("backdating-genesis", genesis, "accepted", now: now),
+          try objects.step("backdating-second", second, "accepted", now: now),
+          try objects.step(
+            "backdated", backdated, RosterRejection.issuedBeforePredecessor.reason, now: now),
+          try objects.step(
+            "issued-before-tolerance", justBefore, RosterRejection.issuedBeforePredecessor.reason, now: now),
+          try objects.step("issued-within-tolerance", atEarliest, "accepted", now: now),
+        ])
+    ]
+  }
+
+  /// A vault node identity like `template`, under `id` with `key`.
+  static func vaultNode(
+    _ id: String, key: SoftwareCompositeSigningKey, like template: RosterIdentity
+  ) throws -> RosterIdentity {
+    var identity = template
+    identity.id = id
+    identity.identityKey = RosterPublicKey(
+      publicKey: key.publicKey.rawRepresentation, protection: template.identityKey.protection)
+    return identity
+  }
 
   func file() throws -> RosterChainVectorFile {
     let objects = VectorObjects()

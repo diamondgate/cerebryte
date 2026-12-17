@@ -13,7 +13,7 @@ When a body breaks more than one rule, the verifier reports one reason, by this 
 1. The byte scan (encoding, grammar, nesting depth, duplicate or non-ASCII member names, non-integer numbers) reports the first problem in document order.
 2. Decoding into the roster model: `malformed_body`.
 3. `unknown_field`, then `integer_out_of_range`.
-4. Agreement with the header (`header_mismatch`), then the chain (`epoch_regressed`, `version_not_increasing`, `chain_broken`) or, for a first roster, `invalid_genesis`, `anchor_mismatch` and `anchor_not_active`.
+4. Agreement with the header (`header_mismatch`), then the chain (`epoch_regressed`, `version_not_increasing`, `chain_broken`, `issued_before_predecessor`) or, for a first roster, `invalid_genesis`, `anchor_mismatch` and `anchor_not_active`.
 5. Structural checks: `unsupported_minimum_suite`; names (`invalid_name`, `duplicate_name`) for the minimum engine version, tiers, roles, identities, release keys and `vault_nodes`; `invalid_vault_node`; roles and their grants (each grant: its permission name, then its scope, then `scope_not_allowed`, then `condition_not_allowed`); then each identity in document order (names and labels; `invalid_capacity_caps` for caps on an identity that is not a node, `missing_capacity_caps`, then `invalid_capacity_caps` for caps out of range; then each binding: `unknown_role`, its scope, `scope_not_allowed`, console-only permissions, node-only permissions; then keys); release and recovery keys; `invalid_scheduling_bounds`; and finally liveness (`no_active_vault_node`, then `no_active_console`). A scope is checked in this order: `empty_scope_list`, `invalid_pattern`, `unknown_tier`, `invalid_scope`.
 
 Checks on the signed object itself, and `not_based_on_current_roster` and `signers_not_authorized`, come before all of these ([signed-object.md](signed-object.md#rosters)). Unknown fields are refused, because an engine that ignored a newer roster's field could apply looser rules than the roster intends. Optional fields are omitted when absent, never `null`.
@@ -125,12 +125,13 @@ A roster is accepted for its place in the chain, never for its age. How current 
 | Signer standing (`signer_not_active`, `signer_expired`) | Status from the current roster; expiry compared with the new roster's `issued_at` |
 | Liveness (`no_active_vault_node`, `no_active_console`) and `anchor_not_active` | Evaluated at the roster's `issued_at` |
 | Header, chain, genesis, anchor and every structural check | Unchanged |
+| Issued-at | Not more than 120 seconds before the current roster's `issued_at` (`issued_before_predecessor`) |
 
 A node only ever moves forward: the version strictly increases and `previous_hash` must equal the current roster's content hash. Every accepted roster carries the signatures its predecessor demands, a vault node's identity key with a console's presence key, so nobody else can produce a successor. What a coordinator or relay withholding rosters can do is keep a node on an old one; the staleness bounds exist for that.
 
 Rosters arrive one version at a time. A roster whose header names an older roster version than the node holds is `not_based_on_current_roster`; one whose header names a version the node does not hold yet is `roster_stale`, so the missing versions must be sent first.
 
-**Residual.** Judging a signer's expiry at `issued_at` means a vault node key used after its expiry can still sign a backdated successor, but only together with a console presence signature, and a console presence key in an attacker's hands is total compromise under any rule.
+**Residual.** Signer expiry is judged at `issued_at`, and a successor may be dated no earlier than 120 seconds before the current roster. So a vault node key used after it expired can still sign a backdated successor only while the current roster was issued less than 120 seconds after that expiry; once a later roster is current, it can sign nothing. It also needs a console presence signature, and a console presence key in an attacker's hands is total compromise under any rule.
 
 ## Persistence and catch-up
 

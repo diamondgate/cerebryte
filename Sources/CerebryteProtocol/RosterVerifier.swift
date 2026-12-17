@@ -38,6 +38,8 @@ public enum RosterRejection: Error, Equatable, Sendable {
   case versionNotIncreasing
   /// The previous hash is not the current roster's content hash.
   case chainBroken
+  /// Issued more than the clock tolerance before the roster it replaces: a backdated successor.
+  case issuedBeforePredecessor
   case unsupportedMinimumSuite
   case invalidName
   case duplicateName
@@ -96,6 +98,7 @@ public enum RosterRejection: Error, Equatable, Sendable {
     case .invalidGenesis: "invalid_genesis"
     case .versionNotIncreasing: "version_not_increasing"
     case .chainBroken: "chain_broken"
+    case .issuedBeforePredecessor: "issued_before_predecessor"
     case .unsupportedMinimumSuite: "unsupported_minimum_suite"
     case .invalidName: "invalid_name"
     case .duplicateName: "duplicate_name"
@@ -311,6 +314,11 @@ public struct RosterVerifier: Sendable {
       guard document.epoch >= current.document.epoch else { throw .epochRegressed }
       guard document.version > current.document.version else { throw .versionNotIncreasing }
       guard document.previousHash == current.contentHash else { throw .chainBroken }
+      // Signers' standing is judged at issued-at, so without this bound a signer's key could date a successor
+      // to before its own expiry long after it.
+      let (earliest, overflow) = current.issuedAt.subtractingReportingOverflow(
+        SignedObjectVerifier.clockTolerance)
+      guard overflow || header.issuedAt >= earliest else { throw .issuedBeforePredecessor }
     } else {
       guard document.version == 1, document.previousHash == nil else { throw .invalidGenesis }
       if case .production(let anchor?) = trust { try check(document, lists: anchor, at: header.issuedAt) }

@@ -247,7 +247,7 @@ The coordinator holds the fleet's roster chain from version 1 and the newest che
 | 400 | Structure or body: the roster's structural reasons ([roster.md](roster.md)); `invalid_roster_hash` and the body reasons for a checkpoint; `not_yet_valid`, `expired` (checkpoints only), `lifetime_too_long` |
 | 401 | `invalid_signature`, `unknown_signer`, `development_signer_not_accepted`, `presence_signer_mismatch` |
 | 403 | `signers_not_authorized`, `trust_mode_mismatch`, `anchor_mismatch`, `anchor_not_active`, `genesis_not_anchored`, `wrong_fleet`, `wrong_audience`, `stale_epoch`, `signer_not_active`, `signer_expired` |
-| 409 | `not_based_on_current_roster`, `epoch_regressed`, `version_not_increasing`, `chain_broken`; `roster_not_current`, `roster_mismatch`; `replayed`, which includes a copy of a stored object with other signature bytes |
+| 409 | `not_based_on_current_roster`, `epoch_regressed`, `version_not_increasing`, `chain_broken`, `issued_before_predecessor`; `roster_not_current`, `roster_mismatch`; `replayed`, which includes a copy of a stored object with other signature bytes |
 | 503 | `roster_stale`, `store_unavailable`, `replay_store_unavailable` |
 
 Every refusal raises an alert (`roster_refused`, `roster_checkpoint_refused`); a different roster at a version the coordinator holds (`chain_broken`, `version_not_increasing`) also raises `roster_fork_detected`.

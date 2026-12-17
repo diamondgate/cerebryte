@@ -63,7 +63,9 @@ enum APIProblem: Error {
     case .object(let rejection): status(of: rejection)
     case .signersNotAuthorized, .trustModeMismatch, .genesisNotAnchored, .anchorMismatch, .anchorNotActive:
       403
-    case .notBasedOnCurrentRoster, .epochRegressed, .versionNotIncreasing, .chainBroken: 409
+    case .notBasedOnCurrentRoster, .epochRegressed, .versionNotIncreasing, .chainBroken,
+      .issuedBeforePredecessor:
+      409
     case .malformedBody, .duplicateMemberName, .nonASCIIMemberName, .nonIntegerNumber, .unknownField,
       .integerOutOfRange, .headerMismatch, .invalidGenesis, .unsupportedMinimumSuite, .invalidName,
       .duplicateName,

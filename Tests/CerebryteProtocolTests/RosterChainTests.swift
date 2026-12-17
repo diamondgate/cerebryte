@@ -271,3 +271,41 @@ private func reverified(_ stored: [Data], by verifier: RosterVerifier) throws ->
   stored[1] = flipping(stored[1], at: bodyStart + 10)
   #expect(throws: RosterRejection.object(.bodyDigestMismatch)) { try reverified(stored, by: chain.verifier) }
 }
+
+/// A successor is never issued more than the clock tolerance before the roster it replaces, so a vault node
+/// key cannot date a roster to before its own expiry once a roster issued after that expiry exists.
+@Test(.timeLimit(.minutes(1))) func aRosterIssuedBeforeItsPredecessorIsRefused() throws {
+  let chain = try Chain()
+  chain.clock.set(TimeInterval(Fixture.now + 700))
+  let first = try chain.accept(
+    try chain.signed(chain.fleet.genesis(), after: nil, issuedAt: Fixture.now), after: nil)
+  let secondVaultNode = try SoftwareCompositeSigningKey()
+  var next = try chain.fleet.update(of: first)
+  next.identities.append(
+    try RosterChainVectorGenerator.vaultNode("vault-2", key: secondVaultNode, like: next.identities[0]))
+  next.vaultNodes.append("vault-2")
+  next.identities[0].expires = Fixture.now + 300
+  let second = try chain.accept(
+    try chain.signed(next, after: first, issuedAt: Fixture.now + 600), after: first)
+  // By the first vault node after it expired, dated to when it was still valid.
+  let backdated = try chain.signed(chain.fleet.update(of: second), after: second, issuedAt: Fixture.now + 200)
+  let earliest = Fixture.now + 600 - SignedObjectVerifier.clockTolerance
+  func byVaultNode2(issuedAt: Int64) throws -> Data {
+    try chain.fleet.sign(
+      chain.fleet.update(of: second), rosterVersion: 2,
+      signers: [
+        .identity(.rosterKey("vault-2"), secondVaultNode),
+        .presence(.rosterKey("console-1"), chain.fleet.consolePresence),
+      ], issuedAt: issuedAt)
+  }
+  let justBefore = try byVaultNode2(issuedAt: earliest - 1)
+  #expect(throws: RosterRejection.issuedBeforePredecessor) { try chain.accept(backdated, after: second) }
+  #expect(throws: RosterRejection.issuedBeforePredecessor) { try chain.accept(justBefore, after: second) }
+  #expect(throws: RosterRejection.issuedBeforePredecessor) {
+    try chain.verifier.reverify(justBefore, current: second)
+  }
+  #expect(RosterRejection.issuedBeforePredecessor.reason == "issued_before_predecessor")
+  let atEarliest = try byVaultNode2(issuedAt: earliest)
+  #expect(try chain.verifier.reverify(atEarliest, current: second).issuedAt == earliest)
+  #expect(try chain.accept(atEarliest, after: second).document.version == 3)
+}
