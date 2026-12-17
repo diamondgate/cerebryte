@@ -181,7 +181,7 @@ A production verifier refuses development-key signatures (`development_signer_no
 
 The production signers are declared by the roster itself; the only out-of-band trust is the enrollment anchor for the first roster ([roster.md](roster.md#genesis-anchor)).
 
-Liveness: every roster, the first included, must leave at least one active identity named in `vault_nodes` (`no_active_vault_node`) and at least one active `console` identity with a presence key (`no_active_console`), the signers of the next roster. Active means status `active` and not past its `expires` at verification time. In a first roster, the anchored vault node and console must themselves be active (`anchor_not_active`).
+Liveness: every roster, the first included, must leave at least one active identity named in `vault_nodes` (`no_active_vault_node`) and at least one active `console` identity with a presence key (`no_active_console`), the signers of the next roster. Active means status `active` and not past its `expires` at the roster's `issued_at`, the time its signers are judged at too ([roster.md](roster.md#acceptance-and-catch-up)). In a first roster, the anchored vault node and console must themselves be active (`anchor_not_active`).
 
 A node re-verifies its stored chain at every start by these rules, without the replay store and without `not_yet_valid` ([roster.md](roster.md#persistence-and-catch-up)).
 

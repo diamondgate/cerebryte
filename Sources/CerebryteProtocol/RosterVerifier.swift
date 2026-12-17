@@ -276,7 +276,7 @@ public struct RosterVerifier: Sendable {
 
   /// Verifies a stored roster again, as the successor of `current`, when a node loads its chain: every check
   /// except the replay store and the times against the clock (docs/spec/roster.md, "Persistence and
-  /// re-verification"). Package-internal, since it records nothing and asks no replay store.
+  /// catch-up"). Package-internal, since it records nothing and asks no replay store.
   package func reverify(_ stored: Data, current: VerifiedRoster?) throws(RosterRejection) -> VerifiedRoster {
     try check(
       stored, current: current, highestEpochSeen: current?.document.epoch ?? 0, replay: .notConsulted,

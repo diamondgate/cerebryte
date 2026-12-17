@@ -2,7 +2,7 @@ import CerebryteProtocol
 import Foundation
 
 /// The roster chain a node holds, from version 1, and the newest checkpoint, in a state database with the
-/// `roster` component (docs/spec/roster.md, "Persistence and re-verification"). The coordinator and workers
+/// `roster` component (docs/spec/roster.md, "Persistence and catch-up"). The coordinator and workers
 /// use the same store.
 ///
 /// Every roster is kept for the life of the database, exact bytes, because a node catching up needs the chain

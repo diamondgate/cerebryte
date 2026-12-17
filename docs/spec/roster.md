@@ -40,7 +40,7 @@ Binary values (public keys, hashes) are standard base64. Public keys are RFC 100
 
 Every public key in the roster (identity, presence, release and recovery keys) must be well formed and appear only once.
 
-Every roster must be replaceable: it must leave at least one active vault node in `vault_nodes` (`no_active_vault_node`) and at least one active `console` identity with a presence key (`no_active_console`). Active means `status` is `active` and `expires`, if set, is not before the verification time. This applies to development rosters too, so a development fleet's rosters behave like production ones.
+Every roster must be replaceable: it must leave at least one active vault node in `vault_nodes` (`no_active_vault_node`) and at least one active `console` identity with a presence key (`no_active_console`). Active means `status` is `active` and `expires`, if set, is not before the roster's `issued_at` ([below](#acceptance-and-catch-up)). This applies to development rosters too, so a development fleet's rosters behave like production ones.
 
 ## Tiers, roles and grants
 
