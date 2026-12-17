@@ -66,11 +66,13 @@ A job can be offered to the same worker again, as a later attempt after a retry.
 
 ### What refuses nothing
 
-Three outcomes are not refusals. The worker does not report them, since a refusal would exclude it from the job for good:
+Three outcomes are not refusals. The worker does not report them, since a refusal would exclude it from the job for good. Each names how the worker recovers instead:
 
-- `roster_stale`: the spec names a newer roster than the worker holds. The worker fetches the roster and checks again.
-- `replay_store_unavailable`: the worker retries its store.
-- `checked_by_another_verifier`: the worker's roster was replaced between checking the spec and recording it. The worker checks the offer again under the new roster.
+| Outcome | Recovery | What the worker does |
+|---|---|---|
+| `roster_stale` | fetch roster | The spec names a newer roster than the worker holds. The worker fetches that roster, builds a verifier for it and checks again. |
+| `replay_store_unavailable` | retry store | The worker retries its store. |
+| `checked_by_another_verifier` | check again | The spec was checked through another verifier than the one it is being recorded through: one for a roster replaced since, a rebuilt one, or another node's. The worker admits the offer again through the verifier for the roster it now holds, and records that admission. It never records the earlier admission. |
 
 If the offer lapses meanwhile, it lapses ([job-queue.md](job-queue.md#offers-that-lapse)).
 
@@ -99,4 +101,4 @@ The same cancel arrives with every heartbeat reply until the attempt's result la
 
 The match is by content hash alone. What ties a cancel to its attempt is how the worker stores the hash: once per attempt, compared only with deliveries for that same attempt, and never with a hash stored for another attempt. Any other cancel already recorded is refused as `replayed`, for example a recorded cancel relayed for another attempt.
 
-The worker never relaxes a cancel's expiry: an expired cancel is not obeyed. `roster_stale`, `replay_store_unavailable` and `checked_by_another_verifier` refuse nothing here either: the worker fetches the roster, retries, or checks again under its new roster, and the cancel arrives again with the next reply.
+The worker never relaxes a cancel's expiry: an expired cancel is not obeyed. `roster_stale`, `replay_store_unavailable` and `checked_by_another_verifier` refuse nothing here either. The worker recovers as for a job spec (fetch roster, retry store, check again through the verifier for the roster it holds), and the cancel arrives again with the next reply.

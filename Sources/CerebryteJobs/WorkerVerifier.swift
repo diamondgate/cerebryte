@@ -58,19 +58,35 @@ public enum WorkerRefusal: Error, Equatable, Sendable {
     }
   }
 
-  /// Refuses nothing, since a refusal would exclude the worker from the job for good: it fetches the newer roster,
-  /// retries the store, or checks again under the roster that replaced the one it checked under.
-  public var isTransient: Bool {
-    guard case .object(let rejection) = self else { return false }
-    return transientRejections.contains(rejection)
+  /// What the worker does instead of refusing, since a refusal would exclude it from the job for good; nil for a
+  /// refusal it reports.
+  public var recovery: Recovery? {
+    guard case .object(let rejection) = self else { return nil }
+    return Recovery(rejection)
   }
 }
 
-/// Signed-object rejections that refuse nothing for a worker. A verifier is built per roster, so a roster
-/// replaced between check and commit shows as ``SignedObjectRejection/checkedByAnotherVerifier``.
-private let transientRejections: Set<SignedObjectRejection> = [
-  .rosterStale, .replayStoreUnavailable, .checkedByAnotherVerifier,
-]
+/// What a worker does when a check fails for a reason of its own, not the object's: it refuses nothing
+/// (docs/spec/worker.md, "What refuses nothing").
+public enum Recovery: Equatable, Sendable {
+  /// The object names a newer roster than the worker holds: fetch it, build a verifier for it and check again.
+  case fetchRoster
+  /// The replay store failed: retry it.
+  case retryStore
+  /// Checked by another verifier: one for a roster since replaced, a rebuilt one, or another node's. Admit or
+  /// check the object again through the verifier for the roster now held, and commit that; never commit the same
+  /// admission again.
+  case checkAgain
+
+  init?(_ rejection: SignedObjectRejection) {
+    switch rejection {
+    case .rosterStale: self = .fetchRoster
+    case .replayStoreUnavailable: self = .retryStore
+    case .checkedByAnotherVerifier: self = .checkAgain
+    default: return nil
+    }
+  }
+}
 
 /// What this worker recorded of the offered job before, from its own state, found by the offer's job id. The job id
 /// is the spec's content hash, so a history means this worker recorded these exact bytes.
@@ -393,11 +409,11 @@ public enum CancelRefusal: Error, Equatable, Sendable {
     }
   }
 
-  /// The worker fetches the newer roster, retries the store, or checks again under the roster that replaced the
-  /// one it checked under; the cancel arrives again with the next reply.
-  public var isTransient: Bool {
-    guard case .object(let rejection) = self else { return false }
-    return transientRejections.contains(rejection)
+  /// What the worker does instead of not obeying the cancel; nil when the cancel is not obeyed. Either way the
+  /// cancel arrives again with the next reply.
+  public var recovery: Recovery? {
+    guard case .object(let rejection) = self else { return nil }
+    return Recovery(rejection)
   }
 }
 

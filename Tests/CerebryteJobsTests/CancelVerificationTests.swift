@@ -185,7 +185,7 @@ func aNodeOrConsoleCancelIsNotObeyed(signer: String) throws {
     Issue.record("a cancel under a newer roster was obeyed")
   } catch {
     #expect(error == .object(.rosterStale))
-    #expect(error.isTransient)
+    #expect(error.recovery == .fetchRoster)
   }
   let worker = scene.fleet.worker(try scene.fleet.tieredRoster(), replayStore: BrokenReplayStore())
   let cancel = try scene.cancel()
@@ -194,10 +194,11 @@ func aNodeOrConsoleCancelIsNotObeyed(signer: String) throws {
     Issue.record("a cancel was obeyed without a replay store")
   } catch {
     #expect(error == .object(.replayStoreUnavailable))
-    #expect(error.isTransient)
+    #expect(error.recovery == .retryStore)
   }
-  #expect(!CancelRefusal.notOwn.isTransient)
-  #expect(!CancelRefusal.object(.replayed).isTransient)
+  #expect(CancelRefusal.object(.checkedByAnotherVerifier).recovery == .checkAgain)
+  #expect(CancelRefusal.notOwn.recovery == nil)
+  #expect(CancelRefusal.object(.replayed).recovery == nil)
   #expect(CancelRefusal.notOwn.reason == "not_own")
   #expect(CancelRefusal.jobMismatch.reason == "job_mismatch")
 }

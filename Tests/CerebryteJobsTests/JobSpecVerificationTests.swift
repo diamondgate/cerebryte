@@ -174,7 +174,7 @@ func aWorkerTakesOnlyALaterAttemptAndNeverRerunsSideEffects(
     Issue.record("a job checked under the old roster was committed under the new one")
   } catch {
     #expect(error == .object(.checkedByAnotherVerifier))
-    #expect(error.isTransient)
+    #expect(error.recovery == .checkAgain)
   }
   let again = try after.admit(spec)
   try after.commit(again)
@@ -192,6 +192,7 @@ func aWorkerTakesOnlyALaterAttemptAndNeverRerunsSideEffects(
     Issue.record("a repeat checked under the old roster was committed under the new one")
   } catch {
     #expect(error == .object(.checkedByAnotherVerifier))
+    #expect(error.recovery == .checkAgain)
   }
   expectRefusal(.submitterNotPermitted(.outOfScope)) { try narrowed.admit(spec, attempt: 2, history: seen) }
 
@@ -203,7 +204,7 @@ func aWorkerTakesOnlyALaterAttemptAndNeverRerunsSideEffects(
     Issue.record("a cancel checked under the old roster was committed under the new one")
   } catch {
     #expect(error == .object(.checkedByAnotherVerifier))
-    #expect(error.isTransient)
+    #expect(error.recovery == .checkAgain)
   }
   try after.commit(try after.checkCancel(cancel, for: target))
 }
@@ -343,17 +344,19 @@ func aSubmitterNoLongerActiveIsRefused(status: IdentityStatus) throws {
     Issue.record("a spec under a newer roster was admitted")
   } catch let refusal as WorkerRefusal {
     #expect(refusal == .object(.rosterStale))
-    #expect(refusal.isTransient)
+    #expect(refusal.recovery == .fetchRoster)
   }
   do {
     _ = try fleet.worker(roster, replayStore: BrokenReplayStore()).admit(try fleet.spec())
     Issue.record("a spec was admitted without a replay store")
   } catch let refusal as WorkerRefusal {
     #expect(refusal == .object(.replayStoreUnavailable))
-    #expect(refusal.isTransient)
+    #expect(refusal.recovery == .retryStore)
   }
-  #expect(!WorkerRefusal.object(.expired).isTransient)
-  #expect(!WorkerRefusal.staleOffer.isTransient)
+  #expect(WorkerRefusal.object(.expired).recovery == nil)
+  #expect(WorkerRefusal.object(.replayed).recovery == nil)
+  #expect(WorkerRefusal.staleOffer.recovery == nil)
+  #expect(WorkerRefusal.submitterNotPermitted(.outOfScope).recovery == nil)
 }
 
 // MARK: - Who signed it
