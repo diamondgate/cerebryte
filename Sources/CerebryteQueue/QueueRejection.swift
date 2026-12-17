@@ -52,6 +52,9 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case invalidTuning(String)
   /// The tuning does not name the current tuning's content hash as the one it replaces.
   case tuningChainBroken
+  /// A new roster arrived between checking the request and applying it; sending it again checks it under the
+  /// new one.
+  case rosterChanged
 
   public var reason: String {
     switch self {
@@ -82,6 +85,7 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .tuningOutOfBounds: "tuning_out_of_bounds"
     case .invalidTuning: "invalid_tuning"
     case .tuningChainBroken: "tuning_chain_broken"
+    case .rosterChanged: "roster_changed"
     }
   }
 

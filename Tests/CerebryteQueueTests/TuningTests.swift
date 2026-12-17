@@ -343,6 +343,27 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   try insert("engine_default_changed", setting: "queued_limit")
 }
 
+/// The grant is checked under the roster the object was verified against and the bounds are the current
+/// roster's, so a roster landing between the two refuses the tuning, unspent, to be sent again.
+@Test(.timeLimit(.minutes(1))) func aTuningCheckedUnderAnOlderRosterIsRefusedToBeSentAgain() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  let object = try harness.fleet.tuning(settings { $0.offerTimeoutSeconds = 90 })
+  let gate = RequestGate(
+    roster: harness.roster, clock: harness.clock, replayStore: SQLiteReplayStore(database: harness.database))
+  let request = try gate.check(
+    object, as: .schedulingTuning, from: [.operatorDevice], body: SchedulingTuningBody.self)
+  var narrower = Fleet.schedulingBounds
+  narrower.offerTimeoutSeconds = TuningBound(min: 30, max: 45)
+  try harness.bound(narrower)
+  await expectRejection(.rosterChanged) { try await harness.queue.tune(request) }
+  #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 0)
+  // Sent again, it is checked under the current roster, whose bounds refuse it.
+  await expectRejection(.tuningOutOfBounds("offer_timeout_seconds")) { try await harness.queue.tune(object) }
+  try harness.bound()
+  #expect(try await harness.queue.tune(object).effective.offerTimeout == 90)
+}
+
 @Test(.timeLimit(.minutes(1))) func theTuningOutlivesARestartOfTheCoordinator() async throws {
   let harness = try Harness()
   try harness.bound()

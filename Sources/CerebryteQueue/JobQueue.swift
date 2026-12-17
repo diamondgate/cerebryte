@@ -863,9 +863,11 @@ public actor JobQueue {
     return try await tune(request)
   }
 
-  private func tune(_ request: CheckedRequest<SchedulingTuningBody>) throws(QueueRejection) -> SchedulingState
-  {
+  func tune(_ request: CheckedRequest<SchedulingTuningBody>) throws(QueueRejection) -> SchedulingState {
     guard let roster = try refreshPolicy() else { throw .rosterUnavailable }
+    // The grant is checked under the roster the request was verified against and the bounds are this one's;
+    // the two must be the same roster.
+    guard request.trust.roster.contentHash == roster.contentHash else { throw .rosterChanged }
     try authorize(.scheduleTuningWrite, request, attributes: RequestAttributes())
     let head = try read { try $0.currentTuning() }
     // A copy checked before the first was recorded is not marked a repeat, but is the current tuning by now.

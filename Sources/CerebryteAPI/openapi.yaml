@@ -366,7 +366,9 @@ paths:
         must be within the roster's bounds and the engine's safety range; none
         is clamped. Its `previous_hash` must name the current tuning (409
         `tuning_chain_broken`). Re-sending the current tuning returns the
-        policy; any other object already seen is `replayed`.
+        policy; any other object already seen is `replayed`. If a new roster
+        arrives while the tuning is checked, it is refused unrecorded (409
+        `roster_changed`); send it again.
       x-cerebryte-authz:
         permission: schedule.tuning.write
         scopes: []
