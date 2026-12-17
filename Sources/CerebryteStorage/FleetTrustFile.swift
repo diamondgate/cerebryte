@@ -28,6 +28,42 @@ public enum FleetTrustFile {
     }
   }
 
+  /// Writes `trust` as a new `fleet-trust.json` in an owner-only state directory, as enrollment or development
+  /// tooling does; an existing file is never replaced.
+  public static func create(_ trust: FleetTrust, in stateDirectory: String) throws(FleetTrustFileError) {
+    let path = path(in: stateDirectory)
+    let contents: Data
+    do {
+      contents = try encode(trust)
+    } catch {
+      throw .malformed(path: path, reason: "\(error)")
+    }
+    do {
+      try OwnerOnlyPath.checkDirectory(stateDirectory)
+      try OwnerOnlyPath.writeNew(path, contents: contents)
+    } catch {
+      throw .unsafe(error)
+    }
+  }
+
+  static func encode(_ trust: FleetTrust) throws -> Data {
+    var document = FleetTrustDocument(fleetID: trust.fleetID, mode: "development")
+    switch trust.rosters {
+    case .insecureDevelopment(let key):
+      document.developmentKey = key.rawRepresentation
+    case .production(let anchor):
+      document.mode = "production"
+      document.genesisAnchor = anchor.map {
+        FleetTrustDocument.Anchor(
+          vaultNode: $0.vaultNode, vaultNodeKey: $0.vaultNodeKey.rawRepresentation, console: $0.console,
+          consolePresenceKey: $0.consolePresenceKey.rawRepresentation)
+      }
+    }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(document)
+  }
+
   static func decode(_ contents: Data) throws(FleetTrustDecodingError) -> FleetTrust {
     let document: FleetTrustDocument
     do {
@@ -100,8 +136,8 @@ enum FleetTrustDecodingError: Error, Equatable, CustomStringConvertible {
 private struct FleetTrustDocument: Codable {
   var fleetID: UUID
   var mode: String
-  var genesisAnchor: Anchor?
-  var developmentKey: Data?
+  var genesisAnchor: Anchor? = nil
+  var developmentKey: Data? = nil
 
   struct Anchor: Codable {
     var vaultNode: String

@@ -83,6 +83,26 @@ enum OwnerOnlyPath {
     return nil
   }
 
+  /// Writes `contents` to a new file with mode 0600, durably; fails if anything exists at the path.
+  static func writeNew(_ path: String, contents: Data) throws(StorageError) {
+    try refuseSymbolicLinks(in: path)
+    let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard descriptor >= 0 else { throw .io(path: path, errno: errno) }
+    defer { close(descriptor) }
+    // The umask can only clear bits; fchmod makes the mode exactly 0600 whatever it is.
+    guard fchmod(descriptor, 0o600) == 0 else { throw .io(path: path, errno: errno) }
+    var remaining = contents[...]
+    while !remaining.isEmpty {
+      let count = remaining.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
+      if count < 0 {
+        guard errno == EINTR else { throw .io(path: path, errno: errno) }
+        continue
+      }
+      remaining = remaining.dropFirst(count)
+    }
+    guard fsync(descriptor) == 0 else { throw .io(path: path, errno: errno) }
+  }
+
   private static func check(_ path: String, flags: Int32) throws(StorageError) {
     close(try openChecked(path, flags: flags))
   }

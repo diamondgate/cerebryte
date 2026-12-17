@@ -1,0 +1,94 @@
+import CerebryteProtocol
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import cerebryte_dev
+
+private struct Made {
+  let fleetDirectory: String
+  let state: TemporaryDirectory
+  let root: TemporaryDirectory
+  let made: DevelopmentFleet.Initialized
+  let clock = ManualClock(Fleet.start)
+
+  init() throws {
+    root = try TemporaryDirectory()
+    state = try TemporaryDirectory()
+    fleetDirectory = root.file("fleet")
+    made = try DevelopmentFleet.initialize(
+      fleetDirectory: fleetDirectory, coordinatorStateDirectory: state.path, at: Fleet.start)
+  }
+
+  func read(_ path: String) throws -> Data { try Data(contentsOf: URL(fileURLWithPath: path)) }
+
+  var key: SoftwareCompositeSigningKey {
+    get throws { try DevelopmentFleet.loadKey(fleetDirectory: fleetDirectory) }
+  }
+
+  func verifiers() throws -> (RosterVerifier, RosterCheckpointVerifier) {
+    let trust = try FleetTrustFile.load(from: state.path)
+    return (
+      trust.rosterVerifier(clock: clock, replayStore: InMemoryReplayStore()),
+      trust.checkpointVerifier(clock: clock, replayStore: InMemoryReplayStore())
+    )
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aDevelopmentFleetVerifiesUnderItsOwnTrustFile() throws {
+  let fleet = try Made()
+  #expect(try fleet.root.mode(of: fleet.fleetDirectory) == 0o700)
+  #expect(try fleet.root.mode(of: "\(fleet.fleetDirectory)/\(DevelopmentFleet.keyFileName)") == 0o600)
+  #expect(try fleet.state.mode(of: fleet.made.trust) == 0o600)
+  let (rosters, checkpoints) = try fleet.verifiers()
+  let roster = try rosters.verify(try fleet.read(fleet.made.roster), current: nil, highestEpochSeen: 0)
+  #expect(roster.rosterVersion == 1)
+  #expect(roster.acceptedUnderDevelopmentKey)
+  #expect(roster.document.fleetID == fleet.made.fleetID)
+  // The document file is the signed body, byte for byte.
+  #expect(try SignedObject(parsing: fleet.read(fleet.made.roster)).body == fleet.read(fleet.made.document))
+  let checkpoint = try checkpoints.verify(
+    try fleet.read(fleet.made.checkpoint), current: roster, highestEpochSeen: 1)
+  #expect(checkpoint.rosterHash == roster.contentHash)
+  #expect(checkpoint.issuedAt == Fleet.start)
+}
+
+@Test(.timeLimit(.minutes(1))) func anEditedDocumentIsSignedAsTheSuccessor() throws {
+  let fleet = try Made()
+  let (rosters, checkpoints) = try fleet.verifiers()
+  let first = try fleet.read(fleet.made.roster)
+  let genesis = try rosters.verify(first, current: nil, highestEpochSeen: 0)
+  var next = genesis.document
+  next.version = 2
+  next.previousHash = genesis.contentHash
+  next.scheduling = SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 30, max: 45))
+  let signed = try DevelopmentFleet.signRoster(
+    try JSONEncoder().encode(next), previous: first, key: try fleet.key, at: Fleet.start)
+  let second = try rosters.verify(signed, current: genesis, highestEpochSeen: 1)
+  #expect(second.document.scheduling == next.scheduling)
+  let checkpoint = try DevelopmentFleet.signCheckpoint(of: signed, key: try fleet.key, at: Fleet.start + 5)
+  #expect(try checkpoints.verify(checkpoint, current: second, highestEpochSeen: 1).rosterVersion == 2)
+  // A document that is not strict I-JSON for a roster is not signed.
+  var unknown = try #require(
+    try JSONSerialization.jsonObject(with: JSONEncoder().encode(next)) as? [String: Any])
+  unknown["note"] = 1
+  #expect(throws: StrictJSONBodyError.unknownField) {
+    try DevelopmentFleet.signRoster(
+      try JSONSerialization.data(withJSONObject: unknown), previous: first, key: try fleet.key,
+      at: Fleet.start)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func initializingTwiceReplacesNothing() throws {
+  let fleet = try Made()
+  let trust = try fleet.read(fleet.made.trust)
+  #expect(throws: (any Error).self) {
+    try DevelopmentFleet.initialize(
+      fleetDirectory: fleet.fleetDirectory, coordinatorStateDirectory: fleet.state.path, at: Fleet.start)
+  }
+  #expect(try fleet.read(fleet.made.trust) == trust)
+  #expect(throws: (any Error).self) {
+    try DevelopmentFleet.writeNew(Data(), to: fleet.made.roster)
+  }
+}

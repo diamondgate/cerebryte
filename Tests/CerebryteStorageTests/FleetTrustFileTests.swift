@@ -111,3 +111,23 @@ private func production(_ fleet: Fleet, mode: String = "production") throws -> S
 }
 
 private enum TrustFileTestError: Error { case wrongMode }
+
+@Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.development, .production])
+func aCreatedTrustFileLoadsAsWritten(trust: Fleet.Trust) throws {
+  let fleet = try Fleet(trust: trust)
+  let directory = try TemporaryDirectory()
+  try FleetTrustFile.create(fleet.fleetTrust, in: directory.path)
+  #expect(try directory.mode(of: FleetTrustFile.path(in: directory.path)) == 0o600)
+  let loaded = try FleetTrustFile.load(from: directory.path)
+  #expect(loaded.fleetID == Fleet.fleetID)
+  #expect(try FleetTrustFile.encode(loaded) == FleetTrustFile.encode(fleet.fleetTrust))
+  // An existing file is never replaced.
+  #expect(
+    throws: FleetTrustFileError.unsafe(.io(path: FleetTrustFile.path(in: directory.path), errno: EEXIST))
+  ) {
+    try FleetTrustFile.create(try Fleet(trust: trust).fleetTrust, in: directory.path)
+  }
+  #expect(
+    try FleetTrustFile.encode(try FleetTrustFile.load(from: directory.path))
+      == FleetTrustFile.encode(fleet.fleetTrust))
+}

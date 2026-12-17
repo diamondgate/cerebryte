@@ -1,6 +1,7 @@
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteStorage
 import Foundation
 
 /// A small fleet with throwaway keys: a vault node, a console, three worker nodes, an operator laptop, two
@@ -80,29 +81,10 @@ public struct Fleet: Sendable {
     }
   }
 
-  /// Writes `fleet-trust.json` for this fleet into `directory`, owner-only, as enrollment or `cerebryte-dev
-  /// fleet init` would.
+  /// Writes `fleet-trust.json` for this fleet into `directory`, as enrollment or `cerebryte-dev fleet init`
+  /// would.
   public func writeTrustFile(in directory: String) throws {
-    let trustDocument: String
-    switch fleetTrust.rosters {
-    case .insecureDevelopment(let key):
-      trustDocument = """
-        {"fleet_id":"\(Self.fleetID)","mode":"development",\
-        "development_key":"\(key.rawRepresentation.base64EncodedString())"}
-        """
-    case .production(let anchor?):
-      trustDocument = """
-        {"fleet_id":"\(Self.fleetID)","mode":"production","genesis_anchor":{"vault_node":"\(anchor.vaultNode)",\
-        "vault_node_key":"\(anchor.vaultNodeKey.rawRepresentation.base64EncodedString())",\
-        "console":"\(anchor.console)",\
-        "console_presence_key":"\(anchor.consolePresenceKey.rawRepresentation.base64EncodedString())"}}
-        """
-    case .production(nil):
-      preconditionFailure("a test fleet always has a genesis anchor")
-    }
-    let path = "\(directory)/fleet-trust.json"
-    try Data(trustDocument.utf8).write(to: URL(fileURLWithPath: path))
-    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+    try FleetTrustFile.create(fleetTrust, in: directory)
   }
 
   /// A checkpoint of `roster`, signed as the vault would sign it: by the development key, or the vault node.

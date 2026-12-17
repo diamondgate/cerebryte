@@ -1,0 +1,138 @@
+import CerebryteProtocol
+import CerebryteStorage
+import Foundation
+
+/// **Insecure, development only.** A development fleet: rosters and checkpoints signed by the development key
+/// alone, which only a node whose `fleet-trust.json` is in development mode accepts. Never part of a release.
+enum DevelopmentFleet {
+  static let keyFileName = "development-signing-key"
+  static let rosterLifetime: Int64 = 3600
+  static let checkpointLifetime: Int64 = 600
+
+  /// What `fleet init` wrote, by path.
+  struct Initialized: Equatable {
+    let fleetID: UUID
+    let document: String
+    let roster: String
+    let checkpoint: String
+    let trust: String
+  }
+
+  /// Creates the development key in `fleetDirectory` (mode 0600), a version 1 roster document with throwaway
+  /// vault-node and console public keys, the roster signed, its checkpoint, and `fleet-trust.json` in the
+  /// coordinator's state directory. Refuses to replace any of them.
+  static func initialize(
+    fleetDirectory: String, coordinatorStateDirectory: String, at now: Int64
+  ) throws -> Initialized {
+    if mkdir(fleetDirectory, 0o700) != 0, errno != EEXIST {
+      throw DevelopmentFleetError.cannotCreate(fleetDirectory)
+    }
+    let key = try DevelopmentSigningKeyFile.loadOrCreate(at: "\(fleetDirectory)/\(keyFileName)")
+    let fleetID = UUID()
+    let body = try encoded(try genesis(fleetID: fleetID))
+    let paths = Initialized(
+      fleetID: fleetID, document: "\(fleetDirectory)/roster-1.json", roster: "\(fleetDirectory)/roster-1.cbo",
+      checkpoint: "\(fleetDirectory)/checkpoint-1.cbo",
+      trust: FleetTrustFile.path(in: coordinatorStateDirectory))
+    let roster = try signRoster(body, previous: nil, key: key, at: now)
+    try writeNew(body, to: paths.document)
+    try writeNew(roster, to: paths.roster)
+    try writeNew(try signCheckpoint(of: roster, key: key, at: now), to: paths.checkpoint)
+    try FleetTrustFile.create(
+      FleetTrust(fleetID: fleetID, rosters: .insecureDevelopment(developmentKey: key.publicKey)),
+      in: coordinatorStateDirectory)
+    return paths
+  }
+
+  /// Signs `body`, a roster document, as the successor of the signed roster `previous` (none for version 1).
+  /// The body is signed exactly as given, once it is strict I-JSON for a roster.
+  static func signRoster(
+    _ body: Data, previous: Data?, key: SoftwareCompositeSigningKey, at now: Int64
+  ) throws -> Data {
+    let document = try StrictJSONBody.decode(RosterDocument.self, from: body)
+    let replacing = try previous.map { try Self.document(of: $0).version } ?? 0
+    return try sign(
+      .roster, body: body, fleetID: document.fleetID, epoch: document.epoch, rosterVersion: replacing,
+      lifetime: rosterLifetime, key: key, at: now)
+  }
+
+  /// Signs a checkpoint naming the signed roster `roster` as current now.
+  static func signCheckpoint(of roster: Data, key: SoftwareCompositeSigningKey, at now: Int64) throws -> Data
+  {
+    let document = try document(of: roster)
+    let body = try JSONEncoder().encode(
+      CheckpointBody(rosterHash: try SignedObject(parsing: roster).contentHash))
+    return try sign(
+      .rosterCheckpoint, body: body, fleetID: document.fleetID, epoch: document.epoch,
+      rosterVersion: document.version, lifetime: checkpointLifetime, key: key, at: now)
+  }
+
+  static func loadKey(fleetDirectory: String) throws -> SoftwareCompositeSigningKey {
+    let path = "\(fleetDirectory)/\(keyFileName)"
+    guard FileManager.default.fileExists(atPath: path) else { throw DevelopmentFleetError.noKey(path) }
+    return try DevelopmentSigningKeyFile.loadOrCreate(at: path)
+  }
+
+  static func writeNew(_ contents: Data, to path: String) throws {
+    try contents.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+  }
+
+  private static func sign(
+    _ type: ObjectType, body: Data, fleetID: UUID, epoch: UInt64, rosterVersion: UInt64, lifetime: Int64,
+    key: SoftwareCompositeSigningKey, at now: Int64
+  ) throws -> Data {
+    let header = SignedObjectHeader(
+      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: fleetID,
+      uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: now, expiresAt: now + lifetime, epoch: epoch,
+      rosterVersion: rosterVersion, signer: .developmentKey, audience: RosterVerifier.audience)
+    return try SignedObject.sign(header: header, body: body, signers: [.identity(.developmentKey, key)])
+      .encoded
+  }
+
+  private static func document(of roster: Data) throws -> RosterDocument {
+    try StrictJSONBody.decode(RosterDocument.self, from: try SignedObject(parsing: roster).body)
+  }
+
+  /// Version 1: a vault node and a console, each with throwaway public keys whose private halves are discarded,
+  /// since under development trust the development key signs everything that follows.
+  private static func genesis(fleetID: UUID) throws -> RosterDocument {
+    let software = KeyProtection(mldsa: .software, ecdsa: .software)
+    func throwaway() throws -> RosterPublicKey {
+      RosterPublicKey(
+        publicKey: try SoftwareCompositeSigningKey().publicKey.rawRepresentation, protection: software)
+    }
+    return RosterDocument(
+      fleetID: fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+      minimumSuite: 1,
+      tiers: [RosterTier(name: "routine", ceremony: .auto)], roles: [],
+      identities: [
+        RosterIdentity(
+          id: "vault-1", kind: .node, owner: "operator", identityKey: try throwaway(), presenceKey: nil,
+          deviceClass: "mac", labels: [], bindings: [], status: .active, expires: nil,
+          capacityCaps: CapacityCaps(memoryBytes: 8 << 30, cpuMillis: 4_000)),
+        RosterIdentity(
+          id: "console-1", kind: .console, owner: "operator", identityKey: try throwaway(),
+          presenceKey: try throwaway(), deviceClass: "mac", labels: [], bindings: [], status: .active,
+          expires: nil, capacityCaps: nil),
+      ],
+      vaultNodes: ["vault-1"], releaseKeys: [], recoveryKey: nil)
+  }
+
+  private static func encoded(_ document: RosterDocument) throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(document)
+  }
+}
+
+enum DevelopmentFleetError: Error, CustomStringConvertible {
+  case cannotCreate(String)
+  case noKey(String)
+
+  var description: String {
+    switch self {
+    case .cannotCreate(let path): "cannot create \(path)"
+    case .noKey(let path): "no development key at \(path); run `cerebryte-dev fleet init` first"
+    }
+  }
+}
