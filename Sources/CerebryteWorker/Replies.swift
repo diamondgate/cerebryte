@@ -164,11 +164,25 @@ extension WorkerEngine {
         metadata: [
           "job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "reason": "\(reason.rawValue)",
         ])
+      try raiseRepeatedFencing()
     case .cancelled(let reason):
       try finish(reference, from: phase, .cancelled, exitCode: nil, reason: reason)
     case .nodeNotActive:
       try finish(reference, from: phase, .infrastructureFailure, exitCode: nil, reason: "node_not_active")
     }
+  }
+
+  /// Raises `attempts_fenced_repeatedly` once enough attempts on this node were fenced within the window, at most
+  /// once per window. Counted from the event log, so a restart does not reset the count.
+  private func raiseRepeatedFencing() throws {
+    let now = currentTime
+    if let raised = fencingRaisedAt, now - raised < Self.fencedAttemptsWindow { return }
+    let fenced = try environment.database.withConnection {
+      try $0.eventCount(.fenced, after: now - Self.fencedAttemptsWindow)
+    }
+    guard fenced >= Self.fencedAttemptsAlertCount else { return }
+    fencingRaisedAt = now
+    environment.alerts(.attemptsFencedRepeatedly(count: fenced, windowSeconds: Self.fencedAttemptsWindow))
   }
 
   /// Answers `refused` for an attempt asked to start and never told started.

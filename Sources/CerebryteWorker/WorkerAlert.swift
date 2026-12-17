@@ -21,6 +21,13 @@ public enum WorkerAlert: Equatable, Sendable {
   /// recorded an earlier copy whose answer was lost or ended the attempt. The worker cannot tell which, and stops
   /// sending it.
   case resultDeliveryUnconfirmed(jobID: String, attempt: Int64, reason: String)
+  /// No heartbeat has been answered for longer than the coordinator's suspect threshold: by now the coordinator
+  /// treats the node as suspect. Raised once per outage; its end is logged as `coordinator_reachable`.
+  case coordinatorUnreachable(unansweredSeconds: Int64)
+  /// `count` attempts on this node were fenced within `windowSeconds`: more than the coordinator reclaiming
+  /// work now and then, such as a node that keeps losing its link or a coordinator that keeps reassigning its
+  /// work. Raised once per window.
+  case attemptsFencedRepeatedly(count: Int, windowSeconds: Int64)
 }
 
 /// Where the worker took a roster or checkpoint from.

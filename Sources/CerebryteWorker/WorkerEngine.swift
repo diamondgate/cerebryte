@@ -62,9 +62,22 @@ public actor WorkerEngine {
   var refusedCancels: Set<CancelKey> = []
   var deliveryTask: Task<Void, Never>?
   var deliveryRequested = false
+  /// When a heartbeat was last answered, or the engine made: the start of any outage.
+  private var lastAnsweredAt: Int64
+  private var unreachableRaised = false
+  /// When repeated fencing was last raised.
+  var fencingRaisedAt: Int64?
 
   /// The longest a claim waits for work, whatever the coordinator allows.
   static let claimWaitCeiling: Int64 = 25
+  /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
+  /// heartbeats are doing.
+  static let watchInterval: Int64 = JobObjects.heartbeatInterval
+  /// The coordinator's default `node_suspect_after`: unanswered for longer, the node is suspect there too.
+  static let coordinatorUnreachableAfter: Int64 = 60
+  /// Fenced attempts within `fencedAttemptsWindow` that raise `attempts_fenced_repeatedly`.
+  static let fencedAttemptsAlertCount = 3
+  static let fencedAttemptsWindow: Int64 = 3_600
 
   /// Loads the stored roster chain; a chain that fails re-verification stops the worker from starting.
   public init(_ environment: WorkerEnvironment) throws(RosterLoadError) {
@@ -76,6 +89,7 @@ public actor WorkerEngine {
         database: environment.database, trust: environment.trust, clock: environment.wallClock),
       identity: environment.identity, replayStore: SQLiteReplayStore(database: environment.database),
       clock: environment.wallClock, alerts: environment.alerts, logger: environment.logger)
+    lastAnsweredAt = wholeSeconds(environment.wallClock.now())
     try roster.load()
   }
 
@@ -89,6 +103,7 @@ public actor WorkerEngine {
     await withDiscardingTaskGroup { group in
       group.addTask { await self.heartbeatLoop() }
       group.addTask { await self.claimLoop() }
+      group.addTask { await self.watchLoop() }
     }
     shutdown()
   }
@@ -124,7 +139,6 @@ public actor WorkerEngine {
     while !Task.isCancelled {
       do {
         try await heartbeat()
-        roster.raiseStaleness(at: now)
         try await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
       } catch is CancellationError {
         return
@@ -153,6 +167,38 @@ public actor WorkerEngine {
         await pause(after: error)
       }
     }
+  }
+
+  /// Watches on its own timer, so a worker whose heartbeats hang or go unanswered still raises what it must.
+  private func watchLoop() async {
+    while !Task.isCancelled {
+      watch()
+      do {
+        try await environment.clock.sleep(for: .seconds(Self.watchInterval))
+      } catch {
+        return
+      }
+    }
+  }
+
+  /// Raises each roster staleness bound newly crossed, and an outage once heartbeats have gone unanswered for
+  /// longer than the coordinator's suspect threshold.
+  func watch() {
+    roster.raiseStaleness(at: now)
+    let unanswered = now - lastAnsweredAt
+    guard unanswered > Self.coordinatorUnreachableAfter, !unreachableRaised else { return }
+    unreachableRaised = true
+    environment.alerts(.coordinatorUnreachable(unansweredSeconds: unanswered))
+  }
+
+  /// Notes an answer from the coordinator, ending any outage raised.
+  private func heartbeatAnswered() {
+    if unreachableRaised {
+      unreachableRaised = false
+      environment.logger.info(
+        "coordinator_reachable", metadata: ["unanswered_seconds": "\(now - lastAnsweredAt)"])
+    }
+    lastAnsweredAt = now
   }
 
   /// A failure of the worker's own state, not the coordinator's: logged, then the loop goes on after a heartbeat
@@ -193,6 +239,7 @@ public actor WorkerEngine {
       again = nil
       switch await environment.transport.send(.heartbeat(request.encoded)) {
       case .heartbeat(let reply):
+        heartbeatAnswered()
         maximumClaimWait = reply.maximumClaimWaitSeconds
         // Rosters first, so the answers are judged under the newest roster.
         let moved = roster.receive(reply.rosters)
@@ -200,6 +247,8 @@ public actor WorkerEngine {
         guard moved, (roster.held?.head.rosterVersion ?? 0) < reply.rosters.rosterVersion else { return }
         backoff = Backoff()
       case .refused(let problem):
+        // A 5xx is the coordinator failing to answer; any other refusal is an answer.
+        if problem.status < 500 { heartbeatAnswered() }
         let moved = problem.rosters.map { roster.receive($0) } ?? false
         if problem.isRosterChanged {
           countResend(of: .heartbeat)

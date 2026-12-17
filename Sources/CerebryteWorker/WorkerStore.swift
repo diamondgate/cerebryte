@@ -263,6 +263,15 @@ extension Connection {
       reference.map { SQLiteValue.integer($0.attempt) } ?? .null, .text(event.rawValue), .text(reason))
   }
 
+  /// How many events of `kind` were recorded after `time`.
+  func eventCount(_ kind: WorkerEventKind, after time: Int64) throws -> Int {
+    Int(
+      try row(
+        "SELECT count(*) FROM worker_events WHERE event = ?1 AND at > ?2",
+        [.text(kind.rawValue), .integer(time)]
+      ) { try $0.integer(0) } ?? 0)
+  }
+
   /// The event log, oldest first.
   func events() throws -> [WorkerEvent] {
     try rows("SELECT at, job_id, attempt, event, reason FROM worker_events ORDER BY sequence") { row in
