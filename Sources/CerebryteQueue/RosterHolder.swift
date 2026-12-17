@@ -27,6 +27,7 @@ public final class RosterHolder: Sendable {
 
   public var current: Trust? { trust.withLock { $0 } }
 
-  /// Takes a newer roster. The caller verified it as the successor of the current one.
+  /// Takes a newer roster. The caller verified it as the successor of the current one. In the coordinator only
+  /// the queue's actor calls this, so within one of its turns that does not suspend the roster cannot change.
   public func replace(with newer: Trust) { trust.withLock { $0 = newer } }
 }

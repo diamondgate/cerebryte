@@ -11,9 +11,10 @@ The coordinator holds no authority ([architecture.md](../architecture.md)). It v
 1. Every check of [signed-object.md](signed-object.md#verification) against the coordinator's current roster: its fleet id, the audience for the object type, the roster's minimum suite and the lifetimes in [job-spec.md](job-spec.md#object-types). With no roster loaded, which is until the first roster is [published](#rosters), every signed request is refused with `roster_unavailable` (HTTP 503).
 2. The signer's identity kind (`wrong_identity_kind`).
 3. The body ([job-spec.md](job-spec.md)).
-4. The signer's grants and ownership, in an order fixed per operation (below). A grant denial is HTTP 403 with the evaluator's reason ([grants.md](grants.md)).
-5. The other rules on this page: limits, the state machine, and for a start the node's capacity.
-6. Only then is the object recorded against replay, in the same database transaction as the change it makes. A request whose change fails, or is interrupted by a crash, leaves no replay record: the client may send the same object again.
+4. The roster. Steps 1 to 3 run as the request arrives, against the roster held then; the queue then takes requests one at a time and runs the rest against the roster held when it takes this one. If a roster was adopted in between, the request is refused as `roster_changed` (HTTP 409) before anything else, a repeat included, and nothing is recorded. The problem's `detail` names the roster version the request was checked under and the version held. Send the same bytes again: they are checked under the roster held now, which may refuse them for what it changed (`signer_not_active`, `stale_epoch`, a grant denial). A heartbeat refused this way carries the newer rosters ([Rosters](#rosters)): apply them before sending it again. A claim is checked only before it is recorded, so one already waiting is never refused for a roster change; each [placement](#placement) pass judges the node under the roster held then. A tuning is checked after the policy in force is recomputed ([Applying a tuning](#applying-a-tuning)).
+5. The signer's grants and ownership, in an order fixed per operation (below). A grant denial is HTTP 403 with the evaluator's reason ([grants.md](grants.md)).
+6. The other rules on this page: limits, the state machine, and for a start the node's capacity.
+7. Only then is the object recorded against replay, in the same database transaction as the change it makes. A request whose change fails, or is interrupted by a crash, leaves no replay record: the client may send the same object again.
 
 Every object accepted under a development roster or the development key is also logged, in the same transaction, with its signer, unique id and type.
 
@@ -21,15 +22,15 @@ The coordinator evaluates grants for scheduling-plane control only. It gains no 
 
 | Request | Permission | Order of checks |
 |---|---|---|
-| claim | `node.jobs.run` | The grant, held at all whatever the scope, before anything else. Which jobs the node may run is decided per job at [placement](#placement). |
+| claim | `node.jobs.run` | The grant, held at all whatever the scope, first among the grant checks. Which jobs the node may run is decided per job at [placement](#placement). |
 | start | `node.jobs.run` | First held at all, before the attempt is looked up, so a node without it gets the same 403 for any attempt. Then ownership (`not_found`, `not_own`), then the grant against the job's class and the node's roster labels, then capacity. |
-| heartbeat | `node.heartbeat`; and `node.jobs.run` for each listed offer it would start | `node.heartbeat` before anything else; then, per listed offer, as for a start. |
+| heartbeat | `node.heartbeat`; and `node.jobs.run` for each listed offer it would start | `node.heartbeat` first among the grant checks; then, per listed offer, as for a start. |
 | result | `node.results.report` | The grant, held, before the attempt is looked up; then ownership. |
 | cancel | `jobs.cancel` | Ownership first (`not_found`), then the grant against the job's class and `own`. |
 | status reads | `jobs.status.read` | Ownership first (`not_found`), then the grant against the job's class and `own`. A listing first checks the grant is held at all. |
 | submit | not evaluated here | The workers and the vault evaluate `jobs.submit`, whose condition depends on tier ceremonies. |
-| tuning | `schedule.tuning.write` | The grant, with the signer's presence signature (its floor is `device`), before anything else; then the checks in [Tunable values](#tunable-values). |
-| policy read | `policy.read` | The grant, held, before anything else. |
+| tuning | `schedule.tuning.write` | The grant, with the signer's presence signature (its floor is `device`), first among the grant checks; then the checks in [Tunable values](#tunable-values). |
+| policy read | `policy.read` | The grant, held, first among the grant checks. |
 
 A refusal for grants or ownership changes nothing, except at start. There a refusal after the attempt was found, for an offer that was still standing, ends the attempt as `abandoned` and requeues the job: it never ran. No retry is counted. The reason depends on what refused it:
 
@@ -45,7 +46,7 @@ Revoking a node's other grants has effects of its own, so drain a node (let its 
 - Without `node.heartbeat`, its heartbeats are refused, so it goes suspect and then lost ([Node liveness](#node-liveness)). Its unstarted offers are abandoned as `node_suspect`, which counts toward [excluding](#limits-on-what-a-node-holds) it from those jobs (held `side_effects` offers end `outcome_unknown` once it is lost), and its running attempts are `lost`.
 - Without `node.results.report`, its results are refused and never recorded. Its running attempts run on until their [runtime deadline](#runtime-deadline) and end as `runtime_exceeded`: retried if `idempotent` or `checkpointed`, `outcome_unknown` if `side_effects`.
 
-Reads (`getJob`, `listJobs`, `getSchedulingTuning`) are not signed individually; they belong to an encrypted session, which identifies the peer. Until sessions exist, reads are refused with `session_required` (HTTP 401).
+Reads (`getJob`, `listJobs`, `getSchedulingTuning`) are not signed individually; they belong to an encrypted session, which identifies the peer. Until sessions exist, reads are refused with `session_required` (HTTP 401). Each read is authorized and answered under one roster, the one held when the queue takes it. Only the queue replaces the roster, so this always held; the policy read also checks that the roster it was authorized under is still held before it computes the policy in force, refusing as `roster_changed` otherwise, a check that can fail only should the roster ever be replaced outside the queue.
 
 ## Jobs
 
@@ -252,7 +253,7 @@ The coordinator holds the fleet's roster chain from version 1 and the newest che
 
 Every refusal is logged and counted; one refused after its signatures verified also raises an alert (`roster_refused`, `roster_checkpoint_refused`), since a key the roster names made it, while anyone can send an object refused before that, or a copy of a genuine one, which raise none ([operations.md](../operations.md#observability)). A different roster at a version the coordinator holds also raises `roster_fork_detected`: refused as `chain_broken` or `version_not_increasing`, or as `not_based_on_current_roster` or `replayed` when signed by a vault node and a console of the current roster (any identity can sign an object refused that early); and so does a checkpoint by a vault node refused as `roster_mismatch` or `replayed` because it names another roster at a version held.
 
-**Adopting a roster**, inside the queue, in this order: the roster and its replay record are stored in one transaction, so memory is never ahead of disk; the coordinator switches to it and drops the checkpoint it held, since that names the previous roster; it recomputes the [policy in force](#the-policy-in-force), logging any setting moved; it cancels queued jobs whose submitter is no longer active (`submitter_not_active`, as [placement](#placement) would), except that one whose spec has already expired ends `expired` (`spec_expired`), as the sweep would end it; and it wakes waiting claims, which the new roster's grants, labels or caps may now place. At start, the policy and the cancellation run once for the stored roster.
+**Adopting a roster**, inside the queue, in this order: the roster and its replay record are stored in one transaction, so memory is never ahead of disk; the coordinator switches to it and drops the checkpoint it held, since that names the previous roster; it recomputes the [policy in force](#the-policy-in-force), logging any setting moved; it cancels queued jobs whose submitter is no longer active (`submitter_not_active`, as [placement](#placement) would), except that one whose spec has already expired ends `expired` (`spec_expired`), as the sweep would end it; and it wakes waiting claims, which the new roster's grants, labels or caps may now place. At start, the policy and the cancellation run once for the stored roster. A request checked before the adoption and taken by the queue after it is refused as `roster_changed` ([What the coordinator checks](#what-the-coordinator-checks), step 4).
 
 **Delivery.** Every heartbeat reply carries:
 
@@ -262,7 +263,7 @@ Every refusal is logged and counted; one refused after its signatures verified a
 | `roster_version` | The coordinator's current version. A node still below it after applying `rosters` has more to fetch and may heartbeat again at once |
 | `roster_checkpoint` | The newest checkpoint, when the coordinator holds one for its current roster. Sent in every reply, since the heartbeat does not say which the node holds |
 
-A heartbeat refused after its signature verified (`signer_not_active`, `signer_expired`, `permission_not_granted` and the other grant denials, `stale_heartbeat`, `replayed`) carries the same three fields in its problem body. A suspended or revoked node learns of it this way, from the roster that changed it. A refusal before the signature is verified carries none. A heartbeat signed under a roster newer than the coordinator's is `roster_stale` (503), with none.
+A heartbeat refused after its signature verified (`signer_not_active`, `signer_expired`, `permission_not_granted` and the other grant denials, `stale_heartbeat`, `replayed`, `roster_changed`) carries the same three fields in its problem body. A suspended or revoked node learns of it this way, from the roster that changed it. A refusal before the signature is verified carries none. A heartbeat signed under a roster newer than the coordinator's is `roster_stale` (503), with none.
 
 **Staleness.** The coordinator acts on no work itself, so it refuses nothing on a stale roster ([permissions.md](../permissions.md#roster-staleness)). Each sweep it measures the age of its checkpoint and raises `roster_stale` once each time the age crosses 15 minutes or 24 hours, or when it holds a roster and no checkpoint for it.
 
@@ -280,7 +281,7 @@ A signed object is accepted once. Sending the same object again, or a copy with 
 | `heartbeat` | Refused as `replayed`. |
 | `roster`, `roster-checkpoint` | The exact bytes already stored return the roster state; any other copy is `replayed` ([Rosters](#rosters)). |
 
-Anything else is refused as `replayed` (HTTP 409). A repeat is answered only while its signer is still active in the roster.
+Anything else is refused as `replayed` (HTTP 409). A repeat is answered only while its signer is still active in the roster, and only under the roster it was checked against: one checked before a roster was adopted is refused as `roster_changed`, as a first copy is.
 
 ## Ownership
 
@@ -312,7 +313,7 @@ Every value below is tunable, within a hard safety range the engine enforces and
 A tuning replaces the whole current tuning: a setting it leaves out takes its default. The coordinator checks it in this order, and refuses it at the first failure without changing anything:
 
 1. The checks every signed request gets ([What the coordinator checks](#what-the-coordinator-checks)): the object, an operator device as signer (`wrong_identity_kind`), the body (`unknown_field`, `non_integer_number`, a `previous_hash` that is not 32 bytes as `invalid_body`).
-2. The roster: the object must have been checked in step 1 against the roster in force when the tuning is applied. If a new roster arrived in between, the tuning is refused as `roster_changed` (409) and is not recorded (policy events for the new roster may be); send the same object again and it is checked under the new roster.
+2. The roster, as for every request ([What the coordinator checks](#what-the-coordinator-checks), step 4): if a new roster arrived after step 1, the tuning is refused as `roster_changed` (409) and is not recorded. The policy in force is recomputed for the roster held first, so policy events for the new roster may be logged. Send the same object again and it is checked under the new roster.
 3. The grant: `schedule.tuning.write`, with the signer's own presence signature.
 4. A repeat: the current tuning sent again, including a copy sent at the same time as the first, is answered with the policy (HTTP 200); any other object already seen is `replayed` (409). A repeat is authorized again in step 3, so it needs the grant when it is sent.
 5. The chain: `previous_hash` must be the content hash of the current tuning, and absent when there is none (`tuning_chain_broken`, 409). An older tuning withheld and sent later therefore cannot undo a newer one, and two tunings of the same parent cannot both apply.

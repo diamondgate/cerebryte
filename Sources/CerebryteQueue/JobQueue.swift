@@ -7,9 +7,9 @@ import Synchronization
 /// The coordinator's job queue (docs/spec/job-queue.md).
 ///
 /// Signed requests are checked outside the actor, where signature verification costs nothing to other
-/// requests. Inside it, each decision runs without suspending: admission checks, then one database
-/// transaction that records the object against replay and makes the change. A request whose change fails is
-/// not spent; the client may send it again.
+/// requests. Inside it, each decision runs without suspending: that the roster is still the one the request
+/// was checked against, admission checks, then one database transaction that records the object against
+/// replay and makes the change. A request whose change fails is not spent; the client may send it again.
 public actor JobQueue {
   /// The policy in force: the defaults under the roster's scheduling bounds and the current tuning.
   public nonisolated var policy: QueuePolicy { inForce.withLock { $0 } }
@@ -29,6 +29,7 @@ public actor JobQueue {
   private let sleeper: any Clock<Duration>
   private let alerts: @Sendable (QueueAlert) -> Void
   private let rejectionCounts = Mutex<[RosterRejectionLabels: Int]>([:])
+  private let rosterChangedCounts = Mutex<[ObjectType?: Int]>([:])
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
@@ -88,9 +89,10 @@ public actor JobQueue {
     return try await submit(request, schedule: schedule)
   }
 
-  private func submit(
+  func submit(
     _ request: CheckedRequest<JobSpecBody>, schedule: ValidSchedule
   ) throws(QueueRejection) -> SubmitOutcome {
+    try requireCheckedUnderCurrentRoster(request)
     try refreshPolicy()
     let submitter = request.signer.id
     let header = request.object.header
@@ -151,7 +153,8 @@ public actor JobQueue {
     return try await cancel(request)
   }
 
-  private func cancel(_ request: CheckedRequest<CancelBody>) throws(QueueRejection) -> JobRecord {
+  func cancel(_ request: CheckedRequest<CancelBody>) throws(QueueRejection) -> JobRecord {
+    try requireCheckedUnderCurrentRoster(request)
     try refreshPolicy()
     let job = try ownJob(request.body.jobID, submitter: request.signer.id)
     try authorize(
@@ -207,7 +210,10 @@ public actor JobQueue {
     return try await claim(request)
   }
 
-  private func claim(_ request: CheckedRequest<ClaimBody>) async throws(QueueRejection) -> ClaimOutcome {
+  func claim(_ request: CheckedRequest<ClaimBody>) async throws(QueueRejection) -> ClaimOutcome {
+    // Only before the claim is recorded: once it waits, each placement pass judges the node under the roster
+    // held then.
+    try requireCheckedUnderCurrentRoster(request)
     // Against the limit in force under the roster now, which a tuning or a new roster may just have lowered.
     try refreshPolicy()
     guard (0...policy.maximumClaimWait).contains(request.body.waitSeconds) else {
@@ -408,7 +414,8 @@ public actor JobQueue {
     return try await start(request)
   }
 
-  private func start(_ request: CheckedRequest<AttemptReference>) throws(QueueRejection) -> JobRecord {
+  func start(_ request: CheckedRequest<AttemptReference>) throws(QueueRejection) -> JobRecord {
+    try requireCheckedUnderCurrentRoster(request)
     try refreshPolicy()
     // Before the attempt is looked up, so a node that may run nothing learns nothing about attempts.
     try authorize(.nodeJobsRun, request, attributes: nil)
@@ -512,7 +519,8 @@ public actor JobQueue {
     return try await report(request)
   }
 
-  private func report(_ request: CheckedRequest<ResultBody>) throws(QueueRejection) -> JobRecord {
+  func report(_ request: CheckedRequest<ResultBody>) throws(QueueRejection) -> JobRecord {
+    try requireCheckedUnderCurrentRoster(request)
     try refreshPolicy()
     try authorize(.nodeResultsReport, request, attributes: RequestAttributes())
     let reference = AttemptReference(jobID: request.body.jobID, attempt: request.body.attempt)
@@ -648,9 +656,10 @@ public actor JobQueue {
     return try await heartbeat(request, listing: listed)
   }
 
-  private func heartbeat(
+  func heartbeat(
     _ request: CheckedRequest<HeartbeatBody>, listing listed: [AttemptReference]
   ) throws(QueueRejection) -> HeartbeatReply {
+    try requireCheckedUnderCurrentRoster(request)
     guard !request.isRepeat else { throw .object(.replayed) }
     try refreshPolicy()
     try authorize(.nodeHeartbeat, request, attributes: RequestAttributes())
@@ -717,12 +726,12 @@ public actor JobQueue {
   }
 
   /// For a heartbeat refused after its signatures verified, what its reply would have carried, so a suspended
-  /// or expired node learns why from a roster it can verify. Nil for every other refusal, which may answer
-  /// anyone.
+  /// or expired node learns why from a roster it can verify, and one refused for a roster change can apply the
+  /// new roster before it sends the heartbeat again. Nil for every other refusal, which may answer anyone.
   public func delivery(forRefused heartbeat: Data, _ rejection: QueueRejection) -> RosterDelivery? {
     switch rejection {
     case .object(.signerNotActive), .object(.signerExpired), .object(.replayed), .permissionDenied,
-      .staleHeartbeat:
+      .staleHeartbeat, .rosterChanged:
       guard let header = try? SignedObject(parsing: heartbeat).header, header.objectType == .heartbeat
       else { return nil }
       return try? delivery(after: header.rosterVersion)
@@ -1281,9 +1290,7 @@ public actor JobQueue {
 
   func tune(_ request: CheckedRequest<SchedulingTuningBody>) throws(QueueRejection) -> SchedulingState {
     guard let roster = try refreshPolicy() else { throw .rosterUnavailable }
-    // The grant is checked under the roster the request was verified against and the bounds are this one's;
-    // the two must be the same roster.
-    guard request.trust.roster.contentHash == roster.contentHash else { throw .rosterChanged }
+    try requireCheckedUnderCurrentRoster(request)
     try authorize(.scheduleTuningWrite, request, attributes: RequestAttributes())
     let head = try read { try $0.currentTuning() }
     // A copy checked before the first was recorded is not marked a repeat, but is the current tuning by now.
@@ -1326,11 +1333,22 @@ public actor JobQueue {
 
   /// The scheduling policy, if `principal`'s grants let it read it.
   public func schedulingState(for principal: String) throws(QueueRejection) -> SchedulingState {
-    let grants = try readGrants()
+    guard let roster = gate.roster.current?.roster else { throw .rosterUnavailable }
+    return try schedulingState(for: principal, under: roster)
+  }
+
+  /// The scheduling policy under `roster`, which grants the read and gives the bounds the policy in force is
+  /// computed under. Only the queue replaces the roster, so through ``schedulingState(for:)`` `roster` is always
+  /// still held; the check in ``refreshPolicy(expected:)`` is defensive, reachable only should the roster be
+  /// replaced outside the actor.
+  func schedulingState(
+    for principal: String, under roster: VerifiedRoster
+  ) throws(QueueRejection) -> SchedulingState {
+    let grants = GrantEvaluator(roster: roster)
     if case .denied(let denial) = grants.holds(.policyRead, by: principal, evidence: .none, at: now) {
       throw .permissionDenied(denial)
     }
-    guard let roster = try refreshPolicy() else { throw .rosterUnavailable }
+    try refreshPolicy(expected: roster)
     return try schedulingState(under: roster)
   }
 
@@ -1346,9 +1364,15 @@ public actor JobQueue {
   /// recorded, neither raised. A failure leaves the policy as it was, to be
   /// recomputed by the next request. Returns the roster the policy is in force under, or nil when none is
   /// loaded, and the policy stays as it was.
+  ///
+  /// - Parameter expected: the roster the policy read was authorized under; refused as `roster_changed`,
+  ///   computing nothing, when it is no longer the one held. Counted with no object type: a read has none.
   @discardableResult
-  private func refreshPolicy() throws(QueueRejection) -> VerifiedRoster? {
+  private func refreshPolicy(expected: VerifiedRoster? = nil) throws(QueueRejection) -> VerifiedRoster? {
     guard let roster = gate.roster.current?.roster else { return nil }
+    if let expected, expected.contentHash != roster.contentHash {
+      throw rosterChanged(nil, checked: expected, current: roster)
+    }
     guard roster.contentHash != policyRoster else { return roster }
     let bounds = roster.document.scheduling
     let version = roster.rosterVersion
@@ -1513,6 +1537,31 @@ public actor JobQueue {
   }
 
   // MARK: Grants
+
+  /// Refuses a request checked under a roster other than the one held now. Its signers' standing and grants
+  /// were judged under the roster it was checked against, outside the actor, and everything else is judged
+  /// under the one held now, so the two must be the same roster. Called in each request's actor turn before its
+  /// replay record is written, with no suspension between, so a roster adopted after the check refuses the
+  /// request unrecorded; sent again, it is checked under the roster held then.
+  private func requireCheckedUnderCurrentRoster<Body>(
+    _ request: CheckedRequest<Body>
+  ) throws(QueueRejection) {
+    guard let current = gate.roster.current?.roster else { throw .rosterUnavailable }
+    let checked = request.trust.roster
+    guard checked.contentHash != current.contentHash else { return }
+    throw rosterChanged(request.object.header.objectType, checked: checked, current: current)
+  }
+
+  /// Counts a `roster_changed` refusal of a request of `objectType`, nil for an unsigned read.
+  private func rosterChanged(
+    _ objectType: ObjectType?, checked: VerifiedRoster, current: VerifiedRoster
+  ) -> QueueRejection {
+    rosterChangedCounts.withLock { $0[objectType, default: 0] += 1 }
+    return .rosterChanged(checked: checked.rosterVersion, current: current.rosterVersion)
+  }
+
+  /// Requests refused as `roster_changed` since the queue started, by object type; nil counts policy reads.
+  public nonisolated var rosterChangedRefusals: [ObjectType?: Int] { rosterChangedCounts.withLock { $0 } }
 
   /// The requester's grants for `permission` (docs/spec/grants.md), under the roster its request was checked
   /// against, with what its signatures prove. A repeat was checked again in full, so it proves as much as the

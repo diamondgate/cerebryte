@@ -126,7 +126,7 @@ The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permission
 
 Each operation's annotation also says what is enforced today (`enforced`) and, where that falls short of the declared permission, names the issue that completes it (`tracking`); the guard test refuses an operation that is not fully enforced and names no issue.
 
-The coordinator's grant checks are scheduling-plane control only: they give it no authority over what runs, which the workers and the vault decide on the job spec and cancel they verify. A heartbeat can start a standing offer, so it is checked against `node.jobs.run` as well as `node.heartbeat` (its `also_requires`). Which operation checks what is listed in [the job queue](spec/job-queue.md#what-the-coordinator-checks).
+The coordinator's grant checks are scheduling-plane control only: they give it no authority over what runs, which the workers and the vault decide on the job spec and cancel they verify. A heartbeat can start a standing offer, so it is checked against `node.jobs.run` as well as `node.heartbeat` (its `also_requires`). A request checked under one roster and applied after the next was adopted is refused (`roster_changed`) and checked again under the new roster when it is sent again, so a revocation applies to every request applied after its roster is adopted. Which operation checks what is listed in [the job queue](spec/job-queue.md#what-the-coordinator-checks).
 
 ## Open questions
 

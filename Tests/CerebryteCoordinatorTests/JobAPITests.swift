@@ -5,6 +5,7 @@ import CerebryteTestSupport
 import Foundation
 import Hummingbird
 import HummingbirdTesting
+import Logging
 import Testing
 
 @testable import CerebryteCoordinator
@@ -338,10 +339,68 @@ enum CoordinatorTestError: Error {
   #expect(APIProblem.queue(.tuningOutOfBounds("queued_limit")).status == 400)
   #expect(APIProblem.queue(.invalidTuning("lost")).status == 400)
   #expect(APIProblem.queue(.tuningChainBroken).status == 409)
-  #expect(APIProblem.queue(.rosterChanged).status == 409)
-  #expect(APIProblem.queue(.rosterChanged).reason == "roster_changed")
+  #expect(APIProblem.queue(.rosterChanged(checked: 1, current: 2)).status == 409)
+  #expect(APIProblem.queue(.rosterChanged(checked: 1, current: 2)).reason == "roster_changed")
+  let refusedHeartbeat = APIProblem.refusedHeartbeat(
+    .rosterChanged(checked: 1, current: 2),
+    RosterDelivery(rosters: [Data("roster".utf8)], rosterVersion: 2, checkpoint: nil))
+  #expect(refusedHeartbeat.status == 409)
+  guard case .json(let body) = refusedHeartbeat.response.body else {
+    Issue.record("a problem without a JSON body")
+    return
+  }
+  #expect(body.reason == "roster_changed")
+  #expect(body.rosters?.map { Data($0.data) } == [Data("roster".utf8)])
+  #expect(body.roster_version == 2)
   #expect(APIProblem.queue(.storeUnavailable).response.headers.Retry_hyphen_After == 5)
   #expect(APIProblem.queue(.quotaExceeded).response.headers.Retry_hyphen_After == nil)
+}
+
+/// A request refused because a roster was adopted between its check and its turn in the queue is logged with
+/// the operation, its object type (`none` for the policy read, which has none) and both versions; other
+/// refusals are not.
+@Test(.timeLimit(.minutes(1))) func aRequestRefusedForARosterChangeIsLogged() async throws {
+  let log = CapturedLog()
+  let api = CoordinatorAPI(queue: try Coordinator().queue, logger: Logger(label: "test") { _ in log })
+  let refusals: [(String, ObjectType?, APIProblem)] = [
+    (Operations.startAttempt.id, .attemptStart, .queue(.rosterChanged(checked: 1, current: 2))),
+    (
+      Operations.reportHeartbeat.id, .heartbeat,
+      .refusedHeartbeat(
+        .rosterChanged(checked: 2, current: 3), RosterDelivery(rosters: [], rosterVersion: 3, checkpoint: nil)
+      )
+    ),
+    (Operations.getSchedulingTuning.id, nil, .queue(.rosterChanged(checked: 3, current: 4))),
+    (Operations.startAttempt.id, .attemptStart, .queue(.staleAttempt)),
+  ]
+  for (operation, objectType, refusal) in refusals {
+    do {
+      try await api.loggingRosterChange(of: operation, objectType: objectType) {
+        () async throws(APIProblem) -> Void in
+        throw refusal
+      }
+      Issue.record("\(refusal.reason) was not thrown on")
+    } catch {
+      #expect(error.reason == refusal.reason)
+    }
+  }
+  #expect(log.all.map(\.1) == Array(repeating: "request_refused_roster_changed", count: 3))
+  #expect(log.all.allSatisfy { $0.0 == .info })
+  #expect(
+    log.all.map(\.2) == [
+      [
+        "operation": "startAttempt", "object_type": "attempt-start", "checked_version": "1",
+        "current_version": "2",
+      ],
+      [
+        "operation": "reportHeartbeat", "object_type": "heartbeat", "checked_version": "2",
+        "current_version": "3",
+      ],
+      [
+        "operation": "getSchedulingTuning", "object_type": "none", "checked_version": "3",
+        "current_version": "4",
+      ],
+    ])
 }
 
 @Test(.timeLimit(.minutes(1))) func theQueueAndTheSpecShareEveryEnumValue() throws {
