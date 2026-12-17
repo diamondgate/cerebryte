@@ -221,3 +221,33 @@ func customFencing() throws -> WorkerAlertThresholds {
   await engine.watch()
   #expect(setup.alerts.all.isEmpty)
 }
+
+/// A roster entry that expires while the coordinator is out of reach still stops the runs it covers: the watch
+/// applies the roster held, not only a heartbeat.
+@Test(.timeLimit(.minutes(1)), arguments: [Fleet.mac, Fleet.laptop])
+func anEntryExpiringDuringAnOutageStopsRuns(expiring: String) async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let running = try await setup.running(on: engine)
+  let expires = setup.fleet.clock.unixSeconds + 100
+  let expiringRoster = try setup.fleet.successor(of: setup.fleet.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == expiring {
+      document.identities[index].expires = expires
+    }
+  }
+  try await setup.heartbeatRound(
+    engine,
+    reply: try setup.reply(
+      attempts: [AttemptAnswer(reference: running.reference, status: .started)],
+      rosters: DeliveredRosters(
+        rosters: [expiringRoster.encoded], rosterVersion: 2,
+        checkpoint: try setup.fleet.checkpoint(of: expiringRoster))))
+  #expect(try setup.attempt(running.reference)?.phase == .executing)
+  setup.fleet.clock.advance(by: 101)
+  await engine.watch()
+  try await eventually { try setup.attempt(running.reference)?.phase == .finished }
+  let results = try setup.database.withConnection { try $0.pendingResults() }
+  #expect(
+    results.map(\.reason)
+      == [expiring == Fleet.mac ? "node_not_active" : "submitter_not_active"])
+}

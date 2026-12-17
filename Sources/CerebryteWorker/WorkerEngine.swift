@@ -256,10 +256,17 @@ public actor WorkerEngine {
     }
   }
 
-  /// Raises each roster staleness bound newly crossed, and an outage once no heartbeat has been accepted for
-  /// longer than the configured threshold; prunes results answered long enough ago.
+  /// Raises each roster staleness bound newly crossed, applies the roster held to the attempts not yet ended,
+  /// prunes results answered long enough ago, and raises an outage once no heartbeat has been accepted for longer
+  /// than the configured threshold.
   func watch() {
     roster.raiseStaleness(at: now)
+    // Entries expire while the coordinator is out of reach too.
+    do {
+      try enforceStanding()
+    } catch {
+      environment.logger.error("standing_not_applied", metadata: ["error": "\(error)"])
+    }
     pruneAnsweredResults()
     let unanswered = uptime.seconds - lastAnsweredAt
     // A node its roster takes out of service expects its heartbeats refused.
