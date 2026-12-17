@@ -339,7 +339,7 @@ private struct RosterRestore {
 
 @Test(.timeLimit(.minutes(1))) func aRestoreReverifiesTheSnapshotsOwnChain() throws {
   let restore = try RosterRestore()
-  let elsewhere = try Fleet()
+  let elsewhere = try Fleet(keys: .fresh)
   restore.fleet.clock.advance(by: 10)
   #expect(
     throws: StorageError.restoredRosterChainRefused(

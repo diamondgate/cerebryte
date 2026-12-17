@@ -253,7 +253,7 @@ private func reverified(_ stored: [Data], by verifier: RosterVerifier) throws ->
 @Test(.timeLimit(.minutes(1))) func aStoredChainIsReverifiedAgainstTheConfiguredTrust() throws {
   let chain = try Chain()
   let stored = try storedChain(chain).map(\.encoded)
-  let otherFleet = try RosterFixture()
+  let otherFleet = try RosterFixture(keys: .fresh)
   #expect(throws: RosterRejection.object(.invalidSignature)) {
     try reverified(stored, by: try otherFleet.productionVerifier())
   }

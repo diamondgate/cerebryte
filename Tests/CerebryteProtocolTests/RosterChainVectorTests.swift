@@ -161,7 +161,7 @@ struct RosterChainVectorGenerator {
   /// Every roster in these vectors is issued at or after this time, and expires an hour after it is issued.
   let start = Fixture.now
 
-  init() throws { fleet = try RosterFixture() }
+  init() throws { fleet = try RosterFixture(keys: .fresh) }
 
   /// The cases added after the file's anchor was fixed, each verified against this generator's own anchor.
   func anchoredFile() throws -> RosterChainVectorFile {

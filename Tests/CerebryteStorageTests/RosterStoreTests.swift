@@ -287,12 +287,12 @@ func everyStoredColumnMustAgreeWithItsRoster(tampering: StaticString) throws {
 @Test(.timeLimit(.minutes(1))) func aReplacedGenesisOrAChangedTrustIsRefusedOnLoad() throws {
   let node = try Node()
   try node.adopt(try node.chain(2))
-  let elsewhere = try Fleet()
+  let elsewhere = try Fleet(keys: .fresh)
   let otherTrust = RosterStore(database: node.database, trust: elsewhere.fleetTrust, clock: node.fleet.clock)
   #expect(throws: RosterLoadError(version: 1, reason: .refused(.object(.invalidSignature)))) {
     try otherTrust.load()
   }
-  let production = try Fleet(trust: .production)
+  let production = try Fleet(trust: .production, keys: .fresh)
   #expect(throws: RosterLoadError(version: 1, reason: .refused(.object(.developmentSignerNotAccepted)))) {
     try RosterStore(database: node.database, trust: production.fleetTrust, clock: node.fleet.clock).load()
   }
