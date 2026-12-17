@@ -509,6 +509,41 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(harness.alerts.all == [.rosterCheckpointRefused(reason: "replayed", source: .publish)])
 }
 
+/// Only a vault node of the roster a checkpoint names signs genuine ones: another node's checkpoint of the held
+/// roster, reusing the unique id of its own heartbeat, is no copy and is raised.
+@Test(.timeLimit(.minutes(1))) func aReplayedCheckpointByANodeOutsideTheVaultIsRaised() async throws {
+  let harness = try Harness(trust: .production, published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let heartbeat = try harness.fleet.heartbeat(rosterVersion: 2)
+  _ = try await harness.queue.heartbeat(heartbeat)
+  let byNode = try harness.fleet.sign(
+    .rosterCheckpoint, body: try harness.fleet.encode(CheckpointBody(rosterHash: rosters[1].contentHash)),
+    by: Fleet.mac, lifetime: 300, audience: RosterVerifier.audience,
+    uniqueID: try SignedObject(parsing: heartbeat).header.uniqueID, rosterVersion: 2)
+  await expectRejection(.checkpoint(.object(.replayed))) { try await harness.queue.publishCheckpoint(byNode) }
+  #expect(harness.alerts.all == [.rosterCheckpointRefused(reason: "replayed", source: .publish)])
+}
+
+/// Under development trust a vault node signs no checkpoint: reusing the unique id of its own heartbeat, it
+/// raises no fork.
+@Test(.timeLimit(.minutes(1))) func underDevelopmentTrustAVaultNodeCheckpointShowsNoFork() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let heartbeat = try harness.fleet.heartbeat(by: Fleet.vault, rosterVersion: 2)
+  _ = try await harness.queue.heartbeat(heartbeat)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let byVault = try harness.fleet.sign(
+    .rosterCheckpoint, body: try harness.fleet.encode(CheckpointBody(rosterHash: other.contentHash)),
+    by: Fleet.vault, lifetime: 300, audience: RosterVerifier.audience,
+    uniqueID: try SignedObject(parsing: heartbeat).header.uniqueID, rosterVersion: 1)
+  await expectRejection(.checkpoint(.object(.replayed))) {
+    try await harness.queue.publishCheckpoint(byVault)
+  }
+  #expect(harness.alerts.all == [.rosterCheckpointRefused(reason: "replayed", source: .publish)])
+}
+
 /// An object signed by the development key with the unique id of `original`.
 private func signedByDevelopmentKey(
   _ type: ObjectType, body: Data, reusing original: Data, rosterVersion: UInt64, epoch: UInt64 = 1,
