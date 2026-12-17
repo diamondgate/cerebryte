@@ -406,6 +406,24 @@ import Testing
   #expect(try harness.verify(try harness.sign()).acceptedUnderDevelopmentKey)
 }
 
+/// A caller that acts before committing, or on a repeat, logs the mark from what it checked.
+@Test(.timeLimit(.minutes(1))) func checkedAndRepeatedObjectsCarryTheMark() throws {
+  for development in [false, true] {
+    let harness = try VerifierHarness()
+    harness.directory.acceptedUnderDevelopmentKey = development
+    let verifier = harness.verifier()
+    let object = try harness.sign()
+    let type = try ObjectType(Fixture.objectType)
+    let checked = try verifier.check(
+      object.encoded, expecting: type, signers: harness.directory, highestEpochSeen: 1)
+    #expect(checked.acceptedUnderDevelopmentKey == development)
+    _ = try verifier.commit(checked)
+    let repeated = try verifier.checkRepeat(
+      object.encoded, expecting: type, signers: harness.directory, highestEpochSeen: 1)
+    #expect(repeated.acceptedUnderDevelopmentKey == development)
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func objectsSignedByTheDevelopmentKeyAreMarked() throws {
   let harness = try VerifierHarness()
   let developmentKey = try SoftwareCompositeSigningKey()

@@ -134,7 +134,8 @@ public struct CheckedObject: Sendable {
   fileprivate let retainUntil: Date
   /// The earliest expiry among the signers, if any has one.
   fileprivate let signersExpireAt: Int64?
-  fileprivate let acceptedUnderDevelopmentKey: Bool
+  /// As ``VerifiedObject/acceptedUnderDevelopmentKey``, for a caller that acts on it before committing.
+  public let acceptedUnderDevelopmentKey: Bool
   /// The content hash of the roster the signers were resolved in.
   let rosterContentHash: Data
 }
@@ -143,6 +144,8 @@ public struct CheckedObject: Sendable {
 /// with what the first copy did and never acts on anew. It cannot be committed.
 public struct RepeatedObject: Sendable {
   public let object: SignedObject
+  /// As ``VerifiedObject/acceptedUnderDevelopmentKey``: a caller acting on a repeat logs it too.
+  public let acceptedUnderDevelopmentKey: Bool
   /// The content hash of the roster the signers were resolved in.
   let rosterContentHash: Data
 }
@@ -206,7 +209,9 @@ public struct SignedObjectVerifier: Sendable {
     let checked = try check(
       encoded, expecting: objectType, signers: signers, highestEpochSeen: highestEpochSeen,
       presenceMayBeAnotherSigner: false, replay: .recorded)
-    return RepeatedObject(object: checked.object, rosterContentHash: checked.rosterContentHash)
+    return RepeatedObject(
+      object: checked.object, acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey,
+      rosterContentHash: checked.rosterContentHash)
   }
 
   /// - Parameter presenceMayBeAnotherSigner: true only for roster verification, which then requires the

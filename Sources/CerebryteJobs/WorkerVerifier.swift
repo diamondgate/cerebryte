@@ -96,6 +96,8 @@ public struct AdmittedJob: Sendable {
   public let payload: ValidPayload
   /// Unix seconds: the spec's own expiry.
   public let expiresAt: Int64
+  /// Logged by the caller on every acceptance, repeats included (docs/spec/signed-object.md).
+  public let acceptedUnderDevelopmentKey: Bool
   /// Nil when the spec was already recorded: a later attempt of a job this worker has seen.
   fileprivate let checked: CheckedObject?
 
@@ -149,10 +151,12 @@ public struct WorkerVerifier: Sendable {
     guard attempt >= 1 else { throw .offerMismatch("attempt numbers start at 1") }
 
     // 1, 2. The signed object, and who signed it.
-    let (object, checked, evidence): (SignedObject, CheckedObject?, AuthorizationEvidence)
+    let (object, checked, evidence, underDevelopmentKey):
+      (SignedObject, CheckedObject?, AuthorizationEvidence, Bool)
     let submitter: RosterIdentity
     do {
-      (object, checked, evidence) = try check(encoded, seenBefore: history.highestAttempt > 0)
+      (object, checked, evidence, underDevelopmentKey) = try check(
+        encoded, seenBefore: history.highestAttempt > 0)
       submitter = try signer(of: object)
     } catch {
       throw .object(error)
@@ -211,7 +215,7 @@ public struct WorkerVerifier: Sendable {
 
     return AdmittedJob(
       jobID: jobID, attempt: attempt, submitter: submitter.id, schedule: schedule, payload: payload,
-      expiresAt: object.header.expiresAt, checked: checked)
+      expiresAt: object.header.expiresAt, acceptedUnderDevelopmentKey: underDevelopmentKey, checked: checked)
   }
 
   /// Records a first copy against replay; a repeat was recorded already. A copy committed first makes this one a
@@ -236,7 +240,13 @@ public struct WorkerVerifier: Sendable {
       throw .object(error)
     }
     // The cancel already obeyed, relayed again with every heartbeat reply until the result lands.
-    if contentHash == target.obeyedCancel { return AcceptedCancel(contentHash: contentHash, checked: nil) }
+    if contentHash == target.obeyedCancel {
+      // It was checked under a roster of the same trust mode, since rosters never chain across modes, and the
+      // signer of a cancel is always a roster identity: it carried the roster's mark.
+      return AcceptedCancel(
+        contentHash: contentHash, acceptedUnderDevelopmentKey: roster.acceptedUnderDevelopmentKey,
+        checked: nil)
+    }
 
     let checked: CheckedObject
     let canceller: RosterIdentity
@@ -260,7 +270,9 @@ public struct WorkerVerifier: Sendable {
       .jobsCancel, by: canceller.id, attributes: RequestAttributes(jobClass: target.jobClass, own: true),
       evidence: AuthorizationEvidence(checked), at: wholeSeconds(clock.now()))
     if case .denied(let denial) = decision { throw .permissionDenied(denial) }
-    return AcceptedCancel(contentHash: contentHash, checked: checked)
+    return AcceptedCancel(
+      contentHash: contentHash, acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey,
+      checked: checked)
   }
 
   /// Records a cancel obeyed for the first time against replay; one delivered again was recorded already.
@@ -277,16 +289,16 @@ public struct WorkerVerifier: Sendable {
   /// worker recorded: another object under the same signer and unique id is a replay.
   private func check(
     _ encoded: Data, seenBefore: Bool
-  ) throws(SignedObjectRejection) -> (SignedObject, CheckedObject?, AuthorizationEvidence) {
+  ) throws(SignedObjectRejection) -> (SignedObject, CheckedObject?, AuthorizationEvidence, Bool) {
     do {
       let checked = try verifier.check(
         encoded, expecting: .jobSpec, signers: roster, highestEpochSeen: highestEpochSeen)
-      return (checked.object, checked, AuthorizationEvidence(checked))
+      return (checked.object, checked, AuthorizationEvidence(checked), checked.acceptedUnderDevelopmentKey)
     } catch .replayed where seenBefore {
       // A repeat passes every other check again, its signers' standing included.
       let repeated = try verifier.checkRepeat(
         encoded, expecting: .jobSpec, signers: roster, highestEpochSeen: highestEpochSeen)
-      return (repeated.object, nil, AuthorizationEvidence(repeated))
+      return (repeated.object, nil, AuthorizationEvidence(repeated), repeated.acceptedUnderDevelopmentKey)
     }
   }
 
@@ -351,6 +363,8 @@ public struct CancelTarget: Equatable, Sendable {
 public struct AcceptedCancel: Sendable {
   /// Stored on the attempt, so the same cancel relayed again is obeyed without another check.
   public let contentHash: Data
+  /// Logged by the caller on every acceptance, a cancel delivered again included (docs/spec/signed-object.md).
+  public let acceptedUnderDevelopmentKey: Bool
   /// Nil for the cancel already obeyed, relayed again.
   fileprivate let checked: CheckedObject?
 

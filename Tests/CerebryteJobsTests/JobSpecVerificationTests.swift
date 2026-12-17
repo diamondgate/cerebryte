@@ -198,6 +198,29 @@ func aWorkerTakesOnlyALaterAttemptAndNeverRerunsSideEffects(
   }
 }
 
+/// The worker logs every acceptance under a development roster (docs/spec/signed-object.md), repeats included.
+@Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.development, .production])
+func everyAcceptanceUnderADevelopmentRosterIsMarked(trust: Fleet.Trust) throws {
+  let fleet = try Fleet(trust: trust)
+  let worker = fleet.worker(try fleet.tieredRoster())
+  let spec = try fleet.spec()
+  let job = try worker.admit(spec)
+  #expect(job.acceptedUnderDevelopmentKey == (trust == .development))
+  try worker.commit(job)
+  let repeated = try worker.admit(spec, attempt: 2, history: JobHistory(highestAttempt: 1, executed: false))
+  #expect(repeated.isRepeat)
+  #expect(repeated.acceptedUnderDevelopmentKey == (trust == .development))
+  var target = CancelTarget(jobID: job.jobID, submitter: job.submitter, jobClass: job.schedule.jobClass)
+  let cancel = try fleet.cancel(job.jobID)
+  let obeyed = try worker.checkCancel(cancel, for: target)
+  #expect(obeyed.acceptedUnderDevelopmentKey == (trust == .development))
+  try worker.commit(obeyed)
+  target.obeyedCancel = obeyed.contentHash
+  let again = try worker.checkCancel(cancel, for: target)
+  #expect(again.isRedelivery)
+  #expect(again.acceptedUnderDevelopmentKey == (trust == .development))
+}
+
 @Test(.timeLimit(.minutes(1))) func theDevelopmentKeyIsRefusedUnderAProductionRoster() throws {
   let fleet = try Fleet(trust: .production)
   let body = try fleet.encode(

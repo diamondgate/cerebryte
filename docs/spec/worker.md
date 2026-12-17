@@ -53,6 +53,8 @@ Why this order:
 
 Passing these checks records nothing. The worker agent then checks local admission: the job's resources against what the node can allocate, and its roster against the staleness bounds ([permissions.md](../permissions.md#roster-staleness)). Only when it admits the attempt does it record the spec against replay, together with the attempt.
 
+Every job spec and cancel the worker acts on under a development roster is marked as accepted under the development key ([signed-object.md](signed-object.md#verification)), and the worker logs the mark each time: for later attempts and for a cancel delivered again too.
+
 ### Later attempts
 
 A job can be offered to the same worker again, as a later attempt after a retry. Its spec is then already recorded against replay:
