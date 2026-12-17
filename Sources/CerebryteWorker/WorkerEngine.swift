@@ -191,14 +191,22 @@ public actor WorkerEngine {
     }
   }
 
-  /// Claims again at once after an empty wait; otherwise waits a heartbeat interval, for the roster or room to
-  /// change.
+  /// Claims again at once after an empty wait or an admitted offer, and after a back-off once an offer is not
+  /// admitted, so a coordinator offering what the worker refuses cannot drive it in a loop; otherwise waits a
+  /// heartbeat interval, for the roster or room to change.
   private func claimLoop() async {
+    var notAdmitted = Backoff()
     while !Task.isCancelled {
       do {
         switch try await claim() {
         case .offer(let offer):
-          if try await admit(offer) == .admitted { _ = try await start(offer.reference) }
+          guard try await admit(offer) == .admitted else {
+            try await environment.clock.sleep(
+              for: notAdmitted.next(retryAfterSeconds: nil, random: environment.random))
+            continue
+          }
+          notAdmitted = Backoff()
+          _ = try await start(offer.reference)
         case .noOffer:
           continue
         case .refused, .notClaiming:

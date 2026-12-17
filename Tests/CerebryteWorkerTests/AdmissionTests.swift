@@ -219,3 +219,30 @@ extension EngineSetup {
     }
   }
 }
+
+/// An offer refused, or offered again, is not followed by a claim at once: a coordinator that keeps offering what
+/// the worker refuses gets claims at a backed-off pace.
+@Test(.timeLimit(.minutes(1))) func claimsBackOffAfterAnOfferIsNotAdmitted() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try setup.fleet.offer(
+    try setup.fleet.diagnosticSpec(task: .unsupported(kind: "shell", members: [:])))
+  let isClaim = { (request: CoordinatorRequest) -> Bool in
+    if case .claim = request { return true }
+    return false
+  }
+  let running = Task { try? await engine.run() }
+  try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply()))
+  for wait in [Duration.milliseconds(500), .seconds(1)] {
+    try await setup.transport.next(where: isClaim).answer(.offer(offer))
+    // The heartbeat, the watch and the claim loop's back-off.
+    try await eventually { setup.clock.sleeperCount == 3 }
+    setup.clock.advance(by: wait - .milliseconds(1))
+    #expect(!setup.transport.hasPending(where: isClaim))
+    setup.clock.advance(by: .milliseconds(1))
+  }
+  let claim = try await setup.transport.next(where: isClaim)
+  running.cancel()
+  claim.answer(.unreachable)
+  _ = await running.value
+}

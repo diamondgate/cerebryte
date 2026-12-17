@@ -117,6 +117,10 @@ final class ScriptedTransport: CoordinatorTransport {
 
   /// Whether a request is waiting for an answer.
   var hasPending: Bool { pending.withLock { !$0.isEmpty } }
+
+  func hasPending(where matches: (CoordinatorRequest) -> Bool) -> Bool {
+    pending.withLock { $0.contains { matches($0.request) } }
+  }
 }
 
 /// One request sent to a ``ScriptedTransport``; answer it exactly once.
