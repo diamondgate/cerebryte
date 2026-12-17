@@ -1333,11 +1333,20 @@ public actor JobQueue {
 
   /// The scheduling policy, if `principal`'s grants let it read it.
   public func schedulingState(for principal: String) throws(QueueRejection) -> SchedulingState {
-    let grants = try readGrants()
+    guard let roster = gate.roster.current?.roster else { throw .rosterUnavailable }
+    return try schedulingState(for: principal, under: roster)
+  }
+
+  /// The scheduling policy under `roster`, which grants the read and gives the bounds the policy in force is
+  /// computed under.
+  func schedulingState(
+    for principal: String, under roster: VerifiedRoster
+  ) throws(QueueRejection) -> SchedulingState {
+    let grants = GrantEvaluator(roster: roster)
     if case .denied(let denial) = grants.holds(.policyRead, by: principal, evidence: .none, at: now) {
       throw .permissionDenied(denial)
     }
-    guard let roster = try refreshPolicy() else { throw .rosterUnavailable }
+    try refreshPolicy(expected: roster)
     return try schedulingState(under: roster)
   }
 
@@ -1353,9 +1362,15 @@ public actor JobQueue {
   /// recorded, neither raised. A failure leaves the policy as it was, to be
   /// recomputed by the next request. Returns the roster the policy is in force under, or nil when none is
   /// loaded, and the policy stays as it was.
+  ///
+  /// - Parameter expected: the roster the caller read; refused as `roster_changed`, computing nothing, when it
+  ///   is no longer the one held.
   @discardableResult
-  private func refreshPolicy() throws(QueueRejection) -> VerifiedRoster? {
+  private func refreshPolicy(expected: VerifiedRoster? = nil) throws(QueueRejection) -> VerifiedRoster? {
     guard let roster = gate.roster.current?.roster else { return nil }
+    if let expected, expected.contentHash != roster.contentHash {
+      throw .rosterChanged(checked: expected.rosterVersion, current: roster.rosterVersion)
+    }
     guard roster.contentHash != policyRoster else { return roster }
     let bounds = roster.document.scheduling
     let version = roster.rosterVersion

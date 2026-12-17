@@ -742,3 +742,26 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   let empty = try Harness(roster: RosterHolder(fleet: try Fleet().fleetTrust))
   await expectRejection(.rosterUnavailable) { try await empty.queue.schedulingState(for: Fleet.laptop) }
 }
+
+/// The grant, the bounds and the values in force all come from one roster: read under a roster no longer held,
+/// the policy is refused, and nothing is computed or logged for the roster held.
+@Test(.timeLimit(.minutes(1))) func thePolicyIsReadUnderOneRoster() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  let read = try #require(harness.roster.current?.roster)
+  _ = try await harness.queue.schedulingState(for: Fleet.laptop)
+  let events = try harness.policyEvents()
+  var narrower = Fleet.schedulingBounds
+  narrower.offerTimeoutSeconds = TuningBound(min: 30, max: 45)
+  try harness.landNextRoster { document in
+    document.scheduling = narrower
+    document.bind(Fleet.laptop, toRoleWith: [grant("schedule.tuning.write")])
+  }
+  await expectRejection(.rosterChanged(checked: 2, current: 3)) {
+    try await harness.queue.schedulingState(for: Fleet.laptop, under: read)
+  }
+  #expect(try harness.policyEvents() == events)
+  await expectRejection(.permissionDenied(.permissionNotGranted)) {
+    try await harness.queue.schedulingState(for: Fleet.laptop)
+  }
+}
