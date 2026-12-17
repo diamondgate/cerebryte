@@ -19,4 +19,14 @@ import Testing
   // A Retry-After beyond 5 minutes is held to it: a coordinator cannot park the worker.
   var capped = Backoff()
   #expect(capped.next(retryAfterSeconds: 86_400, random: { 0.5 }) == .seconds(300))
+
+  // After a refusal for a request's time, never less than a minute: the jitter is above the floor.
+  var skew = Backoff.clockSkew
+  #expect(
+    (0..<5).map { _ in skew.next(retryAfterSeconds: nil, random: { 0 }) }
+      == Array(repeating: .seconds(60), count: 5))
+  var halfway = Backoff.clockSkew
+  #expect(
+    (0..<6).map { _ in halfway.next(retryAfterSeconds: nil, random: { 0.5 }) }
+      == [.seconds(60), .seconds(90), .seconds(150), .seconds(270), .seconds(480), .seconds(480)])
 }
