@@ -101,11 +101,17 @@ package enum OwnerOnlyPath {
     guard fsync(directoryDescriptor) == 0 else { throw .io(path: directory, errno: errno) }
   }
 
-  /// Writes `contents` to a new file with mode 0600, durably; fails if anything exists at the path.
+  /// Writes `contents` to a new file with mode 0600, durably; fails if anything exists at the path, and
+  /// removes the file it created if a later step fails.
   private static func writeExclusive(_ path: String, contents: Data) throws(StorageError) {
     let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard descriptor >= 0 else { throw .io(path: path, errno: errno) }
-    defer { close(descriptor) }
+    // Registered once the file is ours, before anything can fail: a partial file never stays behind.
+    var written = false
+    defer {
+      close(descriptor)
+      if !written { unlink(path) }
+    }
     // The umask can only clear bits; fchmod makes the mode exactly 0600 whatever it is.
     guard fchmod(descriptor, 0o600) == 0 else { throw .io(path: path, errno: errno) }
     var remaining = contents[...]
@@ -118,6 +124,7 @@ package enum OwnerOnlyPath {
       remaining = remaining.dropFirst(count)
     }
     guard fsync(descriptor) == 0 else { throw .io(path: path, errno: errno) }
+    written = true
   }
 
   private static func check(_ path: String, flags: Int32) throws(StorageError) {
