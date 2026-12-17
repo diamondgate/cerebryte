@@ -159,6 +159,9 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case exists(String)
   case unreadable(String, errno: Int32)
   case noKey(String)
+  case noSubmitterKey(String)
+  case submitterNotListed(rosterVersion: UInt64)
+  case submitterKeyNotListed(rosterVersion: UInt64)
   case noRoster(String)
   case misnamedRoster(String)
   case invalidNodeID(String)
@@ -173,10 +176,16 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
     case .cannotCreate(let path): "cannot create \(path)"
     case .exists(let path): "\(path) exists already; nothing was written"
     case .unreadable(let path, let code): "cannot look up \(path): \(String(cString: strerror(code)))"
-    case .noKey(let path):
-      path.hasSuffix(DevelopmentFleet.submitterKeyFileName)
-        ? "no development submitter key at \(path); run `cerebryte-dev fleet add-node` first"
-        : "no development key at \(path); run `cerebryte-dev fleet init` first"
+    case .noKey(let path): "no development key at \(path); run `cerebryte-dev fleet init` first"
+    case .noSubmitterKey(let path):
+      "no development submitter key at \(path); `cerebryte-dev fleet add-node` creates it when it adds "
+        + "\(DevelopmentFleet.submitterID) to the roster"
+    case .submitterNotListed(let version):
+      "the newest signed roster (version \(version)) does not list \(DevelopmentFleet.submitterID); sign the "
+        + "roster `cerebryte-dev fleet add-node` wrote first"
+    case .submitterKeyNotListed(let version):
+      "the newest signed roster (version \(version)) does not list the key in "
+        + "\(DevelopmentFleet.submitterKeyFileName) for \(DevelopmentFleet.submitterID)"
     case .noRoster(let directory): "no signed roster (roster-<version>.cbo) in \(directory)"
     case .misnamedRoster(let path): "\(path) holds another roster version than its name says"
     case .invalidNodeID(let id): "\(id) is not a roster name: 1 to 255 printable ASCII bytes without spaces"

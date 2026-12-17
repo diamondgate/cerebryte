@@ -8,7 +8,7 @@ import Foundation
 extension DevelopmentFleet {
   static let submitterID = "operator-1"
   static let submitterKeyFileName = "operator-1-key"
-  private static let submitterKeyFile = TaggedKeyFile(
+  static let submitterKeyFile = TaggedKeyFile(
     tag: Data("cerebryte-development-submitter-key-v1\n".utf8))
   static let jobLifetime: Int64 = 3600
   static let cancelLifetime: Int64 = 300
@@ -138,9 +138,16 @@ extension DevelopmentFleet {
     do {
       key = try submitterKeyFile.load(at: keyPath)
     } catch .io(errno: ENOENT) {
-      throw DevelopmentFleetError.noKey(keyPath)
+      throw DevelopmentFleetError.noSubmitterKey(keyPath)
     }
     let roster = try latestRoster(in: fleetDirectory).document
+    // Every worker would refuse what the newest signed roster does not let this key sign.
+    guard let listed = roster.identities.first(where: { $0.id == submitterID }) else {
+      throw DevelopmentFleetError.submitterNotListed(rosterVersion: roster.version)
+    }
+    guard listed.identityKey.publicKey == key.publicKey.rawRepresentation else {
+      throw DevelopmentFleetError.submitterKeyNotListed(rosterVersion: roster.version)
+    }
     let signer = SignerReference.rosterKey(submitterID)
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: roster.fleetID,

@@ -136,11 +136,14 @@ private struct WorkerFleet {
 
 @Test(.timeLimit(.minutes(1))) func aJobOrCancelThatWouldBeRefusedIsNotSigned() throws {
   let fleet = try WorkerFleet()
-  #expect(throws: DevelopmentFleetError.noKey(fleet.file(DevelopmentFleet.submitterKeyFileName))) {
+  #expect(
+    throws: DevelopmentFleetError.noSubmitterKey(fleet.file(DevelopmentFleet.submitterKeyFileName))
+  ) {
     try DevelopmentFleet.signCancel(
       fleetDirectory: fleet.fleetDirectory, jobID: String(repeating: "a", count: 64), at: Fleet.start)
   }
   _ = try fleet.addNode()
+  _ = try fleet.sign(version: 2)
   for job in [
     DevelopmentFleet.DiagnosticJob(runSeconds: 86_401, exitCode: 0),
     DevelopmentFleet.DiagnosticJob(runSeconds: 5, exitCode: 256),
@@ -155,6 +158,34 @@ private struct WorkerFleet {
     #expect(throws: DevelopmentFleetError.invalidJobID(jobID)) {
       try DevelopmentFleet.signCancel(fleetDirectory: fleet.fleetDirectory, jobID: jobID, at: Fleet.start)
     }
+  }
+}
+
+/// Jobs and cancels are signed only under a signed roster that lists the submitter with the key file's key, so
+/// none is signed that every worker would refuse.
+@Test(.timeLimit(.minutes(1))) func nothingIsSignedUnlessTheNewestRosterListsTheSubmittersKey() throws {
+  let fleet = try WorkerFleet()
+  _ = try fleet.addNode()
+  let job = DevelopmentFleet.DiagnosticJob(runSeconds: 5, exitCode: 0)
+  let jobID = String(repeating: "a", count: 64)
+  // The roster that adds the submitter is not signed yet.
+  #expect(throws: DevelopmentFleetError.submitterNotListed(rosterVersion: 1)) {
+    try DevelopmentFleet.signJob(fleetDirectory: fleet.fleetDirectory, job: job, at: Fleet.start)
+  }
+  #expect(throws: DevelopmentFleetError.submitterNotListed(rosterVersion: 1)) {
+    try DevelopmentFleet.signCancel(fleetDirectory: fleet.fleetDirectory, jobID: jobID, at: Fleet.start)
+  }
+  _ = try fleet.sign(version: 2)
+  _ = try DevelopmentFleet.signJob(fleetDirectory: fleet.fleetDirectory, job: job, at: Fleet.start)
+  // A key file the roster does not list for the submitter.
+  let keyPath = fleet.file(DevelopmentFleet.submitterKeyFileName)
+  #expect(unlink(keyPath) == 0)
+  _ = try DevelopmentFleet.submitterKeyFile.create(at: keyPath)
+  #expect(throws: DevelopmentFleetError.submitterKeyNotListed(rosterVersion: 2)) {
+    try DevelopmentFleet.signJob(fleetDirectory: fleet.fleetDirectory, job: job, at: Fleet.start)
+  }
+  #expect(throws: DevelopmentFleetError.submitterKeyNotListed(rosterVersion: 2)) {
+    try DevelopmentFleet.signCancel(fleetDirectory: fleet.fleetDirectory, jobID: jobID, at: Fleet.start)
   }
 }
 
