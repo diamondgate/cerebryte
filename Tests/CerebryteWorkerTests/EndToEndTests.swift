@@ -1,13 +1,13 @@
 import CerebryteCoordinator
 import CerebryteJobs
 import CerebryteProtocol
-import CerebryteQueue
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Logging
 import Testing
 
+@testable import CerebryteQueue
 @testable import CerebryteWorker
 
 /// The coordinator as `serve` runs it, from its state directory on a loopback port, and a worker as `run` starts
@@ -381,7 +381,7 @@ private func freeLoopbackPort() throws -> Int {
     await pair.stopWorker()
     // The claim the stopped worker left waits out its 1 s at the coordinator; the retry offered to it would be
     // lost until the offer timed out, on a wall clock this test holds still.
-    try await Task.sleep(for: .milliseconds(1500))
+    try await eventually { await pair.queue?.waitingClaims == 0 }
     try await pair.startWorker()
     try await pair.until { try await pair.job(job).attempts.first?.state == .failed }
     #expect(try await pair.job(job).attempts.first?.endReason == .infrastructureFailure)
