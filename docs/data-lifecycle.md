@@ -43,6 +43,7 @@ One cache per trust level. A job writes only its own level's cache and reads cac
 | Metrics | 13 months | yes |
 | Vault journal | indefinite | yes |
 | Coordinator log of requests accepted under the development key | 14 days, then pruned ([job queue](spec/job-queue.md#storage)) | no |
+| Coordinator log of queue tunings and scheduling policy changes | indefinite ([job queue](spec/job-queue.md#storage)) | no |
 
 Logs stay on the worker that ran the job. Leased values and their encoded forms are scrubbed before logs leave a node. Logs of secret-bearing jobs are not served to client roles. Disk-space monitoring on log stores and partitions is a core metric and alert.
 

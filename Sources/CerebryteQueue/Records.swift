@@ -1,3 +1,4 @@
+import CerebryteProtocol
 import Foundation
 
 /// A job as the queue reports it. Advisory: verifiers trust signed objects, not this.
@@ -135,4 +136,72 @@ extension Data {
 public enum QueueAlert: Equatable, Sendable {
   /// The node reported a result for an attempt it was never told `started`, against the worker contract.
   case startedWithoutAcknowledgement(node: String, jobID: String, attempt: Int64)
+  /// A new roster or a new engine default moved a setting in force; `reason` names which. Values are as on the
+  /// wire, in JSON.
+  case schedulingSettingChanged(
+    reason: SettingMoveReason, setting: String, from: String, to: String, rosterVersion: UInt64)
+  /// The roster bounds one node liveness threshold so that no valid pair exists: both are at the engine
+  /// defaults.
+  case livenessThresholdsAtEngineDefaults(rosterVersion: UInt64)
+}
+
+/// Why the policy in force changed (docs/spec/job-queue.md, "Tunable values").
+public enum PolicyEventReason: String, Equatable, Sendable {
+  /// The first policy computed on this database, with nothing before it to compare.
+  case baseline
+  /// A new roster changed the bounds without moving any value; recorded so the next recompute compares with
+  /// the bounds in force.
+  case boundsRecorded = "bounds_recorded"
+  case tuningApplied = "tuning_applied"
+  case boundsClamped = "bounds_clamped"
+  case boundsWidened = "bounds_widened"
+  case tuningPinnedByRoster = "tuning_pinned_by_roster"
+  case engineDefaultChanged = "engine_default_changed"
+
+  init(_ reason: SettingMoveReason) {
+    switch reason {
+    case .boundsClamped: self = .boundsClamped
+    case .boundsWidened: self = .boundsWidened
+    case .tuningPinnedByRoster: self = .tuningPinnedByRoster
+    case .engineDefaultChanged: self = .engineDefaultChanged
+    }
+  }
+}
+
+/// What moved one setting in force when the coordinator recomputed the policy.
+public enum SettingMoveReason: String, Equatable, Sendable {
+  /// A new roster's bounds pulled the setting away from its tuned value or default.
+  case boundsClamped = "bounds_clamped"
+  /// A new roster's bounds let the setting move back toward its tuned value or default.
+  case boundsWidened = "bounds_widened"
+  /// A new roster no longer bounds the setting, so it is at its default.
+  case tuningPinnedByRoster = "tuning_pinned_by_roster"
+  /// The engine's default for the setting changed; the bounds did not move it.
+  case engineDefaultChanged = "engine_default_changed"
+}
+
+/// A `scheduling-tuning` the coordinator applied.
+public struct AppliedTuning: Equatable, Sendable {
+  /// The next tuning's `previous_hash`.
+  public let contentHash: Data
+  public let signer: String
+  public let appliedAt: Int64
+  /// The exact signed bytes.
+  public let object: Data
+}
+
+/// The queue's scheduling policy: the roster's bounds, the current tuning and the values in force.
+public struct SchedulingState: Equatable, Sendable {
+  public let rosterVersion: UInt64
+  public let bounds: SchedulingBounds?
+  public let tuning: AppliedTuning?
+  public let effective: QueuePolicy
+}
+
+/// The answer to a heartbeat.
+public struct HeartbeatReply: Equatable, Sendable {
+  /// One per attempt the heartbeat listed, in its order.
+  public let attempts: [AttemptReply]
+  /// The longest `wait_seconds` a claim may ask for now; it can change with the tuning.
+  public let maximumClaimWait: Int64
 }

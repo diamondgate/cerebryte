@@ -32,7 +32,8 @@ enum APIProblem: Error {
     switch self {
     case .queue(.object(let rejection)): Self.status(of: rejection)
     case .queue(.body), .queue(.invalidBody), .queue(.pathBodyMismatch), .queue(.bandNotAllowed),
-      .queue(.invalidQuery), .bodyUnreadable:
+      .queue(.invalidQuery), .queue(.settingNotTunable), .queue(.tuningOutOfBounds), .queue(.invalidTuning),
+      .bodyUnreadable:
       400
     case .sessionRequired: 401
     case .queue(.wrongIdentityKind), .queue(.notOwn), .queue(.permissionDenied): 403
@@ -40,7 +41,7 @@ enum APIProblem: Error {
     case .queue(.conflictingResubmission), .queue(.alreadyTerminal), .queue(.staleAttempt),
       .queue(.offerExpired),
       .queue(.jobExpired), .queue(.outcomeNotAllowed), .queue(.heartbeatRequired), .queue(.staleHeartbeat),
-      .queue(.overCapacity), .queue(.rosterCapExceeded):
+      .queue(.overCapacity), .queue(.rosterCapExceeded), .queue(.tuningChainBroken), .queue(.rosterChanged):
       409
     case .bodyTooLarge: 413
     case .unsupportedMediaType: 415

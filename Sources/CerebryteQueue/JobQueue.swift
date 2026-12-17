@@ -1,6 +1,7 @@
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
+import Synchronization
 
 /// The coordinator's job queue (docs/spec/job-queue.md).
 ///
@@ -11,7 +12,12 @@ import Foundation
 public actor JobQueue {
   static let submitterKinds: Set<IdentityKind> = [.operatorDevice, .clientDevice, .agent]
 
-  public nonisolated let policy: QueuePolicy
+  /// The policy in force: the defaults under the roster's scheduling bounds and the current tuning.
+  public nonisolated var policy: QueuePolicy { inForce.withLock { $0 } }
+  private let defaults: QueuePolicy
+  private let inForce: Mutex<QueuePolicy>
+  /// Content hash of the roster ``policy`` was last computed under; nil until the first request or sweep.
+  private var policyRoster: Data?
   private let database: Database
   private let gate: RequestGate
   private let clock: any WallClock
@@ -36,6 +42,7 @@ public actor JobQueue {
   ///   - database: the coordinator database (``CoordinatorDatabase``); it also holds the replay store.
   ///   - clock: wall time for timestamps and signed-object checks.
   ///   - sleeper: times claim waits.
+  ///   - policy: the defaults, which the roster's bounds and the tuning adjust.
   public init(
     database: Database, roster: RosterHolder, clock: any WallClock, sleeper: any Clock<Duration>,
     policy: QueuePolicy = QueuePolicy(),
@@ -46,7 +53,8 @@ public actor JobQueue {
     self.clock = clock
     self.sleeper = sleeper
     self.alerts = alerts
-    self.policy = policy
+    self.defaults = policy
+    self.inForce = Mutex(policy)
     self.startedAt = wholeSeconds(clock.now())
   }
 
@@ -68,6 +76,7 @@ public actor JobQueue {
   private func submit(
     _ request: CheckedRequest<JobSpecBody>, schedule: ValidSchedule
   ) throws(QueueRejection) -> SubmitOutcome {
+    try refreshPolicy()
     let submitter = request.signer.id
     let header = request.object.header
     if request.isRepeat { return try existingJob(request) }
@@ -127,6 +136,7 @@ public actor JobQueue {
   }
 
   private func cancel(_ request: CheckedRequest<CancelBody>) throws(QueueRejection) -> JobRecord {
+    try refreshPolicy()
     let job = try ownJob(request.body.jobID, submitter: request.signer.id)
     try authorize(
       .jobsCancel, request, attributes: RequestAttributes(jobClass: job.schedule.jobClass, own: true))
@@ -178,13 +188,15 @@ public actor JobQueue {
   /// Offers the claiming node the next job that fits it, waiting up to the claim's `wait_seconds` for one.
   public nonisolated func claim(_ encoded: Data) async throws(QueueRejection) -> ClaimOutcome {
     let request = try gate.check(encoded, as: .jobClaim, from: [.node], body: ClaimBody.self)
-    guard (0...policy.maximumClaimWait).contains(request.body.waitSeconds) else {
-      throw .invalidBody("wait_seconds must be 0 to \(policy.maximumClaimWait)")
-    }
     return try await claim(request)
   }
 
   private func claim(_ request: CheckedRequest<ClaimBody>) async throws(QueueRejection) -> ClaimOutcome {
+    // Against the limit in force under the roster now, which a tuning or a new roster may just have lowered.
+    try refreshPolicy()
+    guard (0...policy.maximumClaimWait).contains(request.body.waitSeconds) else {
+      throw .invalidBody("wait_seconds must be 0 to \(policy.maximumClaimWait)")
+    }
     // Which jobs the node may run is decided per job, at placement.
     try authorize(.nodeJobsRun, request, attributes: nil)
     let node = request.signer.id
@@ -381,6 +393,7 @@ public actor JobQueue {
   }
 
   private func start(_ request: CheckedRequest<AttemptReference>) throws(QueueRejection) -> JobRecord {
+    try refreshPolicy()
     // Before the attempt is looked up, so a node that may run nothing learns nothing about attempts.
     try authorize(.nodeJobsRun, request, attributes: nil)
     let (job, attempt) = try nodeAttempt(request.body, node: request.signer.id)
@@ -480,6 +493,7 @@ public actor JobQueue {
   }
 
   private func report(_ request: CheckedRequest<ResultBody>) throws(QueueRejection) -> JobRecord {
+    try refreshPolicy()
     try authorize(.nodeResultsReport, request, attributes: RequestAttributes())
     let reference = AttemptReference(jobID: request.body.jobID, attempt: request.body.attempt)
     let (job, attempt) = try nodeAttempt(reference, node: request.signer.id)
@@ -596,7 +610,7 @@ public actor JobQueue {
   // MARK: Heartbeat
 
   /// Records a node's liveness and capacity, and answers each attempt it lists, in the order listed.
-  public nonisolated func heartbeat(_ encoded: Data) async throws(QueueRejection) -> [AttemptReply] {
+  public nonisolated func heartbeat(_ encoded: Data) async throws(QueueRejection) -> HeartbeatReply {
     let request = try gate.check(encoded, as: .heartbeat, from: [.node], body: HeartbeatBody.self)
     try request.body.capacity.validated()
     guard request.body.running.allSatisfy({ $0.attempt > 0 }) else {
@@ -612,8 +626,9 @@ public actor JobQueue {
 
   private func heartbeat(
     _ request: CheckedRequest<HeartbeatBody>, listing listed: [AttemptReference]
-  ) throws(QueueRejection) -> [AttemptReply] {
+  ) throws(QueueRejection) -> HeartbeatReply {
     guard !request.isRepeat else { throw .object(.replayed) }
+    try refreshPolicy()
     try authorize(.nodeHeartbeat, request, attributes: RequestAttributes())
     let node = request.signer.id
     let labels = Set(request.signer.labels)
@@ -658,7 +673,7 @@ public actor JobQueue {
     }
     guard let replies else { throw .object(.replayed) }
     wakeWaiters()
-    return replies
+    return HeartbeatReply(attempts: replies, maximumClaimWait: policy.maximumClaimWait)
   }
 
   /// A side-effects offer its node may have in hand: lapsed, or its node suspect. Until the node's next
@@ -766,9 +781,10 @@ public actor JobQueue {
   // MARK: Sweep
 
   /// Applies what time alone decides: node liveness, spec expiry, offer timeouts, runtime deadlines and the
-  /// retention of development-key acceptances. Run every
+  /// retention of development-key acceptances, each by the policy in force now. Run every
   /// ``QueuePolicy/Tuning/sweepInterval`` seconds.
   public func sweep() throws(QueueRejection) {
+    try refreshPolicy()
     let now = self.now
     let requeued = try write { connection in
       try connection.pruneDevelopmentKeyAcceptances()
@@ -834,6 +850,191 @@ public actor JobQueue {
       return requeued
     }
     if requeued { wakeWaiters() }
+  }
+
+  // MARK: Scheduling policy
+
+  /// Applies a signed `scheduling-tuning` (docs/spec/job-queue.md, "Tunable values"), or answers an identical
+  /// repeat of the current one with the policy.
+  public nonisolated func tune(_ encoded: Data) async throws(QueueRejection) -> SchedulingState {
+    let request = try gate.check(
+      encoded, as: .schedulingTuning, from: [.operatorDevice], body: SchedulingTuningBody.self)
+    try request.body.validated()
+    return try await tune(request)
+  }
+
+  func tune(_ request: CheckedRequest<SchedulingTuningBody>) throws(QueueRejection) -> SchedulingState {
+    guard let roster = try refreshPolicy() else { throw .rosterUnavailable }
+    // The grant is checked under the roster the request was verified against and the bounds are this one's;
+    // the two must be the same roster.
+    guard request.trust.roster.contentHash == roster.contentHash else { throw .rosterChanged }
+    try authorize(.scheduleTuningWrite, request, attributes: RequestAttributes())
+    let head = try read { try $0.currentTuning() }
+    // A copy checked before the first was recorded is not marked a repeat, but is the current tuning by now.
+    if request.isRepeat || head?.applied.contentHash == request.contentHash {
+      return try repeatedTuning(request, under: roster)
+    }
+    // A chain, as rosters have: an older object withheld and sent later cannot undo a newer one.
+    guard request.body.previousHash == head?.applied.contentHash else { throw .tuningChainBroken }
+    let bounds = roster.document.scheduling
+    try request.body.settings.check(against: bounds, defaults: defaults)
+    let computed = QueuePolicy.effective(defaults: defaults, bounds: bounds, tuning: request.body.settings)
+      .policy
+    let tuning = AppliedTuning(
+      contentHash: request.contentHash, signer: request.signer.id, appliedAt: now, object: request.encoded)
+    let applied = try accept(request) { connection, _ in
+      try connection.appendTuning(
+        tuning, previousHash: request.body.previousHash, uniqueID: request.object.header.uniqueID.bytes,
+        rosterVersion: roster.rosterVersion)
+      try connection.appendPolicyEvent(
+        .tuningApplied, rosterVersion: roster.rosterVersion, tuningHash: tuning.contentHash,
+        effective: computed.settings, bounds: bounds, at: tuning.appliedAt)
+      return true
+    }
+    guard applied != nil else { return try repeatedTuning(request, under: roster) }
+    inForce.withLock { $0 = computed }
+    // A limit may have risen.
+    wakeWaiters()
+    return try schedulingState(under: roster)
+  }
+
+  /// Only the current tuning is answered again; any other object already seen is a replay.
+  private func repeatedTuning(
+    _ request: CheckedRequest<SchedulingTuningBody>, under roster: VerifiedRoster
+  ) throws(QueueRejection) -> SchedulingState {
+    guard try read({ try $0.currentTuning() })?.applied.contentHash == request.contentHash else {
+      throw .object(.replayed)
+    }
+    return try schedulingState(under: roster)
+  }
+
+  /// The scheduling policy, if `principal`'s grants let it read it.
+  public func schedulingState(for principal: String) throws(QueueRejection) -> SchedulingState {
+    let grants = try readGrants()
+    if case .denied(let denial) = grants.holds(.policyRead, by: principal, evidence: .none, at: now) {
+      throw .permissionDenied(denial)
+    }
+    guard let roster = try refreshPolicy() else { throw .rosterUnavailable }
+    return try schedulingState(under: roster)
+  }
+
+  private func schedulingState(under roster: VerifiedRoster) throws(QueueRejection) -> SchedulingState {
+    SchedulingState(
+      rosterVersion: roster.rosterVersion, bounds: roster.document.scheduling,
+      tuning: try read { try $0.currentTuning() }?.applied, effective: policy)
+  }
+
+  /// Recomputes the policy in force when the roster has changed since it was last computed. Each setting that
+  /// moves is logged as a policy event with its cause, all in one transaction, then raised as an alert; the
+  /// first policy on a database is logged as a baseline, and new bounds that move nothing are logged as
+  /// recorded, neither raised. A failure leaves the policy as it was, to be
+  /// recomputed by the next request. Returns the roster the policy is in force under, or nil when none is
+  /// loaded, and the policy stays as it was.
+  @discardableResult
+  private func refreshPolicy() throws(QueueRejection) -> VerifiedRoster? {
+    guard let roster = gate.roster.current?.roster else { return nil }
+    guard roster.contentHash != policyRoster else { return roster }
+    let bounds = roster.document.scheduling
+    let version = roster.rosterVersion
+    let now = self.now
+    let (computed, raised) = try write { connection in
+      let head = try connection.currentTuning()
+      let computed = QueuePolicy.effective(defaults: defaults, bounds: bounds, tuning: head?.settings)
+      let after = computed.policy.settings
+      var raised: [QueueAlert] = []
+      func log(_ reason: PolicyEventReason, _ change: SettingChange? = nil) throws {
+        try connection.appendPolicyEvent(
+          reason, setting: change.map { ($0.setting, $0.from, $0.to) }, rosterVersion: version,
+          tuningHash: head?.applied.contentHash, effective: after, bounds: bounds, at: now)
+      }
+      if let previous = try connection.lastPolicy() {
+        // The tuning is the same on both sides, since applying one logs its own event, so only the defaults
+        // and the bounds can have moved a setting; this policy, under the old bounds, separates the two.
+        let underOldBounds = QueuePolicy.effective(
+          defaults: defaults, bounds: previous.bounds, tuning: head?.settings
+        ).policy.settings
+        let changes = Self.changes(
+          from: previous.effective, to: after, underOldBounds: underOldBounds, tuning: head?.settings,
+          defaults: defaults.settings, oldBounds: previous.bounds, bounds: bounds)
+        for change in changes {
+          try log(PolicyEventReason(change.reason), change)
+          raised.append(
+            .schedulingSettingChanged(
+              reason: change.reason, setting: change.setting, from: change.from, to: change.to,
+              rosterVersion: version))
+        }
+        // Each event records the bounds, so the next recompute compares with the bounds in force.
+        if changes.isEmpty, previous.bounds != bounds { try log(.boundsRecorded) }
+      } else {
+        try log(.baseline)
+      }
+      if computed.livenessFallback == .engineDefaults {
+        raised.append(.livenessThresholdsAtEngineDefaults(rosterVersion: version))
+      }
+      return (computed.policy, raised)
+    }
+    inForce.withLock { $0 = computed }
+    policyRoster = roster.contentHash
+    raised.forEach(alerts)
+    return roster
+  }
+
+  /// A setting whose value in force moved, with both values as on the wire.
+  private struct SettingChange {
+    let setting: String
+    let from: String
+    let to: String
+    let reason: SettingMoveReason
+  }
+
+  /// Each setting that moved from `before` to `after`, and why: `engine_default_changed` if the defaults alone
+  /// give its new value (`underOldBounds`); otherwise the bounds moved it, `tuning_pinned_by_roster` if they no
+  /// longer bound it, `bounds_widened` if it is now nearer the value it would have without bounds (the tuned
+  /// value, or the default), and `bounds_clamped` if not.
+  private static func changes(
+    from before: SchedulingSettings, to after: SchedulingSettings, underOldBounds: SchedulingSettings,
+    tuning: SchedulingSettings?, defaults: SchedulingSettings, oldBounds: SchedulingBounds?,
+    bounds: SchedulingBounds?
+  ) -> [SettingChange] {
+    func change(
+      _ name: String, _ values: (SchedulingSettings) -> [Int64]?, _ wire: ([Int64]?) -> String,
+      boundRemoved: Bool
+    ) -> SettingChange? {
+      guard values(before) != values(after) else { return nil }
+      let reason: SettingMoveReason
+      if values(after) == values(underOldBounds) {
+        reason = .engineDefaultChanged
+      } else if boundRemoved {
+        reason = .tuningPinnedByRoster
+      } else {
+        let wanted = tuning.flatMap(values) ?? values(defaults) ?? []
+        reason =
+          distance(values(after) ?? [], from: wanted) < distance(values(underOldBounds) ?? [], from: wanted)
+          ? .boundsWidened : .boundsClamped
+      }
+      return SettingChange(setting: name, from: wire(values(before)), to: wire(values(after)), reason: reason)
+    }
+    let single = QueuePolicy.settings.compactMap { setting in
+      change(
+        setting.wireName, { $0[keyPath: setting.tuned].map { [$0] } }, { wire($0?.first) },
+        boundRemoved: oldBounds?[keyPath: setting.bound] != nil && bounds?[keyPath: setting.bound] == nil)
+    }
+    let retry = change(
+      QueuePolicy.retryBackoffWireName, \.retryBackoffSeconds, wire,
+      boundRemoved: oldBounds?.retryBackoffSeconds != nil && bounds?.retryBackoffSeconds == nil)
+    return single + (retry.map { [$0] } ?? [])
+  }
+
+  /// How far `values` is from `target`: first in the number of values (retry steps), then in their sum of
+  /// differences.
+  private static func distance(_ values: [Int64], from target: [Int64]) -> (Int, Int64) {
+    (abs(values.count - target.count), zip(values, target).reduce(0) { $0 + abs($1.0 - $1.1) })
+  }
+
+  private static func wire(_ value: Int64?) -> String { value.map(String.init) ?? "null" }
+
+  private static func wire(_ steps: [Int64]?) -> String {
+    steps.map { "[" + $0.map(String.init).joined(separator: ",") + "]" } ?? "null"
   }
 
   // MARK: Reads

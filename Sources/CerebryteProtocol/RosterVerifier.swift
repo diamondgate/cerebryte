@@ -68,6 +68,9 @@ public enum RosterRejection: Error, Equatable, Sendable {
   case missingCapacityCaps
   /// `capacity_caps` is on an identity other than a node, or a cap is beyond what any node can have.
   case invalidCapacityCaps
+  /// A scheduling bound has `min` above `max`, allows more retries than the engine, or admits no valid pair
+  /// of liveness timeouts.
+  case invalidSchedulingBounds
   /// No `vault_nodes` entry is an active identity, so no roster could follow this one.
   case noActiveVaultNode
   /// No `console` identity is active with a presence key, so no roster could follow this one.
@@ -111,6 +114,7 @@ public enum RosterRejection: Error, Equatable, Sendable {
     case .nodeOnlyPermissionBoundToNonNode: "node_only_permission_bound_to_non_node"
     case .missingCapacityCaps: "missing_capacity_caps"
     case .invalidCapacityCaps: "invalid_capacity_caps"
+    case .invalidSchedulingBounds: "invalid_scheduling_bounds"
     case .noActiveVaultNode: "no_active_vault_node"
     case .noActiveConsole: "no_active_console"
     }
@@ -334,10 +338,12 @@ public struct RosterVerifier: Sendable {
     let caps = document.identities.compactMap(\.capacityCaps).flatMap { caps in
       [caps.memoryBytes, caps.cpuMillis, caps.gpus, caps.macosVMSlots]
     }
+    let bounds = (document.scheduling?.singleBounds ?? []).flatMap { [$0.min, $0.max] }
+    let backoff = document.scheduling?.retryBackoffSeconds.map { [$0.min, $0.max, $0.maxSteps] } ?? []
     let integers =
       [Int64(clamping: document.version), Int64(clamping: document.epoch)]
       + document.identities.flatMap { identity in [identity.expires] + identity.bindings.map(\.expires) }
-      + caps
+      + caps + bounds.map(Optional.some) + backoff.map(Optional.some)
     let present = integers.compactMap { $0 }
     guard present.allSatisfy({ (0...Self.maximumInteger).contains($0) }) else { throw .integerOutOfRange }
     return document
@@ -406,6 +412,7 @@ public struct RosterVerifier: Sendable {
     }
     for releaseKey in document.releaseKeys { _ = try keys.register(releaseKey.publicKey) }
     if let recoveryKey = document.recoveryKey { _ = try keys.register(recoveryKey.publicKey) }
+    if let scheduling = document.scheduling { try check(scheduling) }
     try checkLiveness(document)
     return entries
   }
@@ -438,6 +445,20 @@ public struct RosterVerifier: Sendable {
       throw .missingCapacityCaps
     }
     guard (caps.gpus ?? 0) <= 1, (caps.macosVMSlots ?? 0) <= 2 else { throw .invalidCapacityCaps }
+  }
+
+  private func check(_ scheduling: SchedulingBounds) throws(RosterRejection) {
+    let ranges =
+      scheduling.singleBounds.map { ($0.min, $0.max) }
+      + (scheduling.retryBackoffSeconds.map { [($0.min, $0.max)] } ?? [])
+    guard ranges.allSatisfy({ $0.0 <= $0.1 }),
+      (scheduling.retryBackoffSeconds?.maxSteps ?? 0) <= BackoffBound.maximumSteps
+    else { throw .invalidSchedulingBounds }
+    if let suspect = scheduling.nodeSuspectAfterSeconds, let lost = scheduling.nodeLostAfterSeconds,
+      lost.max <= suspect.min
+    {
+      throw .invalidSchedulingBounds
+    }
   }
 
   /// The dimensions a binding of `role` may narrow: those of its catalogued permissions. A permission outside

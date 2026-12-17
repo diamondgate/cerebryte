@@ -44,6 +44,8 @@ x-cerebryte-permissions:
   - node.jobs.run
   - node.heartbeat
   - node.results.report
+  - schedule.tuning.write
+  - policy.read
 paths:
   /health:
     get:
@@ -329,6 +331,63 @@ paths:
                 $ref: "#/components/schemas/HeartbeatResponse"
         default:
           $ref: "#/components/responses/Problem"
+  /scheduling/tuning:
+    get:
+      operationId: getSchedulingTuning
+      summary: Get the scheduling policy
+      description: |
+        The roster's scheduling bounds, the current tuning and every value in
+        force. The current tuning's `content_hash` is the next tuning's
+        `previous_hash`.
+      x-cerebryte-authz:
+        permission: policy.read
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+      responses:
+        "200":
+          description: The scheduling policy.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SchedulingPolicy"
+        default:
+          $ref: "#/components/responses/Problem"
+    put:
+      operationId: setSchedulingTuning
+      summary: Tune the queue
+      description: |
+        Takes a `scheduling-tuning` signed by an operator device and its
+        presence key (docs/spec/job-spec.md), which replaces the whole current
+        tuning: a setting it leaves out takes its default. Each value it sets
+        must be within the roster's bounds and the engine's safety range; none
+        is clamped. Its `previous_hash` must name the current tuning (409
+        `tuning_chain_broken`). Re-sending the current tuning returns the
+        policy; any other object already seen is `replayed`. If a new roster
+        arrives while the tuning is checked, it is refused unrecorded (409
+        `roster_changed`); send it again.
+      x-cerebryte-authz:
+        permission: schedule.tuning.write
+        scopes: []
+        condition: device
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The scheduling policy with the tuning applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SchedulingPolicy"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   parameters:
     JobID:
@@ -604,10 +663,160 @@ components:
           description: For `stop` with `cancelled`, the submitter-signed cancel for the worker to verify.
     HeartbeatResponse:
       type: object
-      required: [attempts]
+      required: [attempts, maximum_claim_wait_seconds]
       properties:
         attempts:
           type: array
           description: One answer per listed attempt, in the order listed.
           items:
             $ref: "#/components/schemas/AttemptReply"
+        maximum_claim_wait_seconds:
+          type: integer
+          format: int64
+          description: |
+            The longest `wait_seconds` a claim may ask for now. A tuning can
+            lower it; a claim above it is refused with 400 `invalid_body`.
+    TuningBound:
+      type: object
+      required: [min, max]
+      properties:
+        min:
+          type: integer
+          format: int64
+        max:
+          type: integer
+          format: int64
+    BackoffBound:
+      type: object
+      required: [min, max, max_steps]
+      properties:
+        min:
+          type: integer
+          format: int64
+          description: Shortest wait of any step, in seconds.
+        max:
+          type: integer
+          format: int64
+          description: Longest wait of any step, in seconds.
+        max_steps:
+          type: integer
+          format: int64
+          description: Most retry steps; at most 10.
+    SchedulingBounds:
+      type: object
+      description: |
+        The range each tunable setting may take, from the roster
+        (docs/spec/roster.md). A setting without bounds is not tunable.
+      properties:
+        offer_timeout_seconds:
+          $ref: "#/components/schemas/TuningBound"
+        maximum_claim_wait_seconds:
+          $ref: "#/components/schemas/TuningBound"
+        sweep_interval_seconds:
+          $ref: "#/components/schemas/TuningBound"
+        node_suspect_after_seconds:
+          $ref: "#/components/schemas/TuningBound"
+        node_lost_after_seconds:
+          $ref: "#/components/schemas/TuningBound"
+        runtime_grace_seconds:
+          $ref: "#/components/schemas/TuningBound"
+        queued_limit:
+          $ref: "#/components/schemas/TuningBound"
+        live_attempt_limit:
+          $ref: "#/components/schemas/TuningBound"
+        waiting_claims_per_node:
+          $ref: "#/components/schemas/TuningBound"
+        unstarted_offers_per_node:
+          $ref: "#/components/schemas/TuningBound"
+        abandoned_offers_before_exclusion:
+          $ref: "#/components/schemas/TuningBound"
+        retry_backoff_seconds:
+          $ref: "#/components/schemas/BackoffBound"
+    SchedulingSettings:
+      type: object
+      description: Every tunable setting's value in force (docs/spec/job-queue.md). Times are in seconds.
+      required:
+        - offer_timeout_seconds
+        - maximum_claim_wait_seconds
+        - sweep_interval_seconds
+        - node_suspect_after_seconds
+        - node_lost_after_seconds
+        - runtime_grace_seconds
+        - queued_limit
+        - live_attempt_limit
+        - waiting_claims_per_node
+        - unstarted_offers_per_node
+        - abandoned_offers_before_exclusion
+        - retry_backoff_seconds
+      properties:
+        offer_timeout_seconds:
+          type: integer
+          format: int64
+        maximum_claim_wait_seconds:
+          type: integer
+          format: int64
+        sweep_interval_seconds:
+          type: integer
+          format: int64
+        node_suspect_after_seconds:
+          type: integer
+          format: int64
+        node_lost_after_seconds:
+          type: integer
+          format: int64
+        runtime_grace_seconds:
+          type: integer
+          format: int64
+        queued_limit:
+          type: integer
+          format: int64
+        live_attempt_limit:
+          type: integer
+          format: int64
+        waiting_claims_per_node:
+          type: integer
+          format: int64
+        unstarted_offers_per_node:
+          type: integer
+          format: int64
+        abandoned_offers_before_exclusion:
+          type: integer
+          format: int64
+        retry_backoff_seconds:
+          type: array
+          description: The wait before each infrastructure retry; its length is the retry limit.
+          items:
+            type: integer
+            format: int64
+    AppliedTuning:
+      type: object
+      required: [content_hash, signer, applied_at, object]
+      properties:
+        content_hash:
+          type: string
+          contentEncoding: base64
+          description: The tuning's content hash; the next tuning's `previous_hash`.
+        signer:
+          type: string
+        applied_at:
+          type: integer
+          format: int64
+          description: Unix seconds.
+        object:
+          type: string
+          contentEncoding: base64
+          description: The exact signed `scheduling-tuning`.
+    SchedulingPolicy:
+      type: object
+      required: [roster_version, effective]
+      properties:
+        roster_version:
+          type: integer
+          format: int64
+          description: The roster the bounds and the values in force are from.
+        bounds:
+          $ref: "#/components/schemas/SchedulingBounds"
+        tuning:
+          $ref: "#/components/schemas/AppliedTuning"
+        effective:
+          $ref: "#/components/schemas/SchedulingSettings"

@@ -42,7 +42,7 @@ public enum CoordinatorServer {
       server: .http1(configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds))),
       configuration: .init(
         address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator"),
-      services: [SweepService(queue: queue, interval: .seconds(queue.policy.sweepInterval), logger: logger)],
+      services: [SweepService(queue: queue, sleeper: ContinuousClock(), logger: logger)],
       logger: logger
     )
   }

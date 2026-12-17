@@ -29,11 +29,11 @@ Within a band, jobs run in submission order. The order uses integers only and no
 
 ## Per-identity limits
 
-Every submitter except an operator device may have at most 20 jobs queued and 2 offered or running at once. The operator has no limit.
+Every submitter except an operator device may have at most 20 jobs queued and 2 offered or running at once, by default. The operator has no limit.
 
 ## Limits on what a node holds
 
-So that one node cannot hoard work it does not run:
+So that one node cannot hoard work it does not run (the numbers are defaults):
 
 - a node has one waiting claim; a newer claim replaces the older one;
 - a node holds at most 4 offers it has not started;
@@ -44,7 +44,32 @@ The coordinator places work on a node only where the node's own roster grant (`n
 
 ## Tunable values
 
-The queue's numbers are tunable: the per-identity limits and the node limits above, the runtime grace, the node liveness thresholds, the retry back-off, the offer timeout, the longest claim wait and the sweep interval. Bounds are set at the vault console; tuning within them is done from a workstation with Touch ID, as a presence-signed tuning object. The engine also enforces a hard safety range on each value. The tuning object, the bounds in the roster and the permission check are not built yet (diamondgate/cerebryte#9); until then the coordinator runs with the defaults. The defaults and safety ranges are listed in [the job queue](spec/job-queue.md#tunable-values).
+The queue's numbers are tunable: the per-identity limits and the node limits above, the runtime grace, the node liveness thresholds, the retry back-off, the offer timeout, the longest claim wait and the sweep interval. The engine enforces a hard safety range on each value.
+
+- **Bounds** are set at the vault console, in the roster ([roster](spec/roster.md#scheduling-bounds)). A setting without bounds is not tunable and stays at its default.
+- **Tuning** within the bounds is done from a workstation: an operator device signs a `scheduling-tuning` with its identity key and, with Touch ID, its presence key ([job objects](spec/job-spec.md#scheduling-tuning)), under the permission `schedule.tuning.write`. Each tuning names the one it replaces, so an older one sent late cannot undo a newer one.
+- **Values out of range are refused**, never clamped, when a tuning is applied.
+- **A new roster that changes the bounds** keeps the tuning and clamps each value into the new bounds: narrower bounds pull values in, wider bounds let them move back toward the tuned value, and removing a setting's bounds puts it back to its default. A new engine whose defaults differ moves values too. Each moved value is logged with its cause and raises an alert.
+
+```mermaid
+%%{init: {"sequence": {"diagramMarginX": 160}}}%%
+sequenceDiagram
+  participant W as Workstation
+  participant C as Coordinator
+  participant V as Vault console
+  V->>C: roster with<br/>scheduling bounds
+  W->>C: GET /scheduling/tuning
+  C-->>W: bounds, current tuning,<br/>values in force
+  Note over W: Touch ID
+  W->>C: PUT /scheduling/tuning<br/>(previous_hash = current)
+  C->>C: roster unchanged since<br/>the object was checked
+  C->>C: grant, chain,<br/>bounds and safety ranges
+  C-->>W: values in force
+  V->>C: roster with<br/>new bounds
+  C->>C: clamp, log each change<br/>with its cause, alert
+```
+
+The checks, the computation of the values in force, when a change takes effect and the defaults and safety ranges are in [the job queue](spec/job-queue.md#tunable-values).
 
 ## Reserves
 

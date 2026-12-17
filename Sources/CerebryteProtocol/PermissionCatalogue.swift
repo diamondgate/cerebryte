@@ -42,10 +42,14 @@ public struct Permission: Hashable, Sendable {
     "node.jobs.run", scopes: [.jobClasses, .nodeLabels], nodeOnly: true)
   public static let nodeHeartbeat = Permission("node.heartbeat", nodeOnly: true)
   public static let nodeResultsReport = Permission("node.results.report", nodeOnly: true)
+  /// Tuning the queue within the roster's bounds: a touch on the signing device.
+  public static let scheduleTuningWrite = Permission("schedule.tuning.write", floor: .condition(.device))
+  public static let policyRead = Permission("policy.read")
 
   /// Every permission in the catalogue. The API's permission registry lists exactly these, plus `public`.
   public static let catalogue: [Permission] = [
     .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat, .nodeResultsReport,
+    .scheduleTuningWrite, .policyRead,
   ]
 
   static func named(_ name: String) -> Permission? { catalogue.first { $0.name == name } }

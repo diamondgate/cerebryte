@@ -28,6 +28,8 @@ The coordinator evaluates grants for scheduling-plane control only. It gains no 
 | cancel | `jobs.cancel` | Ownership first (`not_found`), then the grant against the job's class and `own`. |
 | status reads | `jobs.status.read` | Ownership first (`not_found`), then the grant against the job's class and `own`. A listing first checks the grant is held at all. |
 | submit | not evaluated here | The workers and the vault evaluate `jobs.submit`, whose condition depends on tier ceremonies. |
+| tuning | `schedule.tuning.write` | The grant, with the signer's presence signature (its floor is `device`), before anything else; then the checks in [Tunable values](#tunable-values). |
+| policy read | `policy.read` | The grant, held, before anything else. |
 
 A refusal for grants or ownership changes nothing, except at start. There a refusal after the attempt was found, for an offer that was still standing, ends the attempt as `abandoned` and requeues the job: it never ran. No retry is counted. The reason depends on what refused it:
 
@@ -43,7 +45,7 @@ Revoking a node's other grants has effects of its own, so drain a node (let its 
 - Without `node.heartbeat`, its heartbeats are refused, so it goes suspect and then lost ([Node liveness](#node-liveness)). Its unstarted offers are abandoned as `node_suspect`, which counts toward [excluding](#limits-on-what-a-node-holds) it from those jobs (held `side_effects` offers end `outcome_unknown` once it is lost), and its running attempts are `lost`.
 - Without `node.results.report`, its results are refused and never recorded. Its running attempts run on until their [runtime deadline](#runtime-deadline) and end as `runtime_exceeded`: retried if `idempotent` or `checkpointed`, `outcome_unknown` if `side_effects`.
 
-Reads (`getJob`, `listJobs`) are not signed individually; they belong to an encrypted session, which identifies the peer. Until sessions exist, reads are refused with `session_required` (HTTP 401).
+Reads (`getJob`, `listJobs`, `getSchedulingTuning`) are not signed individually; they belong to an encrypted session, which identifies the peer. Until sessions exist, reads are refused with `session_required` (HTTP 401).
 
 ## Jobs
 
@@ -187,7 +189,7 @@ The node's capacity is, per dimension, the lower of what its last heartbeat repo
 
 Of the jobs that fit, the node is offered the one with the most urgent band, then the earliest submission, then the lowest job id (byte order). The order uses integers only; nothing is random, so two implementations make the same choice.
 
-Waiting claims are woken when work is queued or requeued, or capacity or a limit is freed (a cancel, a start, a result, an expiry). Nothing wakes them when a retry's back-off ends: the job is found by the next claim after it.
+Waiting claims are woken when work is queued or requeued, or capacity or a limit is freed (a cancel, a start, a result, an expiry, a tuning). Nothing wakes them when a retry's back-off ends: the job is found by the next claim after it.
 
 ## Per-identity limits
 
@@ -220,6 +222,8 @@ Anything else started is left running (`started`). In particular, the latest att
 Attempts a heartbeat does not list are left alone: their results may still be on the way.
 
 ## Node liveness
+
+The thresholds below are the defaults ([Tunable values](#tunable-values)).
 
 | State | After | Effect |
 |---|---|---|
@@ -254,22 +258,61 @@ A repeat is evaluated like the first object, and keeps the first object's presen
 
 ## Tunable values
 
-Every value below is tunable, each within a hard safety range the engine enforces. Operators will tune them within bounds set at the vault console, by a presence-signed tuning object from a workstation with Touch ID (diamondgate/cerebryte#9). Until that lands, the coordinator runs with the defaults.
+Every value below is tunable, within a hard safety range the engine enforces and within bounds the vault console sets in the roster ([roster.md](roster.md#scheduling-bounds)). An operator device tunes them with a presence-signed [`scheduling-tuning`](job-spec.md#scheduling-tuning) (`PUT /scheduling/tuning`); `GET /scheduling/tuning` returns the bounds, the current tuning and every value in force. A setting the roster does not bound is not tunable and stays at its default.
 
-| Setting | Default | Safety range |
-|---|---|---|
-| Retry back-off | 30 s before the first retry, 120 s before the second | at most 10 steps, each 1 s to 24 h |
-| Offer timeout | 60 s | 10 s to 1 h |
-| Longest claim wait | 25 s | 1 s to 120 s |
-| Sweep interval | 5 s | 1 s to 60 s |
-| Node suspect | 60 s without a heartbeat | 30 s (two heartbeat intervals) to 1 h |
-| Node lost | 180 s without a heartbeat | 60 s (four heartbeat intervals) to 24 h, and longer than suspect |
-| Runtime grace | 300 s past `max_runtime_seconds` | 60 s to 24 h |
-| Queued jobs per submitter | 20 | 1 to 10 000 |
-| Live attempts per submitter | 2 | 1 to 1 000 |
-| Waiting claims per node | 1 | 1 to 16 |
-| Unstarted offers per node | 4 | 1 to 64 |
-| Lapsed offers before exclusion | 3 | 1 to 100 |
+| Setting | Name | Default | Safety range |
+|---|---|---|---|
+| Retry back-off | `retry_backoff_seconds` | 30 s before the first retry, 120 s before the second | at most 10 steps, each 1 s to 24 h |
+| Offer timeout | `offer_timeout_seconds` | 60 s | 10 s to 1 h |
+| Longest claim wait | `maximum_claim_wait_seconds` | 25 s | 1 s to 120 s |
+| Sweep interval | `sweep_interval_seconds` | 5 s | 1 s to 60 s |
+| Node suspect | `node_suspect_after_seconds` | 60 s without a heartbeat | 30 s (two heartbeat intervals) to 1 h |
+| Node lost | `node_lost_after_seconds` | 180 s without a heartbeat | 60 s (four heartbeat intervals) to 24 h, and longer than suspect |
+| Runtime grace | `runtime_grace_seconds` | 300 s past `max_runtime_seconds` | 60 s to 24 h |
+| Queued jobs per submitter | `queued_limit` | 20 | 1 to 10 000 |
+| Live attempts per submitter | `live_attempt_limit` | 2 | 1 to 1 000 |
+| Waiting claims per node | `waiting_claims_per_node` | 1 | 1 to 16 |
+| Unstarted offers per node | `unstarted_offers_per_node` | 4 | 1 to 64 |
+| Lapsed offers before exclusion | `abandoned_offers_before_exclusion` | 3 | 1 to 100 |
+
+### Applying a tuning
+
+A tuning replaces the whole current tuning: a setting it leaves out takes its default. The coordinator checks it in this order, and refuses it at the first failure without changing anything:
+
+1. The checks every signed request gets ([What the coordinator checks](#what-the-coordinator-checks)): the object, an operator device as signer (`wrong_identity_kind`), the body (`unknown_field`, `non_integer_number`, a `previous_hash` that is not 32 bytes as `invalid_body`).
+2. The roster: the object must have been checked in step 1 against the roster in force when the tuning is applied. If a new roster arrived in between, the tuning is refused as `roster_changed` (409) and is not recorded (policy events for the new roster may be); send the same object again and it is checked under the new roster.
+3. The grant: `schedule.tuning.write`, with the signer's own presence signature.
+4. A repeat: the current tuning sent again, including a copy sent at the same time as the first, is answered with the policy (HTTP 200); any other object already seen is `replayed` (409). A repeat is authorized again in step 3, so it needs the grant when it is sent.
+5. The chain: `previous_hash` must be the content hash of the current tuning, and absent when there is none (`tuning_chain_broken`, 409). An older tuning withheld and sent later therefore cannot undo a newer one, and two tunings of the same parent cannot both apply.
+6. Each value it sets, in the order of the table except that retry back-off comes last (offer timeout first, then each setting down to lapsed offers before exclusion, then retry back-off): the roster must bound the setting (`setting_not_tunable`, 400), and the value must lie within those bounds and within the safety range (`tuning_out_of_bounds`, 400). Both name the setting in the detail. Retry back-off may have at most the bound's `max_steps` steps, each within the bounds. Values are refused, never clamped.
+7. If it sets either liveness threshold, lost must stay later than suspect once the policy below is computed (`invalid_tuning`, 400).
+
+The coordinator then records the object against replay, appends it to the tunings and logs a `tuning_applied` policy event, in one transaction. The response is the policy with the tuning applied.
+
+### The policy in force
+
+The value in force for each setting is a function of three inputs: the defaults, the roster's bounds and the current tuning. Another implementation computes the same values from [`spec/vectors/scheduling-policy.json`](../../spec/vectors/scheduling-policy.json).
+
+- A setting the roster does not bound is at its default; any tuned value for it is ignored.
+- Any other is the tuned value, or its default when the tuning leaves it out, clamped into its bounds and then into the safety range. A default outside the bounds is clamped into them.
+- Retry back-off steps are clamped one by one, then cut to the bound's `max_steps`.
+- If lost is then not later than suspect and the roster bounds both, suspect keeps its value and lost becomes one second later; if lost's bound and safety range do not reach that far, lost takes the highest value they allow and suspect one second less. The roster refuses bounds in which lost can never be later than suspect, so this always gives a valid pair. It lies within the bounds when each bound overlaps its safety range; where one does not, the safety range wins, as for every setting.
+- If lost is not later than suspect and the roster bounds only one of the two, both take their defaults clamped into their bounds; if that pair fails too, both take the engine defaults, and the coordinator raises an alert.
+
+The coordinator recomputes the policy when it first sees a roster it has not computed it under (at the next request or sweep, and after each restart) and when a tuning is applied. A new roster never discards the tuning, which stays the head of the chain: each value is clamped into the new bounds, and a setting the roster no longer bounds goes back to its default.
+
+Every policy event records the values in force after it and the roster's bounds they were computed under, so the last event always holds the bounds of the last recompute. Because the tuning is the same before and after a recompute (applying a tuning logs its own event), only the defaults or the bounds can have moved a setting. The coordinator tells them apart by also computing the policy under the new defaults and the last event's bounds.
+
+A recompute logs `baseline` for the first policy on a database, with nothing before it to compare with, and `bounds_recorded` when the roster's bounds differ from the last event's but no setting moved; neither names a setting or raises an alert. Otherwise it logs each setting that moved, with its old and new values and the roster version, and raises an alert, which the coordinator logs. The reason is the first row that applies:
+
+| Reason | When |
+|---|---|
+| `engine_default_changed` | The setting's new value is what the new defaults give under the last event's bounds: a newer engine changed the default and the bounds did not move it. |
+| `tuning_pinned_by_roster` | The last event's bounds bounded the setting and the new roster does not: it is back at its default. |
+| `bounds_widened` | The new value is nearer the tuned value (or the default, when the tuning leaves the setting out) than the value under the last event's bounds. For the retry back-off, nearer means fewer steps' difference in length, then a smaller sum of differences between steps. |
+| `bounds_clamped` | Any other move: the new bounds pulled the setting away from its tuned value or default, including a liveness threshold moved to keep lost after suspect. |
+
+A changed value applies from the next decision; nothing already decided is revisited. An offer keeps the expiry it was given, and a claim already waiting keeps its wait. Time-based checks use the values in force at each sweep, so lowering the runtime grace can take back an attempt at the next sweep, and the sweep interval applies from the next wait. A claim is checked against the claim wait in force when it arrives; heartbeat replies carry that limit as `maximum_claim_wait_seconds`, so a worker can follow a change before its next claim.
 
 Fixed values:
 
@@ -284,4 +327,4 @@ Fixed values:
 
 ## Storage
 
-The queue lives in `coordinator.sqlite` in the coordinator's state directory, with the replay records of every accepted object, so a restarted coordinator still refuses replays. Restoring a snapshot keeps them: the restore carries every replay record of the database it replaces, and holds each of its jobs' (submitter, unique id) until the spec's expiry plus 120 s, so no object accepted since the snapshot can be accepted again. Two more logs sit beside the append-only job histories: node events (fences of other nodes' attempts and `started_without_acknowledgement` violations), also append-only, and acceptances under the development key, kept 14 days ([data-lifecycle.md](../data-lifecycle.md)) and then pruned by the sweep. The database refuses to delete a development-key acceptance younger than 14 days by its own clock, which the pruning also reads. Jobs are kept; nothing prunes them yet. The schema is applied by numbered migrations, recorded with checksums; before applying any to an existing database, the coordinator takes a snapshot. Operating the state directory is described in [operations.md](../operations.md#coordinator-state).
+The queue lives in `coordinator.sqlite` in the coordinator's state directory, with the replay records of every accepted object, so a restarted coordinator still refuses replays. Restoring a snapshot keeps them: the restore carries every replay record of the database it replaces, and holds each of its jobs' (submitter, unique id) until the spec's expiry plus 120 s, so no object accepted since the snapshot can be accepted again. A restore also takes the tuning back to the snapshot's: a tuning applied since stays spent, and the next must chain on the snapshot's tuning. More logs sit beside the append-only job histories: node events (fences of other nodes' attempts and `started_without_acknowledgement` violations); every tuning applied, as its exact signed bytes, and every policy event, each with the values in force after it and the bounds they were computed under; all three append-only and kept; and acceptances under the development key, kept 14 days ([data-lifecycle.md](../data-lifecycle.md)) and then pruned by the sweep. The database refuses to delete a development-key acceptance younger than 14 days by its own clock, which the pruning also reads. Jobs are kept; nothing prunes them yet. The schema is applied by numbered migrations, recorded with checksums; before applying any to an existing database, the coordinator takes a snapshot. Operating the state directory is described in [operations.md](../operations.md#coordinator-state).

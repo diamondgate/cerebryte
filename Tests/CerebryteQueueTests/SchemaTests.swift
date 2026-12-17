@@ -20,12 +20,31 @@ import Testing
       "index jobs_by_submission",
       "index jobs_by_submitter", "index replay_entries_by_retain_until",
       "table attempts", "table development_key_acceptances", "table job_events", "table job_refusals",
-      "table jobs", "table node_events", "table nodes", "table replay_entries", "table schema_migrations",
+      "table jobs", "table node_events", "table nodes", "table replay_entries",
+      "table scheduling_policy_events", "table scheduling_tunings", "table schema_migrations",
       "trigger attempts_ended_are_final", "trigger development_key_acceptances_kept_14_days",
       "trigger development_key_acceptances_no_update", "trigger job_events_no_delete",
       "trigger job_events_no_update", "trigger jobs_terminal_states_are_final",
       "trigger node_events_no_delete",
-      "trigger node_events_no_update",
+      "trigger node_events_no_update", "trigger scheduling_policy_events_no_delete",
+      "trigger scheduling_policy_events_no_update", "trigger scheduling_tunings_chain",
+      "trigger scheduling_tunings_no_delete", "trigger scheduling_tunings_no_update",
+    ])
+}
+
+/// A shipped migration is never edited; the checksums recorded in every database must stay these.
+@Test(.timeLimit(.minutes(1))) func theQueueMigrationsAreAsShipped() throws {
+  let database = try inMemoryCoordinatorDatabase()
+  let checksums = try database.withConnection { connection in
+    try connection.rows(
+      "SELECT version, lower(hex(checksum)) FROM schema_migrations WHERE component = 'queue' ORDER BY version"
+    ) { "\(try $0.integer(0)) \(try $0.text(1))" }
+  }
+  #expect(
+    checksums == [
+      "1 98ae11560d26dcf42cc4b51b41ba505f29b496f1545a45188c79a7c4b8e37387",
+      "2 8eb59fdf4630b7405887e92f952c7d810f44eedfbafe79e96f572a5d130c7e08",
+      "3 c9e1d4318eccd38daff1577580cc1d9f32ae6d30240ef0121e5d0a5ca6a698fb",
     ])
 }
 
@@ -95,6 +114,87 @@ private let fourteenDays: Int64 = 14 * 86_400
       "SELECT count(*) FROM development_key_acceptances WHERE at < ?1", [.integer(now - fourteenDays)])
       == 0)
   #expect(try harness.scalar("SELECT count(*) FROM development_key_acceptances") == 1)
+}
+
+/// The tuning tables are added to a database holding jobs and attempts, after a snapshot; the queue then carries
+/// on with them, and reopening applies nothing more.
+@Test(.timeLimit(.minutes(1))) func theTuningMigrationAppliesToAnExistingQueueDatabase() async throws {
+  let directory = try TemporaryDirectory()
+  let fleet = try Fleet()
+  let secondRelease = DatabaseKind(
+    name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations.prefix(2))
+  // The queue data of a second-release database: written by this engine, then the tuning tables and their
+  // ledger entry taken out. Migration 3 only adds, so what is left is exactly that release's schema.
+  let running: JobRecord
+  let queued: JobRecord
+  do {
+    let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start)
+    let queue = JobQueue(
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    guard case .created(let first) = try await queue.submit(try fleet.jobSpec()) else {
+      throw HarnessError.notCreated
+    }
+    _ = try await queue.heartbeat(try fleet.heartbeat())
+    guard case .offer = try await queue.claim(try fleet.claim()) else { throw HarnessError.noOffer }
+    running = try await queue.start(try fleet.start(first.jobID, attempt: 1), jobID: first.jobID, attempt: 1)
+    guard case .created(let second) = try await queue.submit(try fleet.jobSpec()) else {
+      throw HarnessError.notCreated
+    }
+    queued = second
+    try database.withConnection { connection in
+      try connection.execute("DROP TABLE scheduling_policy_events; DROP TABLE scheduling_tunings")
+      try connection.run("DELETE FROM schema_migrations WHERE component = 'queue' AND version = 3")
+    }
+  }
+  // The reconstruction is exactly what that release creates.
+  let reconstructed = try schema(
+    of: StateDatabase.open(secondRelease, in: directory.path, at: Fleet.start + 5))
+  let release = try TemporaryDirectory()
+  #expect(
+    reconstructed == (try schema(of: StateDatabase.open(secondRelease, in: release.path, at: Fleet.start))))
+  #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).isEmpty)
+
+  for reopening in 0..<2 {
+    let database = try StateDatabase.open(
+      CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10 + Int64(reopening))
+    let queue = JobQueue(
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    #expect(try await queue.schedulingState(for: Fleet.laptop).tuning == nil)
+    // The first policy after the upgrade is the baseline, and reopening logs nothing more.
+    #expect(
+      try database.withConnection { connection in
+        try connection.rows("SELECT reason FROM scheduling_policy_events") { try $0.text(0) }
+      } == ["baseline"])
+    if reopening == 0 {
+      #expect(try await queue.job(running.jobID, for: Fleet.laptop) == running)
+      #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
+      // The queue carries on: the running attempt reports, and the queued job is offered.
+      let reported = try await queue.report(
+        try fleet.result(running.jobID, attempt: 1, outcome: .succeeded), jobID: running.jobID, attempt: 1)
+      #expect(reported.state == .succeeded)
+      guard case .offer(let offer) = try await queue.claim(try fleet.claim()) else {
+        throw HarnessError.noOffer
+      }
+      #expect(offer.jobID == queued.jobID)
+    } else {
+      #expect(try await queue.job(running.jobID, for: Fleet.laptop).state == .succeeded)
+      #expect(try await queue.job(queued.jobID, for: Fleet.laptop).state == .assigned)
+    }
+  }
+  #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
+}
+
+/// Every schema object and its SQL, and the migrations recorded, without their times.
+private func schema(of database: Database) throws -> [String] {
+  try database.withConnection { connection in
+    try connection.rows("SELECT type, name, coalesce(sql, '') FROM sqlite_schema ORDER BY type, name") {
+      "\(try $0.text(0)) \(try $0.text(1)) \(try $0.text(2))"
+    }
+      + connection.rows(
+        "SELECT component, version, lower(hex(checksum)) FROM schema_migrations ORDER BY component, version"
+      ) { "\(try $0.text(0)) \(try $0.integer(1)) \(try $0.text(2))" }
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func theRetentionMigrationAppliesToAnExistingQueueDatabase() throws {

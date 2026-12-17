@@ -1,0 +1,757 @@
+{
+  "cases" : [
+    {
+      "description" : "No scheduling bounds and no tuning: every default.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "no-bounds"
+    },
+    {
+      "apply" : "setting_not_tunable",
+      "description" : "Without bounds nothing is tunable, so a tuned value is ignored.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "no-bounds-ignores-tuning",
+      "tuning" : {
+        "offer_timeout_seconds" : 90
+      }
+    },
+    {
+      "apply" : "setting_not_tunable",
+      "bounds" : {
+        "offer_timeout_seconds" : {
+          "max" : 300,
+          "min" : 30
+        }
+      },
+      "description" : "Bounds on the offer timeout only: the queued limit is pinned.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "unbounded-setting-ignores-tuning",
+      "tuning" : {
+        "queued_limit" : 40
+      }
+    },
+    {
+      "apply" : "accepted",
+      "bounds" : {
+        "offer_timeout_seconds" : {
+          "max" : 300,
+          "min" : 30
+        }
+      },
+      "description" : "A tuned offer timeout inside its bounds.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 90,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "tuned-within-bounds",
+      "tuning" : {
+        "offer_timeout_seconds" : 90
+      }
+    },
+    {
+      "apply" : "accepted",
+      "bounds" : {
+        "offer_timeout_seconds" : {
+          "max" : 300,
+          "min" : 30
+        }
+      },
+      "description" : "A tuning that leaves the offer timeout out: its default.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "absent-takes-default",
+      "tuning" : {
+
+      }
+    },
+    {
+      "bounds" : {
+        "offer_timeout_seconds" : {
+          "max" : 300,
+          "min" : 90
+        }
+      },
+      "description" : "Bounds above the default: the baseline is the default clamped up.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 90,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "default-clamped-into-bounds"
+    },
+    {
+      "apply" : "tuning_out_of_bounds",
+      "bounds" : {
+        "offer_timeout_seconds" : {
+          "max" : 45,
+          "min" : 30
+        }
+      },
+      "description" : "A roster that narrows the bounds below the tuned value clamps it.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 45,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "bounds-narrowed-below-tuning",
+      "tuning" : {
+        "offer_timeout_seconds" : 90
+      }
+    },
+    {
+      "apply" : "tuning_out_of_bounds",
+      "bounds" : {
+        "offer_timeout_seconds" : {
+          "max" : 45,
+          "min" : 30
+        },
+        "queued_limit" : {
+          "max" : 100,
+          "min" : 1
+        }
+      },
+      "description" : "One setting clamped; the other tuned value stands.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 45,
+        "queued_limit" : 50,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "clamp-keeps-other-settings",
+      "tuning" : {
+        "offer_timeout_seconds" : 90,
+        "queued_limit" : 50
+      }
+    },
+    {
+      "bounds" : {
+        "queued_limit" : {
+          "max" : 40,
+          "min" : 40
+        }
+      },
+      "description" : "min equal to max pins the queued limit.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 40,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "pinned-by-equal-bounds"
+    },
+    {
+      "apply" : "tuning_out_of_bounds",
+      "bounds" : {
+        "offer_timeout_seconds" : {
+          "max" : 5,
+          "min" : 1
+        }
+      },
+      "description" : "Bounds below the safety range: the safety range wins.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 10,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "safety-range-after-bounds",
+      "tuning" : {
+        "offer_timeout_seconds" : 5
+      }
+    },
+    {
+      "apply" : "tuning_out_of_bounds",
+      "bounds" : {
+        "offer_timeout_seconds" : {
+          "max" : 300,
+          "min" : 30
+        }
+      },
+      "description" : "A tuned value below its bound is refused, never clamped.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 30,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "below-bounds",
+      "tuning" : {
+        "offer_timeout_seconds" : 29
+      }
+    },
+    {
+      "bounds" : {
+        "retry_backoff_seconds" : {
+          "max" : 3600,
+          "max_steps" : 1,
+          "min" : 60
+        }
+      },
+      "description" : "Each retry wait clamped, then the list cut to max_steps.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          60
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "retry-steps-clamped-and-cut"
+    },
+    {
+      "apply" : "accepted",
+      "bounds" : {
+        "retry_backoff_seconds" : {
+          "max" : 3600,
+          "max_steps" : 3,
+          "min" : 10
+        }
+      },
+      "description" : "Three retries within the bounds.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          10,
+          60,
+          600
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "retry-steps-tuned",
+      "tuning" : {
+        "retry_backoff_seconds" : [
+          10,
+          60,
+          600
+        ]
+      }
+    },
+    {
+      "apply" : "tuning_out_of_bounds",
+      "bounds" : {
+        "retry_backoff_seconds" : {
+          "max" : 3600,
+          "max_steps" : 2,
+          "min" : 10
+        }
+      },
+      "description" : "More retries than max_steps allows.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          10,
+          60
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "retry-steps-too-many",
+      "tuning" : {
+        "retry_backoff_seconds" : [
+          10,
+          60,
+          600
+        ]
+      }
+    },
+    {
+      "bounds" : {
+        "retry_backoff_seconds" : {
+          "max" : 0,
+          "max_steps" : 2,
+          "min" : 0
+        }
+      },
+      "description" : "Retry bounds below the safety range: each default wait is clamped to 0, then raised to 1.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          1,
+          1
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "retry-steps-below-safety-range"
+    },
+    {
+      "apply" : "tuning_out_of_bounds",
+      "bounds" : {
+        "retry_backoff_seconds" : {
+          "max" : 0,
+          "max_steps" : 2,
+          "min" : 0
+        }
+      },
+      "description" : "A retry wait inside its bounds but below the safety range is refused.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          1
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "retry-step-below-safety-range-refused",
+      "tuning" : {
+        "retry_backoff_seconds" : [
+          0
+        ]
+      }
+    },
+    {
+      "apply" : "accepted",
+      "bounds" : {
+        "retry_backoff_seconds" : {
+          "max" : 3600,
+          "max_steps" : 0,
+          "min" : 10
+        }
+      },
+      "description" : "max_steps 0 and an empty list: no infrastructure retries.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "no-retries",
+      "tuning" : {
+        "retry_backoff_seconds" : [
+
+        ]
+      }
+    },
+    {
+      "apply" : "accepted",
+      "bounds" : {
+        "node_lost_after_seconds" : {
+          "max" : 900,
+          "min" : 120
+        },
+        "node_suspect_after_seconds" : {
+          "max" : 300,
+          "min" : 30
+        }
+      },
+      "description" : "Both liveness thresholds tuned, lost after suspect.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 300,
+        "node_suspect_after_seconds" : 90,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "name" : "liveness-tuned",
+      "tuning" : {
+        "node_lost_after_seconds" : 300,
+        "node_suspect_after_seconds" : 90
+      }
+    },
+    {
+      "apply" : "invalid_tuning",
+      "bounds" : {
+        "node_lost_after_seconds" : {
+          "max" : 900,
+          "min" : 120
+        },
+        "node_suspect_after_seconds" : {
+          "max" : 300,
+          "min" : 30
+        }
+      },
+      "description" : "Suspect tuned to 200 while lost keeps its default of 180: lost is raised to 201. The tuning itself is refused.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 201,
+        "node_suspect_after_seconds" : 200,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "liveness_fallback" : "adjusted_within_bounds",
+      "name" : "liveness-lost-raised",
+      "tuning" : {
+        "node_suspect_after_seconds" : 200
+      }
+    },
+    {
+      "bounds" : {
+        "node_lost_after_seconds" : {
+          "max" : 60,
+          "min" : 50
+        },
+        "node_suspect_after_seconds" : {
+          "max" : 100,
+          "min" : 30
+        }
+      },
+      "description" : "Defaults of 60 and 180, lost clamped to 60: lost cannot reach 61, so suspect is lowered to 59.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 60,
+        "node_suspect_after_seconds" : 59,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "liveness_fallback" : "adjusted_within_bounds",
+      "name" : "liveness-suspect-lowered"
+    },
+    {
+      "apply" : "invalid_tuning",
+      "bounds" : {
+        "node_suspect_after_seconds" : {
+          "max" : 300,
+          "min" : 30
+        }
+      },
+      "description" : "Only suspect bounded, tuned to 200 while lost keeps its default of 180: both take their defaults.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "liveness_fallback" : "bounded_defaults",
+      "name" : "liveness-bounded-defaults",
+      "tuning" : {
+        "node_suspect_after_seconds" : 200
+      }
+    },
+    {
+      "apply" : "accepted",
+      "bounds" : {
+        "node_lost_after_seconds" : {
+          "max" : 50,
+          "min" : 30
+        }
+      },
+      "description" : "Lost bounded to at most 50, raised to 60 by its safety range, with suspect unbounded at 60: no pair within the bounds works, so both take the engine's defaults.",
+      "effective" : {
+        "abandoned_offers_before_exclusion" : 3,
+        "live_attempt_limit" : 2,
+        "maximum_claim_wait_seconds" : 25,
+        "node_lost_after_seconds" : 180,
+        "node_suspect_after_seconds" : 60,
+        "offer_timeout_seconds" : 60,
+        "queued_limit" : 20,
+        "retry_backoff_seconds" : [
+          30,
+          120
+        ],
+        "runtime_grace_seconds" : 300,
+        "sweep_interval_seconds" : 5,
+        "unstarted_offers_per_node" : 4,
+        "waiting_claims_per_node" : 1
+      },
+      "liveness_fallback" : "engine_defaults",
+      "name" : "liveness-engine-defaults",
+      "tuning" : {
+
+      }
+    }
+  ],
+  "defaults" : {
+    "abandoned_offers_before_exclusion" : 3,
+    "live_attempt_limit" : 2,
+    "maximum_claim_wait_seconds" : 25,
+    "node_lost_after_seconds" : 180,
+    "node_suspect_after_seconds" : 60,
+    "offer_timeout_seconds" : 60,
+    "queued_limit" : 20,
+    "retry_backoff_seconds" : [
+      30,
+      120
+    ],
+    "runtime_grace_seconds" : 300,
+    "sweep_interval_seconds" : 5,
+    "unstarted_offers_per_node" : 4,
+    "waiting_claims_per_node" : 1
+  },
+  "description" : "Effective scheduling policy vectors (docs/spec/job-queue.md, Tunable values). For each case, compute every setting from the defaults, the roster's bounds (absent: no scheduling object) and the current tuning's settings (absent: none applied): a setting without a bound is its default; otherwise the tuned value, or the default when the tuning omits it, clamped into the bound and then into the safety range. Retry steps are clamped one by one, then cut to the bound's max_steps. When the liveness pair leaves node_lost_after_seconds not greater than node_suspect_after_seconds and both are bounded, lost becomes suspect plus 1 if its bound and safety range reach that far, and otherwise lost takes the top of its bound and safety range and suspect that minus 1, but not below the bottom of its own (liveness_fallback adjusted_within_bounds). When only one is bounded, both take their defaults clamped as above (bounded_defaults). If the pair still fails, both take their defaults unclamped (engine_defaults). apply is what a scheduling-tuning object with these settings gives under these bounds: accepted or the refusal reason.",
+  "safety_ranges" : {
+    "abandoned_offers_before_exclusion" : {
+      "max" : 100,
+      "min" : 1
+    },
+    "live_attempt_limit" : {
+      "max" : 1000,
+      "min" : 1
+    },
+    "maximum_claim_wait_seconds" : {
+      "max" : 120,
+      "min" : 1
+    },
+    "node_lost_after_seconds" : {
+      "max" : 86400,
+      "min" : 60
+    },
+    "node_suspect_after_seconds" : {
+      "max" : 3600,
+      "min" : 30
+    },
+    "offer_timeout_seconds" : {
+      "max" : 3600,
+      "min" : 10
+    },
+    "queued_limit" : {
+      "max" : 10000,
+      "min" : 1
+    },
+    "retry_backoff_seconds" : {
+      "max" : 86400,
+      "max_steps" : 10,
+      "min" : 1
+    },
+    "runtime_grace_seconds" : {
+      "max" : 86400,
+      "min" : 60
+    },
+    "sweep_interval_seconds" : {
+      "max" : 60,
+      "min" : 1
+    },
+    "unstarted_offers_per_node" : {
+      "max" : 64,
+      "min" : 1
+    },
+    "waiting_claims_per_node" : {
+      "max" : 16,
+      "min" : 1
+    }
+  }
+}

@@ -26,6 +26,7 @@ Your fleet's configuration lives in a **private** git repository that you own. D
 
 - Node inventory: names, roles, labels, capacity caps. Each node needs `capacity_caps` with at least memory and CPU, or the roster is refused, and a `worker` binding, without which the coordinator offers it no work ([roster.md](spec/roster.md#identities)).
 - Job classes, the secret-tier and network-policy matrix, templates and session types.
+- Scheduling bounds, if operators are to tune the queue from a workstation ([roster.md](spec/roster.md#scheduling-bounds)). Raise the roster's `minimum_engine_version` to this release when you first add them.
 - Service definitions (launchd property lists) for each node.
 - Runner policy for GitHub repositories.
 - Encrypted-only material, such as the break-glass export. Secret values never appear in plain text in any repository.

@@ -22,6 +22,8 @@ A verifier asks one question: may this subject do this, on this, with this evide
 | `node.jobs.run` | `job_classes`, `node_labels` | none | nodes only |
 | `node.heartbeat` | none | none | nodes only |
 | `node.results.report` | none | none | nodes only |
+| `schedule.tuning.write` | none | `device` | anyone |
+| `policy.read` | none | none | anyone |
 
 The floor is the condition the permission needs whatever the roster says. A floor set by tier ceremony is not evaluated yet: every request for such a permission is denied, `condition_not_supported`.
 

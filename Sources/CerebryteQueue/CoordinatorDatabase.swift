@@ -178,5 +178,56 @@ public enum CoordinatorDatabase {
         WHEN OLD.at >= CAST(strftime('%s', 'now') AS INTEGER) - 1209600
         BEGIN SELECT RAISE(ABORT, 'development_key_acceptances are kept for 14 days'); END;
         """),
+    // Signed queue tuning (docs/spec/job-queue.md, "Tunable values"): every tuning applied, chained, and every
+    // change to the policy in force. Both are kept for the life of the database.
+    Migration(
+      component: "queue", version: 3,
+      sql: """
+        CREATE TABLE scheduling_tunings (
+          sequence       INTEGER PRIMARY KEY CHECK (sequence > 0),
+          content_hash   BLOB    NOT NULL UNIQUE CHECK (length(content_hash) = 32),
+          previous_hash  BLOB    CHECK (previous_hash IS NULL OR length(previous_hash) = 32),
+          signer         TEXT    NOT NULL,
+          unique_id      BLOB    NOT NULL CHECK (length(unique_id) = 16),
+          roster_version INTEGER NOT NULL CHECK (roster_version >= 0),
+          object         BLOB    NOT NULL,
+          applied_at     INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE TRIGGER scheduling_tunings_chain BEFORE INSERT ON scheduling_tunings
+        WHEN NEW.previous_hash IS NOT
+          (SELECT content_hash FROM scheduling_tunings ORDER BY sequence DESC LIMIT 1)
+        BEGIN SELECT RAISE(ABORT, 'a tuning replaces the current tuning'); END;
+
+        CREATE TRIGGER scheduling_tunings_no_update BEFORE UPDATE ON scheduling_tunings
+        BEGIN SELECT RAISE(ABORT, 'scheduling_tunings is append-only'); END;
+
+        CREATE TRIGGER scheduling_tunings_no_delete BEFORE DELETE ON scheduling_tunings
+        BEGIN SELECT RAISE(ABORT, 'scheduling_tunings is append-only'); END;
+
+        CREATE TABLE scheduling_policy_events (
+          sequence       INTEGER PRIMARY KEY CHECK (sequence > 0),
+          at             INTEGER NOT NULL,
+          reason         TEXT    NOT NULL
+            CHECK (reason IN ('baseline', 'bounds_recorded', 'tuning_applied', 'bounds_clamped',
+                              'bounds_widened', 'tuning_pinned_by_roster', 'engine_default_changed')),
+          roster_version INTEGER NOT NULL CHECK (roster_version >= 0),
+          tuning_hash    BLOB    CHECK (tuning_hash IS NULL OR length(tuning_hash) = 32),
+          setting        TEXT,
+          old_value      TEXT,
+          new_value      TEXT,
+          effective      TEXT    NOT NULL,
+          bounds         TEXT,
+          CHECK ((reason IN ('baseline', 'bounds_recorded', 'tuning_applied')) = (setting IS NULL)),
+          CHECK (reason <> 'tuning_applied' OR tuning_hash IS NOT NULL),
+          CHECK ((setting IS NULL) = (old_value IS NULL) AND (setting IS NULL) = (new_value IS NULL))
+        ) STRICT;
+
+        CREATE TRIGGER scheduling_policy_events_no_update BEFORE UPDATE ON scheduling_policy_events
+        BEGIN SELECT RAISE(ABORT, 'scheduling_policy_events is append-only'); END;
+
+        CREATE TRIGGER scheduling_policy_events_no_delete BEFORE DELETE ON scheduling_policy_events
+        BEGIN SELECT RAISE(ABORT, 'scheduling_policy_events is append-only'); END;
+        """),
   ]
 }

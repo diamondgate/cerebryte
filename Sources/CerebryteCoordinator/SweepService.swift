@@ -3,15 +3,16 @@ import Logging
 import ServiceLifecycle
 
 /// Runs the queue's sweep on an interval: spec expiry, node liveness and offer timeouts. A failed sweep is
-/// logged and the next one retries, so a transient storage error does not stop the coordinator.
-struct SweepService: Service {
+/// logged and the next one retries, so a transient storage error does not stop the coordinator. The interval is
+/// read before each wait, so a tuning that changes it applies from the next one.
+struct SweepService<Sleeper: Clock<Duration>>: Service {
   let queue: JobQueue
-  let interval: Duration
+  let sleeper: Sleeper
   let logger: Logger
 
   func run() async {
     await cancelWhenGracefulShutdown {
-      while (try? await Task.sleep(for: interval)) != nil {
+      while (try? await sleeper.sleep(for: .seconds(queue.policy.sweepInterval))) != nil {
         do throws(QueueRejection) {
           try await queue.sweep()
         } catch {

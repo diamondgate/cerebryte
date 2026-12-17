@@ -21,11 +21,14 @@ public struct RosterDocument: Codable, Equatable, Sendable {
   public var vaultNodes: [String]
   public var releaseKeys: [RosterReleaseKey]
   public var recoveryKey: RosterRecoveryKey?
+  /// The range the console allows for each queue setting. Absent, or a setting absent from it: not tunable.
+  public var scheduling: SchedulingBounds?
 
   public init(
     fleetID: UUID, version: UInt64, previousHash: Data?, epoch: UInt64, minimumEngineVersion: String,
     minimumSuite: UInt16, tiers: [RosterTier], roles: [RosterRole], identities: [RosterIdentity],
-    vaultNodes: [String], releaseKeys: [RosterReleaseKey], recoveryKey: RosterRecoveryKey?
+    vaultNodes: [String], releaseKeys: [RosterReleaseKey], recoveryKey: RosterRecoveryKey?,
+    scheduling: SchedulingBounds? = nil
   ) {
     self.fleetID = fleetID
     self.version = version
@@ -39,6 +42,7 @@ public struct RosterDocument: Codable, Equatable, Sendable {
     self.vaultNodes = vaultNodes
     self.releaseKeys = releaseKeys
     self.recoveryKey = recoveryKey
+    self.scheduling = scheduling
   }
 
   enum CodingKeys: String, CodingKey {
@@ -52,6 +56,102 @@ public struct RosterDocument: Codable, Equatable, Sendable {
     case vaultNodes = "vault_nodes"
     case releaseKeys = "release_keys"
     case recoveryKey = "recovery_key"
+    case scheduling
+  }
+}
+
+/// The console's bounds on queue tuning (docs/spec/roster.md, "Scheduling bounds"). Fixed keys, so an unknown
+/// setting is refused like any unknown field.
+public struct SchedulingBounds: Codable, Equatable, Sendable {
+  public var offerTimeoutSeconds: TuningBound?
+  public var maximumClaimWaitSeconds: TuningBound?
+  public var sweepIntervalSeconds: TuningBound?
+  public var nodeSuspectAfterSeconds: TuningBound?
+  public var nodeLostAfterSeconds: TuningBound?
+  public var runtimeGraceSeconds: TuningBound?
+  public var queuedLimit: TuningBound?
+  public var liveAttemptLimit: TuningBound?
+  public var waitingClaimsPerNode: TuningBound?
+  public var unstartedOffersPerNode: TuningBound?
+  public var abandonedOffersBeforeExclusion: TuningBound?
+  public var retryBackoffSeconds: BackoffBound?
+
+  public init(
+    offerTimeoutSeconds: TuningBound? = nil, maximumClaimWaitSeconds: TuningBound? = nil,
+    sweepIntervalSeconds: TuningBound? = nil, nodeSuspectAfterSeconds: TuningBound? = nil,
+    nodeLostAfterSeconds: TuningBound? = nil, runtimeGraceSeconds: TuningBound? = nil,
+    queuedLimit: TuningBound? = nil, liveAttemptLimit: TuningBound? = nil,
+    waitingClaimsPerNode: TuningBound? = nil, unstartedOffersPerNode: TuningBound? = nil,
+    abandonedOffersBeforeExclusion: TuningBound? = nil, retryBackoffSeconds: BackoffBound? = nil
+  ) {
+    self.offerTimeoutSeconds = offerTimeoutSeconds
+    self.maximumClaimWaitSeconds = maximumClaimWaitSeconds
+    self.sweepIntervalSeconds = sweepIntervalSeconds
+    self.nodeSuspectAfterSeconds = nodeSuspectAfterSeconds
+    self.nodeLostAfterSeconds = nodeLostAfterSeconds
+    self.runtimeGraceSeconds = runtimeGraceSeconds
+    self.queuedLimit = queuedLimit
+    self.liveAttemptLimit = liveAttemptLimit
+    self.waitingClaimsPerNode = waitingClaimsPerNode
+    self.unstartedOffersPerNode = unstartedOffersPerNode
+    self.abandonedOffersBeforeExclusion = abandonedOffersBeforeExclusion
+    self.retryBackoffSeconds = retryBackoffSeconds
+  }
+
+  /// Every single-valued bound present, for the range checks.
+  var singleBounds: [TuningBound] {
+    [
+      offerTimeoutSeconds, maximumClaimWaitSeconds, sweepIntervalSeconds, nodeSuspectAfterSeconds,
+      nodeLostAfterSeconds, runtimeGraceSeconds, queuedLimit, liveAttemptLimit, waitingClaimsPerNode,
+      unstartedOffersPerNode, abandonedOffersBeforeExclusion,
+    ].compactMap { $0 }
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case offerTimeoutSeconds = "offer_timeout_seconds"
+    case maximumClaimWaitSeconds = "maximum_claim_wait_seconds"
+    case sweepIntervalSeconds = "sweep_interval_seconds"
+    case nodeSuspectAfterSeconds = "node_suspect_after_seconds"
+    case nodeLostAfterSeconds = "node_lost_after_seconds"
+    case runtimeGraceSeconds = "runtime_grace_seconds"
+    case queuedLimit = "queued_limit"
+    case liveAttemptLimit = "live_attempt_limit"
+    case waitingClaimsPerNode = "waiting_claims_per_node"
+    case unstartedOffersPerNode = "unstarted_offers_per_node"
+    case abandonedOffersBeforeExclusion = "abandoned_offers_before_exclusion"
+    case retryBackoffSeconds = "retry_backoff_seconds"
+  }
+}
+
+/// An inclusive range; `min == max` pins the setting.
+public struct TuningBound: Codable, Equatable, Sendable {
+  public var min: Int64
+  public var max: Int64
+
+  public init(min: Int64, max: Int64) {
+    self.min = min
+    self.max = max
+  }
+}
+
+/// The range for each retry wait, and how many retries the tuning may list.
+public struct BackoffBound: Codable, Equatable, Sendable {
+  public var min: Int64
+  public var max: Int64
+  public var maxSteps: Int64
+
+  /// The engine's own retry limit; no roster may allow more.
+  static let maximumSteps: Int64 = 10
+
+  public init(min: Int64, max: Int64, maxSteps: Int64) {
+    self.min = min
+    self.max = max
+    self.maxSteps = maxSteps
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case min, max
+    case maxSteps = "max_steps"
   }
 }
 

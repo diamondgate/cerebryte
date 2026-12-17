@@ -42,7 +42,7 @@ flowchart TD
 | [Architecture](docs/architecture.md) | Goals, roles, job shapes, placement, interfaces, milestones |
 | [Permissions](docs/permissions.md) | Grants, roles, ceremony levels, console-only operations, revocation |
 | [Vault](docs/vault.md) | Key hierarchy, unsealing, Touch ID and deploy windows, standby, break-glass |
-| [Scheduling](docs/scheduling.md) | Priority bands, reserves, pre-emption, gang runs, deploys |
+| [Scheduling](docs/scheduling.md) | Priority bands, tuning, reserves, pre-emption, gang runs, deploys |
 | [Protocol](docs/protocol.md) | Encryption, signed objects, sessions, enrollment, push |
 | [Failure and retries](docs/failure-and-retries.md) | Heartbeats, attempt fencing, retry safety |
 | [Data lifecycle](docs/data-lifecycle.md) | Job outputs, retention, caches, exports, logs |

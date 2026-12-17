@@ -503,6 +503,27 @@
       "permission" : "jobs.status.read",
       "presence" : false,
       "subject" : "bob"
+    },
+    {
+      "at" : 1800000000,
+      "description" : "schedule.tuning.write granted with condition none: its device floor still needs presence.",
+      "expect" : "presence_required",
+      "name" : "floor-without-presence",
+      "permission" : "schedule.tuning.write",
+      "presence" : false,
+      "subject" : "olivia"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+
+      },
+      "description" : "The same grant, with the subject's presence signature.",
+      "expect" : "allowed",
+      "name" : "floor-with-presence",
+      "permission" : "schedule.tuning.write",
+      "presence" : true,
+      "subject" : "olivia"
     }
   ],
   "description" : "Grant evaluation vectors (docs/spec/grants.md). Build a roster from roles and identities; identities carry no keys, only their presence key's protection record. For each case, evaluate permission for subject at time at, with a presence signature by the subject when presence is true. The request's signatures were checked against the roster whose content hash is roster_content_hash, or evidence_roster_content_hash when present. With attributes, evaluate the request; without, ask whether the subject holds the permission whatever the scope. expect is \"allowed\" or a denial reason.",
@@ -768,6 +789,20 @@
       "id" : "node-5",
       "kind" : "node",
       "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "tuner"
+        }
+      ],
+      "id" : "olivia",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
     }
   ],
   "roles" : [
@@ -939,6 +974,19 @@
         }
       ],
       "name" : "worker"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "schedule.tuning.write",
+          "scope" : {
+
+          }
+        }
+      ],
+      "name" : "tuner"
     }
   ],
   "roster_content_hash" : "1111111111111111111111111111111111111111111111111111111111111111"

@@ -9,7 +9,7 @@ These documents describe the design of the Cerebryte engine: a dispatch front-en
 1. [architecture.md](architecture.md): goals, node roles, the authority principle, job placement, clients.
 2. [permissions.md](permissions.md): grants, roles, ceremony levels, revocation.
 3. [vault.md](vault.md): key hierarchy, unseal classes, standby, break-glass, leases.
-4. [scheduling.md](scheduling.md): bands, reserves, pre-emption, reservations, deploys.
+4. [scheduling.md](scheduling.md): bands, tuning, reserves, pre-emption, reservations, deploys.
 5. [protocol.md](protocol.md): encryption, signed objects, sessions, enrollment.
 6. [failure-and-retries.md](failure-and-retries.md): heartbeats, fencing, retry safety.
 7. [data-lifecycle.md](data-lifecycle.md): outputs, retention, caches, exports, logs.
