@@ -1,0 +1,99 @@
+import CerebryteProtocol
+import CerebryteStorage
+
+/// The worker's database: `worker.sqlite` in its state directory, with the replay store of the objects it has
+/// accepted, the roster chain it holds, its pinned node id, the attempts it admitted, the results it has still to
+/// deliver, and its own event log.
+public enum WorkerDatabase {
+  /// "CBWK" in the file header.
+  public static let applicationID: Int32 = 0x4342_574B
+
+  public static let kind = DatabaseKind(
+    name: "worker", applicationID: applicationID,
+    migrations: SQLiteReplayStore.migrations + RosterStore.migrations + workerMigrations)
+
+  static let workerMigrations = [
+    Migration(
+      component: "worker", version: 1,
+      sql: """
+        CREATE TABLE node (
+          slot       INTEGER PRIMARY KEY CHECK (slot = 1),
+          node_id    TEXT    NOT NULL,
+          public_key BLOB    NOT NULL,
+          pinned_at  INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE TRIGGER node_no_update BEFORE UPDATE ON node
+        BEGIN SELECT RAISE(ABORT, 'the node id is pinned'); END;
+
+        CREATE TRIGGER node_no_delete BEFORE DELETE ON node
+        BEGIN SELECT RAISE(ABORT, 'the node id is pinned'); END;
+
+        CREATE TABLE attempts (
+          job_id              BLOB    NOT NULL CHECK (length(job_id) = 32),
+          attempt             INTEGER NOT NULL CHECK (attempt > 0),
+          spec                BLOB    NOT NULL,
+          submitter           TEXT    NOT NULL,
+          job_class           TEXT    NOT NULL,
+          retry_safety        TEXT    NOT NULL
+                              CHECK (retry_safety IN ('idempotent', 'side_effects', 'checkpointed')),
+          max_runtime_seconds INTEGER NOT NULL CHECK (max_runtime_seconds > 0),
+          spec_expires_at     INTEGER NOT NULL,
+          memory_bytes        INTEGER NOT NULL CHECK (memory_bytes > 0),
+          cpu_millis          INTEGER NOT NULL CHECK (cpu_millis >= 0),
+          gpus                INTEGER NOT NULL CHECK (gpus BETWEEN 0 AND 1),
+          macos_vm_slots      INTEGER NOT NULL CHECK (macos_vm_slots BETWEEN 0 AND 2),
+          phase               TEXT    NOT NULL CHECK (phase IN ('admitted', 'start_requested', 'told_started',
+                                'executing', 'finished', 'refusing', 'reported', 'dropped', 'fenced')),
+          admitted_at         INTEGER NOT NULL,
+          offer_expires_at    INTEGER NOT NULL,
+          told_started_at     INTEGER,
+          executing_at        INTEGER,
+          ended_at            INTEGER,
+          cancel_hash         BLOB    CHECK (cancel_hash IS NULL OR length(cancel_hash) = 32),
+          PRIMARY KEY (job_id, attempt),
+          CHECK (executing_at IS NULL OR told_started_at IS NOT NULL)
+        ) STRICT;
+        CREATE INDEX attempts_open ON attempts (phase) WHERE phase NOT IN ('reported', 'dropped', 'fenced');
+
+        CREATE TRIGGER attempts_ended_are_final BEFORE UPDATE ON attempts
+        WHEN OLD.phase IN ('reported', 'dropped', 'fenced')
+        BEGIN SELECT RAISE(ABORT, 'an ended attempt never changes'); END;
+
+        CREATE TABLE outbox (
+          job_id      TEXT    NOT NULL,
+          attempt     INTEGER NOT NULL CHECK (attempt > 0),
+          outcome     TEXT    NOT NULL CHECK (outcome IN ('succeeded', 'failed', 'cancelled', 'refused',
+                        'infrastructure_failure')),
+          exit_code   INTEGER,
+          reason      TEXT,
+          object      BLOB    NOT NULL,
+          queued_at   INTEGER NOT NULL,
+          answered_at INTEGER,
+          answer      TEXT,
+          PRIMARY KEY (job_id, attempt),
+          CHECK ((answered_at IS NULL) = (answer IS NULL))
+        ) STRICT;
+        CREATE INDEX outbox_pending ON outbox (queued_at) WHERE answered_at IS NULL;
+
+        CREATE TRIGGER outbox_answers_are_final BEFORE UPDATE ON outbox
+        WHEN OLD.answered_at IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'an answered result never changes'); END;
+
+        CREATE TABLE worker_events (
+          sequence INTEGER PRIMARY KEY CHECK (sequence > 0),
+          at       INTEGER NOT NULL,
+          job_id   TEXT,
+          attempt  INTEGER,
+          event    TEXT    NOT NULL,
+          reason   TEXT    NOT NULL
+        ) STRICT;
+
+        CREATE TRIGGER worker_events_no_update BEFORE UPDATE ON worker_events
+        BEGIN SELECT RAISE(ABORT, 'worker_events is append-only'); END;
+
+        CREATE TRIGGER worker_events_no_delete BEFORE DELETE ON worker_events
+        BEGIN SELECT RAISE(ABORT, 'worker_events is append-only'); END;
+        """)
+  ]
+}
