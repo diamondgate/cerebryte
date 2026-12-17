@@ -162,10 +162,59 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
       .rosterForkDetected(
         version: 2, held: rosters[1].contentHash.lowercaseHex, published: other.contentHash.lowercaseHex),
     ])
-  // The other version 2 itself does not replace version 2.
+  // The other version 2 itself does not replace version 2, and is a fork too.
   await expectRejection(.roster(.notBasedOnCurrentRoster)) {
     try await harness.queue.publishRoster(other.encoded)
   }
+  #expect(
+    harness.alerts.all.suffix(2) == [
+      .rosterRefused(reason: "not_based_on_current_roster", source: .publish, claimedVersion: 2),
+      .rosterForkDetected(
+        version: 2, held: rosters[1].contentHash.lowercaseHex, published: other.contentHash.lowercaseHex),
+    ])
+}
+
+/// An older roster at a held version is a fork only when the vault node and a console signed it; any other
+/// identity of the roster can sign such an object, and is only refused.
+@Test(.timeLimit(.minutes(1))) func anOlderRosterAtAHeldVersionIsAForkOnlyFromTheRosterSigners() async throws
+{
+  let harness = try Harness(trust: .production, published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  await expectRejection(.roster(.notBasedOnCurrentRoster)) {
+    try await harness.queue.publishRoster(other.encoded)
+  }
+  #expect(
+    harness.alerts.all.last
+      == .rosterForkDetected(
+        version: 2, held: rosters[1].contentHash.lowercaseHex, published: other.contentHash.lowercaseHex))
+  let byAgent = try harness.fleet.sign(
+    .roster, body: try SignedObject(parsing: other.encoded).body, by: Fleet.agent, lifetime: 3600,
+    audience: RosterVerifier.audience)
+  let before = harness.alerts.all.count
+  await expectRejection(.roster(.notBasedOnCurrentRoster)) { try await harness.queue.publishRoster(byAgent) }
+  #expect(
+    !harness.alerts.all.dropFirst(before).contains {
+      if case .rosterForkDetected = $0 { true } else { false }
+    })
+}
+
+/// A vault-signed checkpoint naming another roster at the version held: two rosters share it.
+@Test(.timeLimit(.minutes(1))) func aCheckpointOfAnotherRosterAtTheHeldVersionIsAFork() async throws {
+  let harness = try Harness(trust: .production, published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  await expectRejection(.checkpoint(.rosterMismatch)) {
+    try await harness.queue.publishCheckpoint(try harness.fleet.checkpoint(of: other))
+  }
+  #expect(
+    harness.alerts.all.suffix(2) == [
+      .rosterCheckpointRefused(reason: "roster_mismatch", source: .publish),
+      .rosterForkDetected(
+        version: 2, held: rosters[1].contentHash.lowercaseHex, published: other.contentHash.lowercaseHex),
+    ])
 }
 
 @Test(.timeLimit(.minutes(1))) func rostersFromTheWrongSignersOrTrustAreRefused() async throws {

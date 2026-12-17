@@ -170,7 +170,7 @@ sequenceDiagram
 | Offline for any length of time | The next heartbeat reply carries every newer roster, whatever its age, then the checkpoint for the newest. The node takes new work again once it holds both |
 | The coordinator is behind too | The node is as current as the coordinator; both stay stale until the vault publishes |
 | A version missing from a reply | `roster_stale` for the roster after the gap. The node keeps what it adopted before it and tries again with its next heartbeat |
-| Another roster at a version the node holds (a fork) | `version_not_increasing` or `chain_broken`, with an alert. The node cannot continue on that chain and must be enrolled again |
+| Another roster at a version the node holds (a fork) | `version_not_increasing`, `chain_broken`, or `not_based_on_current_roster` when signed by a vault node and a console, with an alert; likewise a vault-signed checkpoint naming it. The node cannot continue on that chain and must be enrolled again |
 | The coordinator's store lost | The coordinator starts with no roster (`roster_unavailable`) until the vault publishes again from version 1 |
 | The node's own store lost | As a new node: the chain from version 1, against its trust file |
 

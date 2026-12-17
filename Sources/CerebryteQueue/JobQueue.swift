@@ -980,16 +980,39 @@ public actor JobQueue {
         version: head.rosterVersion, held: head.contentHash.lowercaseHex,
         published: claimed.previousHash?.lowercaseHex ?? "none")
     case .versionNotIncreasing:
-      guard let published = try? SignedObject(parsing: encoded).contentHash,
-        let held = try? database.withConnection({
-          try RosterStore.contentHash(ofVersion: claimed.version, in: $0)
-        }),
-        held != published
+      return heldElsewhere(claimed.version, encoded)
+    case .notBasedOnCurrentRoster:
+      // Comes before the signers are checked: any identity of the roster can sign such an object.
+      guard let header = try? SignedObject(parsing: encoded).header,
+        Self.isSignedByRosterSigners(header, of: head)
       else { return nil }
-      return .rosterForkDetected(
-        version: claimed.version, held: held.lowercaseHex, published: published.lowercaseHex)
+      return heldElsewhere(claimed.version, encoded)
     default:
       return nil
+    }
+  }
+
+  /// A fork alert when the version is held under another content hash than `encoded`'s.
+  private nonisolated func heldElsewhere(_ version: UInt64, _ encoded: Data) -> QueueAlert? {
+    guard let published = try? SignedObject(parsing: encoded).contentHash,
+      let held = try? database.withConnection({ try RosterStore.contentHash(ofVersion: version, in: $0) }),
+      held != published
+    else { return nil }
+    return .rosterForkDetected(version: version, held: held.lowercaseHex, published: published.lowercaseHex)
+  }
+
+  /// Whether `header` names signers who may sign a roster under `roster`: one of its vault nodes with one of
+  /// its consoles, or the development key alone under development trust. Their signatures are already verified.
+  private static func isSignedByRosterSigners(_ header: SignedObjectHeader, of roster: VerifiedRoster) -> Bool
+  {
+    switch (header.signer, header.presenceSigner) {
+    case (.developmentKey, nil):
+      return roster.acceptedUnderDevelopmentKey
+    case (.rosterKey(let vaultNode), .rosterKey(let console)?):
+      return roster.document.vaultNodes.contains(vaultNode)
+        && roster.document.identities.contains { $0.id == console && $0.kind == .console }
+    default:
+      return false
     }
   }
 
@@ -1007,6 +1030,18 @@ public actor JobQueue {
       return try rosters.checkCheckpoint(encoded, of: head)
     } catch {
       alerts(.rosterCheckpointRefused(reason: error.reason, source: .publish))
+      // Refused only after a vault node's signature verified: that vault node holds another roster at this
+      // version.
+      if error == .rosterMismatch,
+        let named = try? StrictJSONBody.decode(
+          CheckpointBody.self, from: SignedObject(parsing: encoded).body
+        ).rosterHash,
+        named != head.contentHash
+      {
+        alerts(
+          .rosterForkDetected(
+            version: head.rosterVersion, held: head.contentHash.lowercaseHex, published: named.lowercaseHex))
+      }
       throw .checkpoint(error)
     }
   }
