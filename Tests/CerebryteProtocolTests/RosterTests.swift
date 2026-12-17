@@ -625,12 +625,14 @@ func malformedSchedulingBoundsAreRefused(scheduling: String, expected: RosterRej
   }
 }
 
-/// A repository scope entry is a repository name or the prefix of one followed by `*`, so a value no job could
-/// name is refused rather than matching nothing (docs/spec/roster.md, "Roles").
+/// A repository scope entry is a repository name, `*`, or a prefix of one ending in `/` followed by `*`. A value no
+/// job could name is refused rather than matching nothing, and a prefix ending part way through a segment is
+/// refused since it also matches look-alike hosts, owners and names (docs/spec/roster.md, "Roles").
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    ("github.com/acme/app", true), ("github.com/acme/*", true), ("github.com/acme*", true), ("*", true),
+    ("github.com/acme/app", true), ("github.com/acme/*", true), ("github.com/*", true), ("*", true),
+    ("github.com*", false), ("git*", false), ("github.com/acme*", false), ("github.com/acme/app-*", false),
     ("GitHub.com/acme/app", false), ("github.com/Acme/*", false), ("github.com/../app", false),
     ("github.com/./*", false), ("github.com/acme", false), ("github.com/acme/app/x", false),
     ("github.com/acme/app/*", false), ("github.com//app", false), ("github.com/acme/app?x", false),

@@ -8,13 +8,15 @@ public enum RepoName {
     return segments.count == 3 && segments.allSatisfy(isSegment)
   }
 
-  /// A grant scope entry: a repository name, or the prefix of one followed by a single trailing `*`.
+  /// A grant scope entry: a repository name, `*`, or a host or `host/owner` followed by `/*`. A `*` that ends a
+  /// segment part way would also match look-alike hosts, owners or names (`github.com*` matches
+  /// `github.com.example.net/o/r`), so it may stand only alone or right after a `/`.
   public static func isValidPattern(_ entry: String) -> Bool {
     guard entry.utf8.last == UInt8(ascii: "*") else { return isValid(entry) }
     let segments = entry.utf8.dropLast().split(separator: slash, omittingEmptySubsequences: false)
-    // Every segment but the last is complete; the last may still be extended into any segment.
+    // The prefix is empty or ends in `/`, so the last part is empty and every one before it a whole segment.
     guard segments.count <= 3, let partial = segments.last else { return false }
-    return segments.dropLast().allSatisfy(isSegment) && partial.allSatisfy(isSegmentByte)
+    return segments.dropLast().allSatisfy(isSegment) && partial.isEmpty
   }
 
   private static let slash = UInt8(ascii: "/")

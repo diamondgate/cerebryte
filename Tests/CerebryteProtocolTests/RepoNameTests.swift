@@ -29,23 +29,22 @@ func anythingElseIsNotARepositoryName(name: String) {
 }
 
 @Test(
-  .timeLimit(.minutes(1)),
-  arguments: [
-    "*", "git*", "github.com/*", "github.com/acme*", "github.com/acme/*", "github.com/acme/ap*",
-    "github.com/.*",
-    "github.com/acme/..*",
-  ])
-func aPrefixOfARepositoryNameFollowedByAStarIsAPattern(pattern: String) {
+  .timeLimit(.minutes(1)), arguments: ["*", "github.com/*", "github.com/acme/*", "github.com/..x/*", "a/b/*"])
+func aStarAloneOrAfterASlashIsAPattern(pattern: String) {
   #expect(RepoName.isValidPattern(pattern))
 }
 
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    "GitHub.com/*", "github.com/Acme*", "github.com/../*", "github.com/./*", "github.com/acme/app/*",
-    "github.com//*", "/*", "github.com/a?*", #"github.com/a\*"#, "github.com/a%*", "github.com/a#*", "**",
+    "GitHub.com/*", "github.com/Acme/*", "github.com/../*", "github.com/./*", "github.com/acme/app/*",
+    "github.com//*", "/*", "github.com/a?/*", #"github.com/a\/*"#, "github.com/a%/*", "github.com/a#/*", "**",
     "github.com/a*/b", "github.com/acme", "github.com/acme/app/x",
+    // A star that ends a segment part way also matches look-alike hosts, owners and names.
+    "github.com*", "git*", "github.com/acme*", "github.com/acme/app-*", "github.com/acme/ap*",
+    "github.com/.*",
+    "github.com/acme/..*", "github.com/a/*/*",
   ])
-func aPatternMustBeANameOrThePrefixOfOne(pattern: String) {
+func aPatternIsANameOrEndsInAStarAfterASlash(pattern: String) {
   #expect(!RepoName.isValidPattern(pattern))
 }

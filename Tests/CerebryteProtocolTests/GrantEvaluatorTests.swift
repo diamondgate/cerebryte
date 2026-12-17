@@ -412,7 +412,8 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
   #expect(roster.submit("alice", tiers: [], repos: nil) == .denied(.outOfScope))
 }
 
-/// `github.com/acme*` also covers another owner whose name starts the same; prefixes should end with `/`.
+/// Matching is bytewise: `github.com/acme*` would also cover another owner whose name starts the same, which is why
+/// the roster refuses a repository prefix that does not end in `/` (RosterTests).
 @Test(.timeLimit(.minutes(1))) func aRepoPrefixIsOnlyAPrefix() {
   let roster = submitRoster(grants: [grant(.jobsSubmit, GrantScope(repos: ["github.com/acme*"]))])
   #expect(roster.submit("alice", tiers: [], repos: ["github.com/acme-evil/x"]) == .allowed)

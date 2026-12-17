@@ -287,6 +287,7 @@ struct RosterVectorGenerator {
       try RosterVectorGenerator().file(),
       try RosterVectorGenerator().anchoredFile { try $0.anchoredCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.repositoryScopeCases($1) },
+      try RosterVectorGenerator().anchoredFile { try $0.repositoryPrefixCases($1) },
     ]
   }
 
@@ -416,6 +417,33 @@ struct RosterVectorGenerator {
         "repository-scope-four-segments", "A repository scope entry with four segments.",
         ["github.com/example/app/extra"], "invalid_pattern"),
     ]
+  }
+
+  /// Repository prefixes: `*` only alone or after a `/`, a group of its own.
+  private func repositoryPrefixCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    try [
+      (
+        "repository-scope-owner-prefix", "A repository prefix ending at an owner: github.com/acme/*.",
+        "github.com/acme/*", "accepted"
+      ),
+      (
+        "repository-scope-mid-host", "A repository prefix ending part way through the host.", "github.com*",
+        "invalid_pattern"
+      ),
+      (
+        "repository-scope-mid-owner", "A repository prefix ending part way through the owner.",
+        "github.com/acme*",
+        "invalid_pattern"
+      ),
+      (
+        "repository-scope-mid-name", "A repository prefix ending part way through the name.",
+        "github.com/acme/app-*", "invalid_pattern"
+      ),
+    ].map { name, description, pattern, expect in
+      let object = try signed(
+        genesis { $0.roles = [role("reader", readGrant(GrantScope(repos: [pattern])))] }, rosterVersion: 0)
+      return VectorCase(name: name, description: description, steps: [try objects.step(name, object, expect)])
+    }
   }
 
   /// Scheduling bounds: added after the file's other cases, so verified against an anchor of their own.

@@ -84,8 +84,20 @@ An absent list is unrestricted. Each entry is an exact value or a prefix followe
 | `job_classes` | The request's job class matches an entry. |
 | `node_labels` | At least one of the request's labels matches an entry. An empty label set is not covered. For running work, the labels are the node's own roster labels: the grant confines where the work lands. |
 | `own` | `true` only: the object is the subject's own. The roster refuses `own: false` (`invalid_scope`). |
-| `tiers`, `repos` | Every tier or repository the request names matches an entry. Naming none is covered: no tiers means no secrets, and no repos means none used. A request that does not supply the dimension is not covered. A repository is a lowercase `host/owner/name` ([job-spec.md](job-spec.md#repository-names)), and each `repos` entry is one, or the prefix of one followed by `*`: the roster refuses anything else (`invalid_pattern`). A prefix should end with `/`: `github.com/example/*` covers that owner's repositories, while `github.com/example*` also covers `github.com/example-other/app`. |
+| `tiers`, `repos` | Every tier or repository the request names matches an entry. Naming none is covered: no tiers means no secrets, and no repos means none used. A request that does not supply the dimension is not covered. A repository is a lowercase `host/owner/name` ([job-spec.md](job-spec.md#repository-names)). Each `repos` entry is a [repository pattern](#repository-patterns). |
 | `templates`, `endpoints` | No operation supplies these yet, so a grant restricting them covers nothing. |
+
+### Repository patterns
+
+A `repos` entry is one of:
+
+- a repository name, such as `github.com/example/app`;
+- `*`, which covers every repository;
+- a host, or a host and owner, followed by `/*`: `github.com/*` covers every repository on that host, and `github.com/example/*` every repository of that owner.
+
+In a repository pattern, `*` stands only alone or right after a `/`. The roster refuses any other entry as `invalid_pattern`, including `github.com*`, `git*`, `github.com/example*` and `github.com/example/app-*`. Matching is bytewise, so a prefix that ends part way through a segment also covers look-alike hosts, owners and names: `github.com*` covers `github.com.attacker.example/o/r`, and `github.com/example*` covers `github.com/example-attacker/app`.
+
+A verifier cannot correct a roster's patterns, since the vault's signature covers the exact bytes: it refuses the roster. Tooling that writes rosters should catch such an entry before it is signed, warn about what it would also cover, and suggest the form that ends at a `/` (`github.com/*` for `github.com*`, `github.com/example/*` for `github.com/example*`).
 
 ## Conditions
 
