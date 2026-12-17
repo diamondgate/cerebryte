@@ -187,7 +187,7 @@ struct RosterChainVectorGenerator {
     let second = try signed(
       document(version: 2, after: genesis) { document in
         document.identities.append(
-          try! RosterChainVectorGenerator.vaultNode(
+          try RosterChainVectorGenerator.vaultNode(
             "vault-2", key: secondVaultNode, like: document.identities[0]))
         document.vaultNodes.append("vault-2")
         document.identities[0].expires = start + 300
@@ -265,12 +265,12 @@ struct RosterChainVectorGenerator {
 
   /// The genesis document as version `version`, chained to `previous`, with `change` applied.
   private func document(
-    version: UInt64, after previous: Data?, _ change: (inout RosterDocument) -> Void = { _ in }
+    version: UInt64, after previous: Data?, _ change: (inout RosterDocument) throws -> Void = { _ in }
   ) throws -> RosterDocument {
     var document = try fleet.genesis()
     document.version = version
     document.previousHash = try previous.map { try SignedObject(parsing: $0).contentHash }
-    change(&document)
+    try change(&document)
     return document
   }
 
