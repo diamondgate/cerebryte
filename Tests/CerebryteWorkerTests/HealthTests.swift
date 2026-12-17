@@ -181,3 +181,43 @@ func customFencing() throws -> WorkerAlertThresholds {
     }
   }
 }
+
+/// Only an accepted heartbeat ends an outage: a coordinator that refuses every heartbeat for good sees the node as
+/// suspect all the same, so the outage is raised.
+@Test(.timeLimit(.minutes(1))) func heartbeatsRefusedForGoodAreAnOutage() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  for (status, reason) in [(401, "invalid_signature"), (409, "replayed")] {
+    let round = Task { try await engine.heartbeat() }
+    try await setup.transport.nextHeartbeat().answer(
+      .refused(CoordinatorProblem(status: status, reason: reason)))
+    try await value(of: round)
+    setup.clock.advance(by: .seconds(31))
+  }
+  await engine.watch()
+  #expect(setup.alerts.all == [.coordinatorUnreachable(unansweredSeconds: 62)])
+}
+
+/// A node its own roster says is suspended expects its heartbeats refused: that is not an outage.
+@Test(.timeLimit(.minutes(1))) func aSuspendedNodeRaisesNoOutage() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let suspended = try setup.fleet.successor(of: setup.fleet.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.mac {
+      document.identities[index].status = .suspended
+    }
+  }
+  try await setup.heartbeatRound(
+    engine,
+    reply: try setup.reply(
+      rosters: DeliveredRosters(
+        rosters: [suspended.encoded], rosterVersion: 2, checkpoint: try setup.fleet.checkpoint(of: suspended))
+    ))
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.nextHeartbeat().answer(
+    .refused(CoordinatorProblem(status: 403, reason: "signer_not_active")))
+  try await value(of: round)
+  setup.clock.advance(by: .seconds(3_600))
+  await engine.watch()
+  #expect(setup.alerts.all.isEmpty)
+}

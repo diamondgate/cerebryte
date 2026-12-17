@@ -8,7 +8,7 @@ public struct WorkerAlertThresholds: Equatable, Sendable {
   public static let fencedAttemptsWindowRange: ClosedRange<Int64> = 60...86_400
   public static let cancelRefusedAlertIntervalRange: ClosedRange<Int64> = 60...86_400
 
-  /// `coordinator_unreachable` once no heartbeat has been answered for longer; by default 60 s, the
+  /// `coordinator_unreachable` once no heartbeat has been accepted for longer; by default 60 s, the
   /// coordinator's default `node_suspect_after`.
   public let coordinatorUnreachableAfterSeconds: Int64
   /// `attempts_fenced_repeatedly` once this many attempts were fenced within `fencedAttemptsWindowSeconds`.

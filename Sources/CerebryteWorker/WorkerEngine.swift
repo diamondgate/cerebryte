@@ -68,7 +68,7 @@ public actor WorkerEngine {
   var deliveryRequested = false
   /// The worker's monotonic clock, for outages and alert intervals.
   let uptime: Uptime
-  /// When a heartbeat was last answered, or the engine made, in uptime: the start of any outage.
+  /// When a heartbeat was last accepted, or the engine made, in uptime: the start of any outage.
   private var lastAnsweredAt: Int64 = 0
   private var unreachableRaised = false
   /// When repeated fencing was last raised, in uptime.
@@ -256,13 +256,15 @@ public actor WorkerEngine {
     }
   }
 
-  /// Raises each roster staleness bound newly crossed, and an outage once heartbeats have gone unanswered for
+  /// Raises each roster staleness bound newly crossed, and an outage once no heartbeat has been accepted for
   /// longer than the configured threshold; prunes results answered long enough ago.
   func watch() {
     roster.raiseStaleness(at: now)
     pruneAnsweredResults()
     let unanswered = uptime.seconds - lastAnsweredAt
-    guard unanswered > environment.alertThresholds.coordinatorUnreachableAfterSeconds, !unreachableRaised
+    // A node its roster takes out of service expects its heartbeats refused.
+    guard unanswered > environment.alertThresholds.coordinatorUnreachableAfterSeconds, !unreachableRaised,
+      !standing.isOutOfService
     else {
       return
     }
@@ -281,7 +283,8 @@ public actor WorkerEngine {
     }
   }
 
-  /// Notes an answer from the coordinator, ending any outage raised.
+  /// Notes a heartbeat the coordinator accepted, ending any outage raised. A refusal, even a final one, is not
+  /// enough: the coordinator counts only accepted heartbeats, so to it the node is suspect all the same.
   private func heartbeatAnswered() {
     if unreachableRaised {
       unreachableRaised = false
@@ -353,8 +356,6 @@ public actor WorkerEngine {
         guard moved, (roster.held?.head.rosterVersion ?? 0) < reply.rosters.rosterVersion else { return }
         backoff = Backoff()
       case .refused(let problem):
-        // A 5xx is the coordinator failing to answer; any other refusal is an answer.
-        if problem.status < 500 { heartbeatAnswered() }
         _ = suspectClockSkew(problem)
         let moved = problem.rosters.map { roster.receive($0) } ?? false
         if problem.isRosterChanged {

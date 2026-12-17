@@ -21,8 +21,11 @@ public enum WorkerAlert: Equatable, Sendable {
   /// recorded an earlier copy whose answer was lost or ended the attempt. The worker cannot tell which, and stops
   /// sending it.
   case resultDeliveryUnconfirmed(jobID: String, attempt: Int64, reason: String)
-  /// No heartbeat has been answered for longer than the coordinator's suspect threshold: by now the coordinator
-  /// treats the node as suspect. Raised once per outage; its end is logged as `coordinator_reachable`.
+  /// No heartbeat has been accepted for longer than the configured threshold, by default the coordinator's
+  /// suspect threshold: by now the coordinator treats the node as suspect. Refused heartbeats do not count, since
+  /// the coordinator does not count them either, unless the worker's roster takes the node out of service, when
+  /// refusals are expected and nothing is raised. Raised once per outage; the next accepted heartbeat logs
+  /// `coordinator_reachable`. `unansweredSeconds` is the time since the last accepted heartbeat.
   case coordinatorUnreachable(unansweredSeconds: Int64)
   /// `count` attempts on this node were fenced within `windowSeconds`: more than the coordinator reclaiming
   /// work now and then, such as a node that keeps losing its link or a coordinator that keeps reassigning its
