@@ -421,8 +421,8 @@ paths:
         no longer has active are cancelled (`submitter_not_active`). The same
         bytes again answer the state as it is; any other copy is checked like a
         new object. A roster whose header names a roster version the
-        coordinator does not hold yet is 503 `roster_stale`: publish the
-        versions before it first. Only the coordinator verifies a roster
+        coordinator does not hold yet is 409 `not_based_on_current_roster`:
+        publish the versions before it first. Only the coordinator verifies a roster
         through this operation; workers verify each roster themselves when it
         reaches them in a heartbeat reply.
       x-cerebryte-authz:

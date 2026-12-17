@@ -54,7 +54,7 @@ private struct RosterStateBody: Decodable, Equatable {
     #expect(early.problem?.reason == "roster_unavailable")
     #expect(try await client.put("/roster", rosters[0].encoded).status == .ok)
     let cases: [(String, Data, HTTPResponse.Status, String)] = [
-      ("/roster", rosters[2].encoded, .serviceUnavailable, "roster_stale"),
+      ("/roster", rosters[2].encoded, .conflict, "not_based_on_current_roster"),
       ("/roster", try mirrored(rosters[0].encoded), .conflict, "replayed"),
       ("/roster", Data("junk".utf8), .badRequest, "malformed"),
       ("/roster", try Fleet().roster.encoded, .unauthorized, "invalid_signature"),

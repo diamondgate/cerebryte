@@ -958,14 +958,17 @@ public actor JobQueue {
     do {
       return try rosters.check(encoded, after: head)
     } catch {
+      // A roster naming a version the coordinator lacks was published out of order: the publisher holds the
+      // versions before it (docs/spec/job-queue.md, "Rosters").
+      let refusal: RosterRejection = error == .object(.rosterStale) ? .notBasedOnCurrentRoster : error
       let claimed = (try? SignedObject(parsing: encoded)).flatMap {
         try? JSONDecoder().decode(RosterDocument.self, from: $0.body)
       }
-      alerts(.rosterRefused(reason: error.reason, source: .publish, claimedVersion: claimed?.version))
+      alerts(.rosterRefused(reason: refusal.reason, source: .publish, claimedVersion: claimed?.version))
       if let claimed, let head, let fork = fork(error, claimed: claimed, encoded: encoded, head: head) {
         alerts(fork)
       }
-      throw .roster(error)
+      throw .roster(refusal)
     }
   }
 

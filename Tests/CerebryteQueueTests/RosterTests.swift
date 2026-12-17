@@ -142,10 +142,14 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 3)
   try await publish([rosters[0]], to: harness)
-  await expectRejection(.roster(.object(.rosterStale))) {
+  // Ahead of the coordinator: published out of order, not a roster the coordinator should fetch.
+  await expectRejection(.roster(.notBasedOnCurrentRoster)) {
     try await harness.queue.publishRoster(rosters[2].encoded)
   }
-  #expect(harness.alerts.all == [.rosterRefused(reason: "roster_stale", source: .publish, claimedVersion: 3)])
+  #expect(
+    harness.alerts.all == [
+      .rosterRefused(reason: "not_based_on_current_roster", source: .publish, claimedVersion: 3)
+    ])
   #expect(harness.roster.current?.roster.rosterVersion == 1)
 }
 

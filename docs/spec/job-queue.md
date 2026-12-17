@@ -239,7 +239,7 @@ The coordinator applies time-based changes (liveness, then spec expiry, so a [he
 
 The coordinator holds the fleet's roster chain from version 1 and the newest checkpoint for its current roster ([roster.md](roster.md#persistence-and-catch-up)). It loads and re-verifies both at start, against `fleet-trust.json` in its state directory, and refuses to start without the file or when the stored chain fails ([operations.md](../operations.md#coordinator-state)).
 
-**Publishing.** The vault publishes each roster and checkpoint with `PUT /roster` and `PUT /roster/checkpoint`: one signed object each, exact bytes, at most 1 MiB and 64 KiB (413 beyond). The authority is the object's own signers, by the roster rules, not a grant (`roster-signers` in the [registry](../permissions.md#x-cerebryte-authz)). Rosters are sent in order: the first is checked against the trust file's anchor, and each later one must name the coordinator's current version in its header, so a missing version is refused (`roster_stale`, 503) until it is sent. Both answer 200 with the coordinator's roster state: version, content hash (hex), epoch, whether it was accepted under the development key, and the checkpoint's `issued_at` when one is held for the current roster.
+**Publishing.** The vault publishes each roster and checkpoint with `PUT /roster` and `PUT /roster/checkpoint`: one signed object each, exact bytes, at most 1 MiB and 64 KiB (413 beyond). The authority is the object's own signers, by the roster rules, not a grant (`roster-signers` in the [registry](../permissions.md#x-cerebryte-authz)). Rosters are sent in order: the first is checked against the trust file's anchor, and each later one must name the coordinator's current version in its header, so one published ahead of a missing version is refused as `not_based_on_current_roster` (409) until that version is sent. Both answer 200 with the coordinator's roster state: version, content hash (hex), epoch, whether it was accepted under the development key, and the checkpoint's `issued_at` when one is held for the current roster.
 
 | Answer | When |
 |---|---|
@@ -248,7 +248,7 @@ The coordinator holds the fleet's roster chain from version 1 and the newest che
 | 401 | `invalid_signature`, `unknown_signer`, `development_signer_not_accepted`, `presence_signer_mismatch` |
 | 403 | `signers_not_authorized`, `trust_mode_mismatch`, `anchor_mismatch`, `anchor_not_active`, `genesis_not_anchored`, `wrong_fleet`, `wrong_audience`, `stale_epoch`, `signer_not_active`, `signer_expired` |
 | 409 | `not_based_on_current_roster`, `epoch_regressed`, `version_not_increasing`, `chain_broken`, `issued_before_predecessor`; `roster_not_current`, `roster_mismatch`; `replayed`, which includes a copy of a stored object with other signature bytes |
-| 503 | `roster_stale`, `store_unavailable`, `replay_store_unavailable` |
+| 503 | `roster_stale` (a checkpoint naming a roster not yet published), `store_unavailable`, `replay_store_unavailable` |
 
 Every refusal raises an alert (`roster_refused`, `roster_checkpoint_refused`); a different roster at a version the coordinator holds also raises `roster_fork_detected`: refused as `chain_broken` or `version_not_increasing`, or as `not_based_on_current_roster` when signed by a vault node and a console of the current roster (any identity can sign an object refused that early); and so does a checkpoint refused as `roster_mismatch` because it names another roster at the current version.
 
