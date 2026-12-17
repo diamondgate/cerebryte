@@ -340,6 +340,17 @@ enum CoordinatorTestError: Error {
   #expect(APIProblem.queue(.tuningChainBroken).status == 409)
   #expect(APIProblem.queue(.rosterChanged(checked: 1, current: 2)).status == 409)
   #expect(APIProblem.queue(.rosterChanged(checked: 1, current: 2)).reason == "roster_changed")
+  let refusedHeartbeat = APIProblem.refusedHeartbeat(
+    .rosterChanged(checked: 1, current: 2),
+    RosterDelivery(rosters: [Data("roster".utf8)], rosterVersion: 2, checkpoint: nil))
+  #expect(refusedHeartbeat.status == 409)
+  guard case .json(let body) = refusedHeartbeat.response.body else {
+    Issue.record("a problem without a JSON body")
+    return
+  }
+  #expect(body.reason == "roster_changed")
+  #expect(body.rosters?.map { Data($0.data) } == [Data("roster".utf8)])
+  #expect(body.roster_version == 2)
   #expect(APIProblem.queue(.storeUnavailable).response.headers.Retry_hyphen_After == 5)
   #expect(APIProblem.queue(.quotaExceeded).response.headers.Retry_hyphen_After == nil)
 }

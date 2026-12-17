@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -843,6 +844,7 @@ private func signedByDevelopmentKey(
   try await publish([harness.fleet.roster], to: harness)
   for rejection in [
     QueueRejection.object(.signerNotActive), .object(.replayed), .permissionDenied(.permissionNotGranted),
+    .rosterChanged(checked: 1, current: 2),
   ] {
     #expect(await harness.queue.delivery(forRefused: try harness.fleet.heartbeat(), rejection) != nil)
     #expect(await harness.queue.delivery(forRefused: try harness.fleet.claim(), rejection) == nil)
@@ -885,6 +887,24 @@ private func signedByDevelopmentKey(
   #expect(
     await harness.queue.delivery(forRefused: refused, .object(.signerNotActive))
       == RosterDelivery(rosters: [suspended.encoded], rosterVersion: 2, checkpoint: nil))
+}
+
+/// A heartbeat checked under the roster held before one was adopted is told of the new roster with its refusal,
+/// so the node can apply it before sending the heartbeat again.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatRefusedForARosterChangeCarriesTheNewRoster() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish([rosters[0]], to: harness)
+  let heartbeat = try harness.fleet.heartbeat()
+  let request = try harness.checked(heartbeat, as: .heartbeat, body: HeartbeatBody.self)
+  try await publish([rosters[1]], to: harness)
+  await expectRejection(.rosterChanged(checked: 1, current: 2)) {
+    try await harness.queue.heartbeat(request, listing: request.body.running)
+  }
+  #expect(
+    await harness.queue.delivery(forRefused: heartbeat, .rosterChanged(checked: 1, current: 2))
+      == RosterDelivery(rosters: [rosters[1].encoded], rosterVersion: 2, checkpoint: nil))
+  #expect(try await harness.queue.heartbeat(heartbeat).roster.rosters == [rosters[1].encoded])
 }
 
 @Test(.timeLimit(.minutes(1))) func anExpiredOrUngrantedNodeIsToldWithItsRoster() async throws {
