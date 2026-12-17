@@ -357,19 +357,25 @@ enum CoordinatorTestError: Error {
 }
 
 /// A request refused because a roster was adopted between its check and its turn in the queue is logged with
-/// the operation and both versions; other refusals are not.
+/// the operation, its object type (`none` for the policy read, which has none) and both versions; other
+/// refusals are not.
 @Test(.timeLimit(.minutes(1))) func aRequestRefusedForARosterChangeIsLogged() async throws {
   let log = CapturedLog()
   let api = CoordinatorAPI(queue: try Coordinator().queue, logger: Logger(label: "test") { _ in log })
-  let refusals: [APIProblem] = [
-    .queue(.rosterChanged(checked: 1, current: 2)),
-    .refusedHeartbeat(
-      .rosterChanged(checked: 2, current: 3), RosterDelivery(rosters: [], rosterVersion: 3, checkpoint: nil)),
-    .queue(.staleAttempt),
+  let refusals: [(String, ObjectType?, APIProblem)] = [
+    (Operations.startAttempt.id, .attemptStart, .queue(.rosterChanged(checked: 1, current: 2))),
+    (
+      Operations.reportHeartbeat.id, .heartbeat,
+      .refusedHeartbeat(
+        .rosterChanged(checked: 2, current: 3), RosterDelivery(rosters: [], rosterVersion: 3, checkpoint: nil)
+      )
+    ),
+    (Operations.getSchedulingTuning.id, nil, .queue(.rosterChanged(checked: 3, current: 4))),
+    (Operations.startAttempt.id, .attemptStart, .queue(.staleAttempt)),
   ]
-  for refusal in refusals {
+  for (operation, objectType, refusal) in refusals {
     do {
-      try await api.loggingRosterChange(of: Operations.startAttempt.id) {
+      try await api.loggingRosterChange(of: operation, objectType: objectType) {
         () async throws(APIProblem) -> Void in
         throw refusal
       }
@@ -378,12 +384,22 @@ enum CoordinatorTestError: Error {
       #expect(error.reason == refusal.reason)
     }
   }
-  #expect(log.all.map(\.1) == ["request_refused_roster_changed", "request_refused_roster_changed"])
+  #expect(log.all.map(\.1) == Array(repeating: "request_refused_roster_changed", count: 3))
   #expect(log.all.allSatisfy { $0.0 == .info })
   #expect(
     log.all.map(\.2) == [
-      ["operation": "startAttempt", "checked_version": "1", "current_version": "2"],
-      ["operation": "startAttempt", "checked_version": "2", "current_version": "3"],
+      [
+        "operation": "startAttempt", "object_type": "attempt-start", "checked_version": "1",
+        "current_version": "2",
+      ],
+      [
+        "operation": "reportHeartbeat", "object_type": "heartbeat", "checked_version": "2",
+        "current_version": "3",
+      ],
+      [
+        "operation": "getSchedulingTuning", "object_type": "none", "checked_version": "3",
+        "current_version": "4",
+      ],
     ])
 }
 
