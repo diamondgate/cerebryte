@@ -213,6 +213,18 @@ private struct WorkerFleet {
   #expect(try FileManager.default.contentsOfDirectory(atPath: other.path).isEmpty)
 }
 
+/// A node key the roster already lists is refused under a new id too: one key, one identity.
+@Test(.timeLimit(.minutes(1))) func anAddNodeWithAListedKeyUnderANewIDWritesNothing() throws {
+  let fleet = try WorkerFleet()
+  _ = try fleet.addNode()
+  _ = try fleet.sign(version: 2)
+  let before = try fleet.contents
+  let other = try TemporaryDirectory()
+  #expect(throws: DevelopmentFleetError.keyListed) { try fleet.addNode(Fleet.otherMac, into: other.path) }
+  #expect(try fleet.contents == before)
+  #expect(try FileManager.default.contentsOfDirectory(atPath: other.path).isEmpty)
+}
+
 /// A step that fails after the checks takes back everything the run wrote, so it can simply be run again.
 @Test(.timeLimit(.minutes(1)), .disabled(if: geteuid() == 0, "root writes into a read-only directory"))
 func anAddNodeThatFailsLateLeavesNothingBehind() throws {
