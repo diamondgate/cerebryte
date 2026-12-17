@@ -102,6 +102,7 @@ public actor WorkerEngine {
   /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until cancelled. Refuses to
   /// start when what the last process left cannot be settled.
   public func run() async throws(WorkerStartError) {
+    warnOfChangedSettings()
     do {
       try await Self.retryingTransient(on: environment.clock, random: environment.random) {
         try self.recover()
@@ -121,6 +122,17 @@ public actor WorkerEngine {
       group.addTask { await self.watchLoop() }
     }
     shutdown()
+  }
+
+  /// Warns of each limit and alert threshold not at its default, so a change to one is seen in the log.
+  private func warnOfChangedSettings() {
+    let settings = environment.alertThresholds.settings + environment.limits.settings
+    let defaults = WorkerAlertThresholds.standard.settings + WorkerLimits.standard.settings
+    for (setting, standard) in zip(settings, defaults) where setting.value != standard.value {
+      environment.logger.warning(
+        "worker_setting_changed",
+        metadata: ["setting": "\(setting.name)", "value": "\(setting.value)", "default": "\(standard.value)"])
+    }
   }
 
   /// How many times recovery is tried when the store is contended.

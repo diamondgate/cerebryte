@@ -2,6 +2,7 @@ import CerebryteJobs
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
+import Logging
 import Testing
 
 @testable import CerebryteWorker
@@ -141,4 +142,59 @@ func aRetryAfterIsHonouredUpToItsCeiling(limits: WorkerLimits) async throws {
     setup.clock.advance(by: .seconds(1))
   }
   try await setup.nextResult().answer(.accepted)
+}
+
+/// A worker started with a limit or alert threshold other than its default warns once for each, so the change is
+/// seen in its log.
+@Test(.timeLimit(.minutes(1))) func settingsChangedFromTheirDefaultsAreWarnedOfAtStart() async throws {
+  let setup = try EngineSetup(
+    alertThresholds: try WorkerAlertThresholds(fencedAttemptsCount: 5),
+    limits: try WorkerLimits(retryAfterCeilingSeconds: 60, clockSkewBackoffFloorSeconds: 10))
+  let warnings = try await startupLog(of: setup).filter { $0.message == "worker_setting_changed" }
+  #expect(warnings.map(\.level) == [.warning, .warning, .warning])
+  #expect(
+    warnings.map(\.metadata) == [
+      ["setting": "fenced_attempts_count", "value": "5", "default": "3"],
+      ["setting": "retry_after_ceiling_seconds", "value": "60", "default": "300"],
+      ["setting": "clock_skew_backoff_floor_seconds", "value": "10", "default": "60"],
+    ])
+}
+
+/// Every setting is named in the warning; none is warned of while it has its default, even when given explicitly.
+@Test(.timeLimit(.minutes(1))) func everySettingIsWarnedOfOnlyWhenChanged() async throws {
+  let defaults = try EngineSetup(
+    alertThresholds: try WorkerAlertThresholds(coordinatorUnreachableAfterSeconds: 60),
+    limits: try WorkerLimits(answeredResultRetentionSeconds: 86_400))
+  #expect(try await startupLog(of: defaults).filter { $0.message == "worker_setting_changed" }.isEmpty)
+
+  let changed = try EngineSetup(
+    alertThresholds: try WorkerAlertThresholds(
+      coordinatorUnreachableAfterSeconds: 120, fencedAttemptsCount: 4, fencedAttemptsWindowSeconds: 600,
+      cancelRefusedAlertIntervalSeconds: 600),
+    limits: try WorkerLimits(
+      answeredResultRetentionSeconds: 3_600, retryAfterCeilingSeconds: 30, claimWaitMinimumSeconds: 2,
+      claimWaitMaximumSeconds: 60, clockSkewBackoffFloorSeconds: 30, clockSkewBackoffCapSeconds: 600))
+  let warned = try await startupLog(of: changed).filter { $0.message == "worker_setting_changed" }
+  #expect(
+    warned.map { $0.metadata["setting"] } == [
+      "coordinator_unreachable_after_seconds", "fenced_attempts_count", "fenced_attempts_window_seconds",
+      "cancel_refused_alert_interval_seconds", "answered_result_retention_seconds",
+      "retry_after_ceiling_seconds",
+      "claim_wait_minimum_seconds", "claim_wait_maximum_seconds", "clock_skew_backoff_floor_seconds",
+      "clock_skew_backoff_cap_seconds",
+    ])
+}
+
+/// What the worker logs from starting until its first heartbeat is sent.
+private func startupLog(of setup: EngineSetup) async throws -> [(
+  level: Logger.Level, message: String, metadata: Logger.Metadata
+)] {
+  let engine = try setup.engine()
+  let running = Task { try? await engine.run() }
+  let heartbeat = try await setup.transport.nextHeartbeat()
+  let log = setup.log.all
+  running.cancel()
+  heartbeat.answer(.unreachable)
+  try await value(of: Task { await running.value })
+  return log
 }

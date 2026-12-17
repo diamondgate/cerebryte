@@ -53,6 +53,16 @@ public struct WorkerAlertThresholds: Equatable, Sendable {
     self.cancelRefusedAlertIntervalSeconds = cancelRefusedAlertIntervalSeconds
   }
 
+  /// Each threshold by the name it is configured and refused by.
+  var settings: [(name: String, value: Int64)] {
+    [
+      ("coordinator_unreachable_after_seconds", coordinatorUnreachableAfterSeconds),
+      ("fenced_attempts_count", fencedAttemptsCount),
+      ("fenced_attempts_window_seconds", fencedAttemptsWindowSeconds),
+      ("cancel_refused_alert_interval_seconds", cancelRefusedAlertIntervalSeconds),
+    ]
+  }
+
   private static func check(
     _ name: String, _ value: Int64, _ allowed: ClosedRange<Int64>
   ) throws(WorkerAlertThresholdError) {

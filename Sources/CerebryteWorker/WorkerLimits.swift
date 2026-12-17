@@ -72,6 +72,18 @@ public struct WorkerLimits: Equatable, Sendable {
     guard allowed.contains(value) else { throw WorkerLimitError(name: name, value: value, allowed: allowed) }
   }
 
+  /// Each limit by the name it is configured and refused by.
+  var settings: [(name: String, value: Int64)] {
+    [
+      ("answered_result_retention_seconds", answeredResultRetentionSeconds),
+      ("retry_after_ceiling_seconds", retryAfterCeilingSeconds),
+      ("claim_wait_minimum_seconds", claimWaitMinimumSeconds),
+      ("claim_wait_maximum_seconds", claimWaitMaximumSeconds),
+      ("clock_skew_backoff_floor_seconds", clockSkewBackoffFloorSeconds),
+      ("clock_skew_backoff_cap_seconds", clockSkewBackoffCapSeconds),
+    ]
+  }
+
   var claimWaitBounds: ClosedRange<Int64> { claimWaitMinimumSeconds...claimWaitMaximumSeconds }
 
   /// The first wait is the floor itself.
