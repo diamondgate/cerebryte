@@ -744,7 +744,8 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 }
 
 /// The grant, the bounds and the values in force all come from one roster: read under a roster no longer held,
-/// the policy is refused, and nothing is computed or logged for the roster held.
+/// the policy is refused, and nothing is computed or logged for the roster held. Only the queue replaces the
+/// roster, so a read through the API never sees this; the refusal is counted with no object type.
 @Test(.timeLimit(.minutes(1))) func thePolicyIsReadUnderOneRoster() async throws {
   let harness = try Harness()
   try harness.bound()
@@ -761,6 +762,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
     try await harness.queue.schedulingState(for: Fleet.laptop, under: read)
   }
   #expect(try harness.policyEvents() == events)
+  #expect(harness.queue.rosterChangedRefusals == [nil: 1])
   await expectRejection(.permissionDenied(.permissionNotGranted)) {
     try await harness.queue.schedulingState(for: Fleet.laptop)
   }

@@ -46,7 +46,7 @@ Revoking a node's other grants has effects of its own, so drain a node (let its 
 - Without `node.heartbeat`, its heartbeats are refused, so it goes suspect and then lost ([Node liveness](#node-liveness)). Its unstarted offers are abandoned as `node_suspect`, which counts toward [excluding](#limits-on-what-a-node-holds) it from those jobs (held `side_effects` offers end `outcome_unknown` once it is lost), and its running attempts are `lost`.
 - Without `node.results.report`, its results are refused and never recorded. Its running attempts run on until their [runtime deadline](#runtime-deadline) and end as `runtime_exceeded`: retried if `idempotent` or `checkpointed`, `outcome_unknown` if `side_effects`.
 
-Reads (`getJob`, `listJobs`, `getSchedulingTuning`) are not signed individually; they belong to an encrypted session, which identifies the peer. Until sessions exist, reads are refused with `session_required` (HTTP 401). Each read is authorized and answered under one roster, the one held when the queue takes it.
+Reads (`getJob`, `listJobs`, `getSchedulingTuning`) are not signed individually; they belong to an encrypted session, which identifies the peer. Until sessions exist, reads are refused with `session_required` (HTTP 401). Each read is authorized and answered under one roster, the one held when the queue takes it. Only the queue replaces the roster, so this always held; the policy read also checks that the roster it was authorized under is still held before it computes the policy in force, refusing as `roster_changed` otherwise, a check that can fail only should the roster ever be replaced outside the queue.
 
 ## Jobs
 

@@ -29,7 +29,7 @@ public actor JobQueue {
   private let sleeper: any Clock<Duration>
   private let alerts: @Sendable (QueueAlert) -> Void
   private let rejectionCounts = Mutex<[RosterRejectionLabels: Int]>([:])
-  private let rosterChangedCounts = Mutex<[ObjectType: Int]>([:])
+  private let rosterChangedCounts = Mutex<[ObjectType?: Int]>([:])
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
@@ -1338,7 +1338,9 @@ public actor JobQueue {
   }
 
   /// The scheduling policy under `roster`, which grants the read and gives the bounds the policy in force is
-  /// computed under.
+  /// computed under. Only the queue replaces the roster, so through ``schedulingState(for:)`` `roster` is always
+  /// still held; the check in ``refreshPolicy(expected:)`` is defensive, reachable only should the roster be
+  /// replaced outside the actor.
   func schedulingState(
     for principal: String, under roster: VerifiedRoster
   ) throws(QueueRejection) -> SchedulingState {
@@ -1363,13 +1365,13 @@ public actor JobQueue {
   /// recomputed by the next request. Returns the roster the policy is in force under, or nil when none is
   /// loaded, and the policy stays as it was.
   ///
-  /// - Parameter expected: the roster the caller read; refused as `roster_changed`, computing nothing, when it
-  ///   is no longer the one held.
+  /// - Parameter expected: the roster the policy read was authorized under; refused as `roster_changed`,
+  ///   computing nothing, when it is no longer the one held. Counted with no object type: a read has none.
   @discardableResult
   private func refreshPolicy(expected: VerifiedRoster? = nil) throws(QueueRejection) -> VerifiedRoster? {
     guard let roster = gate.roster.current?.roster else { return nil }
     if let expected, expected.contentHash != roster.contentHash {
-      throw .rosterChanged(checked: expected.rosterVersion, current: roster.rosterVersion)
+      throw rosterChanged(nil, checked: expected, current: roster)
     }
     guard roster.contentHash != policyRoster else { return roster }
     let bounds = roster.document.scheduling
@@ -1547,12 +1549,19 @@ public actor JobQueue {
     guard let current = gate.roster.current?.roster else { throw .rosterUnavailable }
     let checked = request.trust.roster
     guard checked.contentHash != current.contentHash else { return }
-    rosterChangedCounts.withLock { $0[request.object.header.objectType, default: 0] += 1 }
-    throw .rosterChanged(checked: checked.rosterVersion, current: current.rosterVersion)
+    throw rosterChanged(request.object.header.objectType, checked: checked, current: current)
   }
 
-  /// Requests refused as `roster_changed` since the queue started, by object type.
-  public nonisolated var rosterChangedRefusals: [ObjectType: Int] { rosterChangedCounts.withLock { $0 } }
+  /// Counts a `roster_changed` refusal of a request of `objectType`, nil for an unsigned read.
+  private func rosterChanged(
+    _ objectType: ObjectType?, checked: VerifiedRoster, current: VerifiedRoster
+  ) -> QueueRejection {
+    rosterChangedCounts.withLock { $0[objectType, default: 0] += 1 }
+    return .rosterChanged(checked: checked.rosterVersion, current: current.rosterVersion)
+  }
+
+  /// Requests refused as `roster_changed` since the queue started, by object type; nil counts policy reads.
+  public nonisolated var rosterChangedRefusals: [ObjectType?: Int] { rosterChangedCounts.withLock { $0 } }
 
   /// The requester's grants for `permission` (docs/spec/grants.md), under the roster its request was checked
   /// against, with what its signatures prove. A repeat was checked again in full, so it proves as much as the
