@@ -150,7 +150,7 @@ import Testing
 }
 
 @Test(.timeLimit(.minutes(1))) func withoutARosterSignedRequestsAreUnavailableWithRetryAfter() async throws {
-  let coordinator = try Coordinator(roster: RosterHolder())
+  let coordinator = try Coordinator(roster: RosterHolder(fleet: try Fleet().fleetTrust))
   try await coordinator.application().test(.router) { client in
     let response = try await client.post("/jobs", try coordinator.fleet.jobSpec())
     #expect(response.status == .serviceUnavailable)

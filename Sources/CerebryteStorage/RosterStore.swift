@@ -469,15 +469,22 @@ public struct RosterLoadError: Error, Equatable, Sendable, CustomStringConvertib
   public let version: UInt64?
   public let reason: Reason
 
-  public var description: String {
-    let what: String =
-      switch reason {
-      case .refused(let rejection): rejection.reason
-      case .columnsDisagree: "stored_columns_disagree"
-      case .unreadable: "store_unreadable"
-      }
-    return version.map { "roster version \($0): \(what)" } ?? what
+  package init(version: UInt64?, reason: Reason) {
+    self.version = version
+    self.reason = reason
   }
+
+  /// A stable token for the reason: a roster rejection reason, `stored_columns_disagree` or
+  /// `store_unreadable`.
+  public var token: String {
+    switch reason {
+    case .refused(let rejection): rejection.reason
+    case .columnsDisagree: "stored_columns_disagree"
+    case .unreadable: "store_unreadable"
+    }
+  }
+
+  public var description: String { version.map { "roster version \($0): \(token)" } ?? token }
 }
 
 struct StoredRoster {

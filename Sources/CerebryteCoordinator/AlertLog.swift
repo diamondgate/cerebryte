@@ -25,6 +25,7 @@ extension QueueAlert {
       }
     case .livenessThresholdsAtEngineDefaults:
       "the roster bounds one node liveness threshold so that no valid pair exists; both are at the engine defaults"
+    case .rosterCheckpointRefused: "roster_checkpoint_refused"
     }
   }
 
@@ -39,6 +40,8 @@ extension QueueAlert {
       ]
     case .livenessThresholdsAtEngineDefaults(let rosterVersion):
       ["roster_version": "\(rosterVersion)"]
+    case .rosterCheckpointRefused(let reason, let source):
+      ["reason": "\(reason)", "source": "\(source.rawValue)"]
     }
   }
 }

@@ -143,7 +143,7 @@ private func resubmitAfterRestoring(_ spec: Data, in directory: TemporaryDirecto
 @Test(.timeLimit(.minutes(1))) func aRestoreRevertsTheTuningToTheSnapshotsChainHead() async throws {
   let fleet = try Fleet()
   let bounded = try fleet.successor(of: fleet.roster) { $0.scheduling = Fleet.schedulingBounds }
-  let roster = RosterHolder(RosterHolder.Trust(roster: bounded, highestEpochSeen: 1))
+  let roster = RosterHolder(fleet: fleet.fleetTrust, RosterHolder.Trust(roster: bounded, highestEpochSeen: 1))
   let directory = try TemporaryDirectory()
   let secondRelease = DatabaseKind(
     name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
@@ -179,7 +179,7 @@ private func resubmitAfterRestoring(_ spec: Data, in directory: TemporaryDirecto
   let narrow = try fleet.successor(of: fleet.roster) {
     $0.scheduling = SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 30, max: 60))
   }
-  let roster = RosterHolder(RosterHolder.Trust(roster: narrow, highestEpochSeen: 1))
+  let roster = RosterHolder(fleet: fleet.fleetTrust, RosterHolder.Trust(roster: narrow, highestEpochSeen: 1))
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(

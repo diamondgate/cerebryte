@@ -19,6 +19,10 @@ public actor JobQueue {
   private var policyRoster: Data?
   private let database: Database
   private let gate: RequestGate
+  /// The roster chain and checkpoint, kept in the coordinator database.
+  private let rosters: RosterStore
+  /// The newest checkpoint naming the current roster, delivered with every heartbeat reply.
+  private var checkpoint: VerifiedCheckpoint?
   private let clock: any WallClock
   private let sleeper: any Clock<Duration>
   private let alerts: @Sendable (QueueAlert) -> Void
@@ -49,6 +53,7 @@ public actor JobQueue {
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
+    self.rosters = RosterStore(database: database, trust: roster.fleet, clock: clock)
     self.clock = clock
     self.sleeper = sleeper
     self.alerts = alerts
@@ -790,6 +795,41 @@ public actor JobQueue {
         job.cancelObject.map { .stop(.cancelled, cancelObject: $0) } ?? .stop(.jobExpired, cancelObject: nil))
     }
     return reply(.started)
+  }
+
+  // MARK: Roster
+
+  /// Loads the stored roster chain at start (docs/operations.md, "Coordinator state"): re-verifies it from
+  /// version 1 against the fleet trust, holds its head and checkpoint, then applies the head's policy and
+  /// suspensions at once rather than at the first request. A roster that fails re-verification refuses the
+  /// start, naming its version. A checkpoint that fails is not held, and raised.
+  public func loadRoster() throws(RosterLoadError) -> RosterLoad {
+    let loaded = try rosters.load()
+    if let refusal = loaded.checkpointRefusal {
+      alerts(.rosterCheckpointRefused(reason: refusal.reason, source: .load))
+    }
+    guard let held = loaded.held else { return loaded }
+    gate.roster.replace(with: RosterHolder.Trust(roster: held.head, highestEpochSeen: held.highestEpochSeen))
+    checkpoint = held.checkpoint
+    do {
+      try refreshPolicy()
+      try dropJobsOfInactiveSubmitters(under: held.head)
+    } catch {
+      throw RosterLoadError(version: nil, reason: .unreadable)
+    }
+    return loaded
+  }
+
+  /// Cancels the queued jobs of submitters the roster no longer has active (docs/permissions.md), as placement
+  /// would on its next pass; a job accepted under a newer roster is left for that roster to judge.
+  private func dropJobsOfInactiveSubmitters(under roster: VerifiedRoster) throws(QueueRejection) {
+    let now = self.now
+    try write { connection in
+      for var job in try connection.dispatchableJobs(at: .max)
+      where roster.rosterVersion >= job.rosterVersion && !Self.isActive(job.submitter, in: roster, at: now) {
+        try applyExpected(.submitterNotActive, to: &job, attempt: nil, node: nil, at: now, in: connection)
+      }
+    }
   }
 
   // MARK: Sweep

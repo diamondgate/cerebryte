@@ -17,12 +17,15 @@ struct Harness {
   let alerts = AlertLog()
   let queue: JobQueue
 
-  init(trust: Fleet.Trust = .development, policy: QueuePolicy = QueuePolicy(), roster: RosterHolder? = nil)
-    throws
-  {
+  /// - Parameter published: whether the fleet's genesis roster is held, as if loaded; otherwise none is, as
+  ///   on a coordinator before the first roster is published.
+  init(
+    trust: Fleet.Trust = .development, policy: QueuePolicy = QueuePolicy(), roster: RosterHolder? = nil,
+    published: Bool = true
+  ) throws {
     fleet = try Fleet(trust: trust)
     database = try inMemoryCoordinatorDatabase()
-    self.roster = roster ?? fleet.rosterHolder()
+    self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
     queue = JobQueue(
       database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, policy: policy,
       alerts: alerts.record)

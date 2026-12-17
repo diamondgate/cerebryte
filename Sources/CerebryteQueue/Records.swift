@@ -118,6 +118,16 @@ public enum QueueAlert: Equatable, Sendable {
   /// The roster bounds one node liveness threshold so that no valid pair exists: both are at the engine
   /// defaults.
   case livenessThresholdsAtEngineDefaults(rosterVersion: UInt64)
+  /// A roster checkpoint was refused; a node holding no checkpoint is stale.
+  case rosterCheckpointRefused(reason: String, source: RosterSource)
+}
+
+/// Where a roster or checkpoint came from.
+public enum RosterSource: String, Equatable, Sendable {
+  /// The coordinator's own store, at start.
+  case load
+  /// A `PUT` to the coordinator.
+  case publish
 }
 
 /// Why the policy in force changed (docs/spec/job-queue.md, "Tunable values").

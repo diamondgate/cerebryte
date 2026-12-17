@@ -44,12 +44,10 @@ struct Serve: AsyncParsableCommand {
   var port = CoordinatorServer.defaultPort
 
   func run() async throws {
-    let clock = SystemWallClock()
-    let database = try StateDatabase.open(
-      CoordinatorDatabase.kind, in: state.stateDir, at: wholeSeconds(clock.now()))
-    // Loading the roster is not implemented yet: until it is, signed requests answer roster_unavailable.
-    let queue = JobQueue(
-      database: database, roster: RosterHolder(), clock: clock, sleeper: ContinuousClock(),
+    // fleet-trust.json in the state directory is required; the stored roster chain is re-verified from
+    // version 1, and a chain that fails stops the start.
+    let queue = try await CoordinatorServer.openQueue(
+      stateDirectory: state.stateDir, clock: SystemWallClock(), sleeper: ContinuousClock(),
       alerts: CoordinatorServer.alertLogger())
     try await CoordinatorServer.makeApplication(
       queue: queue, configuration: .init(host: host, port: port)
