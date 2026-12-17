@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 
 /// Why the queue refused a request. ``reason`` is stable: clients act on it and it labels metrics.
@@ -86,6 +87,14 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .invalidTuning: "invalid_tuning"
     case .tuningChainBroken: "tuning_chain_broken"
     case .rosterChanged: "roster_changed"
+    }
+  }
+
+  /// A job object's body rule, under the same reason.
+  init(_ error: JobBodyError) {
+    switch error {
+    case .invalidBody(let detail): self = .invalidBody(detail)
+    case .bandNotAllowed: self = .bandNotAllowed
     }
   }
 

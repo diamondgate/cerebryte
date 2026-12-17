@@ -1,3 +1,5 @@
+import CerebryteJobs
+
 /// Job states (docs/spec/job-queue.md).
 public enum JobState: String, Codable, Sendable, CaseIterable {
   case queued, assigned, running

@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 import CerebryteQueue
 import Foundation
@@ -123,7 +124,7 @@ public struct Fleet: Sendable {
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: fleetID,
       uniqueID: uniqueID, issuedAt: issued, expiresAt: issued + lifetime, epoch: epoch,
       rosterVersion: rosterVersion, signer: signer, presenceSigner: presenceKey.map { _ in signer },
-      audience: audience ?? QueuePolicy.audience(for: type))
+      audience: audience ?? JobObjects.audience(for: type))
     let signers: [ObjectSigner] =
       [.identity(signer, key)] + (presenceKey.map { [.presence(signer, $0)] } ?? [])
     return try SignedObject.sign(header: header, body: body, signers: signers).encoded

@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
@@ -65,7 +66,12 @@ public actor JobQueue {
   /// Queues a signed `job-spec`, or returns the job it already queued.
   public nonisolated func submit(_ encoded: Data) async throws(QueueRejection) -> SubmitOutcome {
     let request = try gate.check(encoded, as: .jobSpec, from: Self.submitterKinds, body: JobSpecBody.self)
-    let schedule = try request.body.validated()
+    let schedule: ValidSchedule
+    do {
+      schedule = try request.body.validated()
+    } catch {
+      throw QueueRejection(error)
+    }
     // Agents may only lower their priority below the class default (docs/scheduling.md).
     if request.signer.kind == .agent, ![.batch, .background].contains(schedule.band) {
       throw .bandNotAllowed
@@ -487,7 +493,11 @@ public actor JobQueue {
     _ encoded: Data, jobID: String, attempt: Int64
   ) async throws(QueueRejection) -> JobRecord {
     let request = try gate.check(encoded, as: .attemptResult, from: [.node], body: ResultBody.self)
-    try request.body.validated()
+    do {
+      try request.body.validated()
+    } catch {
+      throw QueueRejection(error)
+    }
     guard request.body.jobID == jobID, request.body.attempt == attempt else { throw .pathBodyMismatch }
     return try await report(request)
   }
@@ -612,7 +622,11 @@ public actor JobQueue {
   /// Records a node's liveness and capacity, and answers each attempt it lists, in the order listed.
   public nonisolated func heartbeat(_ encoded: Data) async throws(QueueRejection) -> HeartbeatReply {
     let request = try gate.check(encoded, as: .heartbeat, from: [.node], body: HeartbeatBody.self)
-    try request.body.capacity.validated()
+    do {
+      try request.body.capacity.validated()
+    } catch {
+      throw QueueRejection(error)
+    }
     guard request.body.running.allSatisfy({ $0.attempt > 0 }) else {
       throw .invalidBody("attempt numbers start at 1")
     }

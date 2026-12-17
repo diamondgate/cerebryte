@@ -1,3 +1,4 @@
+import CerebryteJobs
 import Foundation
 
 /// What placement knows about the claiming node.

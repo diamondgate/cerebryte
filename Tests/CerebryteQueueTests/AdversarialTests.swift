@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -377,6 +378,31 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
       }
       _ = try await harness.submit(by: Fleet.laptop, schedule: schedule)
     }
+  }
+}
+
+/// The job objects' own rules refuse with the queue's reasons and details.
+@Test(.timeLimit(.minutes(1))) func bodyRulesAreRefusedWithTheirReasonAndDetail() async throws {
+  let harness = try Harness()
+  var urgent = Fleet.defaultSchedule
+  urgent.band = .urgent
+  await expectRejection(.bandNotAllowed) {
+    try await harness.queue.submit(try harness.fleet.jobSpec(schedule: urgent))
+  }
+  var empty = Fleet.defaultSchedule
+  empty.resources.memoryBytes = 0
+  await expectRejection(.invalidBody("memory_bytes must be positive")) {
+    try await harness.queue.submit(try harness.fleet.jobSpec(schedule: empty))
+  }
+  await expectRejection(.invalidBody("capacity out of range")) {
+    try await harness.heartbeat(capacity: Capacity(memoryBytes: 1, cpuMillis: 1, gpus: 2, macosVMSlots: 0))
+  }
+  let offer = try await harness.running()
+  let result = ResultBody(jobID: offer.jobID, attempt: offer.attempt, outcome: .failed, reason: "two words")
+  await expectRejection(.invalidBody("reason must be a token")) {
+    try await harness.queue.report(
+      try harness.fleet.sign(.attemptResult, body: try harness.fleet.encode(result), by: Fleet.mac),
+      jobID: offer.jobID, attempt: offer.attempt)
   }
 }
 

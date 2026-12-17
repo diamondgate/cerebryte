@@ -1,3 +1,4 @@
+import CerebryteJobs
 import Testing
 
 @testable import CerebryteQueue

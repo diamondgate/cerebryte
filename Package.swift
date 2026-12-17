@@ -13,6 +13,8 @@ var targets: [Target] = [
     dependencies: ["CerebryteCore", .product(name: "Crypto", package: "swift-crypto")],
     swiftSettings: strict
   ),
+  // The job objects and their rules, shared by the coordinator and the worker.
+  .target(name: "CerebryteJobs", dependencies: ["CerebryteProtocol"], swiftSettings: strict),
   // Generated code only: not held to warnings-as-errors, since generator output
   // can warn on some compiler versions. Hand-written code lives elsewhere.
   .target(
@@ -29,7 +31,7 @@ var targets: [Target] = [
   ),
   .target(
     name: "CerebryteQueue",
-    dependencies: ["CerebryteProtocol", "CerebryteStorage"],
+    dependencies: ["CerebryteJobs", "CerebryteProtocol", "CerebryteStorage"],
     swiftSettings: strict
   ),
   .target(
@@ -48,7 +50,7 @@ var targets: [Target] = [
   .target(
     name: "CerebryteTestSupport",
     dependencies: [
-      "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage",
+      "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage",
       .product(name: "Crypto", package: "swift-crypto"),
     ],
     swiftSettings: strict
@@ -73,15 +75,22 @@ var targets: [Target] = [
     swiftSettings: strict
   ),
   .testTarget(
+    name: "CerebryteJobsTests",
+    dependencies: ["CerebryteJobs", "CerebryteProtocol"],
+    swiftSettings: strict
+  ),
+  .testTarget(
     name: "CerebryteQueueTests",
-    dependencies: ["CerebryteQueue", "CerebryteStorage", "CerebryteProtocol", "CerebryteTestSupport"],
+    dependencies: [
+      "CerebryteJobs", "CerebryteQueue", "CerebryteStorage", "CerebryteProtocol", "CerebryteTestSupport",
+    ],
     swiftSettings: strict
   ),
   .testTarget(
     name: "CerebryteCoordinatorTests",
     dependencies: [
-      "CerebryteCoordinator", "CerebryteAPI", "CerebryteCore", "CerebryteProtocol", "CerebryteQueue",
-      "CerebryteStorage", "CerebryteTestSupport",
+      "CerebryteCoordinator", "CerebryteAPI", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol",
+      "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
       .product(name: "HummingbirdTesting", package: "hummingbird"), .product(name: "Yams", package: "Yams"),
     ],
     swiftSettings: strict

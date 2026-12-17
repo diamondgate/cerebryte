@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 import Foundation
 
@@ -103,32 +104,6 @@ public struct JobPage: Equatable, Sendable {
   public let jobs: [JobRecord]
   /// Opaque; present when more jobs follow.
   public let nextCursor: String?
-}
-
-extension Data {
-  var lowercaseHex: String { map { String(format: "%02x", $0) }.joined() }
-
-  /// Exactly `count` bytes of lowercase hex, or nil.
-  init?(lowercaseHex text: String, count: Int) {
-    let digits = Array(text.utf8)
-    guard digits.count == count * 2 else { return nil }
-    var bytes = Data(capacity: count)
-    for index in stride(from: 0, to: digits.count, by: 2) {
-      guard let high = Self.nibble(digits[index]), let low = Self.nibble(digits[index + 1]) else {
-        return nil
-      }
-      bytes.append(high << 4 | low)
-    }
-    self = bytes
-  }
-
-  private static func nibble(_ digit: UInt8) -> UInt8? {
-    switch digit {
-    case UInt8(ascii: "0")...UInt8(ascii: "9"): digit - UInt8(ascii: "0")
-    case UInt8(ascii: "a")...UInt8(ascii: "f"): digit - UInt8(ascii: "a") + 10
-    default: nil
-    }
-  }
 }
 
 /// Something the operator is to be alerted to. Raised once per occurrence, after the change is stored;

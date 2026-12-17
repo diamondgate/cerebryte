@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
@@ -38,9 +39,9 @@ struct RequestGate: Sendable {
     let document = trust.roster.document
     let verifier = SignedObjectVerifier(
       policy: VerifierPolicy(
-        fleetID: document.fleetID, audiences: [QueuePolicy.audience(for: type)],
+        fleetID: document.fleetID, audiences: [JobObjects.audience(for: type)],
         minimumSuite: SignatureSuite(rawValue: document.minimumSuite),
-        maximumLifetimes: QueuePolicy.maximumLifetimes),
+        maximumLifetimes: JobObjects.maximumLifetimes),
       clock: clock, replayStore: replayStore)
     let checked: CheckedObject?
     let object: SignedObject

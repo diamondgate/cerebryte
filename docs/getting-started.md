@@ -25,7 +25,7 @@ sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 sudo xcodebuild -license accept
 ```
 
-Linux (optional): the portable targets (`CerebryteCore`, `CerebryteProtocol`, `CerebryteAPI`, `CerebryteStorage`, `CerebryteQueue`, `CerebryteCoordinator`) also build and test on Linux with Swift 6.2+, for example in the `swift:6.2-noble` container image. They need the SQLite development package (SQLite 3.37 or later):
+Linux (optional): the portable targets (`CerebryteCore`, `CerebryteProtocol`, `CerebryteAPI`, `CerebryteStorage`, `CerebryteJobs`, `CerebryteQueue`, `CerebryteCoordinator`) also build and test on Linux with Swift 6.2+, for example in the `swift:6.2-noble` container image. They need the SQLite development package (SQLite 3.37 or later):
 
 ```sh
 apt-get install libsqlite3-dev     # Debian and Ubuntu
@@ -74,6 +74,7 @@ The job API is described by `Sources/CerebryteAPI/openapi.yaml` and specified in
 | `Sources/CerebryteAPI` | The OpenAPI spec (source of truth) and generated types, server stubs and client. Linux-portable. |
 | `Sources/CSQLite` | Module map for the system SQLite library. |
 | `Sources/CerebryteStorage` | SQLite wrapper, migrations, snapshots and the persistent replay store. Linux-portable. |
+| `Sources/CerebryteJobs` | The job objects and their rules, shared by the coordinator and the worker. Linux-portable. |
 | `Sources/CerebryteQueue` | The job queue: state machine, placement, fencing. Linux-portable. |
 | `Sources/CerebryteCoordinator` | Coordinator API handlers and server. Linux-portable. |
 | `Sources/cerebryte-coordinator` | Coordinator executable. macOS only. |
