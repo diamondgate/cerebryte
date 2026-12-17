@@ -161,6 +161,10 @@ public struct VerifiedRoster: SignerDirectory {
   /// True when accepted under ``RosterTrust/insecureDevelopment(developmentKey:)``. Callers log it on every
   /// acceptance.
   public let acceptedUnderDevelopmentKey: Bool
+  /// The signed object exactly as verified: what a node stores and relays, never a re-encoding.
+  public let encoded: Data
+  /// The signed header's issued-at, Unix seconds: the time its signers and liveness were judged at.
+  public let issuedAt: Int64
   fileprivate let entries: [String: DirectoryEntry]
 
   public var rosterVersion: UInt64 { document.version }
@@ -174,11 +178,32 @@ public struct VerifiedRoster: SignerDirectory {
   fileprivate func kind(of id: String) -> IdentityKind? { document.identities.first { $0.id == id }?.kind }
 }
 
+/// A roster that passed every check but is not yet recorded against replay. Only the verifier that checked it
+/// can commit it.
+public struct CheckedRoster: Sendable {
+  fileprivate let pending: VerifiedRoster
+  fileprivate let checked: CheckedObject
+  fileprivate let verifier: SignedObjectVerifier
+  fileprivate let checkedBy: RosterVerifierInstance
+
+  public var object: SignedObject { checked.object }
+}
+
+/// Identifies one roster verifier (and its copies), so a checked roster is committed under the trust it was
+/// checked against.
+private final class RosterVerifierInstance: Sendable {}
+
 /// Verifies roster objects and their chain (docs/spec/signed-object.md, "Rosters"). The roster object is
 /// recorded against replay only after every roster check has passed.
+///
+/// A roster is accepted for its place in the chain, never for its age: its expiry is not applied, and its
+/// signers' standing and its liveness are judged at its own issued-at. How current a node's roster is, is
+/// measured by roster checkpoints.
 public struct RosterVerifier: Sendable {
   /// RFC 7493 §2.2: integers that every I-JSON implementation represents exactly.
   static let maximumInteger: Int64 = (1 << 53) - 1
+  /// The audience of roster and roster-checkpoint objects: every node in the fleet.
+  public static let audience = "fleet"
 
   private let fleetID: UUID
   private let audiences: Set<String>
@@ -186,6 +211,7 @@ public struct RosterVerifier: Sendable {
   private let consoleOnlyPermissions: Set<String>
   private let clock: any WallClock
   private let replayStore: any ReplayStore
+  private let instance = RosterVerifierInstance()
 
   /// - Parameter consoleOnlyPermissions: permissions that may only be bound to a console identity. Required
   ///   until the permission catalogue lists the console permissions; there is deliberately no default.
@@ -206,12 +232,47 @@ public struct RosterVerifier: Sendable {
     return false
   }
 
-  /// Verifies `encoded` as the successor of `current`, or as the first roster when `current` is nil.
+  /// ``check(_:current:highestEpochSeen:)`` then commit, recording in the verifier's replay store.
   ///
   /// - Parameter highestEpochSeen: the highest epoch of any roster this node has accepted.
   public func verify(
     _ encoded: Data, current: VerifiedRoster?, highestEpochSeen: UInt64
   ) throws(RosterRejection) -> VerifiedRoster {
+    let checked = try check(encoded, current: current, highestEpochSeen: highestEpochSeen)
+    do {
+      _ = try checked.verifier.commit(checked.checked)
+    } catch {
+      throw .object(error)
+    }
+    return checked.pending
+  }
+
+  /// Every check of `encoded` as the successor of `current`, or as the first roster when `current` is nil,
+  /// recording nothing.
+  public func check(
+    _ encoded: Data, current: VerifiedRoster?, highestEpochSeen: UInt64
+  ) throws(RosterRejection) -> CheckedRoster {
+    try check(encoded, current: current, highestEpochSeen: highestEpochSeen, time: .rosterChain)
+  }
+
+  /// Records a checked roster against replay through `insert`, inside the caller's transaction, so the record
+  /// and the stored roster commit or roll back together. Package-internal for the reason
+  /// ``SignedObjectVerifier/commit(_:recording:)`` is.
+  package func commit(
+    _ checked: CheckedRoster, recording insert: (ReplayKey, _ retainUntil: Date, _ now: Date) throws -> Bool
+  ) throws(RosterRejection) -> VerifiedRoster {
+    guard checked.checkedBy === instance else { throw .object(.checkedByAnotherVerifier) }
+    do {
+      _ = try checked.verifier.commit(checked.checked, recording: insert)
+    } catch {
+      throw .object(error)
+    }
+    return checked.pending
+  }
+
+  private func check(
+    _ encoded: Data, current: VerifiedRoster?, highestEpochSeen: UInt64, time: TimeRule
+  ) throws(RosterRejection) -> CheckedRoster {
     if let current, current.acceptedUnderDevelopmentKey != isDevelopment { throw .trustModeMismatch }
     let directory = try signerDirectory(current: current)
     let minimumSuite =
@@ -224,7 +285,7 @@ public struct RosterVerifier: Sendable {
     do {
       checked = try verifier.check(
         encoded, expecting: .roster, signers: directory, highestEpochSeen: highestEpochSeen,
-        presenceMayBeAnotherSigner: true)
+        presenceMayBeAnotherSigner: true, time: time)
     } catch {
       throw .object(error)
     }
@@ -240,18 +301,15 @@ public struct RosterVerifier: Sendable {
       guard document.previousHash == current.contentHash else { throw .chainBroken }
     } else {
       guard document.version == 1, document.previousHash == nil else { throw .invalidGenesis }
-      if case .production(let anchor?) = trust { try check(document, lists: anchor) }
+      if case .production(let anchor?) = trust { try check(document, lists: anchor, at: header.issuedAt) }
     }
-    let entries = try validate(document)
-
-    do {
-      _ = try verifier.commit(checked)
-    } catch {
-      throw .object(error)
-    }
-    return VerifiedRoster(
-      document: document, contentHash: checked.object.contentHash, acceptedUnderDevelopmentKey: isDevelopment,
-      entries: entries)
+    let entries = try validate(document, at: header.issuedAt)
+    return CheckedRoster(
+      pending: VerifiedRoster(
+        document: document, contentHash: checked.object.contentHash,
+        acceptedUnderDevelopmentKey: isDevelopment,
+        encoded: encoded, issuedAt: header.issuedAt, entries: entries),
+      checked: checked, verifier: verifier, checkedBy: instance)
   }
 
   // MARK: Signers
@@ -297,7 +355,9 @@ public struct RosterVerifier: Sendable {
     }
   }
 
-  private func check(_ document: RosterDocument, lists anchor: GenesisAnchor) throws(RosterRejection) {
+  private func check(
+    _ document: RosterDocument, lists anchor: GenesisAnchor, at issuedAt: Int64
+  ) throws(RosterRejection) {
     let vaultNode = document.identities.first { $0.id == anchor.vaultNode }
     let console = document.identities.first { $0.id == anchor.console }
     guard document.vaultNodes.contains(anchor.vaultNode), vaultNode?.kind == .node,
@@ -305,8 +365,9 @@ public struct RosterVerifier: Sendable {
       console?.kind == .console,
       console?.presenceKey?.publicKey == anchor.consolePresenceKey.rawRepresentation
     else { throw .anchorMismatch }
-    let now = wholeSeconds(clock.now())
-    guard [vaultNode, console].allSatisfy({ $0?.isActive(at: now) == true }) else { throw .anchorNotActive }
+    guard [vaultNode, console].allSatisfy({ $0?.isActive(at: issuedAt) == true }) else {
+      throw .anchorNotActive
+    }
   }
 
   // MARK: Body
@@ -350,7 +411,9 @@ public struct RosterVerifier: Sendable {
   }
 
   /// Structural checks; returns the parsed keys by identity id.
-  private func validate(_ document: RosterDocument) throws(RosterRejection) -> [String: DirectoryEntry] {
+  private func validate(
+    _ document: RosterDocument, at issuedAt: Int64
+  ) throws(RosterRejection) -> [String: DirectoryEntry] {
     guard SignatureSuite.supported.contains(SignatureSuite(rawValue: document.minimumSuite)) else {
       throw .unsupportedMinimumSuite
     }
@@ -413,15 +476,14 @@ public struct RosterVerifier: Sendable {
     for releaseKey in document.releaseKeys { _ = try keys.register(releaseKey.publicKey) }
     if let recoveryKey = document.recoveryKey { _ = try keys.register(recoveryKey.publicKey) }
     if let scheduling = document.scheduling { try check(scheduling) }
-    try checkLiveness(document)
+    try checkLiveness(document, at: issuedAt)
     return entries
   }
 
   /// Refuses a roster that no roster could follow: it must leave an active vault node and an active console
-  /// with a presence key, the signers of the next roster.
-  private func checkLiveness(_ document: RosterDocument) throws(RosterRejection) {
-    let now = wholeSeconds(clock.now())
-    let active = document.identities.filter { $0.isActive(at: now) }
+  /// with a presence key, the signers of the next roster, as of the roster's own issued-at.
+  private func checkLiveness(_ document: RosterDocument, at issuedAt: Int64) throws(RosterRejection) {
+    let active = document.identities.filter { $0.isActive(at: issuedAt) }
     guard active.contains(where: { document.vaultNodes.contains($0.id) }) else { throw .noActiveVaultNode }
     guard active.contains(where: { $0.kind == .console && $0.presenceKey != nil }) else {
       throw .noActiveConsole

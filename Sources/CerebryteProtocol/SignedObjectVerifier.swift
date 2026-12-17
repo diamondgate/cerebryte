@@ -136,6 +136,7 @@ public struct CheckedObject: Sendable {
   fileprivate let signersExpireAt: Int64?
   /// As ``VerifiedObject/acceptedUnderDevelopmentKey``, for a caller that acts on it before committing.
   public let acceptedUnderDevelopmentKey: Bool
+  fileprivate let time: TimeRule
   /// The content hash of the roster the signers were resolved in.
   let rosterContentHash: Data
 }
@@ -160,6 +161,15 @@ enum ReplayExpectation {
   case notRecorded
   /// Recorded: a repeat.
   case recorded
+}
+
+/// Which of an object's times are compared with the clock (docs/spec/signed-object.md, "Rosters").
+enum TimeRule {
+  /// Any object: issued-at and expiry against now, and each signer's expiry against now.
+  case atReceipt
+  /// A roster, accepted for its place in the chain rather than its age: issued-at against now, no expiry, and
+  /// each signer's expiry against the object's issued-at.
+  case rosterChain
 }
 
 /// Identifies one verifier (and its copies), so a checked object cannot be committed to another verifier's
@@ -223,15 +233,18 @@ public struct SignedObjectVerifier: Sendable {
   ///   presence signer to be a console itself.
   /// - Parameter replay: ``ReplayExpectation/recorded`` only for
   ///   ``checkRepeat(_:expecting:signers:highestEpochSeen:)``.
+  /// - Parameter time: ``TimeRule/rosterChain`` only for roster verification.
   func check(
     _ encoded: Data, expecting objectType: ObjectType, signers: some SignerDirectory,
     highestEpochSeen: UInt64,
-    presenceMayBeAnotherSigner: Bool, replay: ReplayExpectation = .notRecorded
+    presenceMayBeAnotherSigner: Bool, replay: ReplayExpectation = .notRecorded, time: TimeRule = .atReceipt
   ) throws(SignedObjectRejection) -> CheckedObject {
     let object = try SignedObject(parsing: encoded)
     let header = object.header
     let checkedAt = clock.now()
     let now = wholeSeconds(checkedAt)
+    // A signer's standing is judged when it signed for objects accepted for their place in a chain.
+    let standingAt = time == .atReceipt ? now : header.issuedAt
 
     // Step 1. Parsing has checked the structure, version floor and signer list.
     guard SignatureSuite.supported.contains(header.suite) else { throw .unknownSuite }
@@ -265,18 +278,25 @@ public struct SignedObjectVerifier: Sendable {
       throw .lifetimeTooLong
     }
     guard header.issuedAt <= plusTolerance(now) else { throw .notYetValid }
-    guard now <= plusTolerance(header.expiresAt) else { throw .expired }
-    let recorded = try replayStoreCall { try replayStore.contains(replayKey, at: checkedAt) }
+    if time == .atReceipt {
+      guard now <= plusTolerance(header.expiresAt) else { throw .expired }
+    }
     switch replay {
-    case .notRecorded: guard !recorded else { throw .replayed }
-    case .recorded: guard recorded else { throw .notRecorded }
+    case .notRecorded:
+      guard try !replayStoreCall({ try replayStore.contains(replayKey, at: checkedAt) }) else {
+        throw .replayed
+      }
+    case .recorded:
+      guard try replayStoreCall({ try replayStore.contains(replayKey, at: checkedAt) }) else {
+        throw .notRecorded
+      }
     }
 
     // Step 3.
     guard header.rosterVersion <= signers.rosterVersion else { throw .rosterStale }
     for (_, (_, entry)) in resolved {
       guard entry.isActive else { throw .signerNotActive }
-      if let expiresAt = entry.expiresAt, now > expiresAt { throw .signerExpired }
+      if let expiresAt = entry.expiresAt, standingAt > expiresAt { throw .signerExpired }
     }
 
     return CheckedObject(
@@ -285,11 +305,12 @@ public struct SignedObjectVerifier: Sendable {
       signersExpireAt: resolved.compactMap(\.signer.entry.expiresAt).min(),
       acceptedUnderDevelopmentKey: signers.acceptedUnderDevelopmentKey
         || object.signatures.contains { $0.signer == .developmentKey },
-      rosterContentHash: signers.rosterContentHash)
+      time: time, rosterContentHash: signers.rosterContentHash)
   }
 
   /// Records the object against replay, atomically. A copy committed first makes this one a replay. The
-  /// object's and the signers' expiry are checked again, since time passes between check and commit.
+  /// object's and the signers' expiry are checked again, since time passes between check and commit, except for
+  /// a roster, which is accepted for its place in the chain and whose signers were judged at its issued-at.
   public func commit(_ checked: CheckedObject) throws(SignedObjectRejection) -> VerifiedObject {
     try commit(checked) { key, retainUntil, now in
       try replayStore.insert(key, retainUntil: retainUntil, at: now)
@@ -304,8 +325,12 @@ public struct SignedObjectVerifier: Sendable {
     _ checked: CheckedObject, recording insert: (ReplayKey, _ retainUntil: Date, _ now: Date) throws -> Bool
   ) throws(SignedObjectRejection) -> VerifiedObject {
     let committedAt = clock.now()
-    try stillValid(
-      checked.object, checkedBy: checked.checkedBy, signersExpireAt: checked.signersExpireAt, at: committedAt)
+    if checked.time == .atReceipt {
+      try stillValid(
+        checked.object, checkedBy: checked.checkedBy, signersExpireAt: checked.signersExpireAt, at: committedAt)
+    } else {
+      guard checked.checkedBy === instance else { throw .checkedByAnotherVerifier }
+    }
     guard try replayStoreCall({ try insert(checked.replayKey, checked.retainUntil, committedAt) })
     else { throw .replayed }
     return VerifiedObject(

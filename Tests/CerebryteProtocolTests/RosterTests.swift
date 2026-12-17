@@ -871,6 +871,8 @@ func duplicateMemberNamesAreRefused(original: String, duplicated: String) throws
 /// A small fleet: vault node, console, worker and an operator laptop, with throwaway keys.
 struct RosterFixture {
   static let consoleOnly: Set<String> = ["roster.change", "vault.unseal"]
+  /// Every fixture roster's expiry minus issued-at.
+  static let lifetime: Int64 = 3600
 
   let developmentKey: SoftwareCompositeSigningKey
   let vaultNode: SoftwareCompositeSigningKey
@@ -983,21 +985,23 @@ struct RosterFixture {
   }
 
   func sign(
-    _ document: RosterDocument, rosterVersion: UInt64, epoch: UInt64? = nil, signers: [ObjectSigner]
+    _ document: RosterDocument, rosterVersion: UInt64, epoch: UInt64? = nil, signers: [ObjectSigner],
+    issuedAt: Int64 = Fixture.now
   ) throws -> Data {
     try sign(
-      body: encode(document), rosterVersion: rosterVersion, epoch: epoch ?? document.epoch, signers: signers)
+      body: encode(document), rosterVersion: rosterVersion, epoch: epoch ?? document.epoch, signers: signers,
+      issuedAt: issuedAt)
   }
 
   /// The header lists the signers in the order given; the first must be the identity signer.
   func sign(
     body: Data, rosterVersion: UInt64, epoch: UInt64, signers: [ObjectSigner],
-    uniqueID: UUID = SignedObjectHeader.newUniqueID()
+    uniqueID: UUID = SignedObjectHeader.newUniqueID(), issuedAt: Int64 = Fixture.now
   ) throws -> Data {
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .roster,
       fleetID: Fixture.fleet,
-      uniqueID: uniqueID, issuedAt: Fixture.now, expiresAt: Fixture.now + 3600,
+      uniqueID: uniqueID, issuedAt: issuedAt, expiresAt: issuedAt + RosterFixture.lifetime,
       epoch: epoch, rosterVersion: rosterVersion, signer: signers[0].reference,
       presenceSigner: signers.dropFirst().first?.reference, audience: "fleet")
     return try SignedObject.sign(header: header, body: body, signers: signers).encoded
@@ -1016,11 +1020,13 @@ struct RosterFixture {
     try sign(body: body, rosterVersion: 0, epoch: 1, signers: [.identity(.developmentKey, developmentKey)])
   }
 
-  func signedByVaultAndConsole(_ document: RosterDocument, rosterVersion: UInt64) throws -> Data {
+  func signedByVaultAndConsole(
+    _ document: RosterDocument, rosterVersion: UInt64, issuedAt: Int64 = Fixture.now
+  ) throws -> Data {
     try sign(
       document, rosterVersion: rosterVersion,
       signers: [
         .identity(.rosterKey("vault-1"), vaultNode), .presence(.rosterKey("console-1"), consolePresence),
-      ])
+      ], issuedAt: issuedAt)
   }
 }
