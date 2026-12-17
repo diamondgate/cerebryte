@@ -3,6 +3,7 @@ import CerebryteJobs
 import Foundation
 import Logging
 import OpenAPIRuntime
+import Synchronization
 
 /// The coordinator's control API, through the client generated from its OpenAPI description, over a loopback
 /// address. Sends each request once: anything but an answer the API defines is ``CoordinatorAnswer/unreachable``,
@@ -10,6 +11,7 @@ import OpenAPIRuntime
 public struct HTTPCoordinatorTransport: CoordinatorTransport {
   private let client: Client
   private let logger: Logger
+  private let outage = Outage()
 
   /// - Parameter claimWaitMaximumSeconds: the longest claim wait the worker asks for, which a request outlasts.
   public init(
@@ -34,9 +36,14 @@ public struct HTTPCoordinatorTransport: CoordinatorTransport {
 
   public func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer {
     do {
-      return try await answer(request)
+      let answer = try await answer(request)
+      outage.end()
+      return answer
     } catch {
-      logger.debug("coordinator_unanswered", metadata: ["error": "\(error)"])
+      // One warning per outage says why it began; the rest would only repeat it every back-off.
+      logger.log(
+        level: outage.begin() ? .warning : .debug, "coordinator_request_failed",
+        metadata: ["error": "\(error)"])
       return .unreachable
     }
   }
@@ -146,4 +153,19 @@ extension Operations.reportAttemptResult.Input.Path {
   fileprivate init(_ reference: AttemptReference) {
     self.init(jobId: reference.jobID, attempt: reference.attempt)
   }
+}
+
+/// Whether the coordinator's last request went unanswered, shared by every request.
+private final class Outage: Sendable {
+  private let unanswered = Mutex(false)
+
+  /// Marks a request unanswered; true for the first since the coordinator last answered.
+  func begin() -> Bool {
+    unanswered.withLock { unanswered in
+      defer { unanswered = true }
+      return !unanswered
+    }
+  }
+
+  func end() { unanswered.withLock { $0 = false } }
 }

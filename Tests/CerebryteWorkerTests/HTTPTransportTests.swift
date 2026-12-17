@@ -1,5 +1,6 @@
 import CerebryteJobs
 import Foundation
+import Logging
 import Testing
 
 @testable import CerebryteWorker
@@ -8,12 +9,14 @@ private let signedObjectMediaType = "application/vnd.cerebryte.signed-object"
 private let jobID = String(repeating: "ab", count: 32)
 
 /// The transport over a stub coordinator, through the URL loading system.
-private func makeTransport(_ stub: StubCoordinator) throws -> HTTPCoordinatorTransport {
+private func makeTransport(
+  _ stub: StubCoordinator, logger: Logger = Logger(label: "test") { _ in SwiftLogNoOpLogHandler() }
+) throws -> HTTPCoordinatorTransport {
   let configuration = URLSessionConfiguration.ephemeral
   configuration.protocolClasses = [StubURLProtocol.self]
   return HTTPCoordinatorTransport(
     address: try CoordinatorAddress(stub.address), configuration: configuration,
-    claimWaitMaximumSeconds: WorkerLimits.standard.claimWaitMaximumSeconds)
+    claimWaitMaximumSeconds: WorkerLimits.standard.claimWaitMaximumSeconds, logger: logger)
 }
 
 private func json(_ object: Any) throws -> Data { try JSONSerialization.data(withJSONObject: object) }
@@ -153,6 +156,24 @@ private func job() throws -> Data {
   // Nothing listening.
   let silent = try makeTransport(StubCoordinator())
   #expect(await silent.send(.heartbeat(Data())) == .unreachable)
+}
+
+/// The first request failure of an outage is a warning, with its error; the rest are debug until the coordinator
+/// answers anything again.
+@Test(.timeLimit(.minutes(1))) func theFirstFailureOfEachOutageIsAWarning() async throws {
+  let stub = StubCoordinator([
+    "/attempts/claim": .init(status: 403, body: try json(["reason": "out_of_scope"]))
+  ])
+  let log = CapturedLog()
+  let transport = try makeTransport(stub, logger: log.logger)
+  #expect(await transport.send(.heartbeat(Data())) == .unreachable)
+  #expect(await transport.send(.heartbeat(Data())) == .unreachable)
+  #expect(
+    await transport.send(.claim(Data())) == .refused(CoordinatorProblem(status: 403, reason: "out_of_scope")))
+  #expect(await transport.send(.heartbeat(Data())) == .unreachable)
+  let failures = log.entries("coordinator_request_failed")
+  #expect(failures.map(\.level) == [.warning, .debug, .warning])
+  #expect(failures.allSatisfy { $0.metadata["error"] != nil })
 }
 
 /// A stop with no reason, a negative roster version or an unknown status is a malformed reply.

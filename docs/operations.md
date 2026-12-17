@@ -201,7 +201,7 @@ The worker logs with a stable token as each line's message:
 | `heartbeat_refused`, `claim_refused` | warning | `reason` |
 | `request_resent_roster_changed` | info | `object_type`; a request sent again as the same bytes after a `roster_changed` refusal, counted, no alert |
 | `coordinator_reachable` | info | `unanswered_seconds`; the first accepted heartbeat after `coordinator_unreachable` |
-| `coordinator_unanswered` | debug | `error`; a request that got no answer, retried |
+| `coordinator_request_failed` | warning, then debug | `error`; a request that got no answer, sent again after a back-off. The first since the coordinator last answered is a warning; the rest are debug until it answers again |
 | `offer_admitted` | info | `job_id`, `attempt` |
 | `offer_refused` | info | `job_id`, `attempt`, `reason`, `detail` |
 | `duplicate_offer` | info | `job_id`, `attempt` |
