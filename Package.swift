@@ -76,7 +76,9 @@ var targets: [Target] = [
   ),
   .testTarget(
     name: "CerebryteJobsTests",
-    dependencies: ["CerebryteJobs", "CerebryteProtocol"],
+    dependencies: [
+      "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
+    ],
     swiftSettings: strict
   ),
   .testTarget(

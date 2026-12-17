@@ -11,8 +11,6 @@ import Synchronization
 /// transaction that records the object against replay and makes the change. A request whose change fails is
 /// not spent; the client may send it again.
 public actor JobQueue {
-  static let submitterKinds: Set<IdentityKind> = [.operatorDevice, .clientDevice, .agent]
-
   /// The policy in force: the defaults under the roster's scheduling bounds and the current tuning.
   public nonisolated var policy: QueuePolicy { inForce.withLock { $0 } }
   private let defaults: QueuePolicy
@@ -65,7 +63,8 @@ public actor JobQueue {
 
   /// Queues a signed `job-spec`, or returns the job it already queued.
   public nonisolated func submit(_ encoded: Data) async throws(QueueRejection) -> SubmitOutcome {
-    let request = try gate.check(encoded, as: .jobSpec, from: Self.submitterKinds, body: JobSpecBody.self)
+    let request = try gate.check(
+      encoded, as: .jobSpec, from: JobObjects.submitterKinds, body: JobSpecBody.self)
     let schedule: ValidSchedule
     do {
       schedule = try request.body.validated()
@@ -136,7 +135,8 @@ public actor JobQueue {
 
   /// Cancels the submitter's own job: at once when not started, through its worker when running.
   public nonisolated func cancel(_ encoded: Data, jobID: String) async throws(QueueRejection) -> JobRecord {
-    let request = try gate.check(encoded, as: .jobCancel, from: Self.submitterKinds, body: CancelBody.self)
+    let request = try gate.check(
+      encoded, as: .jobCancel, from: JobObjects.submitterKinds, body: CancelBody.self)
     guard request.body.jobID == jobID else { throw .pathBodyMismatch }
     return try await cancel(request)
   }

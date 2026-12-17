@@ -36,6 +36,15 @@ public enum JobTask: Codable, Equatable, Sendable {
     return true
   }
 
+  /// Whether this engine runs the task as a job of `jobClass`. The engine reserves the class prefix `cerebryte.`:
+  /// each built-in task runs only as its own class there, and that class runs nothing else.
+  func runs(as jobClass: String) -> Bool {
+    switch self {
+    case .diagnostic: jobClass == DiagnosticTask.jobClass
+    case .unsupported: false
+    }
+  }
+
   private enum CodingKeys: String, CodingKey {
     case kind
     case runSeconds = "run_seconds"
@@ -79,6 +88,8 @@ public enum JobTask: Codable, Equatable, Sendable {
 /// work and nothing more.
 public struct DiagnosticTask: Equatable, Sendable {
   static let kind = "diagnostic"
+  /// The only class it runs as, and the only task that class runs.
+  public static let jobClass = "cerebryte.diagnostic"
   static let runSecondsRange: ClosedRange<Int64> = 0...86_400
   static let exitCodeRange: ClosedRange<Int64> = 0...255
 

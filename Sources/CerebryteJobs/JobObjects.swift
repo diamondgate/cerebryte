@@ -4,6 +4,9 @@ import Foundation
 /// The signed objects of the job protocol (docs/spec/job-spec.md): what the coordinator and the worker both apply
 /// to them.
 public enum JobObjects {
+  /// The identity kinds that may sign job specs and cancels.
+  public static let submitterKinds: Set<IdentityKind> = [.operatorDevice, .clientDevice, .agent]
+
   /// Longest lifetime accepted per object type.
   public static let maximumLifetimes: [ObjectType: Int64] = [
     .jobSpec: VerifierPolicy.defaultMaximumLifetime,
