@@ -107,7 +107,12 @@ func kept<File: VectorDocument>(_ existing: File?, else generated: File) throws 
 }
 
 func write<File: VectorDocument>(_ file: File, to url: URL) throws {
-  try (vectorEncoder.encode(file) + Data("\n".utf8)).write(to: url)
+  try encodedVector(file).write(to: url)
+}
+
+/// The bytes ``write(_:to:)`` writes.
+func encodedVector<File: VectorDocument>(_ file: File) throws -> Data {
+  try vectorEncoder.encode(file) + Data("\n".utf8)
 }
 
 private let vectorEncoder: JSONEncoder = {

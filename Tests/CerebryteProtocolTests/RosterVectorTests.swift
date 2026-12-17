@@ -63,27 +63,80 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
   .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writeRosterVectors() throws {
-  // Two parts, each kept while its cases are unchanged: the cases with the file's anchor, and those added
-  // later with their own, so adding a case never re-signs the others.
   let existing = try? RosterVectorFile.load()
-  let shared = try kept(existing?.part(anchored: false), else: try RosterVectorGenerator().file())
-  let anchored = try kept(existing?.part(anchored: true), else: try RosterVectorGenerator().anchoredFile())
-  try write(try shared.merged(with: anchored), to: RosterVectorFile.url)
+  try write(
+    try RosterVectorFile(keeping: existing, generated: try RosterVectorGenerator.groups()),
+    to: RosterVectorFile.url)
 }
 
-/// A case with its own anchor names only objects no case under the file's anchor names, so each part can be
-/// kept or regenerated alone.
-@Test(.timeLimit(.minutes(1))) func rosterVectorCasesWithTheirOwnAnchorShareNoObjects() throws {
+/// Each group of cases names only its own objects and has an anchor no other group has, so each can be kept or
+/// regenerated alone.
+@Test(.timeLimit(.minutes(1))) func rosterVectorGroupsShareNoAnchorsOrObjects() throws {
   let file = try RosterVectorFile.load()
-  let shared = file.part(anchored: false)
-  let anchored = file.part(anchored: true)
-  #expect(!anchored.cases.isEmpty)
-  #expect(Set(shared.objects.keys).isDisjoint(with: anchored.objects.keys))
-  #expect(Set(shared.objects.keys).union(anchored.objects.keys) == Set(file.objects.keys))
-  for vectorCase in anchored.cases {
+  let groups = file.groups()
+  #expect(groups[0].cases.allSatisfy { $0.genesisAnchor == nil })
+  #expect(groups.dropFirst().allSatisfy { $0.cases.allSatisfy { $0.genesisAnchor != nil } })
+  var objects: Set<String> = []
+  var keys: Set<String> = []
+  for group in groups {
+    let anchor = group.cases[0].genesisAnchor ?? file.verifier.genesisAnchor
+    #expect(keys.insert(anchor.vaultNodeKey).inserted)
+    #expect(keys.insert(anchor.consolePresenceKey).inserted)
+    #expect(objects.isDisjoint(with: group.objects.keys))
+    objects.formUnion(group.objects.keys)
+  }
+  #expect(objects == Set(file.objects.keys))
+}
+
+/// The writer keeps every group whose cases are unchanged byte for byte, and re-signs only a group that changed
+/// or is new.
+@Test(.timeLimit(.minutes(1))) func theRosterVectorWriterReSignsOnlyGroupsThatChanged() throws {
+  let file = try RosterVectorFile.load()
+  let generated = try RosterVectorGenerator.groups()
+  #expect(file.groups().count == generated.count)
+  #expect(try encodedVector(try RosterVectorFile(keeping: file, generated: generated)) == encodedVector(file))
+
+  // A group added after the others.
+  let groups = file.groups()
+  var withoutLast = groups[0]
+  for group in groups.dropFirst().dropLast() { withoutLast = try withoutLast.merged(with: group) }
+  let appended = try RosterVectorFile(keeping: withoutLast, generated: generated)
+  let appendedGroups = appended.groups()
+  for (kept, original) in zip(appendedGroups.dropLast(), file.groups().dropLast()) {
+    #expect(try encodedVector(kept) == encodedVector(original))
+  }
+  #expect(appendedGroups.count == groups.count)
+  let added = try #require(appendedGroups.last)
+  #expect(added.cases.map(\.name) == groups[groups.count - 1].cases.map(\.name))
+  #expect(
+    added.cases[0].genesisAnchor?.vaultNodeKey
+      != groups[groups.count - 1].cases[0].genesisAnchor?.vaultNodeKey)
+  #expect(try appended.mismatches() == [])
+
+  // Groups are matched by their cases, not their position: with a group missing, the groups after it are kept.
+  let withoutSecond = try groups[0].merged(with: groups[2])
+  let refilled = try RosterVectorFile(keeping: withoutSecond, generated: generated).groups()
+  #expect(try encodedVector(refilled[0]) == encodedVector(groups[0]))
+  #expect(refilled[1].cases.map(\.name) == groups[1].cases.map(\.name))
+  #expect(refilled[1].cases[0].genesisAnchor?.vaultNodeKey != groups[1].cases[0].genesisAnchor?.vaultNodeKey)
+  #expect(try encodedVector(refilled[2]) == encodedVector(groups[2]))
+
+  // A group whose cases changed, or whose objects no longer verify, is re-signed alone.
+  var changed = file
+  let first = try #require(changed.cases.firstIndex { $0.genesisAnchor != nil })
+  changed.cases[first].description += " Changed."
+  var broken = file
+  let object = file.cases[first].steps[0].object
+  broken.objects[object] = file.objects[file.cases[0].steps[0].object]
+  for altered in [changed, broken] {
+    let regenerated = try RosterVectorFile(keeping: altered, generated: generated).groups()
+    #expect(try encodedVector(regenerated[0]) == encodedVector(groups[0]))
+    // Re-signed with keys of its own, from the generator's cases.
     #expect(
-      vectorCase.genesisAnchor?.vaultNodeKey != file.verifier.genesisAnchor.vaultNodeKey, "\(vectorCase.name)"
-    )
+      regenerated[1].cases[0].genesisAnchor?.vaultNodeKey != groups[1].cases[0].genesisAnchor?.vaultNodeKey)
+    #expect(regenerated[1].cases.map(\.description) == groups[1].cases.map(\.description))
+    #expect(try encodedVector(regenerated[2]) == encodedVector(groups[2]))
+    #expect(try RosterVectorFile(keeping: altered, generated: generated).mismatches() == [])
   }
 }
 
@@ -110,13 +163,20 @@ struct RosterVectorFile: VectorDocument {
     return copy
   }
 
-  /// The cases verified against an anchor of their own, or against the file's, with the objects they name.
-  func part(anchored: Bool) -> RosterVectorFile {
-    var copy = self
-    copy.cases = cases.filter { ($0.genesisAnchor != nil) == anchored }
-    let named = Set(copy.cases.flatMap { $0.steps.map(\.object) })
-    copy.objects = objects.filter { named.contains($0.key) }
-    return copy
+  /// The groups of cases, in file order: those verified against the file's anchor, then each group with an anchor
+  /// of its own, each with the objects it names.
+  func groups() -> [RosterVectorFile] {
+    var anchors: [String?] = []
+    for vectorCase in cases where !anchors.contains(vectorCase.genesisAnchor?.vaultNodeKey) {
+      anchors.append(vectorCase.genesisAnchor?.vaultNodeKey)
+    }
+    return anchors.map { anchor in
+      var copy = self
+      copy.cases = cases.filter { $0.genesisAnchor?.vaultNodeKey == anchor }
+      let named = Set(copy.cases.flatMap { $0.steps.map(\.object) })
+      copy.objects = objects.filter { named.contains($0.key) }
+      return copy
+    }
   }
 
   /// This file with `other`'s cases after its own, and both sets of objects.
@@ -164,6 +224,24 @@ struct RosterVectorFile: VectorDocument {
   }
 }
 
+extension RosterVectorFile {
+  /// The file from the generated groups, in order, keeping each existing group with the same cases and settings
+  /// whose objects still verify, wherever it was in the file, so adding a group never re-signs another.
+  init(keeping existing: RosterVectorFile?, generated: [RosterVectorFile]) throws {
+    let existingGroups = existing?.groups() ?? []
+    var file: RosterVectorFile?
+    for group in generated {
+      // Matched by its cases and settings, so a group missing or moved never re-signs the others.
+      let manifest = try encodedVector(group.manifest)
+      let match = try existingGroups.first { try encodedVector($0.manifest) == manifest }
+      let keptGroup = try kept(match, else: group)
+      file = try file.map { try $0.merged(with: keptGroup) } ?? keptGroup
+    }
+    guard let file else { throw VectorError(description: "no roster vector groups") }
+    self = file
+  }
+}
+
 struct RosterVectorVerifier: Codable {
   var fleetID: UUID
   var audiences: [String]
@@ -202,11 +280,24 @@ struct RosterVectorGenerator {
 
   init() throws { fleet = try RosterFixture() }
 
-  /// The cases added after the file's anchor was fixed, each verified against this generator's own anchor.
-  func anchoredFile() throws -> RosterVectorFile {
+  /// Every group of cases, in file order, each from a generator with keys of its own. Cases added later go in a
+  /// new group at the end: changing a group re-signs all of its cases.
+  static func groups() throws -> [RosterVectorFile] {
+    [
+      try RosterVectorGenerator().file(),
+      try RosterVectorGenerator().anchoredFile { try $0.anchoredCases($1) },
+      try RosterVectorGenerator().anchoredFile { try $0.repositoryScopeCases($1) },
+      try RosterVectorGenerator().anchoredFile { try $0.repositoryPrefixCases($1) },
+    ]
+  }
+
+  /// Cases added after the file's anchor was fixed, each verified against this generator's own anchor.
+  func anchoredFile(
+    _ cases: (RosterVectorGenerator, VectorObjects) throws -> [VectorCase]
+  ) throws -> RosterVectorFile {
     var file = try file()
     let objects = VectorObjects()
-    file.cases = try anchoredCases(objects).map { vectorCase in
+    file.cases = try cases(self, objects).map { vectorCase in
       var vectorCase = vectorCase
       vectorCase.genesisAnchor = file.verifier.genesisAnchor
       return vectorCase
@@ -301,6 +392,58 @@ struct RosterVectorGenerator {
 
   private func readGrant(_ scope: GrantScope) -> Grant {
     Grant(permission: "jobs.read", scope: scope, condition: .none)
+  }
+
+  /// Repository scope entries: a group of its own, added after the scheduling bounds.
+  private func repositoryScopeCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    func single(_ name: String, _ description: String, _ repos: [String], _ expect: String) throws
+      -> VectorCase
+    {
+      let object = try signed(
+        genesis { $0.roles = [role("reader", readGrant(GrantScope(repos: repos)))] }, rosterVersion: 0)
+      return VectorCase(name: name, description: description, steps: [try objects.step(name, object, expect)])
+    }
+    return try [
+      single(
+        "repository-scope-prefix", "Repository scope entries: a name, and the prefix of one followed by *.",
+        ["github.com/example/app", "github.com/example/*"], "accepted"),
+      single(
+        "repository-scope-uppercase", "A repository scope entry with an uppercase letter.",
+        ["github.com/Example/app"], "invalid_pattern"),
+      single(
+        "repository-scope-dot-dot", "A repository scope entry with a .. segment.", ["github.com/../app"],
+        "invalid_pattern"),
+      single(
+        "repository-scope-four-segments", "A repository scope entry with four segments.",
+        ["github.com/example/app/extra"], "invalid_pattern"),
+    ]
+  }
+
+  /// Repository prefixes: `*` only alone or after a `/`, a group of its own.
+  private func repositoryPrefixCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    try [
+      (
+        "repository-scope-owner-prefix", "A repository prefix ending at an owner: github.com/acme/*.",
+        "github.com/acme/*", "accepted"
+      ),
+      (
+        "repository-scope-mid-host", "A repository prefix ending part way through the host.", "github.com*",
+        "invalid_pattern"
+      ),
+      (
+        "repository-scope-mid-owner", "A repository prefix ending part way through the owner.",
+        "github.com/acme*",
+        "invalid_pattern"
+      ),
+      (
+        "repository-scope-mid-name", "A repository prefix ending part way through the name.",
+        "github.com/acme/app-*", "invalid_pattern"
+      ),
+    ].map { name, description, pattern, expect in
+      let object = try signed(
+        genesis { $0.roles = [role("reader", readGrant(GrantScope(repos: [pattern])))] }, rosterVersion: 0)
+      return VectorCase(name: name, description: description, steps: [try objects.step(name, object, expect)])
+    }
   }
 
   /// Scheduling bounds: added after the file's other cases, so verified against an anchor of their own.

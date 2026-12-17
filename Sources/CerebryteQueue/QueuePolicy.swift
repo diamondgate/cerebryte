@@ -139,23 +139,6 @@ public struct QueuePolicy: Sendable, Equatable {
 
   /// Most attempts one heartbeat may list. Not tunable: it bounds the work one request can cause.
   public static let maximumListedAttempts = 256
-
-  /// Longest lifetime accepted per object type.
-  public static let maximumLifetimes: [ObjectType: Int64] = [
-    .jobSpec: VerifierPolicy.defaultMaximumLifetime,
-    .jobCancel: 300,
-    .jobClaim: 120,
-    .attemptStart: 120,
-    .heartbeat: 120,
-    .attemptResult: 600,
-    .schedulingTuning: 300,
-  ]
-
-  /// Audience each object type must carry: job specs and cancels address the workers that act on them;
-  /// the rest address the coordinator.
-  public static func audience(for type: ObjectType) -> String {
-    type == .jobSpec || type == .jobCancel ? "workers" : "coordinator"
-  }
 }
 
 public enum QueuePolicyError: Error, Equatable {

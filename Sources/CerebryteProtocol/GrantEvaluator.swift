@@ -10,11 +10,20 @@ public struct RequestAttributes: Equatable, Sendable {
   public var nodeLabels: Set<String>?
   /// Whether the object acted on is the subject's own.
   public var own: Bool?
+  /// The secret tiers the work will lease. Covered when every one is; naming none is covered.
+  public var tiers: Set<String>?
+  /// The repositories the work uses, as `host/owner/name`. Covered when every one is; naming none is covered.
+  public var repos: Set<String>?
 
-  public init(jobClass: String? = nil, nodeLabels: Set<String>? = nil, own: Bool? = nil) {
+  public init(
+    jobClass: String? = nil, nodeLabels: Set<String>? = nil, own: Bool? = nil, tiers: Set<String>? = nil,
+    repos: Set<String>? = nil
+  ) {
     self.jobClass = jobClass
     self.nodeLabels = nodeLabels
     self.own = own
+    self.tiers = tiers
+    self.repos = repos
   }
 }
 
@@ -59,8 +68,11 @@ public enum AuthorizationDecision: Equatable, Sendable {
 public enum AuthorizationDenial: String, Error, Equatable, Sendable, CaseIterable {
   /// The evidence was checked against another roster than the one evaluated.
   case evidenceRosterMismatch = "evidence_roster_mismatch"
-  /// The permission's floor depends on tier ceremonies, which this engine does not evaluate yet.
+  /// The permission's floor depends on the tiers the request names, and the request does not say: a question
+  /// asked without a request, or a verifier that cannot see the tiers.
   case conditionNotSupported = "condition_not_supported"
+  /// The request names a tier the roster does not define.
+  case unknownTier = "unknown_tier"
   case unknownSubject = "unknown_subject"
   /// The subject is suspended, revoked or past its expiry.
   case subjectNotActive = "subject_not_active"
@@ -70,6 +82,8 @@ public enum AuthorizationDenial: String, Error, Equatable, Sendable, CaseIterabl
   case bindingExpired = "binding_expired"
   /// Live grants of the permission exist, but none covers the request.
   case outOfScope = "out_of_scope"
+  /// The request names a tier whose ceremony only a template may use; no direct request can meet it.
+  case templateRequired = "template_required"
   /// The condition needs a presence signature by the signer, and there is none.
   case presenceRequired = "presence_required"
   /// The presence signature is by a key held entirely in software, which cannot prove a touch.
@@ -120,7 +134,12 @@ public struct GrantEvaluator: Sendable {
     guard evidence.rosterContentHash.map({ $0 == contentHash }) ?? true else {
       return .denied(.evidenceRosterMismatch)
     }
-    guard case .condition(let floor) = permission.floor else { return .denied(.conditionNotSupported) }
+    let floor: Set<FloorRequirement>
+    do {
+      floor = try requirements(of: permission.floor, naming: attributes?.tiers)
+    } catch {
+      return .denied(error)
+    }
     guard let identity = document.identities.first(where: { $0.id == subject }) else {
       return .denied(.unknownSubject)
     }
@@ -150,17 +169,37 @@ public struct GrantEvaluator: Sendable {
     guard granted else { return .denied(.permissionNotGranted) }
     guard live else { return .denied(.bindingExpired) }
     guard let first = covering.first else { return .denied(.outOfScope) }
-    if covering.contains(where: { unmetRequirement([floor, $0.condition], of: identity, evidence) == nil }) {
-      return .allowed
+    func unmet(_ grant: Grant) -> AuthorizationDenial? {
+      unmetRequirement(floor.union([.condition(grant.condition)]), of: identity, evidence)
     }
-    return .denied(unmetRequirement([floor, first.condition], of: identity, evidence) ?? .outOfScope)
+    if covering.contains(where: { unmet($0) == nil }) { return .allowed }
+    return .denied(unmet(first) ?? .outOfScope)
   }
 
-  /// The strictest of the conditions applies, which is all of them: the first one not met, in a fixed order.
+  /// What the floor requires of a request naming `tiers`: every named tier's requirement.
+  private func requirements(
+    of floor: PermissionFloor, naming tiers: Set<String>?
+  ) throws(AuthorizationDenial) -> Set<FloorRequirement> {
+    switch floor {
+    case .condition(let condition): return [.condition(condition)]
+    case .byTier(let byCeremony):
+      guard let tiers else { throw .conditionNotSupported }
+      var requirements: Set<FloorRequirement> = []
+      for name in tiers {
+        guard let tier = document.tiers.first(where: { $0.name == name }) else { throw .unknownTier }
+        requirements.insert(byCeremony.requirement(for: tier.ceremony))
+      }
+      return requirements
+    }
+  }
+
+  /// The strictest of the requirements applies, which is all of them: the first one not met, in a fixed order.
+  /// A template comes first, since nothing else the client could add would meet it.
   private func unmetRequirement(
-    _ conditions: [GrantCondition], of identity: RosterIdentity, _ evidence: AuthorizationEvidence
+    _ requirements: Set<FloorRequirement>, of identity: RosterIdentity, _ evidence: AuthorizationEvidence
   ) -> AuthorizationDenial? {
-    if conditions.contains(.device) {
+    if requirements.contains(.template) { return .templateRequired }
+    if requirements.contains(.condition(.device)) {
       guard evidence.presence, let presenceKey = identity.presenceKey else { return .presenceRequired }
       // A composite signature needs both halves, so one presence-gated hardware half proves the touch.
       let protection = presenceKey.protection
@@ -169,8 +208,8 @@ public struct GrantEvaluator: Sendable {
       }
     }
     // No evidence of a vault approval or of the vault console's local transport exists outside the vault.
-    if conditions.contains(.vault) { return .vaultApprovalRequired }
-    if conditions.contains(.console) { return .consoleRequired }
+    if requirements.contains(.condition(.vault)) { return .vaultApprovalRequired }
+    if requirements.contains(.condition(.console)) { return .consoleRequired }
     return nil
   }
 
@@ -185,13 +224,19 @@ public struct GrantEvaluator: Sendable {
       case .nodeLabels:
         guard let entries = scope.nodeLabels else { return true }
         return attributes.nodeLabels?.contains { ScopePattern.matches($0, anyOf: entries) } ?? false
-      case .tiers: return scope.tiers == nil
-      case .repos: return scope.repos == nil
+      case .tiers: return covers(attributes.tiers, scope.tiers)
+      case .repos: return covers(attributes.repos, scope.repos)
       case .templates: return scope.templates == nil
       case .endpoints: return scope.endpoints == nil
       case .own: return scope.own == nil || attributes.own == true
       }
     }
+  }
+
+  /// The rule for what a request uses: every value it names must match an entry, and naming none is covered.
+  private static func covers(_ values: Set<String>?, _ entries: [String]?) -> Bool {
+    guard let entries else { return true }
+    return values?.allSatisfy { ScopePattern.matches($0, anyOf: entries) } ?? false
   }
 }
 

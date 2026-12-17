@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
@@ -10,8 +11,6 @@ import Synchronization
 /// transaction that records the object against replay and makes the change. A request whose change fails is
 /// not spent; the client may send it again.
 public actor JobQueue {
-  static let submitterKinds: Set<IdentityKind> = [.operatorDevice, .clientDevice, .agent]
-
   /// The policy in force: the defaults under the roster's scheduling bounds and the current tuning.
   public nonisolated var policy: QueuePolicy { inForce.withLock { $0 } }
   private let defaults: QueuePolicy
@@ -64,8 +63,14 @@ public actor JobQueue {
 
   /// Queues a signed `job-spec`, or returns the job it already queued.
   public nonisolated func submit(_ encoded: Data) async throws(QueueRejection) -> SubmitOutcome {
-    let request = try gate.check(encoded, as: .jobSpec, from: Self.submitterKinds, body: JobSpecBody.self)
-    let schedule = try request.body.validated()
+    let request = try gate.check(
+      encoded, as: .jobSpec, from: JobObjects.submitterKinds, body: JobSpecBody.self)
+    let schedule: ValidSchedule
+    do {
+      schedule = try request.body.validated()
+    } catch {
+      throw QueueRejection(error)
+    }
     // Agents may only lower their priority below the class default (docs/scheduling.md).
     if request.signer.kind == .agent, ![.batch, .background].contains(schedule.band) {
       throw .bandNotAllowed
@@ -130,7 +135,8 @@ public actor JobQueue {
 
   /// Cancels the submitter's own job: at once when not started, through its worker when running.
   public nonisolated func cancel(_ encoded: Data, jobID: String) async throws(QueueRejection) -> JobRecord {
-    let request = try gate.check(encoded, as: .jobCancel, from: Self.submitterKinds, body: CancelBody.self)
+    let request = try gate.check(
+      encoded, as: .jobCancel, from: JobObjects.submitterKinds, body: CancelBody.self)
     guard request.body.jobID == jobID else { throw .pathBodyMismatch }
     return try await cancel(request)
   }
@@ -487,7 +493,11 @@ public actor JobQueue {
     _ encoded: Data, jobID: String, attempt: Int64
   ) async throws(QueueRejection) -> JobRecord {
     let request = try gate.check(encoded, as: .attemptResult, from: [.node], body: ResultBody.self)
-    try request.body.validated()
+    do {
+      try request.body.validated()
+    } catch {
+      throw QueueRejection(error)
+    }
     guard request.body.jobID == jobID, request.body.attempt == attempt else { throw .pathBodyMismatch }
     return try await report(request)
   }
@@ -612,7 +622,11 @@ public actor JobQueue {
   /// Records a node's liveness and capacity, and answers each attempt it lists, in the order listed.
   public nonisolated func heartbeat(_ encoded: Data) async throws(QueueRejection) -> HeartbeatReply {
     let request = try gate.check(encoded, as: .heartbeat, from: [.node], body: HeartbeatBody.self)
-    try request.body.capacity.validated()
+    do {
+      try request.body.capacity.validated()
+    } catch {
+      throw QueueRejection(error)
+    }
     guard request.body.running.allSatisfy({ $0.attempt > 0 }) else {
       throw .invalidBody("attempt numbers start at 1")
     }

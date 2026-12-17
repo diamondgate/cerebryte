@@ -1,19 +1,33 @@
+import CerebryteJobs
 import CerebryteProtocol
 import Foundation
 import Testing
 
-@testable import CerebryteQueue
+/// Why a schedule was refused: its decoding or one of its rules.
+private enum ScheduleError: Error {
+  case body(StrictJSONBodyError)
+  case rule(JobBodyError)
 
-private func schedule(_ json: String) throws(QueueRejection) -> ValidSchedule {
+  var reason: String {
+    switch self {
+    case .body(let error): error.rawValue
+    case .rule(let error): error.reason
+    }
+  }
+}
+
+private func schedule(_ json: String) throws(ScheduleError) -> ValidSchedule {
   let body = Data(#"{"schedule": \#(json), "payload": "aGVsbG8="}"#.utf8)
+  let decoded: JobSpecBody
   do {
-    return try StrictJSONBody.decode(JobSpecBody.self, from: body).validated()
-  } catch let error as StrictJSONBodyError {
-    throw .body(error)
-  } catch let error as QueueRejection {
-    throw error
+    decoded = try StrictJSONBody.decode(JobSpecBody.self, from: body)
   } catch {
-    throw .invalidBody("\(error)")
+    throw .body(error)
+  }
+  do {
+    return try decoded.validated()
+  } catch {
+    throw .rule(error)
   }
 }
 
@@ -138,26 +152,26 @@ func invalidSchedulesAreRefused(json: String, reason: String) {
 @Test(.timeLimit(.minutes(1))) func aPayloadThatIsNotBase64IsRefused() throws {
   let body = Data(#"{"schedule": \#(minimal), "payload": "not base64!"}"#.utf8)
   let decoded = try StrictJSONBody.decode(JobSpecBody.self, from: body)
-  #expect(throws: QueueRejection.invalidBody("payload is not base64")) { try decoded.validated() }
+  #expect(throws: JobBodyError.invalidBody("payload is not base64")) { try decoded.validated() }
 }
 
 @Test(.timeLimit(.minutes(1))) func resultBodiesCheckTheirValues() throws {
   #expect(throws: Never.self) {
     try ResultBody(jobID: "x", attempt: 1, outcome: .failed, exitCode: -9).validated()
   }
-  #expect(throws: QueueRejection.self) {
+  #expect(throws: JobBodyError.self) {
     try ResultBody(jobID: "x", attempt: 1, outcome: .failed, reason: "two words").validated()
   }
-  #expect(throws: QueueRejection.self) {
+  #expect(throws: JobBodyError.self) {
     try ResultBody(jobID: "x", attempt: 1, outcome: .failed, exitCode: Int64.min).validated()
   }
 }
 
 @Test(.timeLimit(.minutes(1))) func capacitiesCheckTheirRanges() {
-  #expect(throws: QueueRejection.self) {
+  #expect(throws: JobBodyError.self) {
     try Capacity(memoryBytes: 1, cpuMillis: 1, gpus: 2, macosVMSlots: 0).validated()
   }
-  #expect(throws: QueueRejection.self) {
+  #expect(throws: JobBodyError.self) {
     try Capacity(memoryBytes: -1, cpuMillis: 1, gpus: 0, macosVMSlots: 0).validated()
   }
 }

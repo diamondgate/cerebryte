@@ -127,7 +127,7 @@ import Testing
     GrantScope(tiers: ["routine"]), GrantScope(repos: ["*"]), GrantScope(templates: ["*"]),
     GrantScope(endpoints: ["*"]),
   ])
-func aDimensionNoCallerSuppliesYetNeverMatches(scope: GrantScope) {
+func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   let roster = GrantRoster(
     roles: [role("reader", read(scope))], identities: [identity("alice", roles: ["reader"])])
   #expect(roster.read("alice") == .denied(.outOfScope))
@@ -301,16 +301,130 @@ func aDimensionNoCallerSuppliesYetNeverMatches(scope: GrantScope) {
   #expect(roster.read("touch-first") == .denied(.presenceRequired))
 }
 
-@Test(.timeLimit(.minutes(1))) func aByTierFloorIsRefusedWhateverTheRoster() {
-  let roster = GrantRoster(
-    roles: [role("submitter", grant(.jobsSubmit))], identities: [identity("alice", roles: ["submitter"])])
-  let evaluator = roster.evaluator
-  let presence = AuthorizationEvidence(presence: true, rosterContentHash: Fixture.rosterContentHash)
+// MARK: - Tiers
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (["routine"], false, AuthorizationDecision.allowed), (["routine"], true, .allowed),
+    (["guarded"], false, .denied(.presenceRequired)), (["guarded"], true, .allowed),
+    (["restricted"], false, .denied(.templateRequired)), (["restricted"], true, .denied(.templateRequired)),
+    (["release"], false, .denied(.templateRequired)), (["release"], true, .denied(.templateRequired)),
+  ])
+func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expected: AuthorizationDecision) {
+  let roster = submitRoster()
+  #expect(roster.submit("alice", tiers: Set(tiers), evidence: presence ? touched : .none) == expected)
+}
+
+@Test(.timeLimit(.minutes(1))) func aTouchTierNeedsAHardwarePresenceKey() {
+  let roster = submitRoster()
   #expect(
-    evaluator.evaluate(.jobsSubmit, by: "alice", attributes: RequestAttributes(), evidence: presence, at: now)
+    roster.submit("software", tiers: ["guarded"], evidence: touched) == .denied(.presenceKeyNotHardware))
+  #expect(roster.submit("keyless", tiers: ["guarded"], evidence: touched) == .denied(.presenceRequired))
+  #expect(roster.submit("software", tiers: ["routine"], evidence: touched) == .allowed)
+}
+
+@Test(.timeLimit(.minutes(1))) func theStrictestNamedTierApplies() {
+  let roster = submitRoster()
+  #expect(roster.submit("alice", tiers: ["routine", "guarded"]) == .denied(.presenceRequired))
+  #expect(roster.submit("alice", tiers: ["routine", "guarded"], evidence: touched) == .allowed)
+  #expect(
+    roster.submit("alice", tiers: ["guarded", "release"], evidence: touched) == .denied(.templateRequired))
+}
+
+/// No touch can meet a template-only tier, so that is the reason the client must act on.
+@Test(.timeLimit(.minutes(1))) func templateRequiredComesBeforePresence() {
+  let roster = submitRoster()
+  #expect(roster.submit("alice", tiers: ["guarded", "restricted"]) == .denied(.templateRequired))
+  #expect(roster.submit("software", tiers: ["restricted"], evidence: touched) == .denied(.templateRequired))
+}
+
+@Test(.timeLimit(.minutes(1))) func namingNoTierNeedsNothing() {
+  #expect(submitRoster().submit("alice", tiers: []) == .allowed)
+}
+
+/// The floor is evaluated before the subject: a tier missing from the roster is refused for anyone.
+@Test(.timeLimit(.minutes(1))) func aTierMissingFromTheRosterIsRefused() {
+  let roster = submitRoster()
+  #expect(roster.submit("alice", tiers: ["routine", "secret"]) == .denied(.unknownTier))
+  #expect(roster.submit("mallory", tiers: ["secret"]) == .denied(.unknownTier))
+  #expect(roster.submit("mallory", tiers: ["routine"]) == .denied(.unknownSubject))
+}
+
+/// A verifier that cannot see the tiers, and a question asked without a request, cannot evaluate the floor.
+@Test(.timeLimit(.minutes(1))) func aByTierFloorWithoutTiersIsNotSupported() {
+  let roster = submitRoster()
+  #expect(roster.submit("alice", tiers: nil, evidence: touched) == .denied(.conditionNotSupported))
+  #expect(
+    roster.evaluator.holds(.jobsSubmit, by: "alice", evidence: touched, at: now)
       == .denied(.conditionNotSupported))
+}
+
+@Test(.timeLimit(.minutes(1))) func theGrantsOwnConditionJoinsTheTierFloor() {
+  let roster = submitRoster(grants: [grant(.jobsSubmit, condition: .device)])
+  #expect(roster.submit("alice", tiers: ["routine"]) == .denied(.presenceRequired))
+  #expect(roster.submit("alice", tiers: ["routine"], evidence: touched) == .allowed)
+  #expect(roster.submit("alice", tiers: ["release"], evidence: touched) == .denied(.templateRequired))
+}
+
+@Test(.timeLimit(.minutes(1))) func aTierScopeCoversAJobWhenEveryNamedTierIsCovered() {
+  let roster = submitRoster(grants: [grant(.jobsSubmit, GrantScope(tiers: ["routine", "gu*"]))])
+  #expect(roster.submit("alice", tiers: ["routine"]) == .allowed)
+  #expect(roster.submit("alice", tiers: ["routine", "guarded"], evidence: touched) == .allowed)
+  #expect(roster.submit("alice", tiers: ["routine", "restricted"]) == .denied(.outOfScope))
+  #expect(roster.submit("alice", tiers: ["relevant"]) == .denied(.outOfScope))
+  #expect(roster.submit("alice", tiers: []) == .allowed)
+}
+
+/// `rel*` reads as a prefix of bytes, so it covers `release` and `relevant` alike; the ceremony still applies.
+@Test(.timeLimit(.minutes(1))) func aTierPrefixIsOnlyAPrefix() {
+  let roster = submitRoster(grants: [grant(.jobsSubmit, GrantScope(tiers: ["rel*"]))])
+  #expect(roster.submit("alice", tiers: ["relevant"]) == .allowed)
+  #expect(roster.submit("alice", tiers: ["release"], evidence: touched) == .denied(.templateRequired))
+  #expect(roster.submit("alice", tiers: ["routine"]) == .denied(.outOfScope))
+}
+
+@Test(.timeLimit(.minutes(1))) func aBindingNarrowsTiersAndRepos() {
+  let roster = submitRoster(
+    bindings: [
+      RoleBinding(
+        role: "submitter", scope: GrantScope(tiers: ["routine"], repos: ["github.com/acme/app"]), expires: nil
+      )
+    ])
+  #expect(roster.submit("alice", tiers: ["routine"], repos: ["github.com/acme/app"]) == .allowed)
+  #expect(roster.submit("alice", tiers: ["guarded"], evidence: touched) == .denied(.outOfScope))
+  #expect(roster.submit("alice", tiers: [], repos: ["github.com/acme/other"]) == .denied(.outOfScope))
+  #expect(roster.submit("alice", tiers: [], repos: []) == .allowed)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRepoScopeCoversAJobWhenEveryNamedRepoIsCovered() {
+  let roster = submitRoster(
+    grants: [grant(.jobsSubmit, GrantScope(repos: ["github.com/acme/app", "github.com/tools/*"]))])
+  #expect(roster.submit("alice", tiers: [], repos: ["github.com/acme/app"]) == .allowed)
   #expect(
-    evaluator.holds(.jobsSubmit, by: "alice", evidence: presence, at: now) == .denied(.conditionNotSupported))
+    roster.submit("alice", tiers: [], repos: ["github.com/tools/lint", "github.com/acme/app"]) == .allowed)
+  #expect(
+    roster.submit("alice", tiers: [], repos: ["github.com/acme/app", "github.com/evil/x"])
+      == .denied(.outOfScope))
+  #expect(roster.submit("alice", tiers: [], repos: ["github.com/acme/application"]) == .denied(.outOfScope))
+  #expect(roster.submit("alice", tiers: [], repos: ["GitHub.com/acme/app"]) == .denied(.outOfScope))
+  #expect(roster.submit("alice", tiers: [], repos: []) == .allowed)
+  #expect(roster.submit("alice", tiers: [], repos: nil) == .denied(.outOfScope))
+}
+
+/// Matching is bytewise: `github.com/acme*` would also cover another owner whose name starts the same, which is why
+/// the roster refuses a repository prefix that does not end in `/` (RosterTests).
+@Test(.timeLimit(.minutes(1))) func aRepoPrefixIsOnlyAPrefix() {
+  let roster = submitRoster(grants: [grant(.jobsSubmit, GrantScope(repos: ["github.com/acme*"]))])
+  #expect(roster.submit("alice", tiers: [], repos: ["github.com/acme-evil/x"]) == .allowed)
+  #expect(roster.submit("alice", tiers: [], repos: ["github.com/other/x"]) == .denied(.outOfScope))
+}
+
+/// The decided rule for submit: a job that requests no labels is not covered by a label-restricted grant.
+@Test(.timeLimit(.minutes(1))) func aSubmitNamingNoLabelsIsOutsideALabelRestriction() {
+  let roster = submitRoster(grants: [grant(.jobsSubmit, GrantScope(nodeLabels: ["macos"]))])
+  #expect(roster.submit("alice", tiers: [], labels: ["macos"]) == .allowed)
+  #expect(roster.submit("alice", tiers: [], labels: []) == .denied(.outOfScope))
 }
 
 @Test(.timeLimit(.minutes(1))) func holdingIgnoresScopeButNotConditionsOrExpiry() {
@@ -558,6 +672,7 @@ func allowOrDenyDoesNotDependOnRosterOrder(seed: UInt64) {
     let roster = RandomRoster.make(&random)
     var shuffled = roster
     shuffled.document.roles.shuffle(using: &random)
+    shuffled.document.tiers.shuffle(using: &random)
     for index in shuffled.document.roles.indices {
       shuffled.document.roles[index].grants.shuffle(using: &random)
     }
@@ -578,6 +693,39 @@ func morePresenceNeverTurnsAnAllowIntoADenial(seed: UInt64) {
     for var request in RandomRequest.all(&random, count: 10) where roster.allows(request) {
       request.evidence = AuthorizationEvidence(presence: true, rosterContentHash: Fixture.rosterContentHash)
       #expect(roster.allows(request), "seed \(seed): presence denied \(request)")
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: propertySeeds)
+func namingAnotherTierOrRepoNeverTurnsADenialIntoAnAllow(seed: UInt64) {
+  var random = SeededGenerator(state: seed)
+  for _ in 0..<300 {
+    let roster = RandomRoster.make(&random)
+    for request in RandomRequest.all(&random, count: 10) where !roster.allows(request) {
+      var moreTiers = request
+      moreTiers.attributes.tiers?.insert(RandomRoster.requestedTier(&random))
+      #expect(!roster.allows(moreTiers), "seed \(seed): another tier allowed \(moreTiers)")
+      var moreRepos = request
+      moreRepos.attributes.repos?.insert(
+        RandomRoster.repos[Int.random(in: RandomRoster.repos.indices, using: &random)])
+      #expect(!roster.allows(moreRepos), "seed \(seed): another repo allowed \(moreRepos)")
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: propertySeeds)
+func aStricterCeremonyNeverTurnsADenialIntoAnAllow(seed: UInt64) {
+  let levels: [CeremonyLevel] = [.auto, .touch, .template, .deploy]
+  var random = SeededGenerator(state: seed)
+  for _ in 0..<300 {
+    let roster = RandomRoster.make(&random)
+    var stricter = roster
+    let index = Int.random(in: stricter.document.tiers.indices, using: &random)
+    let level = levels.firstIndex(of: stricter.document.tiers[index].ceremony) ?? 0
+    stricter.document.tiers[index].ceremony = levels[min(level + 1, levels.count - 1)]
+    for request in RandomRequest.all(&random, count: 10) where !roster.allows(request) {
+      #expect(!stricter.allows(request), "seed \(seed): a stricter ceremony allowed \(request)")
     }
   }
 }
@@ -617,6 +765,30 @@ func theMatcherAgreesWithAByteOracle(seed: UInt64) {
 
 private let now: Int64 = 1_800_000_000
 
+/// The public placeholder tiers, one per ceremony, plus `relevant` to show what a prefix covers.
+let placeholderTiers = [
+  RosterTier(name: "routine", ceremony: .auto), RosterTier(name: "guarded", ceremony: .touch),
+  RosterTier(name: "restricted", ceremony: .template), RosterTier(name: "release", ceremony: .deploy),
+  RosterTier(name: "relevant", ceremony: .auto),
+]
+
+private let touched = AuthorizationEvidence(presence: true, rosterContentHash: Fixture.rosterContentHash)
+
+/// A `submitter` role holding `grants`, bound to `alice` (by `bindings` when given), to `software`, whose presence
+/// key is held in software, and to `keyless`, which has none.
+private func submitRoster(grants: [Grant] = [grant(.jobsSubmit)], bindings: [RoleBinding]? = nil)
+  -> GrantRoster
+{
+  let submitter = [RoleBinding(role: "submitter", scope: nil, expires: nil)]
+  return GrantRoster(
+    tiers: placeholderTiers, roles: [RosterRole(name: "submitter", builtin: false, grants: grants)],
+    identities: [
+      identity("alice", bindings: bindings ?? submitter),
+      identity("software", bindings: submitter, presence: KeyProtection(mldsa: .software, ecdsa: .software)),
+      identity("keyless", bindings: submitter, presence: nil),
+    ])
+}
+
 private let hardwareKeys = KeyProtection(mldsa: .hardware, ecdsa: .hardware)
 
 private func grant(
@@ -651,10 +823,10 @@ private func identity(
 struct GrantRoster {
   var document: RosterDocument
 
-  init(roles: [RosterRole], identities: [RosterIdentity]) {
+  init(tiers: [RosterTier] = [], roles: [RosterRole], identities: [RosterIdentity]) {
     document = RosterDocument(
       fleetID: Fixture.fleet, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
-      minimumSuite: 1, tiers: [], roles: roles, identities: identities, vaultNodes: [], releaseKeys: [],
+      minimumSuite: 1, tiers: tiers, roles: roles, identities: identities, vaultNodes: [], releaseKeys: [],
       recoveryKey: nil)
   }
 
@@ -679,6 +851,16 @@ struct GrantRoster {
       evidence: .none, at: now)
   }
 
+  func submit(
+    _ subject: String, tiers: Set<String>?, repos: Set<String>? = nil, labels: Set<String>? = ["macos"],
+    evidence: AuthorizationEvidence = .none
+  ) -> AuthorizationDecision {
+    evaluator.evaluate(
+      .jobsSubmit, by: subject,
+      attributes: RequestAttributes(jobClass: "build", nodeLabels: labels, tiers: tiers, repos: repos),
+      evidence: evidence, at: now)
+  }
+
   func decide(_ request: RandomRequest) -> AuthorizationDecision {
     evaluator.evaluate(
       request.permission, by: request.subject, attributes: request.attributes, evidence: request.evidence,
@@ -695,9 +877,25 @@ enum RandomRoster {
   static let labels = ["x", "xy", "y"]
   static let labelPatterns = ["x", "xy", "y", "x*", "*"]
   static let subjects = ["s1", "s2", "s3"]
-  static let permissions: [Permission] = [.jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat]
+  static let tiers = ["t", "ta", "u"]
+  static let tierPatterns = ["t", "t*", "u", "*"]
+  static let repos = ["h/o/a", "h/o/ab", "h/p/a"]
+  static let repoPatterns = ["h/o/a", "h/o/*", "h/p/a", "*"]
+  static let permissions: [Permission] = [
+    .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat,
+  ]
+
+  /// A tier a request may name: usually one of the roster's, sometimes one it lacks.
+  static func requestedTier(_ random: inout SeededGenerator) -> String {
+    let names = tiers + ["zz"]
+    return names[Int.random(in: names.indices, using: &random)]
+  }
 
   static func make(_ random: inout SeededGenerator) -> GrantRoster {
+    let ceremonies: [CeremonyLevel] = [.auto, .auto, .touch, .template, .deploy]
+    let rosterTiers = tiers.map { name in
+      RosterTier(name: name, ceremony: ceremonies[Int.random(in: ceremonies.indices, using: &random)])
+    }
     let roles = (0..<Int.random(in: 1...3, using: &random)).map { index in
       RosterRole(
         name: "r\(index)", builtin: false,
@@ -717,7 +915,7 @@ enum RandomRoster {
         status: Int.random(in: 0...9, using: &random) == 0 ? .suspended : .active,
         expires: Int.random(in: 0...9, using: &random) == 0 ? now - 1 : nil)
     }
-    return GrantRoster(roles: roles, identities: identities)
+    return GrantRoster(tiers: rosterTiers, roles: roles, identities: identities)
   }
 
   static func grant(_ random: inout SeededGenerator) -> Grant {
@@ -736,8 +934,8 @@ enum RandomRoster {
       }
     }
     return GrantScope(
-      jobClasses: some(patterns), tiers: Int.random(in: 0...5, using: &random) == 0 ? ["t"] : nil,
-      nodeLabels: some(labelPatterns), own: Bool.random(using: &random) ? true : nil)
+      jobClasses: some(patterns), tiers: some(tierPatterns), nodeLabels: some(labelPatterns),
+      repos: some(repoPatterns), own: Bool.random(using: &random) ? true : nil)
   }
 
   /// A scope at least as narrow as both: each list the other restricts is replaced by one value it allows.
@@ -746,6 +944,7 @@ enum RandomRoster {
     if result.jobClasses == nil { result.jobClasses = second.jobClasses }
     if result.nodeLabels == nil { result.nodeLabels = second.nodeLabels }
     if result.tiers == nil { result.tiers = second.tiers }
+    if result.repos == nil { result.repos = second.repos }
     if second.own == true { result.own = true }
     return result
   }
@@ -761,6 +960,8 @@ struct RandomRequest: CustomStringConvertible {
   static func all(_ random: inout SeededGenerator, count: Int) -> [RandomRequest] {
     (0..<count).map { _ in
       let labels = RandomRoster.labels.filter { _ in Bool.random(using: &random) }
+      let tiers = (0..<Int.random(in: 0...2, using: &random)).map { _ in RandomRoster.requestedTier(&random) }
+      let repos = RandomRoster.repos.filter { _ in Bool.random(using: &random) }
       return RandomRequest(
         permission: RandomRoster.permissions[
           Int.random(in: RandomRoster.permissions.indices, using: &random)],
@@ -769,7 +970,9 @@ struct RandomRequest: CustomStringConvertible {
           jobClass: Bool.random(using: &random)
             ? RandomRoster.classes[Int.random(in: RandomRoster.classes.indices, using: &random)] : nil,
           nodeLabels: Bool.random(using: &random) ? Set(labels) : nil,
-          own: [nil, true, false][Int.random(in: 0...2, using: &random)]),
+          own: [nil, true, false][Int.random(in: 0...2, using: &random)],
+          tiers: Int.random(in: 0...3, using: &random) == 0 ? nil : Set(tiers),
+          repos: Bool.random(using: &random) ? Set(repos) : nil),
         evidence: AuthorizationEvidence(
           presence: Bool.random(using: &random), rosterContentHash: Fixture.rosterContentHash),
         time: now + Int64.random(in: -1...2, using: &random))
@@ -786,7 +989,25 @@ struct RandomRequest: CustomStringConvertible {
 enum ReferenceModel {
   static func decide(_ document: RosterDocument, _ request: RandomRequest) -> AuthorizationDecision {
     let permission = request.permission
-    guard case .condition(let floor) = permission.floor else { return .denied(.conditionNotSupported) }
+    // The catalogue: jobs.submit by tier (auto none, touch device, higher only through a template); every other
+    // permission has a fixed floor.
+    var floor: [GrantCondition] = []
+    var templateOnly = false
+    if permission == .jobsSubmit {
+      guard let tiers = request.attributes.tiers else { return .denied(.conditionNotSupported) }
+      for name in tiers {
+        var ceremony: CeremonyLevel?
+        for tier in document.tiers where tier.name == name { ceremony = tier.ceremony }
+        switch ceremony {
+        case nil: return .denied(.unknownTier)
+        case .auto: break
+        case .touch: floor.append(.device)
+        case .template, .deploy: templateOnly = true
+        }
+      }
+    } else if case .condition(let fixed) = permission.floor {
+      floor = [fixed]
+    }
     var found: RosterIdentity?
     for candidate in document.identities where candidate.id == request.subject {
       found = candidate
@@ -826,9 +1047,11 @@ enum ReferenceModel {
 
     var firstReason: AuthorizationDenial?
     for grant in covering {
-      let conditions = [floor, grant.condition]
+      let conditions = floor + [grant.condition]
       var reason: AuthorizationDenial?
-      if conditions.contains(.device) {
+      if templateOnly {
+        reason = .templateRequired
+      } else if conditions.contains(.device) {
         if !request.evidence.presence || subject.presenceKey == nil {
           reason = .presenceRequired
         } else if let protection = subject.presenceKey?.protection, protection.mldsa == .software,
@@ -861,10 +1084,15 @@ enum ReferenceModel {
         return false
       }
     }
-    for (dimension, list) in [
-      (ScopeDimension.tiers, scope.tiers), (.repos, scope.repos), (.templates, scope.templates),
-      (.endpoints, scope.endpoints),
-    ] where dimensions.contains(dimension) && list != nil {
+    for (dimension, list, named) in [
+      (ScopeDimension.tiers, scope.tiers, attributes.tiers), (.repos, scope.repos, attributes.repos),
+    ] where dimensions.contains(dimension) {
+      guard let list else { continue }
+      guard let named else { return false }
+      for value in named where !matches(value, list) { return false }
+    }
+    for (dimension, list) in [(ScopeDimension.templates, scope.templates), (.endpoints, scope.endpoints)]
+    where dimensions.contains(dimension) && list != nil {
       return false
     }
     if dimensions.contains(.own), scope.own != nil, attributes.own != true { return false }

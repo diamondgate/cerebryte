@@ -15,6 +15,15 @@ public func mirrored(_ encoded: Data) throws -> Data {
   return frame(object, signatures: slots)
 }
 
+/// `first` with its signature slot at `index` taken from `second`, a copy of the same object with other valid
+/// signatures: still valid, different bytes.
+public func recombined(_ first: Data, _ second: Data, slot index: Int) throws -> Data {
+  let object = try SignedObject(parsing: first)
+  var slots = object.signatures
+  slots[index] = try SignedObject(parsing: second).signatures[index]
+  return frame(object, signatures: slots)
+}
+
 /// ML-DSA-65 signatures are 3309 bytes (RFC 10073 §4.3); the DER ECDSA half follows.
 private let mldsaSignatureCount = 3309
 

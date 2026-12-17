@@ -1,4 +1,5 @@
 import CerebryteAPI
+import CerebryteJobs
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteTestSupport

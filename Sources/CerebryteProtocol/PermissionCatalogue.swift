@@ -10,8 +10,34 @@ public enum ScopeDimension: String, CaseIterable, Hashable, Sendable {
 /// it.
 public enum PermissionFloor: Hashable, Sendable {
   case condition(GrantCondition)
-  /// Set per tier by the tier's ceremony level.
-  case byTier
+  /// Set by the ceremony level of each tier the request names.
+  case byTier(TierFloor)
+}
+
+/// What a request needs for each ceremony level of a tier it names. Compiled in per permission: the roster sets
+/// each tier's level, never what a level requires. A request naming several tiers needs all their requirements,
+/// the strictest of them; one naming none needs nothing.
+public struct TierFloor: Hashable, Sendable {
+  let auto: FloorRequirement
+  let touch: FloorRequirement
+  let template: FloorRequirement
+  let deploy: FloorRequirement
+
+  func requirement(for ceremony: CeremonyLevel) -> FloorRequirement {
+    switch ceremony {
+    case .auto: auto
+    case .touch: touch
+    case .template: template
+    case .deploy: deploy
+    }
+  }
+}
+
+/// One thing a floor can require.
+public enum FloorRequirement: Hashable, Sendable {
+  case condition(GrantCondition)
+  /// Never met by a direct request: only a template may use the tier (`template_required`).
+  case template
 }
 
 /// A permission verifiers check, with what the catalogue allows for it (docs/permissions.md). The set is closed:
@@ -34,8 +60,11 @@ public struct Permission: Hashable, Sendable {
     self.nodeOnly = nodeOnly
   }
 
+  /// A touch for a `touch` tier; `template` and `deploy` tiers only through a template.
   public static let jobsSubmit = Permission(
-    "jobs.submit", scopes: [.jobClasses, .tiers, .nodeLabels, .repos], floor: .byTier)
+    "jobs.submit", scopes: [.jobClasses, .tiers, .nodeLabels, .repos],
+    floor: .byTier(
+      TierFloor(auto: .condition(.none), touch: .condition(.device), template: .template, deploy: .template)))
   public static let jobsStatusRead = Permission("jobs.status.read", scopes: [.jobClasses, .own])
   public static let jobsCancel = Permission("jobs.cancel", scopes: [.jobClasses, .own])
   public static let nodeJobsRun = Permission(

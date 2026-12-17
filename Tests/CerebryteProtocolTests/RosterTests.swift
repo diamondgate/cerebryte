@@ -625,6 +625,44 @@ func malformedSchedulingBoundsAreRefused(scheduling: String, expected: RosterRej
   }
 }
 
+/// A repository scope entry is a repository name, `*`, or a prefix of one ending in `/` followed by `*`. A value no
+/// job could name is refused rather than matching nothing, and a prefix ending part way through a segment is
+/// refused since it also matches look-alike hosts, owners and names (docs/spec/roster.md, "Roles").
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("github.com/acme/app", true), ("github.com/acme/*", true), ("github.com/*", true), ("*", true),
+    ("github.com*", false), ("git*", false), ("github.com/acme*", false), ("github.com/acme/app-*", false),
+    ("GitHub.com/acme/app", false), ("github.com/Acme/*", false), ("github.com/../app", false),
+    ("github.com/./*", false), ("github.com/acme", false), ("github.com/acme/app/x", false),
+    ("github.com/acme/app/*", false), ("github.com//app", false), ("github.com/acme/app?x", false),
+    ("github.com/acme/a%20b", false),
+  ])
+func repositoryScopeEntriesFollowTheRepositoryGrammar(entry: String, accepted: Bool) throws {
+  let fleet = try RosterFixture()
+  for inBinding in [false, true] {
+    var genesis = try fleet.genesis()
+    let scope = GrantScope(repos: [entry])
+    genesis.roles.append(
+      RosterRole(
+        name: "repo-submitter", builtin: false,
+        grants: [Grant(permission: "jobs.submit", scope: inBinding ? GrantScope() : scope, condition: .none)])
+    )
+    if inBinding {
+      genesis.identities[3].bindings = [RoleBinding(role: "repo-submitter", scope: scope, expires: nil)]
+    }
+    let verify = {
+      try fleet.developmentVerifier().verify(
+        try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+    }
+    if accepted {
+      _ = try verify()
+    } else {
+      #expect(throws: RosterRejection.invalidPattern, "\(entry)") { try verify() }
+    }
+  }
+}
+
 /// A binding may narrow only dimensions some catalogued permission of its role has. A permission outside the
 /// catalogue has none, so it never makes a narrowing allowed.
 @Test(.timeLimit(.minutes(1))) func aBindingMayNarrowOnlyDimensionsItsRolesPermissionsHave() throws {
@@ -637,7 +675,7 @@ func malformedSchedulingBoundsAreRefused(scheduling: String, expected: RosterRej
   }
   genesis.identities[2].bindings[0].scope = nil
   genesis.identities[3].bindings[0].scope = GrantScope(
-    jobClasses: ["build"], tiers: ["routine"], repos: ["x"])
+    jobClasses: ["build"], tiers: ["routine"], repos: ["github.com/acme/app"])
   _ = try fleet.developmentVerifier().verify(
     try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
   genesis.identities[3].bindings[0].scope = GrantScope(own: true)
