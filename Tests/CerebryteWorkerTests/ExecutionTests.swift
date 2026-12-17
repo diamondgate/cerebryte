@@ -101,7 +101,10 @@ extension EngineSetup {
   func started(_ offer: Offer, on engine: WorkerEngine) async throws {
     #expect(try await engine.admit(offer) == .admitted)
     let start = Task { try await engine.start(offer.reference) }
-    try await transport.next().answer(.accepted)
+    try await transport.next {
+      if case .start = $0 { return true }
+      return false
+    }.answer(.accepted)
     #expect(try await value(of: start) == .toldStarted)
   }
 }

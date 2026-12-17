@@ -248,7 +248,7 @@ struct EngineSetup {
   /// Runs one heartbeat round answered with `reply`.
   func heartbeatRound(_ engine: WorkerEngine, reply: HeartbeatReply) async throws {
     let round = Task { try await engine.heartbeat() }
-    try await transport.next().answer(.heartbeat(reply))
+    try await transport.nextHeartbeat().answer(.heartbeat(reply))
     try await value(of: round)
   }
 

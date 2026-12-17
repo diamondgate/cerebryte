@@ -17,6 +17,10 @@ public enum WorkerAlert: Equatable, Sendable {
   /// A cancel relayed for a running attempt failed verification, so the attempt runs on. Raised once per cancel
   /// and attempt.
   case cancelRefused(jobID: String, attempt: Int64, reason: String)
+  /// The coordinator refused a result as `stale_attempt` or `outcome_not_allowed`: it has moved on, having either
+  /// recorded an earlier copy whose answer was lost or ended the attempt. The worker cannot tell which, and stops
+  /// sending it.
+  case resultDeliveryUnconfirmed(jobID: String, attempt: Int64, reason: String)
 }
 
 /// Where the worker took a roster or checkpoint from.

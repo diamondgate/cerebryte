@@ -125,7 +125,6 @@ public actor WorkerEngine {
       do {
         try await heartbeat()
         roster.raiseStaleness(at: now)
-        scheduleDelivery()
         try await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
       } catch is CancellationError {
         return
@@ -172,6 +171,8 @@ public actor WorkerEngine {
   func heartbeat() async throws {
     try await exchangeHeartbeats()
     try enforceStanding()
+    // Results kept for the node's standing, or left by an outage, are tried again with every heartbeat.
+    scheduleDelivery()
   }
 
   private func exchangeHeartbeats() async throws {

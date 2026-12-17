@@ -2,6 +2,7 @@ import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
+import Logging
 
 /// How a run ended.
 enum RunEnding: Equatable, Sendable {
@@ -172,11 +173,15 @@ extension WorkerEngine {
     }
   }
 
-  /// Sends a result until the coordinator answers it, the same bytes after every failure.
+  /// Sends a result until the coordinator answers it (docs/spec/worker.md, "Outages"): the same bytes after every
+  /// failure while they are valid, then a newly signed copy of the same result. A refusal for the node's own
+  /// standing keeps it for the next heartbeat; one saying the coordinator has moved on ends it unconfirmed.
   private func deliver(_ entry: OutboxEntry) async throws {
+    var entry = entry
     var backoff = Backoff()
     while true {
       try Task.checkCancellation()
+      if try needsSigningAgain(entry.object) { entry = try signAgain(entry) }
       switch await environment.transport.send(.result(entry.object, entry.reference)) {
       case .accepted:
         try answered(entry, "accepted")
@@ -185,13 +190,17 @@ extension WorkerEngine {
         if problem.isRosterChanged { countResend(of: .attemptResult) }
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: problem.retryAfterSeconds, random: environment.random))
+      case .refused(let problem) where problem.status == 409 && Self.movedOnReasons.contains(problem.reason):
+        try answered(entry, problem.reason)
+        environment.alerts(
+          .resultDeliveryUnconfirmed(
+            jobID: entry.reference.jobID, attempt: entry.reference.attempt, reason: problem.reason))
+        return
+      case .refused(let problem) where problem.status == 403 && Self.keptReasons.contains(problem.reason):
+        environment.logger.info("result_kept", metadata: logged(entry, reason: problem.reason))
+        return
       case .refused(let problem):
-        environment.logger.warning(
-          "result_refused",
-          metadata: [
-            "job_id": "\(entry.reference.jobID)", "attempt": "\(entry.reference.attempt)",
-            "reason": "\(problem.reason)",
-          ])
+        environment.logger.warning("result_refused", metadata: logged(entry, reason: problem.reason))
         try answered(entry, problem.reason)
         return
       case .unreachable, .heartbeat, .offer, .noOffer:
@@ -199,6 +208,41 @@ extension WorkerEngine {
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }
     }
+  }
+
+  /// The coordinator has moved on from the attempt (F8).
+  private static let movedOnReasons: Set<String> = ["stale_attempt", "outcome_not_allowed"]
+
+  /// Refusals for the node's own standing, which a restored grant or identity undoes: the result is kept (Q11).
+  /// `stale_epoch` waits for the heartbeat to catch the roster up, after which the result is signed again.
+  private static let keptReasons: Set<String> = [
+    "permission_not_granted", "signer_not_active", "signer_expired", "stale_epoch",
+  ]
+
+  /// Whether a result must be signed again before it is sent: it expired, or the fleet's epoch rose past it.
+  private func needsSigningAgain(_ object: Data) throws -> Bool {
+    let header = try SignedObject(parsing: object).header
+    return header.expiresAt <= currentTime || header.epoch < (heldRoster?.highestEpochSeen ?? 0)
+  }
+
+  /// The same result, newly signed, kept in the outbox in place of the old bytes.
+  private func signAgain(_ entry: OutboxEntry) throws -> OutboxEntry {
+    let result = try requestSigner.sign(
+      .attemptResult,
+      body: ResultBody(
+        jobID: entry.reference.jobID, attempt: entry.reference.attempt, outcome: entry.outcome,
+        exitCode: entry.exitCode, reason: entry.reason),
+      under: heldRoster)
+    try environment.database.withConnection {
+      try $0.replaceResultObject(of: entry.reference, with: result.encoded)
+    }
+    var signed = entry
+    signed.object = result.encoded
+    return signed
+  }
+
+  private func logged(_ entry: OutboxEntry, reason: String) -> Logger.Metadata {
+    ["job_id": "\(entry.reference.jobID)", "attempt": "\(entry.reference.attempt)", "reason": "\(reason)"]
   }
 
   /// Records the coordinator's answer to a result; the attempt it ends, if one was admitted, is reported.
