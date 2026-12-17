@@ -60,7 +60,7 @@ mkdir -m 700 "$HOME/cerebryte-state"
 swift run cerebryte-dev fleet init --dir "$HOME/cerebryte-dev-fleet" --coordinator-state-dir "$HOME/cerebryte-state"
 ```
 
-This writes, in `$HOME/cerebryte-dev-fleet`, the development key (mode 0600), roster version 1 as an editable document (`roster-1.json`) and signed (`roster-1.cbo`), and a checkpoint for it (`checkpoint-1.cbo`, valid 10 minutes), and writes `fleet-trust.json` into the state directory. If any of them exists already, it writes nothing. Then start the coordinator and publish the roster and its checkpoint:
+This writes, in `$HOME/cerebryte-dev-fleet`, the development key (mode 0600), roster version 1 as an editable document (`roster-1.json`) and signed (`roster-1.cbo`), and a checkpoint for it (`checkpoint-1.cbo`, valid 10 minutes), and writes `fleet-trust.json` into the state directory. If any of them exists already, or either directory exists but is open to anyone else, it writes nothing. Then start the coordinator and publish the roster and its checkpoint:
 
 ```sh
 swift run cerebryte-coordinator --state-dir "$HOME/cerebryte-state"   # listens on 127.0.0.1:23732 (CEREB on a phone keypad)

@@ -107,7 +107,8 @@ private struct Made {
   // A fleet directory already holding a key: refused, and the key is not reused.
   let other = try TemporaryDirectory()
   _ = try DevelopmentSigningKeyFile.loadOrCreate(at: "\(fleetDirectory)-key")
-  try FileManager.default.createDirectory(atPath: fleetDirectory, withIntermediateDirectories: false)
+  try FileManager.default.createDirectory(
+    atPath: fleetDirectory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
   try FileManager.default.moveItem(
     atPath: "\(fleetDirectory)-key", toPath: "\(fleetDirectory)/\(DevelopmentFleet.keyFileName)")
   #expect(throws: DevelopmentFleetError.exists("\(fleetDirectory)/\(DevelopmentFleet.keyFileName)")) {
@@ -117,4 +118,40 @@ private struct Made {
   #expect(
     try FileManager.default.contentsOfDirectory(atPath: fleetDirectory) == [DevelopmentFleet.keyFileName])
   #expect(try FileManager.default.contentsOfDirectory(atPath: other.path).isEmpty)
+}
+
+/// The state directory, and the fleet directory if it exists, are checked before anything is written.
+@Test(.timeLimit(.minutes(1))) func anInitIntoAnUnsafeDirectoryWritesNothing() throws {
+  let root = try TemporaryDirectory()
+  let fleetDirectory = root.file("fleet")
+  let state = root.file("state")
+  #expect(throws: StorageError.io(path: state, errno: ENOENT)) {
+    try DevelopmentFleet.initialize(
+      fleetDirectory: fleetDirectory, coordinatorStateDirectory: state, at: Fleet.start)
+  }
+  try FileManager.default.createDirectory(
+    atPath: state, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+  #expect(throws: StorageError.insecurePermissions(path: state)) {
+    try DevelopmentFleet.initialize(
+      fleetDirectory: fleetDirectory, coordinatorStateDirectory: state, at: Fleet.start)
+  }
+  #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == ["state"])
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state)
+  try FileManager.default.createDirectory(
+    atPath: fleetDirectory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+  #expect(throws: StorageError.insecurePermissions(path: fleetDirectory)) {
+    try DevelopmentFleet.initialize(
+      fleetDirectory: fleetDirectory, coordinatorStateDirectory: state, at: Fleet.start)
+  }
+  // Closed even to its owner: whether its files exist cannot be told, which is not the same as absent.
+  try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fleetDirectory)
+  defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fleetDirectory) }
+  #expect(
+    throws: DevelopmentFleetError.unreadable(
+      "\(fleetDirectory)/\(DevelopmentFleet.keyFileName)", errno: EACCES)
+  ) {
+    try DevelopmentFleet.initialize(
+      fleetDirectory: fleetDirectory, coordinatorStateDirectory: state, at: Fleet.start)
+  }
+  #expect(try FileManager.default.contentsOfDirectory(atPath: state).isEmpty)
 }

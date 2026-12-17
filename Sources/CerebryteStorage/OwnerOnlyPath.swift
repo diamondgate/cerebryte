@@ -15,9 +15,9 @@ import Foundation
 /// Never use these checks on the file of a database this process has open (``OpenDatabases`` enforces it for
 /// state databases). They open and close a descriptor on the file, and closing any descriptor drops every
 /// POSIX advisory lock the process holds on that file, including SQLite's lock for the open database.
-enum OwnerOnlyPath {
+package enum OwnerOnlyPath {
   /// The directory must exist, be a real directory (not a symlink), belong to us and be closed to others.
-  static func checkDirectory(_ path: String) throws(StorageError) {
+  package static func checkDirectory(_ path: String) throws(StorageError) {
     try refuseSymbolicLinks(in: path)
     var info = stat()
     guard lstat(path, &info) == 0 else { throw .io(path: path, errno: errno) }

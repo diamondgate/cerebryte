@@ -20,7 +20,8 @@ enum DevelopmentFleet {
 
   /// Creates the development key in `fleetDirectory` (mode 0600), a version 1 roster document with throwaway
   /// vault-node and console public keys, the roster signed, its checkpoint, and `fleet-trust.json` in the
-  /// coordinator's state directory. Refuses, before writing anything, if any of them exists.
+  /// coordinator's state directory. Refuses, before writing anything, if any of them exists or the state
+  /// directory, or the fleet directory if it exists, is not owner-only.
   static func initialize(
     fleetDirectory: String, coordinatorStateDirectory: String, at now: Int64
   ) throws -> Initialized {
@@ -30,9 +31,11 @@ enum DevelopmentFleet {
       fleetID: fleetID, document: "\(fleetDirectory)/roster-1.json", roster: "\(fleetDirectory)/roster-1.cbo",
       checkpoint: "\(fleetDirectory)/checkpoint-1.cbo",
       trust: FleetTrustFile.path(in: coordinatorStateDirectory))
-    for path in [paths.trust, keyPath, paths.document, paths.roster, paths.checkpoint] {
-      var status = stat()
-      guard lstat(path, &status) != 0, errno == ENOENT else { throw DevelopmentFleetError.exists(path) }
+    try OwnerOnlyPath.checkDirectory(coordinatorStateDirectory)
+    if try exists(fleetDirectory) { try OwnerOnlyPath.checkDirectory(fleetDirectory) }
+    for path in [paths.trust, keyPath, paths.document, paths.roster, paths.checkpoint] where try exists(path)
+    {
+      throw DevelopmentFleetError.exists(path)
     }
     if mkdir(fleetDirectory, 0o700) != 0, errno != EEXIST {
       throw DevelopmentFleetError.cannotCreate(fleetDirectory)
@@ -76,6 +79,14 @@ enum DevelopmentFleet {
     let path = "\(fleetDirectory)/\(keyFileName)"
     guard FileManager.default.fileExists(atPath: path) else { throw DevelopmentFleetError.noKey(path) }
     return try DevelopmentSigningKeyFile.loadOrCreate(at: path)
+  }
+
+  /// Whether anything is at `path`, symlinks included; a path that cannot be looked up is an error.
+  private static func exists(_ path: String) throws -> Bool {
+    var status = stat()
+    if lstat(path, &status) == 0 { return true }
+    guard errno == ENOENT else { throw DevelopmentFleetError.unreadable(path, errno: errno) }
+    return false
   }
 
   static func writeNew(_ contents: Data, to path: String) throws {
@@ -133,12 +144,14 @@ enum DevelopmentFleet {
 enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case cannotCreate(String)
   case exists(String)
+  case unreadable(String, errno: Int32)
   case noKey(String)
 
   var description: String {
     switch self {
     case .cannotCreate(let path): "cannot create \(path)"
     case .exists(let path): "\(path) exists already; nothing was written"
+    case .unreadable(let path, let code): "cannot look up \(path): \(String(cString: strerror(code)))"
     case .noKey(let path): "no development key at \(path); run `cerebryte-dev fleet init` first"
     }
   }
