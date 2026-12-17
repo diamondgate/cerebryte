@@ -139,6 +139,7 @@ Roster log lines carry a stable token as their message:
 |---|---|---|
 | `roster_loaded` | info | `version` (`none` before the first roster), `epoch`, `chain_length`, `checkpoint_age_seconds`, `development`, `load_ms` |
 | `roster_load_failed` | error | `version`, `reason`; the coordinator does not start |
+| `roster_apply_failed` | error | `version`, `reason`: the stored roster verified, but computing the policy under it or dropping the jobs of submitters it suspends failed; the coordinator does not start |
 | `roster_adopted` | info | `version`, `epoch`, `content_hash`, `source` (`publish`), `development` |
 | `roster_refused` | warning (alert) | `reason`, `source` (`publish`), `claimed_version` |
 | `roster_checkpoint_refused` | warning (alert) | `reason`, `source` (`load`: dropped at start; or `publish`) |

@@ -1,5 +1,6 @@
 import CerebryteJobs
 import CerebryteProtocol
+import CerebryteStorage
 
 /// Why the queue refused a request. ``reason`` is stable: clients act on it and it labels metrics.
 public enum QueueRejection: Error, Equatable, Sendable {
@@ -112,4 +113,13 @@ public enum QueueRejection: Error, Equatable, Sendable {
     default: nil
     }
   }
+}
+
+/// Why the queue could not start on its stored roster.
+public enum RosterStartError: Error, Equatable, Sendable {
+  /// The stored chain could not be read or failed re-verification.
+  case load(RosterLoadError)
+  /// The stored roster `version` loaded, but computing the policy under it or dropping the queued jobs of
+  /// submitters it has suspended failed.
+  case apply(version: UInt64, QueueRejection)
 }

@@ -63,6 +63,23 @@ private func suspending(_ id: String, after roster: VerifiedRoster, in harness: 
   #expect(harness.roster.current?.roster.contentHash == harness.fleet.roster.contentHash)
 }
 
+/// A stored roster that loads but cannot be applied is reported with the cause, not as an unreadable store.
+@Test(.timeLimit(.minutes(1))) func aRosterThatCannotBeAppliedAtStartIsReportedWithItsCause() async throws {
+  let harness = try Harness(published: false)
+  let store = RosterStore(database: harness.database, trust: harness.fleet.fleetTrust, clock: harness.clock)
+  _ = store.adopt(sequence: [harness.fleet.roster.encoded], onto: nil)
+  try harness.database.withConnection { connection in
+    try connection.execute(
+      """
+      CREATE TEMP TRIGGER fail_policy BEFORE INSERT ON scheduling_policy_events
+      BEGIN SELECT RAISE(ABORT, 'injected'); END
+      """)
+  }
+  await #expect(throws: RosterStartError.apply(version: 1, .storeUnavailable)) {
+    try await harness.queue.loadRoster()
+  }
+}
+
 /// A job accepted under a roster newer than the one loaded (its rows truncated) is left for that roster to
 /// judge, as placement would, though its submitter is suspended in the roster loaded.
 @Test(.timeLimit(.minutes(1))) func theStartLeavesAJobAcceptedUnderANewerRoster() async throws {

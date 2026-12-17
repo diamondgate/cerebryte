@@ -10,12 +10,16 @@ public enum CoordinatorStartupError: Error, Equatable, CustomStringConvertible {
   case storage(StorageError)
   /// The stored roster chain failed re-verification (docs/operations.md, "Coordinator state").
   case rosterLoad(RosterLoadError)
+  /// The stored roster `version` loaded, but applying it to the queue failed.
+  case rosterApply(version: UInt64, QueueRejection)
 
   public var description: String {
     switch self {
     case .trust(let error): "\(error)"
     case .storage(let error): "coordinator database: \(error)"
     case .rosterLoad(let error): "stored \(error); see docs/operations.md, \"Coordinator state\""
+    case .rosterApply(let version, let rejection):
+      "applying stored roster version \(version): \(rejection.reason)"
     }
   }
 }
@@ -49,10 +53,17 @@ extension CoordinatorServer {
     do {
       loaded = try await queue.loadRoster()
     } catch {
-      logger.error(
-        "roster_load_failed",
-        metadata: ["version": "\(error.version.map(String.init) ?? "none")", "reason": "\(error.token)"])
-      throw .rosterLoad(error)
+      switch error {
+      case .load(let error):
+        logger.error(
+          "roster_load_failed",
+          metadata: ["version": "\(error.version.map(String.init) ?? "none")", "reason": "\(error.token)"])
+        throw .rosterLoad(error)
+      case .apply(let version, let rejection):
+        logger.error(
+          "roster_apply_failed", metadata: ["version": "\(version)", "reason": "\(rejection.reason)"])
+        throw .rosterApply(version: version, rejection)
+      }
     }
     let elapsed = ContinuousClock.now - started
     logger.info("roster_loaded", metadata: loaded.metadata(at: wholeSeconds(clock.now()), loadTime: elapsed))

@@ -836,8 +836,13 @@ public actor JobQueue {
   /// version 1 against the fleet trust, holds its head and checkpoint, then applies the head's policy and
   /// suspensions at once rather than at the first request. A roster that fails re-verification refuses the
   /// start, naming its version. A checkpoint that fails is not held, and raised.
-  public func loadRoster() throws(RosterLoadError) -> RosterLoad {
-    let loaded = try rosters.load()
+  public func loadRoster() throws(RosterStartError) -> RosterLoad {
+    let loaded: RosterLoad
+    do {
+      loaded = try rosters.load()
+    } catch {
+      throw .load(error)
+    }
     if let refusal = loaded.checkpointRefusal {
       alerts(.rosterCheckpointRefused(reason: refusal.reason, source: .load))
     }
@@ -848,7 +853,7 @@ public actor JobQueue {
       try refreshPolicy()
       try dropJobsOfInactiveSubmitters(under: held.head)
     } catch {
-      throw RosterLoadError(version: nil, reason: .unreadable)
+      throw .apply(version: held.head.rosterVersion, error)
     }
     return loaded
   }
