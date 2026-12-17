@@ -1,3 +1,4 @@
+import CerebryteJobs
 import Testing
 
 @testable import CerebryteQueue
@@ -64,7 +65,7 @@ func everyTunableHasAHardSafetyRange(setting: String) throws {
 
 @Test(.timeLimit(.minutes(1))) func nodeLivenessThresholdsAreBoundedAndOrdered() throws {
   // A node is never suspect before missing a heartbeat, nor lost before missing three.
-  let interval = QueuePolicy.heartbeatInterval
+  let interval = JobObjects.heartbeatInterval
   #expect(interval == 15)
   #expect(QueuePolicy.safetyRanges["node_suspect_after"] == (2 * interval)...3_600)
   #expect(QueuePolicy.safetyRanges["node_lost_after"] == (4 * interval)...86_400)

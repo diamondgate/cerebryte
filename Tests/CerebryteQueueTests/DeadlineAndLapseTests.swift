@@ -25,7 +25,7 @@ private func elapse(
   var stops: [AttemptReply] = []
   var left = seconds
   while left > 0 {
-    let step = min(left, QueuePolicy.heartbeatInterval)
+    let step = min(left, JobObjects.heartbeatInterval)
     harness.clock.advance(by: TimeInterval(step))
     stops = try await harness.heartbeat(node, running: running)
     try await harness.queue.sweep()
