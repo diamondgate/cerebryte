@@ -33,7 +33,8 @@ private func operationsEnforcingGrants() throws -> [EnforcedOperation] {
     guard let operation = operation as? [String: Any], let id = operation["operationId"] as? String,
       let authz = operation["x-cerebryte-authz"] as? [String: Any],
       ["full", "coordinator-grants"].contains(authz["enforced"] as? String),
-      let name = authz["permission"] as? String, name != "public"
+      // Publishing rosters rests on the object's own signature rule, tested with the roster API.
+      let name = authz["permission"] as? String, !["public", "roster-signers"].contains(name)
     else { continue }
     let permission = try #require(Permission.catalogue.first { $0.name == name }, "\(id): \(name)")
     let scopes = authz["scopes"] as? [String] ?? []

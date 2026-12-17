@@ -112,3 +112,12 @@ extension Components.Schemas.SchedulingPolicy {
       })
   }
 }
+
+extension Components.Schemas.RosterState {
+  init(_ state: RosterState) {
+    self.init(
+      version: Int64(clamping: state.version), content_hash: state.contentHash.lowercaseHex,
+      epoch: Int64(clamping: state.epoch), development: state.development,
+      checkpoint_issued_at: state.checkpointIssuedAt)
+  }
+}

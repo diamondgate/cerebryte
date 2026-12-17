@@ -11,9 +11,13 @@ struct Coordinator {
   let roster: RosterHolder
   let queue: JobQueue
 
-  init(roster: RosterHolder? = nil, sleeper: any Clock<Duration> = ManualSleepClock()) throws {
-    fleet = try Fleet()
-    self.roster = roster ?? fleet.rosterHolder()
+  /// - Parameter published: whether the fleet's genesis roster is held; otherwise none is yet.
+  init(
+    roster: RosterHolder? = nil, published: Bool = true, trust: Fleet.Trust = .development,
+    sleeper: any Clock<Duration> = ManualSleepClock()
+  ) throws {
+    fleet = try Fleet(trust: trust)
+    self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
     queue = JobQueue(
       database: try inMemoryCoordinatorDatabase(), roster: self.roster, clock: fleet.clock, sleeper: sleeper)
   }

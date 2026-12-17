@@ -6,6 +6,44 @@ import Testing
 
 @testable import CerebryteQueue
 
+/// The harness's fleet chain from version 1, each roster after the first with `change` applied in turn.
+private func chain(
+  _ harness: Harness, _ count: Int, _ change: (Int, inout RosterDocument) -> Void = { _, _ in }
+) throws -> [VerifiedRoster] {
+  var rosters = [harness.fleet.roster]
+  while rosters.count < count {
+    let version = rosters.count + 1
+    rosters.append(
+      try harness.fleet.successor(of: rosters[rosters.count - 1]) { document in
+        document.minimumEngineVersion = "0.1.\(version)"
+        change(version, &document)
+      })
+  }
+  return rosters
+}
+
+/// Publishes `rosters` in order to a harness that held none, expecting each to be adopted.
+@discardableResult
+private func publish(_ rosters: [VerifiedRoster], to harness: Harness) async throws -> RosterState? {
+  var state: RosterState?
+  for roster in rosters {
+    let publication = try await harness.queue.publishRoster(roster.encoded)
+    #expect(publication.adopted?.contentHash == roster.contentHash)
+    state = publication.state
+  }
+  return state
+}
+
+private func suspending(_ id: String, after roster: VerifiedRoster, in harness: Harness) throws
+  -> VerifiedRoster
+{
+  try harness.fleet.successor(of: roster) { document in
+    for index in document.identities.indices where document.identities[index].id == id {
+      document.identities[index].status = .suspended
+    }
+  }
+}
+
 // MARK: - Loading at start
 
 @Test(.timeLimit(.minutes(1))) func aCheckpointThatFailsAtLoadIsNotHeldAndIsRaised() async throws {
@@ -23,4 +61,232 @@ import Testing
   #expect(loaded.held?.checkpoint == nil)
   #expect(harness.alerts.all == [.rosterCheckpointRefused(reason: "invalid_signature", source: .load)])
   #expect(harness.roster.current?.roster.contentHash == harness.fleet.roster.contentHash)
+}
+
+// MARK: - Publishing rosters
+
+@Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.development, .production])
+func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async throws {
+  let harness = try Harness(trust: trust, published: false)
+  await expectRejection(.rosterUnavailable) { try await harness.queue.submit(try harness.fleet.jobSpec()) }
+  let state = try await publish([harness.fleet.roster], to: harness)
+  #expect(
+    state
+      == RosterState(
+        version: 1, contentHash: harness.fleet.roster.contentHash, epoch: 1,
+        development: trust == .development,
+        checkpointIssuedAt: nil))
+  #expect(harness.roster.current?.roster.contentHash == harness.fleet.roster.contentHash)
+  _ = try await harness.submit()
+  #expect(try harness.scalar("SELECT count(*) FROM rosters") == 1)
+  // Development objects are logged with the roster; production ones are not.
+  #expect(
+    try harness.scalar("SELECT count(*) FROM development_key_acceptances WHERE object_type = 'roster'")
+      == (trust == .development ? 1 : 0))
+}
+
+@Test(.timeLimit(.minutes(1))) func aSuccessorIsAdoptedAndTheSameBytesAreARepeat() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let again = try await harness.queue.publishRoster(rosters[1].encoded)
+  #expect(again.adopted == nil)
+  #expect(again.state.version == 2)
+  await expectRejection(.roster(.object(.replayed))) {
+    try await harness.queue.publishRoster(try mirrored(rosters[1].encoded))
+  }
+  #expect(try harness.scalar("SELECT count(*) FROM rosters") == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) func concurrentPublishesOfOneRosterAdoptItOnce() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish([rosters[0]], to: harness)
+  let publications = try await withThrowingTaskGroup(of: RosterPublication.self) { group in
+    for _ in 0..<4 { group.addTask { try await harness.queue.publishRoster(rosters[1].encoded) } }
+    return try await group.reduce(into: []) { $0.append($1) }
+  }
+  #expect(publications.filter { $0.adopted != nil }.count == 1)
+  #expect(publications.allSatisfy { $0.state.version == 2 })
+}
+
+@Test(.timeLimit(.minutes(1))) func aGapIsRefusedAndRaised() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 3)
+  try await publish([rosters[0]], to: harness)
+  await expectRejection(.roster(.object(.rosterStale))) {
+    try await harness.queue.publishRoster(rosters[2].encoded)
+  }
+  #expect(harness.alerts.all == [.rosterRefused(reason: "roster_stale", source: .publish, claimedVersion: 3)])
+  #expect(harness.roster.current?.roster.rosterVersion == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aForkIsRefusedAndRaised() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let built = try harness.fleet.successor(of: other) { $0.minimumEngineVersion = "0.9.1" }
+  await expectRejection(.roster(.chainBroken)) { try await harness.queue.publishRoster(built.encoded) }
+  #expect(
+    harness.alerts.all == [
+      .rosterRefused(reason: "chain_broken", source: .publish, claimedVersion: 3),
+      .rosterForkDetected(
+        version: 2, held: rosters[1].contentHash.lowercaseHex, published: other.contentHash.lowercaseHex),
+    ])
+  // The other version 2 itself does not replace version 2.
+  await expectRejection(.roster(.notBasedOnCurrentRoster)) {
+    try await harness.queue.publishRoster(other.encoded)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func rostersFromTheWrongSignersOrTrustAreRefused() async throws {
+  let harness = try Harness(trust: .production, published: false)
+  await expectRejection(.roster(.object(.developmentSignerNotAccepted))) {
+    try await harness.queue.publishRoster(try Fleet().roster.encoded)
+  }
+  try await publish([harness.fleet.roster], to: harness)
+  let next = try chain(harness, 2)[1]
+  // The same document under a worker node's signature alone.
+  let byNode = try harness.fleet.sign(
+    .roster, body: harness.fleet.encode(next.document), by: Fleet.mac, lifetime: 3600,
+    audience: RosterVerifier.audience)
+  await expectRejection(.roster(.signersNotAuthorized)) { try await harness.queue.publishRoster(byNode) }
+  let misaddressed = try harness.fleet.sign(
+    .roster, body: harness.fleet.encode(next.document), by: Fleet.mac, lifetime: 3600, audience: Fleet.mac)
+  await expectRejection(.roster(.object(.wrongAudience))) {
+    try await harness.queue.publishRoster(misaddressed)
+  }
+  #expect(harness.roster.current?.roster.rosterVersion == 1)
+}
+
+// The row commits before the holder changes: a store failure leaves the coordinator on the old roster, and
+// the same roster is accepted when sent again.
+@Test(.timeLimit(.minutes(1))) func aRosterIsHeldOnlyOnceStored() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish([rosters[0]], to: harness)
+  try harness.database.withConnection { connection in
+    try connection.execute(
+      "CREATE TEMP TRIGGER fail_roster BEFORE INSERT ON rosters BEGIN SELECT RAISE(ABORT, 'injected'); END")
+  }
+  await expectRejection(.storeUnavailable) { try await harness.queue.publishRoster(rosters[1].encoded) }
+  #expect(harness.roster.current?.roster.rosterVersion == 1)
+  try harness.database.withConnection { try $0.execute("DROP TRIGGER temp.fail_roster") }
+  try await publish([rosters[1]], to: harness)
+}
+
+// MARK: - What adopting a roster does
+
+@Test(.timeLimit(.minutes(1))) func adoptingARosterAppliesItsBoundsAtOnce() async throws {
+  let harness = try Harness(published: false)
+  var narrow = Fleet.schedulingBounds
+  narrow.offerTimeoutSeconds = TuningBound(min: 30, max: 45)
+  let rosters = try chain(harness, 2) { version, document in
+    document.scheduling = version == 2 ? narrow : Fleet.schedulingBounds
+  }
+  try await publish(rosters, to: harness)
+  #expect(harness.queue.policy.offerTimeout == 45)
+  let events = try harness.database.withConnection { connection in
+    try connection.rows(
+      "SELECT reason, coalesce(setting, '') FROM scheduling_policy_events ORDER BY sequence"
+    ) {
+      "\(try $0.text(0)) \(try $0.text(1))"
+    }
+  }
+  #expect(events.last == "bounds_clamped offer_timeout_seconds")
+  #expect(harness.alerts.all.contains { if case .schedulingSettingChanged = $0 { true } else { false } })
+}
+
+@Test(.timeLimit(.minutes(1))) func adoptingARosterCancelsTheQueuedJobsOfSuspendedSubmitters() async throws {
+  let harness = try Harness(published: false)
+  try await publish([harness.fleet.roster], to: harness)
+  let theirs = try await harness.submit(by: Fleet.agent)
+  let mine = try await harness.submit()
+  try await publish([try suspending(Fleet.agent, after: harness.fleet.roster, in: harness)], to: harness)
+  let job = try harness.database.withConnection { connection in
+    try connection.row(
+      "SELECT state || ' ' || state_reason FROM jobs WHERE lower(hex(job_id)) = ?1", [.text(theirs.jobID)]
+    ) { try $0.text(0) }
+  }
+  #expect(job == "cancelled submitter_not_active")
+  #expect(try await harness.job(mine.jobID).state == .queued)
+}
+
+@Test(.timeLimit(.minutes(1))) func aWaitingClaimIsPlacedOnceARosterLetsTheNodeRunTheJob() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2) { _, document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.mac {
+      document.identities[index].labels.append("gpu")
+    }
+  }
+  try await publish([rosters[0]], to: harness)
+  var gpu = Fleet.defaultSchedule
+  gpu.nodeLabels = ["gpu"]
+  let job = try await harness.submit(schedule: gpu)
+  try await harness.heartbeat()
+  let waiting = Task { try await harness.queue.claim(try harness.fleet.claim(waitSeconds: 25)) }
+  try await eventually { await harness.queue.waitingClaims == 1 }
+  try await publish([rosters[1]], to: harness)
+  guard case .offer(let offer) = try await value(of: waiting) else { throw HarnessError.noOffer }
+  #expect(offer.jobID == job.jobID)
+}
+
+// MARK: - Checkpoints
+
+@Test(.timeLimit(.minutes(1))) func theNewestCheckpointOfTheCurrentRosterIsKept() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  await expectRejection(.rosterUnavailable) {
+    try await harness.queue.publishCheckpoint(try harness.fleet.checkpoint(of: rosters[0]))
+  }
+  try await publish([rosters[0]], to: harness)
+  await expectRejection(.checkpoint(.object(.rosterStale))) {
+    try await harness.queue.publishCheckpoint(try harness.fleet.checkpoint(of: rosters[1]))
+  }
+  let newer = try harness.fleet.checkpoint(of: rosters[0])
+  let older = try harness.fleet.checkpoint(of: rosters[0], issuedAt: Fleet.start - 60)
+  #expect(try await harness.queue.publishCheckpoint(newer).checkpointIssuedAt == Fleet.start)
+  #expect(try await harness.queue.publishCheckpoint(older).checkpointIssuedAt == Fleet.start)
+  #expect(try await harness.queue.publishCheckpoint(newer).checkpointIssuedAt == Fleet.start)
+  await expectRejection(.checkpoint(.object(.replayed))) {
+    try await harness.queue.publishCheckpoint(try mirrored(newer))
+  }
+  #expect(
+    try harness.scalar(
+      "SELECT count(*) FROM development_key_acceptances WHERE object_type = 'roster-checkpoint'") == 2)
+  // A new roster is not current until a checkpoint names it.
+  #expect(try await publish([rosters[1]], to: harness)?.checkpointIssuedAt == nil)
+  await expectRejection(.checkpoint(.rosterNotCurrent)) {
+    try await harness.queue.publishCheckpoint(try harness.fleet.checkpoint(of: rosters[0]))
+  }
+  #expect(
+    harness.alerts.all.filter { if case .rosterCheckpointRefused = $0 { true } else { false } } == [
+      .rosterCheckpointRefused(reason: "roster_stale", source: .publish),
+      .rosterCheckpointRefused(reason: "replayed", source: .publish),
+      .rosterCheckpointRefused(reason: "roster_not_current", source: .publish),
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func staleRostersAreRaisedOncePerBoundCrossed() async throws {
+  let harness = try Harness(published: false)
+  try await harness.queue.sweep()
+  #expect(harness.alerts.everything.isEmpty)
+  try await publish([harness.fleet.roster], to: harness)
+  try await harness.queue.sweep()
+  try await harness.queue.sweep()
+  #expect(
+    harness.alerts.everything == [
+      .rosterStale(ageSeconds: nil, boundSeconds: 900), .rosterStale(ageSeconds: nil, boundSeconds: 86_400),
+    ])
+  _ = try await harness.queue.publishCheckpoint(try harness.fleet.checkpoint(of: harness.fleet.roster))
+  try await harness.sweep(after: 900)
+  #expect(harness.alerts.everything.count == 2)
+  try await harness.sweep(after: 1)
+  #expect(harness.alerts.everything.last == .rosterStale(ageSeconds: 901, boundSeconds: 900))
+  try await harness.sweep(after: 86_400 - 901)
+  #expect(harness.alerts.everything.count == 3)
+  try await harness.sweep(after: 1)
+  #expect(harness.alerts.everything.last == .rosterStale(ageSeconds: 86_401, boundSeconds: 86_400))
+  #expect(harness.alerts.everything.count == 4)
 }

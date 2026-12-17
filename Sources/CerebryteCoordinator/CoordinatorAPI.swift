@@ -2,19 +2,25 @@ import CerebryteAPI
 import CerebryteCore
 import CerebryteQueue
 import Foundation
+import Logging
 import OpenAPIRuntime
 
 /// Implements the generated API protocol for the coordinator. Every handler maps the queue's typed
 /// outcomes onto the spec's responses; refusals become a `Problem` with a stable reason.
 public struct CoordinatorAPI: APIProtocol {
-  /// Job specs carry their payload; every other signed request is small.
+  /// Job specs carry their payload and rosters every identity; every other signed request is small.
   static let jobSpecBodyLimit = 1 << 20
+  static let rosterBodyLimit = 1 << 20
   static let requestBodyLimit = 64 << 10
   static let defaultPageSize: Int64 = 50
 
   let queue: JobQueue
+  let logger: Logger
 
-  public init(queue: JobQueue) { self.queue = queue }
+  public init(queue: JobQueue, logger: Logger = Logger(label: "cerebryte-coordinator")) {
+    self.queue = queue
+    self.logger = logger
+  }
 
   public func getHealth(_ input: Operations.getHealth.Input) async throws
     -> Operations.getHealth.Output
@@ -140,6 +146,37 @@ public struct CoordinatorAPI: APIProtocol {
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let state = try await queued { try await queue.tune(object) }
       return .ok(.init(body: .json(Components.Schemas.SchedulingPolicy(state))))
+    }
+  }
+}
+
+extension CoordinatorAPI {
+  public func publishRoster(_ input: Operations.publishRoster.Input) async throws
+    -> Operations.publishRoster.Output
+  {
+    await respond(or: Operations.publishRoster.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.rosterBodyLimit)
+      let publication = try await queued { try await queue.publishRoster(object) }
+      if let roster = publication.adopted {
+        logger.info(
+          "roster_adopted",
+          metadata: [
+            "version": "\(roster.rosterVersion)", "epoch": "\(roster.document.epoch)",
+            "content_hash": "\(roster.contentHash.lowercaseHex)", "source": "publish",
+            "development": "\(roster.acceptedUnderDevelopmentKey)",
+          ])
+      }
+      return .ok(.init(body: .json(Components.Schemas.RosterState(publication.state))))
+    }
+  }
+
+  public func publishRosterCheckpoint(
+    _ input: Operations.publishRosterCheckpoint.Input
+  ) async throws -> Operations.publishRosterCheckpoint.Output {
+    await respond(or: Operations.publishRosterCheckpoint.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      let state = try await queued { try await queue.publishCheckpoint(object) }
+      return .ok(.init(body: .json(Components.Schemas.RosterState(state))))
     }
   }
 }

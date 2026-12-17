@@ -56,6 +56,10 @@ public enum QueueRejection: Error, Equatable, Sendable {
   /// A new roster arrived between checking the request and applying it; sending it again checks it under the
   /// new one.
   case rosterChanged
+  /// A published roster was refused; the roster reason is used as is.
+  case roster(RosterRejection)
+  /// A published roster checkpoint was refused; the checkpoint reason is used as is.
+  case checkpoint(RosterCheckpointRejection)
 
   public var reason: String {
     switch self {
@@ -87,6 +91,8 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .invalidTuning: "invalid_tuning"
     case .tuningChainBroken: "tuning_chain_broken"
     case .rosterChanged: "roster_changed"
+    case .roster(let rejection): rejection.reason
+    case .checkpoint(let rejection): rejection.reason
     }
   }
 

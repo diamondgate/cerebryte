@@ -31,6 +31,8 @@ enum APIProblem: Error {
   var status: Int {
     switch self {
     case .queue(.object(let rejection)): Self.status(of: rejection)
+    case .queue(.roster(let rejection)): Self.status(of: rejection)
+    case .queue(.checkpoint(let rejection)): Self.status(of: rejection)
     case .queue(.body), .queue(.invalidBody), .queue(.pathBodyMismatch), .queue(.bandNotAllowed),
       .queue(.invalidQuery), .queue(.settingNotTunable), .queue(.tuningOutOfBounds), .queue(.invalidTuning),
       .bodyUnreadable:
@@ -48,6 +50,33 @@ enum APIProblem: Error {
     case .queue(.quotaExceeded): 429
     case .queue(.rosterUnavailable), .queue(.storeUnavailable): 503
     case .unrepresentable: 500
+    }
+  }
+
+  /// Structure and body 400, the signers and anchor 403, the chain 409 (docs/spec/roster.md).
+  private static func status(of rejection: RosterRejection) -> Int {
+    switch rejection {
+    case .object(let rejection): status(of: rejection)
+    case .signersNotAuthorized, .trustModeMismatch, .genesisNotAnchored, .anchorMismatch, .anchorNotActive:
+      403
+    case .notBasedOnCurrentRoster, .epochRegressed, .versionNotIncreasing, .chainBroken: 409
+    case .malformedBody, .duplicateMemberName, .nonASCIIMemberName, .nonIntegerNumber, .unknownField,
+      .integerOutOfRange, .headerMismatch, .invalidGenesis, .unsupportedMinimumSuite, .invalidName,
+      .duplicateName,
+      .unknownRole, .unknownTier, .invalidPattern, .emptyScopeList, .invalidScope, .scopeNotAllowed,
+      .conditionNotAllowed, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
+      .consoleOnlyPermissionBoundRemotely, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps,
+      .invalidCapacityCaps, .invalidSchedulingBounds, .noActiveVaultNode, .noActiveConsole:
+      400
+    }
+  }
+
+  private static func status(of rejection: RosterCheckpointRejection) -> Int {
+    switch rejection {
+    case .object(let rejection): status(of: rejection)
+    case .body, .invalidRosterHash: 400
+    case .trustModeMismatch, .signersNotAuthorized: 403
+    case .rosterNotCurrent, .rosterMismatch: 409
     }
   }
 

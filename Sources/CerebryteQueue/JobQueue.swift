@@ -23,6 +23,8 @@ public actor JobQueue {
   private let rosters: RosterStore
   /// The newest checkpoint naming the current roster, delivered with every heartbeat reply.
   private var checkpoint: VerifiedCheckpoint?
+  /// The staleness bounds the roster is past, each raised once when crossed.
+  private var staleBoundsRaised: Set<Int64> = []
   private let clock: any WallClock
   private let sleeper: any Clock<Duration>
   private let alerts: @Sendable (QueueAlert) -> Void
@@ -820,6 +822,175 @@ public actor JobQueue {
     return loaded
   }
 
+  /// Adopts a signed `roster` as the successor of the current one (docs/spec/roster.md), or answers the same
+  /// bytes already held with the state as it is. Checked outside the actor, like every request.
+  public nonisolated func publishRoster(_ encoded: Data) async throws(QueueRejection) -> RosterPublication {
+    if try isStoredRoster(encoded) { return RosterPublication(state: try await rosterState(), adopted: nil) }
+    let head = gate.roster.current?.roster
+    return try await adopt(try checkRoster(encoded, after: head), encoded: encoded, checkedAgainst: head)
+  }
+
+  /// Keeps a signed `roster-checkpoint` of the current roster if it is the newest, or answers the stored one
+  /// again with the state as it is.
+  public nonisolated func publishCheckpoint(_ encoded: Data) async throws(QueueRejection) -> RosterState {
+    guard let head = gate.roster.current?.roster else { throw .rosterUnavailable }
+    return try await adopt(try checkCheckpoint(encoded, of: head), encoded: encoded, checkedAgainst: head)
+  }
+
+  public func rosterState() throws(QueueRejection) -> RosterState {
+    guard let roster = gate.roster.current?.roster else { throw .rosterUnavailable }
+    return RosterState(
+      version: roster.rosterVersion, contentHash: roster.contentHash, epoch: roster.document.epoch,
+      development: roster.acceptedUnderDevelopmentKey, checkpointIssuedAt: checkpoint?.issuedAt)
+  }
+
+  private func adopt(
+    _ checked: CheckedRoster, encoded: Data, checkedAgainst head: VerifiedRoster?
+  ) throws(QueueRejection) -> RosterPublication {
+    var checked = checked
+    let current = gate.roster.current?.roster
+    if current?.contentHash != head?.contentHash {
+      // Another roster was adopted meanwhile: the same bytes are a repeat; anything else is checked again.
+      if try isStoredRoster(encoded) { return RosterPublication(state: try rosterState(), adopted: nil) }
+      checked = try checkRoster(encoded, after: current)
+    }
+    let now = self.now
+    let roster = try write { connection in
+      let roster: VerifiedRoster
+      do {
+        roster = try rosters.adopt(checked, in: connection, at: now)
+      } catch let rejection as RosterRejection {
+        throw QueueRejection.roster(rejection)
+      }
+      if roster.acceptedUnderDevelopmentKey {
+        try connection.recordDevelopmentKeyAcceptance(
+          signer: Self.developmentKeySigner, uniqueID: checked.object.header.uniqueID.bytes,
+          objectType: .roster,
+          at: now)
+      }
+      return roster
+    }
+    // Stored first, so memory is never ahead of the database.
+    gate.roster.replace(with: RosterHolder.Trust(roster: roster, highestEpochSeen: roster.document.epoch))
+    checkpoint = nil
+    try refreshPolicy()
+    try dropJobsOfInactiveSubmitters(under: roster)
+    // The roster may add grants, caps or labels that make waiting claims placeable.
+    wakeWaiters()
+    return RosterPublication(state: try rosterState(), adopted: roster)
+  }
+
+  private func adopt(
+    _ checked: CheckedCheckpoint?, encoded: Data, checkedAgainst head: VerifiedRoster
+  ) throws(QueueRejection) -> RosterState {
+    guard var checked else { return try rosterState() }
+    if let current = gate.roster.current?.roster, current.contentHash != head.contentHash {
+      guard let rechecked = try checkCheckpoint(encoded, of: current) else {
+        return try rosterState()
+      }
+      checked = rechecked
+    }
+    let now = self.now
+    let adoption = try write { connection in
+      let adoption: CheckpointAdoption
+      do {
+        adoption = try rosters.adoptCheckpoint(checked, in: connection, at: now)
+      } catch let rejection as RosterCheckpointRejection {
+        throw QueueRejection.checkpoint(rejection)
+      }
+      if adoption.checkpoint.acceptedUnderDevelopmentKey {
+        try connection.recordDevelopmentKeyAcceptance(
+          signer: Self.developmentKeySigner, uniqueID: checked.object.header.uniqueID.bytes,
+          objectType: .rosterCheckpoint, at: now)
+      }
+      return adoption
+    }
+    if adoption.kept { checkpoint = adoption.checkpoint }
+    return try rosterState()
+  }
+
+  /// The signer recorded for an object the development key signed: not an identity id, which never has `_`.
+  static let developmentKeySigner = "development_key"
+
+  private nonisolated func isStoredRoster(_ encoded: Data) throws(QueueRejection) -> Bool {
+    do {
+      return try rosters.isStored(encoded)
+    } catch {
+      throw .storeUnavailable
+    }
+  }
+
+  /// Every check of a published roster as the successor of `head`; a refusal is raised before it is thrown.
+  private nonisolated func checkRoster(
+    _ encoded: Data, after head: VerifiedRoster?
+  ) throws(QueueRejection) -> CheckedRoster {
+    do {
+      return try rosters.check(encoded, after: head)
+    } catch {
+      let claimed = (try? SignedObject(parsing: encoded)).flatMap {
+        try? JSONDecoder().decode(RosterDocument.self, from: $0.body)
+      }
+      alerts(.rosterRefused(reason: error.reason, source: .publish, claimedVersion: claimed?.version))
+      if let claimed, let head, let fork = fork(error, claimed: claimed, encoded: encoded, head: head) {
+        alerts(fork)
+      }
+      throw .roster(error)
+    }
+  }
+
+  /// A fork: a roster whose signatures verified, naming another roster at a version held here. Both reasons
+  /// come after the signature checks.
+  private nonisolated func fork(
+    _ rejection: RosterRejection, claimed: RosterDocument, encoded: Data, head: VerifiedRoster
+  ) -> QueueAlert? {
+    switch rejection {
+    case .chainBroken:
+      return .rosterForkDetected(
+        version: head.rosterVersion, held: head.contentHash.lowercaseHex,
+        published: claimed.previousHash?.lowercaseHex ?? "none")
+    case .versionNotIncreasing:
+      guard let published = try? SignedObject(parsing: encoded).contentHash,
+        let held = try? database.withConnection({
+          try RosterStore.contentHash(ofVersion: claimed.version, in: $0)
+        }),
+        held != published
+      else { return nil }
+      return .rosterForkDetected(
+        version: claimed.version, held: held.lowercaseHex, published: published.lowercaseHex)
+    default:
+      return nil
+    }
+  }
+
+  /// Every check of a published checkpoint of `head`; nil for the stored checkpoint again, byte for byte. A
+  /// refusal is raised before it is thrown.
+  private nonisolated func checkCheckpoint(
+    _ encoded: Data, of head: VerifiedRoster
+  ) throws(QueueRejection) -> CheckedCheckpoint? {
+    do {
+      return try rosters.checkCheckpoint(encoded, of: head)
+    } catch {
+      if error == .object(.replayed), (try? rosters.isStoredCheckpoint(encoded)) == true { return nil }
+      alerts(.rosterCheckpointRefused(reason: error.reason, source: .publish))
+      throw .checkpoint(error)
+    }
+  }
+
+  /// Raises each staleness bound the roster has newly gone past; one the roster is back within can be raised
+  /// again. The coordinator reports staleness but refuses nothing for it: it is not an acting verifier.
+  private func raiseStaleness(at now: Int64) {
+    guard let roster = gate.roster.current?.roster else { return }
+    let staleness = RosterStaleness(roster: roster, checkpoint: checkpoint)
+    for work in [WorkKind.secretBearing, .other] {
+      let bound = staleness.bound(for: work)
+      if staleness.permits(work, at: now) {
+        staleBoundsRaised.remove(bound)
+      } else if staleBoundsRaised.insert(bound).inserted {
+        alerts(.rosterStale(ageSeconds: staleness.age(at: now), boundSeconds: bound))
+      }
+    }
+  }
+
   /// Cancels the queued jobs of submitters the roster no longer has active (docs/permissions.md), as placement
   /// would on its next pass; a job accepted under a newer roster is left for that roster to judge.
   private func dropJobsOfInactiveSubmitters(under roster: VerifiedRoster) throws(QueueRejection) {
@@ -840,6 +1011,7 @@ public actor JobQueue {
   public func sweep() throws(QueueRejection) {
     try refreshPolicy()
     let now = self.now
+    raiseStaleness(at: now)
     let requeued = try write { connection in
       try connection.pruneDevelopmentKeyAcceptances()
       var requeued = false

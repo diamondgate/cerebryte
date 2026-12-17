@@ -120,6 +120,32 @@ public enum QueueAlert: Equatable, Sendable {
   case livenessThresholdsAtEngineDefaults(rosterVersion: UInt64)
   /// A roster checkpoint was refused; a node holding no checkpoint is stale.
   case rosterCheckpointRefused(reason: String, source: RosterSource)
+  /// A published roster was refused. `claimedVersion` is what its body says, unverified.
+  case rosterRefused(reason: String, source: RosterSource, claimedVersion: UInt64?)
+  /// A roster with valid signatures names a different roster at a version the coordinator holds: two rosters
+  /// share a version. Hashes are lowercase hex.
+  case rosterForkDetected(version: UInt64, held: String, published: String)
+  /// The coordinator's roster went past a staleness bound (docs/permissions.md, "Roster staleness"): no
+  /// checkpoint naming it within `boundSeconds`. `ageSeconds` is nil when none names it at all. Raised once
+  /// per crossing.
+  case rosterStale(ageSeconds: Int64?, boundSeconds: Int64)
+}
+
+/// The coordinator's current roster and how current it is.
+public struct RosterState: Equatable, Sendable {
+  public let version: UInt64
+  public let contentHash: Data
+  public let epoch: UInt64
+  public let development: Bool
+  /// The newest checkpoint naming this roster; nil when none does.
+  public let checkpointIssuedAt: Int64?
+}
+
+/// What publishing a roster did.
+public struct RosterPublication: Sendable {
+  public let state: RosterState
+  /// The roster adopted now; nil when the same bytes were already held.
+  public let adopted: VerifiedRoster?
 }
 
 /// Where a roster or checkpoint came from.

@@ -132,7 +132,14 @@ extension JobRecord {
 final class AlertLog: Sendable {
   private let raised = Mutex<[QueueAlert]>([])
 
-  var all: [QueueAlert] { raised.withLock { $0 } }
+  /// Every alert but roster staleness, which a harness's first sweep raises unless a checkpoint was published.
+  var all: [QueueAlert] {
+    everything.filter {
+      if case .rosterStale = $0 { false } else { true }
+    }
+  }
+
+  var everything: [QueueAlert] { raised.withLock { $0 } }
 
   @Sendable func record(_ alert: QueueAlert) { raised.withLock { $0.append(alert) } }
 }

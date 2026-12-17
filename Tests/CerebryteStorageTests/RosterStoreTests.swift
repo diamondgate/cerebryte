@@ -139,13 +139,20 @@ private struct Node {
   #expect(loaded.held?.staleness.age(at: issuedAt + month) == month)
 }
 
-@Test(.timeLimit(.minutes(1))) func aStoredRosterIsARepeatHoweverItsSignaturesAreEncoded() throws {
+@Test(.timeLimit(.minutes(1))) func onlyTheStoredBytesAgainAreARepeat() throws {
   let node = try Node()
   let held = try node.adopt(try node.chain(1))
-  let again = try node.store.adopt(node.fleet.roster.encoded, onto: held)
-  #expect(!again.adopted)
-  #expect(!(try node.store.adopt(try mirrored(node.fleet.roster.encoded), onto: held).adopted))
+  #expect(!(try node.store.adopt(node.fleet.roster.encoded, onto: held).adopted))
+  // Other signature bytes over the same content are checked like a new object: spent.
+  #expect(throws: RosterStoreError.roster(.object(.replayed))) {
+    try node.store.adopt(try mirrored(node.fleet.roster.encoded), onto: held)
+  }
   #expect(try node.scalar("SELECT count(*) FROM rosters") == 1)
+  let checkpoint = try #require(held.checkpoint)
+  #expect(try node.store.adoptCheckpoint(checkpoint.encoded, onto: held).checkpoint == checkpoint)
+  #expect(throws: RosterStoreError.checkpoint(.object(.replayed))) {
+    try node.store.adoptCheckpoint(try mirrored(checkpoint.encoded), onto: held)
+  }
 }
 
 // A failure after the replay record and before the row rolls both back: the roster is not spent.

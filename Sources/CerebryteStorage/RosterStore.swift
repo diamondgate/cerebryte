@@ -113,9 +113,10 @@ public struct RosterStore: Sendable {
   }
 
   /// Adopts `encoded` as the successor of what `held` holds, in its own transaction: for a node that keeps
-  /// nothing else in the same transaction. A roster already stored is a repeat and changes nothing.
+  /// nothing else in the same transaction. A roster already stored, byte for byte, is a repeat and changes
+  /// nothing.
   public func adopt(_ encoded: Data, onto held: HeldRoster?) throws(RosterStoreError) -> RosterAdoption {
-    if try isHeld(encoded) { return RosterAdoption(held: held, adopted: false) }
+    if try isStored(encoded) { return RosterAdoption(held: held, adopted: false) }
     let checked: CheckedRoster
     do {
       checked = try check(encoded, after: held?.head)
@@ -141,22 +142,30 @@ public struct RosterStore: Sendable {
     return RosterSequenceAdoption(held: current, refusal: nil)
   }
 
-  /// Whether a roster with `encoded`'s content hash is stored: a copy, perhaps with re-encoded signatures, of
-  /// one already adopted. False for bytes that are not a signed object.
-  public func isHeld(_ encoded: Data) throws(RosterStoreError) -> Bool {
-    guard let object = try? SignedObject(parsing: encoded) else { return false }
+  /// Whether `encoded` is stored, byte for byte. A copy with other signature bytes is checked like any new
+  /// object, so nothing is answered for signatures that were never verified.
+  public func isStored(_ encoded: Data) throws(RosterStoreError) -> Bool {
     do {
-      return try database.withConnection { connection in
-        try Self.storesRoster(contentHash: object.contentHash, in: connection)
-      }
+      return try database.withConnection { connection in try Self.stores(encoded, in: connection) }
     } catch {
       throw .storeUnavailable
     }
   }
 
-  public static func storesRoster(contentHash: Data, in connection: Connection) throws -> Bool {
-    try connection.row("SELECT 1 FROM rosters WHERE content_hash = ?1", [.blob(contentHash)]) { _ in true }
-      ?? false
+  public static func stores(_ encoded: Data, in connection: Connection) throws -> Bool {
+    guard let object = try? SignedObject(parsing: encoded) else { return false }
+    return try connection.row(
+      "SELECT object FROM rosters WHERE content_hash = ?1", [.blob(object.contentHash)]
+    ) {
+      try $0.blob(0)
+    } == encoded
+  }
+
+  /// The content hash of the stored roster at `version`, if any.
+  public static func contentHash(ofVersion version: UInt64, in connection: Connection) throws -> Data? {
+    try connection.row(
+      "SELECT content_hash FROM rosters WHERE version = ?1", [.integer(Int64(clamping: version))]
+    ) { try $0.blob(0) }
   }
 
   /// Stored rosters above `version`, exact bytes, oldest first, while their total size stays within `budget`
@@ -201,8 +210,8 @@ public struct RosterStore: Sendable {
       checkpoint: checkpoint, kept: try Self.keep(checkpoint, acceptedAt: now, in: connection))
   }
 
-  /// Adopts a checkpoint of `held`'s head in its own transaction. A copy of the stored checkpoint is a repeat
-  /// and changes nothing.
+  /// Adopts a checkpoint of `held`'s head in its own transaction. The stored checkpoint again, byte for byte,
+  /// is a repeat and changes nothing.
   public func adoptCheckpoint(_ encoded: Data, onto held: HeldRoster) throws(RosterStoreError) -> HeldRoster {
     let checked: CheckedCheckpoint
     do {
@@ -218,13 +227,11 @@ public struct RosterStore: Sendable {
     return adoption.kept ? HeldRoster(head: held.head, checkpoint: adoption.checkpoint) : held
   }
 
-  /// Whether `encoded` has the content hash of the stored checkpoint.
+  /// Whether `encoded` is the stored checkpoint, byte for byte.
   public func isStoredCheckpoint(_ encoded: Data) throws(RosterStoreError) -> Bool {
-    guard let object = try? SignedObject(parsing: encoded) else { return false }
     do {
       return try database.withConnection { connection in
-        try Self.storedCheckpoint(in: connection).map { try SignedObject(parsing: $0.object).contentHash }
-          == object.contentHash
+        try Self.storedCheckpoint(in: connection)?.object == encoded
       }
     } catch {
       throw .storeUnavailable
