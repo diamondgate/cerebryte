@@ -74,7 +74,13 @@ final class ScriptedTransport: CoordinatorTransport {
     sentCount.withLock { $0 += 1 }
     return await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in
-        pending.withLock { $0.append(Pending(id: id, request: request, continuation: continuation)) }
+        // Checked under the lock, so a cancellation that found nothing to resume is seen here.
+        let cancelled = pending.withLock { pending in
+          if Task.isCancelled { return true }
+          pending.append(Pending(id: id, request: request, continuation: continuation))
+          return false
+        }
+        if cancelled { continuation.resume(returning: .unreachable) }
       }
     } onCancel: {
       let cancelled = pending.withLock { pending -> Pending? in
