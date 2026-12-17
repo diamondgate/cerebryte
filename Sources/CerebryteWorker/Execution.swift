@@ -202,6 +202,12 @@ extension WorkerEngine {
         continue
       case .refused(let problem) where problem.status == 409 && Self.movedOnReasons.contains(problem.reason):
         try answered(entry, problem.reason)
+        // A refusal for an attempt fenced before it was told started expects the coordinator to have moved on.
+        if entry.outcome == .refused, let reason = entry.reason, StopReason(rawValue: reason)?.fences == true
+        {
+          environment.logger.info("result_after_fencing", metadata: logged(entry, reason: problem.reason))
+          return
+        }
         environment.alerts(
           .resultDeliveryUnconfirmed(
             jobID: entry.reference.jobID, attempt: entry.reference.attempt, reason: problem.reason))

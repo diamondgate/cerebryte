@@ -184,3 +184,20 @@ func aResultRefusedForItsTimeIsKeptAndSignedAgain(reason: String) async throws {
   await engine.watch()
   #expect(try stored() == [waiting])
 }
+
+/// The refusal sent for an attempt fenced before it was told started is expected to find the coordinator moved
+/// on: that is not raised.
+@Test(.timeLimit(.minutes(1)), arguments: [StopReason.superseded, .notAssignedToNode, .unknownAttempt])
+func aRefusalForAFencedAttemptIsNotRaisedWhenTheCoordinatorMovedOn(reason: StopReason) async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try await setup.startRequested(on: engine)
+  try await setup.heartbeatRound(
+    engine,
+    reply: try setup.reply(attempts: [
+      AttemptAnswer(reference: offer.reference, status: .stop(reason, cancel: nil))
+    ]))
+  try await setup.nextResult().answer(.refused(CoordinatorProblem(status: 409, reason: "stale_attempt")))
+  try await eventually { try setup.attempt(offer.reference)?.phase == .reported }
+  #expect(setup.alerts.all.isEmpty)
+}

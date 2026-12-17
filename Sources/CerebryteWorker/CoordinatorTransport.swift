@@ -91,6 +91,14 @@ public enum StopReason: String, Equatable, Sendable {
   case unknownAttempt = "unknown_attempt"
   case cancelled
   case jobExpired = "job_expired"
+
+  /// The coordinator took the attempt back: it records no result for it.
+  var fences: Bool {
+    switch self {
+    case .superseded, .notAssignedToNode, .unknownAttempt: true
+    case .cancelled, .jobExpired: false
+    }
+  }
 }
 
 /// A refusal: the HTTP status, the stable reason, and what a heartbeat refused after its signatures verified
