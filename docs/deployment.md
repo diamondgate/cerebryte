@@ -57,6 +57,8 @@ Build requirements, detailed in [Getting started](getting-started.md):
 
 The coordinator Mac needs a state directory for the queue: an existing directory owned by the account the coordinator runs as, mode 0700, with no symbolic links in its path, used by this one coordinator only. Pass it with `--state-dir`. Do not edit its database directly, and back it up only while the coordinator is stopped. Snapshots and restoring them are described in [Operations](operations.md#coordinator-state).
 
+The state directory must hold the fleet's trust file, `fleet-trust.json`, before the coordinator starts: the fleet id and the anchor the first roster is checked against, public keys only, mode 0600 ([roster.md](spec/roster.md#the-fleet-trust-file)). Enrollment will write it (M0); until then only a development fleet can be set up, with `cerebryte-dev` ([Getting started](getting-started.md#run-the-coordinator)). Once the coordinator runs, publish the first roster and its checkpoint to it (`PUT /roster`, then `PUT /roster/checkpoint`); until then it answers every signed request `roster_unavailable`. From M2 the vault publishes both itself.
+
 ## 5. Initialise the vault and enroll nodes
 
 *To be written (M0 enrollment, M2 vault).*

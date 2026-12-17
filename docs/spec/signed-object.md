@@ -1,6 +1,6 @@
 # Signed objects
 
-Status: implemented in `CerebryteProtocol` (protocol version 1.0, suite 1), with test vectors in [`spec/vectors/signed-object.json`](../../spec/vectors/signed-object.json) and [`spec/vectors/roster.json`](../../spec/vectors/roster.json).
+Status: implemented in `CerebryteProtocol` (protocol version 1.0, suite 1), with test vectors in [`spec/vectors/signed-object.json`](../../spec/vectors/signed-object.json), [`spec/vectors/roster.json`](../../spec/vectors/roster.json), [`spec/vectors/roster-chain.json`](../../spec/vectors/roster-chain.json) and [`spec/vectors/roster-checkpoint.json`](../../spec/vectors/roster-checkpoint.json).
 
 This is the wire format for every durable signed object: job specs, lease requests, roster changes and the like. It is written so another implementation can produce and verify objects from this page and the vectors alone. Design background is in [protocol.md](../protocol.md).
 
@@ -162,7 +162,9 @@ An accepted object is marked as accepted under the development key when any sign
 A roster is a signed object of type `roster` whose body is the JSON roster document described in [roster.md](roster.md).
 
 - Body: I-JSON ([RFC 7493](https://www.rfc-editor.org/rfc/rfc7493)), checked on the exact bytes before decoding; see [roster.md](roster.md). When a body breaks more than one rule, the verifier reports the first problem the byte scan meets in document order, and otherwise follows the precedence in [roster.md](roster.md).
-- Header: the roster version field must equal the version of the current roster, or 0 for the first roster (`not_based_on_current_roster`). The fleet id and epoch must equal the body's (`header_mismatch`).
+- Audience: `fleet`.
+- Age: a roster is accepted for its place in the chain, not its age ([roster.md](roster.md#acceptance-and-catch-up)). `expired` is not applied; the expiry only bounds how long the replay record is kept. `not_yet_valid` and replay are applied as usual. Signer expiry (`signer_expired`) and liveness (`no_active_vault_node`, `no_active_console`, `anchor_not_active`) are judged at the roster's `issued_at`, not at `now`.
+- Header: the roster version field must equal the version of the current roster, or 0 for the first roster. An older version is `not_based_on_current_roster`; a newer one is `roster_stale` (step 3), so a node is sent the rosters it is missing first. The fleet id and epoch must equal the body's (`header_mismatch`).
 - Epoch: never lower than the current roster's (`epoch_regressed`). The highest epoch seen, which every verifier compares objects against, is raised only by rosters accepted here, which are vault-signed, never by other objects.
 - Chain: the first roster has version 1 and no `previous_hash` (`invalid_genesis`). Each later roster has a version greater than the current one (`version_not_increasing`) and `previous_hash` equal to the current roster object's content hash (`chain_broken`).
 - Floors: the roster's `minimum_suite` must be a suite the verifier implements.
@@ -181,6 +183,10 @@ The production signers are declared by the roster itself; the only out-of-band t
 
 Liveness: every roster, the first included, must leave at least one active identity named in `vault_nodes` (`no_active_vault_node`) and at least one active `console` identity with a presence key (`no_active_console`), the signers of the next roster. Active means status `active` and not past its `expires` at verification time. In a first roster, the anchored vault node and console must themselves be active (`anchor_not_active`).
 
+A node re-verifies its stored chain at every start by these rules, without the replay store and without `not_yet_valid` ([roster.md](roster.md#persistence-and-catch-up)).
+
+A roster checkpoint is a signed object of type `roster-checkpoint`, audience `fleet`, at most 900 seconds long, signed by a vault node's identity key alone (or the development key alone): the vault's statement that a roster is current. Its rules and order are in [roster.md](roster.md#checkpoints). Its rejection reasons, after the signed-object reasons above: `trust_mode_mismatch`, `signers_not_authorized`, the body reasons, `invalid_roster_hash`, `roster_not_current` and `roster_mismatch`.
+
 Roster rejection reasons, after the signed-object reasons above: `not_based_on_current_roster`, `signers_not_authorized`, `trust_mode_mismatch`, `genesis_not_anchored`, `anchor_mismatch`, `anchor_not_active`, `malformed_body`, `duplicate_member_name`, `non_ascii_member_name`, `non_integer_number`, `unknown_field`, `integer_out_of_range`, `header_mismatch`, `epoch_regressed`, `invalid_genesis`, `version_not_increasing`, `chain_broken`, `unsupported_minimum_suite`, `invalid_name`, `duplicate_name`, `unknown_role`, `unknown_tier`, `invalid_pattern`, `empty_scope_list`, `invalid_builtin_role`, `malformed_key`, `duplicate_key`, `invalid_vault_node`, `console_only_permission_bound_remotely`, `no_active_vault_node` and `no_active_console`.
 
 ## Test vectors
@@ -194,4 +200,8 @@ Roster rejection reasons, after the signed-object reasons above: `not_based_on_c
 
 No two groups share an anchor key or an object. New cases are appended as a new group with fresh keys, so adding them never changes an earlier case or object. Run each case with a fresh replay store, no current roster and a highest epoch seen of 0; each accepted step becomes the current roster and raises the highest epoch seen to its epoch.
 
-ML-DSA signing is hedged, so check implementations by verifying the vectors, never by comparing freshly produced signatures. The Swift tests regenerate both files, with new throwaway keys, but leave a file (for the roster file, each group of it) untouched while its cases and settings are unchanged and its objects still verify, so the files change only when the vectors do. Regenerate with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write` (with the test flags in [getting-started.md](../getting-started.md#clone-and-build) if you have only the Command Line Tools). The vectors include the mirrored-ECDSA and recombined-halves cases: each verifies cryptographically and is refused as `replayed` after the original.
+[`spec/vectors/roster-chain.json`](../../spec/vectors/roster-chain.json) holds the chain cases: catch-up after expiry, signer expiry and liveness judged at `issued_at`, a future-dated roster, a gap, a fork, replay while held and the chain's refusal after retention, mirrored and recombined signatures, and a development catch-up. Each step carries its own `now`; run each case with a fresh replay store and no current roster, under the verifier block's genesis anchor or, for cases marked `development`, its development public key.
+
+[`spec/vectors/roster-checkpoint.json`](../../spec/vectors/roster-checkpoint.json) holds a verifier block whose `rosters` are accepted in order to give the current roster, the checkpoint cases, and `staleness` entries: for a held checkpoint (none when absent) and a clock, whether secret-bearing and other work are permitted. A case's `held_issued_at`, where present, is the `issued_at` of the checkpoint a node keeps after its steps.
+
+ML-DSA signing is hedged, so check implementations by verifying the vectors, never by comparing freshly produced signatures. The Swift tests regenerate these files, with new throwaway keys, but leave a file (for the roster file, each group of it) untouched while its cases and settings are unchanged and its objects still verify, so the files change only when the vectors do. Regenerate with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write` (with the test flags in [getting-started.md](../getting-started.md#clone-and-build) if you have only the Command Line Tools). The vectors include the mirrored-ECDSA and recombined-halves cases: each verifies cryptographically and is refused as `replayed` after the original.

@@ -67,12 +67,29 @@ Requests that need presence at the vault wait as pending and are approved from t
 
 ## Roster staleness
 
-Nodes refuse new work when their last vault-signed roster is older than a bound.
+Nodes refuse new work when they have not heard from the vault within a bound. What is measured is the age of the newest roster checkpoint a node holds for its current roster: a vault-signed statement that the roster was current at the checkpoint's `issued_at` ([roster.md](spec/roster.md#checkpoints)). The vault signs one every 5 minutes and with every roster. A roster is not its own checkpoint, so a node that adopts a newer roster is stale until the checkpoint for it arrives, normally in the same heartbeat reply.
 
-| Work | Default bound |
+| Work | Bound (inclusive) |
 |---|---|
 | Secret-bearing | 15 minutes |
 | Other | 24 hours |
+
+A checkpoint dated ahead of the node's clock, within the 120-second tolerance, counts as age 0.
+
+```mermaid
+flowchart TD
+  held{holds a roster?}
+  held -- yes --> cp{checkpoint naming<br/>that roster?}
+  held -- no --> none[no work]
+  cp -- yes --> fresh{age ≤ 15 min?}
+  cp -- no --> none
+  fresh -- yes --> all[all work]
+  fresh -- no --> day{age ≤ 24 h?}
+  day -- yes --> other[work without secrets]
+  day -- no --> none
+```
+
+The coordinator is not an acting verifier, so it refuses nothing on a stale roster: it reports the age of its own checkpoint and raises an alert when it crosses a bound ([operations.md](operations.md#observability)). Workers apply the bounds once they store rosters.
 
 Workers trust a signed roster of identities and roles, not a single pinned coordinator key.
 
@@ -95,6 +112,7 @@ Permissions in the registry so far:
 | Permission | Operations | Verified by |
 |---|---|---|
 | `public` | health | |
+| `roster-signers` | publish a roster or a roster checkpoint: authorised by the object's own signers, not a grant ([roster.md](spec/roster.md#checkpoints)) | coordinator, worker |
 | `jobs.submit` | submit a job | worker, vault |
 | `jobs.status.read` | read and list one's own jobs | coordinator |
 | `jobs.cancel` | cancel one's own job | coordinator, worker |

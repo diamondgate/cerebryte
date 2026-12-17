@@ -1,6 +1,6 @@
 # Protocol
 
-Status: designed. Implemented in `CerebryteProtocol`: the composite signature primitive (checked against the RFC 10073 test vectors), signed objects with freshness and replay checks, and roster verification. The byte layout, verification order and rejection reasons are specified in [spec/signed-object.md](spec/signed-object.md), with JSON test vectors (including negative cases) in [`spec/vectors/`](../spec/vectors/); the roster body is specified in [spec/roster.md](spec/roster.md). The job objects are specified in [spec/job-spec.md](spec/job-spec.md). Sealed boxes, sessions and enrollment are not yet implemented.
+Status: designed. Implemented in `CerebryteProtocol`: the composite signature primitive (checked against the RFC 10073 test vectors), signed objects with freshness and replay checks, roster verification and catch-up, and roster checkpoints, by which nodes measure how current their roster is. The byte layout, verification order and rejection reasons are specified in [spec/signed-object.md](spec/signed-object.md), with JSON test vectors (including negative cases) in [`spec/vectors/`](../spec/vectors/); the roster body is specified in [spec/roster.md](spec/roster.md). The job objects are specified in [spec/job-spec.md](spec/job-spec.md). Sealed boxes, sessions and enrollment are not yet implemented.
 
 ## Encryption termination
 
@@ -68,6 +68,7 @@ A mirrored or recombined signature therefore verifies, but it carries the same u
 
 - Interactive traffic: counters inside the encrypted session.
 - Durable objects (job specs, lease requests, roster changes): a journaled unique id and expiry.
+- Rosters are the exception to expiry: a roster is accepted for its place in the chain, however old, so an offline node can catch up. How current a node's roster is, is measured by vault-signed checkpoints ([spec/roster.md](spec/roster.md#acceptance-and-catch-up), [permissions.md](permissions.md#roster-staleness)).
 - The verifier's clock decides, with a tolerance of plus or minus 120 s.
 - Default job-spec validity is 24 hours; 15 minutes for deploy.
 - Every signed request carries a fleet id, unique id, expiry and a reserved epoch field.
