@@ -149,6 +149,9 @@ public enum QueueAlert: Equatable, Sendable {
 public enum PolicyEventReason: String, Equatable, Sendable {
   /// The first policy computed on this database, with nothing before it to compare.
   case baseline
+  /// A new roster changed the bounds without moving any value; recorded so the next recompute compares with
+  /// the bounds in force.
+  case boundsRecorded = "bounds_recorded"
   case tuningApplied = "tuning_applied"
   case boundsClamped = "bounds_clamped"
   case boundsWidened = "bounds_widened"

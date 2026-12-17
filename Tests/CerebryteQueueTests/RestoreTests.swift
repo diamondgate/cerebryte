@@ -169,3 +169,52 @@ private func resubmitAfterRestoring(_ spec: Data, in directory: TemporaryDirecto
   #expect(
     try await queue.tune(try fleet.tuning(settings { $0.queuedLimit = 50 })).effective.queuedLimit == 50)
 }
+
+/// After a restore, the policy is compared with the restored database's last event. A roster whose bounds
+/// differ from that event's, moving nothing, is recorded, so a later default change is logged as such.
+@Test(.timeLimit(.minutes(1))) func aRestoreUnderNewerBoundsRecordsThemAtTheNextRefresh() async throws {
+  let fleet = try Fleet()
+  let narrow = try fleet.successor(of: fleet.roster) {
+    $0.scheduling = SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 30, max: 60))
+  }
+  let roster = RosterHolder(RosterHolder.Trust(roster: narrow, highestEpochSeen: 1))
+  let directory = try TemporaryDirectory()
+  do {
+    let database = try StateDatabase.open(
+      CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
+    try await JobQueue(database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock())
+      .sweep()
+    fleet.clock.advance(by: 1)
+    _ = try database.withConnection {
+      try Snapshots.take(
+        of: $0, kind: CoordinatorDatabase.kind, in: directory.path, label: "pre-migration",
+        at: fleet.clock.unixSeconds)
+    }
+  }
+  let wide = try fleet.successor(of: narrow) {
+    $0.scheduling = SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 30, max: 300))
+  }
+  roster.replace(with: RosterHolder.Trust(roster: wide, highestEpochSeen: 1))
+  fleet.clock.advance(by: 10)
+  _ = try Snapshots.restore(
+    CoordinatorDatabase.kind, in: directory.path, snapshot: nil, at: fleet.clock.unixSeconds)
+  let database = try StateDatabase.open(
+    CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
+  try await JobQueue(database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock())
+    .sweep()
+  var tuning = QueuePolicy.Tuning()
+  tuning.offerTimeout = 70
+  let restarted = JobQueue(
+    database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock(),
+    policy: try QueuePolicy(tuning))
+  try await restarted.sweep()
+  let events = try database.withConnection { connection in
+    try connection.rows("SELECT reason, setting FROM scheduling_policy_events ORDER BY sequence") {
+      [try $0.text(0), try $0.optionalText(1)]
+    }
+  }
+  #expect(
+    events == [
+      ["baseline", nil], ["bounds_recorded", nil], ["engine_default_changed", "offer_timeout_seconds"],
+    ])
+}

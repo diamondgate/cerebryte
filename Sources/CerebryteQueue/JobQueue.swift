@@ -926,7 +926,8 @@ public actor JobQueue {
 
   /// Recomputes the policy in force when the roster has changed since it was last computed. Each setting that
   /// moves is logged as a policy event with its cause, all in one transaction, then raised as an alert; the
-  /// first policy on a database is logged as a baseline. A failure leaves the policy as it was, to be
+  /// first policy on a database is logged as a baseline, and new bounds that move nothing are logged as
+  /// recorded, neither raised. A failure leaves the policy as it was, to be
   /// recomputed by the next request. Returns the roster the policy is in force under, or nil when none is
   /// loaded, and the policy stays as it was.
   @discardableResult
@@ -952,16 +953,18 @@ public actor JobQueue {
         let underOldBounds = QueuePolicy.effective(
           defaults: defaults, bounds: previous.bounds, tuning: head?.settings
         ).policy.settings
-        for change in Self.changes(
+        let changes = Self.changes(
           from: previous.effective, to: after, underOldBounds: underOldBounds, tuning: head?.settings,
           defaults: defaults.settings, oldBounds: previous.bounds, bounds: bounds)
-        {
+        for change in changes {
           try log(PolicyEventReason(change.reason), change)
           raised.append(
             .schedulingSettingChanged(
               reason: change.reason, setting: change.setting, from: change.from, to: change.to,
               rosterVersion: version))
         }
+        // Each event records the bounds, so the next recompute compares with the bounds in force.
+        if changes.isEmpty, previous.bounds != bounds { try log(.boundsRecorded) }
       } else {
         try log(.baseline)
       }
