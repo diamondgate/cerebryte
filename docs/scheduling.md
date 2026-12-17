@@ -79,6 +79,27 @@ Reserves, not kills. Each node keeps:
 - a small urgent reserve for deploys,
 - a floor that model services cannot take.
 
+Until reserves are set at the vault console (M1), a worker keeps back a system reserve computed from its physical memory, and reports the rest as its allocatable memory ([worker.md](spec/worker.md#capacity)). The reserve is the larger of 4 GiB and the sum of:
+
+| Physical memory band | Reserved |
+|---|---|
+| the first 4 GiB | 25% |
+| the next 4 GiB (4 to 8 GiB) | 20% |
+| the next 8 GiB (8 to 16 GiB) | 10% |
+| 16 to 128 GiB | 6% |
+| above 128 GiB | 2% |
+
+Each band's share is rounded down to whole bytes. The 4 GiB floor decides up to about 39 GiB of physical memory. For example:
+
+| Physical memory | Reserve | Allocatable |
+|---|---|---|
+| 16 GiB | 4 GiB | 12 GiB |
+| 64 GiB | 5 884 105 195 bytes (about 5.48 GiB) | about 58.52 GiB |
+| 128 GiB | 10 007 273 799 bytes (about 9.32 GiB) | about 118.68 GiB |
+| 512 GiB | 18 253 611 007 bytes (about 17 GiB) | about 495 GiB |
+
+`cerebryte-worker run --system-reserve-bytes` replaces the computed reserve; a worker whose reserve is not below its physical memory refuses to start. The urgent reserve and the model-service floor do not exist yet. Console-set reserves will replace all of this in M1.
+
 ## Pre-emption rules
 
 A worker stops a running job only on:
@@ -146,4 +167,4 @@ A single-node fleet's only node is a vault node, so it cannot run public-reposit
 
 ## Open questions
 
-- Default reserve sizes are not specified.
+- The urgent reserve's and the model-service floor's default sizes are not specified.

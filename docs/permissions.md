@@ -1,6 +1,6 @@
 # Permissions
 
-Status: designed. Grant evaluation is implemented ([spec/grants.md](spec/grants.md)), tier ceremonies for `jobs.submit` included. The coordinator evaluates the scheduling-plane permissions below. The worker's checks of job specs and cancels are implemented ([spec/worker.md](spec/worker.md)), but the worker agent that runs them is not built yet. The vault is not built yet.
+Status: designed. Grant evaluation is implemented ([spec/grants.md](spec/grants.md)), tier ceremonies for `jobs.submit` included. The coordinator evaluates the scheduling-plane permissions below. Workers check every job spec they are offered and every cancel relayed to them ([spec/worker.md](spec/worker.md)). The vault is not built yet.
 
 ## Grants
 
@@ -89,7 +89,7 @@ flowchart TD
   day -- no --> none
 ```
 
-The coordinator is not an acting verifier, so it refuses nothing on a stale roster: it reports the age of its own checkpoint and raises an alert when it crosses a bound ([operations.md](operations.md#observability)). Workers apply the bounds once they store rosters.
+The coordinator is not an acting verifier, so it refuses nothing on a stale roster: it reports the age of its own checkpoint and raises an alert when it crosses a bound ([operations.md](operations.md#observability)). Workers apply the bounds: a worker claims nothing without a checkpoint for its roster within the bound for work without secrets, refuses an offer past the bound for its work (`roster_stale_for_work`), and raises `roster_stale` as each bound is crossed ([worker.md](spec/worker.md#claiming)).
 
 Workers trust a signed roster of identities and roles, not a single pinned coordinator key.
 

@@ -2,7 +2,7 @@
 
 How to get from nothing to a built and tested checkout of the engine. For standing up a fleet, continue with [Deployment](deployment.md).
 
-Status: the engine is at its first milestone (M0). What exists today builds, tests and runs a coordinator with its job queue and API, which stores the rosters published to it and delivers them to nodes. Enrollment does not exist yet, so the only fleet you can set up is an insecure development fleet. This page grows with each milestone.
+Status: the engine is at its first milestone (M0). What exists today builds, tests and runs a coordinator with its job queue and API, which stores the rosters published to it and delivers them to nodes, and a worker agent that claims, verifies and runs the built-in diagnostic task. Enrollment does not exist yet, so the only fleet you can set up is an insecure development fleet. This page grows with each milestone.
 
 ## Prerequisites
 
@@ -86,6 +86,49 @@ The coordinator listens on the loopback address by default. Use `--host` and `--
 
 The job API is described by `Sources/CerebryteAPI/openapi.yaml` and specified in [the job queue](spec/job-queue.md). Until a roster is published, every job endpoint answers HTTP 503 `roster_unavailable`. Job requests must be signed by identities in the roster; the tests exercise them with a generated throwaway fleet.
 
+## Run a worker
+
+A worker keeps its node key, its database and the fleet's trust file in a state directory of its own, under the same rules as the coordinator's ([Operations](operations.md#worker-state)). With the coordinator above running, set one up on the same Mac. `init` creates the node key, pins the node's roster id to it and prints its public key:
+
+```sh
+mkdir -m 700 "$HOME/cerebryte-worker"
+swift run cerebryte-worker init --state-dir "$HOME/cerebryte-worker" --node-id mac-1
+```
+
+Add the node to the development fleet with that key. This writes the next roster document after the newest signed roster in the fleet directory (`roster-2.json` after the genesis roster): it adds the node, bound to the built-in `worker` role, with its labels and capacity caps (by default 64 GiB and 16 cores). The first node added also adds a development submitter, `operator-1`, which may submit and cancel only `cerebryte.diagnostic` jobs, and creates its key in the fleet directory (`operator-1-key`, mode 0600). It writes `fleet-trust.json` into the worker's state directory. Like `fleet init`, it writes nothing if any of these files exists, and takes back what it wrote if a later step fails.
+
+```sh
+F="$HOME/cerebryte-dev-fleet"
+swift run cerebryte-dev fleet add-node --dir "$F" --id mac-1 --public-key <printed key> \
+  --worker-state-dir "$HOME/cerebryte-worker" --label macos
+```
+
+Sign the new roster and a checkpoint for it, and publish both, as for any roster change above. Then start the worker:
+
+```sh
+swift run cerebryte-worker run --state-dir "$HOME/cerebryte-worker"
+```
+
+It logs `worker_started` with its capacity net of the [system reserve](scheduling.md#reserves), then `roster_adopted` with `source` `heartbeat` for each roster it takes from the coordinator. It claims work only while it holds a checkpoint for its roster, and adopts a checkpoint only while it is valid: if the worker starts more than 10 minutes after you published the checkpoint, sign and publish a new one. The worker reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes only a loopback address on this Mac. It stops on Ctrl-C or SIGTERM; what it was running is settled when it starts again ([worker.md](spec/worker.md#restarts)).
+
+Sign a diagnostic job as `operator-1` and submit it. The task waits `--run-seconds`, then reports `--exit-code`:
+
+```sh
+swift run cerebryte-dev job sign --dir "$F" --run-seconds 5 --exit-code 0 --output "$F/job-1.cbo"
+curl -X POST -H 'Content-Type: application/vnd.cerebryte.signed-object' \
+  --data-binary @"$F/job-1.cbo" http://127.0.0.1:23732/jobs
+```
+
+`job sign` prints the job id; the coordinator answers with the job. The worker logs `offer_admitted` and then `attempt_finished` with the outcome: `succeeded` for exit code 0, `failed` otherwise, and `failed` with `max_runtime_exceeded` for a job that runs past `--max-runtime-seconds`. A job spec is valid for an hour. To cancel a job, sign a cancel (valid 5 minutes) and send it:
+
+```sh
+swift run cerebryte-dev job cancel --dir "$F" --job-id <job id> --output "$F/cancel-1.cbo"
+curl -X POST -H 'Content-Type: application/vnd.cerebryte.signed-object' \
+  --data-binary @"$F/cancel-1.cbo" http://127.0.0.1:23732/jobs/<job id>/cancel
+```
+
+The coordinator relays the cancel with the worker's next heartbeat reply; the worker checks it was signed by the job's submitter, stops the task and reports it `cancelled`. Reading a job back (`GET /jobs/<job id>`) needs an encrypted session, which does not exist yet, so follow a job in the worker's log and in the coordinator's answers to the requests above. `cerebryte-dev` never sends anything itself: it writes signed files for you to send.
+
 ## Repository layout
 
 | Path | Contents |
@@ -102,7 +145,7 @@ The job API is described by `Sources/CerebryteAPI/openapi.yaml` and specified in
 | `Sources/CerebryteTestSupport` | Throwaway test fleets, clocks and fixtures, for tests only. |
 | `Sources/CerebryteWorker`, `Sources/cerebryte-worker` | Worker agent library and executable. macOS only. |
 | `Sources/cerebryte` | The `cerebryte` CLI. macOS only. |
-| `Sources/cerebryte-dev` | Insecure development tooling: create a development fleet, sign rosters and checkpoints with its development key. macOS only; never a release product. |
+| `Sources/cerebryte-dev` | Insecure development tooling: create a development fleet, add worker nodes, sign rosters and checkpoints with its development key, and sign diagnostic jobs and cancels as a development submitter. macOS only; never a release product. |
 | `Tests/` | Swift Testing suites, one per target. |
 | `docs/` | Design reference, this guide and the deployment guide. `docs/spec/` holds the wire-format specifications. |
 | `spec/vectors/` | Language-neutral JSON test vectors for the wire formats, loaded by the Swift tests. |

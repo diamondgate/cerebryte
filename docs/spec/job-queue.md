@@ -18,7 +18,7 @@ The coordinator holds no authority ([architecture.md](../architecture.md)). It v
 
 Every object accepted under a development roster or the development key is also logged, in the same transaction, with its signer, unique id and type.
 
-The coordinator evaluates grants for scheduling-plane control only. It gains no authority over what runs: the workers and the vault decide that on the job spec and cancel they verify (diamondgate/cerebryte#12). Each operation's `x-cerebryte-authz` says what is enforced today ([permissions.md](../permissions.md#x-cerebryte-authz)).
+The coordinator evaluates grants for scheduling-plane control only. It gains no authority over what runs: the workers and the vault decide that on the job spec and cancel they verify ([worker.md](worker.md)). Each operation's `x-cerebryte-authz` says what is enforced today ([permissions.md](../permissions.md#x-cerebryte-authz)).
 
 | Request | Permission | Order of checks |
 |---|---|---|
