@@ -58,10 +58,19 @@ public enum WorkerRefusal: Error, Equatable, Sendable {
     }
   }
 
-  /// Refuses nothing: the worker fetches the newer roster or retries the store, since a refusal would exclude it
-  /// from the job for good.
-  public var isTransient: Bool { self == .object(.rosterStale) || self == .object(.replayStoreUnavailable) }
+  /// Refuses nothing, since a refusal would exclude the worker from the job for good: it fetches the newer roster,
+  /// retries the store, or checks again under the roster that replaced the one it checked under.
+  public var isTransient: Bool {
+    guard case .object(let rejection) = self else { return false }
+    return transientRejections.contains(rejection)
+  }
 }
+
+/// Signed-object rejections that refuse nothing for a worker. A verifier is built per roster, so a roster
+/// replaced between check and commit shows as ``SignedObjectRejection/checkedByAnotherVerifier``.
+private let transientRejections: Set<SignedObjectRejection> = [
+  .rosterStale, .replayStoreUnavailable, .checkedByAnotherVerifier,
+]
 
 /// What this worker recorded of the offered job before, from its own state, found by the offer's job id. The job id
 /// is the spec's content hash, so a history means this worker recorded these exact bytes.
@@ -357,8 +366,12 @@ public enum CancelRefusal: Error, Equatable, Sendable {
     }
   }
 
-  /// The worker fetches the newer roster or retries the store; the cancel arrives again with the next reply.
-  public var isTransient: Bool { self == .object(.rosterStale) || self == .object(.replayStoreUnavailable) }
+  /// The worker fetches the newer roster, retries the store, or checks again under the roster that replaced the
+  /// one it checked under; the cancel arrives again with the next reply.
+  public var isTransient: Bool {
+    guard case .object(let rejection) = self else { return false }
+    return transientRejections.contains(rejection)
+  }
 }
 
 /// The attempt a relayed cancel arrived for, as the worker recorded it when it admitted the job.

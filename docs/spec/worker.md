@@ -66,10 +66,11 @@ A job can be offered to the same worker again, as a later attempt after a retry.
 
 ### What refuses nothing
 
-Two outcomes are not refusals. The worker does not report them, since a refusal would exclude it from the job for good:
+Three outcomes are not refusals. The worker does not report them, since a refusal would exclude it from the job for good:
 
 - `roster_stale`: the spec names a newer roster than the worker holds. The worker fetches the roster and checks again.
 - `replay_store_unavailable`: the worker retries its store.
+- `checked_by_another_verifier`: the worker's roster was replaced between checking the spec and recording it. The worker checks the offer again under the new roster.
 
 If the offer lapses meanwhile, it lapses ([job-queue.md](job-queue.md#offers-that-lapse)).
 
@@ -96,4 +97,4 @@ A cancel that fails is not obeyed: the attempt keeps running. A cancel from anot
 
 The same cancel arrives with every heartbeat reply until the attempt's result lands. When the worker first obeys a cancel, it records it against replay and keeps its content hash with the attempt, in one transaction. Recorded without the hash, the cancel would be refused as `replayed` on every later delivery, and never obeyed. A later delivery with the same content hash is that cancel, so it is obeyed again without another check, even after it expires. The content hash commits to the header and body, so a copy with mirrored signatures is the same cancel too. Any other cancel already recorded is refused as `replayed`, for example a recorded cancel relayed for another attempt.
 
-The worker never relaxes a cancel's expiry: an expired cancel is not obeyed. `roster_stale` and `replay_store_unavailable` refuse nothing here either: the worker fetches the roster or retries, and the cancel arrives again with the next reply.
+The worker never relaxes a cancel's expiry: an expired cancel is not obeyed. `roster_stale`, `replay_store_unavailable` and `checked_by_another_verifier` refuse nothing here either: the worker fetches the roster, retries, or checks again under its new roster, and the cancel arrives again with the next reply.

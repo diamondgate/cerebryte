@@ -160,6 +160,38 @@ func aWorkerTakesOnlyALaterAttemptAndNeverRerunsSideEffects(
   expectRefusal(.object(.replayed)) { try worker.commit(second) }
 }
 
+/// A new roster between check and commit means a new verifier. That refuses nothing: the worker checks the offer
+/// or cancel again under the new roster, instead of reporting a refusal that would exclude it from the job.
+@Test(.timeLimit(.minutes(1))) func aRosterSwapBetweenCheckAndCommitIsCheckedAgain() throws {
+  let fleet = try Fleet()
+  let store = InMemoryReplayStore()
+  let before = fleet.worker(try fleet.tieredRoster(), replayStore: store)
+  let after = fleet.worker(try fleet.successor(of: before.roster) { _ in }, replayStore: store)
+  let spec = try fleet.spec()
+  let job = try before.admit(spec)
+  do {
+    try after.commit(job)
+    Issue.record("a job checked under the old roster was committed under the new one")
+  } catch {
+    #expect(error == .object(.checkedByAnotherVerifier))
+    #expect(error.isTransient)
+  }
+  let again = try after.admit(spec)
+  try after.commit(again)
+
+  let target = CancelTarget(jobID: again.jobID, submitter: again.submitter, jobClass: again.schedule.jobClass)
+  let cancel = try fleet.cancel(again.jobID)
+  let obeyed = try before.checkCancel(cancel, for: target)
+  do {
+    try after.commit(obeyed)
+    Issue.record("a cancel checked under the old roster was committed under the new one")
+  } catch {
+    #expect(error == .object(.checkedByAnotherVerifier))
+    #expect(error.isTransient)
+  }
+  try after.commit(try after.checkCancel(cancel, for: target))
+}
+
 @Test(.timeLimit(.minutes(1))) func anotherWorkerCannotCommitWhatThisOneChecked() throws {
   let fleet = try Fleet()
   let roster = try fleet.tieredRoster()
