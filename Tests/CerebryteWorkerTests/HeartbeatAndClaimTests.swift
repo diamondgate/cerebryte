@@ -214,6 +214,7 @@ struct EngineSetup {
   let clock = ManualSleepClock()
   let log = CapturedLog()
   let alerts = CapturedAlerts()
+  let memory = FakeMemoryWatch()
   let capacity = Capacity(memoryBytes: 8 << 30, cpuMillis: 4000, gpus: 1, macosVMSlots: 0)
   /// Nil for the built-in executor on the test's sleep clock.
   let executor: (any TaskExecutor)?
@@ -235,7 +236,8 @@ struct EngineSetup {
     try WorkerEngine(
       WorkerEnvironment(
         identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, capacity: capacity,
-        transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), wallClock: fleet.clock,
+        transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), memory: memory,
+        wallClock: fleet.clock,
         clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,
         logger: log.logger,
         random: { 0.5 }))

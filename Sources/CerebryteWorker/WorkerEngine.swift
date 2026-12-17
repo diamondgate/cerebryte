@@ -14,6 +14,8 @@ public struct WorkerEnvironment: Sendable {
   public let capacity: Capacity
   public let transport: any CoordinatorTransport
   public let executor: any TaskExecutor
+  /// The host's memory pressure and swap, watched while attempts run.
+  public let memory: any MemoryWatch
   /// For signed-object times and roster staleness.
   public let wallClock: any WallClock
   /// For the heartbeat cadence and back-off: never the wall clock, which can step.
@@ -27,7 +29,8 @@ public struct WorkerEnvironment: Sendable {
 
   public init(
     identity: NodeIdentity, trust: FleetTrust, database: Database, capacity: Capacity,
-    transport: any CoordinatorTransport, executor: any TaskExecutor, wallClock: any WallClock,
+    transport: any CoordinatorTransport, executor: any TaskExecutor, memory: any MemoryWatch,
+    wallClock: any WallClock,
     clock: any Clock<Duration>, alertThresholds: WorkerAlertThresholds = .standard,
     limits: WorkerLimits = .standard, alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
     random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) }
@@ -38,6 +41,7 @@ public struct WorkerEnvironment: Sendable {
     self.capacity = capacity
     self.transport = transport
     self.executor = executor
+    self.memory = memory
     self.wallClock = wallClock
     self.clock = clock
     self.alertThresholds = alertThresholds
@@ -76,6 +80,11 @@ public actor WorkerEngine {
   /// When repeated fencing was last raised, in uptime.
   var fencingRaisedAt: Int64?
   private var clockSkewRaised = false
+  /// Memory-pressure events while attempts ran, by level, and the swap in use when last read while they ran:
+  /// until the metrics endpoint exports them as `worker_memory_pressure_events_total{level}` and
+  /// `worker_swap_used_bytes`.
+  private(set) var memoryPressureEvents: [MemoryPressureLevel: Int] = [:]
+  private(set) var swapUsedBytes: Int64?
 
   /// The longest a claim waits for work, whatever the coordinator allows.
   static let claimWaitCeiling: Int64 = 25
@@ -120,6 +129,7 @@ public actor WorkerEngine {
       group.addTask { await self.heartbeatLoop() }
       group.addTask { await self.claimLoop() }
       group.addTask { await self.watchLoop() }
+      group.addTask { await self.watchMemoryPressure() }
     }
     shutdown()
   }
@@ -264,6 +274,25 @@ public actor WorkerEngine {
     }
   }
 
+  /// Logs and counts each memory-pressure event the host signals while attempts run, until cancelled.
+  func watchMemoryPressure() async {
+    for await level in environment.memory.pressureEvents() where isRunningAttempts {
+      memoryPressureEvents[level, default: 0] += 1
+      environment.logger.warning("memory_pressure", metadata: ["level": "\(level.rawValue)"])
+    }
+  }
+
+  /// Reads the swap in use while attempts run, and logs it when any is.
+  private func readSwap() {
+    guard isRunningAttempts, let used = environment.memory.swapUsedBytes() else { return }
+    swapUsedBytes = used
+    guard used > 0 else { return }
+    environment.logger.info("swap_in_use", metadata: ["bytes": "\(used)"])
+  }
+
+  /// Whether any attempt is running in this process.
+  var isRunningAttempts: Bool { !executions.isEmpty }
+
   /// Raises each roster staleness bound newly crossed, applies the roster held to the attempts not yet ended,
   /// prunes results answered long enough ago, and raises an outage once no heartbeat has been accepted for longer
   /// than the configured threshold.
@@ -352,6 +381,7 @@ public actor WorkerEngine {
       if let again, again.request.expiresAt > now {
         (request, listed) = again
       } else {
+        readSwap()
         listed = try listedAttempts()
         request = try requestSigner.sign(
           .heartbeat, body: HeartbeatBody(capacity: environment.capacity, running: listed), under: roster.held
