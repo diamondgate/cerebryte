@@ -29,6 +29,8 @@ public actor JobQueue {
   private let sleeper: any Clock<Duration>
   private let alerts: @Sendable (QueueAlert) -> Void
   private let rejectionCounts = Mutex<[RosterRejectionLabels: Int]>([:])
+  /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
+  private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
   /// lost at restart.
   private let startedAt: Int64
@@ -980,7 +982,7 @@ public actor JobQueue {
             ?? false
         } ?? false
       if !isCopy {
-        if rosters.refusalFollowsSignatures(error, of: encoded, after: head) {
+        if rosters.refusalFollowsSignatures(error, of: encoded, after: head), isFirstRaise(of: object) {
           alerts(.rosterRefused(reason: refusal.reason, source: .publish, claimedVersion: claimed?.version))
         }
         if let claimed, let head, let fork = fork(error, claimed: claimed, encoded: encoded, head: head) {
@@ -992,6 +994,12 @@ public actor JobQueue {
       }
       throw .roster(refusal)
     }
+  }
+
+  /// Whether a refusal of `object` is raised now: not when the same object, by content hash, already was.
+  private nonisolated func isFirstRaise(of object: SignedObject?) -> Bool {
+    guard let object else { return true }
+    return raisedRefusals.withLock { $0.insert(object.contentHash) }
   }
 
   /// Refused roster and checkpoint publications since the queue started, by their labels.
@@ -1073,7 +1081,7 @@ public actor JobQueue {
       if let object, let named, isCopy(error, checkpoint: object.header, naming: named, head: head) {
         throw .checkpoint(error)
       }
-      if rosters.refusalFollowsSignatures(error, of: encoded, checkpointOf: head) {
+      if rosters.refusalFollowsSignatures(error, of: encoded, checkpointOf: head), isFirstRaise(of: object) {
         alerts(.rosterCheckpointRefused(reason: error.reason, source: .publish))
       }
       if let object, let named, let fork = fork(error, checkpoint: object.header, naming: named, head: head) {

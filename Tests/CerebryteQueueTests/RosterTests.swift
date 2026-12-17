@@ -494,6 +494,49 @@ private func signedByDevelopmentKey(
   ).encoded
 }
 
+/// Anyone holding a genuine roster ahead of the coordinator could repeat it: each object is raised once,
+/// every refusal counted. Forks are raised every time.
+@Test(.timeLimit(.minutes(1))) func aRefusedObjectIsRaisedOnce() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 3)
+  try await publish([rosters[0]], to: harness)
+  let checkpoint = try harness.fleet.checkpoint(of: rosters[1])
+  for _ in 0..<5 {
+    await expectRejection(.rosterOutOfOrder(basedOn: 2, current: 1)) {
+      try await harness.queue.publishRoster(rosters[2].encoded)
+    }
+    await expectRejection(.rosterOutOfOrder(basedOn: 2, current: 1)) {
+      try await harness.queue.publishRoster(try mirrored(rosters[2].encoded))
+    }
+    await expectRejection(.checkpoint(.object(.rosterStale))) {
+      try await harness.queue.publishCheckpoint(checkpoint)
+    }
+  }
+  #expect(
+    harness.alerts.all == [
+      .rosterRefused(reason: "not_based_on_current_roster", source: .publish, claimedVersion: 3),
+      .rosterCheckpointRefused(reason: "roster_stale", source: .publish),
+    ])
+  #expect(
+    harness.queue.rosterRejections == [
+      RosterRejectionLabels(objectType: .roster, source: .publish, reason: "not_based_on_current_roster"): 10,
+      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "roster_stale"): 5,
+    ])
+  try await publish([rosters[1]], to: harness)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  for _ in 0..<2 {
+    await expectRejection(.rosterOutOfOrder(basedOn: 1, current: 2)) {
+      try await harness.queue.publishRoster(other.encoded)
+    }
+  }
+  let fork = QueueAlert.rosterForkDetected(
+    version: 2, held: rosters[1].contentHash.lowercaseHex, published: other.contentHash.lowercaseHex)
+  #expect(
+    harness.alerts.all.suffix(3) == [
+      .rosterRefused(reason: "not_based_on_current_roster", source: .publish, claimedVersion: 2), fork, fork,
+    ])
+}
+
 /// A refusal after the signatures verified means a key the roster names signed it: raised, and counted.
 @Test(.timeLimit(.minutes(1))) func refusalsAfterTheSignaturesVerifyAreRaised() async throws {
   let harness = try Harness(trust: .production, published: false)
