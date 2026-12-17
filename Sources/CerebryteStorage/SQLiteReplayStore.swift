@@ -100,6 +100,26 @@ public struct ReplayHold: Equatable, Sendable {
     self.uniqueID = uniqueID
     self.retainUntil = retainUntil
   }
+
+  /// The encoded signer and unique id a hold keeps spent.
+  struct Key: Hashable {
+    let signer: Data
+    let uniqueID: Data
+
+    init(_ header: SignedObjectHeader) {
+      signer = header.signer.wireEncoding
+      uniqueID = header.uniqueID.data
+    }
+  }
+
+  var key: Key { Key(signer: signer, uniqueID: uniqueID) }
+}
+
+extension ReplayHold.Key {
+  init(signer: Data, uniqueID: Data) {
+    self.signer = signer
+    self.uniqueID = uniqueID
+  }
 }
 
 /// Unix seconds rounded up. NaN reads as the earliest time; values outside Int64 saturate.

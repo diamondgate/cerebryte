@@ -292,6 +292,25 @@ public struct RosterStore: Sendable {
     return RosterCarry(versions: carried, checkpointCarried: checkpointCarried, stopped: stopped)
   }
 
+  /// The replay keys of `live`'s rosters and checkpoint that the restored database does not hold, byte for
+  /// byte, once carried: a restore must not keep them spent, or the genuine objects could not be published
+  /// again for as long as their records last. The chain rule alone refuses a roster already held or out of
+  /// order, and a checkpoint of a roster not held. Inside the restore's transaction, after the carry.
+  static func uncarriedReplayKeys(
+    of live: CarriableRosters, in connection: Connection
+  ) throws -> Set<ReplayHold.Key> {
+    var keys: Set<ReplayHold.Key> = []
+    for row in live.rosters where try !stores(row.object, in: connection) {
+      if let header = try? SignedObject(parsing: row.object).header { keys.insert(ReplayHold.Key(header)) }
+    }
+    if let stored = live.checkpoint, try storedCheckpoint(in: connection)?.object != stored.object,
+      let header = try? SignedObject(parsing: stored.object).header
+    {
+      keys.insert(ReplayHold.Key(header))
+    }
+    return keys
+  }
+
   // MARK: Rows
 
   /// Re-verifies `rows` in order as successors of `head`, checking each row's columns against its bytes.

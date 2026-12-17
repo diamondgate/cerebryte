@@ -230,6 +230,8 @@ private struct RosterRestore {
   let fleet: Fleet
   let directory: TemporaryDirectory
   let rosters: [VerifiedRoster]
+  /// The checkpoint of the newest roster, adopted after the snapshot.
+  let checkpoint: Data
   let snapshot: String
 
   init(trust: Fleet.Trust = .development, newer: UInt64 = 1) throws {
@@ -253,7 +255,9 @@ private struct RosterRestore {
     }
     fleet.clock.advance(by: 1)
     held = store.adopt(sequence: chain.dropFirst(2).map(\.encoded), onto: held).held
-    _ = try store.adoptCheckpoint(try fleet.checkpoint(of: chain[chain.count - 1]), onto: try #require(held))
+    let checkpoint = try fleet.checkpoint(of: chain[chain.count - 1])
+    _ = try store.adoptCheckpoint(checkpoint, onto: try #require(held))
+    self.checkpoint = checkpoint
     self.fleet = fleet
     self.directory = directory
     rosters = chain
@@ -309,6 +313,28 @@ private struct RosterRestore {
   let loaded = try restore.load()
   #expect(loaded.held?.head.rosterVersion == 2)
   #expect(loaded.held?.checkpoint?.rosterVersion == 2)
+}
+
+/// The recovery operations.md gives for a chain that fails at start: restore a snapshot, then publish the
+/// genuine rosters from where carrying stopped. Nothing the restore did not carry stays spent.
+@Test(.timeLimit(.minutes(1))) func theRostersARestoreDidNotCarryCanBePublishedAgain() throws {
+  let restore = try RosterRestore(newer: 2)
+  var tampered = restore.rosters[2].encoded
+  tampered[tampered.count - 10] ^= 0x01
+  try restore.tamper(version: 3, object: tampered)
+  #expect(try restore.restore()?.stopped?.version == 3)
+  let database = try StateDatabase.open(
+    CoordinatorDatabase.kind, in: restore.directory.path, at: restore.fleet.clock.unixSeconds)
+  let store = RosterStore(database: database, trust: restore.fleet.fleetTrust, clock: restore.fleet.clock)
+  var held = try #require(try store.load().held)
+  #expect(held.head.rosterVersion == 2)
+  for roster in restore.rosters.dropFirst(2) {
+    let adoption = try store.adopt(roster.encoded, onto: held)
+    #expect(adoption.adopted)
+    held = try #require(adoption.held)
+  }
+  held = try store.adoptCheckpoint(restore.checkpoint, onto: held)
+  #expect(held.checkpoint?.rosterVersion == 4)
 }
 
 @Test(.timeLimit(.minutes(1))) func aRestoreReverifiesTheSnapshotsOwnChain() throws {

@@ -56,7 +56,8 @@ public enum Snapshots {
   /// stopped (its lock is checked). The current database is saved as a `pre-restore` snapshot first.
   ///
   /// The restored database keeps the current one's replay records, and, for a kind that carries rosters,
-  /// its newer rosters and checkpoint, re-verified against `trust`. If either cannot be carried, the current
+  /// its newer rosters and checkpoint, re-verified against `trust`; the replay records of rosters and a
+  /// checkpoint not carried are not kept, so the genuine objects can be published again. If either cannot be carried, the current
   /// database is put back and the restore fails.
   public static func restore(
     _ kind: DatabaseKind, in stateDirectory: String, snapshot name: String?, at now: Int64,
@@ -96,10 +97,12 @@ public enum Snapshots {
     do {
       carried = try StateDatabase.mapped {
         try live.transaction {
-          try SQLiteReplayStore.hold(holds, in: live)
-          return try rosterTrust.flatMap { trust in
+          let carry = try rosterTrust.flatMap { trust in
             try rosters.map { try RosterStore.carry($0, into: live, trust: trust, at: now) }
           }
+          let uncarried = try rosters.map { try RosterStore.uncarriedReplayKeys(of: $0, in: live) } ?? []
+          try SQLiteReplayStore.hold(holds.filter { !uncarried.contains($0.key) }, in: live)
+          return carry
         }
       }
     } catch {
