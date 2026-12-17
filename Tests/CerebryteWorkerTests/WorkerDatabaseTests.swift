@@ -116,7 +116,6 @@ import Testing
 private let allowedMoves: Set<String> = [
   "admitted start_requested", "admitted dropped",
   "start_requested told_started", "start_requested dropped", "start_requested refusing",
-  "start_requested fenced",
   "told_started executing", "told_started finished", "told_started fenced",
   "executing finished", "executing fenced",
   "finished reported", "refusing reported",

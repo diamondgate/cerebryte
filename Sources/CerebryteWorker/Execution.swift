@@ -25,12 +25,21 @@ extension WorkerEngine {
   /// signed result. A run stopped by the worker's own shutdown records nothing: after a restart it is an
   /// interrupted run.
   private func execute(_ reference: AttemptReference) async {
-    defer { executions[reference] = nil }
+    defer {
+      executions[reference] = nil
+      stopRequests[reference] = nil
+    }
     do {
       guard let attempt = try environment.database.withConnection({ try $0.attempt(reference) }),
-        attempt.phase == .toldStarted,
-        try transition(reference, from: .toldStarted, to: .executing, (.executing, "told_started"))
+        attempt.phase == .toldStarted
       else { return }
+      if let request = stopRequests[reference] ?? standingStop(for: attempt) {
+        try end(reference, from: .toldStarted, request)
+        return
+      }
+      guard try transition(reference, from: .toldStarted, to: .executing, (.executing, "told_started")) else {
+        return
+      }
       let ending: RunEnding
       if let task = Self.task(of: attempt.spec) {
         ending = await Self.run(
@@ -46,7 +55,8 @@ extension WorkerEngine {
       case .failed:
         try finish(reference, .infrastructureFailure, exitCode: nil, reason: "executor_failed")
       case .cancelled:
-        return
+        // Stopped by the worker, or by its own shutdown, which records nothing.
+        if let request = stopRequests[reference] { try end(reference, from: .executing, request) }
       }
     } catch {
       environment.logger.error(
@@ -94,8 +104,20 @@ extension WorkerEngine {
     }
   }
 
+  /// What the roster held says of a run about to begin: none for a node or submitter not active.
+  private func standingStop(for attempt: WorkerAttempt) -> StopRequest? {
+    guard heldRoster != nil else { return nil }
+    if standing == .notActive { return .nodeNotActive }
+    if !isActive(attempt.submitter, at: currentTime) { return .cancelled(reason: "submitter_not_active") }
+    return nil
+  }
+
   /// Records how the attempt ended and queues its signed result, in one transaction.
-  func finish(_ reference: AttemptReference, _ outcome: Outcome, exitCode: Int64?, reason: String?) throws {
+  func finish(
+    _ reference: AttemptReference, from phase: AttemptPhase = .executing, _ outcome: Outcome,
+    exitCode: Int64?,
+    reason: String?
+  ) throws {
     let now = currentTime
     let result = try requestSigner.sign(
       .attemptResult,
@@ -105,7 +127,7 @@ extension WorkerEngine {
       under: heldRoster)
     try environment.database.withConnection { connection in
       try connection.transaction {
-        guard try connection.move(reference, from: .executing, to: .finished, at: now) else { return }
+        guard try connection.move(reference, from: phase, to: .finished, at: now) else { return }
         try connection.appendEvent(
           at: now, .finished, reference: reference, reason: reason ?? outcome.rawValue)
         _ = try connection.enqueue(

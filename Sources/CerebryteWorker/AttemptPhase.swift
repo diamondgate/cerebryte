@@ -21,7 +21,7 @@ public enum AttemptPhase: String, Sendable, CaseIterable {
   /// The moves an attempt may make; every other is refused.
   private static let moves: [AttemptPhase: Set<AttemptPhase>] = [
     .admitted: [.startRequested, .dropped],
-    .startRequested: [.toldStarted, .dropped, .refusing, .fenced],
+    .startRequested: [.toldStarted, .dropped, .refusing],
     .toldStarted: [.executing, .finished, .fenced],
     .executing: [.finished, .fenced],
     .finished: [.reported],

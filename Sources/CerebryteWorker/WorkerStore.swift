@@ -80,6 +80,11 @@ enum WorkerEventKind: String, Sendable {
   case finished
   /// The coordinator answered the attempt's result.
   case reported
+  /// Stopped on the coordinator's word, for a newer attempt or another node.
+  case fenced
+  case cancelObeyed = "cancel_obeyed"
+  /// A relayed cancel that failed verification: the run goes on.
+  case cancelRefused = "cancel_refused"
   /// An object accepted under the development roster or key: recorded every time.
   case developmentKeyAccepted = "development_key_accepted"
 }
@@ -93,7 +98,7 @@ private func decoded<Value: RawRepresentable>(_ raw: String) throws -> Value whe
 }
 
 /// A job id as stored: the 32 bytes its lowercase hex names; nil when it names none.
-private func storedJobID(_ jobID: String) -> Data? { Data(lowercaseHex: jobID, count: 32) }
+func storedJobID(_ jobID: String) -> Data? { Data(lowercaseHex: jobID, count: 32) }
 
 extension Connection {
   // MARK: Attempts
@@ -180,7 +185,7 @@ extension Connection {
     } ?? Resources(memoryBytes: 0, cpuMillis: 0, gpus: 0, macosVMSlots: 0)
   }
 
-  private static func workerAttempt(_ row: Row) throws -> WorkerAttempt {
+  static func workerAttempt(_ row: Row) throws -> WorkerAttempt {
     WorkerAttempt(
       reference: AttemptReference(jobID: try row.blob(0).lowercaseHex, attempt: try row.integer(1)),
       spec: try row.blob(2), submitter: try row.text(3), jobClass: try row.text(4),
@@ -282,5 +287,27 @@ extension Connection {
       ORDER BY admitted_at, job_id, attempt
       """
     ) { AttemptReference(jobID: try $0.blob(0).lowercaseHex, attempt: try $0.integer(1)) }
+  }
+}
+
+extension Connection {
+  /// The attempts not yet ended that this worker still acts on: admitted, asked to start, told started or running.
+  func liveAttempts() throws -> [WorkerAttempt] {
+    try rows(
+      """
+      SELECT job_id, attempt, spec, submitter, job_class, retry_safety, max_runtime_seconds, spec_expires_at,
+        memory_bytes, cpu_millis, gpus, macos_vm_slots, phase, admitted_at, offer_expires_at, told_started_at,
+        executing_at, ended_at, cancel_hash
+      FROM attempts WHERE phase IN ('admitted', 'start_requested', 'told_started', 'executing')
+      ORDER BY admitted_at, job_id, attempt
+      """, [], Self.workerAttempt)
+  }
+
+  /// Keeps the content hash of the cancel obeyed for this attempt, and for no other.
+  func keepCancel(_ contentHash: Data, for reference: AttemptReference) throws {
+    guard let id = storedJobID(reference.jobID) else { throw CorruptRow() }
+    try run(
+      "UPDATE attempts SET cancel_hash = ?3 WHERE job_id = ?1 AND attempt = ?2 AND cancel_hash IS NULL",
+      .blob(id), .integer(reference.attempt), .blob(contentHash))
   }
 }

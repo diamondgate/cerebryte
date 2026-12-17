@@ -122,10 +122,13 @@ struct WorkerRoster {
       return .notInRoster
     }
     guard listed.identityKey.publicKey == identity.publicKey.rawRepresentation else { return .keyMismatch }
-    guard let entry = head.entry(for: .rosterKey(identity.nodeID)), entry.isActive,
-      entry.expiresAt.map({ now <= $0 }) ?? true
-    else { return .notActive }
-    return .active
+    return isActive(identity.nodeID, at: now) ? .active : .notActive
+  }
+
+  /// Whether the roster held lists `id` active and unexpired at `now`; false with no roster.
+  func isActive(_ id: String, at now: Int64) -> Bool {
+    guard let entry = held?.head.entry(for: .rosterKey(id)), entry.isActive else { return false }
+    return entry.expiresAt.map { now <= $0 } ?? true
   }
 
   /// Whether the worker may claim work: it stands active in a roster a checkpoint named within 24 hours.

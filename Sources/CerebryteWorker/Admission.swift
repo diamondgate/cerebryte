@@ -122,7 +122,7 @@ extension WorkerEngine {
             return .duplicate
           }
           if let refusal = try localRefusal(of: job, under: held, in: connection, at: now) {
-            try queueRefusal(of: offer, reason: refusal.rawValue, in: connection, at: now)
+            try queueRefusal(of: offer.reference, reason: refusal.rawValue, in: connection, at: now)
             return .refused(refusal.rawValue)
           }
           do throws(WorkerRefusal) {
@@ -134,7 +134,7 @@ extension WorkerEngine {
             case .retryStore: throw RecordRollback(outcome: .retryStore)
             case .checkAgain, .fetchRoster: throw RecordRollback(outcome: .checkAgain)
             case nil:
-              try queueRefusal(of: offer, reason: error.reason, in: connection, at: now)
+              try queueRefusal(of: offer.reference, reason: error.reason, in: connection, at: now)
               return .refused(error.reason)
             }
           }
@@ -188,7 +188,7 @@ extension WorkerEngine {
         if try connection.attempt(offer.reference) != nil || connection.hasResult(for: offer.reference) {
           return false
         }
-        try queueRefusal(of: offer, reason: reason, in: connection, at: now)
+        try queueRefusal(of: offer.reference, reason: reason, in: connection, at: now)
         return true
       }
     }
@@ -205,18 +205,18 @@ extension WorkerEngine {
 
   /// Records the refusal and, for an offer that names an attempt, queues the signed `refused` result under the job
   /// id as offered. An attempt below 1 names none, so nothing could be reported for it.
-  private func queueRefusal(
-    of offer: Offer, reason: String, in connection: Connection, at now: Int64
+  func queueRefusal(
+    of reference: AttemptReference, reason: String, in connection: Connection, at now: Int64
   ) throws {
-    try connection.appendEvent(at: now, .refused, reference: offer.reference, reason: reason)
-    guard offer.attempt >= 1 else { return }
+    try connection.appendEvent(at: now, .refused, reference: reference, reason: reason)
+    guard reference.attempt >= 1 else { return }
     let result = try requestSigner.sign(
       .attemptResult,
-      body: ResultBody(jobID: offer.jobID, attempt: offer.attempt, outcome: .refused, reason: reason),
+      body: ResultBody(jobID: reference.jobID, attempt: reference.attempt, outcome: .refused, reason: reason),
       under: heldRoster)
     _ = try connection.enqueue(
       OutboxEntry(
-        reference: offer.reference, outcome: .refused, exitCode: nil, reason: reason, object: result.encoded,
+        reference: reference, outcome: .refused, exitCode: nil, reason: reason, object: result.encoded,
         queuedAt: now))
   }
 

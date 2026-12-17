@@ -14,6 +14,9 @@ public enum WorkerAlert: Equatable, Sendable {
   /// The roster lists this node under another key than the one pinned at init: the worker claims nothing under
   /// it.
   case identityKeyMismatch(rosterVersion: UInt64)
+  /// A cancel relayed for a running attempt failed verification, so the attempt runs on. Raised once per cancel
+  /// and attempt.
+  case cancelRefused(jobID: String, attempt: Int64, reason: String)
 }
 
 /// Where the worker took a roster or checkpoint from.

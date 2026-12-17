@@ -56,6 +56,10 @@ public actor WorkerEngine {
   private(set) var resent: [ResendLabels: Int] = [:]
   /// The attempts running in this process.
   var executions: [AttemptReference: Task<Void, Never>] = [:]
+  /// Why a run in this process is being stopped.
+  var stopRequests: [AttemptReference: StopRequest] = [:]
+  /// Cancels not obeyed that were already raised.
+  var refusedCancels: Set<CancelKey> = []
   var deliveryTask: Task<Void, Never>?
   var deliveryRequested = false
 
@@ -136,30 +140,39 @@ public actor WorkerEngine {
   /// the same bytes again. A worker still behind the coordinator's roster after a reply, or one that caught up from
   /// an authenticated refusal, heartbeats again at once.
   func heartbeat() async throws {
+    try await exchangeHeartbeats()
+    try enforceStanding()
+  }
+
+  private func exchangeHeartbeats() async throws {
     var backoff = Backoff()
-    var again: SignedRequest?
+    var again: (request: SignedRequest, listed: [AttemptReference])?
     while true {
       try Task.checkCancellation()
       let request: SignedRequest
-      if let again, again.expiresAt > now {
-        request = again
+      let listed: [AttemptReference]
+      if let again, again.request.expiresAt > now {
+        (request, listed) = again
       } else {
+        listed = try listedAttempts()
         request = try requestSigner.sign(
-          .heartbeat, body: HeartbeatBody(capacity: environment.capacity, running: try listedAttempts()),
-          under: roster.held)
+          .heartbeat, body: HeartbeatBody(capacity: environment.capacity, running: listed), under: roster.held
+        )
       }
       again = nil
       switch await environment.transport.send(.heartbeat(request.encoded)) {
       case .heartbeat(let reply):
         maximumClaimWait = reply.maximumClaimWaitSeconds
+        // Rosters first, so the answers are judged under the newest roster.
         let moved = roster.receive(reply.rosters)
+        try await settle(reply.attempts, listed: Set(listed))
         guard moved, (roster.held?.head.rosterVersion ?? 0) < reply.rosters.rosterVersion else { return }
         backoff = Backoff()
       case .refused(let problem):
         let moved = problem.rosters.map { roster.receive($0) } ?? false
         if problem.isRosterChanged {
           countResend(of: .heartbeat)
-          again = request
+          again = (request, listed)
         }
         if problem.isRetryable {
           try await environment.clock.sleep(
@@ -223,6 +236,10 @@ public actor WorkerEngine {
   var currentVerifier: WorkerVerifier? { roster.verifier }
 
   var currentTime: Int64 { now }
+
+  var standing: NodeStanding { roster.standing(at: now) }
+
+  func isActive(_ id: String, at time: Int64) -> Bool { roster.isActive(id, at: time) }
 
   private var now: Int64 { wholeSeconds(environment.wallClock.now()) }
 
