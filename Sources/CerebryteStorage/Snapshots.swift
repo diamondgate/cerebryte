@@ -1,10 +1,11 @@
 import CSQLite
+import CerebryteProtocol
 import Foundation
 
 /// Whole-database snapshots in `<state directory>/snapshots`, owner-only like the database.
 ///
 /// Migrations only go forward. Rolling an engine back means restoring the snapshot taken before the
-/// migration: `StateDatabase.open` takes one automatically, and ``restore(_:in:snapshot:at:busyTimeoutMilliseconds:)``
+/// migration: `StateDatabase.open` takes one automatically, and ``restore(_:in:snapshot:at:trust:busyTimeoutMilliseconds:)``
 /// puts one back, first saving the current state as another snapshot.
 public enum Snapshots {
   public static let directoryName = "snapshots"
@@ -53,10 +54,22 @@ public enum Snapshots {
 
   /// Replaces `kind`'s database with a snapshot: the named one, or the newest. The coordinator must be
   /// stopped (its lock is checked). The current database is saved as a `pre-restore` snapshot first.
+  ///
+  /// The restored database keeps the current one's replay records, and, for a kind that carries rosters,
+  /// its newer rosters and checkpoint, re-verified against `trust`; the replay records of rosters and a
+  /// checkpoint not carried are not kept, so the genuine objects can be published again. If either cannot be carried, the current
+  /// database is put back and the restore fails.
   public static func restore(
     _ kind: DatabaseKind, in stateDirectory: String, snapshot name: String?, at now: Int64,
-    busyTimeoutMilliseconds: Int32 = StateDatabase.defaultBusyTimeoutMilliseconds
-  ) throws(StorageError) -> (restored: String, savedCurrentAs: String) {
+    trust: FleetTrust? = nil, busyTimeoutMilliseconds: Int32 = StateDatabase.defaultBusyTimeoutMilliseconds
+  ) throws(StorageError) -> (restored: String, savedCurrentAs: String, rosters: RosterCarry?) {
+    let rosterTrust: FleetTrust?
+    if kind.carriesRosters {
+      guard let trust else { throw .fleetTrustRequired }
+      rosterTrust = trust
+    } else {
+      rosterTrust = nil
+    }
     // The live database first: its lock tells whether the coordinator is still running.
     let (live, registration) = try StateDatabase.openConnection(
       kind, in: stateDirectory, busyTimeoutMilliseconds: busyTimeoutMilliseconds)
@@ -76,9 +89,22 @@ public enum Snapshots {
       .checkingIdentity(of: kind, mayStamp: false)
     let saved = try take(of: live, kind: kind, in: stateDirectory, label: "pre-restore", at: now)
     let holds = try StateDatabase.mapped { try kind.replayHolds?(live, now) ?? [] }
+    let rosters = try StateDatabase.mapped {
+      rosterTrust == nil ? nil : try RosterStore.carriable(from: live)
+    }
     try StateDatabase.mapped { try copy(from: source, to: live) }
+    let carried: RosterCarry?
     do {
-      try StateDatabase.mapped { try live.transaction { try SQLiteReplayStore.hold(holds, in: live) } }
+      carried = try StateDatabase.mapped {
+        try live.transaction {
+          let carry = try rosterTrust.flatMap { trust in
+            try rosters.map { try RosterStore.carry($0, into: live, trust: trust, at: now) }
+          }
+          let uncarried = try rosters.map { try RosterStore.uncarriedReplayKeys(of: $0, in: live) } ?? []
+          try SQLiteReplayStore.hold(holds.filter { !uncarried.contains($0.key) }, in: live)
+          return carry
+        }
+      }
     } catch {
       // Never leave the restored state without its replay records: put the current state back.
       do {
@@ -90,7 +116,7 @@ public enum Snapshots {
       }
       throw error
     }
-    return (chosen, saved)
+    return (chosen, saved, carried)
   }
 
   /// SQLite's online backup: replaces every page of `destination`, in one step, under its lock.

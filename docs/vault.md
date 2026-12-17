@@ -91,6 +91,7 @@ Every token minted in a window is logged against the touch that opened it. Provi
 - Lease-grant records do not wait by default. Workers hold signed receipts that are replayed after a switchover. An operator setting makes them wait, with the warning that a standby outage then blocks secret-bearing jobs.
 - Every promotion starts a new epoch. Nodes refuse leases from older epochs. Signed requests carry a reserved epoch field.
 - The journal also records the minimum engine version and minimum crypto suite. Retention is indefinite by default.
+- The primary signs a roster checkpoint with its identity key every 5 minutes and with every roster, and publishes both to the coordinator ([roster.md](spec/roster.md#checkpoints)). A standby never does.
 - An append-only, hash-chained audit log records lease grants (names and metadata, never values).
 
 ## Recovery key and break-glass

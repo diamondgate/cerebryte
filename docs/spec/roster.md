@@ -1,6 +1,6 @@
 # Roster document
 
-Status: implemented in `CerebryteProtocol` (`RosterDocument`, `RosterVerifier`), with test vectors in [`spec/vectors/roster.json`](../../spec/vectors/roster.json). How grants are evaluated is specified in [grants.md](grants.md); how the coordinator tunes the queue within the scheduling bounds, in [job-queue.md](job-queue.md#tunable-values). How a node persists its current roster and catches up after a restart is not yet specified.
+Status: implemented in `CerebryteProtocol` (`RosterDocument`, `RosterVerifier`, `RosterCheckpointVerifier`), with test vectors in [`spec/vectors/roster.json`](../../spec/vectors/roster.json), [`spec/vectors/roster-chain.json`](../../spec/vectors/roster-chain.json) and [`spec/vectors/roster-checkpoint.json`](../../spec/vectors/roster-checkpoint.json). The roster chain and its newest checkpoint are stored by `CerebryteStorage` (`RosterStore`); the coordinator stores them, accepts them over its API and delivers them with heartbeat replies ([job-queue.md](job-queue.md#rosters)). Workers do not yet store or act on rosters. How grants are evaluated is specified in [grants.md](grants.md); how the coordinator tunes the queue within the scheduling bounds, in [job-queue.md](job-queue.md#tunable-values).
 
 The roster is the JSON body of a signed object of type `roster` ([signed-object.md](signed-object.md#rosters)). Verifiers parse the exact bytes they verified and never re-encode them.
 
@@ -13,7 +13,7 @@ When a body breaks more than one rule, the verifier reports one reason, by this 
 1. The byte scan (encoding, grammar, nesting depth, duplicate or non-ASCII member names, non-integer numbers) reports the first problem in document order.
 2. Decoding into the roster model: `malformed_body`.
 3. `unknown_field`, then `integer_out_of_range`.
-4. Agreement with the header (`header_mismatch`), then the chain (`epoch_regressed`, `version_not_increasing`, `chain_broken`) or, for a first roster, `invalid_genesis`, `anchor_mismatch` and `anchor_not_active`.
+4. Agreement with the header (`header_mismatch`), then the chain (`epoch_regressed`, `version_not_increasing`, `chain_broken`, `issued_before_predecessor`) or, for a first roster, `invalid_genesis`, `anchor_mismatch` and `anchor_not_active`.
 5. Structural checks: `unsupported_minimum_suite`; names (`invalid_name`, `duplicate_name`) for the minimum engine version, tiers, roles, identities, release keys and `vault_nodes`; `invalid_vault_node`; roles and their grants (each grant: its permission name, then its scope, then `scope_not_allowed`, then `condition_not_allowed`); then each identity in document order (names and labels; `invalid_capacity_caps` for caps on an identity that is not a node, `missing_capacity_caps`, then `invalid_capacity_caps` for caps out of range; then each binding: `unknown_role`, its scope, `scope_not_allowed`, console-only permissions, node-only permissions; then keys); release and recovery keys; `invalid_scheduling_bounds`; and finally liveness (`no_active_vault_node`, then `no_active_console`). A scope is checked in this order: `empty_scope_list`, `invalid_pattern`, `unknown_tier`, `invalid_scope`.
 
 Checks on the signed object itself, and `not_based_on_current_roster` and `signers_not_authorized`, come before all of these ([signed-object.md](signed-object.md#rosters)). Unknown fields are refused, because an engine that ignored a newer roster's field could apply looser rules than the roster intends. Optional fields are omitted when absent, never `null`.
@@ -40,7 +40,7 @@ Binary values (public keys, hashes) are standard base64. Public keys are RFC 100
 
 Every public key in the roster (identity, presence, release and recovery keys) must be well formed and appear only once.
 
-Every roster must be replaceable: it must leave at least one active vault node in `vault_nodes` (`no_active_vault_node`) and at least one active `console` identity with a presence key (`no_active_console`). Active means `status` is `active` and `expires`, if set, is not before the verification time. This applies to development rosters too, so a development fleet's rosters behave like production ones.
+Every roster must be replaceable: it must leave at least one active vault node in `vault_nodes` (`no_active_vault_node`) and at least one active `console` identity with a presence key (`no_active_console`). Active means `status` is `active` and `expires`, if set, is not before the roster's `issued_at` ([below](#acceptance-and-catch-up)). This applies to development rosters too, so a development fleet's rosters behave like production ones.
 
 ## Tiers, roles and grants
 
@@ -69,7 +69,7 @@ A **key record** is `{"public_key": base64, "protection": {"mldsa": "hardware" o
 
 **Caps** are `{"memory_bytes": integer, "cpu_millis": integer, "gpus"?: 0 or 1, "macos_vm_slots"?: 0 to 2}`: absolute values. `memory_bytes` and `cpu_millis` are required (`missing_capacity_caps`); an absent `gpus` or `macos_vm_slots` leaves that dimension uncapped. Caps beyond what any node can have are refused (`invalid_capacity_caps`).
 
-A role holding a console-only permission may only be bound to an identity of kind `console`. The verifier takes the set of console-only permission names as configuration until the catalogue lists the console permissions. A role holding a node-only permission (`node.jobs.run`, `node.heartbeat`, `node.results.report`) may only be bound to an identity of kind `node` (`node_only_permission_bound_to_non_node`).
+A role holding a console-only permission may only be bound to an identity of kind `console`. The verifier takes the set of console-only permission names as configuration; nodes and the coordinator configure it from the [catalogue](grants.md#catalogue): the permissions whose floor is the `console` condition, none yet. A role holding a node-only permission (`node.jobs.run`, `node.heartbeat`, `node.results.report`) may only be bound to an identity of kind `node` (`node_only_permission_bound_to_non_node`).
 
 ## Scheduling bounds
 
@@ -94,4 +94,112 @@ A production node accepts its first roster against an anchor it learns at enroll
 
 The first roster must be signed by exactly those keys (vault node identity signature, console presence signature), must list both identities with those keys, the vault node as a `node` and the console as a `console`, and must name the vault node in `vault_nodes`. Both must be active (`anchor_not_active`). After that, signers come only from the current roster.
 
-The 12-word enrollment fingerprint covers both the vault key and the console presence key. The console presence key reaches the node in an enrollment response signed by the vault key. Enrollment is not yet implemented ([protocol.md](../protocol.md#enrollment)); until it is, the caller builds the anchor.
+The 12-word enrollment fingerprint covers both the vault key and the console presence key. The console presence key reaches the node in an enrollment response signed by the vault key. Enrollment is not yet implemented ([protocol.md](../protocol.md#enrollment)).
+
+### The fleet trust file
+
+A node keeps its trust in `fleet-trust.json` in its state directory: the fleet id and either the genesis anchor or, for a development fleet, the development public key. It holds public keys only. It must be owned by the node's user with no group or other permissions and no symbolic links in its path, like the state directory itself, and is at most 64 KiB of strict I-JSON (the rules at the top of this page). Unknown members are refused.
+
+```json
+{"fleet_id": "<uuid>", "mode": "production",
+ "genesis_anchor": {"vault_node": "<id>", "vault_node_key": "<base64>",
+                    "console": "<id>", "console_presence_key": "<base64>"}}
+```
+
+```json
+{"fleet_id": "<uuid>", "mode": "development", "development_key": "<base64 public key>"}
+```
+
+Enrollment will write it; until then `cerebryte-dev fleet init` writes a development one ([getting-started.md](../getting-started.md#run-the-coordinator)). A node never replaces it itself. The coordinator refuses to start without it.
+
+## Acceptance and catch-up
+
+A roster is accepted for its place in the chain, never for its age. How current a node's roster is, is measured separately, by [checkpoints](#checkpoints). So a node that was offline for days accepts every roster it missed, in order, however long ago each expired:
+
+| Check | Applied to a roster |
+|---|---|
+| Signatures, structure, fleet, audience (`fleet`), `stale_epoch`, `lifetime_too_long` | As for every signed object |
+| `not_yet_valid` | Yes: a future-dated roster is refused |
+| `expired` | **No.** The expiry only bounds how long its replay record is kept |
+| Replay | Yes: a roster presented again is `replayed` while its record is held; after that the chain refuses it (`not_based_on_current_roster`, `version_not_increasing`) |
+| Signer standing (`signer_not_active`, `signer_expired`) | Status from the current roster; expiry compared with the new roster's `issued_at` |
+| Liveness (`no_active_vault_node`, `no_active_console`) and `anchor_not_active` | Evaluated at the roster's `issued_at` |
+| Header, chain, genesis, anchor and every structural check | Unchanged |
+| Issued-at | Not more than 120 seconds before the current roster's `issued_at` (`issued_before_predecessor`) |
+
+A node only ever moves forward: the version strictly increases and `previous_hash` must equal the current roster's content hash. Every accepted roster carries the signatures its predecessor demands, a vault node's identity key with a console's presence key, so nobody else can produce a successor. What a coordinator or relay withholding rosters can do is keep a node on an old one; the staleness bounds exist for that.
+
+Rosters arrive one version at a time. A roster whose header names an older roster version than the node holds is `not_based_on_current_roster`; one whose header names a version the node does not hold yet is `roster_stale`, so the missing versions must be sent first. The coordinator answers a roster published ahead of a missing version with HTTP 409 `not_based_on_current_roster`, since the publisher holds the versions it skipped.
+
+**Residual.** Signer expiry is judged at `issued_at`, and a successor may be dated no earlier than 120 seconds before the current roster. So a vault node key used after it expired can still sign a backdated successor until a roster issued more than 120 seconds after that expiry is current; from then on it can sign nothing. It also needs a console presence signature, and a console presence key in an attacker's hands is total compromise under any rule.
+
+## Persistence and catch-up
+
+A node stores every roster it accepts, as its exact signed bytes, in version order, for the life of its state database, beside the replay records. The row and the replay record are written in one transaction, and the node acts on a roster only once it is stored. Stored rows are append-only and each must chain on the one before.
+
+At every start, the node re-verifies its stored chain from version 1 against its trust file, by the rules above, except that the replay store is neither consulted nor written (every stored roster is in it) and `not_yet_valid` is not applied (a clock stepped back must not stop the node). Each row's version, content hash, previous hash, epoch and `issued_at` must equal what its bytes say. The highest epoch seen is the newest roster's epoch. A chain that fails stops the node from starting, naming the version and the reason.
+
+| Tampering | Found by | Result |
+|---|---|---|
+| Any byte of a stored roster | Signature or body digest | Start refused |
+| A column that disagrees with its roster | Column check | Start refused |
+| A row removed or reordered in the middle | Chain | Start refused |
+| Genesis replaced, or the trust file changed after the first roster | Anchor or development key | Start refused |
+| Checkpoint bytes | Signature | Checkpoint dropped and an alert raised; the node is then stale |
+| The newest rows removed | Not detectable from the chain | The node runs on the older roster. Its checkpoint names the removed roster, so it no longer counts, and the node goes stale within the bounds |
+
+The coordinator delivers rosters with every heartbeat reply, so a node catches up from wherever it stopped:
+
+```mermaid
+%%{init: {"sequence": {"diagramMarginX": 160}}}%%
+sequenceDiagram
+  participant V as Vault
+  participant C as Coordinator
+  participant N as Node
+  V->>C: PUT /roster (console-approved)
+  C->>C: verify, store
+  V->>C: PUT /roster/checkpoint
+  C->>C: verify, store
+  N->>C: heartbeat, signed<br/>under the node's version
+  C-->>N: newer rosters, oldest first,<br/>and the newest checkpoint
+  N->>N: verify each roster, store,<br/>then the checkpoint
+```
+
+| Situation | What happens |
+|---|---|
+| Offline for any length of time | The next heartbeat reply carries every newer roster, whatever its age, then the checkpoint for the newest. The node takes new work again once it holds both |
+| The coordinator is behind too | The node is as current as the coordinator; both stay stale until the vault publishes |
+| A version missing from a reply | `roster_stale` for the roster after the gap. The node keeps what it adopted before it and tries again with its next heartbeat |
+| Another roster at a version the node holds (a fork) | `version_not_increasing`, `chain_broken`, or `not_based_on_current_roster` or `replayed` (a reused unique id) when signed by a vault node and a console, with an alert; likewise a vault-signed checkpoint naming it. The node cannot continue on that chain and must be enrolled again |
+| The coordinator's store lost | The coordinator starts with no roster (`roster_unavailable`) until the vault publishes again from version 1 |
+| The node's own store lost | As a new node: the chain from version 1, against its trust file |
+
+A suspended or revoked node learns so from the refusal of its own heartbeat, which carries the roster that changed it ([job-queue.md](job-queue.md#rosters)).
+
+## Checkpoints
+
+A checkpoint is a signed object of type `roster-checkpoint` saying "at `issued_at`, the vault holds this roster as current". A roster takes a console touch to change; a checkpoint is signed unattended, so the vault can keep every node within the 15-minute bound. A node is as current as the newest checkpoint it holds for its current roster ([permissions.md](../permissions.md#roster-staleness)); a roster is not its own checkpoint.
+
+| Field | Value |
+|---|---|
+| Object type | `roster-checkpoint` |
+| Audience | `fleet` |
+| Signer | Production: a vault node named in the current roster's `vault_nodes`, with its identity key and no presence signature. Development: the development key alone |
+| Header roster version | The version of the roster it names |
+| Header epoch | That roster's epoch |
+| Lifetime | At most 900 seconds |
+| Body | Strict I-JSON `{"roster_hash": "<base64>"}`: the named roster's content hash, 32 bytes |
+
+A node verifies a checkpoint in this order and stops at the first failure:
+
+1. The node's current roster was accepted under the node's own trust mode (`trust_mode_mismatch`).
+2. Every signed-object check, against that roster: signatures, fleet, audience, epoch, lifetime, `not_yet_valid`, `expired`, replay. A checkpoint naming a newer roster version than the node holds is `roster_stale`; the development key under production trust is `development_signer_not_accepted`; a presence signature by another identity is `presence_signer_mismatch`.
+3. The signer, as in the table; a presence signature, or any other signer, is `signers_not_authorized`.
+4. The body: `malformed_body`, `duplicate_member_name`, `non_ascii_member_name`, `non_integer_number`, `unknown_field`, then `invalid_roster_hash` for a hash that is not 32 bytes.
+5. The roster it names: an older version than the node's is `roster_not_current`; the same version with another content hash or epoch is `roster_mismatch`.
+
+A node keeps only the newest checkpoint it holds, by `issued_at`, written in one transaction with its replay record. An older checkpoint for the same roster is accepted but not kept, so freshness never moves backwards. The exact bytes of the checkpoint already held are answered as a repeat even once it has expired, since every heartbeat reply carries it until there is a newer one. Adopting a newer roster leaves the node with no checkpoint until one naming that roster arrives. `roster_mismatch` under a genuine vault signature means two rosters share a version, a fork, and raises an alert.
+
+At start, the stored checkpoint is verified again against the stored head, without the freshness or replay checks. One that fails, or names another roster, is dropped with an alert, and the node is stale until the next.
+
+[`spec/vectors/roster-checkpoint.json`](../../spec/vectors/roster-checkpoint.json) holds the cases, and the staleness bounds at 899, 900 and 901 seconds and at 86 399, 86 400 and 86 401 seconds ([signed-object.md](signed-object.md#test-vectors)).

@@ -21,13 +21,15 @@ import Testing
       "index jobs_by_submission",
       "index jobs_by_submitter", "index replay_entries_by_retain_until",
       "table attempts", "table development_key_acceptances", "table job_events", "table job_refusals",
-      "table jobs", "table node_events", "table nodes", "table replay_entries",
-      "table scheduling_policy_events", "table scheduling_tunings", "table schema_migrations",
+      "table jobs", "table node_events", "table nodes", "table replay_entries", "table roster_checkpoint",
+      "table rosters", "table scheduling_policy_events", "table scheduling_tunings",
+      "table schema_migrations",
       "trigger attempts_ended_are_final", "trigger development_key_acceptances_kept_14_days",
       "trigger development_key_acceptances_no_update", "trigger job_events_no_delete",
       "trigger job_events_no_update", "trigger jobs_terminal_states_are_final",
       "trigger node_events_no_delete",
-      "trigger node_events_no_update", "trigger scheduling_policy_events_no_delete",
+      "trigger node_events_no_update", "trigger rosters_chain", "trigger rosters_no_delete",
+      "trigger rosters_no_update", "trigger scheduling_policy_events_no_delete",
       "trigger scheduling_policy_events_no_update", "trigger scheduling_tunings_chain",
       "trigger scheduling_tunings_no_delete", "trigger scheduling_tunings_no_update",
     ])
@@ -125,8 +127,8 @@ private let fourteenDays: Int64 = 14 * 86_400
   let secondRelease = DatabaseKind(
     name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
     migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations.prefix(2))
-  // The queue data of a second-release database: written by this engine, then the tuning tables and their
-  // ledger entry taken out. Migration 3 only adds, so what is left is exactly that release's schema.
+  // The queue data of a second-release database: written by this engine, then the tuning and roster tables and
+  // their ledger entries taken out. Both migrations only add, so what is left is exactly that release's schema.
   let running: JobRecord
   let queued: JobRecord
   do {
@@ -144,8 +146,13 @@ private let fourteenDays: Int64 = 14 * 86_400
     }
     queued = second
     try database.withConnection { connection in
-      try connection.execute("DROP TABLE scheduling_policy_events; DROP TABLE scheduling_tunings")
-      try connection.run("DELETE FROM schema_migrations WHERE component = 'queue' AND version = 3")
+      try connection.execute(
+        """
+        DROP TABLE scheduling_policy_events; DROP TABLE scheduling_tunings;
+        DROP TABLE roster_checkpoint; DROP TABLE rosters
+        """)
+      try connection.run(
+        "DELETE FROM schema_migrations WHERE (component = 'queue' AND version = 3) OR component = 'roster'")
     }
   }
   // The reconstruction is exactly what that release creates.
@@ -196,6 +203,47 @@ private func schema(of database: Database) throws -> [String] {
         "SELECT component, version, lower(hex(checksum)) FROM schema_migrations ORDER BY component, version"
       ) { "\(try $0.text(0)) \(try $0.integer(1)) \(try $0.text(2))" }
   }
+}
+
+/// A third-release coordinator database gains the roster tables, after a snapshot, with its queue untouched;
+/// the queue carries on, and the first roster published is stored.
+@Test(.timeLimit(.minutes(1))) func theRosterMigrationAppliesToAnExistingCoordinatorDatabase() async throws {
+  let directory = try TemporaryDirectory()
+  let fleet = try Fleet()
+  let thirdRelease = DatabaseKind(
+    name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations)
+  let queued: JobRecord
+  do {
+    let database = try StateDatabase.open(thirdRelease, in: directory.path, at: Fleet.start)
+    let queue = JobQueue(
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    guard case .created(let job) = try await queue.submit(try fleet.jobSpec()) else {
+      throw HarnessError.notCreated
+    }
+    queued = job
+  }
+  let before = try schema(of: StateDatabase.open(thirdRelease, in: directory.path, at: Fleet.start + 5))
+  let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
+  #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
+  let after = try schema(of: database)
+  #expect(before.allSatisfy(after.contains))
+  #expect(
+    after.filter { !before.contains($0) }.map { $0.split(separator: " ").prefix(2).joined(separator: " ") }
+      == [
+        "index sqlite_autoindex_rosters_1", "table roster_checkpoint", "table rosters",
+        "trigger rosters_chain",
+        "trigger rosters_no_delete", "trigger rosters_no_update", "roster 1",
+      ])
+  let queue = JobQueue(
+    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+  #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
+  let store = RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock)
+  #expect(try store.load().held == nil)
+  #expect(try store.adopt(fleet.roster.encoded, onto: nil).adopted)
+  #expect(try store.load().held?.head.rosterVersion == 1)
+  #expect(
+    try database.withConnection { try Migrator.pending(CoordinatorDatabase.kind.migrations, in: $0) }.isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1))) func theRetentionMigrationAppliesToAnExistingQueueDatabase() throws {

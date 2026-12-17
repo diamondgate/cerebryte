@@ -8,7 +8,7 @@ The coordinator's job state machine, written so another implementation can repro
 
 The coordinator holds no authority ([architecture.md](../architecture.md)). It verifies every signed request as a courtesy, to drop junk and to know who is asking, and the worker or vault that acts verifies the same bytes again.
 
-1. Every check of [signed-object.md](signed-object.md#verification) against the coordinator's current roster: its fleet id, the audience for the object type, the roster's minimum suite and the lifetimes in [job-spec.md](job-spec.md#object-types). With no roster loaded, every signed request is refused with `roster_unavailable` (HTTP 503).
+1. Every check of [signed-object.md](signed-object.md#verification) against the coordinator's current roster: its fleet id, the audience for the object type, the roster's minimum suite and the lifetimes in [job-spec.md](job-spec.md#object-types). With no roster loaded, which is until the first roster is [published](#rosters), every signed request is refused with `roster_unavailable` (HTTP 503).
 2. The signer's identity kind (`wrong_identity_kind`).
 3. The body ([job-spec.md](job-spec.md)).
 4. The signer's grants and ownership, in an order fixed per operation (below). A grant denial is HTTP 403 with the evaluator's reason ([grants.md](grants.md)).
@@ -235,6 +235,37 @@ Silence is measured from the later of the last heartbeat and the coordinator's o
 
 The coordinator applies time-based changes (liveness, then spec expiry, so a [held](#offers-that-lapse) offer is judged by its node's current liveness; then offer timeouts, runtime deadlines and log retention) every sweep interval, and checks expiry again when a node starts an attempt.
 
+## Rosters
+
+The coordinator holds the fleet's roster chain from version 1 and the newest checkpoint for its current roster ([roster.md](roster.md#persistence-and-catch-up)). It loads and re-verifies both at start, against `fleet-trust.json` in its state directory, and refuses to start without the file or when the stored chain fails ([operations.md](../operations.md#coordinator-state)).
+
+**Publishing.** The vault publishes each roster and checkpoint with `PUT /roster` and `PUT /roster/checkpoint`: one signed object each, exact bytes, at most 1 MiB and 64 KiB (413 beyond). The authority is the object's own signers, by the roster rules, not a grant (`roster-signers` in the [registry](../permissions.md#x-cerebryte-authz)). Rosters are sent in order: the first is checked against the trust file's anchor, and each later one must name the coordinator's current version in its header, so one published ahead of a missing version is refused as `not_based_on_current_roster` (409) until that version is sent. Once the roster's signatures verified, the problem's `detail` starts with `ahead` for such a roster and `behind` for one based on an older roster, which must be signed again, and names the version held; for a roster refused before that, it names no version. Both answer 200 with the coordinator's roster state: version, content hash (hex), epoch, whether it was accepted under the development key, and the checkpoint's `issued_at` when one is held for the current roster.
+
+| Answer | When |
+|---|---|
+| 200 | Accepted, or the exact bytes of a roster or checkpoint already stored (a repeat: nothing changes). An older checkpoint for the current roster is accepted but the newer one is kept |
+| 400 | Structure or body: the roster's structural reasons ([roster.md](roster.md)); `invalid_roster_hash` and the body reasons for a checkpoint; `not_yet_valid`, `expired` (checkpoints only), `lifetime_too_long` |
+| 401 | `invalid_signature`, `unknown_signer`, `development_signer_not_accepted`, `presence_signer_mismatch` |
+| 403 | `signers_not_authorized`, `trust_mode_mismatch`, `anchor_mismatch`, `anchor_not_active`, `genesis_not_anchored`, `wrong_fleet`, `wrong_audience`, `stale_epoch`, `signer_not_active`, `signer_expired` |
+| 409 | `not_based_on_current_roster`, `epoch_regressed`, `version_not_increasing`, `chain_broken`, `issued_before_predecessor`; `roster_not_current`, `roster_mismatch`; `replayed`, which includes a copy of a stored object with other signature bytes |
+| 503 | `roster_stale` (a checkpoint naming a roster not yet published), `store_unavailable`, `replay_store_unavailable` |
+
+Every refusal is logged and counted; one refused after its signatures verified also raises an alert (`roster_refused`, `roster_checkpoint_refused`), since a key the roster names made it, while anyone can send an object refused before that, or a copy of a genuine one, which raise none ([operations.md](../operations.md#observability)). A different roster at a version the coordinator holds also raises `roster_fork_detected`: refused as `chain_broken` or `version_not_increasing`, or as `not_based_on_current_roster` or `replayed` when signed by a vault node and a console of the current roster (any identity can sign an object refused that early); and so does a checkpoint by a vault node refused as `roster_mismatch` or `replayed` because it names another roster at a version held.
+
+**Adopting a roster**, inside the queue, in this order: the roster and its replay record are stored in one transaction, so memory is never ahead of disk; the coordinator switches to it and drops the checkpoint it held, since that names the previous roster; it recomputes the [policy in force](#the-policy-in-force), logging any setting moved; it cancels queued jobs whose submitter is no longer active (`submitter_not_active`, as [placement](#placement) would), except that one whose spec has already expired ends `expired` (`spec_expired`), as the sweep would end it; and it wakes waiting claims, which the new roster's grants, labels or caps may now place. At start, the policy and the cancellation run once for the stored roster.
+
+**Delivery.** Every heartbeat reply carries:
+
+| Field | Content |
+|---|---|
+| `rosters` | Every stored roster above the roster version in the heartbeat's header, as exact signed bytes, oldest first, within a 1 MiB budget but always at least one when any is newer. A node with no roster signs under version 0 and receives the chain from version 1 |
+| `roster_version` | The coordinator's current version. A node still below it after applying `rosters` has more to fetch and may heartbeat again at once |
+| `roster_checkpoint` | The newest checkpoint, when the coordinator holds one for its current roster. Sent in every reply, since the heartbeat does not say which the node holds |
+
+A heartbeat refused after its signature verified (`signer_not_active`, `signer_expired`, `permission_not_granted` and the other grant denials, `stale_heartbeat`, `replayed`) carries the same three fields in its problem body. A suspended or revoked node learns of it this way, from the roster that changed it. A refusal before the signature is verified carries none. A heartbeat signed under a roster newer than the coordinator's is `roster_stale` (503), with none.
+
+**Staleness.** The coordinator acts on no work itself, so it refuses nothing on a stale roster ([permissions.md](../permissions.md#roster-staleness)). Each sweep it measures the age of its checkpoint and raises `roster_stale` once each time the age crosses 15 minutes or 24 hours, or when it holds a roster and no checkpoint for it.
+
 ## Repeats and idempotency
 
 A signed object is accepted once. Sending the same object again, or a copy with different signature bytes (signatures are malleable), is a repeat:
@@ -247,6 +278,7 @@ A signed object is accepted once. Sending the same object again, or a copy with 
 | `attempt-start` | Returns the job while the attempt is running. |
 | `attempt-result` | Returns the job, if it is the result already recorded. |
 | `heartbeat` | Refused as `replayed`. |
+| `roster`, `roster-checkpoint` | The exact bytes already stored return the roster state; any other copy is `replayed` ([Rosters](#rosters)). |
 
 Anything else is refused as `replayed` (HTTP 409). A repeat is answered only while its signer is still active in the roster.
 
@@ -324,7 +356,9 @@ Fixed values:
 | HTTP idle timeout | 60 s; a claim held open is not idle |
 | `Retry-After` on HTTP 503 | 5 s |
 | Store busy timeout | 5 s |
+| Rosters per heartbeat reply | within 1 MiB of signed bytes, at least one |
+| `PUT /roster`, `PUT /roster/checkpoint` body | at most 1 MiB, 64 KiB |
 
 ## Storage
 
-The queue lives in `coordinator.sqlite` in the coordinator's state directory, with the replay records of every accepted object, so a restarted coordinator still refuses replays. Restoring a snapshot keeps them: the restore carries every replay record of the database it replaces, and holds each of its jobs' (submitter, unique id) until the spec's expiry plus 120 s, so no object accepted since the snapshot can be accepted again. A restore also takes the tuning back to the snapshot's: a tuning applied since stays spent, and the next must chain on the snapshot's tuning. More logs sit beside the append-only job histories: node events (fences of other nodes' attempts and `started_without_acknowledgement` violations); every tuning applied, as its exact signed bytes, and every policy event, each with the values in force after it and the bounds they were computed under; all three append-only and kept; and acceptances under the development key, kept 14 days ([data-lifecycle.md](../data-lifecycle.md)) and then pruned by the sweep. The database refuses to delete a development-key acceptance younger than 14 days by its own clock, which the pruning also reads. Jobs are kept; nothing prunes them yet. The schema is applied by numbered migrations, recorded with checksums; before applying any to an existing database, the coordinator takes a snapshot. Operating the state directory is described in [operations.md](../operations.md#coordinator-state).
+The queue lives in `coordinator.sqlite` in the coordinator's state directory, with the replay records of every accepted object, so a restarted coordinator still refuses replays. Restoring a snapshot keeps them: the restore carries every replay record of the database it replaces, and holds each of its jobs' (submitter, unique id) until the spec's expiry plus 120 s, so no object accepted since the snapshot can be accepted again. A restore also takes the tuning back to the snapshot's: a tuning applied since stays spent, and the next must chain on the snapshot's tuning. A restore never takes the roster back: rosters newer than the snapshot's, and a newer checkpoint, are re-verified and carried into the restored database. The roster chain is append-only and kept for the life of the database; only the newest checkpoint is kept. More logs sit beside the append-only job histories: node events (fences of other nodes' attempts and `started_without_acknowledgement` violations); every tuning applied, as its exact signed bytes, and every policy event, each with the values in force after it and the bounds they were computed under; all three append-only and kept; and acceptances under the development key, kept 14 days ([data-lifecycle.md](../data-lifecycle.md)) and then pruned by the sweep. The database refuses to delete a development-key acceptance younger than 14 days by its own clock, which the pruning also reads. Jobs are kept; nothing prunes them yet. The schema is applied by numbered migrations, recorded with checksums; before applying any to an existing database, the coordinator takes a snapshot. Operating the state directory is described in [operations.md](../operations.md#coordinator-state).

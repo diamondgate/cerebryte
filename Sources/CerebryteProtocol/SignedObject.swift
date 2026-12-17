@@ -34,6 +34,8 @@ public struct ObjectType: Hashable, Sendable {
   private init(unchecked name: String) { self.name = name }
 
   public static let roster = ObjectType(unchecked: "roster")
+  /// The vault's statement that a roster is current (docs/spec/roster.md, "Checkpoints").
+  public static let rosterCheckpoint = ObjectType(unchecked: "roster-checkpoint")
   /// A job and its scheduling header (docs/spec/job-spec.md).
   public static let jobSpec = ObjectType(unchecked: "job-spec")
   public static let jobCancel = ObjectType(unchecked: "job-cancel")

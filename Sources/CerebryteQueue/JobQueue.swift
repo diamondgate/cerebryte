@@ -19,9 +19,18 @@ public actor JobQueue {
   private var policyRoster: Data?
   private let database: Database
   private let gate: RequestGate
+  /// The roster chain and checkpoint, kept in the coordinator database.
+  private let rosters: RosterStore
+  /// The newest checkpoint naming the current roster, delivered with every heartbeat reply.
+  private var checkpoint: VerifiedCheckpoint?
+  /// The staleness bounds the roster is past, each raised once when crossed.
+  private var staleBoundsRaised: Set<Int64> = []
   private let clock: any WallClock
   private let sleeper: any Clock<Duration>
   private let alerts: @Sendable (QueueAlert) -> Void
+  private let rejectionCounts = Mutex<[RosterRejectionLabels: Int]>([:])
+  /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
+  private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
   /// lost at restart.
   private let startedAt: Int64
@@ -49,6 +58,7 @@ public actor JobQueue {
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
+    self.rosters = RosterStore(database: database, trust: roster.fleet, clock: clock)
     self.clock = clock
     self.sleeper = sleeper
     self.alerts = alerts
@@ -687,7 +697,38 @@ public actor JobQueue {
     }
     guard let replies else { throw .object(.replayed) }
     wakeWaiters()
-    return HeartbeatReply(attempts: replies, maximumClaimWait: policy.maximumClaimWait)
+    return HeartbeatReply(
+      attempts: replies, maximumClaimWait: policy.maximumClaimWait,
+      roster: try delivery(after: request.object.header.rosterVersion))
+  }
+
+  /// The most raw roster bytes one heartbeat reply carries; at least one roster goes whatever its size.
+  static let rosterDeliveryBudget = 1 << 20
+
+  /// The rosters newer than `version`, the current version and the checkpoint, for a node signing under
+  /// `version`.
+  private func delivery(after version: UInt64) throws(QueueRejection) -> RosterDelivery {
+    guard let roster = gate.roster.current?.roster else { throw .rosterUnavailable }
+    return RosterDelivery(
+      rosters: try read {
+        try RosterStore.rosters(after: version, budget: Self.rosterDeliveryBudget, in: $0)
+      },
+      rosterVersion: roster.rosterVersion, checkpoint: checkpoint?.encoded)
+  }
+
+  /// For a heartbeat refused after its signatures verified, what its reply would have carried, so a suspended
+  /// or expired node learns why from a roster it can verify. Nil for every other refusal, which may answer
+  /// anyone.
+  public func delivery(forRefused heartbeat: Data, _ rejection: QueueRejection) -> RosterDelivery? {
+    switch rejection {
+    case .object(.signerNotActive), .object(.signerExpired), .object(.replayed), .permissionDenied,
+      .staleHeartbeat:
+      guard let header = try? SignedObject(parsing: heartbeat).header, header.objectType == .heartbeat
+      else { return nil }
+      return try? delivery(after: header.rosterVersion)
+    default:
+      return nil
+    }
   }
 
   /// A side-effects offer its node may have in hand: lapsed, or its node suspect. Until the node's next
@@ -792,6 +833,366 @@ public actor JobQueue {
     return reply(.started)
   }
 
+  // MARK: Roster
+
+  /// Loads the stored roster chain at start (docs/operations.md, "Coordinator state"): re-verifies it from
+  /// version 1 against the fleet trust, holds its head and checkpoint, then applies the head's policy and
+  /// suspensions at once rather than at the first request. A roster that fails re-verification refuses the
+  /// start, naming its version. A checkpoint that fails is not held, and raised.
+  public func loadRoster() throws(RosterStartError) -> RosterLoad {
+    let loaded: RosterLoad
+    do {
+      loaded = try rosters.load()
+    } catch {
+      throw .load(error)
+    }
+    if let refusal = loaded.checkpointRefusal {
+      count(.rosterCheckpoint, .load, refusal.reason)
+      alerts(.rosterCheckpointRefused(reason: refusal.reason, source: .load))
+    }
+    guard let held = loaded.held else { return loaded }
+    gate.roster.replace(with: RosterHolder.Trust(roster: held.head, highestEpochSeen: held.highestEpochSeen))
+    checkpoint = held.checkpoint
+    do {
+      try refreshPolicy()
+      try dropJobsOfInactiveSubmitters(under: held.head)
+    } catch {
+      throw .apply(version: held.head.rosterVersion, error)
+    }
+    return loaded
+  }
+
+  /// Adopts a signed `roster` as the successor of the current one (docs/spec/roster.md), or answers the same
+  /// bytes already held with the state as it is. Checked outside the actor, like every request.
+  public nonisolated func publishRoster(_ encoded: Data) async throws(QueueRejection) -> RosterPublication {
+    if try isStoredRoster(encoded) { return RosterPublication(state: try await rosterState(), adopted: nil) }
+    let head = gate.roster.current?.roster
+    guard let checked = try checkRoster(encoded, after: head) else {
+      return RosterPublication(state: try await rosterState(), adopted: nil)
+    }
+    return try await adopt(checked, encoded: encoded, checkedAgainst: head)
+  }
+
+  /// Keeps a signed `roster-checkpoint` of the current roster if it is the newest, or answers the stored one
+  /// again with the state as it is.
+  public nonisolated func publishCheckpoint(_ encoded: Data) async throws(QueueRejection) -> RosterState {
+    guard let head = gate.roster.current?.roster else { throw .rosterUnavailable }
+    return try await adopt(try checkCheckpoint(encoded, of: head), encoded: encoded, checkedAgainst: head)
+  }
+
+  public func rosterState() throws(QueueRejection) -> RosterState {
+    guard let roster = gate.roster.current?.roster else { throw .rosterUnavailable }
+    return RosterState(
+      version: roster.rosterVersion, contentHash: roster.contentHash, epoch: roster.document.epoch,
+      development: roster.acceptedUnderDevelopmentKey, checkpointIssuedAt: checkpoint?.issuedAt)
+  }
+
+  private func adopt(
+    _ checked: CheckedRoster, encoded: Data, checkedAgainst head: VerifiedRoster?
+  ) throws(QueueRejection) -> RosterPublication {
+    var checked = checked
+    let current = gate.roster.current?.roster
+    if current?.contentHash != head?.contentHash {
+      // Another roster was adopted meanwhile: the same bytes are a repeat; anything else is checked again.
+      guard !(try isStoredRoster(encoded)), let rechecked = try checkRoster(encoded, after: current) else {
+        return RosterPublication(state: try rosterState(), adopted: nil)
+      }
+      checked = rechecked
+    }
+    let now = self.now
+    let roster = try write { connection in
+      let roster: VerifiedRoster
+      do {
+        roster = try rosters.adopt(checked, in: connection, at: now)
+      } catch let rejection as RosterRejection {
+        throw QueueRejection.roster(rejection)
+      }
+      if roster.acceptedUnderDevelopmentKey {
+        try connection.recordDevelopmentKeyAcceptance(
+          signer: Self.developmentKeySigner, uniqueID: checked.object.header.uniqueID.bytes,
+          objectType: .roster,
+          at: now)
+      }
+      return roster
+    }
+    // Stored first, so memory is never ahead of the database.
+    gate.roster.replace(with: RosterHolder.Trust(roster: roster, highestEpochSeen: roster.document.epoch))
+    checkpoint = nil
+    try refreshPolicy()
+    try dropJobsOfInactiveSubmitters(under: roster)
+    // The roster may add grants, caps or labels that make waiting claims placeable.
+    wakeWaiters()
+    return RosterPublication(state: try rosterState(), adopted: roster)
+  }
+
+  private func adopt(
+    _ checked: CheckedCheckpoint?, encoded: Data, checkedAgainst head: VerifiedRoster
+  ) throws(QueueRejection) -> RosterState {
+    // A concurrent publication of the same bytes may have kept it since this one was checked: a repeat.
+    guard var checked, !(try isStoredCheckpoint(encoded)) else { return try rosterState() }
+    if let current = gate.roster.current?.roster, current.contentHash != head.contentHash {
+      guard let rechecked = try checkCheckpoint(encoded, of: current) else {
+        return try rosterState()
+      }
+      checked = rechecked
+    }
+    let now = self.now
+    let adoption = try write { connection in
+      let adoption: CheckpointAdoption
+      do {
+        adoption = try rosters.adoptCheckpoint(checked, in: connection, at: now)
+      } catch let rejection as RosterCheckpointRejection {
+        throw QueueRejection.checkpoint(rejection)
+      }
+      if adoption.checkpoint.acceptedUnderDevelopmentKey {
+        try connection.recordDevelopmentKeyAcceptance(
+          signer: Self.developmentKeySigner, uniqueID: checked.object.header.uniqueID.bytes,
+          objectType: .rosterCheckpoint, at: now)
+      }
+      return adoption
+    }
+    if adoption.kept { checkpoint = adoption.checkpoint }
+    return try rosterState()
+  }
+
+  /// The signer recorded for an object the development key signed: not an identity id, which never has `_`.
+  static let developmentKeySigner = "development_key"
+
+  private nonisolated func isStoredCheckpoint(_ encoded: Data) throws(QueueRejection) -> Bool {
+    do {
+      return try rosters.isStoredCheckpoint(encoded)
+    } catch {
+      throw .storeUnavailable
+    }
+  }
+
+  private nonisolated func isStoredRoster(_ encoded: Data) throws(QueueRejection) -> Bool {
+    do {
+      return try rosters.isStored(encoded)
+    } catch {
+      throw .storeUnavailable
+    }
+  }
+
+  /// Every check of a published roster as the successor of `head`; nil when the same bytes are stored by now. A
+  /// refusal is raised before it is thrown.
+  private nonisolated func checkRoster(
+    _ encoded: Data, after head: VerifiedRoster?
+  ) throws(QueueRejection) -> CheckedRoster? {
+    do {
+      return try rosters.check(encoded, after: head)
+    } catch {
+      // A concurrent publication of the same bytes adopted it after this one found it not stored: a repeat.
+      if error == .object(.replayed), (try? isStoredRoster(encoded)) == true { return nil }
+      // A roster naming a version the coordinator lacks was published out of order: the publisher holds the
+      // versions before it (docs/spec/job-queue.md, "Rosters").
+      let refusal: RosterRejection = error == .object(.rosterStale) ? .notBasedOnCurrentRoster : error
+      let object = try? SignedObject(parsing: encoded)
+      let claimed = object.flatMap { try? JSONDecoder().decode(RosterDocument.self, from: $0.body) }
+      count(.roster, .publish, refusal.reason)
+      let followsSignatures = rosters.refusalFollowsSignatures(error, of: encoded, after: head)
+      // A roster already stored is a copy, whatever it is refused for: anyone holding it can send one.
+      let isCopy =
+        object.map { object in
+          (try? database.withConnection {
+            try RosterStore.storesRoster(contentHash: object.contentHash, in: $0)
+          })
+            ?? false
+        } ?? false
+      if !isCopy {
+        if followsSignatures, isFirstRaise(of: object) {
+          alerts(.rosterRefused(reason: refusal.reason, source: .publish, claimedVersion: claimed?.version))
+        }
+        if let claimed, let head, let fork = fork(error, claimed: claimed, encoded: encoded, head: head) {
+          alerts(fork)
+        }
+      }
+      // Only a key holder learns which version the coordinator holds.
+      if refusal == .notBasedOnCurrentRoster, followsSignatures, let object {
+        throw .rosterOutOfOrder(basedOn: object.header.rosterVersion, current: head?.rosterVersion ?? 0)
+      }
+      throw .roster(refusal)
+    }
+  }
+
+  /// Whether a refusal of `object` is raised now: not when the same object, by content hash, already was.
+  private nonisolated func isFirstRaise(of object: SignedObject?) -> Bool {
+    guard let object else { return true }
+    return raisedRefusals.withLock { $0.insert(object.contentHash) }
+  }
+
+  /// Refused roster and checkpoint publications since the queue started, by their labels.
+  public nonisolated var rosterRejections: [RosterRejectionLabels: Int] { rejectionCounts.withLock { $0 } }
+
+  /// Counts a refusal. Only one after the signatures verified, and not of a copy of a genuine object (a
+  /// mirrored ECDSA signature makes new bytes), is also raised: anyone who can reach the API can send the rest
+  /// (docs/operations.md, "Observability").
+  private nonisolated func count(_ objectType: ObjectType, _ source: RosterSource, _ reason: String) {
+    rejectionCounts.withLock {
+      $0[RosterRejectionLabels(objectType: objectType, source: source, reason: reason), default: 0] += 1
+    }
+  }
+
+  /// A fork: a roster whose signatures verified, naming another roster at a version held here. Both reasons
+  /// come after the signature checks.
+  private nonisolated func fork(
+    _ rejection: RosterRejection, claimed: RosterDocument, encoded: Data, head: VerifiedRoster
+  ) -> QueueAlert? {
+    switch rejection {
+    case .chainBroken:
+      return .rosterForkDetected(
+        version: head.rosterVersion, held: head.contentHash.lowercaseHex,
+        published: claimed.previousHash?.lowercaseHex ?? "none")
+    case .versionNotIncreasing:
+      return heldElsewhere(claimed.version, encoded)
+    case .notBasedOnCurrentRoster, .object(.replayed):
+      // Both come before the signers are checked: any identity of the roster can sign such an object. Not a
+      // copy, a replay reuses a genuine object's unique id.
+      guard let header = try? SignedObject(parsing: encoded).header,
+        Self.isSignedByRosterSigners(header, of: head)
+      else { return nil }
+      return heldElsewhere(claimed.version, encoded)
+    default:
+      return nil
+    }
+  }
+
+  /// A fork alert when the version is held under another content hash than `encoded`'s.
+  private nonisolated func heldElsewhere(_ version: UInt64, _ encoded: Data) -> QueueAlert? {
+    guard let published = try? SignedObject(parsing: encoded).contentHash,
+      let held = try? database.withConnection({ try RosterStore.contentHash(ofVersion: version, in: $0) }),
+      held != published
+    else { return nil }
+    return .rosterForkDetected(version: version, held: held.lowercaseHex, published: published.lowercaseHex)
+  }
+
+  /// Whether `header` names signers who may sign a roster under `roster`: one of its vault nodes with one of
+  /// its consoles under production trust, or the development key alone under development trust. Their signatures are already verified.
+  private static func isSignedByRosterSigners(_ header: SignedObjectHeader, of roster: VerifiedRoster) -> Bool
+  {
+    switch (header.signer, header.presenceSigner) {
+    case (.developmentKey, nil):
+      return roster.acceptedUnderDevelopmentKey
+    case (.rosterKey(let vaultNode), .rosterKey(let console)?):
+      return !roster.acceptedUnderDevelopmentKey && roster.document.vaultNodes.contains(vaultNode)
+        && roster.document.identities.contains { $0.id == console && $0.kind == .console }
+    default:
+      return false
+    }
+  }
+
+  /// Every check of a published checkpoint of `head`; nil for the stored checkpoint again, byte for byte. A
+  /// refusal is raised before it is thrown.
+  private nonisolated func checkCheckpoint(
+    _ encoded: Data, of head: VerifiedRoster
+  ) throws(QueueRejection) -> CheckedCheckpoint? {
+    if try isStoredCheckpoint(encoded) { return nil }
+    do {
+      return try rosters.checkCheckpoint(encoded, of: head)
+    } catch {
+      // A concurrent publication of the same bytes kept it after this one found it not stored: a repeat.
+      if error == .object(.replayed), (try? isStoredCheckpoint(encoded)) == true { return nil }
+      count(.rosterCheckpoint, .publish, error.reason)
+      let object = try? SignedObject(parsing: encoded)
+      let named = object.flatMap { try? StrictJSONBody.decode(CheckpointBody.self, from: $0.body).rosterHash }
+      if let object, let named, isCopy(error, checkpoint: object.header, naming: named, head: head) {
+        throw .checkpoint(error)
+      }
+      if rosters.refusalFollowsSignatures(error, of: encoded, checkpointOf: head), isFirstRaise(of: object) {
+        alerts(.rosterCheckpointRefused(reason: error.reason, source: .publish))
+      }
+      if let object, let named, let fork = fork(error, checkpoint: object.header, naming: named, head: head) {
+        alerts(fork)
+      }
+      throw .checkpoint(error)
+    }
+  }
+
+  /// Whether a refused checkpoint is a copy of a genuine one, which anyone holding it can send: refused only as
+  /// a copy can be, signed as genuine checkpoints of the roster it names are (by one of that roster's vault
+  /// nodes, or the development key under development trust), naming a stored roster at the version and epoch
+  /// it claims and, when refused for being old, issued before the next roster was (a vault node signs a
+  /// checkpoint with every roster). Only the newest checkpoint is stored, so its own content hash would not
+  /// recognise copies of older ones.
+  private nonisolated func isCopy(
+    _ rejection: RosterCheckpointRejection, checkpoint header: SignedObjectHeader, naming rosterHash: Data,
+    head: VerifiedRoster
+  ) -> Bool {
+    let old = rejection == .rosterNotCurrent || rejection == .object(.staleEpoch)
+    guard old || rejection == .object(.replayed) || rejection == .object(.expired),
+      header.presenceSigner == nil,
+      let named = try? database.withConnection({
+        try RosterStore.checkpointFacts(ofVersion: header.rosterVersion, in: $0)
+      }),
+      named.contentHash == rosterHash, named.epoch == header.epoch
+    else { return false }
+    switch header.signer {
+    case .developmentKey where head.acceptedUnderDevelopmentKey: break
+    case .rosterKey(let vaultNode)
+    where !head.acceptedUnderDevelopmentKey && named.vaultNodes.contains(vaultNode):
+      break
+    default: return false
+    }
+    guard old else { return true }
+    guard let successor = named.successorIssuedAt else { return false }
+    return header.issuedAt
+      <= successor.addingReportingOverflow(SignedObjectVerifier.clockTolerance).partialValue
+  }
+
+  /// A fork: a checkpoint by a vault node of `head` (the development key under development trust) naming
+  /// another roster at a version held here. A mismatch comes after the signer check; a replay, which reuses a
+  /// genuine checkpoint's unique id, before it.
+  private nonisolated func fork(
+    _ rejection: RosterCheckpointRejection, checkpoint header: SignedObjectHeader, naming rosterHash: Data,
+    head: VerifiedRoster
+  ) -> QueueAlert? {
+    guard rejection == .rosterMismatch || rejection == .object(.replayed) else { return nil }
+    switch header.signer {
+    case .developmentKey where head.acceptedUnderDevelopmentKey: break
+    case .rosterKey(let vaultNode)
+    where !head.acceptedUnderDevelopmentKey && head.document.vaultNodes.contains(vaultNode):
+      break
+    default: return nil
+    }
+    guard
+      let held = try? database.withConnection({
+        try RosterStore.contentHash(ofVersion: header.rosterVersion, in: $0)
+      }),
+      held != rosterHash
+    else { return nil }
+    return .rosterForkDetected(
+      version: header.rosterVersion, held: held.lowercaseHex, published: rosterHash.lowercaseHex)
+  }
+
+  /// Raises each staleness bound the roster has newly gone past; one the roster is back within can be raised
+  /// again. The coordinator reports staleness but refuses nothing for it: it is not an acting verifier.
+  private func raiseStaleness(at now: Int64) {
+    guard let roster = gate.roster.current?.roster else { return }
+    let staleness = RosterStaleness(roster: roster, checkpoint: checkpoint)
+    for work in [WorkKind.secretBearing, .other] {
+      let bound = staleness.bound(for: work)
+      if staleness.permits(work, at: now) {
+        staleBoundsRaised.remove(bound)
+      } else if staleBoundsRaised.insert(bound).inserted {
+        alerts(.rosterStale(ageSeconds: staleness.age(at: now), boundSeconds: bound))
+      }
+    }
+  }
+
+  /// Cancels the queued jobs of submitters the roster no longer has active (docs/permissions.md), as placement
+  /// would on its next pass; a job accepted under a newer roster is left for that roster to judge.
+  private func dropJobsOfInactiveSubmitters(under roster: VerifiedRoster) throws(QueueRejection) {
+    let now = self.now
+    try write { connection in
+      for var job in try connection.dispatchableJobs(at: .max)
+      where roster.rosterVersion >= job.rosterVersion && !Self.isActive(job.submitter, in: roster, at: now) {
+        // A spec already expired ends as the sweep would end it.
+        let event: QueueEvent = job.expiresAt < now ? .specExpired : .submitterNotActive
+        try applyExpected(event, to: &job, attempt: nil, node: nil, at: now, in: connection)
+      }
+    }
+  }
+
   // MARK: Sweep
 
   /// Applies what time alone decides: node liveness, spec expiry, offer timeouts, runtime deadlines and the
@@ -800,6 +1201,7 @@ public actor JobQueue {
   public func sweep() throws(QueueRejection) {
     try refreshPolicy()
     let now = self.now
+    raiseStaleness(at: now)
     let requeued = try write { connection in
       try connection.pruneDevelopmentKeyAcceptances()
       var requeued = false

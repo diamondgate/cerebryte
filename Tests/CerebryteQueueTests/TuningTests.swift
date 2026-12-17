@@ -738,6 +738,6 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   await expectRejection(.permissionDenied(.permissionNotGranted)) {
     try await harness.queue.schedulingState(for: Fleet.agent)
   }
-  let empty = try Harness(roster: RosterHolder())
+  let empty = try Harness(roster: RosterHolder(fleet: try Fleet().fleetTrust))
   await expectRejection(.rosterUnavailable) { try await empty.queue.schedulingState(for: Fleet.laptop) }
 }

@@ -31,13 +31,17 @@ info:
     them, including requests the requester's grants do not allow, whose
     `reason` is the evaluator's denial reason; 404 unknown jobs, including jobs
     of another submitter; 409 replays, conflicts and stale attempts; 413
-    bodies over the size limit (1 MiB for a job spec, 64 KiB otherwise); 415
-    other media types; 429 per-identity limits; 503 with `Retry-After` when the
-    coordinator has no roster, a stale roster or an unavailable store.
+    bodies over the size limit (1 MiB for a job spec or a roster, 64 KiB
+    otherwise); 415 other media types; 429 per-identity limits; 503 with
+    `Retry-After` when the coordinator has no roster, a stale roster or an
+    unavailable store.
 # Registry of permissions operations may name. `public` is reserved for
-# unauthenticated liveness checks and is restricted by a guard test.
+# unauthenticated liveness checks, and `roster-signers` for publishing rosters
+# and roster checkpoints, whose authority is the object's own signature rule
+# (docs/spec/roster.md), not a grant. Both are restricted by a guard test.
 x-cerebryte-permissions:
   - public
+  - roster-signers
   - jobs.submit
   - jobs.status.read
   - jobs.cancel
@@ -311,6 +315,18 @@ paths:
         not run it) or `stop` (with a reason). A worker runs an attempt only once
         told `started`, here or by `startAttempt`. The attempt of an
         `outcome_unknown` job is never stopped.
+
+        The response also carries every roster newer than the version the
+        heartbeat's header names, exact signed bytes, oldest first, within a
+        1 MiB budget and always at least one when any is newer; the
+        coordinator's current roster version, so a node still behind after
+        applying them heartbeats again at once; and the newest checkpoint
+        naming the current roster, when one is held. A node with no roster
+        signs under version 0 and receives the chain from version 1. A
+        heartbeat refused after its signatures verified (`signer_not_active`,
+        `signer_expired`, a denied permission, `stale_heartbeat`, `replayed`)
+        carries the same in its `Problem`, so a suspended node learns of its
+        suspension; no other refusal carries them.
       x-cerebryte-authz:
         permission: node.heartbeat
         also_requires: [node.jobs.run]
@@ -388,6 +404,85 @@ paths:
                 $ref: "#/components/schemas/SchedulingPolicy"
         default:
           $ref: "#/components/responses/Problem"
+  /roster:
+    put:
+      operationId: publishRoster
+      summary: Publish a roster
+      description: |
+        Takes a signed `roster` (docs/spec/roster.md), at most 1 MiB, signed as
+        the roster rules require: by a vault node of the current roster and a
+        console's presence key, or under development trust by the development
+        key alone. The first roster is checked against the genesis anchor in
+        the coordinator's `fleet-trust.json`; each later one must replace the
+        current roster, so rosters are published in order. A roster is
+        accepted by its place in the chain, not its age. The coordinator keeps
+        every roster it adopts, exact bytes, and applies the new roster's
+        scheduling bounds and suspensions at once: queued jobs of submitters it
+        no longer has active are cancelled (`submitter_not_active`). The same
+        bytes again answer the state as it is; any other copy is checked like a
+        new object. A roster not based on the current roster is 409
+        `not_based_on_current_roster`. Once its signatures verified, its
+        `detail` starts with `ahead` (it names a version the coordinator does
+        not hold yet: publish the versions before it first) or `behind` (it
+        names an older version: sign it again as the current roster's
+        successor), with the version held; otherwise the detail names no
+        version.
+        Only the coordinator verifies a roster through this operation; workers
+        verify each roster themselves when it reaches them in a heartbeat
+        reply.
+      x-cerebryte-authz:
+        permission: roster-signers
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The roster is held, adopted now or before.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RosterState"
+        default:
+          $ref: "#/components/responses/Problem"
+  /roster/checkpoint:
+    put:
+      operationId: publishRosterCheckpoint
+      summary: Publish a roster checkpoint
+      description: |
+        Takes a signed `roster-checkpoint` (docs/spec/roster.md, "Checkpoints"),
+        at most 64 KiB: a vault node's statement that the roster it names was
+        current at its `issued_at`. Signed by a vault node's identity key
+        alone, or under development trust by the development key alone. It must
+        name the coordinator's current roster by version, content hash and
+        epoch; one naming a roster not yet published is 503 `roster_stale`.
+        The coordinator keeps the newest checkpoint and sends it with every
+        heartbeat reply; how current a node's roster is, is measured from it.
+        Only the coordinator verifies a checkpoint through this operation;
+        workers verify it themselves when it reaches them in a heartbeat reply.
+      x-cerebryte-authz:
+        permission: roster-signers
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The checkpoint is accepted; the state shows the newest held.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RosterState"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   parameters:
     JobID:
@@ -448,6 +543,22 @@ components:
           description: Stable reason code, suitable as a metric label.
         detail:
           type: string
+        rosters:
+          type: array
+          description: |
+            Only on a heartbeat refused after its signatures verified: the
+            rosters newer than its header's, as `HeartbeatResponse.rosters`.
+          items:
+            type: string
+            contentEncoding: base64
+        roster_version:
+          type: integer
+          format: int64
+          description: With `rosters`, the coordinator's current roster version.
+        roster_checkpoint:
+          type: string
+          contentEncoding: base64
+          description: With `rosters`, the newest checkpoint naming the current roster, if held.
     Band:
       type: string
       enum: [urgent, interactive, ci, batch, background]
@@ -663,7 +774,7 @@ components:
           description: For `stop` with `cancelled`, the submitter-signed cancel for the worker to verify.
     HeartbeatResponse:
       type: object
-      required: [attempts, maximum_claim_wait_seconds]
+      required: [attempts, maximum_claim_wait_seconds, rosters, roster_version]
       properties:
         attempts:
           type: array
@@ -676,6 +787,25 @@ components:
           description: |
             The longest `wait_seconds` a claim may ask for now. A tuning can
             lower it; a claim above it is refused with 400 `invalid_body`.
+        rosters:
+          type: array
+          description: |
+            Exact signed rosters newer than the heartbeat header's roster
+            version, oldest first, within a 1 MiB budget; at least one when any
+            is newer. Empty when the node is up to date.
+          items:
+            type: string
+            contentEncoding: base64
+        roster_version:
+          type: integer
+          format: int64
+          description: The coordinator's current roster version.
+        roster_checkpoint:
+          type: string
+          contentEncoding: base64
+          description: |
+            The newest signed `roster-checkpoint` naming the current roster.
+            Absent when none is held.
     TuningBound:
       type: object
       required: [min, max]
@@ -806,6 +936,31 @@ components:
           type: string
           contentEncoding: base64
           description: The exact signed `scheduling-tuning`.
+    RosterState:
+      type: object
+      required: [version, content_hash, epoch, development]
+      properties:
+        version:
+          type: integer
+          format: int64
+          description: The coordinator's current roster version.
+        content_hash:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Lowercase hex SHA-256 content hash of the current roster.
+        epoch:
+          type: integer
+          format: int64
+        development:
+          type: boolean
+          description: Whether the roster was accepted under the insecure development key.
+        checkpoint_issued_at:
+          type: integer
+          format: int64
+          description: |
+            Unix seconds: the `issued_at` of the newest checkpoint naming the
+            current roster. Absent when none is held, which makes the roster
+            stale for all work.
     SchedulingPolicy:
       type: object
       required: [roster_version, effective]

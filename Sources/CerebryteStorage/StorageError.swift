@@ -28,6 +28,14 @@ public enum StorageError: Error, Equatable, Sendable {
   case noSnapshot
   /// A snapshot name must be a bare file name inside the snapshot directory.
   case invalidSnapshotName
+  /// Restoring a database whose kind keeps a roster chain needs the node's fleet trust, to re-verify the rosters
+  /// it carries forward.
+  case fleetTrustRequired
+  /// The snapshot predates the roster tables, but the database it would replace holds rosters: restoring it
+  /// would move the node's roster back to none while their replay records stay spent.
+  case restoreWouldDropRosters
+  /// The snapshot's own roster chain does not re-verify against the fleet trust.
+  case restoredRosterChainRefused(RosterLoadError)
   /// A restore could not hold the replay records it carries over (`cause`), and putting the current state
   /// back failed too (`rollback`): the live database is the restored snapshot without them. Restore
   /// `preRestoreSnapshot` before starting the coordinator.

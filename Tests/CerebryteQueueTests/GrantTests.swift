@@ -673,7 +673,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 }
 
 @Test(.timeLimit(.minutes(1))) func readsWithoutARosterAreRefused() async throws {
-  let harness = try Harness(roster: RosterHolder())
+  let harness = try Harness(roster: RosterHolder(fleet: try Fleet().fleetTrust))
   await expectRejection(.rosterUnavailable) {
     try await harness.queue.jobs(for: Fleet.laptop, state: nil, band: nil, limit: 10, cursor: nil)
   }

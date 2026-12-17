@@ -25,6 +25,10 @@ extension QueueAlert {
       }
     case .livenessThresholdsAtEngineDefaults:
       "the roster bounds one node liveness threshold so that no valid pair exists; both are at the engine defaults"
+    case .rosterCheckpointRefused: "roster_checkpoint_refused"
+    case .rosterRefused: "roster_refused"
+    case .rosterForkDetected: "roster_fork_detected"
+    case .rosterStale: "roster_stale"
     }
   }
 
@@ -39,6 +43,17 @@ extension QueueAlert {
       ]
     case .livenessThresholdsAtEngineDefaults(let rosterVersion):
       ["roster_version": "\(rosterVersion)"]
+    case .rosterCheckpointRefused(let reason, let source):
+      ["reason": "\(reason)", "source": "\(source.rawValue)"]
+    case .rosterRefused(let reason, let source, let claimedVersion):
+      [
+        "reason": "\(reason)", "source": "\(source.rawValue)",
+        "claimed_version": "\(claimedVersion.map(String.init) ?? "none")",
+      ]
+    case .rosterForkDetected(let version, let held, let published):
+      ["version": "\(version)", "held_hash": "\(held)", "published_hash": "\(published)"]
+    case .rosterStale(let age, let bound):
+      ["age_seconds": "\(age.map(String.init) ?? "none")", "bound_seconds": "\(bound)"]
     }
   }
 }

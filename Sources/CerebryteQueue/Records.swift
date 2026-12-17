@@ -118,6 +118,57 @@ public enum QueueAlert: Equatable, Sendable {
   /// The roster bounds one node liveness threshold so that no valid pair exists: both are at the engine
   /// defaults.
   case livenessThresholdsAtEngineDefaults(rosterVersion: UInt64)
+  /// A roster checkpoint was refused; a node holding no checkpoint is stale.
+  case rosterCheckpointRefused(reason: String, source: RosterSource)
+  /// A published roster was refused. `claimedVersion` is what its body says, unverified.
+  case rosterRefused(reason: String, source: RosterSource, claimedVersion: UInt64?)
+  /// A roster with valid signatures names a different roster at a version the coordinator holds: two rosters
+  /// share a version. Hashes are lowercase hex.
+  case rosterForkDetected(version: UInt64, held: String, published: String)
+  /// The coordinator's roster went past a staleness bound (docs/permissions.md, "Roster staleness"): no
+  /// checkpoint naming it within `boundSeconds`. `ageSeconds` is nil when none names it at all. Raised once
+  /// per crossing.
+  case rosterStale(ageSeconds: Int64?, boundSeconds: Int64)
+}
+
+/// The coordinator's current roster and how current it is.
+public struct RosterState: Equatable, Sendable {
+  public let version: UInt64
+  public let contentHash: Data
+  public let epoch: UInt64
+  public let development: Bool
+  /// The newest checkpoint naming this roster; nil when none does.
+  public let checkpointIssuedAt: Int64?
+}
+
+/// What publishing a roster did.
+public struct RosterPublication: Sendable {
+  public let state: RosterState
+  /// The roster adopted now; nil when the same bytes were already held.
+  public let adopted: VerifiedRoster?
+}
+
+/// The labels of `roster_rejections_total` and `roster_checkpoint_rejections_total` (docs/operations.md):
+/// which kind of object was refused, where it came from and why.
+public struct RosterRejectionLabels: Hashable, Sendable {
+  /// ``ObjectType/roster`` or ``ObjectType/rosterCheckpoint``.
+  public let objectType: ObjectType
+  public let source: RosterSource
+  public let reason: String
+
+  public init(objectType: ObjectType, source: RosterSource, reason: String) {
+    self.objectType = objectType
+    self.source = source
+    self.reason = reason
+  }
+}
+
+/// Where a roster or checkpoint came from.
+public enum RosterSource: String, Equatable, Sendable {
+  /// The coordinator's own store, at start.
+  case load
+  /// A `PUT` to the coordinator.
+  case publish
 }
 
 /// Why the policy in force changed (docs/spec/job-queue.md, "Tunable values").
@@ -179,4 +230,15 @@ public struct HeartbeatReply: Equatable, Sendable {
   public let attempts: [AttemptReply]
   /// The longest `wait_seconds` a claim may ask for now; it can change with the tuning.
   public let maximumClaimWait: Int64
+  public let roster: RosterDelivery
+}
+
+/// What a heartbeat reply carries for the node's roster (docs/spec/job-queue.md, "Heartbeat").
+public struct RosterDelivery: Equatable, Sendable {
+  /// Exact signed rosters newer than the heartbeat header's roster version, oldest first.
+  public let rosters: [Data]
+  /// The coordinator's current roster version.
+  public let rosterVersion: UInt64
+  /// The newest checkpoint naming the current roster, exact bytes.
+  public let checkpoint: Data?
 }

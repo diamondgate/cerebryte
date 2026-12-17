@@ -1,0 +1,183 @@
+import CerebryteCoordinator
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteTestSupport
+import Foundation
+import Hummingbird
+import HummingbirdTesting
+import Testing
+
+/// The subset of the RosterState schema the tests read.
+private struct RosterStateBody: Decodable, Equatable {
+  let version: Int64
+  let content_hash: String
+  let epoch: Int64
+  let development: Bool
+  let checkpoint_issued_at: Int64?
+}
+
+@Test(.timeLimit(.minutes(1))) func rostersAndCheckpointsArePublishedOverTheAPI() async throws {
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  let next = try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.1.2" }
+  try await coordinator.application().test(.router) { client in
+    let first = try await client.put("/roster", fleet.roster.encoded)
+    #expect(first.status == .ok)
+    #expect(
+      try first.json(RosterStateBody.self)
+        == RosterStateBody(
+          version: 1, content_hash: fleet.roster.contentHash.map { String(format: "%02x", $0) }.joined(),
+          epoch: 1,
+          development: true, checkpoint_issued_at: nil))
+    #expect(try await client.put("/roster", fleet.roster.encoded).status == .ok)
+    #expect(try await client.put("/roster", next.encoded).status == .ok)
+    let checkpoint = try await client.put("/roster/checkpoint", try fleet.checkpoint(of: next))
+    #expect(checkpoint.status == .ok)
+    #expect(try checkpoint.json(RosterStateBody.self).checkpoint_issued_at == Fleet.start)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func refusedRostersAnswerTheirStatus() async throws {
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  let rosters = try [fleet.roster].reduce(into: [VerifiedRoster]()) { chain, first in
+    chain.append(first)
+    for version in 2...3 {
+      chain.append(
+        try fleet.successor(of: chain[chain.count - 1]) { $0.minimumEngineVersion = "0.1.\(version)" })
+    }
+  }
+  try await coordinator.application().test(.router) { client in
+    // A checkpoint before any roster: none is held.
+    let early = try await client.put("/roster/checkpoint", try fleet.checkpoint(of: rosters[0]))
+    #expect(early.status == .serviceUnavailable)
+    #expect(early.problem?.reason == "roster_unavailable")
+    #expect(try await client.put("/roster", rosters[0].encoded).status == .ok)
+    let cases: [(String, Data, HTTPResponse.Status, String)] = [
+      ("/roster", rosters[2].encoded, .conflict, "not_based_on_current_roster"),
+      ("/roster", try mirrored(rosters[0].encoded), .conflict, "replayed"),
+      ("/roster", Data("junk".utf8), .badRequest, "malformed"),
+      ("/roster", try Fleet().roster.encoded, .unauthorized, "invalid_signature"),
+      ("/roster/checkpoint", try fleet.checkpoint(of: rosters[1]), .serviceUnavailable, "roster_stale"),
+      (
+        "/roster",
+        try fleet.sign(
+          .roster, body: fleet.encode(rosters[1].document), by: Fleet.mac, lifetime: 3600,
+          audience: RosterVerifier.audience),
+        .forbidden, "signers_not_authorized"
+      ),
+    ]
+    for (path, body, status, reason) in cases {
+      let response = try await client.put(path, body)
+      #expect(response.status == status, "\(reason)")
+      #expect(response.problem?.reason == reason)
+    }
+    // Signed by no key the coordinator knows: the detail tells nothing of the roster it holds.
+    let unknown = try await client.put(
+      "/roster",
+      try fleet.sign(
+        .roster, body: fleet.encode(rosters[2].document), by: "stranger", lifetime: 3600,
+        audience: RosterVerifier.audience, rosterVersion: 5, signingKey: SoftwareCompositeSigningKey()))
+    #expect(unknown.status == .conflict)
+    #expect(unknown.problem?.reason == "not_based_on_current_roster")
+    #expect(unknown.problem?.detail?.contains("version") == false)
+    // Out of order either way: the detail tells a publisher which.
+    let ahead = try await client.put("/roster", rosters[2].encoded)
+    #expect(
+      ahead.problem?.detail?.hasPrefix("ahead: based on roster version 2; the coordinator holds version 1")
+        == true)
+    #expect(try await client.put("/roster", rosters[1].encoded).status == .ok)
+    let behind = try await client.put(
+      "/roster", try fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }.encoded)
+    #expect(behind.problem?.reason == "not_based_on_current_roster")
+    #expect(
+      behind.problem?.detail?.hasPrefix("behind: based on roster version 1; the coordinator holds version 2")
+        == true)
+    let outdated = try await client.put("/roster/checkpoint", try fleet.checkpoint(of: rosters[0]))
+    #expect(outdated.status == .conflict)
+    #expect(outdated.problem?.reason == "roster_not_current")
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func publishedObjectsHaveSizeLimits() async throws {
+  let coordinator = try Coordinator(published: false)
+  try await coordinator.application().test(.router) { client in
+    let roster = try await client.put("/roster", Data(count: (1 << 20) + 1))
+    #expect(roster.status == .contentTooLarge)
+    #expect(roster.problem?.reason == "body_too_large")
+    let checkpoint = try await client.put("/roster/checkpoint", Data(count: (64 << 10) + 1))
+    #expect(checkpoint.status == .contentTooLarge)
+    // At the limit the body is read and checked.
+    #expect(try await client.put("/roster", Data(count: 1 << 20)).problem?.reason == "malformed")
+  }
+}
+
+/// The subset of the HeartbeatResponse and Problem schemas the roster tests read.
+private struct RosterCarrier: Decodable {
+  let reason: String?
+  let rosters: [Data]?
+  let roster_version: Int64?
+  let roster_checkpoint: Data?
+}
+
+@Test(.timeLimit(.minutes(1))) func heartbeatsCarryRostersAndASuspendedNodeLearnsWhy() async throws {
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  let suspending = try fleet.successor(of: fleet.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.mac {
+      document.identities[index].status = .suspended
+    }
+  }
+  try await coordinator.application().test(.router) { client in
+    #expect(try await client.put("/roster", fleet.roster.encoded).status == .ok)
+    let checkpoint = try fleet.checkpoint(of: fleet.roster)
+    #expect(try await client.put("/roster/checkpoint", checkpoint).status == .ok)
+    let reply = try await client.post("/nodes/heartbeat", try fleet.heartbeat(rosterVersion: 0))
+    #expect(reply.status == .ok)
+    let body = try reply.json(RosterCarrier.self)
+    #expect(body.rosters == [fleet.roster.encoded])
+    #expect(body.roster_version == 1)
+    #expect(body.roster_checkpoint == checkpoint)
+
+    // Signatures that do not verify are answered with the reason alone.
+    let forged = try await client.post(
+      "/nodes/heartbeat", try fleet.heartbeat(signingKey: SoftwareCompositeSigningKey()))
+    #expect(forged.status == .unauthorized)
+    let forgedBody = try forged.json(RosterCarrier.self)
+    #expect(forgedBody.reason == "invalid_signature")
+    #expect(
+      forgedBody.rosters == nil && forgedBody.roster_version == nil && forgedBody.roster_checkpoint == nil)
+
+    #expect(try await client.put("/roster", suspending.encoded).status == .ok)
+    let refused = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
+    #expect(refused.status == .forbidden)
+    let refusal = try refused.json(RosterCarrier.self)
+    #expect(refusal.reason == "signer_not_active")
+    #expect(refusal.rosters == [suspending.encoded])
+    #expect(refusal.roster_version == 2)
+    #expect(refusal.roster_checkpoint == nil)
+  }
+}
+
+/// Every refused publication is logged and counted; only the queue decides which are raised.
+@Test(.timeLimit(.minutes(1))) func refusedPublicationsAreLoggedAndCounted() async throws {
+  let coordinator = try Coordinator()
+  let log = CapturedLog()
+  try await coordinator.application(log: log).test(.router) { client in
+    for _ in 0..<100 {
+      let response = try await client.put("/roster", Data("junk".utf8))
+      #expect(response.status == .badRequest)
+    }
+    let response = try await client.put("/roster/checkpoint", Data("junk".utf8))
+    #expect(response.status == .badRequest)
+  }
+  let refused = log.all.filter { $0.1 == "roster_publication_refused" }
+  #expect(refused.count == 100)
+  #expect(refused.allSatisfy { $0.0 == .info && $0.2["reason"] == "malformed" })
+  #expect(log.all.filter { $0.1 == "roster_checkpoint_publication_refused" }.count == 1)
+  #expect(
+    coordinator.queue.rosterRejections == [
+      RosterRejectionLabels(objectType: .roster, source: .publish, reason: "malformed"): 100,
+      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "malformed"): 1,
+    ])
+}

@@ -1,5 +1,6 @@
 import CerebryteJobs
 import CerebryteProtocol
+import CerebryteStorage
 
 /// Why the queue refused a request. ``reason`` is stable: clients act on it and it labels metrics.
 public enum QueueRejection: Error, Equatable, Sendable {
@@ -56,6 +57,15 @@ public enum QueueRejection: Error, Equatable, Sendable {
   /// A new roster arrived between checking the request and applying it; sending it again checks it under the
   /// new one.
   case rosterChanged
+  /// A published roster was refused; the roster reason is used as is.
+  case roster(RosterRejection)
+  /// A published roster whose signatures verified is not based on the current roster
+  /// (`not_based_on_current_roster`): based on a newer one, the versions between are missing; on an older one,
+  /// it must be signed again as the current roster's successor. Refused before its signatures verified, it is
+  /// ``roster(_:)``, whose detail names no version.
+  case rosterOutOfOrder(basedOn: UInt64, current: UInt64)
+  /// A published roster checkpoint was refused; the checkpoint reason is used as is.
+  case checkpoint(RosterCheckpointRejection)
 
   public var reason: String {
     switch self {
@@ -87,6 +97,9 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .invalidTuning: "invalid_tuning"
     case .tuningChainBroken: "tuning_chain_broken"
     case .rosterChanged: "roster_changed"
+    case .roster(let rejection): rejection.reason
+    case .rosterOutOfOrder: RosterRejection.notBasedOnCurrentRoster.reason
+    case .checkpoint(let rejection): rejection.reason
     }
   }
 
@@ -103,7 +116,25 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .invalidBody(let detail), .invalidQuery(let detail), .settingNotTunable(let detail),
       .tuningOutOfBounds(let detail), .invalidTuning(let detail):
       detail
+    case .roster(.notBasedOnCurrentRoster):
+      "Not based on the current roster: publish the rosters it follows first, or sign it again as the "
+        + "current roster's successor."
+    case .rosterOutOfOrder(let basedOn, let current) where basedOn > current:
+      "ahead: based on roster version \(basedOn); the coordinator holds version \(current). Publish the versions "
+        + "after \(current) first."
+    case .rosterOutOfOrder(let basedOn, let current):
+      "behind: based on roster version \(basedOn); the coordinator holds version \(current). Sign it again as "
+        + "the successor of version \(current)."
     default: nil
     }
   }
+}
+
+/// Why the queue could not start on its stored roster.
+public enum RosterStartError: Error, Equatable, Sendable {
+  /// The stored chain could not be read or failed re-verification.
+  case load(RosterLoadError)
+  /// The stored roster `version` loaded, but computing the policy under it or dropping the queued jobs of
+  /// submitters it has suspended failed.
+  case apply(version: UInt64, QueueRejection)
 }

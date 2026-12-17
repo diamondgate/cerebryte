@@ -17,6 +17,10 @@ struct AuthzGuardTests {
   static let transports: Set<String> = ["any", "vault-local"]
   /// Operations allowed to be unauthenticated. Keep this list short and reviewed.
   static let publicOperations: Set<String> = ["getHealth"]
+  /// Operations whose authority is the signed object's own signature rule (docs/spec/roster.md), not a grant.
+  static let rosterSignerOperations: Set<String> = ["publishRoster", "publishRosterCheckpoint"]
+  /// Registry values that are not catalogue permissions.
+  static let reservedPermissions: Set<String> = ["public", "roster-signers"]
   /// Parties that act on a request (docs/permissions.md); clients route by this list.
   static let verifiers: Set<String> = ["coordinator", "worker", "vault", "session-proxy"]
   /// State-changing requests are individually signed (docs/protocol.md), whatever the transport.
@@ -100,12 +104,12 @@ struct AuthzGuardTests {
 
   /// The permissions verifiers evaluate are compiled in; the registry must name exactly those.
   @Test(.timeLimit(.minutes(1))) func theRegistryIsTheCompiledCatalogue() {
-    #expect(registry == Set(["public"] + Permission.catalogue.map(\.name)))
+    #expect(registry == Self.reservedPermissions.union(Permission.catalogue.map(\.name)))
   }
 
   /// What an operation declares is what its permission's catalogue entry enforces.
   @Test(.timeLimit(.minutes(1))) func operationsDeclareTheirPermissionsCatalogueEntry() throws {
-    for op in operations where op.authz?["permission"] as? String != "public" {
+    for op in operations where !Self.reservedPermissions.contains(op.authz?["permission"] as? String ?? "") {
       let name = op.authz?["permission"] as? String
       let permission = try #require(Permission.catalogue.first { $0.name == name }, "\(op.id)")
       let scopes = try #require(op.authz?["scopes"] as? [String], "\(op.id) scopes is not a list")
@@ -123,6 +127,19 @@ struct AuthzGuardTests {
   @Test(.timeLimit(.minutes(1))) func onlyAllowlistedOperationsArePublic() {
     for op in operations where op.authz?["permission"] as? String == "public" {
       #expect(Self.publicOperations.contains(op.id), "\(op.id) is public but not allowlisted")
+    }
+  }
+
+  /// Publishing rosters and checkpoints, and nothing else, rests on the object's signature rule alone.
+  @Test(.timeLimit(.minutes(1))) func onlyRosterPublicationRestsOnTheRosterSigners() {
+    let named = Set(operations.filter { $0.authz?["permission"] as? String == "roster-signers" }.map(\.id))
+    #expect(named == Self.rosterSignerOperations)
+    for op in operations where Self.rosterSignerOperations.contains(op.id) {
+      #expect(op.authz?["scopes"] as? [String] == [], "\(op.id) names scopes")
+      #expect(op.authz?["condition"] as? String == "none", "\(op.id) names a condition")
+      #expect(op.method == "put", "\(op.id) is not a PUT")
+      // Workers verify rosters themselves, on the heartbeat-reply path, not through these operations.
+      #expect(op.authz?["verifiers"] as? [String] == ["coordinator"], "\(op.id) lists other verifiers")
     }
   }
 

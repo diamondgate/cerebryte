@@ -4,6 +4,8 @@ import CerebryteTestSupport
 import Foundation
 import Hummingbird
 import HummingbirdTesting
+import Logging
+import Synchronization
 
 /// A coordinator application over an in-memory queue and a test fleet.
 struct Coordinator {
@@ -11,17 +13,42 @@ struct Coordinator {
   let roster: RosterHolder
   let queue: JobQueue
 
-  init(roster: RosterHolder? = nil, sleeper: any Clock<Duration> = ManualSleepClock()) throws {
-    fleet = try Fleet()
-    self.roster = roster ?? fleet.rosterHolder()
+  /// - Parameter published: whether the fleet's genesis roster is held; otherwise none is yet.
+  init(
+    roster: RosterHolder? = nil, published: Bool = true, trust: Fleet.Trust = .development,
+    sleeper: any Clock<Duration> = ManualSleepClock()
+  ) throws {
+    fleet = try Fleet(trust: trust)
+    self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
     queue = JobQueue(
       database: try inMemoryCoordinatorDatabase(), roster: self.roster, clock: fleet.clock, sleeper: sleeper)
   }
 
   func application(
-    _ configuration: CoordinatorServer.Configuration = .init()
+    _ configuration: CoordinatorServer.Configuration = .init(), log: CapturedLog? = nil
   ) throws -> some ApplicationProtocol {
-    try CoordinatorServer.makeApplication(queue: queue, configuration: configuration)
+    try CoordinatorServer.makeApplication(
+      queue: queue, configuration: configuration,
+      logger: log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator"))
+  }
+}
+
+/// What a test logger was given.
+final class CapturedLog: LogHandler, @unchecked Sendable {
+  private let entries = Mutex<[(Logger.Level, String, Logger.Metadata)]>([])
+  var metadata: Logger.Metadata = [:]
+  var metadataProvider: Logger.MetadataProvider?
+  var logLevel: Logger.Level = .trace
+
+  var all: [(Logger.Level, String, Logger.Metadata)] { entries.withLock { $0 } }
+
+  subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+    get { metadata[key] }
+    set { metadata[key] = newValue }
+  }
+
+  func log(event: LogEvent) {
+    entries.withLock { $0.append((event.level, event.message.description, event.metadata ?? [:])) }
   }
 }
 

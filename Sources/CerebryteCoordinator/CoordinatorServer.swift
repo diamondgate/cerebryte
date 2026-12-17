@@ -30,13 +30,14 @@ public enum CoordinatorServer {
   }
 
   public static func makeApplication(
-    queue: JobQueue, configuration: Configuration = Configuration()
+    queue: JobQueue, configuration: Configuration = Configuration(),
+    logger: Logger = Logger(label: "cerebryte-coordinator")
   ) throws -> some ApplicationProtocol {
     let router = Router()
     // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
     // their 4xx status instead of a 500.
-    try CoordinatorAPI(queue: queue).registerHandlers(on: router, middlewares: [ErrorHandlingMiddleware()])
-    let logger = Logger(label: "cerebryte-coordinator")
+    try CoordinatorAPI(queue: queue, logger: logger).registerHandlers(
+      on: router, middlewares: [ErrorHandlingMiddleware()])
     return Application(
       router: router,
       server: .http1(configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds))),

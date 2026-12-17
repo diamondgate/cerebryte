@@ -124,7 +124,8 @@ struct Coordinator {
     self.fleet = fleet
     queue = JobQueue(
       database: try inMemoryCoordinatorDatabase(),
-      roster: RosterHolder(RosterHolder.Trust(roster: roster, highestEpochSeen: roster.document.epoch)),
+      roster: RosterHolder(
+        fleet: fleet.fleetTrust, RosterHolder.Trust(roster: roster, highestEpochSeen: roster.document.epoch)),
       clock: fleet.clock, sleeper: ManualSleepClock())
   }
 

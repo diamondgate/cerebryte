@@ -2,19 +2,25 @@ import CerebryteAPI
 import CerebryteCore
 import CerebryteQueue
 import Foundation
+import Logging
 import OpenAPIRuntime
 
 /// Implements the generated API protocol for the coordinator. Every handler maps the queue's typed
 /// outcomes onto the spec's responses; refusals become a `Problem` with a stable reason.
 public struct CoordinatorAPI: APIProtocol {
-  /// Job specs carry their payload; every other signed request is small.
+  /// Job specs carry their payload and rosters every identity; every other signed request is small.
   static let jobSpecBodyLimit = 1 << 20
+  static let rosterBodyLimit = 1 << 20
   static let requestBodyLimit = 64 << 10
   static let defaultPageSize: Int64 = 50
 
   let queue: JobQueue
+  let logger: Logger
 
-  public init(queue: JobQueue) { self.queue = queue }
+  public init(queue: JobQueue, logger: Logger = Logger(label: "cerebryte-coordinator")) {
+    self.queue = queue
+    self.logger = logger
+  }
 
   public func getHealth(_ input: Operations.getHealth.Input) async throws
     -> Operations.getHealth.Output
@@ -113,13 +119,22 @@ public struct CoordinatorAPI: APIProtocol {
   ) async throws -> Operations.reportHeartbeat.Output {
     await respond(or: Operations.reportHeartbeat.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let reply = try await queued { try await queue.heartbeat(object) }
+      let reply: HeartbeatReply
+      do throws(QueueRejection) {
+        reply = try await queue.heartbeat(object)
+      } catch {
+        guard let delivery = await queue.delivery(forRefused: object, error) else { throw .queue(error) }
+        throw .refusedHeartbeat(error, delivery)
+      }
       return .ok(
         .init(
           body: .json(
             .init(
               attempts: try reply.attempts.map(Components.Schemas.AttemptReply.init),
-              maximum_claim_wait_seconds: reply.maximumClaimWait))))
+              maximum_claim_wait_seconds: reply.maximumClaimWait,
+              rosters: reply.roster.rosters.map(Base64EncodedData.init),
+              roster_version: Int64(clamping: reply.roster.rosterVersion),
+              roster_checkpoint: reply.roster.checkpoint.map(Base64EncodedData.init)))))
     }
   }
 
@@ -140,6 +155,56 @@ public struct CoordinatorAPI: APIProtocol {
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let state = try await queued { try await queue.tune(object) }
       return .ok(.init(body: .json(Components.Schemas.SchedulingPolicy(state))))
+    }
+  }
+}
+
+extension CoordinatorAPI {
+  public func publishRoster(_ input: Operations.publishRoster.Input) async throws
+    -> Operations.publishRoster.Output
+  {
+    await respond(or: Operations.publishRoster.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.rosterBodyLimit)
+      let publication = try await logged("roster_publication_refused") { () async throws(APIProblem) in
+        try await queued { try await queue.publishRoster(object) }
+      }
+      if let roster = publication.adopted {
+        logger.info(
+          "roster_adopted",
+          metadata: [
+            "version": "\(roster.rosterVersion)", "epoch": "\(roster.document.epoch)",
+            "content_hash": "\(roster.contentHash.lowercaseHex)", "source": "publish",
+            "development": "\(roster.acceptedUnderDevelopmentKey)",
+          ])
+      }
+      return .ok(.init(body: .json(Components.Schemas.RosterState(publication.state))))
+    }
+  }
+
+  public func publishRosterCheckpoint(
+    _ input: Operations.publishRosterCheckpoint.Input
+  ) async throws -> Operations.publishRosterCheckpoint.Output {
+    await respond(or: Operations.publishRosterCheckpoint.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      let state = try await logged("roster_checkpoint_publication_refused") { () async throws(APIProblem) in
+        try await queued { try await queue.publishCheckpoint(object) }
+      }
+      return .ok(.init(body: .json(Components.Schemas.RosterState(state))))
+    }
+  }
+}
+
+extension CoordinatorAPI {
+  /// Logs a refused publication as `message` with its reason. The queue raises only those refused after their
+  /// signatures verified; this line is the trace of the rest (docs/operations.md, "Observability").
+  fileprivate func logged<T>(
+    _ message: Logger.Message, _ body: () async throws(APIProblem) -> T
+  ) async throws(APIProblem) -> T {
+    do {
+      return try await body()
+    } catch {
+      logger.info(message, metadata: ["reason": "\(error.reason)"])
+      throw error
     }
   }
 }

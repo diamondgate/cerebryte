@@ -44,12 +44,10 @@ struct Serve: AsyncParsableCommand {
   var port = CoordinatorServer.defaultPort
 
   func run() async throws {
-    let clock = SystemWallClock()
-    let database = try StateDatabase.open(
-      CoordinatorDatabase.kind, in: state.stateDir, at: wholeSeconds(clock.now()))
-    // Loading the roster is not implemented yet: until it is, signed requests answer roster_unavailable.
-    let queue = JobQueue(
-      database: database, roster: RosterHolder(), clock: clock, sleeper: ContinuousClock(),
+    // fleet-trust.json in the state directory is required; the stored roster chain is re-verified from
+    // version 1, and a chain that fails stops the start.
+    let queue = try await CoordinatorServer.openQueue(
+      stateDirectory: state.stateDir, clock: SystemWallClock(), sleeper: ContinuousClock(),
       alerts: CoordinatorServer.alertLogger())
     try await CoordinatorServer.makeApplication(
       queue: queue, configuration: .init(host: host, port: port)
@@ -62,7 +60,9 @@ struct RestoreSnapshot: ParsableCommand {
     abstract: "Replace the coordinator database with a snapshot. Stop the coordinator first.",
     discussion: """
       Restores the named snapshot, or the newest one. The current database is first saved as a new \
-      pre-restore snapshot, so running this again without --snapshot undoes it.
+      pre-restore snapshot, so running this again without --snapshot undoes it. Rosters and the roster \
+      checkpoint newer than the snapshot's are carried forward, re-verified against fleet-trust.json in the \
+      state directory, so a restore never moves the roster back.
       """)
 
   @OptionGroup var state: StateDirectoryOption
@@ -73,7 +73,20 @@ struct RestoreSnapshot: ParsableCommand {
   func run() throws {
     let result = try Snapshots.restore(
       CoordinatorDatabase.kind, in: state.stateDir, snapshot: snapshot,
-      at: wholeSeconds(SystemWallClock().now()))
+      at: wholeSeconds(SystemWallClock().now()), trust: try FleetTrustFile.load(from: state.stateDir))
     print("Restored \(result.restored); the previous database is saved as \(result.savedCurrentAs).")
+    if let rosters = result.rosters { print(Self.describe(rosters)) }
+  }
+
+  static func describe(_ carry: RosterCarry) -> String {
+    var lines: [String] = []
+    if let first = carry.versions.first, let last = carry.versions.last {
+      lines.append("Carried roster versions \(first) to \(last) forward.")
+    }
+    if carry.checkpointCarried { lines.append("Carried the newer roster checkpoint forward.") }
+    if let stopped = carry.stopped {
+      lines.append("Stopped carrying at \(stopped): publish it and the rosters after it again.")
+    }
+    return lines.isEmpty ? "No newer rosters to carry forward." : lines.joined(separator: "\n")
   }
 }

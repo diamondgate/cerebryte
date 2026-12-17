@@ -356,7 +356,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
 }
 
 @Test(.timeLimit(.minutes(1))) func withoutARosterEverySignedRequestIsRefused() async throws {
-  let harness = try Harness(roster: RosterHolder())
+  let harness = try Harness(roster: RosterHolder(fleet: try Fleet().fleetTrust))
   await expectRejection(.rosterUnavailable) { try await harness.queue.submit(try harness.fleet.jobSpec()) }
   await expectRejection(.rosterUnavailable) {
     try await harness.queue.heartbeat(try harness.fleet.heartbeat())

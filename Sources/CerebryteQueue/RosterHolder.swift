@@ -1,8 +1,9 @@
 import CerebryteProtocol
 import Synchronization
 
-/// The roster the coordinator checks signed requests against, and the highest roster epoch it has seen.
-/// Empty until a roster is loaded; every signed request is then refused as `roster_unavailable`.
+/// The roster the coordinator checks signed requests against, and the highest roster epoch it has seen,
+/// under the fleet trust it accepts rosters against. Empty until a roster is loaded or published; every signed
+/// request is then refused as `roster_unavailable`.
 public final class RosterHolder: Sendable {
   public struct Trust: Sendable {
     public let roster: VerifiedRoster
@@ -15,9 +16,14 @@ public final class RosterHolder: Sendable {
     }
   }
 
+  /// The fleet and genesis trust from `fleet-trust.json`, which every roster chain starts from.
+  public let fleet: FleetTrust
   private let trust: Mutex<Trust?>
 
-  public init(_ trust: Trust? = nil) { self.trust = Mutex(trust) }
+  public init(fleet: FleetTrust, _ trust: Trust? = nil) {
+    self.fleet = fleet
+    self.trust = Mutex(trust)
+  }
 
   public var current: Trust? { trust.withLock { $0 } }
 

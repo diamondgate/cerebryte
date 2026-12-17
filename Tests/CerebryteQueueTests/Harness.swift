@@ -17,12 +17,15 @@ struct Harness {
   let alerts = AlertLog()
   let queue: JobQueue
 
-  init(trust: Fleet.Trust = .development, policy: QueuePolicy = QueuePolicy(), roster: RosterHolder? = nil)
-    throws
-  {
+  /// - Parameter published: whether the fleet's genesis roster is held, as if loaded; otherwise none is, as
+  ///   on a coordinator before the first roster is published.
+  init(
+    trust: Fleet.Trust = .development, policy: QueuePolicy = QueuePolicy(), roster: RosterHolder? = nil,
+    published: Bool = true
+  ) throws {
     fleet = try Fleet(trust: trust)
     database = try inMemoryCoordinatorDatabase()
-    self.roster = roster ?? fleet.rosterHolder()
+    self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
     queue = JobQueue(
       database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, policy: policy,
       alerts: alerts.record)
@@ -129,7 +132,14 @@ extension JobRecord {
 final class AlertLog: Sendable {
   private let raised = Mutex<[QueueAlert]>([])
 
-  var all: [QueueAlert] { raised.withLock { $0 } }
+  /// Every alert but roster staleness, which a harness's first sweep raises unless a checkpoint was published.
+  var all: [QueueAlert] {
+    everything.filter {
+      if case .rosterStale = $0 { false } else { true }
+    }
+  }
+
+  var everything: [QueueAlert] { raised.withLock { $0 } }
 
   @Sendable func record(_ alert: QueueAlert) { raised.withLock { $0.append(alert) } }
 }

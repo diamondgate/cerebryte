@@ -10,15 +10,20 @@ public struct DatabaseKind: Sendable {
   /// For a kind with a replay store: every object the database being replaced has seen as spent. A restore
   /// carries them into the restored database, so restoring never makes an accepted object acceptable again.
   public let replayHolds: (@Sendable (Connection, _ now: Int64) throws -> [ReplayHold])?
+  /// For a kind with ``RosterStore``'s tables: a restore carries newer rosters and the newer checkpoint
+  /// forward from the database it replaces, so restoring never moves a node's roster backwards.
+  public let carriesRosters: Bool
 
   public init(
     name: String, applicationID: Int32, migrations: [Migration],
-    replayHolds: (@Sendable (Connection, _ now: Int64) throws -> [ReplayHold])? = nil
+    replayHolds: (@Sendable (Connection, _ now: Int64) throws -> [ReplayHold])? = nil,
+    carriesRosters: Bool = false
   ) {
     self.name = name
     self.applicationID = applicationID
     self.migrations = migrations
     self.replayHolds = replayHolds
+    self.carriesRosters = carriesRosters
   }
 
   func path(in directory: String) -> String { "\(directory)/\(name).sqlite" }

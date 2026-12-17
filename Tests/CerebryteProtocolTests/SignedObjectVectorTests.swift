@@ -235,10 +235,16 @@ struct VectorCase: Codable {
   var steps: [VectorStep]
   /// Roster vectors only: the anchor this case is verified against, in place of the file's.
   var genesisAnchor: VectorAnchor? = nil
+  /// Roster chain vectors only: "development" for a case verified under the file's development key.
+  var trust: String? = nil
+  /// Checkpoint vectors only: issued-at of the checkpoint a node holds after the steps.
+  var heldIssuedAt: Int64? = nil
 
   enum CodingKeys: String, CodingKey {
     case name, description, steps
     case genesisAnchor = "genesis_anchor"
+    case trust
+    case heldIssuedAt = "held_issued_at"
   }
 }
 
@@ -249,10 +255,13 @@ struct VectorStep: Codable {
   var expect: String
   /// Hex SHA-256 over protected header and body digest, for accepted steps.
   var contentHash: String?
+  /// Roster chain vectors only: the verifier's clock for this step, Unix seconds.
+  var now: Int64? = nil
 
   enum CodingKeys: String, CodingKey {
     case object, expect
     case contentHash = "content_hash"
+    case now
   }
 }
 
@@ -261,7 +270,7 @@ final class VectorObjects {
   private(set) var byName: [String: String] = [:]
   private var names: [Data: String] = [:]
 
-  func step(_ name: String, _ object: Data, _ expect: String) throws -> VectorStep {
+  func step(_ name: String, _ object: Data, _ expect: String, now: Int64? = nil) throws -> VectorStep {
     let stored: String
     if let existing = names[object] {
       stored = existing
@@ -272,7 +281,7 @@ final class VectorObjects {
       stored = name
     }
     let contentHash = expect == "accepted" ? try SignedObject(parsing: object).contentHash.hex : nil
-    return VectorStep(object: stored, expect: expect, contentHash: contentHash)
+    return VectorStep(object: stored, expect: expect, contentHash: contentHash, now: now)
   }
 }
 

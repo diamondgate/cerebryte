@@ -19,8 +19,12 @@ private let unreachableRosterRejections: [String: String] = [
     "the highest epoch seen rises with every accepted roster, so stale_epoch or header_mismatch comes first",
 ]
 
+/// Across the roster and roster chain vectors: roster.json is fixed, so reasons added since are in the chain
+/// file.
 @Test(.timeLimit(.minutes(1))) func rosterVectorsCoverEveryReachableRosterRejection() throws {
-  let expected = Set(try RosterVectorFile.load().cases.flatMap { $0.steps.map(\.expect) })
+  let expected = Set(
+    try RosterVectorFile.load().cases.flatMap { $0.steps.map(\.expect) }
+      + RosterChainVectorFile.load().cases.flatMap { $0.steps.map(\.expect) })
   #expect(everyRosterRejection.allSatisfy(isRosterLevel))
   for rejection in everyRosterRejection where unreachableRosterRejections[rejection.reason] == nil {
     #expect(expected.contains(rejection.reason), "no vector for \(rejection.reason)")
@@ -34,7 +38,8 @@ private let everyRosterRejection: [RosterRejection] = [
   .anchorNotActive, .malformedBody, .duplicateMemberName, .nonASCIIMemberName, .nonIntegerNumber,
   .unknownField,
   .integerOutOfRange, .headerMismatch, .epochRegressed, .invalidGenesis, .versionNotIncreasing, .chainBroken,
-  .unsupportedMinimumSuite, .invalidName, .duplicateName, .unknownRole, .unknownTier, .invalidPattern,
+  .issuedBeforePredecessor, .unsupportedMinimumSuite, .invalidName, .duplicateName, .unknownRole,
+  .unknownTier, .invalidPattern,
   .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
   .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope, .scopeNotAllowed,
   .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps, .conditionNotAllowed,
@@ -49,7 +54,7 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
     .anchorNotActive, .malformedBody, .duplicateMemberName, .nonASCIIMemberName, .nonIntegerNumber,
     .unknownField,
     .integerOutOfRange, .headerMismatch, .epochRegressed, .invalidGenesis, .versionNotIncreasing,
-    .chainBroken,
+    .chainBroken, .issuedBeforePredecessor,
     .unsupportedMinimumSuite, .invalidName, .duplicateName, .unknownRole, .unknownTier, .invalidPattern,
     .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
     .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope,
