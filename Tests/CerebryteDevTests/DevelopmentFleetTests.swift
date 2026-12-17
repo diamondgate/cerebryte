@@ -143,15 +143,42 @@ private struct Made {
     try DevelopmentFleet.initialize(
       fleetDirectory: fleetDirectory, coordinatorStateDirectory: state, at: Fleet.start)
   }
-  // Closed even to its owner: whether its files exist cannot be told, which is not the same as absent.
-  try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fleetDirectory)
-  defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fleetDirectory) }
-  #expect(
-    throws: DevelopmentFleetError.unreadable(
-      "\(fleetDirectory)/\(DevelopmentFleet.keyFileName)", errno: EACCES)
-  ) {
-    try DevelopmentFleet.initialize(
-      fleetDirectory: fleetDirectory, coordinatorStateDirectory: state, at: Fleet.start)
+  // Closed even to its owner: whether its files exist cannot be told, which is not the same as absent. Root
+  // passes permission checks, so this cannot be shown as root.
+  if geteuid() != 0 {
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fleetDirectory)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fleetDirectory) }
+    #expect(
+      throws: DevelopmentFleetError.unreadable(
+        "\(fleetDirectory)/\(DevelopmentFleet.keyFileName)", errno: EACCES)
+    ) {
+      try DevelopmentFleet.initialize(
+        fleetDirectory: fleetDirectory, coordinatorStateDirectory: state, at: Fleet.start)
+    }
   }
+  #expect(try FileManager.default.contentsOfDirectory(atPath: state).isEmpty)
+}
+
+/// A step that fails after the checks takes back everything the run wrote, so it can simply be run again.
+@Test(.timeLimit(.minutes(1)), .disabled(if: geteuid() == 0, "root writes into a read-only directory"))
+func anInitThatFailsLateLeavesNothingBehind() throws {
+  let root = try TemporaryDirectory()
+  let state = root.file("state")
+  // Owner-only, so it passes the checks, but the trust file cannot be written into it.
+  try FileManager.default.createDirectory(
+    atPath: state, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o500])
+  defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state) }
+  let created = root.file("created")
+  let existing = root.file("existing")
+  try FileManager.default.createDirectory(
+    atPath: existing, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  for fleetDirectory in [created, existing] {
+    #expect(throws: FleetTrustFileError.self) {
+      try DevelopmentFleet.initialize(
+        fleetDirectory: fleetDirectory, coordinatorStateDirectory: state, at: Fleet.start)
+    }
+  }
+  #expect(!FileManager.default.fileExists(atPath: created))
+  #expect(try FileManager.default.contentsOfDirectory(atPath: existing).isEmpty)
   #expect(try FileManager.default.contentsOfDirectory(atPath: state).isEmpty)
 }

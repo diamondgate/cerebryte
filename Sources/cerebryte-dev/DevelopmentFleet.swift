@@ -21,7 +21,8 @@ enum DevelopmentFleet {
   /// Creates the development key in `fleetDirectory` (mode 0600), a version 1 roster document with throwaway
   /// vault-node and console public keys, the roster signed, its checkpoint, and `fleet-trust.json` in the
   /// coordinator's state directory. Refuses, before writing anything, if any of them exists or the state
-  /// directory, or the fleet directory if it exists, is not owner-only.
+  /// directory, or the fleet directory if it exists, is not owner-only; takes back what it wrote if a later
+  /// step fails.
   static func initialize(
     fleetDirectory: String, coordinatorStateDirectory: String, at now: Int64
   ) throws -> Initialized {
@@ -37,18 +38,30 @@ enum DevelopmentFleet {
     {
       throw DevelopmentFleetError.exists(path)
     }
-    if mkdir(fleetDirectory, 0o700) != 0, errno != EEXIST {
-      throw DevelopmentFleetError.cannotCreate(fleetDirectory)
+    let createdDirectory = mkdir(fleetDirectory, 0o700) == 0
+    if !createdDirectory, errno != EEXIST { throw DevelopmentFleetError.cannotCreate(fleetDirectory) }
+    // Everything this run writes, taken back if a later step fails, so the run can simply be repeated.
+    var written: [String] = []
+    do {
+      let key = try DevelopmentSigningKeyFile.loadOrCreate(at: keyPath)
+      written.append(keyPath)
+      let body = try encoded(try genesis(fleetID: fleetID))
+      let roster = try signRoster(body, previous: nil, key: key, at: now)
+      let checkpoint = try signCheckpoint(of: roster, key: key, at: now)
+      for (contents, path) in [
+        (body, paths.document), (roster, paths.roster), (checkpoint, paths.checkpoint),
+      ] {
+        try writeNew(contents, to: path)
+        written.append(path)
+      }
+      try FleetTrustFile.create(
+        FleetTrust(fleetID: fleetID, rosters: .insecureDevelopment(developmentKey: key.publicKey)),
+        in: coordinatorStateDirectory)
+    } catch {
+      for path in written.reversed() { unlink(path) }
+      if createdDirectory { rmdir(fleetDirectory) }
+      throw error
     }
-    let key = try DevelopmentSigningKeyFile.loadOrCreate(at: keyPath)
-    let body = try encoded(try genesis(fleetID: fleetID))
-    let roster = try signRoster(body, previous: nil, key: key, at: now)
-    try writeNew(body, to: paths.document)
-    try writeNew(roster, to: paths.roster)
-    try writeNew(try signCheckpoint(of: roster, key: key, at: now), to: paths.checkpoint)
-    try FleetTrustFile.create(
-      FleetTrust(fleetID: fleetID, rosters: .insecureDevelopment(developmentKey: key.publicKey)),
-      in: coordinatorStateDirectory)
     return paths
   }
 
