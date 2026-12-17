@@ -35,6 +35,13 @@ info:
     otherwise); 415 other media types; 429 per-identity limits; 503 with
     `Retry-After` when the coordinator has no roster, a stale roster or an
     unavailable store.
+
+    A signed request is checked against the roster held when it arrives and
+    applied under the roster held when the queue takes it. If a roster was
+    adopted in between, it is refused with 409 `roster_changed`, before
+    anything is recorded, and its `detail` names both roster versions: send
+    the same bytes again, and they are checked under the roster held then
+    (docs/spec/job-queue.md, "What the coordinator checks").
 # Registry of permissions operations may name. `public` is reserved for
 # unauthenticated liveness checks, and `roster-signers` for publishing rosters
 # and roster checkpoints, whose authority is the object's own signature rule
@@ -79,7 +86,9 @@ paths:
         Queues a signed `job-spec`. Idempotent: the same signed object (or a copy
         whose signature was re-encoded) returns the existing job with 200. The same
         signer and unique id with different content is refused with 409
-        `conflicting_resubmission`.
+        `conflicting_resubmission`. A submission checked under a roster replaced
+        before it was applied is refused unrecorded with 409 `roster_changed`;
+        send it again.
       x-cerebryte-authz:
         permission: jobs.submit
         scopes: [job_classes, tiers, node_labels, repos]
@@ -183,7 +192,9 @@ paths:
         Takes a `job-cancel` signed by the job's submitter. A queued or offered job
         is cancelled at once; a running job moves to `cancel_requested` and the
         signed cancel is relayed to its worker, which verifies it and stops.
-        Cancelling a running side-effects job leaves it `outcome_unknown`.
+        Cancelling a running side-effects job leaves it `outcome_unknown`. A
+        cancel checked under a roster replaced before it was applied is refused
+        unrecorded with 409 `roster_changed`; send it again.
       x-cerebryte-authz:
         permission: jobs.cancel
         scopes: [job_classes, own]
@@ -215,6 +226,10 @@ paths:
         `wait_seconds` for a job that fits the node, then offers it as a new
         attempt. The worker verifies the returned job spec and calls `startAttempt`
         before running anything. Re-sending the same claim returns the same offer.
+        A claim checked under a roster replaced before it was recorded is refused
+        unrecorded with 409 `roster_changed`, without waiting; send it again. A
+        claim already waiting is not refused: each placement judges the node
+        under the roster held then.
       x-cerebryte-authz:
         permission: node.jobs.run
         scopes: [job_classes, node_labels]
@@ -247,7 +262,9 @@ paths:
         offer and requeues the job (docs/spec/job-queue.md, "What the
         coordinator checks"). A capacity refusal is 409: `over_capacity` when
         the node's own report is exceeded, `roster_cap_exceeded` when only its
-        roster caps are.
+        roster caps are. A start checked under a roster replaced before it was
+        applied is refused with 409 `roster_changed` and the offer stands; send
+        it again.
       x-cerebryte-authz:
         permission: node.jobs.run
         scopes: [job_classes, node_labels]
@@ -278,7 +295,8 @@ paths:
         Takes an `attempt-result` signed by the node running the attempt. Results
         for an attempt that is no longer live are refused with 409 `stale_attempt`,
         except a late result for an `outcome_unknown` job from its node, which
-        resolves the job.
+        resolves the job. A result checked under a roster replaced before it was
+        applied is refused unrecorded with 409 `roster_changed`; send it again.
       x-cerebryte-authz:
         permission: node.results.report
         scopes: []
@@ -324,9 +342,12 @@ paths:
         naming the current roster, when one is held. A node with no roster
         signs under version 0 and receives the chain from version 1. A
         heartbeat refused after its signatures verified (`signer_not_active`,
-        `signer_expired`, a denied permission, `stale_heartbeat`, `replayed`)
-        carries the same in its `Problem`, so a suspended node learns of its
-        suspension; no other refusal carries them.
+        `signer_expired`, a denied permission, `stale_heartbeat`, `replayed`,
+        `roster_changed`) carries the same in its `Problem`, so a suspended node
+        learns of its suspension; no other refusal carries them. A heartbeat
+        checked under a roster replaced before it was applied is refused with
+        409 `roster_changed`, changing nothing: apply the rosters it carries,
+        then send it again.
       x-cerebryte-authz:
         permission: node.heartbeat
         also_requires: [node.jobs.run]
