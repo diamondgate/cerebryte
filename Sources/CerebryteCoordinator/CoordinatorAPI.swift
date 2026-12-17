@@ -31,7 +31,10 @@ public struct CoordinatorAPI: APIProtocol {
   public func submitJob(_ input: Operations.submitJob.Input) async throws -> Operations.submitJob.Output {
     await respond(or: Operations.submitJob.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.jobSpecBodyLimit)
-      let outcome = try await queued { try await queue.submit(object) }
+      let outcome = try await loggingRosterChange(of: Operations.submitJob.id) {
+        () async throws(APIProblem) in
+        try await queued { try await queue.submit(object) }
+      }
       switch outcome {
       case .created(let job): return .created(.init(body: .json(try Components.Schemas.Job(job))))
       case .existing(let job): return .ok(.init(body: .json(try Components.Schemas.Job(job))))
@@ -67,7 +70,9 @@ public struct CoordinatorAPI: APIProtocol {
   public func cancelJob(_ input: Operations.cancelJob.Input) async throws -> Operations.cancelJob.Output {
     await respond(or: Operations.cancelJob.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let job = try await queued { try await queue.cancel(object, jobID: input.path.jobId) }
+      let job = try await loggingRosterChange(of: Operations.cancelJob.id) { () async throws(APIProblem) in
+        try await queued { try await queue.cancel(object, jobID: input.path.jobId) }
+      }
       return .ok(.init(body: .json(try Components.Schemas.Job(job))))
     }
   }
@@ -75,7 +80,9 @@ public struct CoordinatorAPI: APIProtocol {
   public func claimJob(_ input: Operations.claimJob.Input) async throws -> Operations.claimJob.Output {
     await respond(or: Operations.claimJob.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let outcome = try await queued { try await queue.claim(object) }
+      let outcome = try await loggingRosterChange(of: Operations.claimJob.id) { () async throws(APIProblem) in
+        try await queued { try await queue.claim(object) }
+      }
       switch outcome {
       case .offer(let offer):
         return .ok(
@@ -95,8 +102,10 @@ public struct CoordinatorAPI: APIProtocol {
   {
     await respond(or: Operations.startAttempt.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let job = try await queued {
-        try await queue.start(object, jobID: input.path.jobId, attempt: input.path.attempt)
+      let job = try await loggingRosterChange(of: Operations.startAttempt.id) { () async throws(APIProblem) in
+        try await queued {
+          try await queue.start(object, jobID: input.path.jobId, attempt: input.path.attempt)
+        }
       }
       return .ok(.init(body: .json(try Components.Schemas.Job(job))))
     }
@@ -107,8 +116,11 @@ public struct CoordinatorAPI: APIProtocol {
   ) async throws -> Operations.reportAttemptResult.Output {
     await respond(or: Operations.reportAttemptResult.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let job = try await queued {
-        try await queue.report(object, jobID: input.path.jobId, attempt: input.path.attempt)
+      let job = try await loggingRosterChange(of: Operations.reportAttemptResult.id) {
+        () async throws(APIProblem) in
+        try await queued {
+          try await queue.report(object, jobID: input.path.jobId, attempt: input.path.attempt)
+        }
       }
       return .ok(.init(body: .json(try Components.Schemas.Job(job))))
     }
@@ -119,12 +131,14 @@ public struct CoordinatorAPI: APIProtocol {
   ) async throws -> Operations.reportHeartbeat.Output {
     await respond(or: Operations.reportHeartbeat.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let reply: HeartbeatReply
-      do throws(QueueRejection) {
-        reply = try await queue.heartbeat(object)
-      } catch {
-        guard let delivery = await queue.delivery(forRefused: object, error) else { throw .queue(error) }
-        throw .refusedHeartbeat(error, delivery)
+      let reply = try await loggingRosterChange(of: Operations.reportHeartbeat.id) {
+        () async throws(APIProblem) in
+        do throws(QueueRejection) {
+          return try await queue.heartbeat(object)
+        } catch {
+          guard let delivery = await queue.delivery(forRefused: object, error) else { throw .queue(error) }
+          throw .refusedHeartbeat(error, delivery)
+        }
       }
       return .ok(
         .init(
@@ -143,7 +157,10 @@ public struct CoordinatorAPI: APIProtocol {
   ) async throws -> Operations.getSchedulingTuning.Output {
     await respond(or: Operations.getSchedulingTuning.Output.default) { () async throws(APIProblem) in
       let principal = try RequestPrincipal.required()
-      let state = try await queued { try await queue.schedulingState(for: principal) }
+      let state = try await loggingRosterChange(of: Operations.getSchedulingTuning.id) {
+        () async throws(APIProblem) in
+        try await queued { try await queue.schedulingState(for: principal) }
+      }
       return .ok(.init(body: .json(Components.Schemas.SchedulingPolicy(state))))
     }
   }
@@ -153,7 +170,10 @@ public struct CoordinatorAPI: APIProtocol {
   ) async throws -> Operations.setSchedulingTuning.Output {
     await respond(or: Operations.setSchedulingTuning.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let state = try await queued { try await queue.tune(object) }
+      let state = try await loggingRosterChange(of: Operations.setSchedulingTuning.id) {
+        () async throws(APIProblem) in
+        try await queued { try await queue.tune(object) }
+      }
       return .ok(.init(body: .json(Components.Schemas.SchedulingPolicy(state))))
     }
   }
@@ -204,6 +224,31 @@ extension CoordinatorAPI {
       return try await body()
     } catch {
       logger.info(message, metadata: ["reason": "\(error.reason)"])
+      throw error
+    }
+  }
+}
+
+extension CoordinatorAPI {
+  /// Logs a request refused because a roster was adopted between its check and its turn in the queue, with
+  /// `operation` and both roster versions (docs/operations.md, "Observability"). The client sends it again.
+  func loggingRosterChange<T>(
+    of operation: String, _ body: () async throws(APIProblem) -> T
+  ) async throws(APIProblem) -> T {
+    do {
+      return try await body()
+    } catch {
+      switch error {
+      case .queue(.rosterChanged(let checked, let current)),
+        .refusedHeartbeat(.rosterChanged(let checked, let current), _):
+        logger.info(
+          "request_refused_roster_changed",
+          metadata: [
+            "operation": "\(operation)", "checked_version": "\(checked)", "current_version": "\(current)",
+          ])
+      default:
+        break
+      }
       throw error
     }
   }

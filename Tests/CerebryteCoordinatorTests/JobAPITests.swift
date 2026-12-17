@@ -5,6 +5,7 @@ import CerebryteTestSupport
 import Foundation
 import Hummingbird
 import HummingbirdTesting
+import Logging
 import Testing
 
 @testable import CerebryteCoordinator
@@ -353,6 +354,37 @@ enum CoordinatorTestError: Error {
   #expect(body.roster_version == 2)
   #expect(APIProblem.queue(.storeUnavailable).response.headers.Retry_hyphen_After == 5)
   #expect(APIProblem.queue(.quotaExceeded).response.headers.Retry_hyphen_After == nil)
+}
+
+/// A request refused because a roster was adopted between its check and its turn in the queue is logged with
+/// the operation and both versions; other refusals are not.
+@Test(.timeLimit(.minutes(1))) func aRequestRefusedForARosterChangeIsLogged() async throws {
+  let log = CapturedLog()
+  let api = CoordinatorAPI(queue: try Coordinator().queue, logger: Logger(label: "test") { _ in log })
+  let refusals: [APIProblem] = [
+    .queue(.rosterChanged(checked: 1, current: 2)),
+    .refusedHeartbeat(
+      .rosterChanged(checked: 2, current: 3), RosterDelivery(rosters: [], rosterVersion: 3, checkpoint: nil)),
+    .queue(.staleAttempt),
+  ]
+  for refusal in refusals {
+    do {
+      try await api.loggingRosterChange(of: Operations.startAttempt.id) {
+        () async throws(APIProblem) -> Void in
+        throw refusal
+      }
+      Issue.record("\(refusal.reason) was not thrown on")
+    } catch {
+      #expect(error.reason == refusal.reason)
+    }
+  }
+  #expect(log.all.map(\.1) == ["request_refused_roster_changed", "request_refused_roster_changed"])
+  #expect(log.all.allSatisfy { $0.0 == .info })
+  #expect(
+    log.all.map(\.2) == [
+      ["operation": "startAttempt", "checked_version": "1", "current_version": "2"],
+      ["operation": "startAttempt", "checked_version": "2", "current_version": "3"],
+    ])
 }
 
 @Test(.timeLimit(.minutes(1))) func theQueueAndTheSpecShareEveryEnumValue() throws {
