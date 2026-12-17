@@ -142,8 +142,11 @@ public struct CoordinatorAPI: APIProtocol {
         do throws(QueueRejection) {
           return try await queue.heartbeat(object)
         } catch {
-          guard let delivery = await queue.delivery(forRefused: object, error) else { throw .queue(error) }
-          throw .refusedHeartbeat(error, delivery)
+          let refusal = await queue.refusal(forRefused: object, error)
+          guard let delivery = await queue.delivery(forRefused: object, refusal) else {
+            throw .queue(refusal)
+          }
+          throw .refusedHeartbeat(refusal, delivery)
         }
       }
       return .ok(

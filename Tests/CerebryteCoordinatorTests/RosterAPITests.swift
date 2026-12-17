@@ -1,4 +1,5 @@
 import CerebryteCoordinator
+import CerebryteJobs
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteTestSupport
@@ -156,6 +157,33 @@ private struct RosterCarrier: Decodable {
     #expect(refusal.rosters == [suspending.encoded])
     #expect(refusal.roster_version == 2)
     #expect(refusal.roster_checkpoint == nil)
+  }
+}
+
+/// A heartbeat behind an epoch rise is refused `stale_epoch` with the rosters only within its validity; outside it,
+/// it is refused for its time, so a node whose clock is out of step learns that.
+@Test(.timeLimit(.minutes(1))) func aStaleEpochHeartbeatOutsideItsValidityIsRefusedForItsTime() async throws {
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  let now = fleet.clock.unixSeconds
+  let body = try fleet.encode(CerebryteJobs.HeartbeatBody(capacity: Fleet.defaultCapacity, running: []))
+  let behind = { @Sendable (issuedAt: Int64) in
+    try fleet.sign(.heartbeat, body: body, by: Fleet.mac, issuedAt: issuedAt, epoch: 0, rosterVersion: 0)
+  }
+  try await coordinator.application().test(.router) { client in
+    #expect(try await client.put("/roster", fleet.roster.encoded).status == .ok)
+    let inTime = try await client.post("/nodes/heartbeat", try behind(now))
+    #expect(inTime.status == .forbidden)
+    let inTimeBody = try inTime.json(RosterCarrier.self)
+    #expect(inTimeBody.reason == "stale_epoch")
+    #expect(inTimeBody.rosters == [fleet.roster.encoded])
+    for (issuedAt, reason) in [(now + 3_600, "not_yet_valid"), (now - 3_600, "expired")] {
+      let refused = try await client.post("/nodes/heartbeat", try behind(issuedAt))
+      #expect(refused.status == .badRequest)
+      let refusal = try refused.json(RosterCarrier.self)
+      #expect(refusal.reason == reason)
+      #expect(refusal.rosters == nil && refusal.roster_version == nil && refusal.roster_checkpoint == nil)
+    }
   }
 }
 

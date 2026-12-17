@@ -930,6 +930,16 @@ func aRefusedHeartbeatOutsideItsValidityCarriesNoRosters(rejection: QueueRejecti
   #expect(await harness.queue.delivery(forRefused: earliestValid, rejection) != nil)
   #expect(await harness.queue.delivery(forRefused: expired, rejection) == nil)
   #expect(await harness.queue.delivery(forRefused: notYetValid, rejection) == nil)
+  // Answered as the receipt check would: a node whose clock is out of step learns that, not a reason it cannot
+  // act on without the rosters it was not sent.
+  #expect(await harness.queue.refusal(forRefused: lastValid, rejection) == rejection)
+  #expect(await harness.queue.refusal(forRefused: earliestValid, rejection) == rejection)
+  #expect(await harness.queue.refusal(forRefused: expired, rejection) == .object(.expired))
+  #expect(await harness.queue.refusal(forRefused: notYetValid, rejection) == .object(.notYetValid))
+  // Refusals that carry no rosters stand, whatever the time.
+  #expect(
+    await harness.queue.refusal(forRefused: expired, .object(.invalidSignature)) == .object(.invalidSignature)
+  )
 }
 
 /// A heartbeat checked under the roster held before one was adopted is told of the new roster with its refusal,

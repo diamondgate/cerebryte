@@ -746,13 +746,34 @@ public actor JobQueue {
   /// heartbeat outside its validity: the epoch is checked before the time, and a captured old heartbeat must not
   /// fetch rosters for ever.
   public func delivery(forRefused heartbeat: Data, _ rejection: QueueRejection) -> RosterDelivery? {
+    guard let header = verifiedHeartbeat(heartbeat, refusedFor: rejection),
+      header.validityRejection(at: now) == nil
+    else { return nil }
+    return try? delivery(after: header.rosterVersion)
+  }
+
+  /// The refusal to answer for a heartbeat: one that would carry rosters but is outside its validity on the
+  /// coordinator's clock is refused for its time, `not_yet_valid` or `expired`, as the check at receipt would have
+  /// refused it had the epoch not been checked first. A node whose clock is out of step then learns that, instead
+  /// of a reason it cannot act on without the rosters it is not sent. Every other refusal stands.
+  public func refusal(forRefused heartbeat: Data, _ rejection: QueueRejection) -> QueueRejection {
+    guard let header = verifiedHeartbeat(heartbeat, refusedFor: rejection),
+      let late = header.validityRejection(at: now)
+    else { return rejection }
+    return .object(late)
+  }
+
+  /// The header of a heartbeat refused after its signatures verified, for a refusal that carries rosters.
+  private func verifiedHeartbeat(_ heartbeat: Data, refusedFor rejection: QueueRejection)
+    -> SignedObjectHeader?
+  {
     switch rejection {
     case .object(.signerNotActive), .object(.signerExpired), .object(.replayed), .object(.staleEpoch),
       .permissionDenied, .staleHeartbeat, .rosterChanged:
-      guard let header = try? SignedObject(parsing: heartbeat).header, header.objectType == .heartbeat,
-        header.isWithinValidity(at: now)
-      else { return nil }
-      return try? delivery(after: header.rosterVersion)
+      guard let header = try? SignedObject(parsing: heartbeat).header, header.objectType == .heartbeat else {
+        return nil
+      }
+      return header
     default:
       return nil
     }

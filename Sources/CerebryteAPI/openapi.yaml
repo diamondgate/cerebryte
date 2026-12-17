@@ -350,9 +350,11 @@ paths:
         `stale_epoch`, `stale_heartbeat`, `replayed`, `roster_changed`) carries
         the same in its `Problem`, so a suspended node learns of its suspension
         and a node behind an epoch rise catches up, then signs again under the
-        new epoch; no other refusal carries them, and none does for a heartbeat
-        outside its validity on the coordinator's clock (issued more than 120 s
-        ahead, or expired more than 120 s ago). A heartbeat
+        new epoch; no other refusal carries them. A heartbeat outside its
+        validity on the coordinator's clock (issued more than 120 s ahead, or
+        expired more than 120 s ago) carries none, and is refused 400
+        `not_yet_valid` or `expired` instead of the reason found first, so a
+        node whose clock is out of step learns of it. A heartbeat
         checked under a roster replaced before it was applied is refused with
         409 `roster_changed`, changing nothing: apply the rosters it carries,
         then send it again.
