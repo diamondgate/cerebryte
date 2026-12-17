@@ -1,7 +1,6 @@
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
-import Crypto
 import Foundation
 
 /// Why the worker ends a run before the run ends it.
@@ -141,12 +140,25 @@ extension WorkerEngine {
     return false
   }
 
-  /// Records and raises a cancel not obeyed, once per cancel and attempt: it is relayed with every reply. Keyed by
-  /// the SHA-256 of its bytes, which may be anything.
+  /// Counts and logs every cancel not obeyed; records and raises one at most once per attempt per interval, so a
+  /// coordinator relaying cancels that fail cannot flood the alerts.
   private func cancelRefused(_ cancel: Data, for reference: AttemptReference, reason: String) {
-    let digest = Data(SHA256.hash(data: cancel))
-    guard refusedCancels[reference, default: []].insert(digest).inserted else { return }
     let now = currentTime
+    var refusals = cancelRefusals[reference] ?? CancelRefusals()
+    refusals.count += 1
+    environment.logger.warning(
+      "cancel_refused",
+      metadata: [
+        "job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "reason": "\(reason)",
+        "refusals": "\(refusals.count)",
+      ])
+    defer { cancelRefusals[reference] = refusals }
+    if let raised = refusals.raisedAt,
+      now - raised < environment.alertThresholds.cancelRefusedAlertIntervalSeconds
+    {
+      return
+    }
+    refusals.raisedAt = now
     do {
       try environment.database.withConnection {
         try $0.appendEvent(at: now, .cancelRefused, reference: reference, reason: reason)
@@ -175,7 +187,7 @@ extension WorkerEngine {
     switch request {
     case .fenced(let reason):
       guard try transition(reference, from: phase, to: .fenced, (.fenced, reason.rawValue)) else { return }
-      refusedCancels[reference] = nil
+      cancelRefusals[reference] = nil
       environment.logger.warning(
         "attempt_fenced",
         metadata: [
@@ -243,4 +255,10 @@ extension WorkerEngine {
       }
     }
   }
+}
+
+/// The cancels not obeyed for one attempt: how many, and when one was last raised.
+struct CancelRefusals: Equatable, Sendable {
+  var count = 0
+  var raisedAt: Int64?
 }

@@ -127,24 +127,37 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
   #expect(setup.alerts.all.isEmpty)
 }
 
-/// Cancels not obeyed are remembered by the SHA-256 of their bytes, whatever they hold, only while the attempt
-/// lasts.
-@Test(.timeLimit(.minutes(1))) func refusedCancelsAreRememberedUntilTheAttemptEnds() async throws {
-  let setup = try EngineSetup()
+/// A coordinator relaying cancels that fail cannot flood the alerts: every refusal is counted and logged, but
+/// each attempt raises and records one at most once per interval; the count ends with the attempt.
+@Test(.timeLimit(.minutes(1)), arguments: [WorkerAlertThresholds.standard, try shortCancelInterval()])
+func refusedCancelsAreRaisedOncePerAttemptPerInterval(thresholds: WorkerAlertThresholds) async throws {
+  let setup = try EngineSetup(alertThresholds: thresholds)
   let engine = try await setup.readyEngine()
   let offer = try await setup.running(on: engine)
-  let garbage = [Data([1, 2, 3]), Data([4, 5, 6]), Data([1, 2, 3])]
-  for cancel in garbage {
+  let interval = thresholds.cancelRefusedAlertIntervalSeconds
+  let relay = { (cancel: Data) in
     try await setup.heartbeatRound(
       engine,
       reply: try setup.reply(attempts: [
         AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: cancel))
       ]))
   }
+  for byte in UInt8(1)...3 { try await relay(Data([byte])) }
+  setup.fleet.clock.advance(by: TimeInterval(interval - 1))
+  try await relay(Data([4]))
+  #expect(setup.alerts.all.count == 1)
+  setup.fleet.clock.advance(by: 1)
+  try await relay(Data([5]))
   #expect(setup.alerts.all.count == 2)
-  #expect(await engine.refusedCancels[offer.reference]?.map(\.count) == [32, 32])
+  #expect(try setup.events().filter { $0.event == .cancelRefused }.count == 2)
+  #expect(setup.log.entries("cancel_refused").map { $0.metadata["refusals"] } == ["1", "2", "3", "4", "5"])
+  #expect(await engine.cancelRefusals[offer.reference] != nil)
   try await setup.fence(offer, on: engine)
-  #expect(await engine.refusedCancels.isEmpty)
+  #expect(await engine.cancelRefusals.isEmpty)
+}
+
+func shortCancelInterval() throws -> WorkerAlertThresholds {
+  try WorkerAlertThresholds(cancelRefusedAlertIntervalSeconds: 600)
 }
 
 /// Fencing stops end the run with no result: the coordinator refuses results for fenced attempts.

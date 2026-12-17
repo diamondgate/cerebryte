@@ -1,4 +1,4 @@
-/// When the worker raises an outage or repeated fencing: configurable, within bounds. These are alert thresholds
+/// When the worker raises an outage, repeated fencing or refused cancels: configurable, within bounds. These are alert thresholds
 /// only; the roster staleness bounds are compiled in (decision C).
 public struct WorkerAlertThresholds: Equatable, Sendable {
   /// From two heartbeat intervals, so a single late answer is not an outage, to an hour: the range the
@@ -6,6 +6,7 @@ public struct WorkerAlertThresholds: Equatable, Sendable {
   public static let coordinatorUnreachableAfterRange: ClosedRange<Int64> = 30...3_600
   public static let fencedAttemptsCountRange: ClosedRange<Int64> = 1...100
   public static let fencedAttemptsWindowRange: ClosedRange<Int64> = 60...86_400
+  public static let cancelRefusedAlertIntervalRange: ClosedRange<Int64> = 60...86_400
 
   /// `coordinator_unreachable` once no heartbeat has been answered for longer; by default 60 s, the
   /// coordinator's default `node_suspect_after`.
@@ -13,14 +14,19 @@ public struct WorkerAlertThresholds: Equatable, Sendable {
   /// `attempts_fenced_repeatedly` once this many attempts were fenced within `fencedAttemptsWindowSeconds`.
   public let fencedAttemptsCount: Int64
   public let fencedAttemptsWindowSeconds: Int64
+  /// `cancel_refused` at most once per attempt within this many seconds; every refusal is still counted and
+  /// logged.
+  public let cancelRefusedAlertIntervalSeconds: Int64
 
   public static let standard = WorkerAlertThresholds(
-    unchecked: 60, fencedAttemptsCount: 3, fencedAttemptsWindowSeconds: 3_600)
+    unchecked: 60, fencedAttemptsCount: 3, fencedAttemptsWindowSeconds: 3_600,
+    cancelRefusedAlertIntervalSeconds: 3_600)
 
   public init(
     coordinatorUnreachableAfterSeconds: Int64 = standard.coordinatorUnreachableAfterSeconds,
     fencedAttemptsCount: Int64 = standard.fencedAttemptsCount,
-    fencedAttemptsWindowSeconds: Int64 = standard.fencedAttemptsWindowSeconds
+    fencedAttemptsWindowSeconds: Int64 = standard.fencedAttemptsWindowSeconds,
+    cancelRefusedAlertIntervalSeconds: Int64 = standard.cancelRefusedAlertIntervalSeconds
   ) throws(WorkerAlertThresholdError) {
     try Self.check(
       "coordinator_unreachable_after_seconds", coordinatorUnreachableAfterSeconds,
@@ -28,15 +34,23 @@ public struct WorkerAlertThresholds: Equatable, Sendable {
     try Self.check("fenced_attempts_count", fencedAttemptsCount, Self.fencedAttemptsCountRange)
     try Self.check(
       "fenced_attempts_window_seconds", fencedAttemptsWindowSeconds, Self.fencedAttemptsWindowRange)
+    try Self.check(
+      "cancel_refused_alert_interval_seconds", cancelRefusedAlertIntervalSeconds,
+      Self.cancelRefusedAlertIntervalRange)
     self.init(
       unchecked: coordinatorUnreachableAfterSeconds, fencedAttemptsCount: fencedAttemptsCount,
-      fencedAttemptsWindowSeconds: fencedAttemptsWindowSeconds)
+      fencedAttemptsWindowSeconds: fencedAttemptsWindowSeconds,
+      cancelRefusedAlertIntervalSeconds: cancelRefusedAlertIntervalSeconds)
   }
 
-  private init(unchecked unreachable: Int64, fencedAttemptsCount: Int64, fencedAttemptsWindowSeconds: Int64) {
+  private init(
+    unchecked unreachable: Int64, fencedAttemptsCount: Int64, fencedAttemptsWindowSeconds: Int64,
+    cancelRefusedAlertIntervalSeconds: Int64
+  ) {
     coordinatorUnreachableAfterSeconds = unreachable
     self.fencedAttemptsCount = fencedAttemptsCount
     self.fencedAttemptsWindowSeconds = fencedAttemptsWindowSeconds
+    self.cancelRefusedAlertIntervalSeconds = cancelRefusedAlertIntervalSeconds
   }
 
   private static func check(

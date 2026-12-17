@@ -117,6 +117,7 @@ func customFencing() throws -> WorkerAlertThresholds {
   #expect(standard.coordinatorUnreachableAfterSeconds == 60)
   #expect(standard.fencedAttemptsCount == 3)
   #expect(standard.fencedAttemptsWindowSeconds == 3_600)
+  #expect(standard.cancelRefusedAlertIntervalSeconds == 3_600)
   #expect(try WorkerAlertThresholds() == standard)
   let unreachable = WorkerAlertThresholds.coordinatorUnreachableAfterRange
   let count = WorkerAlertThresholds.fencedAttemptsCountRange
@@ -143,6 +144,18 @@ func customFencing() throws -> WorkerAlertThresholds {
     #expect(throws: WorkerAlertThresholdError(name: "fenced_attempts_count", value: value, allowed: count)) {
       try WorkerAlertThresholds(fencedAttemptsCount: value)
     }
+  }
+  let cancelInterval = WorkerAlertThresholds.cancelRefusedAlertIntervalRange
+  for value in [cancelInterval.lowerBound, cancelInterval.upperBound] {
+    #expect(
+      try WorkerAlertThresholds(cancelRefusedAlertIntervalSeconds: value).cancelRefusedAlertIntervalSeconds
+        == value)
+  }
+  for value in [0, cancelInterval.lowerBound - 1, cancelInterval.upperBound + 1] {
+    #expect(
+      throws: WorkerAlertThresholdError(
+        name: "cancel_refused_alert_interval_seconds", value: value, allowed: cancelInterval)
+    ) { try WorkerAlertThresholds(cancelRefusedAlertIntervalSeconds: value) }
   }
   for value in [0, window.lowerBound - 1, window.upperBound + 1] {
     #expect(
