@@ -18,6 +18,7 @@ public struct WorkerEnvironment: Sendable {
   public let wallClock: any WallClock
   /// For the heartbeat cadence and back-off: never the wall clock, which can step.
   public let clock: any Clock<Duration>
+  public let alertThresholds: WorkerAlertThresholds
   public let alerts: @Sendable (WorkerAlert) -> Void
   public let logger: Logger
   /// A value in 0..<1, for back-off jitter.
@@ -26,7 +27,7 @@ public struct WorkerEnvironment: Sendable {
   public init(
     identity: NodeIdentity, trust: FleetTrust, database: Database, capacity: Capacity,
     transport: any CoordinatorTransport, executor: any TaskExecutor, wallClock: any WallClock,
-    clock: any Clock<Duration>,
+    clock: any Clock<Duration>, alertThresholds: WorkerAlertThresholds = .standard,
     alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
     random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) }
   ) {
@@ -38,6 +39,7 @@ public struct WorkerEnvironment: Sendable {
     self.executor = executor
     self.wallClock = wallClock
     self.clock = clock
+    self.alertThresholds = alertThresholds
     self.alerts = alerts
     self.logger = logger
     self.random = random
@@ -79,11 +81,6 @@ public actor WorkerEngine {
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
   static let watchInterval: Int64 = JobObjects.heartbeatInterval
-  /// The coordinator's default `node_suspect_after`: unanswered for longer, the node is suspect there too.
-  static let coordinatorUnreachableAfter: Int64 = 60
-  /// Fenced attempts within `fencedAttemptsWindow` that raise `attempts_fenced_repeatedly`.
-  static let fencedAttemptsAlertCount = 3
-  static let fencedAttemptsWindow: Int64 = 3_600
   /// How long a result is kept in the outbox once the coordinator has answered it.
   static let answeredResultRetention: Int64 = 86_400
   /// Refusals for a request's time window: with the clock tolerance, a sign of clocks out of step (cerebryte#23).
@@ -238,12 +235,15 @@ public actor WorkerEngine {
   }
 
   /// Raises each roster staleness bound newly crossed, and an outage once heartbeats have gone unanswered for
-  /// longer than the coordinator's suspect threshold; prunes results answered long enough ago.
+  /// longer than the configured threshold; prunes results answered long enough ago.
   func watch() {
     roster.raiseStaleness(at: now)
     pruneAnsweredResults()
     let unanswered = now - lastAnsweredAt
-    guard unanswered > Self.coordinatorUnreachableAfter, !unreachableRaised else { return }
+    guard unanswered > environment.alertThresholds.coordinatorUnreachableAfterSeconds, !unreachableRaised
+    else {
+      return
+    }
     unreachableRaised = true
     environment.alerts(.coordinatorUnreachable(unansweredSeconds: unanswered))
   }

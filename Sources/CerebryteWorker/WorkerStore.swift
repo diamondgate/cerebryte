@@ -274,12 +274,11 @@ extension Connection {
   }
 
   /// How many events of `kind` were recorded after `time`.
-  func eventCount(_ kind: WorkerEventKind, after time: Int64) throws -> Int {
-    Int(
-      try row(
-        "SELECT count(*) FROM worker_events WHERE event = ?1 AND at > ?2",
-        [.text(kind.rawValue), .integer(time)]
-      ) { try $0.integer(0) } ?? 0)
+  func eventCount(_ kind: WorkerEventKind, after time: Int64) throws -> Int64 {
+    try row(
+      "SELECT count(*) FROM worker_events WHERE event = ?1 AND at > ?2",
+      [.text(kind.rawValue), .integer(time)]
+    ) { try $0.integer(0) } ?? 0
   }
 
   /// The event log, oldest first.

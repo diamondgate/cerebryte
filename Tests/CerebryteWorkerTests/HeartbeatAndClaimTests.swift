@@ -217,11 +217,16 @@ struct EngineSetup {
   let capacity = Capacity(memoryBytes: 8 << 30, cpuMillis: 4000, gpus: 1, macosVMSlots: 0)
   /// Nil for the built-in executor on the test's sleep clock.
   let executor: (any TaskExecutor)?
+  let alertThresholds: WorkerAlertThresholds
 
-  init(_ fleet: Fleet? = nil, database: Database? = nil, executor: (any TaskExecutor)? = nil) throws {
+  init(
+    _ fleet: Fleet? = nil, database: Database? = nil, executor: (any TaskExecutor)? = nil,
+    alertThresholds: WorkerAlertThresholds = .standard
+  ) throws {
     self.fleet = try fleet ?? Fleet()
     self.database = try database ?? inMemoryWorkerDatabase()
     self.executor = executor
+    self.alertThresholds = alertThresholds
   }
 
   func engine() throws -> WorkerEngine {
@@ -229,7 +234,8 @@ struct EngineSetup {
       WorkerEnvironment(
         identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, capacity: capacity,
         transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), wallClock: fleet.clock,
-        clock: clock, alerts: alerts.sink, logger: log.logger, random: { 0.5 }))
+        clock: clock, alertThresholds: alertThresholds, alerts: alerts.sink, logger: log.logger,
+        random: { 0.5 }))
   }
 
   /// The genesis roster and a checkpoint of it.

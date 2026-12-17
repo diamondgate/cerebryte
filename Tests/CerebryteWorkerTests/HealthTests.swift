@@ -32,10 +32,13 @@ import Testing
 
 /// `coordinator_unreachable` is raised once per outage, once no heartbeat has been answered for longer than the
 /// coordinator's suspect threshold; the outage's end is logged.
-@Test(.timeLimit(.minutes(1))) func anOutageIsRaisedOnceAndItsEndLogged() async throws {
-  let setup = try EngineSetup()
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds, 300])
+func anOutageIsRaisedOnceAndItsEndLogged(threshold: Int64) async throws {
+  let setup = try EngineSetup(
+    alertThresholds: try WorkerAlertThresholds(coordinatorUnreachableAfterSeconds: threshold))
   let engine = try await setup.readyEngine()
-  let threshold = WorkerEngine.coordinatorUnreachableAfter
   setup.fleet.clock.advance(by: TimeInterval(threshold))
   await engine.watch()
   #expect(setup.alerts.all.isEmpty)
@@ -62,27 +65,31 @@ import Testing
 
 /// Fencing now and then is the coordinator doing its job; three fenced attempts within an hour on one node is
 /// raised, once per hour.
-@Test(.timeLimit(.minutes(1))) func repeatedFencingIsRaisedOncePerWindow() async throws {
-  let setup = try EngineSetup()
+@Test(.timeLimit(.minutes(1)), arguments: [WorkerAlertThresholds.standard, try customFencing()])
+func repeatedFencingIsRaisedOncePerWindow(thresholds: WorkerAlertThresholds) async throws {
+  let setup = try EngineSetup(alertThresholds: thresholds)
   let engine = try await setup.readyEngine()
-  for _ in 1...(WorkerEngine.fencedAttemptsAlertCount + 1) {
+  for _ in 1...(thresholds.fencedAttemptsCount + 1) {
     try await setup.fence(try await setup.running(on: engine), on: engine)
     setup.fleet.clock.advance(by: 10)
   }
   #expect(
     setup.alerts.all == [
       .attemptsFencedRepeatedly(
-        count: WorkerEngine.fencedAttemptsAlertCount, windowSeconds: WorkerEngine.fencedAttemptsWindow)
+        count: Int(thresholds.fencedAttemptsCount), windowSeconds: thresholds.fencedAttemptsWindowSeconds)
     ])
 }
 
 /// Fenced attempts further apart than the window are not raised.
-@Test(.timeLimit(.minutes(1))) func fencingSpreadBeyondTheWindowIsNotRaised() async throws {
-  let setup = try EngineSetup()
+@Test(.timeLimit(.minutes(1)), arguments: [WorkerAlertThresholds.standard, try customFencing()])
+func fencingSpreadBeyondTheWindowIsNotRaised(thresholds: WorkerAlertThresholds) async throws {
+  let setup = try EngineSetup(alertThresholds: thresholds)
   let engine = try await setup.readyEngine()
-  for _ in 1...WorkerEngine.fencedAttemptsAlertCount {
+  for _ in 1...thresholds.fencedAttemptsCount {
     try await setup.fence(try await setup.running(on: engine), on: engine)
-    setup.fleet.clock.advance(by: TimeInterval(WorkerEngine.fencedAttemptsWindow / 2 + 1))
+    // Spaced so that the window never holds the count.
+    let spacing = thresholds.fencedAttemptsWindowSeconds / (thresholds.fencedAttemptsCount - 1) + 1
+    setup.fleet.clock.advance(by: TimeInterval(spacing))
     try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
   }
   #expect(setup.alerts.all.isEmpty)
@@ -96,5 +103,52 @@ extension EngineSetup {
         AttemptAnswer(reference: offer.reference, status: .stop(.superseded, cancel: nil))
       ]))
     try await eventually { try attempt(offer.reference)?.phase == .fenced }
+  }
+}
+
+/// Thresholds other than the defaults: 2 fenced attempts within 10 minutes.
+func customFencing() throws -> WorkerAlertThresholds {
+  try WorkerAlertThresholds(fencedAttemptsCount: 2, fencedAttemptsWindowSeconds: 600)
+}
+
+/// Alert thresholds are configurable within bounds: positive, and no larger than is useful.
+@Test(.timeLimit(.minutes(1))) func alertThresholdsAreValidated() throws {
+  let standard = WorkerAlertThresholds.standard
+  #expect(standard.coordinatorUnreachableAfterSeconds == 60)
+  #expect(standard.fencedAttemptsCount == 3)
+  #expect(standard.fencedAttemptsWindowSeconds == 3_600)
+  #expect(try WorkerAlertThresholds() == standard)
+  let unreachable = WorkerAlertThresholds.coordinatorUnreachableAfterRange
+  let count = WorkerAlertThresholds.fencedAttemptsCountRange
+  let window = WorkerAlertThresholds.fencedAttemptsWindowRange
+  for value in [unreachable.lowerBound, unreachable.upperBound] {
+    #expect(
+      try WorkerAlertThresholds(coordinatorUnreachableAfterSeconds: value).coordinatorUnreachableAfterSeconds
+        == value)
+  }
+  for value in [count.lowerBound, count.upperBound] {
+    #expect(try WorkerAlertThresholds(fencedAttemptsCount: value).fencedAttemptsCount == value)
+  }
+  for value in [window.lowerBound, window.upperBound] {
+    #expect(
+      try WorkerAlertThresholds(fencedAttemptsWindowSeconds: value).fencedAttemptsWindowSeconds == value)
+  }
+  for value in [0, -1, unreachable.lowerBound - 1, unreachable.upperBound + 1] {
+    #expect(
+      throws: WorkerAlertThresholdError(
+        name: "coordinator_unreachable_after_seconds", value: value, allowed: unreachable)
+    ) { try WorkerAlertThresholds(coordinatorUnreachableAfterSeconds: value) }
+  }
+  for value in [0, count.upperBound + 1] {
+    #expect(throws: WorkerAlertThresholdError(name: "fenced_attempts_count", value: value, allowed: count)) {
+      try WorkerAlertThresholds(fencedAttemptsCount: value)
+    }
+  }
+  for value in [0, window.lowerBound - 1, window.upperBound + 1] {
+    #expect(
+      throws: WorkerAlertThresholdError(name: "fenced_attempts_window_seconds", value: value, allowed: window)
+    ) {
+      try WorkerAlertThresholds(fencedAttemptsWindowSeconds: value)
+    }
   }
 }
