@@ -1,0 +1,144 @@
+import CerebryteJobs
+import CerebryteProtocol
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteWorker
+
+/// The safety limits are configurable within bounds that keep each one a limit.
+@Test(.timeLimit(.minutes(1))) func safetyLimitsDefaultToTheirCompiledValues() throws {
+  let standard = WorkerLimits.standard
+  #expect(standard.answeredResultRetentionSeconds == 86_400)
+  #expect(standard.retryAfterCeilingSeconds == 300)
+  #expect(standard.claimWaitMinimumSeconds == 1)
+  #expect(standard.claimWaitMaximumSeconds == 120)
+  #expect(standard.clockSkewBackoffFloorSeconds == 60)
+  #expect(standard.clockSkewBackoffCapSeconds == 900)
+  #expect(try WorkerLimits() == standard)
+}
+
+@Test(.timeLimit(.minutes(1))) func safetyLimitsAcceptBothEdgesOfTheirRanges() throws {
+  for value: Int64 in [3_600, 2_592_000] {
+    #expect(try WorkerLimits(answeredResultRetentionSeconds: value).answeredResultRetentionSeconds == value)
+  }
+  for value: Int64 in [30, 3_600] {
+    #expect(try WorkerLimits(retryAfterCeilingSeconds: value).retryAfterCeilingSeconds == value)
+  }
+  for value: Int64 in [1, 10] {
+    #expect(try WorkerLimits(claimWaitMinimumSeconds: value).claimWaitMinimumSeconds == value)
+  }
+  for value: Int64 in [10, 120] {
+    #expect(try WorkerLimits(claimWaitMaximumSeconds: value).claimWaitMaximumSeconds == value)
+  }
+  for value: Int64 in [10, 300] {
+    #expect(try WorkerLimits(clockSkewBackoffFloorSeconds: value).clockSkewBackoffFloorSeconds == value)
+  }
+  for value: Int64 in [60, 3_600] {
+    #expect(try WorkerLimits(clockSkewBackoffCapSeconds: value).clockSkewBackoffCapSeconds == value)
+  }
+  // Where the ranges meet, a minimum equal to its maximum.
+  let equalWaits = try WorkerLimits(claimWaitMinimumSeconds: 10, claimWaitMaximumSeconds: 10)
+  #expect(equalWaits.claimWaitBounds == 10...10)
+  let equalBackoff = try WorkerLimits(clockSkewBackoffFloorSeconds: 60, clockSkewBackoffCapSeconds: 60)
+  #expect(equalBackoff.clockSkewBackoffFloorSeconds == equalBackoff.clockSkewBackoffCapSeconds)
+}
+
+@Test(.timeLimit(.minutes(1))) func safetyLimitsOutsideTheirRangesAreRefusedByName() {
+  for value: Int64 in [0, -1, 3_599, 2_592_001] {
+    #expect(
+      throws: WorkerLimitError(
+        name: "answered_result_retention_seconds", value: value, allowed: 3_600...2_592_000)
+    ) { try WorkerLimits(answeredResultRetentionSeconds: value) }
+  }
+  for value: Int64 in [0, 29, 3_601] {
+    #expect(throws: WorkerLimitError(name: "retry_after_ceiling_seconds", value: value, allowed: 30...3_600))
+    {
+      try WorkerLimits(retryAfterCeilingSeconds: value)
+    }
+  }
+  for value: Int64 in [0, -1, 11] {
+    #expect(throws: WorkerLimitError(name: "claim_wait_minimum_seconds", value: value, allowed: 1...10)) {
+      try WorkerLimits(claimWaitMinimumSeconds: value)
+    }
+  }
+  for value: Int64 in [9, 121] {
+    #expect(throws: WorkerLimitError(name: "claim_wait_maximum_seconds", value: value, allowed: 10...120)) {
+      try WorkerLimits(claimWaitMaximumSeconds: value)
+    }
+  }
+  for value: Int64 in [0, 9, 301] {
+    #expect(
+      throws: WorkerLimitError(name: "clock_skew_backoff_floor_seconds", value: value, allowed: 10...300)
+    ) { try WorkerLimits(clockSkewBackoffFloorSeconds: value) }
+  }
+  for value: Int64 in [59, 3_601] {
+    #expect(
+      throws: WorkerLimitError(name: "clock_skew_backoff_cap_seconds", value: value, allowed: 60...3_600)
+    ) { try WorkerLimits(clockSkewBackoffCapSeconds: value) }
+  }
+  // A cap below the floor's whole range is refused as the cap.
+  #expect(throws: WorkerLimitError(name: "clock_skew_backoff_cap_seconds", value: 5, allowed: 60...3_600)) {
+    try WorkerLimits(clockSkewBackoffCapSeconds: 5)
+  }
+}
+
+/// The clock-skew floor is no higher than its cap: the floor is refused, with the range the cap leaves it.
+@Test(.timeLimit(.minutes(1))) func theClockSkewFloorIsNoHigherThanItsCap() {
+  #expect(
+    throws: WorkerLimitError(name: "clock_skew_backoff_floor_seconds", value: 61, allowed: 10...60)
+  ) { try WorkerLimits(clockSkewBackoffFloorSeconds: 61, clockSkewBackoffCapSeconds: 60) }
+  #expect(
+    throws: WorkerLimitError(name: "clock_skew_backoff_floor_seconds", value: 300, allowed: 10...120)
+  ) { try WorkerLimits(clockSkewBackoffFloorSeconds: 300, clockSkewBackoffCapSeconds: 120) }
+}
+
+/// A `Retry-After` is honoured up to the configured ceiling, however long the coordinator asks for.
+@Test(
+  .timeLimit(.minutes(1)), arguments: [WorkerLimits.standard, try WorkerLimits(retryAfterCeilingSeconds: 30)])
+func aRetryAfterIsHonouredUpToItsCeiling(limits: WorkerLimits) async throws {
+  let setup = try EngineSetup(limits: limits)
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  let claim = Task { try await engine.claim() }
+  try await setup.transport.next().answer(
+    .refused(CoordinatorProblem(status: 503, reason: "store_unavailable", retryAfterSeconds: 86_400)))
+  try await setup.advanceSleeper(by: .seconds(limits.retryAfterCeilingSeconds - 1))
+  #expect(!setup.transport.hasPending)
+  setup.clock.advance(by: .seconds(1))
+  try await setup.transport.next().answer(.noOffer)
+  #expect(try await value(of: claim) == .noOffer)
+}
+
+/// The coordinator's maximum claim wait is held to the configured bounds.
+@Test(.timeLimit(.minutes(1))) func theClaimWaitIsHeldToTheConfiguredBounds() async throws {
+  let setup = try EngineSetup(
+    limits: try WorkerLimits(claimWaitMinimumSeconds: 5, claimWaitMaximumSeconds: 10))
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  for (maximum, wait) in [(Int64(60), Int64(10)), (0, 5), (7, 7)] {
+    try await setup.heartbeatRound(engine, reply: try setup.reply(maximumClaimWaitSeconds: maximum))
+    let claim = Task { try await engine.claim() }
+    let request = try await setup.transport.next()
+    #expect(try request.body(ClaimBody.self).waitSeconds == wait)
+    request.answer(.noOffer)
+    #expect(try await value(of: claim) == .noOffer)
+  }
+}
+
+/// A result refused for its time is sent again after the configured clock-skew back-off: from the floor,
+/// doubling.
+@Test(.timeLimit(.minutes(1))) func aResultRefusedForItsTimeWaitsTheConfiguredBackOff() async throws {
+  let setup = try EngineSetup(
+    limits: try WorkerLimits(clockSkewBackoffFloorSeconds: 10, clockSkewBackoffCapSeconds: 60))
+  let engine = try await setup.readyEngine()
+  _ = try await setup.refusedOffer(on: engine)
+  // Floor 10 s, then 10 s plus half of the next 10 s.
+  for wait: Int64 in [10, 15] {
+    try await setup.nextResult().answer(.refused(CoordinatorProblem(status: 400, reason: "expired")))
+    try await setup.advanceSleeper(by: .seconds(wait - 1))
+    #expect(!setup.transport.hasPending)
+    setup.clock.advance(by: .seconds(1))
+  }
+  try await setup.nextResult().answer(.accepted)
+}

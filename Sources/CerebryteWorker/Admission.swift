@@ -255,7 +255,7 @@ extension WorkerEngine {
       case .refused(let problem) where problem.isRetryable:
         if problem.isRosterChanged { countResend(of: .attemptStart) }
         try await environment.clock.sleep(
-          for: backoff.next(retryAfterSeconds: problem.retryAfterSeconds, random: environment.random))
+          for: backoff.next(retryAfterSeconds: honouredRetryAfter(problem), random: environment.random))
       case .refused(let problem):
         guard try transition(reference, from: .startRequested, to: .dropped, (.dropped, problem.reason))
         else {

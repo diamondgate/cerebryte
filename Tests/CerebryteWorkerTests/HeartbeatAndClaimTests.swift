@@ -145,7 +145,7 @@ import Testing
   try await value(of: round)
   #expect(try await engine.claim() == .notClaiming)
 
-  // The coordinator's maximum is held to 1...120 s, so a claim never asks for no wait at all.
+  // The coordinator's maximum is held to 1...120 s by default, so a claim never asks for no wait at all.
   for (maximum, wait) in [(Int64(10), Int64(10)), (60, 25), (0, 1), (-5, 1)] {
     try await setup.heartbeatRound(engine, reply: try setup.reply(maximumClaimWaitSeconds: maximum))
     let claim = Task { try await engine.claim() }
@@ -218,15 +218,17 @@ struct EngineSetup {
   /// Nil for the built-in executor on the test's sleep clock.
   let executor: (any TaskExecutor)?
   let alertThresholds: WorkerAlertThresholds
+  let limits: WorkerLimits
 
   init(
     _ fleet: Fleet? = nil, database: Database? = nil, executor: (any TaskExecutor)? = nil,
-    alertThresholds: WorkerAlertThresholds = .standard
+    alertThresholds: WorkerAlertThresholds = .standard, limits: WorkerLimits = .standard
   ) throws {
     self.fleet = try fleet ?? Fleet()
     self.database = try database ?? inMemoryWorkerDatabase()
     self.executor = executor
     self.alertThresholds = alertThresholds
+    self.limits = limits
   }
 
   func engine() throws -> WorkerEngine {
@@ -234,7 +236,8 @@ struct EngineSetup {
       WorkerEnvironment(
         identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, capacity: capacity,
         transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), wallClock: fleet.clock,
-        clock: clock, alertThresholds: alertThresholds, alerts: alerts.sink, logger: log.logger,
+        clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,
+        logger: log.logger,
         random: { 0.5 }))
   }
 

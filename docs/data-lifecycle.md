@@ -48,7 +48,7 @@ One cache per trust level. A job writes only its own level's cache and reads cac
 | Roster checkpoints | only the newest | no |
 | Worker attempts (the worker's job history, each with its signed job spec) | kept; nothing prunes them yet, as for the coordinator's jobs ([worker.md](spec/worker.md)). One row per attempt offered to the worker: its job spec's size (about 4 KB for a small spec, more for a larger payload) plus about 200 bytes | no |
 | Worker event log | kept; nothing prunes it yet. About 5 rows per attempt run (admitted, told started, executing, finished, reported), each about 100 bytes; fewer for an attempt refused or dropped | no |
-| Worker results the coordinator has answered (the worker's outbox) | 24 hours after the answer, then pruned by the worker; a result still waiting is kept until answered ([worker.md](spec/worker.md)) | no |
+| Worker results the coordinator has answered (the worker's outbox) | 24 hours after the answer by default (configurable from 1 hour to 30 days), then pruned by the worker; a result still waiting is kept until answered ([worker.md](spec/worker.md)) | no |
 
 Logs stay on the worker that ran the job. Leased values and their encoded forms are scrubbed before logs leave a node. Logs of secret-bearing jobs are not served to client roles. Disk-space monitoring on log stores and partitions is a core metric and alert.
 

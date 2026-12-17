@@ -19,6 +19,7 @@ public struct WorkerEnvironment: Sendable {
   /// For the heartbeat cadence and back-off: never the wall clock, which can step.
   public let clock: any Clock<Duration>
   public let alertThresholds: WorkerAlertThresholds
+  public let limits: WorkerLimits
   public let alerts: @Sendable (WorkerAlert) -> Void
   public let logger: Logger
   /// A value in 0..<1, for back-off jitter.
@@ -28,7 +29,7 @@ public struct WorkerEnvironment: Sendable {
     identity: NodeIdentity, trust: FleetTrust, database: Database, capacity: Capacity,
     transport: any CoordinatorTransport, executor: any TaskExecutor, wallClock: any WallClock,
     clock: any Clock<Duration>, alertThresholds: WorkerAlertThresholds = .standard,
-    alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
+    limits: WorkerLimits = .standard, alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
     random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) }
   ) {
     self.identity = identity
@@ -40,6 +41,7 @@ public struct WorkerEnvironment: Sendable {
     self.wallClock = wallClock
     self.clock = clock
     self.alertThresholds = alertThresholds
+    self.limits = limits
     self.alerts = alerts
     self.logger = logger
     self.random = random
@@ -77,14 +79,9 @@ public actor WorkerEngine {
 
   /// The longest a claim waits for work, whatever the coordinator allows.
   static let claimWaitCeiling: Int64 = 25
-  /// What the worker takes of the coordinator's `maximum_claim_wait_seconds`: never no wait at all, which would
-  /// let a coordinator drive claims in a loop.
-  static let claimWaitBounds: ClosedRange<Int64> = 1...120
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
   static let watchInterval: Int64 = JobObjects.heartbeatInterval
-  /// How long a result is kept in the outbox once the coordinator has answered it.
-  static let answeredResultRetention: Int64 = 86_400
   /// Refusals for a request's time window: with the clock tolerance, a sign of clocks out of step (cerebryte#23).
   static let clockSkewReasons: Set<String> = ["expired", "not_yet_valid"]
 
@@ -278,10 +275,10 @@ public actor WorkerEngine {
     environment.alerts(.coordinatorUnreachable(unansweredSeconds: unanswered))
   }
 
-  /// Drops results the coordinator answered more than `answeredResultRetention` ago: the event log keeps the
+  /// Drops results the coordinator answered longer than the configured retention ago: the event log keeps the
   /// record, and a result still waiting is never dropped.
   private func pruneAnsweredResults() {
-    let before = now - Self.answeredResultRetention
+    let before = now - environment.limits.answeredResultRetentionSeconds
     do {
       try environment.database.withConnection { try $0.pruneAnswered(before: before) }
     } catch {
@@ -354,7 +351,8 @@ public actor WorkerEngine {
         heartbeatAnswered()
         clocksAgree()
         maximumClaimWait = min(
-          max(reply.maximumClaimWaitSeconds, Self.claimWaitBounds.lowerBound), Self.claimWaitBounds.upperBound
+          max(reply.maximumClaimWaitSeconds, environment.limits.claimWaitBounds.lowerBound),
+          environment.limits.claimWaitBounds.upperBound
         )
         // Rosters first, so the answers are judged under the newest roster.
         let moved = roster.receive(reply.rosters)
@@ -370,7 +368,7 @@ public actor WorkerEngine {
         }
         if problem.isRetryable {
           try await environment.clock.sleep(
-            for: backoff.next(retryAfterSeconds: problem.retryAfterSeconds, random: environment.random))
+            for: backoff.next(retryAfterSeconds: honouredRetryAfter(problem), random: environment.random))
           continue
         }
         environment.logger.warning("heartbeat_refused", metadata: ["reason": "\(problem.reason)"])
@@ -402,7 +400,7 @@ public actor WorkerEngine {
       case .refused(let problem) where problem.isRetryable:
         if problem.isRosterChanged { countResend(of: .jobClaim) }
         try await environment.clock.sleep(
-          for: backoff.next(retryAfterSeconds: problem.retryAfterSeconds, random: environment.random))
+          for: backoff.next(retryAfterSeconds: honouredRetryAfter(problem), random: environment.random))
       case .refused(let problem):
         environment.logger.warning("claim_refused", metadata: ["reason": "\(problem.reason)"])
         return .refused(problem.reason)
@@ -439,6 +437,11 @@ public actor WorkerEngine {
   func isActive(_ id: String, at time: Int64) -> Bool { roster.isActive(id, at: time) }
 
   private var now: Int64 { wholeSeconds(environment.wallClock.now()) }
+
+  /// The `Retry-After` a refusal gives, held to the configured ceiling: a coordinator cannot park the worker.
+  func honouredRetryAfter(_ problem: CoordinatorProblem) -> Int64? {
+    problem.retryAfterSeconds.map { min($0, environment.limits.retryAfterCeilingSeconds) }
+  }
 
   private func listedAttempts() throws -> [AttemptReference] {
     try environment.database.withConnection { try $0.listedAttempts() }

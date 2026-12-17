@@ -124,7 +124,7 @@ func aResultRefusedForItsTimeIsKeptAndSignedAgain(reason: String) async throws {
   let reference = try await setup.refusedOffer(on: engine)
   let first = try await setup.nextResult()
   first.answer(.refused(CoordinatorProblem(status: 400, reason: reason)))
-  var skew = Backoff.clockSkew
+  var skew = WorkerLimits.standard.clockSkewBackoff
   try await setup.advanceSleeper(by: skew.next(retryAfterSeconds: nil, random: { 0.5 }) - .seconds(1))
   #expect(!setup.transport.hasPending)
   setup.fleet.clock.advance(by: 30)
@@ -162,10 +162,13 @@ func aResultRefusedForItsTimeIsKeptAndSignedAgain(reason: String) async throws {
     ])
 }
 
-/// The worker's own sweep prunes results 24 hours after the coordinator answered them; results still waiting are
-/// never pruned, however old.
-@Test(.timeLimit(.minutes(1))) func answeredResultsArePrunedAfterTheirRetention() async throws {
-  let setup = try EngineSetup()
+/// The worker's own sweep prunes results the configured retention, by default 24 hours, after the coordinator
+/// answered them; results still waiting are never pruned, however old.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [WorkerLimits.standard, try WorkerLimits(answeredResultRetentionSeconds: 3_600)])
+func answeredResultsArePrunedAfterTheirRetention(limits: WorkerLimits) async throws {
+  let setup = try EngineSetup(limits: limits)
   let engine = try await setup.readyEngine()
   let answered = try await setup.refusedOffer(on: engine)
   try await setup.nextResult().answer(.accepted)
@@ -177,7 +180,7 @@ func aResultRefusedForItsTimeIsKeptAndSignedAgain(reason: String) async throws {
       try [answered, waiting].filter { try connection.hasResult(for: $0) }
     }
   }
-  setup.fleet.clock.advance(by: TimeInterval(WorkerEngine.answeredResultRetention))
+  setup.fleet.clock.advance(by: TimeInterval(limits.answeredResultRetentionSeconds))
   await engine.watch()
   #expect(try stored() == [answered, waiting])
   setup.fleet.clock.advance(by: 1)

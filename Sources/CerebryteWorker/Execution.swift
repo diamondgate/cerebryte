@@ -186,7 +186,7 @@ extension WorkerEngine {
   private func deliver(_ entry: OutboxEntry) async throws {
     var entry = entry
     var backoff = Backoff()
-    var skewBackoff = Backoff.clockSkew
+    var skewBackoff = environment.limits.clockSkewBackoff
     while true {
       try Task.checkCancellation()
       if try needsSigningAgain(entry.object) { entry = try signAgain(entry) }
@@ -198,7 +198,7 @@ extension WorkerEngine {
       case .refused(let problem) where problem.isRetryable:
         if problem.isRosterChanged { countResend(of: .attemptResult) }
         try await environment.clock.sleep(
-          for: backoff.next(retryAfterSeconds: problem.retryAfterSeconds, random: environment.random))
+          for: backoff.next(retryAfterSeconds: honouredRetryAfter(problem), random: environment.random))
       case .refused(let problem) where suspectClockSkew(problem):
         // Not the result's fault: kept, and signed again once the clocks may agree (cerebryte#23).
         environment.logger.warning("result_kept", metadata: logged(entry, reason: problem.reason))
