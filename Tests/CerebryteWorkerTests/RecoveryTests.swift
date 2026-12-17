@@ -71,6 +71,7 @@ import Testing
       ])))
   try await eventually { try setup.attempt(offer.reference)?.phase == .fenced }
   #expect(executor.runs == 0)
+  #expect(await restarted.awaitingConfirmation.isEmpty)
   running.cancel()
   _ = await running.value
 }
@@ -182,17 +183,24 @@ final class CountingExecutor: TaskExecutor {
 @Test(.timeLimit(.minutes(1))) func aWorkerThatCannotRecoverRefusesToStart() async throws {
   let setup = try EngineSetup()
   let first = try await setup.readyEngine()
-  _ = try await setup.running(on: first)
+  for _ in 1...2 { _ = try await setup.running(on: first) }
   await first.shutdown()
+  // The first interrupted run is settled and its result queued; the second fails.
   try setup.database.withConnection { connection throws in
     try connection.run(
-      "CREATE TEMP TRIGGER broken BEFORE UPDATE ON attempts BEGIN SELECT RAISE(ABORT, 'broken'); END")
+      """
+      CREATE TEMP TRIGGER broken BEFORE UPDATE ON attempts
+      WHEN OLD.job_id = (SELECT max(job_id) FROM attempts)
+      BEGIN SELECT RAISE(ABORT, 'broken'); END
+      """)
   }
 
   let restarted = try setup.engine()
   let error = await #expect(throws: WorkerStartError.self) { try await restarted.run() }
   #expect(error.map { "\($0)" }?.contains("broken") == true)
   #expect(setup.log.entries("worker_recovery_failed").count == 1)
+  // Nothing goes on: the result queued meanwhile is not sent.
+  try await eventually { await restarted.deliveryTask == nil }
   #expect(!setup.transport.hasPending)
 }
 
@@ -200,6 +208,8 @@ final class CountingExecutor: TaskExecutor {
 @Test(.timeLimit(.minutes(1))) func recoveryRetriesOnlyTransientStoreErrors() async throws {
   let clock = ManualSleepClock()
   let busy = SQLiteError(kind: .busy, code: 5, message: "database is locked")
+  // SQLITE_LOCKED is contention too: SQLite reports both as busy.
+  let lockedTable = SQLiteError(kind: .busy, code: 6, message: "database table is locked")
   let calls = Mutex(0)
   let succeeding = Task {
     try await WorkerEngine.retryingTransient(on: clock, random: { 0.5 }) {
@@ -218,14 +228,14 @@ final class CountingExecutor: TaskExecutor {
   let lasting = Task {
     try await WorkerEngine.retryingTransient(on: clock, random: { 0.5 }) {
       calls.withLock { $0 += 1 }
-      throw StorageError.lockedByAnotherProcess
+      throw lockedTable
     }
   }
   for _ in 1..<WorkerEngine.recoveryAttempts {
     try await eventually { clock.sleeperCount == 1 }
     clock.advance(by: .seconds(60))
   }
-  await #expect(throws: StorageError.lockedByAnotherProcess) { try await lasting.value }
+  await #expect(throws: lockedTable) { try await lasting.value }
   #expect(calls.withLock { $0 } == WorkerEngine.recoveryAttempts)
 
   calls.withLock { $0 = 0 }

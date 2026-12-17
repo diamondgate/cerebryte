@@ -110,8 +110,11 @@ public actor WorkerEngine {
         try self.recover()
       }
     } catch is CancellationError {
+      shutdown()
       return
     } catch {
+      // Whatever recovery started, such as delivering a result it settled, stops with the worker.
+      shutdown()
       environment.logger.error("worker_recovery_failed", metadata: ["error": "\(error)"])
       throw .recoveryFailed(error)
     }
@@ -142,13 +145,10 @@ public actor WorkerEngine {
     }
   }
 
+  /// SQLite's busy and locked results, both reported as busy: recovery runs on an open database, so the errors
+  /// of opening one cannot arise.
   private static func isContention(_ error: any Error) -> Bool {
-    switch error {
-    case let error as SQLiteError: error.kind == .busy
-    case StorageError.lockedByAnotherProcess: true
-    case StorageError.sqlite(let error): error.kind == .busy
-    default: false
-    }
+    (error as? SQLiteError)?.kind == .busy
   }
 
   /// Stops the runs in this process unrecorded, as a crash would: they are recovered at the next start.

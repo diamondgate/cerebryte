@@ -132,6 +132,7 @@ extension WorkerEngine {
         reason: reason),
       under: heldRoster)
     cancelRefusals[reference] = nil
+    awaitingConfirmation.remove(reference)
     try environment.database.withConnection { connection in
       try connection.transaction {
         guard try connection.move(reference, from: phase, to: .finished, at: now) else { return }

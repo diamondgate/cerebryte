@@ -189,6 +189,7 @@ extension WorkerEngine {
     case .fenced(let reason):
       guard try transition(reference, from: phase, to: .fenced, (.fenced, reason.rawValue)) else { return }
       cancelRefusals[reference] = nil
+      awaitingConfirmation.remove(reference)
       environment.logger.warning(
         "attempt_fenced",
         metadata: [
