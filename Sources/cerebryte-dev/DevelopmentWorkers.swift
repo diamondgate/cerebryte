@@ -137,13 +137,7 @@ extension DevelopmentFleet {
   private static func signAsSubmitter(
     _ type: ObjectType, body: Data, lifetime: Int64, fleetDirectory: String, at now: Int64
   ) throws -> Data {
-    let keyPath = "\(fleetDirectory)/\(submitterKeyFileName)"
-    let key: SoftwareCompositeSigningKey
-    do {
-      key = try submitterKeyFile.load(at: keyPath)
-    } catch .io(errno: ENOENT) {
-      throw DevelopmentFleetError.noSubmitterKey(keyPath)
-    }
+    let key = try loadSubmitterKey(at: "\(fleetDirectory)/\(submitterKeyFileName)")
     let roster = try latestRoster(in: fleetDirectory).document
     // Every worker would refuse what the newest signed roster does not let this key sign.
     guard let listed = roster.identities.first(where: { $0.id == submitterID }) else {
@@ -159,6 +153,17 @@ extension DevelopmentFleet {
       epoch: roster.epoch,
       rosterVersion: roster.version, signer: signer, audience: JobObjects.audience(for: type))
     return try SignedObject.sign(header: header, body: body, signers: [.identity(signer, key)]).encoded
+  }
+
+  /// The development submitter's key. One return per branch, not a `let` assigned in a `do` with a pattern
+  /// `catch`: Swift 6.3's mandatory optimiser crashes on that shape.
+  private static func loadSubmitterKey(at path: String) throws -> SoftwareCompositeSigningKey {
+    do {
+      return try submitterKeyFile.load(at: path)
+    } catch {
+      if case .io(errno: ENOENT) = error { throw DevelopmentFleetError.noSubmitterKey(path) }
+      throw error
+    }
   }
 
   /// The newest signed roster in `fleetDirectory`: the `roster-<version>.cbo` with the highest version.
