@@ -75,10 +75,12 @@ public enum NodeKeyFile {
 /// A software composite key in a file of its own, behind a type tag checked before the key bytes are used, so no
 /// other file is ever loaded as this kind of key. The file is created with mode 0600 and refused when group or
 /// others have any access or another user owns it.
-struct TaggedKeyFile {
+package struct TaggedKeyFile: Sendable {
   let tag: Data
 
-  func load(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey {
+  package init(tag: Data) { self.tag = tag }
+
+  package func load(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey {
     // O_NOFOLLOW refuses a symlink in the last component; fstat on the open descriptor checks the same file
     // that is read.
     let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
@@ -101,7 +103,7 @@ struct TaggedKeyFile {
 
   /// Creates a new key at `path`, atomically: the complete file appears under its name or nothing does, and an
   /// existing file is never replaced.
-  func create(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey {
+  package func create(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey {
     let key: SoftwareCompositeSigningKey
     do {
       key = try SoftwareCompositeSigningKey()

@@ -95,7 +95,7 @@ enum DevelopmentFleet {
   }
 
   /// Whether anything is at `path`, symlinks included; a path that cannot be looked up is an error.
-  private static func exists(_ path: String) throws -> Bool {
+  static func exists(_ path: String) throws -> Bool {
     var status = stat()
     if lstat(path, &status) == 0 { return true }
     guard errno == ENOENT else { throw DevelopmentFleetError.unreadable(path, errno: errno) }
@@ -147,7 +147,7 @@ enum DevelopmentFleet {
       vaultNodes: ["vault-1"], releaseKeys: [], recoveryKey: nil)
   }
 
-  private static func encoded(_ document: RosterDocument) throws -> Data {
+  static func encoded(_ document: RosterDocument) throws -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     return try encoder.encode(document)
@@ -159,13 +159,32 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case exists(String)
   case unreadable(String, errno: Int32)
   case noKey(String)
+  case noRoster(String)
+  case misnamedRoster(String)
+  case invalidNodeID(String)
+  case invalidPublicKey
+  case identityExists(String)
+  case keyListed
+  case invalidJob(String)
+  case invalidJobID(String)
 
   var description: String {
     switch self {
     case .cannotCreate(let path): "cannot create \(path)"
     case .exists(let path): "\(path) exists already; nothing was written"
     case .unreadable(let path, let code): "cannot look up \(path): \(String(cString: strerror(code)))"
-    case .noKey(let path): "no development key at \(path); run `cerebryte-dev fleet init` first"
+    case .noKey(let path):
+      path.hasSuffix(DevelopmentFleet.submitterKeyFileName)
+        ? "no development submitter key at \(path); run `cerebryte-dev fleet add-node` first"
+        : "no development key at \(path); run `cerebryte-dev fleet init` first"
+    case .noRoster(let directory): "no signed roster (roster-<version>.cbo) in \(directory)"
+    case .misnamedRoster(let path): "\(path) holds another roster version than its name says"
+    case .invalidNodeID(let id): "\(id) is not a roster name: 1 to 255 printable ASCII bytes without spaces"
+    case .invalidPublicKey: "the public key is not a composite public key in base64"
+    case .identityExists(let id): "the roster already lists \(id); nothing was written"
+    case .keyListed: "the roster already lists this public key; nothing was written"
+    case .invalidJob(let detail): "a worker would refuse this job: \(detail)"
+    case .invalidJobID(let id): "\(id) is not a job id: 64 lowercase hex digits"
     }
   }
 }
