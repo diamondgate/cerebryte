@@ -182,7 +182,7 @@ private let allowedMoves: Set<String> = [
     #expect(try connection.insertAttempt(sampleAttempt(number: 2)))
     #expect(try !connection.insertAttempt(sampleAttempt(number: 2)))
     #expect(try !connection.insertAttempt(sampleAttempt(number: 1)))
-    #expect(try connection.history(of: sampleJobID) == JobHistory(highestAttempt: 2, executed: false))
+    #expect(try connection.history(of: sampleJobID) == JobHistory(highestAttempt: 2, executed: true))
     #expect(try connection.insertAttempt(sampleAttempt(number: 3)))
     #expect(try connection.insertAttempt(sampleAttempt(number: 1, jobID: otherJobID)))
     #expect(try connection.history(of: "not hex") == JobHistory.none)
@@ -203,6 +203,32 @@ private let allowedMoves: Set<String> = [
       #expect(try connection.history(of: sampleJobID) == JobHistory(highestAttempt: 1, executed: true))
       #expect(try connection.insertAttempt(sampleAttempt(number: 2, retrySafety: safety)) == admitsLater)
     }
+  }
+}
+
+/// A side-effects attempt not yet ended may still run, so no later attempt of the job is taken while it lasts;
+/// once it ends without having run, a later one may be.
+@Test(.timeLimit(.minutes(1))) func aLiveSideEffectsAttemptBlocksLaterOnes() throws {
+  let moves: [(AttemptPhase, AttemptPhase)] = [(.admitted, .startRequested), (.startRequested, .toldStarted)]
+  for live in 0...moves.count {
+    let database = try inMemoryWorkerDatabase()
+    try database.withConnection { connection throws in
+      let first = sampleAttempt(number: 1, retrySafety: .sideEffects)
+      #expect(try connection.insertAttempt(first))
+      for (from, to) in moves.prefix(live) {
+        #expect(try connection.move(first.reference, from: from, to: to, at: Fleet.start))
+      }
+      #expect(try connection.history(of: sampleJobID) == JobHistory(highestAttempt: 1, executed: true))
+      #expect(try !connection.insertAttempt(sampleAttempt(number: 2, retrySafety: .sideEffects)))
+    }
+  }
+  let database = try inMemoryWorkerDatabase()
+  try database.withConnection { connection throws in
+    let first = sampleAttempt(number: 1, retrySafety: .sideEffects)
+    #expect(try connection.insertAttempt(first))
+    #expect(try connection.move(first.reference, from: .admitted, to: .dropped, at: Fleet.start))
+    #expect(try connection.history(of: sampleJobID) == JobHistory(highestAttempt: 1, executed: false))
+    #expect(try connection.insertAttempt(sampleAttempt(number: 2, retrySafety: .sideEffects)))
   }
 }
 

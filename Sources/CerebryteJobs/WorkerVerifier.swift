@@ -93,7 +93,7 @@ public enum Recovery: Equatable, Sendable {
 public struct JobHistory: Equatable, Sendable {
   /// The highest attempt of the job this worker recorded; 0 for none.
   public var highestAttempt: Int64
-  /// Whether an earlier attempt of the job began executing on this worker.
+  /// Whether an earlier attempt of the job began executing on this worker, or has not ended and still may.
   public var executed: Bool
 
   /// A job this worker never recorded.
@@ -105,7 +105,7 @@ public struct JobHistory: Equatable, Sendable {
   }
 
   /// Whether this worker may take `attempt` of the job: only above every attempt it recorded, and never again
-  /// for a job with side effects that already began executing here.
+  /// for a job with side effects that began executing here or still may.
   public func admits(attempt: Int64, retrySafety: RetrySafety) -> Bool {
     attempt > highestAttempt && !(executed && retrySafety == .sideEffects)
   }

@@ -10,7 +10,7 @@ A worker checks against:
 - its own roster id, which names its labels and its `node.jobs.run` grant;
 - its clock, in whole seconds;
 - its replay store ([signed-object.md](signed-object.md#identity-replay-and-hashing));
-- for a job spec, its own record of the job: the highest attempt of it this worker recorded, and whether an earlier attempt of it began executing here.
+- for a job spec, its own record of the job: the highest attempt of it this worker recorded, and whether an earlier attempt of it began executing here, or has not ended and still may.
 
 ## Verifying a job spec
 
@@ -40,7 +40,7 @@ flowchart TD
 | 0 | The offer's `job_id` is the lowercase hex of the spec's content hash, and the attempt number is at least 1. | `offer_mismatch`, with a detail; `malformed` if the bytes are not a signed object |
 | 1 | Every check of [signed-object.md](signed-object.md#verification) against the worker's roster: object type `job-spec`, audience `workers`, the lifetime in [job-spec.md](job-spec.md#object-types), the roster's fleet id and minimum suite, an epoch no older than the highest seen, the clock tolerance, and a signer that is active and not expired. A spec already recorded is a [repeat](#later-attempts). | the signed-object reason |
 | 2 | The signer is an operator device, a client device or an agent. | `wrong_identity_kind` |
-| 3 | The body, under the same rules as the coordinator, by the same code ([job-spec.md](job-spec.md#job-spec)). Then the [payload](job-spec.md#payload). Then the worker's own record of the job: the attempt must be above every attempt of it this worker recorded, and a job with `side_effects` retry safety that already began executing here is never taken again. | `malformed_body` and the other body reasons, `invalid_body`, `band_not_allowed`; `invalid_payload` with a detail; `stale_offer` |
+| 3 | The body, under the same rules as the coordinator, by the same code ([job-spec.md](job-spec.md#job-spec)). Then the [payload](job-spec.md#payload). Then the worker's own record of the job: the attempt must be above every attempt of it this worker recorded, and a job with `side_effects` retry safety that already began executing here is never taken again, nor while an earlier attempt of it has not ended and still may. | `malformed_body` and the other body reasons, `invalid_body`, `band_not_allowed`; `invalid_payload` with a detail; `stale_offer` |
 | 4 | **This node's own entitlement:** its `node.jobs.run` grant, evaluated for the job's class and the node's roster labels, and every label the job requests is one of the node's roster labels. | the evaluator's reason, with the detail `node.jobs.run`; `labels_not_matched` |
 | 5 | **The submitter's grant:** `jobs.submit`, evaluated for the signer with the job's class, the labels it requests, the tiers and repos its payload names, and the evidence of its signatures ([grants.md](grants.md)). This holds even though the coordinator queued the job. | the evaluator's reason, for example `out_of_scope`, `presence_required` or `template_required`, with the detail `jobs.submit` |
 | 6 | The task is one this engine runs, as its own class: the engine reserves the job-class prefix `cerebryte.`, each built-in task runs only as its own class there, and that class runs nothing else. Then a job that names any tier is refused, since no lease can be issued yet. | `unsupported_task`, with a detail; `leases_unavailable` |
@@ -61,7 +61,7 @@ A job can be offered to the same worker again, as a later attempt after a retry.
 
 - The worker takes it only for a job it has a record of, found by the offer's job id. Since the job id is the spec's content hash, a record means this worker recorded these exact bytes. Any other object recorded under the same signer and unique id is refused as `replayed`.
 - It is checked again in full, its signatures and its signer's standing included, except that the replay store must already hold it.
-- The attempt must be above every attempt of the job this worker recorded (`stale_offer`), and a `side_effects` job that already began executing here is never taken again (`stale_offer`).
+- The attempt must be above every attempt of the job this worker recorded (`stale_offer`), and a `side_effects` job that already began executing here is never taken again, nor while an earlier attempt of it has not ended and still may (`stale_offer`).
 - A copy with mirrored or recombined signatures has the same content hash, so it is the same job: a repeat, never a new one.
 
 ### What refuses nothing

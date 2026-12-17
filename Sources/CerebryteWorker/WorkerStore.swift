@@ -104,8 +104,8 @@ extension Connection {
   // MARK: Attempts
 
   /// Records an admitted attempt, re-checking the job's history in the same statement: only above every attempt
-  /// of the job recorded here, and never after a side-effects attempt of it began executing here. False, recording
-  /// nothing, when the history no longer allows it.
+  /// of the job recorded here, and never after a side-effects attempt of it began executing here or while one
+  /// that may still run lasts. False, recording nothing, when the history no longer allows it.
   func insertAttempt(_ attempt: WorkerAttempt) throws -> Bool {
     guard let jobID = storedJobID(attempt.reference.jobID) else { throw CorruptRow() }
     try run(
@@ -116,7 +116,8 @@ extension Connection {
       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19
       WHERE NOT EXISTS (
         SELECT 1 FROM attempts WHERE job_id = ?1
-          AND (attempt >= ?2 OR (executing_at IS NOT NULL AND retry_safety = 'side_effects')))
+          AND (attempt >= ?2 OR (retry_safety = 'side_effects' AND (executing_at IS NOT NULL
+            OR phase IN ('admitted', 'start_requested', 'told_started', 'executing')))))
       """,
       [
         .blob(jobID), .integer(attempt.reference.attempt), .blob(attempt.spec), .text(attempt.submitter),
@@ -133,11 +134,15 @@ extension Connection {
   }
 
   /// What this worker recorded of the job: its highest attempt here, and whether any attempt of it began
-  /// executing here. None for a job id that names no content hash.
+  /// executing here or has not ended and still may. None for a job id that names no content hash.
   func history(of jobID: String) throws -> JobHistory {
     guard let id = storedJobID(jobID) else { return .none }
     return try row(
-      "SELECT coalesce(max(attempt), 0), coalesce(max(executing_at IS NOT NULL), 0) FROM attempts WHERE job_id = ?1",
+      """
+      SELECT coalesce(max(attempt), 0), coalesce(max(executing_at IS NOT NULL
+        OR phase IN ('admitted', 'start_requested', 'told_started', 'executing')), 0)
+      FROM attempts WHERE job_id = ?1
+      """,
       [.blob(id)]
     ) { JobHistory(highestAttempt: try $0.integer(0), executed: try $0.integer(1) == 1) } ?? .none
   }
