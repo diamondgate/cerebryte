@@ -44,6 +44,8 @@ x-cerebryte-permissions:
   - node.jobs.run
   - node.heartbeat
   - node.results.report
+  - schedule.tuning.write
+  - policy.read
 paths:
   /health:
     get:

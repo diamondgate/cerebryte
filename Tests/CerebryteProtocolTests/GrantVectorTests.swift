@@ -257,6 +257,7 @@ extension GrantVectorFile {
         RosterRole(
           name: "worker", builtin: true,
           grants: [grant("node.jobs.run"), grant("node.heartbeat"), grant("node.results.report")]),
+        RosterRole(name: "tuner", builtin: false, grants: [grant("schedule.tuning.write")]),
       ],
       identities: [
         subject("alice", roles: ["reader"]),
@@ -292,6 +293,7 @@ extension GrantVectorFile {
             RoleBinding(role: "build-runner", scope: GrantScope(jobClasses: ["*"]), expires: nil)
           ]),
         subject("node-5", .node, presence: nil, roles: ["split-runner"]),
+        subject("olivia", roles: ["tuner"]),
       ],
       cases: [
         read(
@@ -414,6 +416,14 @@ extension GrantVectorFile {
         holds(
           "holds-device-without-presence", "Holding needs the grant's condition met as well.",
           "jobs.status.read", "bob", expect: "presence_required"),
+        holds(
+          "floor-without-presence",
+          "schedule.tuning.write granted with condition none: its device floor still needs presence.",
+          "schedule.tuning.write", "olivia", expect: "presence_required"),
+        GrantVectorCase(
+          name: "floor-with-presence", description: "The same grant, with the subject's presence signature.",
+          permission: "schedule.tuning.write", subject: "olivia", attributes: GrantVectorAttributes(),
+          presence: true, evidenceRosterContentHash: nil, at: now, expect: "allowed"),
       ])
   }
 }

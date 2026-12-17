@@ -41,6 +41,8 @@ public struct ObjectType: Hashable, Sendable {
   public static let attemptStart = ObjectType(unchecked: "attempt-start")
   public static let heartbeat = ObjectType(unchecked: "heartbeat")
   public static let attemptResult = ObjectType(unchecked: "attempt-result")
+  /// The queue's tuning within the roster's bounds (docs/spec/job-spec.md).
+  public static let schedulingTuning = ObjectType(unchecked: "scheduling-tuning")
 
   /// Composite signature context for this type under a protocol major version (docs/spec/signed-object.md).
   /// The `object/` namespace leaves room for other kinds of signature later.

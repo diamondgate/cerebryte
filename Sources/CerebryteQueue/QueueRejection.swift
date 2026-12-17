@@ -44,6 +44,14 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case storeUnavailable
   /// A list query's limit or cursor is invalid.
   case invalidQuery(String)
+  /// The tuning sets a setting the roster gives no bounds; the setting's name.
+  case settingNotTunable(String)
+  /// The tuning sets a value outside the roster's bounds or the engine's safety range; the setting's name.
+  case tuningOutOfBounds(String)
+  /// The tuned values contradict each other.
+  case invalidTuning(String)
+  /// The tuning does not name the current tuning's content hash as the one it replaces.
+  case tuningChainBroken
 
   public var reason: String {
     switch self {
@@ -70,12 +78,18 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .rosterUnavailable: "roster_unavailable"
     case .storeUnavailable: "store_unavailable"
     case .invalidQuery: "invalid_query"
+    case .settingNotTunable: "setting_not_tunable"
+    case .tuningOutOfBounds: "tuning_out_of_bounds"
+    case .invalidTuning: "invalid_tuning"
+    case .tuningChainBroken: "tuning_chain_broken"
     }
   }
 
   public var detail: String? {
     switch self {
-    case .invalidBody(let detail), .invalidQuery(let detail): detail
+    case .invalidBody(let detail), .invalidQuery(let detail), .settingNotTunable(let detail),
+      .tuningOutOfBounds(let detail), .invalidTuning(let detail):
+      detail
     default: nil
     }
   }

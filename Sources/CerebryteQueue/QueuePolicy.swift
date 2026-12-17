@@ -2,9 +2,9 @@ import CerebryteProtocol
 
 /// The queue's numbers (docs/scheduling.md, docs/failure-and-retries.md). Times are in seconds.
 ///
-/// Every value is tunable, within a hard safety range checked here. Operators will tune them within bounds set
-/// at the vault console, through a presence-signed tuning object (diamondgate/cerebryte#9); until then the
-/// coordinator runs with the defaults.
+/// Every value is tunable, within a hard safety range checked here. Operators tune them within bounds set at the
+/// vault console, in the roster, through a presence-signed `scheduling-tuning` object;
+/// ``effective(defaults:bounds:tuning:)`` gives the policy in force.
 @dynamicMemberLookup
 public struct QueuePolicy: Sendable, Equatable {
   /// The tunable values, before their safety ranges are checked.
@@ -34,24 +34,15 @@ public struct QueuePolicy: Sendable, Equatable {
     public init() {}
   }
 
-  private let tuning: Tuning
+  let tuning: Tuning
 
   /// The defaults.
   public init() { tuning = Tuning() }
 
   /// A tuned policy; every value must be within its safety range.
   public init(_ tuning: Tuning) throws(QueuePolicyError) {
-    for (setting, value) in [
-      ("offer_timeout", tuning.offerTimeout), ("maximum_claim_wait", tuning.maximumClaimWait),
-      ("sweep_interval", tuning.sweepInterval), ("node_suspect_after", tuning.nodeSuspectAfter),
-      ("node_lost_after", tuning.nodeLostAfter), ("queued_limit", tuning.queuedLimit),
-      ("live_attempt_limit", tuning.liveAttemptLimit),
-      ("waiting_claims_per_node", tuning.waitingClaimsPerNode),
-      ("unstarted_offers_per_node", tuning.unstartedOffersPerNode),
-      ("abandoned_offers_before_exclusion", tuning.abandonedOffersBeforeExclusion),
-      ("runtime_grace", tuning.runtimeGrace),
-    ] {
-      try Self.check(setting, value)
+    for setting in Self.settings {
+      try Self.check(setting.name, tuning[keyPath: setting.value])
     }
     guard tuning.retryBackoff.count <= Self.maximumRetries else {
       throw .outOfRange(setting: "retry_backoff_steps", allowed: 0...Int64(Self.maximumRetries))
@@ -61,26 +52,75 @@ public struct QueuePolicy: Sendable, Equatable {
     self.tuning = tuning
   }
 
+  /// For values already clamped into their safety ranges, with lost after suspect.
+  init(clamped tuning: Tuning) { self.tuning = tuning }
+
   public subscript<Value>(dynamicMember keyPath: KeyPath<Tuning, Value>) -> Value { tuning[keyPath: keyPath] }
 
-  /// Hard limits no tuning may leave, by setting name. Generous, but never zero: each limit exists to bound
-  /// something.
-  public static let safetyRanges: [String: ClosedRange<Int64>] = [
-    "retry_backoff": 1...86_400,
-    "offer_timeout": 10...3_600,
-    "maximum_claim_wait": 1...120,
-    "sweep_interval": 1...60,
+  /// A single-valued setting: its name in the safety ranges, its name on the wire (the roster's bounds and the
+  /// tuning object), where it is held in each model, and its safety range.
+  struct Setting: Sendable {
+    let name: String
+    let wireName: String
+    let value: WritableKeyPath<Tuning, Int64> & Sendable
+    let tuned: WritableKeyPath<SchedulingSettings, Int64?> & Sendable
+    let bound: WritableKeyPath<SchedulingBounds, TuningBound?> & Sendable
+    /// Generous, but never zero: each limit exists to bound something.
+    let safetyRange: ClosedRange<Int64>
+  }
+
+  /// Every single-valued setting, in the order their refusals are checked.
+  static let settings: [Setting] = [
+    Setting(
+      name: "offer_timeout", wireName: "offer_timeout_seconds", value: \.offerTimeout,
+      tuned: \.offerTimeoutSeconds, bound: \.offerTimeoutSeconds, safetyRange: 10...3_600),
+    Setting(
+      name: "maximum_claim_wait", wireName: "maximum_claim_wait_seconds", value: \.maximumClaimWait,
+      tuned: \.maximumClaimWaitSeconds, bound: \.maximumClaimWaitSeconds, safetyRange: 1...120),
+    Setting(
+      name: "sweep_interval", wireName: "sweep_interval_seconds", value: \.sweepInterval,
+      tuned: \.sweepIntervalSeconds, bound: \.sweepIntervalSeconds, safetyRange: 1...60),
     // Never suspect before a missed heartbeat, nor lost before three.
-    "node_suspect_after": (2 * heartbeatInterval)...3_600,
-    "node_lost_after": (4 * heartbeatInterval)...86_400,
-    "queued_limit": 1...10_000,
-    "live_attempt_limit": 1...1_000,
-    "waiting_claims_per_node": 1...16,
-    "unstarted_offers_per_node": 1...64,
-    "abandoned_offers_before_exclusion": 1...100,
+    Setting(
+      name: "node_suspect_after", wireName: "node_suspect_after_seconds", value: \.nodeSuspectAfter,
+      tuned: \.nodeSuspectAfterSeconds, bound: \.nodeSuspectAfterSeconds,
+      safetyRange: (2 * heartbeatInterval)...3_600),
+    Setting(
+      name: "node_lost_after", wireName: "node_lost_after_seconds", value: \.nodeLostAfter,
+      tuned: \.nodeLostAfterSeconds, bound: \.nodeLostAfterSeconds,
+      safetyRange: (4 * heartbeatInterval)...86_400),
     // At least a minute, so a result still in flight is not overtaken by the deadline.
-    "runtime_grace": 60...86_400,
+    Setting(
+      name: "runtime_grace", wireName: "runtime_grace_seconds", value: \.runtimeGrace,
+      tuned: \.runtimeGraceSeconds, bound: \.runtimeGraceSeconds, safetyRange: 60...86_400),
+    Setting(
+      name: "queued_limit", wireName: "queued_limit", value: \.queuedLimit, tuned: \.queuedLimit,
+      bound: \.queuedLimit, safetyRange: 1...10_000),
+    Setting(
+      name: "live_attempt_limit", wireName: "live_attempt_limit", value: \.liveAttemptLimit,
+      tuned: \.liveAttemptLimit, bound: \.liveAttemptLimit, safetyRange: 1...1_000),
+    Setting(
+      name: "waiting_claims_per_node", wireName: "waiting_claims_per_node", value: \.waitingClaimsPerNode,
+      tuned: \.waitingClaimsPerNode, bound: \.waitingClaimsPerNode, safetyRange: 1...16),
+    Setting(
+      name: "unstarted_offers_per_node", wireName: "unstarted_offers_per_node",
+      value: \.unstartedOffersPerNode,
+      tuned: \.unstartedOffersPerNode, bound: \.unstartedOffersPerNode, safetyRange: 1...64),
+    Setting(
+      name: "abandoned_offers_before_exclusion", wireName: "abandoned_offers_before_exclusion",
+      value: \.abandonedOffersBeforeExclusion, tuned: \.abandonedOffersBeforeExclusion,
+      bound: \.abandonedOffersBeforeExclusion, safetyRange: 1...100),
   ]
+
+  /// The retry back-off, the one setting with a list of values.
+  static let retryBackoffWireName = "retry_backoff_seconds"
+  static let retryBackoffSafetyRange: ClosedRange<Int64> = 1...86_400
+
+  /// Hard limits no tuning may leave, by setting name; `retry_backoff` is the range of each step.
+  public static let safetyRanges: [String: ClosedRange<Int64>] = Dictionary(
+    uniqueKeysWithValues: settings.map { ($0.name, $0.safetyRange) } + [
+      ("retry_backoff", retryBackoffSafetyRange)
+    ])
 
   /// How often workers send heartbeats (docs/failure-and-retries.md). The liveness ranges are set from it.
   public static let heartbeatInterval: Int64 = 15
@@ -106,6 +146,7 @@ public struct QueuePolicy: Sendable, Equatable {
     .attemptStart: 120,
     .heartbeat: 120,
     .attemptResult: 600,
+    .schedulingTuning: 300,
   ]
 
   /// Audience each object type must carry: job specs and cancels address the workers that act on them;
