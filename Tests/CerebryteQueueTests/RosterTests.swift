@@ -297,6 +297,30 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(counts.keys.allSatisfy { $0.source == .publish })
 }
 
+/// Anyone holding a genuine roster or checkpoint can send a copy (a mirrored ECDSA signature makes new bytes),
+/// or an old checkpoint once expired: refused after the signatures verified, but counted, not raised.
+@Test(.timeLimit(.minutes(1))) func copiesOfGenuineObjectsRaiseNoAlert() async throws {
+  let harness = try Harness(published: false)
+  try await publish([harness.fleet.roster], to: harness)
+  let checkpoint = try harness.fleet.checkpoint(of: harness.fleet.roster)
+  _ = try await harness.queue.publishCheckpoint(checkpoint)
+  await expectRejection(.roster(.object(.replayed))) {
+    try await harness.queue.publishRoster(try mirrored(harness.fleet.roster.encoded))
+  }
+  await expectRejection(.checkpoint(.object(.replayed))) {
+    try await harness.queue.publishCheckpoint(try mirrored(checkpoint))
+  }
+  let old = try harness.fleet.checkpoint(of: harness.fleet.roster, issuedAt: Fleet.start - 1000)
+  await expectRejection(.checkpoint(.object(.expired))) { try await harness.queue.publishCheckpoint(old) }
+  #expect(harness.alerts.all.isEmpty)
+  #expect(
+    harness.queue.rosterRejections == [
+      RosterRejectionLabels(objectType: .roster, source: .publish, reason: "replayed"): 1,
+      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "replayed"): 1,
+      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "expired"): 1,
+    ])
+}
+
 /// A refusal after the signatures verified means a key the roster names signed it: raised, and counted.
 @Test(.timeLimit(.minutes(1))) func refusalsAfterTheSignaturesVerifyAreRaised() async throws {
   let harness = try Harness(trust: .production, published: false)
@@ -446,7 +470,6 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(
     harness.alerts.all.filter { if case .rosterCheckpointRefused = $0 { true } else { false } } == [
       .rosterCheckpointRefused(reason: "roster_stale", source: .publish),
-      .rosterCheckpointRefused(reason: "replayed", source: .publish),
       .rosterCheckpointRefused(reason: "roster_not_current", source: .publish),
     ])
 }

@@ -972,7 +972,9 @@ public actor JobQueue {
         try? JSONDecoder().decode(RosterDocument.self, from: $0.body)
       }
       count(.roster, .publish, refusal.reason)
-      if rosters.refusalFollowsSignatures(error, of: encoded, after: head) {
+      if !Self.copyRefusals.contains(where: { error == .object($0) }),
+        rosters.refusalFollowsSignatures(error, of: encoded, after: head)
+      {
         alerts(.rosterRefused(reason: refusal.reason, source: .publish, claimedVersion: claimed?.version))
       }
       if let claimed, let head, let fork = fork(error, claimed: claimed, encoded: encoded, head: head) {
@@ -982,11 +984,16 @@ public actor JobQueue {
     }
   }
 
+  /// Refusals anyone holding a genuine roster or checkpoint can cause by sending a copy (a mirrored ECDSA
+  /// signature makes new bytes) or an old one: they come after the signatures verified but show no key holder,
+  /// so they raise no alert. Rosters never expire, so only `replayed` reaches them.
+  private static let copyRefusals: [SignedObjectRejection] = [.replayed, .expired]
+
   /// Refused roster and checkpoint publications since the queue started, by their labels.
   public nonisolated var rosterRejections: [RosterRejectionLabels: Int] { rejectionCounts.withLock { $0 } }
 
-  /// Counts a refusal. Only one after the signatures verified is also raised: anyone who can reach the API can
-  /// send objects refused before that (docs/operations.md, "Observability").
+  /// Counts a refusal. Only one after the signatures verified, and not of a copy, is also raised: anyone who
+  /// can reach the API can send objects refused before that (docs/operations.md, "Observability").
   private nonisolated func count(_ objectType: ObjectType, _ source: RosterSource, _ reason: String) {
     rejectionCounts.withLock {
       $0[RosterRejectionLabels(objectType: objectType, source: source, reason: reason), default: 0] += 1
@@ -1054,7 +1061,9 @@ public actor JobQueue {
       return try rosters.checkCheckpoint(encoded, of: head)
     } catch {
       count(.rosterCheckpoint, .publish, error.reason)
-      if rosters.refusalFollowsSignatures(error, of: encoded, checkpointOf: head) {
+      if !Self.copyRefusals.contains(where: { error == .object($0) }),
+        rosters.refusalFollowsSignatures(error, of: encoded, checkpointOf: head)
+      {
         alerts(.rosterCheckpointRefused(reason: error.reason, source: .publish))
       }
       // Refused only after a vault node's signature verified: that vault node holds another roster at this
