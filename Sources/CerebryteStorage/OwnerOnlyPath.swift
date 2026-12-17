@@ -83,9 +83,26 @@ enum OwnerOnlyPath {
     return nil
   }
 
-  /// Writes `contents` to a new file with mode 0600, durably; fails if anything exists at the path.
+  /// Places a new file with mode 0600 at `path`, whole or not at all, and durably; fails if anything exists
+  /// there. The contents go to a new file beside it first, which is then hard-linked into place: unlike a
+  /// rename, a link never replaces what is there.
   static func writeNew(_ path: String, contents: Data) throws(StorageError) {
     try refuseSymbolicLinks(in: path)
+    let slash = path.lastIndex(of: "/")
+    let directory = slash.map { $0 == path.startIndex ? "/" : String(path[..<$0]) } ?? "."
+    let name = slash.map { String(path[path.index(after: $0)...]) } ?? path
+    let aside = "\(directory)/.\(name).\(UUID().uuidString).tmp"
+    try writeExclusive(aside, contents: contents)
+    defer { unlink(aside) }
+    guard link(aside, path) == 0 else { throw .io(path: path, errno: errno) }
+    let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard directoryDescriptor >= 0 else { throw .io(path: directory, errno: errno) }
+    defer { close(directoryDescriptor) }
+    guard fsync(directoryDescriptor) == 0 else { throw .io(path: directory, errno: errno) }
+  }
+
+  /// Writes `contents` to a new file with mode 0600, durably; fails if anything exists at the path.
+  private static func writeExclusive(_ path: String, contents: Data) throws(StorageError) {
     let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard descriptor >= 0 else { throw .io(path: path, errno: errno) }
     defer { close(descriptor) }

@@ -130,4 +130,6 @@ func aCreatedTrustFileLoadsAsWritten(trust: Fleet.Trust) throws {
   #expect(
     try FleetTrustFile.encode(try FleetTrustFile.load(from: directory.path))
       == FleetTrustFile.encode(fleet.fleetTrust))
+  // Written aside and linked into place: nothing else is left behind, whether it was placed or refused.
+  #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [FleetTrustFile.name])
 }
