@@ -76,6 +76,10 @@ enum WorkerEventKind: String, Sendable {
   case refused
   case dropped
   case toldStarted = "told_started"
+  case executing
+  case finished
+  /// The coordinator answered the attempt's result.
+  case reported
   /// An object accepted under the development roster or key: recorded every time.
   case developmentKeyAccepted = "development_key_accepted"
 }

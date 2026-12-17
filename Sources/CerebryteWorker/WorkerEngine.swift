@@ -13,6 +13,7 @@ public struct WorkerEnvironment: Sendable {
   /// The allocatable capacity detected at start.
   public let capacity: Capacity
   public let transport: any CoordinatorTransport
+  public let executor: any TaskExecutor
   /// For signed-object times and roster staleness.
   public let wallClock: any WallClock
   /// For the heartbeat cadence and back-off: never the wall clock, which can step.
@@ -24,7 +25,8 @@ public struct WorkerEnvironment: Sendable {
 
   public init(
     identity: NodeIdentity, trust: FleetTrust, database: Database, capacity: Capacity,
-    transport: any CoordinatorTransport, wallClock: any WallClock, clock: any Clock<Duration>,
+    transport: any CoordinatorTransport, executor: any TaskExecutor, wallClock: any WallClock,
+    clock: any Clock<Duration>,
     alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
     random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) }
   ) {
@@ -33,6 +35,7 @@ public struct WorkerEnvironment: Sendable {
     self.database = database
     self.capacity = capacity
     self.transport = transport
+    self.executor = executor
     self.wallClock = wallClock
     self.clock = clock
     self.alerts = alerts
@@ -51,6 +54,10 @@ public actor WorkerEngine {
   /// be sent (`heartbeat_required`).
   private var maximumClaimWait: Int64?
   private(set) var resent: [ResendLabels: Int] = [:]
+  /// The attempts running in this process.
+  var executions: [AttemptReference: Task<Void, Never>] = [:]
+  var deliveryTask: Task<Void, Never>?
+  var deliveryRequested = false
 
   /// The longest a claim waits for work, whatever the coordinator allows.
   static let claimWaitCeiling: Int64 = 25
@@ -74,6 +81,9 @@ public actor WorkerEngine {
       group.addTask { await self.heartbeatLoop() }
       group.addTask { await self.claimLoop() }
     }
+    // Stopping the worker stops its runs unrecorded, as a crash would: they are recovered at the next start.
+    for execution in executions.values { execution.cancel() }
+    deliveryTask?.cancel()
   }
 
   private func heartbeatLoop() async {
@@ -81,6 +91,7 @@ public actor WorkerEngine {
       do {
         try await heartbeat()
         roster.raiseStaleness(at: now)
+        scheduleDelivery()
         try await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
       } catch is CancellationError {
         return

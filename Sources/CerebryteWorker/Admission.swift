@@ -193,6 +193,7 @@ extension WorkerEngine {
       }
     }
     guard queued else { return duplicate(offer) }
+    scheduleDelivery()
     environment.logger.info(
       "offer_refused",
       metadata: [
@@ -249,6 +250,7 @@ extension WorkerEngine {
         guard
           try transition(reference, from: .startRequested, to: .toldStarted, (.toldStarted, "start_accepted"))
         else { return .settled }
+        begin(reference)
         return .toldStarted
       case .refused(let problem) where problem.isRetryable:
         if problem.isRosterChanged { countResend(of: .attemptStart) }

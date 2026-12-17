@@ -28,7 +28,7 @@ import Testing
   #expect(try setup.attempt(offer.reference)?.phase == .startRequested)
   request.answer(.accepted)
   #expect(try await value(of: start) == .toldStarted)
-  #expect(try setup.attempt(offer.reference)?.phase == .toldStarted)
+  #expect(try setup.events().contains { $0.event == .toldStarted && $0.reason == "start_accepted" })
 }
 
 /// Under a development roster every acceptance is recorded and logged, repeats included.

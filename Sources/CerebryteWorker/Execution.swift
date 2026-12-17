@@ -1,0 +1,195 @@
+import CerebryteJobs
+import CerebryteProtocol
+import CerebryteStorage
+import Foundation
+
+/// How a run ended.
+enum RunEnding: Equatable, Sendable {
+  case exited(Int64)
+  /// Stopped at the job's maximum runtime.
+  case timedOut
+  /// The executor failed for reasons not the job's own.
+  case failed
+  /// Stopped from outside the run.
+  case cancelled
+}
+
+extension WorkerEngine {
+  /// Runs a told-started attempt in its own task. Nothing is run twice: an attempt already running is left.
+  func begin(_ reference: AttemptReference) {
+    guard executions[reference] == nil else { return }
+    executions[reference] = Task { await self.execute(reference) }
+  }
+
+  /// Records the attempt as executing, then runs it under its maximum runtime and records how it ended with its
+  /// signed result. A run stopped by the worker's own shutdown records nothing: after a restart it is an
+  /// interrupted run.
+  private func execute(_ reference: AttemptReference) async {
+    defer { executions[reference] = nil }
+    do {
+      guard let attempt = try environment.database.withConnection({ try $0.attempt(reference) }),
+        attempt.phase == .toldStarted,
+        try transition(reference, from: .toldStarted, to: .executing, (.executing, "told_started"))
+      else { return }
+      let ending: RunEnding
+      if let task = Self.task(of: attempt.spec) {
+        ending = await Self.run(
+          task, executor: environment.executor, clock: environment.clock, limit: attempt.maxRuntimeSeconds)
+      } else {
+        ending = .failed
+      }
+      switch ending {
+      case .exited(let code):
+        try finish(reference, code == 0 ? .succeeded : .failed, exitCode: code, reason: nil)
+      case .timedOut:
+        try finish(reference, .failed, exitCode: nil, reason: "max_runtime_exceeded")
+      case .failed:
+        try finish(reference, .infrastructureFailure, exitCode: nil, reason: "executor_failed")
+      case .cancelled:
+        return
+      }
+    } catch {
+      environment.logger.error(
+        "attempt_execution_failed",
+        metadata: ["job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "error": "\(error)"])
+    }
+  }
+
+  /// The task a stored, verified spec carries; nil if it no longer decodes.
+  private static func task(of spec: Data) -> JobTask? {
+    guard let object = try? SignedObject(parsing: spec),
+      let body = try? StrictJSONBody.decode(JobSpecBody.self, from: object.body)
+    else { return nil }
+    return try? body.decodedPayload().task
+  }
+
+  /// Runs `task` until it ends or `limit` seconds pass on the worker's monotonic clock, whichever is first.
+  private nonisolated static func run(
+    _ task: JobTask, executor: any TaskExecutor, clock: any Clock<Duration>, limit: Int64
+  ) async -> RunEnding {
+    await withTaskGroup(of: RunEnding?.self) { group in
+      group.addTask {
+        do {
+          return .exited(try await executor.run(task))
+        } catch is CancellationError {
+          return .cancelled
+        } catch {
+          return .failed
+        }
+      }
+      group.addTask {
+        do {
+          try await clock.sleep(for: .seconds(limit))
+          return .timedOut
+        } catch {
+          return nil
+        }
+      }
+      for await ending in group {
+        guard let ending else { continue }
+        group.cancelAll()
+        return ending
+      }
+      return .cancelled
+    }
+  }
+
+  /// Records how the attempt ended and queues its signed result, in one transaction.
+  func finish(_ reference: AttemptReference, _ outcome: Outcome, exitCode: Int64?, reason: String?) throws {
+    let now = currentTime
+    let result = try requestSigner.sign(
+      .attemptResult,
+      body: ResultBody(
+        jobID: reference.jobID, attempt: reference.attempt, outcome: outcome, exitCode: exitCode,
+        reason: reason),
+      under: heldRoster)
+    try environment.database.withConnection { connection in
+      try connection.transaction {
+        guard try connection.move(reference, from: .executing, to: .finished, at: now) else { return }
+        try connection.appendEvent(
+          at: now, .finished, reference: reference, reason: reason ?? outcome.rawValue)
+        _ = try connection.enqueue(
+          OutboxEntry(
+            reference: reference, outcome: outcome, exitCode: exitCode, reason: reason,
+            object: result.encoded,
+            queuedAt: now))
+      }
+    }
+    environment.logger.info(
+      "attempt_finished",
+      metadata: [
+        "job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "outcome": "\(outcome.rawValue)",
+        "reason": "\(reason ?? "none")",
+      ])
+    scheduleDelivery()
+  }
+
+  // MARK: Results
+
+  /// Delivers every result waiting in the outbox, in its own task; a request while one runs makes it look again.
+  func scheduleDelivery() {
+    deliveryRequested = true
+    guard deliveryTask == nil else { return }
+    deliveryTask = Task { await self.deliverPending() }
+  }
+
+  private func deliverPending() async {
+    defer { deliveryTask = nil }
+    while deliveryRequested, !Task.isCancelled {
+      deliveryRequested = false
+      do {
+        for entry in try environment.database.withConnection({ try $0.pendingResults() }) {
+          try await deliver(entry)
+        }
+      } catch is CancellationError {
+        return
+      } catch {
+        environment.logger.error("result_delivery_failed", metadata: ["error": "\(error)"])
+        return
+      }
+    }
+  }
+
+  /// Sends a result until the coordinator answers it, the same bytes after every failure.
+  private func deliver(_ entry: OutboxEntry) async throws {
+    var backoff = Backoff()
+    while true {
+      try Task.checkCancellation()
+      switch await environment.transport.send(.result(entry.object, entry.reference)) {
+      case .accepted:
+        try answered(entry, "accepted")
+        return
+      case .refused(let problem) where problem.isRetryable:
+        if problem.isRosterChanged { countResend(of: .attemptResult) }
+        try await environment.clock.sleep(
+          for: backoff.next(retryAfterSeconds: problem.retryAfterSeconds, random: environment.random))
+      case .refused(let problem):
+        environment.logger.warning(
+          "result_refused",
+          metadata: [
+            "job_id": "\(entry.reference.jobID)", "attempt": "\(entry.reference.attempt)",
+            "reason": "\(problem.reason)",
+          ])
+        try answered(entry, problem.reason)
+        return
+      case .unreachable, .heartbeat, .offer, .noOffer:
+        try await environment.clock.sleep(
+          for: backoff.next(retryAfterSeconds: nil, random: environment.random))
+      }
+    }
+  }
+
+  /// Records the coordinator's answer to a result; the attempt it ends, if one was admitted, is reported.
+  private func answered(_ entry: OutboxEntry, _ answer: String) throws {
+    let now = currentTime
+    try environment.database.withConnection { connection in
+      try connection.transaction {
+        try connection.markAnswered(entry.reference, answer: answer, at: now)
+        for phase in [AttemptPhase.finished, .refusing]
+        where try connection.move(entry.reference, from: phase, to: .reported, at: now) {
+          try connection.appendEvent(at: now, .reported, reference: entry.reference, reason: answer)
+        }
+      }
+    }
+  }
+}
