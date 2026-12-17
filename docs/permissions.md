@@ -44,7 +44,7 @@ These can never be granted remotely, whatever the role:
 
 - seal and unseal
 - Touch ID approvals
-- roster and policy changes
+- roster and policy changes, including the scheduling bounds within which an operator device may tune the queue
 - enrollment approval (with fingerprint comparison)
 - reinstatement and final revocation
 - secret writes to tiers above `touch`
@@ -101,8 +101,10 @@ Permissions in the registry so far:
 | `node.jobs.run` | claim work, start an attempt (also by a heartbeat listing a standing offer) | coordinator |
 | `node.heartbeat` | report liveness and capacity | coordinator |
 | `node.results.report` | report how an attempt ended | coordinator |
+| `schedule.tuning.write` | tune the queue within the roster's scheduling bounds, with a touch | coordinator |
+| `policy.read` | read the scheduling bounds, the current tuning and the values in force | coordinator |
 
-The coordinator evaluates `jobs.status.read`, `jobs.cancel` and the node permissions. `jobs.submit` is evaluated by the workers and the vault, and the workers' check of cancels is tracked in diamondgate/cerebryte#12.
+The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions, `schedule.tuning.write` and `policy.read`. `jobs.submit` is evaluated by the workers and the vault, and the workers' check of cancels is tracked in diamondgate/cerebryte#12.
 
 Each operation's annotation also says what is enforced today (`enforced`) and, where that falls short of the declared permission, names the issue that completes it (`tracking`); the guard test refuses an operation that is not fully enforced and names no issue.
 

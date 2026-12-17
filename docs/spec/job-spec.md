@@ -2,7 +2,7 @@
 
 Status: implemented in `CerebryteQueue` (`Bodies.swift`), with the coordinator API in [`openapi.yaml`](../../Sources/CerebryteAPI/openapi.yaml). Workers do not consume these objects yet.
 
-The bodies of the signed objects that make up the job protocol: the submitter's job spec and cancel, and the node's claim, start, heartbeat and result. Each is the body of a signed object ([signed-object.md](signed-object.md)), sent to the coordinator as the exact bytes with media type `application/vnd.cerebryte.signed-object`. How the coordinator acts on them is in [job-queue.md](job-queue.md).
+The bodies of the signed objects that make up the job protocol: the submitter's job spec and cancel, the node's claim, start, heartbeat and result, and the operator's tuning of the queue. Each is the body of a signed object ([signed-object.md](signed-object.md)), sent to the coordinator as the exact bytes with media type `application/vnd.cerebryte.signed-object`. How the coordinator acts on them is in [job-queue.md](job-queue.md).
 
 ## Encoding
 
@@ -20,6 +20,7 @@ A body that decodes but breaks a rule on this page is refused as `invalid_body`,
 | `attempt-start` | node | `coordinator` | 120 s | 64 KiB |
 | `heartbeat` | node | `coordinator` | 120 s | 64 KiB |
 | `attempt-result` | node | `coordinator` | 600 s | 64 KiB |
+| `scheduling-tuning` | operator device, with its presence key | `coordinator` | 300 s | 64 KiB |
 
 The lifetime is the header's expiry less its issue time; a longer one is `lifetime_too_long`. Body limits are on the whole signed object as sent; a larger one is refused with HTTP 413 `body_too_large` before it is parsed. Job specs and cancels are addressed to `workers` because the worker that runs the job verifies the same bytes again; the coordinator only passes them on.
 
@@ -71,7 +72,7 @@ The job id must equal the one in the request path (`path_body_mismatch`). Only t
 { "wait_seconds": 25 }
 ```
 
-`wait_seconds` is 0 to 25: how long the coordinator may hold the request open waiting for work.
+`wait_seconds` is 0 to the queue's `maximum_claim_wait_seconds`, 25 by default: how long the coordinator may hold the request open waiting for work. The limit can be tuned ([`scheduling-tuning`](#scheduling-tuning)), so every heartbeat reply carries the limit in force; a claim above it is `invalid_body`.
 
 ## `attempt-start`
 
@@ -108,3 +109,19 @@ A worker runs an attempt only once told `started`: this request answered with HT
 | `reason` | token | Optional, free-form for the operator, for example why a job was refused. |
 
 The coordinator stores the whole signed result and returns it with the job, so a client can verify the worker's signature itself.
+
+## `scheduling-tuning`
+
+```json
+{
+  "previous_hash": "<base64 content hash of the tuning this one replaces>",
+  "settings": { "offer_timeout_seconds": 90, "retry_backoff_seconds": [30, 120], "queued_limit": 40 }
+}
+```
+
+| Field | Type | Rule |
+|---|---|---|
+| `previous_hash` | base64, 32 bytes | The content hash of the current tuning, as `GET /scheduling/tuning` returns it. Absent for the first tuning. Another length is `invalid_body`; another hash is `tuning_chain_broken`. |
+| `settings` | object | Required, and may be empty. Each member is one of the queue's [tunable values](job-queue.md#tunable-values), by its name there; any other name is `unknown_field`. Each value is an integer, and `retry_backoff_seconds` an array of integers. |
+
+The object replaces the whole tuning: a setting it leaves out goes back to its default. It must be signed by an operator device's identity key and its presence key, since `schedule.tuning.write` has the floor `device` ([grants.md](grants.md#catalogue)). Each value it sets must be within the roster's bounds for that setting and within the engine's safety range; the coordinator refuses the object rather than clamp a value. The checks, their order and what happens when a later roster narrows the bounds are in [job-queue.md](job-queue.md#tunable-values).

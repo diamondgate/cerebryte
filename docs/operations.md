@@ -40,6 +40,12 @@ The coordinator refuses to start, naming the problem, when any of these fail, wh
 
 Never edit the database directly; every change goes through the API, which logs it in each job's history.
 
+### Tuning the queue
+
+The queue's limits and timings can be tuned within the scheduling bounds in the roster ([job queue](spec/job-queue.md#tunable-values)). To allow tuning, add bounds for the settings you want tunable at the vault console; a setting without bounds stays at its default. Tune from an operator device with `PUT /scheduling/tuning`, signed with its presence key; read the bounds, the current tuning and the values in force with `GET /scheduling/tuning`. Each tuning replaces the whole previous one, so start from the values the read returns.
+
+The coordinator keeps every tuning it applied and a policy event for every change to the values in force, both append-only. When a new roster narrows the bounds, the coordinator keeps the tuning, clamps each value into the new bounds and logs a warning for each setting it moves (`bounds_clamped`, or `tuning_pinned_by_roster` for a setting no longer bounded), with the old and new values and the roster version. A roster whose bounds leave no valid pair of node liveness thresholds puts both at the engine defaults and logs a warning; fix the bounds.
+
 ### Snapshots
 
 Before applying schema migrations to an existing database, the coordinator saves a snapshot in `snapshots/` inside the state directory, named `coordinator-<time>-pre-migration.sqlite`. Snapshots are complete, self-contained database files. Nothing deletes them; remove old ones yourself when you no longer need them.
@@ -51,13 +57,13 @@ cerebryte-coordinator restore-snapshot --state-dir <dir>                      # 
 cerebryte-coordinator restore-snapshot --state-dir <dir> --snapshot <name>    # a named one
 ```
 
-The restore first checks the snapshot is a sound coordinator database, then saves the current database as a new `pre-restore` snapshot, then replaces it. Running the restore again without `--snapshot` therefore undoes it. If the coordinator is still running, the restore stops with an error and changes nothing. A restored coordinator forgets jobs newer than the snapshot, but not that their signed objects were spent: the restore carries every replay record of the database it replaces into the restored one, and holds each of its jobs' signer and unique id until the job spec expires. Holds are added only for jobs whose spec, plus the 120 s clock tolerance, has not yet expired. The restore also forgets every start acknowledged after the snapshot. For an attempt offered before the snapshot and started after it, its node's result is refused and recorded as `started_without_acknowledgement`, which raises a violation alert; for one offered after the snapshot, the result is refused as `not_found`. After a restore, expect such alerts for attempts that were running at the time, and check them against the nodes rather than treating them as misbehaviour. If that step fails, the restore puts the current database back and stops with an error. If putting it back fails too, the restore stops with `restoreNotRolledBack`, which reports both failures and names the `pre-restore` snapshot to restore by hand (`restore-snapshot --snapshot <name>`) before starting the coordinator.
+The restore first checks the snapshot is a sound coordinator database, then saves the current database as a new `pre-restore` snapshot, then replaces it. Running the restore again without `--snapshot` therefore undoes it. If the coordinator is still running, the restore stops with an error and changes nothing. A restored coordinator forgets jobs newer than the snapshot, but not that their signed objects were spent: the restore carries every replay record of the database it replaces into the restored one, and holds each of its jobs' signer and unique id until the job spec expires. Holds are added only for jobs whose spec, plus the 120 s clock tolerance, has not yet expired. The restore also forgets every start acknowledged after the snapshot. For an attempt offered before the snapshot and started after it, its node's result is refused and recorded as `started_without_acknowledgement`, which raises a violation alert; for one offered after the snapshot, the result is refused as `not_found`. After a restore, expect such alerts for attempts that were running at the time, and check them against the nodes rather than treating them as misbehaviour. A restore also takes the queue's tuning back to the snapshot's; a tuning applied since stays spent, so read the policy and tune again from it. If that step fails, the restore puts the current database back and stops with an error. If putting it back fails too, the restore stops with `restoreNotRolledBack`, which reports both failures and names the `pre-restore` snapshot to restore by hand (`restore-snapshot --snapshot <name>`) before starting the coordinator.
 
 To back up the state directory, stop the coordinator and copy the directory, or copy a snapshot.
 
 ### Going back to an older engine
 
-An older coordinator may be unable to read what a newer one wrote, so never go back by swapping the binary alone. From the release that added grant evaluation, an attempt refused at start for its node's grants or capacity ends with the reason `start_not_permitted` or `over_capacity`, values an older coordinator reports as corrupt rows. Before upgrading, stop the coordinator and back up the state directory (above); to go back, stop the coordinator, put that copy back, or restore a snapshot taken before the upgrade, and only then start the older binary.
+An older coordinator may be unable to read what a newer one wrote, so never go back by swapping the binary alone. From the release that added grant evaluation, an attempt refused at start for its node's grants or capacity ends with the reason `start_not_permitted` or `over_capacity`, values an older coordinator reports as corrupt rows. From the release that added queue tuning, the database holds the tunings and policy events, and an older coordinator refuses it as written by a newer engine; a roster with scheduling bounds is refused by older engines too, so raise the roster's `minimum_engine_version` when you add bounds. Before upgrading, stop the coordinator and back up the state directory (above); to go back, stop the coordinator, put that copy back, or restore a snapshot taken before the upgrade, and only then start the older binary. Tunings applied since the upgrade are then gone.
 
 ## Time sync
 
@@ -101,11 +107,13 @@ Core alerts decided so far:
 - clock offset outside tolerance,
 - disk space on log stores and partitions,
 - lost node, outcome-unknown job, frequent retries in a class,
+- a node reporting a result for an attempt it was never told to start,
+- a new roster moving a scheduling setting in force, or leaving no valid node liveness thresholds,
 - secret age past the per-tier maximum.
 
 The coordinator's decision log is the history of each job: every state change, and every attempt the coordinator fenced, with its time, node, attempt and a stable reason ([job queue](spec/job-queue.md#transitions)). The reasons are the planned labels for queue metrics.
 
-Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
+The coordinator logs each queue alert as a warning, with its details as metadata, until the alert webhook exists. Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
 
 ## Environment hardening
 

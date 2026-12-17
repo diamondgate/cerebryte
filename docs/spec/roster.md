@@ -73,7 +73,7 @@ A role holding a console-only permission may only be bound to an identity of kin
 
 ## Scheduling bounds
 
-The optional top-level `scheduling` object sets, for each queue setting, the range within which an operator may tune it with a `scheduling-tuning` object ([job-spec.md](job-spec.md#scheduling-tuning), [job-queue.md](job-queue.md#tunable-values)). A setting with no bound is not tunable and runs at the engine's default; with no `scheduling` object, nothing is. `min` equal to `max` pins a setting. The keys are fixed, so a misspelt setting is refused as `unknown_field`.
+The optional top-level `scheduling` object sets, for each queue setting, the range within which an operator may tune it with a `scheduling-tuning` object ([job-spec.md](job-spec.md#scheduling-tuning), [job-queue.md](job-queue.md#tunable-values)). A setting with no bound is not tunable and runs at the engine's default; with no `scheduling` object, nothing is. `min` equal to `max` pins a setting. A bound need not contain the default, which is then clamped into it. The keys are fixed, so a misspelt setting is refused as `unknown_field`.
 
 | Key | Bound |
 |---|---|
