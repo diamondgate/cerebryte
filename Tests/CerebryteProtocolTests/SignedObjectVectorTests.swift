@@ -237,11 +237,14 @@ struct VectorCase: Codable {
   var genesisAnchor: VectorAnchor? = nil
   /// Roster chain vectors only: "development" for a case verified under the file's development key.
   var trust: String? = nil
+  /// Checkpoint vectors only: issued-at of the checkpoint a node holds after the steps.
+  var heldIssuedAt: Int64? = nil
 
   enum CodingKeys: String, CodingKey {
     case name, description, steps
     case genesisAnchor = "genesis_anchor"
     case trust
+    case heldIssuedAt = "held_issued_at"
   }
 }
 
