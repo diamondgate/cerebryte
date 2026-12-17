@@ -107,15 +107,27 @@ public struct AdmittedJob: Sendable {
   public let expiresAt: Int64
   /// Logged by the caller on every acceptance, repeats included (docs/spec/signed-object.md).
   public let acceptedUnderDevelopmentKey: Bool
-  /// Nil when the spec was already recorded: a later attempt of a job this worker has seen.
-  fileprivate let checked: CheckedObject?
+  fileprivate let admission: Admission
 
-  public var isRepeat: Bool { checked == nil }
+  /// The spec was already recorded: a later attempt of a job this worker has seen.
+  public var isRepeat: Bool {
+    if case .repeated = admission { return true }
+    return false
+  }
+}
+
+/// What a worker's check of a spec left to do at commit: record a first copy, or confirm a repeat.
+private enum Admission: Sendable {
+  case first(CheckedObject)
+  case repeated(RepeatedObject)
 }
 
 /// The checks a worker makes on the signed objects the coordinator relays to it, against its own roster
 /// (docs/spec/worker.md). The coordinator holds no authority, so nothing it says is taken on trust. Pure apart from
 /// the clock and the replay store: no other I/O.
+///
+/// One verifier serves one roster. Build a new one whenever the roster changes, and always check and commit
+/// through the one for the roster currently held: a commit through any other verifier is refused.
 public struct WorkerVerifier: Sendable {
   public let roster: VerifiedRoster
   /// Raised only from vault-signed rosters, never from other objects.
@@ -143,7 +155,8 @@ public struct WorkerVerifier: Sendable {
       clock: clock, replayStore: replayStore)
   }
 
-  /// Every check of an offered attempt, in order, recording nothing.
+  /// Every check of an offered attempt, in order, recording nothing. Commit the result through this same verifier,
+  /// while its roster is still the one held.
   ///
   /// - Parameter history: what this worker recorded of the job, from its own state.
   public func admit(
@@ -162,11 +175,11 @@ public struct WorkerVerifier: Sendable {
     guard attempt >= 1 else { throw .offerMismatch("attempt numbers start at 1") }
 
     // 1, 2. The signed object, and who signed it.
-    let (object, checked, evidence, underDevelopmentKey):
-      (SignedObject, CheckedObject?, AuthorizationEvidence, Bool)
+    let (object, admission, evidence, underDevelopmentKey):
+      (SignedObject, Admission, AuthorizationEvidence, Bool)
     let submitter: RosterIdentity
     do {
-      (object, checked, evidence, underDevelopmentKey) = try check(
+      (object, admission, evidence, underDevelopmentKey) = try check(
         encoded, seenBefore: history.highestAttempt > 0)
       submitter = try signer(of: object)
     } catch {
@@ -226,11 +239,15 @@ public struct WorkerVerifier: Sendable {
 
     return AdmittedJob(
       jobID: jobID, attempt: attempt, submitter: submitter.id, schedule: schedule, payload: payload,
-      expiresAt: object.header.expiresAt, acceptedUnderDevelopmentKey: underDevelopmentKey, checked: checked)
+      expiresAt: object.header.expiresAt, acceptedUnderDevelopmentKey: underDevelopmentKey,
+      admission: admission)
   }
 
-  /// Records a first copy against replay; a repeat was recorded already. A copy committed first makes this one a
-  /// replay.
+  /// Records a first copy against replay; a repeat was recorded already, so it is only confirmed. Either way the job
+  /// must have been admitted by this verifier, and it and its signer must not have expired since (otherwise
+  /// ``SignedObjectRejection/checkedByAnotherVerifier``, ``SignedObjectRejection/expired`` or
+  /// ``SignedObjectRejection/signerExpired``). A copy committed first makes this one
+  /// a replay.
   public func commit(_ job: AdmittedJob) throws(WorkerRefusal) {
     try commit(job, recording: replayStore.insert)
   }
@@ -241,17 +258,20 @@ public struct WorkerVerifier: Sendable {
   package func commit(
     _ job: AdmittedJob, recording insert: (ReplayKey, _ retainUntil: Date, _ now: Date) throws -> Bool
   ) throws(WorkerRefusal) {
-    guard let checked = job.checked else { return }
     do {
-      _ = try verifier.commit(checked, recording: insert)
+      switch job.admission {
+      case .first(let checked): _ = try verifier.commit(checked, recording: insert)
+      // Recorded already, so nothing to record; but the roster may have changed, or it may have expired since.
+      case .repeated(let repeated): try verifier.confirm(repeated)
+      }
     } catch {
       throw .object(error)
     }
   }
 
   /// Whether a cancel relayed with a `stop` makes this worker stop the attempt it was relayed for
-  /// (docs/spec/worker.md, "Verifying a cancel"), recording nothing. A cancel that fails is not obeyed: the attempt
-  /// keeps running.
+  /// (docs/spec/worker.md, "Verifying a cancel"), recording nothing; commit it through this same verifier. A cancel
+  /// that fails is not obeyed: the attempt keeps running.
   public func checkCancel(_ encoded: Data, for target: CancelTarget) throws(CancelRefusal) -> AcceptedCancel {
     let contentHash: Data
     do {
@@ -305,6 +325,8 @@ public struct WorkerVerifier: Sendable {
   package func commit(
     _ cancel: AcceptedCancel, recording insert: (ReplayKey, _ retainUntil: Date, _ now: Date) throws -> Bool
   ) throws(CancelRefusal) {
+    // A cancel delivered again records nothing and needs no confirming: it was checked and recorded when first
+    // obeyed, and obeying it again only keeps stopping an attempt its submitter already cancelled.
     guard let checked = cancel.checked else { return }
     do {
       _ = try verifier.commit(checked, recording: insert)
@@ -317,16 +339,21 @@ public struct WorkerVerifier: Sendable {
   /// worker recorded: another object under the same signer and unique id is a replay.
   private func check(
     _ encoded: Data, seenBefore: Bool
-  ) throws(SignedObjectRejection) -> (SignedObject, CheckedObject?, AuthorizationEvidence, Bool) {
+  ) throws(SignedObjectRejection) -> (SignedObject, Admission, AuthorizationEvidence, Bool) {
     do {
       let checked = try verifier.check(
         encoded, expecting: .jobSpec, signers: roster, highestEpochSeen: highestEpochSeen)
-      return (checked.object, checked, AuthorizationEvidence(checked), checked.acceptedUnderDevelopmentKey)
+      return (
+        checked.object, .first(checked), AuthorizationEvidence(checked), checked.acceptedUnderDevelopmentKey
+      )
     } catch .replayed where seenBefore {
       // A repeat passes every other check again, its signers' standing included.
       let repeated = try verifier.checkRepeat(
         encoded, expecting: .jobSpec, signers: roster, highestEpochSeen: highestEpochSeen)
-      return (repeated.object, nil, AuthorizationEvidence(repeated), repeated.acceptedUnderDevelopmentKey)
+      return (
+        repeated.object, .repeated(repeated), AuthorizationEvidence(repeated),
+        repeated.acceptedUnderDevelopmentKey
+      )
     }
   }
 

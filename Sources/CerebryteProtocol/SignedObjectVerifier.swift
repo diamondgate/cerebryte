@@ -141,9 +141,13 @@ public struct CheckedObject: Sendable {
 }
 
 /// An object the replay store holds that passed every other check again: a repeat, which a caller answers
-/// with what the first copy did and never acts on anew. It cannot be committed.
+/// with what the first copy did and never acts on anew. It cannot be committed; a caller that acts on it only
+/// after further steps confirms it (``SignedObjectVerifier/confirm(_:)``).
 public struct RepeatedObject: Sendable {
   public let object: SignedObject
+  fileprivate let checkedBy: VerifierInstance
+  /// The earliest expiry among the signers, if any has one.
+  fileprivate let signersExpireAt: Int64?
   /// As ``VerifiedObject/acceptedUnderDevelopmentKey``: a caller acting on a repeat logs it too.
   public let acceptedUnderDevelopmentKey: Bool
   /// The content hash of the roster the signers were resolved in.
@@ -210,7 +214,8 @@ public struct SignedObjectVerifier: Sendable {
       encoded, expecting: objectType, signers: signers, highestEpochSeen: highestEpochSeen,
       presenceMayBeAnotherSigner: false, replay: .recorded)
     return RepeatedObject(
-      object: checked.object, acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey,
+      object: checked.object, checkedBy: checked.checkedBy, signersExpireAt: checked.signersExpireAt,
+      acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey,
       rosterContentHash: checked.rosterContentHash)
   }
 
@@ -298,16 +303,34 @@ public struct SignedObjectVerifier: Sendable {
   package func commit(
     _ checked: CheckedObject, recording insert: (ReplayKey, _ retainUntil: Date, _ now: Date) throws -> Bool
   ) throws(SignedObjectRejection) -> VerifiedObject {
-    guard checked.checkedBy === instance else { throw .checkedByAnotherVerifier }
     let committedAt = clock.now()
-    let now = wholeSeconds(committedAt)
-    guard now <= plusTolerance(checked.object.header.expiresAt) else { throw .expired }
-    if let signersExpireAt = checked.signersExpireAt, now > signersExpireAt { throw .signerExpired }
+    try stillValid(
+      checked.object, checkedBy: checked.checkedBy, signersExpireAt: checked.signersExpireAt, at: committedAt)
     guard try replayStoreCall({ try insert(checked.replayKey, checked.retainUntil, committedAt) })
     else { throw .replayed }
     return VerifiedObject(
       object: checked.object, signedBy: checked.object.signatures.map(\.label),
       acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey)
+  }
+
+  /// The checks ``commit(_:)`` makes before recording, for a repeat a caller acts on only after further steps: it
+  /// was checked by this verifier, and it and its signers have not expired since. Records nothing, since a repeat
+  /// is recorded already.
+  public func confirm(_ repeated: RepeatedObject) throws(SignedObjectRejection) {
+    try stillValid(
+      repeated.object, checkedBy: repeated.checkedBy, signersExpireAt: repeated.signersExpireAt,
+      at: clock.now())
+  }
+
+  /// Time passes between check and commit, and only the verifier that checked an object knows the roster it was
+  /// checked under.
+  private func stillValid(
+    _ object: SignedObject, checkedBy: VerifierInstance, signersExpireAt: Int64?, at date: Date
+  ) throws(SignedObjectRejection) {
+    guard checkedBy === instance else { throw .checkedByAnotherVerifier }
+    let now = wholeSeconds(date)
+    guard now <= plusTolerance(object.header.expiresAt) else { throw .expired }
+    if let signersExpireAt, now > signersExpireAt { throw .signerExpired }
   }
 
   /// A signer or key missing from a roster older than the one the object names is reported as a stale

@@ -382,6 +382,41 @@ import Testing
   #expect(store.count == 1)
 }
 
+/// A caller that acts on a repeat only after further steps confirms it as a first copy is committed: through the
+/// verifier that checked it, and still within its own and its signers' expiry. Nothing is recorded.
+@Test(.timeLimit(.minutes(1))) func aRepeatIsConfirmedAsACommitIsMade() throws {
+  let store = InMemoryReplayStore()
+  let harness = try VerifierHarness(replayStore: store)
+  let verifier = harness.verifier()
+  let type = try ObjectType(Fixture.objectType)
+  let encoded = try harness.sign().encoded
+  _ = try verifier.verify(encoded, expecting: type, signers: harness.directory, highestEpochSeen: 1)
+  let repeated = try verifier.checkRepeat(
+    encoded, expecting: type, signers: harness.directory, highestEpochSeen: 1)
+  try verifier.confirm(repeated)
+  #expect(store.count == 1)
+  #expect(throws: SignedObjectRejection.checkedByAnotherVerifier) { try harness.verifier().confirm(repeated) }
+  harness.clock.set(TimeInterval(Fixture.now + 3600 + 120))
+  try verifier.confirm(repeated)
+  harness.clock.set(TimeInterval(Fixture.now + 3600 + 121))
+  #expect(throws: SignedObjectRejection.expired) { try verifier.confirm(repeated) }
+}
+
+@Test(.timeLimit(.minutes(1))) func aRepeatIsConfirmedOnlyWhileItsSignersHaveNotExpired() throws {
+  let harness = try VerifierHarness()
+  harness.directory.entries[.rosterKey("alice")]?.expiresAt = Fixture.now + 10
+  let verifier = harness.verifier()
+  let type = try ObjectType(Fixture.objectType)
+  let encoded = try harness.sign().encoded
+  _ = try verifier.verify(encoded, expecting: type, signers: harness.directory, highestEpochSeen: 1)
+  let repeated = try verifier.checkRepeat(
+    encoded, expecting: type, signers: harness.directory, highestEpochSeen: 1)
+  harness.clock.set(TimeInterval(Fixture.now + 10))
+  try verifier.confirm(repeated)
+  harness.clock.set(TimeInterval(Fixture.now + 11))
+  #expect(throws: SignedObjectRejection.signerExpired) { try verifier.confirm(repeated) }
+}
+
 @Test(.timeLimit(.minutes(1))) func commitRechecksTheSignersExpiryAgainstTheClock() throws {
   let store = InMemoryReplayStore()
   let harness = try VerifierHarness(replayStore: store)

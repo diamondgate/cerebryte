@@ -179,6 +179,22 @@ func aWorkerTakesOnlyALaterAttemptAndNeverRerunsSideEffects(
   let again = try after.admit(spec)
   try after.commit(again)
 
+  // A later attempt, recorded already, is bound to its verifier too: the new roster may no longer allow it.
+  let narrowed = fleet.worker(
+    try fleet.successor(of: after.roster) {
+      Fleet.scope("jobs.submit", of: "operator-submit", to: GrantScope(jobClasses: ["build"]), in: &$0)
+    }, replayStore: store)
+  let seen = JobHistory(highestAttempt: 1, executed: false)
+  let repeated = try after.admit(spec, attempt: 2, history: seen)
+  #expect(repeated.isRepeat)
+  do {
+    try narrowed.commit(repeated)
+    Issue.record("a repeat checked under the old roster was committed under the new one")
+  } catch {
+    #expect(error == .object(.checkedByAnotherVerifier))
+  }
+  expectRefusal(.submitterNotPermitted(.outOfScope)) { try narrowed.admit(spec, attempt: 2, history: seen) }
+
   let target = CancelTarget(jobID: again.jobID, submitter: again.submitter, jobClass: again.schedule.jobClass)
   let cancel = try fleet.cancel(again.jobID)
   let obeyed = try before.checkCancel(cancel, for: target)
@@ -190,6 +206,27 @@ func aWorkerTakesOnlyALaterAttemptAndNeverRerunsSideEffects(
     #expect(error.isTransient)
   }
   try after.commit(try after.checkCancel(cancel, for: target))
+}
+
+/// A repeat is committed only while it and its signer are still within their expiry, as a first copy is.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aRepeatIsCommittedOnlyBeforeItOrItsSignerExpires(signerExpires: Bool) throws {
+  let fleet = try Fleet()
+  let worker = fleet.worker(
+    try fleet.tieredRoster { document in
+      for index in document.identities.indices
+      where signerExpires && document.identities[index].id == Fleet.laptop {
+        document.identities[index].expires = fleet.clock.unixSeconds + 600
+      }
+    })
+  let spec = try fleet.spec(lifetime: 3600)
+  try worker.commit(try worker.admit(spec))
+  let repeated = try worker.admit(spec, attempt: 2, history: JobHistory(highestAttempt: 1, executed: false))
+  let lifetime = signerExpires ? 600 : 3600 + SignedObjectVerifier.clockTolerance
+  fleet.clock.advance(by: TimeInterval(lifetime))
+  try worker.commit(repeated)
+  fleet.clock.advance(by: 1)
+  expectRefusal(.object(signerExpires ? .signerExpired : .expired)) { try worker.commit(repeated) }
 }
 
 @Test(.timeLimit(.minutes(1))) func anotherWorkerCannotCommitWhatThisOneChecked() throws {
