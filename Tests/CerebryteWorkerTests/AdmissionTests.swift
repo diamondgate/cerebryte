@@ -257,24 +257,27 @@ extension EngineSetup {
     return false
   }
   let running = Task { try? await engine.run() }
-  try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply()))
+  // Claims ask for 10 s, so an answer within 5 s did not wait.
+  try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply(maximumClaimWaitSeconds: 10)))
   let claimed = { try await setup.transport.next(where: isClaim) }
+  let backedOff = { (wait: Duration) in
+    try await eventually { setup.clock.sleeperCount == 3 }
+    setup.clock.advance(by: wait - .milliseconds(1))
+    #expect(!setup.transport.hasPending(where: isClaim))
+    setup.clock.advance(by: .milliseconds(1))
+  }
   // Answered at once: backed off, half a second at the first failure.
   try await claimed().answer(.noOffer)
-  try await eventually { setup.clock.sleeperCount == 3 }
-  setup.clock.advance(by: .milliseconds(499))
-  #expect(!setup.transport.hasPending(where: isClaim))
-  setup.clock.advance(by: .milliseconds(1))
-  // Answered after half the 25 s it asked for: it waited, so the next claim goes at once.
+  try await backedOff(.milliseconds(500))
+  // Answered after half the wait: it waited, so the next claim goes at once and the back-off starts over.
   let waited = try await claimed()
-  setup.clock.advance(by: .milliseconds(12_500))
+  setup.clock.advance(by: .seconds(5))
   waited.answer(.noOffer)
-  // Answered at once again: the back-off starts over at half a second.
-  try await claimed().answer(.noOffer)
-  try await eventually { setup.clock.sleeperCount == 3 }
-  setup.clock.advance(by: .milliseconds(499))
-  #expect(!setup.transport.hasPending(where: isClaim))
-  setup.clock.advance(by: .milliseconds(1))
+  // Answered after 2 s, more than a second but under half the wait: backed off again from the start.
+  let early = try await claimed()
+  setup.clock.advance(by: .seconds(2))
+  early.answer(.noOffer)
+  try await backedOff(.milliseconds(500))
   let last = try await claimed()
   running.cancel()
   last.answer(.unreachable)
