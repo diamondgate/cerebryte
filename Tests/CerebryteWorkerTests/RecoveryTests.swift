@@ -19,7 +19,7 @@ import Testing
   await first.shutdown()
 
   let restarted = try setup.engine()
-  let running = Task { await restarted.run() }
+  let running = Task { try? await restarted.run() }
   let result = try await setup.transport.next { if case .result = $0 { return true } else { return false } }
   let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
   #expect(
@@ -41,7 +41,7 @@ import Testing
   let offer = try await setup.toldStartedBeforeRestart()
 
   let restarted = try setup.engine()
-  let running = Task { await restarted.run() }
+  let running = Task { try? await restarted.run() }
   let first = try await setup.transport.nextHeartbeat()
   #expect(try first.body(HeartbeatBody.self).running == [offer.reference])
   first.answer(.heartbeat(try setup.reply()))
@@ -63,7 +63,7 @@ import Testing
   let offer = try await setup.toldStartedBeforeRestart()
 
   let restarted = try setup.engine()
-  let running = Task { await restarted.run() }
+  let running = Task { try? await restarted.run() }
   try await setup.transport.nextHeartbeat().answer(
     .heartbeat(
       try setup.reply(attempts: [
@@ -89,7 +89,7 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   }
 
   let restarted = try setup.engine()
-  let running = Task { await restarted.run() }
+  let running = Task { try? await restarted.run() }
   let result = try await setup.transport.next { if case .result = $0 { return true } else { return false } }
   let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
   #expect(body.outcome == .cancelled)
@@ -110,7 +110,7 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   await first.shutdown()
 
   let restarted = try setup.engine()
-  let running = Task { await restarted.run() }
+  let running = Task { try? await restarted.run() }
   let heartbeat = try await setup.transport.nextHeartbeat()
   #expect(try heartbeat.body(HeartbeatBody.self).running == [asked.reference])
   #expect(try setup.attempt(admitted.reference)?.phase == .dropped)
@@ -134,7 +134,7 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   lost.answer(.unreachable)
 
   let restarted = try setup.engine()
-  let running = Task { await restarted.run() }
+  let running = Task { try? await restarted.run() }
   let result = try await setup.transport.next { if case .result = $0 { return true } else { return false } }
   #expect(result.request.object == lost.request.object)
   result.answer(.accepted)
@@ -175,4 +175,65 @@ final class CountingExecutor: TaskExecutor {
     count.withLock { $0 += 1 }
     return try await DiagnosticExecutor(clock: clock).run(task)
   }
+}
+
+/// A worker that cannot settle what its last process left refuses to start, naming the error: running on could
+/// run an attempt twice or lose a result.
+@Test(.timeLimit(.minutes(1))) func aWorkerThatCannotRecoverRefusesToStart() async throws {
+  let setup = try EngineSetup()
+  let first = try await setup.readyEngine()
+  _ = try await setup.running(on: first)
+  await first.shutdown()
+  try setup.database.withConnection { connection throws in
+    try connection.run(
+      "CREATE TEMP TRIGGER broken BEFORE UPDATE ON attempts BEGIN SELECT RAISE(ABORT, 'broken'); END")
+  }
+
+  let restarted = try setup.engine()
+  let error = await #expect(throws: WorkerStartError.self) { try await restarted.run() }
+  #expect(error.map { "\($0)" }?.contains("broken") == true)
+  #expect(setup.log.entries("worker_recovery_failed").count == 1)
+  #expect(!setup.transport.hasPending)
+}
+
+/// Lock contention is retried a few times on the worker's clock; anything else, or contention that lasts, fails.
+@Test(.timeLimit(.minutes(1))) func recoveryRetriesOnlyTransientStoreErrors() async throws {
+  let clock = ManualSleepClock()
+  let busy = SQLiteError(kind: .busy, code: 5, message: "database is locked")
+  let calls = Mutex(0)
+  let succeeding = Task {
+    try await WorkerEngine.retryingTransient(on: clock, random: { 0.5 }) {
+      calls.withLock { $0 += 1 }
+      if calls.withLock({ $0 }) < WorkerEngine.recoveryAttempts { throw busy }
+    }
+  }
+  for _ in 1..<WorkerEngine.recoveryAttempts {
+    try await eventually { clock.sleeperCount == 1 }
+    clock.advance(by: .seconds(60))
+  }
+  try await value(of: succeeding)
+  #expect(calls.withLock { $0 } == WorkerEngine.recoveryAttempts)
+
+  calls.withLock { $0 = 0 }
+  let lasting = Task {
+    try await WorkerEngine.retryingTransient(on: clock, random: { 0.5 }) {
+      calls.withLock { $0 += 1 }
+      throw StorageError.lockedByAnotherProcess
+    }
+  }
+  for _ in 1..<WorkerEngine.recoveryAttempts {
+    try await eventually { clock.sleeperCount == 1 }
+    clock.advance(by: .seconds(60))
+  }
+  await #expect(throws: StorageError.lockedByAnotherProcess) { try await lasting.value }
+  #expect(calls.withLock { $0 } == WorkerEngine.recoveryAttempts)
+
+  calls.withLock { $0 = 0 }
+  await #expect(throws: StorageError.noSnapshot) {
+    try await WorkerEngine.retryingTransient(on: clock, random: { 0.5 }) {
+      calls.withLock { $0 += 1 }
+      throw StorageError.noSnapshot
+    }
+  }
+  #expect(calls.withLock { $0 } == 1)
 }

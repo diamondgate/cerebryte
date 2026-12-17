@@ -98,12 +98,18 @@ public actor WorkerEngine {
     try roster.load()
   }
 
-  /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until cancelled.
-  public func run() async {
+  /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until cancelled. Refuses to
+  /// start when what the last process left cannot be settled.
+  public func run() async throws(WorkerStartError) {
     do {
-      try recover()
+      try await Self.retryingTransient(on: environment.clock, random: environment.random) {
+        try self.recover()
+      }
+    } catch is CancellationError {
+      return
     } catch {
       environment.logger.error("worker_recovery_failed", metadata: ["error": "\(error)"])
+      throw .recoveryFailed(error)
     }
     await withDiscardingTaskGroup { group in
       group.addTask { await self.heartbeatLoop() }
@@ -111,6 +117,34 @@ public actor WorkerEngine {
       group.addTask { await self.watchLoop() }
     }
     shutdown()
+  }
+
+  /// How many times recovery is tried when the store is contended.
+  static let recoveryAttempts = 3
+
+  /// Runs `body`, trying again after a back-off while the store reports contention, up to `recoveryAttempts`
+  /// times in all; any other error, or contention that lasts, is thrown.
+  static func retryingTransient(
+    isolation: isolated (any Actor)? = #isolation, on clock: any Clock<Duration>, random: () -> Double,
+    _ body: () async throws -> Void
+  ) async throws {
+    var backoff = Backoff()
+    for attempt in 1...recoveryAttempts {
+      do {
+        return try await body()
+      } catch  where attempt < recoveryAttempts && isContention(error) {
+        try await clock.sleep(for: backoff.next(retryAfterSeconds: nil, random: random))
+      }
+    }
+  }
+
+  private static func isContention(_ error: any Error) -> Bool {
+    switch error {
+    case let error as SQLiteError: error.kind == .busy
+    case StorageError.lockedByAnotherProcess: true
+    case StorageError.sqlite(let error): error.kind == .busy
+    default: false
+    }
   }
 
   /// Stops the runs in this process unrecorded, as a crash would: they are recovered at the next start.
@@ -357,6 +391,18 @@ public actor WorkerEngine {
     resent[ResendLabels(objectType: objectType, reason: "roster_changed"), default: 0] += 1
     environment.logger.info(
       "request_resent_roster_changed", metadata: ["object_type": "\(objectType.name)"])
+  }
+}
+
+/// Why the worker refused to start.
+public enum WorkerStartError: Error, CustomStringConvertible {
+  /// What the last process left could not be settled: running on could run an attempt twice or lose a result.
+  case recoveryFailed(any Error)
+
+  public var description: String {
+    switch self {
+    case .recoveryFailed(let error): "worker recovery failed: \(error)"
+    }
   }
 }
 

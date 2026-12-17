@@ -186,7 +186,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func theWorkerHeartbeatsEvery15Seconds() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
-  let running = Task { await engine.run() }
+  let running = Task { try? await engine.run() }
   try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply(rosters: try setup.chain())))
   // All three loops wait: the heartbeat for its next turn, the claim for a heartbeat to have been answered, the
   // watch for its next turn.

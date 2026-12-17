@@ -12,7 +12,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func aWorkerCutOffRaisesStalenessAndTheOutage() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
-  let running = Task { await engine.run() }
+  let running = Task { try? await engine.run() }
   // The heartbeat and the claim wait on a coordinator that never answers; only the watch sleeps.
   let heartbeat = try await setup.transport.nextHeartbeat()
   try await eventually { setup.clock.sleeperCount == 1 }
