@@ -242,6 +242,38 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   #expect(harness.queue.policy.queuedLimit == 50)
 }
 
+/// Copies sent at once all pass the signed-object checks before any is recorded: every one is the current tuning
+/// by the time it is decided, so each is answered as a repeat, never refused as a broken chain.
+@Test(.timeLimit(.minutes(1))) func copiesOfATuningSentAtOnceAreAllAnswered() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  var previous: Data?
+  for round in 0..<20 {
+    let object = try harness.fleet.tuning(settings { $0.queuedLimit = Int64(21 + round) }, previous: previous)
+    let states = try await withThrowingTaskGroup(of: SchedulingState.self) { group in
+      for _ in 0..<4 { group.addTask { try await harness.queue.tune(object) } }
+      return try await group.reduce(into: []) { $0.append($1) }
+    }
+    #expect(states.count == 4)
+    #expect(Set(states.map(\.tuning?.contentHash)).count == 1)
+    previous = states.first?.tuning?.contentHash
+  }
+  #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 20)
+}
+
+/// A repeat is authorized again: the signer must still hold the grant when it sends the same bytes.
+@Test(.timeLimit(.minutes(1))) func aRepeatOfTheCurrentTuningIsRefusedOnceTheGrantIsRevoked() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  let object = try harness.fleet.tuning(settings { $0.queuedLimit = 40 })
+  _ = try await harness.queue.tune(object)
+  try harness.changeRoster { document in
+    document.scheduling = Fleet.schedulingBounds
+    document.bind(Fleet.laptop, toRoleWith: [grant("policy.read")])
+  }
+  await expectRejection(.permissionDenied(.permissionNotGranted)) { try await harness.queue.tune(object) }
+}
+
 @Test(.timeLimit(.minutes(1))) func aTuningMustNameTheTuningItReplaces() async throws {
   let harness = try Harness()
   try harness.bound()
@@ -381,6 +413,14 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
     try await harness.queue.claim(try harness.fleet.claim(waitSeconds: 11))
   }
   #expect(try await harness.queue.heartbeat(try harness.fleet.heartbeat()).maximumClaimWait == 10)
+}
+
+/// A heartbeat recomputes the policy itself, so its reply carries a limit a new roster has just pinned.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatCarriesTheClaimWaitOfTheRosterItArrivesUnder() async throws {
+  let harness = try Harness()
+  #expect(try await harness.queue.heartbeat(try harness.fleet.heartbeat()).maximumClaimWait == 25)
+  try harness.bound(SchedulingBounds(maximumClaimWaitSeconds: TuningBound(min: 5, max: 5)))
+  #expect(try await harness.queue.heartbeat(try harness.fleet.heartbeat()).maximumClaimWait == 5)
 }
 
 @Test(.timeLimit(.minutes(1))) func aClaimIsCheckedAgainstTheLimitOfTheRosterItArrivesUnder() async throws {

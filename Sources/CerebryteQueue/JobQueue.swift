@@ -867,8 +867,11 @@ public actor JobQueue {
   {
     guard let roster = try refreshPolicy() else { throw .rosterUnavailable }
     try authorize(.scheduleTuningWrite, request, attributes: RequestAttributes())
-    if request.isRepeat { return try repeatedTuning(request, under: roster) }
     let head = try read { try $0.currentTuning() }
+    // A copy checked before the first was recorded is not marked a repeat, but is the current tuning by now.
+    if request.isRepeat || head?.applied.contentHash == request.contentHash {
+      return try repeatedTuning(request, under: roster)
+    }
     // A chain, as rosters have: an older object withheld and sent later cannot undo a newer one.
     guard request.body.previousHash == head?.applied.contentHash else { throw .tuningChainBroken }
     let bounds = roster.document.scheduling
