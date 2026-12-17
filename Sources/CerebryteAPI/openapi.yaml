@@ -97,8 +97,7 @@ paths:
         verifiers: [worker, vault]
         transport: any
         audit: log
-        enforced: kind-gates-only
-        tracking: "diamondgate/cerebryte#12"
+        enforced: full
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -206,8 +205,7 @@ paths:
         verifiers: [coordinator, worker]
         transport: any
         audit: log
-        enforced: coordinator-grants
-        tracking: "diamondgate/cerebryte#12"
+        enforced: full
       parameters:
         - $ref: "#/components/parameters/JobID"
       requestBody:

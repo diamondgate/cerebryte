@@ -11,11 +11,12 @@ import Yams
 @testable import CerebryteCoordinator
 
 // Whether the grants an operation's `x-cerebryte-authz` says are enforced are enforced
-// (docs/permissions.md). Every operation enforced as `full` or `coordinator-grants` refuses an identity with no
-// bindings, and one bound to every permission but the declared one; and where the declared permission has
-// scopes, a grant of it scoped to an unrelated class does not reach the job.
+// (docs/permissions.md). Every operation the coordinator verifies, enforced as `full` or `coordinator-grants`,
+// refuses an identity with no bindings, and one bound to every permission but the declared one; and where the
+// declared permission has scopes, a grant of it scoped to an unrelated class does not reach the job. Operations
+// only other verifiers check, such as a job spec the workers check, are tested where those verifiers are.
 
-/// An operation the spec says the coordinator enforces grants on.
+/// An operation the spec says the coordinator enforces grants on: one it lists the coordinator as verifying.
 private struct EnforcedOperation {
   let id: String
   let permission: Permission
@@ -33,6 +34,7 @@ private func operationsEnforcingGrants() throws -> [EnforcedOperation] {
     guard let operation = operation as? [String: Any], let id = operation["operationId"] as? String,
       let authz = operation["x-cerebryte-authz"] as? [String: Any],
       ["full", "coordinator-grants"].contains(authz["enforced"] as? String),
+      (authz["verifiers"] as? [String])?.contains("coordinator") == true,
       // Publishing rosters rests on the object's own signature rule, tested with the roster API.
       let name = authz["permission"] as? String, !["public", "roster-signers"].contains(name)
     else { continue }

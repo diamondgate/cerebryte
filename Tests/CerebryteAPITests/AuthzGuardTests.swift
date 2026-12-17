@@ -11,8 +11,10 @@ struct AuthzGuardTests {
   static let requiredKeys: Set<String> = [
     "permission", "scopes", "condition", "verifiers", "transport", "audit", "enforced",
   ]
-  /// What is enforced today. Anything short of `full` names the issue that completes it.
-  static let enforcementLevels: Set<String> = ["full", "coordinator-grants", "kind-gates-only"]
+  /// Levels short of `full` an operation may declare while a verifier it lists does not evaluate its grants yet,
+  /// each naming the issue that completes it. The spec's description defines `coordinator-grants` and
+  /// `kind-gates-only` for such an operation; none is allowed today.
+  static let partialEnforcementLevels: Set<String> = []
   static let conditions: Set<String> = ["none", "device", "vault", "console", "by-tier"]
   static let transports: Set<String> = ["any", "vault-local"]
   /// Operations allowed to be unauthenticated. Keep this list short and reviewed.
@@ -171,18 +173,45 @@ struct AuthzGuardTests {
     }
   }
 
-  @Test(.timeLimit(.minutes(1))) func operationsNotFullyEnforcedCarryATrackingIssue() {
+  /// Why an annotation's `enforced` and `tracking` are not allowed, or nil when they are.
+  static func enforcementProblem(_ authz: [String: Any]?) -> String? {
+    let enforced = authz?["enforced"] as? String ?? ""
+    let tracking = authz?["tracking"] as? String
+    if enforced == "full" {
+      return tracking == nil ? nil : "is fully enforced but names a tracking issue"
+    }
+    guard partialEnforcementLevels.contains(enforced) else {
+      return "has enforcement \(enforced), short of full"
+    }
+    guard tracking?.wholeMatch(of: /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+/) != nil else {
+      return "is not fully enforced and names no tracking issue as owner/repo#number"
+    }
+    return nil
+  }
+
+  @Test(.timeLimit(.minutes(1))) func everyOperationIsFullyEnforced() {
     for op in operations {
-      let enforced = op.authz?["enforced"] as? String ?? ""
-      let tracking = op.authz?["tracking"] as? String
-      #expect(Self.enforcementLevels.contains(enforced), "\(op.id) has unknown enforcement \(enforced)")
-      if enforced == "full" {
-        #expect(tracking == nil, "\(op.id) is fully enforced but names a tracking issue")
-      } else {
-        #expect(
-          tracking?.wholeMatch(of: /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+/) != nil,
-          "\(op.id) is not fully enforced and names no tracking issue as owner/repo#number")
-      }
+      let problem = Self.enforcementProblem(op.authz)
+      #expect(problem == nil, "\(op.id) \(problem ?? "")")
+    }
+  }
+
+  /// The levels short of `full` the spec still defines are refused, with or without a tracking issue.
+  @Test(.timeLimit(.minutes(1))) func anOperationShortOfFullEnforcementIsRefused() {
+    for level in ["coordinator-grants", "kind-gates-only", ""] {
+      #expect(Self.enforcementProblem(["enforced": level, "tracking": "diamondgate/cerebryte#12"]) != nil)
+      #expect(Self.enforcementProblem(["enforced": level]) != nil)
+    }
+    #expect(Self.enforcementProblem(["enforced": "full"]) == nil)
+    #expect(Self.enforcementProblem(["enforced": "full", "tracking": "diamondgate/cerebryte#12"]) != nil)
+  }
+
+  /// Workers check the job specs and cancels they act on themselves (docs/spec/worker.md).
+  @Test(.timeLimit(.minutes(1))) func workersVerifyJobSpecsAndCancels() throws {
+    for id in ["submitJob", "cancelJob"] {
+      let op = try #require(operations.first { $0.id == id })
+      #expect(
+        (op.authz?["verifiers"] as? [String])?.contains("worker") == true, "\(id) is not verified by workers")
     }
   }
 
