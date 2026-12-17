@@ -37,6 +37,7 @@ struct GrantVectorFile: Codable {
   var description: String
   /// Hex. The file holds no signed roster, so this stands for the content hash of the one it describes.
   var rosterContentHash: String
+  var tiers: [RosterTier]
   var roles: [RosterRole]
   var identities: [GrantVectorIdentity]
   var cases: [GrantVectorCase]
@@ -44,7 +45,7 @@ struct GrantVectorFile: Codable {
   enum CodingKeys: String, CodingKey {
     case description
     case rosterContentHash = "roster_content_hash"
-    case roles, identities, cases
+    case tiers, roles, identities, cases
   }
 
   static func load() throws -> GrantVectorFile {
@@ -61,7 +62,7 @@ struct GrantVectorFile: Codable {
     let evaluator = GrantEvaluator(
       document: RosterDocument(
         fleetID: Fixture.fleet, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
-        minimumSuite: 1, tiers: [], roles: roles, identities: identities.map(\.rosterIdentity),
+        minimumSuite: 1, tiers: tiers, roles: roles, identities: identities.map(\.rosterIdentity),
         vaultNodes: [],
         releaseKeys: [], recoveryKey: nil),
       contentHash: try Self.bytes(rosterContentHash))
@@ -79,7 +80,8 @@ struct GrantVectorFile: Codable {
             permission, by: vectorCase.subject,
             attributes: RequestAttributes(
               jobClass: attributes.jobClass, nodeLabels: attributes.nodeLabels.map(Set.init),
-              own: attributes.own),
+              own: attributes.own, tiers: attributes.tiers.map(Set.init),
+              repos: attributes.repos.map(Set.init)),
             evidence: evidence, at: vectorCase.at)
         } else {
           evaluator.holds(permission, by: vectorCase.subject, evidence: evidence, at: vectorCase.at)
@@ -164,11 +166,13 @@ struct GrantVectorAttributes: Codable {
   var jobClass: String?
   var nodeLabels: [String]?
   var own: Bool?
+  var tiers: [String]?
+  var repos: [String]?
 
   enum CodingKeys: String, CodingKey {
     case jobClass = "job_class"
     case nodeLabels = "node_labels"
-    case own
+    case own, tiers, repos
   }
 }
 
@@ -212,6 +216,23 @@ extension GrantVectorFile {
         attributes: GrantVectorAttributes(jobClass: jobClass, nodeLabels: labels, own: nil), presence: false,
         evidenceRosterContentHash: nil, at: at, expect: expect)
     }
+    func submit(
+      _ name: String, _ description: String, _ subject: String, tiers: [String]?, repos: [String]? = nil,
+      labels: [String] = ["macos"], presence: Bool = false, expect: String
+    ) -> GrantVectorCase {
+      GrantVectorCase(
+        name: name, description: description, permission: "jobs.submit", subject: subject,
+        attributes: GrantVectorAttributes(jobClass: "build", nodeLabels: labels, tiers: tiers, repos: repos),
+        presence: presence, evidenceRosterContentHash: nil, at: now, expect: expect)
+    }
+    func cancel(_ name: String, _ description: String, _ subject: String, own: Bool, expect: String)
+      -> GrantVectorCase
+    {
+      GrantVectorCase(
+        name: name, description: description, permission: "jobs.cancel", subject: subject,
+        attributes: GrantVectorAttributes(jobClass: "build", own: own), presence: false,
+        evidenceRosterContentHash: nil, at: now, expect: expect)
+    }
     func holds(
       _ name: String, _ description: String, _ permission: String, _ subject: String, expect: String
     ) -> GrantVectorCase {
@@ -227,10 +248,15 @@ extension GrantVectorFile {
         "subject at time at, with a presence signature by the subject when presence is true. The request's",
         "signatures were checked against the roster whose content hash is roster_content_hash, or",
         "evidence_roster_content_hash when present. With attributes, evaluate the request; without, ask",
-        "whether the subject holds the permission whatever the scope.",
+        "whether the subject holds the permission whatever the scope. tiers are the roster's tiers; attributes",
+        "without tiers name no tier set, which a by-tier floor cannot evaluate.",
         "expect is \"allowed\" or a denial reason.",
       ].joined(separator: " "),
       rosterContentHash: String(repeating: "11", count: 32),
+      tiers: [
+        RosterTier(name: "routine", ceremony: .auto), RosterTier(name: "guarded", ceremony: .touch),
+        RosterTier(name: "restricted", ceremony: .template), RosterTier(name: "release", ceremony: .deploy),
+      ],
       roles: [
         RosterRole(
           name: "reader", builtin: false,
@@ -258,6 +284,17 @@ extension GrantVectorFile {
           name: "worker", builtin: true,
           grants: [grant("node.jobs.run"), grant("node.heartbeat"), grant("node.results.report")]),
         RosterRole(name: "tuner", builtin: false, grants: [grant("schedule.tuning.write")]),
+        RosterRole(
+          name: "tier-submitter", builtin: false,
+          grants: [grant("jobs.submit", GrantScope(tiers: ["routine", "gu*"]))]),
+        RosterRole(
+          name: "repo-submitter", builtin: false,
+          grants: [grant("jobs.submit", GrantScope(repos: ["github.com/acme/app", "github.com/tools/*"]))]),
+        RosterRole(
+          name: "mac-submitter", builtin: false,
+          grants: [grant("jobs.submit", GrantScope(nodeLabels: ["macos"]))]),
+        RosterRole(
+          name: "touch-submitter", builtin: false, grants: [grant("jobs.submit", GrantScope(), .device)]),
       ],
       identities: [
         subject("alice", roles: ["reader"]),
@@ -294,6 +331,19 @@ extension GrantVectorFile {
           ]),
         subject("node-5", .node, presence: nil, roles: ["split-runner"]),
         subject("olivia", roles: ["tuner"]),
+        subject(
+          "pat", presence: KeyProtection(mldsa: .software, ecdsa: .software), roles: ["submitter"]),
+        subject("quinn", roles: ["tier-submitter"]),
+        subject(
+          "rose",
+          bindings: [
+            RoleBinding(
+              role: "submitter", scope: GrantScope(tiers: ["routine"], repos: ["github.com/acme/app"]),
+              expires: nil)
+          ]),
+        subject("sam", roles: ["repo-submitter"]),
+        subject("tara", roles: ["mac-submitter"]),
+        subject("uma", roles: ["touch-submitter"]),
       ],
       cases: [
         read(
@@ -366,8 +416,9 @@ extension GrantVectorFile {
         GrantVectorCase(
           name: "submit-by-tier", description: "jobs.submit, whose condition is set by tier ceremonies.",
           permission: "jobs.submit", subject: "ivan",
-          attributes: GrantVectorAttributes(jobClass: "build", nodeLabels: ["macos"], own: true),
-          presence: true, evidenceRosterContentHash: nil, at: now, expect: "condition_not_supported"),
+          attributes: GrantVectorAttributes(
+            jobClass: "build", nodeLabels: ["macos"], own: true, tiers: ["guarded"]),
+          presence: true, evidenceRosterContentHash: nil, at: now, expect: "allowed"),
         run(
           "run-narrowed-in-scope", "A class and label inside the binding's narrowing.", "node-1",
           labels: ["arm64", "macos"], expect: "allowed"),
@@ -424,6 +475,112 @@ extension GrantVectorFile {
           name: "floor-with-presence", description: "The same grant, with the subject's presence signature.",
           permission: "schedule.tuning.write", subject: "olivia", attributes: GrantVectorAttributes(),
           presence: true, evidenceRosterContentHash: nil, at: now, expect: "allowed"),
+        submit(
+          "submit-auto-tier", "An auto tier needs no condition.", "ivan", tiers: ["routine"],
+          expect: "allowed"),
+        submit(
+          "submit-auto-tier-with-presence",
+          "A presence signature an auto tier does not need changes nothing.",
+          "ivan", tiers: ["routine"], presence: true, expect: "allowed"),
+        submit(
+          "submit-touch-tier-without-presence", "A touch tier needs the submitter's presence signature.",
+          "ivan",
+          tiers: ["guarded"], expect: "presence_required"),
+        submit(
+          "submit-touch-tier-software-presence-key",
+          "A touch tier with a presence signature by a key held wholly in software.", "pat",
+          tiers: ["guarded"],
+          presence: true, expect: "presence_key_not_hardware"),
+        submit(
+          "submit-template-tier", "A template tier is refused for direct submission, touch or not.", "ivan",
+          tiers: ["restricted"], presence: true, expect: "template_required"),
+        submit(
+          "submit-template-tier-without-presence", "The same tier without a presence signature.", "ivan",
+          tiers: ["restricted"], expect: "template_required"),
+        submit(
+          "submit-deploy-tier", "A deploy tier is refused for direct submission, touch or not.", "ivan",
+          tiers: ["release"], presence: true, expect: "template_required"),
+        submit(
+          "submit-deploy-tier-without-presence", "The same tier without a presence signature.", "ivan",
+          tiers: ["release"], expect: "template_required"),
+        submit(
+          "submit-strictest-tier-wins", "An auto and a touch tier together need the touch.", "ivan",
+          tiers: ["routine", "guarded"], expect: "presence_required"),
+        submit(
+          "submit-template-before-presence",
+          "A touch and a template tier without presence: no touch can meet the template, so it is the reason.",
+          "ivan", tiers: ["guarded", "restricted"], expect: "template_required"),
+        submit(
+          "submit-unknown-tier", "A tier the roster does not define.", "ivan", tiers: ["routine", "secret"],
+          expect: "unknown_tier"),
+        submit(
+          "submit-no-tiers", "Naming no tier needs nothing beyond the grant.", "ivan", tiers: [],
+          expect: "allowed"),
+        submit(
+          "submit-tiers-absent",
+          "A request that does not say which tiers it names: the floor cannot be evaluated.",
+          "ivan", tiers: nil, presence: true, expect: "condition_not_supported"),
+        submit(
+          "submit-grant-condition-joins-floor", "A device grant on an auto tier still needs the touch.",
+          "uma",
+          tiers: ["routine"], expect: "presence_required"),
+        submit(
+          "submit-tier-scope-exact", "A tier listed exactly in the grant.", "quinn", tiers: ["routine"],
+          expect: "allowed"),
+        submit(
+          "submit-tier-scope-prefix", "A tier covered by the gu* prefix, with the touch it needs.", "quinn",
+          tiers: ["routine", "guarded"], presence: true, expect: "allowed"),
+        submit(
+          "submit-tier-scope-outside", "One named tier outside the grant's list: every tier must be covered.",
+          "quinn", tiers: ["routine", "restricted"], presence: true, expect: "out_of_scope"),
+        submit(
+          "submit-tier-scope-none-named", "A grant restricting tiers covers a job naming none.", "quinn",
+          tiers: [], expect: "allowed"),
+        submit(
+          "submit-tier-binding-narrows", "A binding narrowing tiers to routine, on a guarded job.", "rose",
+          tiers: ["guarded"], presence: true, expect: "out_of_scope"),
+        submit(
+          "submit-tier-binding-in-scope", "The same binding, on a routine job in its repo.", "rose",
+          tiers: ["routine"], repos: ["github.com/acme/app"], expect: "allowed"),
+        submit(
+          "submit-repo-scope-exact", "A repo listed exactly in the grant.", "sam", tiers: [],
+          repos: ["github.com/acme/app"], expect: "allowed"),
+        submit(
+          "submit-repo-scope-prefix", "A repo covered by the github.com/tools/ prefix.", "sam", tiers: [],
+          repos: ["github.com/tools/lint", "github.com/acme/app"], expect: "allowed"),
+        submit(
+          "submit-repo-scope-outside", "One named repo outside the grant's list.", "sam", tiers: [],
+          repos: ["github.com/acme/app", "github.com/evil/app"], expect: "out_of_scope"),
+        submit(
+          "submit-repo-scope-not-a-prefix", "An exact entry is not a prefix: github.com/acme/application.",
+          "sam",
+          tiers: [], repos: ["github.com/acme/application"], expect: "out_of_scope"),
+        submit(
+          "submit-repo-scope-none-named", "A grant restricting repos covers a job naming none.", "sam",
+          tiers: [],
+          repos: [], expect: "allowed"),
+        submit(
+          "submit-repo-scope-not-supplied", "A grant restricting repos, on a request that does not say.",
+          "sam",
+          tiers: [], expect: "out_of_scope"),
+        submit(
+          "submit-repo-binding-narrows", "A binding narrowing repos, on another repo.", "rose", tiers: [],
+          repos: ["github.com/acme/other"], expect: "out_of_scope"),
+        submit(
+          "submit-labels-in-scope", "A job requesting a label the grant covers.", "tara", tiers: [],
+          labels: ["macos"], expect: "allowed"),
+        submit(
+          "submit-no-labels", "A job requesting no labels is not covered by a label restriction.", "tara",
+          tiers: [], labels: [], expect: "out_of_scope"),
+        holds(
+          "holds-submit", "Holding jobs.submit names no tiers, so its floor cannot be evaluated.",
+          "jobs.submit",
+          "ivan", expect: "condition_not_supported"),
+        cancel("cancel-own", "A cancel of the subject's own job.", "grace", own: true, expect: "allowed"),
+        cancel(
+          "cancel-not-own", "A cancel of another submitter's job, under an own-only grant.", "grace",
+          own: false,
+          expect: "out_of_scope"),
       ])
   }
 }

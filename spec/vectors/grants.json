@@ -293,10 +293,13 @@
         "node_labels" : [
           "macos"
         ],
-        "own" : true
+        "own" : true,
+        "tiers" : [
+          "guarded"
+        ]
       },
       "description" : "jobs.submit, whose condition is set by tier ceremonies.",
-      "expect" : "condition_not_supported",
+      "expect" : "allowed",
       "name" : "submit-by-tier",
       "permission" : "jobs.submit",
       "presence" : true,
@@ -524,9 +527,591 @@
       "permission" : "schedule.tuning.write",
       "presence" : true,
       "subject" : "olivia"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "routine"
+        ]
+      },
+      "description" : "An auto tier needs no condition.",
+      "expect" : "allowed",
+      "name" : "submit-auto-tier",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "routine"
+        ]
+      },
+      "description" : "A presence signature an auto tier does not need changes nothing.",
+      "expect" : "allowed",
+      "name" : "submit-auto-tier-with-presence",
+      "permission" : "jobs.submit",
+      "presence" : true,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "guarded"
+        ]
+      },
+      "description" : "A touch tier needs the submitter's presence signature.",
+      "expect" : "presence_required",
+      "name" : "submit-touch-tier-without-presence",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "guarded"
+        ]
+      },
+      "description" : "A touch tier with a presence signature by a key held wholly in software.",
+      "expect" : "presence_key_not_hardware",
+      "name" : "submit-touch-tier-software-presence-key",
+      "permission" : "jobs.submit",
+      "presence" : true,
+      "subject" : "pat"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "restricted"
+        ]
+      },
+      "description" : "A template tier is refused for direct submission, touch or not.",
+      "expect" : "template_required",
+      "name" : "submit-template-tier",
+      "permission" : "jobs.submit",
+      "presence" : true,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "restricted"
+        ]
+      },
+      "description" : "The same tier without a presence signature.",
+      "expect" : "template_required",
+      "name" : "submit-template-tier-without-presence",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "release"
+        ]
+      },
+      "description" : "A deploy tier is refused for direct submission, touch or not.",
+      "expect" : "template_required",
+      "name" : "submit-deploy-tier",
+      "permission" : "jobs.submit",
+      "presence" : true,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "release"
+        ]
+      },
+      "description" : "The same tier without a presence signature.",
+      "expect" : "template_required",
+      "name" : "submit-deploy-tier-without-presence",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "routine",
+          "guarded"
+        ]
+      },
+      "description" : "An auto and a touch tier together need the touch.",
+      "expect" : "presence_required",
+      "name" : "submit-strictest-tier-wins",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "guarded",
+          "restricted"
+        ]
+      },
+      "description" : "A touch and a template tier without presence: no touch can meet the template, so it is the reason.",
+      "expect" : "template_required",
+      "name" : "submit-template-before-presence",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "routine",
+          "secret"
+        ]
+      },
+      "description" : "A tier the roster does not define.",
+      "expect" : "unknown_tier",
+      "name" : "submit-unknown-tier",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+
+        ]
+      },
+      "description" : "Naming no tier needs nothing beyond the grant.",
+      "expect" : "allowed",
+      "name" : "submit-no-tiers",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ]
+      },
+      "description" : "A request that does not say which tiers it names: the floor cannot be evaluated.",
+      "expect" : "condition_not_supported",
+      "name" : "submit-tiers-absent",
+      "permission" : "jobs.submit",
+      "presence" : true,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "routine"
+        ]
+      },
+      "description" : "A device grant on an auto tier still needs the touch.",
+      "expect" : "presence_required",
+      "name" : "submit-grant-condition-joins-floor",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "uma"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "routine"
+        ]
+      },
+      "description" : "A tier listed exactly in the grant.",
+      "expect" : "allowed",
+      "name" : "submit-tier-scope-exact",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "quinn"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "routine",
+          "guarded"
+        ]
+      },
+      "description" : "A tier covered by the gu* prefix, with the touch it needs.",
+      "expect" : "allowed",
+      "name" : "submit-tier-scope-prefix",
+      "permission" : "jobs.submit",
+      "presence" : true,
+      "subject" : "quinn"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "routine",
+          "restricted"
+        ]
+      },
+      "description" : "One named tier outside the grant's list: every tier must be covered.",
+      "expect" : "out_of_scope",
+      "name" : "submit-tier-scope-outside",
+      "permission" : "jobs.submit",
+      "presence" : true,
+      "subject" : "quinn"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+
+        ]
+      },
+      "description" : "A grant restricting tiers covers a job naming none.",
+      "expect" : "allowed",
+      "name" : "submit-tier-scope-none-named",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "quinn"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+          "guarded"
+        ]
+      },
+      "description" : "A binding narrowing tiers to routine, on a guarded job.",
+      "expect" : "out_of_scope",
+      "name" : "submit-tier-binding-narrows",
+      "permission" : "jobs.submit",
+      "presence" : true,
+      "subject" : "rose"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "repos" : [
+          "github.com/acme/app"
+        ],
+        "tiers" : [
+          "routine"
+        ]
+      },
+      "description" : "The same binding, on a routine job in its repo.",
+      "expect" : "allowed",
+      "name" : "submit-tier-binding-in-scope",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "rose"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "repos" : [
+          "github.com/acme/app"
+        ],
+        "tiers" : [
+
+        ]
+      },
+      "description" : "A repo listed exactly in the grant.",
+      "expect" : "allowed",
+      "name" : "submit-repo-scope-exact",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "sam"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "repos" : [
+          "github.com/tools/lint",
+          "github.com/acme/app"
+        ],
+        "tiers" : [
+
+        ]
+      },
+      "description" : "A repo covered by the github.com/tools/ prefix.",
+      "expect" : "allowed",
+      "name" : "submit-repo-scope-prefix",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "sam"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "repos" : [
+          "github.com/acme/app",
+          "github.com/evil/app"
+        ],
+        "tiers" : [
+
+        ]
+      },
+      "description" : "One named repo outside the grant's list.",
+      "expect" : "out_of_scope",
+      "name" : "submit-repo-scope-outside",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "sam"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "repos" : [
+          "github.com/acme/application"
+        ],
+        "tiers" : [
+
+        ]
+      },
+      "description" : "An exact entry is not a prefix: github.com/acme/application.",
+      "expect" : "out_of_scope",
+      "name" : "submit-repo-scope-not-a-prefix",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "sam"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "repos" : [
+
+        ],
+        "tiers" : [
+
+        ]
+      },
+      "description" : "A grant restricting repos covers a job naming none.",
+      "expect" : "allowed",
+      "name" : "submit-repo-scope-none-named",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "sam"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+
+        ]
+      },
+      "description" : "A grant restricting repos, on a request that does not say.",
+      "expect" : "out_of_scope",
+      "name" : "submit-repo-scope-not-supplied",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "sam"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "repos" : [
+          "github.com/acme/other"
+        ],
+        "tiers" : [
+
+        ]
+      },
+      "description" : "A binding narrowing repos, on another repo.",
+      "expect" : "out_of_scope",
+      "name" : "submit-repo-binding-narrows",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "rose"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+          "macos"
+        ],
+        "tiers" : [
+
+        ]
+      },
+      "description" : "A job requesting a label the grant covers.",
+      "expect" : "allowed",
+      "name" : "submit-labels-in-scope",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "tara"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "node_labels" : [
+
+        ],
+        "tiers" : [
+
+        ]
+      },
+      "description" : "A job requesting no labels is not covered by a label restriction.",
+      "expect" : "out_of_scope",
+      "name" : "submit-no-labels",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "tara"
+    },
+    {
+      "at" : 1800000000,
+      "description" : "Holding jobs.submit names no tiers, so its floor cannot be evaluated.",
+      "expect" : "condition_not_supported",
+      "name" : "holds-submit",
+      "permission" : "jobs.submit",
+      "presence" : false,
+      "subject" : "ivan"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "own" : true
+      },
+      "description" : "A cancel of the subject's own job.",
+      "expect" : "allowed",
+      "name" : "cancel-own",
+      "permission" : "jobs.cancel",
+      "presence" : false,
+      "subject" : "grace"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "job_class" : "build",
+        "own" : false
+      },
+      "description" : "A cancel of another submitter's job, under an own-only grant.",
+      "expect" : "out_of_scope",
+      "name" : "cancel-not-own",
+      "permission" : "jobs.cancel",
+      "presence" : false,
+      "subject" : "grace"
     }
   ],
-  "description" : "Grant evaluation vectors (docs/spec/grants.md). Build a roster from roles and identities; identities carry no keys, only their presence key's protection record. For each case, evaluate permission for subject at time at, with a presence signature by the subject when presence is true. The request's signatures were checked against the roster whose content hash is roster_content_hash, or evidence_roster_content_hash when present. With attributes, evaluate the request; without, ask whether the subject holds the permission whatever the scope. expect is \"allowed\" or a denial reason.",
+  "description" : "Grant evaluation vectors (docs/spec/grants.md). Build a roster from roles and identities; identities carry no keys, only their presence key's protection record. For each case, evaluate permission for subject at time at, with a presence signature by the subject when presence is true. The request's signatures were checked against the roster whose content hash is roster_content_hash, or evidence_roster_content_hash when present. With attributes, evaluate the request; without, ask whether the subject holds the permission whatever the scope. tiers are the roster's tiers; attributes without tiers name no tier set, which a by-tier floor cannot evaluate. expect is \"allowed\" or a denial reason.",
   "identities" : [
     {
       "bindings" : [
@@ -803,6 +1388,98 @@
         "mldsa" : "hardware"
       },
       "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "submitter"
+        }
+      ],
+      "id" : "pat",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "software",
+        "mldsa" : "software"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "tier-submitter"
+        }
+      ],
+      "id" : "quinn",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "submitter",
+          "scope" : {
+            "repos" : [
+              "github.com/acme/app"
+            ],
+            "tiers" : [
+              "routine"
+            ]
+          }
+        }
+      ],
+      "id" : "rose",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "repo-submitter"
+        }
+      ],
+      "id" : "sam",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "mac-submitter"
+        }
+      ],
+      "id" : "tara",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "touch-submitter"
+        }
+      ],
+      "id" : "uma",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
     }
   ],
   "roles" : [
@@ -987,7 +1664,85 @@
         }
       ],
       "name" : "tuner"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "jobs.submit",
+          "scope" : {
+            "tiers" : [
+              "routine",
+              "gu*"
+            ]
+          }
+        }
+      ],
+      "name" : "tier-submitter"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "jobs.submit",
+          "scope" : {
+            "repos" : [
+              "github.com/acme/app",
+              "github.com/tools/*"
+            ]
+          }
+        }
+      ],
+      "name" : "repo-submitter"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "jobs.submit",
+          "scope" : {
+            "node_labels" : [
+              "macos"
+            ]
+          }
+        }
+      ],
+      "name" : "mac-submitter"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "device",
+          "permission" : "jobs.submit",
+          "scope" : {
+
+          }
+        }
+      ],
+      "name" : "touch-submitter"
     }
   ],
-  "roster_content_hash" : "1111111111111111111111111111111111111111111111111111111111111111"
+  "roster_content_hash" : "1111111111111111111111111111111111111111111111111111111111111111",
+  "tiers" : [
+    {
+      "ceremony" : "auto",
+      "name" : "routine"
+    },
+    {
+      "ceremony" : "touch",
+      "name" : "guarded"
+    },
+    {
+      "ceremony" : "template",
+      "name" : "restricted"
+    },
+    {
+      "ceremony" : "deploy",
+      "name" : "release"
+    }
+  ]
 }
