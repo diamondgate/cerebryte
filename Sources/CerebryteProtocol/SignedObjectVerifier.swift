@@ -356,7 +356,8 @@ public struct SignedObjectVerifier: Sendable {
     let committedAt = clock.now()
     if checked.time == .atReceipt {
       try stillValid(
-        checked.object, checkedBy: checked.checkedBy, signersExpireAt: checked.signersExpireAt, at: committedAt)
+        checked.object, checkedBy: checked.checkedBy, signersExpireAt: checked.signersExpireAt,
+        at: committedAt)
     } else {
       guard checked.checkedBy === instance else { throw .checkedByAnotherVerifier }
     }
