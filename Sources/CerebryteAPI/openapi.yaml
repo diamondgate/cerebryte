@@ -341,11 +341,13 @@ paths:
         coordinator's current roster version, so a node still behind after
         applying them heartbeats again at once; and the newest checkpoint
         naming the current roster, when one is held. A node with no roster
-        signs under version 0 and receives the chain from version 1. A
-        heartbeat refused after its signatures verified (`signer_not_active`,
-        `signer_expired`, a denied permission, `stale_heartbeat`, `replayed`,
-        `roster_changed`) carries the same in its `Problem`, so a suspended node
-        learns of its suspension; no other refusal carries them. A heartbeat
+        signs under version 0 and epoch 0, and receives the chain from version
+        1. A heartbeat refused after its signatures verified
+        (`signer_not_active`, `signer_expired`, a denied permission,
+        `stale_epoch`, `stale_heartbeat`, `replayed`, `roster_changed`) carries
+        the same in its `Problem`, so a suspended node learns of its suspension
+        and a node behind an epoch rise catches up, then signs again under the
+        new epoch; no other refusal carries them. A heartbeat
         checked under a roster replaced before it was applied is refused with
         409 `roster_changed`, changing nothing: apply the rosters it carries,
         then send it again.
