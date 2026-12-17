@@ -468,6 +468,8 @@ enum StructuralCase: CaseIterable, Sendable {
   case capsOnOperator, capsWithTwoGPUs, capsWithThreeVMSlots, capBeyondIJSON, negativeCap
   case nodeWithoutCaps, capsWithoutCPU, capsWithoutMemory, bindingNarrowsADimensionItsRoleLacks
   case nodeGrantWithDeviceCondition, nodeGrantWithVaultCondition
+  case boundMinAboveMax, backoffMinAboveMax, backoffStepsAboveEngineLimit, lostNeverAfterSuspect
+  case boundBeyondIJSON, negativeBound
 
   var expected: RosterRejection {
     switch self {
@@ -480,7 +482,9 @@ enum StructuralCase: CaseIterable, Sendable {
     case .nodeGrantWithDeviceCondition, .nodeGrantWithVaultCondition: .conditionNotAllowed
     case .nodeOnlyPermissionOnOperator, .nodeOnlyPermissionOnConsole: .nodeOnlyPermissionBoundToNonNode
     case .capsOnOperator, .capsWithTwoGPUs, .capsWithThreeVMSlots: .invalidCapacityCaps
-    case .capBeyondIJSON, .negativeCap: .integerOutOfRange
+    case .boundMinAboveMax, .backoffMinAboveMax, .backoffStepsAboveEngineLimit, .lostNeverAfterSuspect:
+      .invalidSchedulingBounds
+    case .capBeyondIJSON, .negativeCap, .boundBeyondIJSON, .negativeBound: .integerOutOfRange
     case .unknownRole: .unknownRole
     case .unknownTier: .unknownTier
     case .invalidPattern: .invalidPattern
@@ -552,6 +556,20 @@ enum StructuralCase: CaseIterable, Sendable {
     case .bindingNarrowsADimensionItsRoleLacks:
       roster.identities[3].bindings[0].scope = GrantScope(endpoints: ["/v1/jobs"])
     case .negativeCap: roster.identities[2].capacityCaps = CapacityCaps(memoryBytes: 1, cpuMillis: -1)
+    case .boundMinAboveMax:
+      roster.scheduling = SchedulingBounds(queuedLimit: TuningBound(min: 5, max: 4))
+    case .backoffMinAboveMax:
+      roster.scheduling = SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 60, max: 30, maxSteps: 2))
+    case .backoffStepsAboveEngineLimit:
+      roster.scheduling = SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 10, max: 60, maxSteps: 11))
+    case .lostNeverAfterSuspect:
+      roster.scheduling = SchedulingBounds(
+        nodeSuspectAfterSeconds: TuningBound(min: 300, max: 600),
+        nodeLostAfterSeconds: TuningBound(min: 120, max: 300))
+    case .boundBeyondIJSON:
+      roster.scheduling = SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 30, max: 1 << 53))
+    case .negativeBound:
+      roster.scheduling = SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 10, max: 60, maxSteps: -1))
     }
   }
 }
@@ -565,6 +583,46 @@ enum StructuralCase: CaseIterable, Sendable {
   let verified = try fleet.developmentVerifier().verify(
     try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
   #expect(verified.document.identities[2].capacityCaps == genesis.identities[2].capacityCaps)
+}
+
+/// `min == max` pins a setting; the liveness pair is refused only when no valid pair exists.
+@Test(.timeLimit(.minutes(1))) func schedulingBoundsAtTheirLimitsAreAccepted() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.scheduling = SchedulingBounds(
+    offerTimeoutSeconds: TuningBound(min: 60, max: 60),
+    nodeSuspectAfterSeconds: TuningBound(min: 30, max: 300),
+    nodeLostAfterSeconds: TuningBound(min: 120, max: 30),
+    queuedLimit: TuningBound(min: 0, max: (1 << 53) - 1),
+    retryBackoffSeconds: BackoffBound(min: 0, max: 0, maxSteps: 10))
+  #expect(throws: RosterRejection.invalidSchedulingBounds) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+  genesis.scheduling?.nodeLostAfterSeconds = TuningBound(min: 31, max: 31)
+  let verified = try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  #expect(verified.document.scheduling == genesis.scheduling)
+}
+
+/// The bounds have fixed keys, so a misspelled setting is refused rather than ignored.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (#""scheduling":{"offer_timeout":{"min":1,"max":2}}"#, RosterRejection.unknownField),
+    (#""scheduling":{"queued_limit":{"min":1,"max":2,"max_steps":1}}"#, .unknownField),
+    (#""scheduling":{"retry_backoff_seconds":{"min":1,"max":2}}"#, .malformedBody),
+    (#""scheduling":{"queued_limit":{"min":1}}"#, .malformedBody),
+    (#""scheduling":{"queued_limit":null}"#, .unknownField),
+  ])
+func malformedSchedulingBoundsAreRefused(scheduling: String, expected: RosterRejection) throws {
+  let fleet = try RosterFixture()
+  let encoded = String(decoding: try fleet.encode(fleet.genesis()), as: UTF8.self)
+  let body = Data(("{" + scheduling + "," + encoded.dropFirst()).utf8)
+  #expect(throws: expected) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(body: body), current: nil, highestEpochSeen: 0)
+  }
 }
 
 /// A binding may narrow only dimensions some catalogued permission of its role has. A permission outside the

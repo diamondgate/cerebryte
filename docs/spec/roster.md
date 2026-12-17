@@ -1,10 +1,10 @@
 # Roster document
 
-Status: implemented in `CerebryteProtocol` (`RosterDocument`, `RosterVerifier`), with test vectors in [`spec/vectors/roster.json`](../../spec/vectors/roster.json). How grants are evaluated is specified in [grants.md](grants.md). How a node persists its current roster and catches up after a restart is not yet specified.
+Status: implemented in `CerebryteProtocol` (`RosterDocument`, `RosterVerifier`), with test vectors in [`spec/vectors/roster.json`](../../spec/vectors/roster.json). How grants are evaluated is specified in [grants.md](grants.md); how the coordinator tunes the queue within the scheduling bounds, in [job-queue.md](job-queue.md#tunable-values). How a node persists its current roster and catches up after a restart is not yet specified.
 
 The roster is the JSON body of a signed object of type `roster` ([signed-object.md](signed-object.md#rosters)). Verifiers parse the exact bytes they verified and never re-encode them.
 
-The body must be I-JSON ([RFC 7493](https://www.rfc-editor.org/rfc/rfc7493)): UTF-8 JSON text with no byte-order mark and no unpaired surrogates (`malformed_body`), no object with two members of the same name after escapes are resolved (`duplicate_member_name`), and integers between 0 and 2^53 − 1 (9007199254740991) inclusive (`integer_out_of_range`; enforced on `version`, `epoch`, every `expires` and every capacity cap). Verifiers check duplicate names with their own scan of the bytes, because JSON parsers disagree on which duplicate wins.
+The body must be I-JSON ([RFC 7493](https://www.rfc-editor.org/rfc/rfc7493)): UTF-8 JSON text with no byte-order mark and no unpaired surrogates (`malformed_body`), no object with two members of the same name after escapes are resolved (`duplicate_member_name`), and integers between 0 and 2^53 − 1 (9007199254740991) inclusive (`integer_out_of_range`; enforced on `version`, `epoch`, every `expires`, every capacity cap and every scheduling bound). Verifiers check duplicate names with their own scan of the bytes, because JSON parsers disagree on which duplicate wins.
 
 Two further rules, checked by the same scan: member names are ASCII after escapes are resolved (`non_ascii_member_name`), and every number is written as an integer, with no fraction or exponent, so `1.0` and `1e0` are refused (`non_integer_number`) rather than read as 1.
 
@@ -14,7 +14,7 @@ When a body breaks more than one rule, the verifier reports one reason, by this 
 2. Decoding into the roster model: `malformed_body`.
 3. `unknown_field`, then `integer_out_of_range`.
 4. Agreement with the header (`header_mismatch`), then the chain (`epoch_regressed`, `version_not_increasing`, `chain_broken`) or, for a first roster, `invalid_genesis`, `anchor_mismatch` and `anchor_not_active`.
-5. Structural checks: `unsupported_minimum_suite`; names (`invalid_name`, `duplicate_name`) for the minimum engine version, tiers, roles, identities, release keys and `vault_nodes`; `invalid_vault_node`; roles and their grants (each grant: its permission name, then its scope, then `scope_not_allowed`, then `condition_not_allowed`); then each identity in document order (names and labels; `invalid_capacity_caps` for caps on an identity that is not a node, `missing_capacity_caps`, then `invalid_capacity_caps` for caps out of range; then each binding: `unknown_role`, its scope, `scope_not_allowed`, console-only permissions, node-only permissions; then keys); release and recovery keys; and finally liveness (`no_active_vault_node`, then `no_active_console`). A scope is checked in this order: `empty_scope_list`, `invalid_pattern`, `unknown_tier`, `invalid_scope`.
+5. Structural checks: `unsupported_minimum_suite`; names (`invalid_name`, `duplicate_name`) for the minimum engine version, tiers, roles, identities, release keys and `vault_nodes`; `invalid_vault_node`; roles and their grants (each grant: its permission name, then its scope, then `scope_not_allowed`, then `condition_not_allowed`); then each identity in document order (names and labels; `invalid_capacity_caps` for caps on an identity that is not a node, `missing_capacity_caps`, then `invalid_capacity_caps` for caps out of range; then each binding: `unknown_role`, its scope, `scope_not_allowed`, console-only permissions, node-only permissions; then keys); release and recovery keys; `invalid_scheduling_bounds`; and finally liveness (`no_active_vault_node`, then `no_active_console`). A scope is checked in this order: `empty_scope_list`, `invalid_pattern`, `unknown_tier`, `invalid_scope`.
 
 Checks on the signed object itself, and `not_based_on_current_roster` and `signers_not_authorized`, come before all of these ([signed-object.md](signed-object.md#rosters)). Unknown fields are refused, because an engine that ignored a newer roster's field could apply looser rules than the roster intends. Optional fields are omitted when absent, never `null`.
 
@@ -36,6 +36,7 @@ Binary values (public keys, hashes) are standard base64. Public keys are RFC 100
 | `vault_nodes` | array of tokens | Unique ids of `node` identities (`invalid_vault_node` otherwise). A vault node named here, with a console's presence key, signs the next roster; at least one must be active |
 | `release_keys` | array of `{id, public_key}` | Unique ids |
 | `recovery_key` | `{public_key}`, optional | Offline recovery signing key |
+| `scheduling` | scheduling bounds, optional | The range the console allows for each queue setting ([below](#scheduling-bounds)) |
 
 Every public key in the roster (identity, presence, release and recovery keys) must be well formed and appear only once.
 
@@ -69,6 +70,20 @@ A **key record** is `{"public_key": base64, "protection": {"mldsa": "hardware" o
 **Caps** are `{"memory_bytes": integer, "cpu_millis": integer, "gpus"?: 0 or 1, "macos_vm_slots"?: 0 to 2}`: absolute values. `memory_bytes` and `cpu_millis` are required (`missing_capacity_caps`); an absent `gpus` or `macos_vm_slots` leaves that dimension uncapped. Caps beyond what any node can have are refused (`invalid_capacity_caps`).
 
 A role holding a console-only permission may only be bound to an identity of kind `console`. The verifier takes the set of console-only permission names as configuration until the catalogue lists the console permissions. A role holding a node-only permission (`node.jobs.run`, `node.heartbeat`, `node.results.report`) may only be bound to an identity of kind `node` (`node_only_permission_bound_to_non_node`).
+
+## Scheduling bounds
+
+The optional top-level `scheduling` object sets, for each queue setting, the range within which an operator may tune it with a `scheduling-tuning` object ([job-spec.md](job-spec.md#scheduling-tuning), [job-queue.md](job-queue.md#tunable-values)). A setting with no bound is not tunable and runs at the engine's default; with no `scheduling` object, nothing is. `min` equal to `max` pins a setting. The keys are fixed, so a misspelt setting is refused as `unknown_field`.
+
+| Key | Bound |
+|---|---|
+| `offer_timeout_seconds`, `maximum_claim_wait_seconds`, `sweep_interval_seconds`, `node_suspect_after_seconds`, `node_lost_after_seconds`, `runtime_grace_seconds` | `{"min": integer, "max": integer}` |
+| `queued_limit`, `live_attempt_limit`, `waiting_claims_per_node`, `unstarted_offers_per_node`, `abandoned_offers_before_exclusion` | `{"min": integer, "max": integer}` |
+| `retry_backoff_seconds` | `{"min": integer, "max": integer, "max_steps": integer}`: the range for each wait, and how many retries may be listed, at most 10 |
+
+Refused as `invalid_scheduling_bounds`: a `min` above its `max`; `max_steps` above 10; and `node_lost_after_seconds.max` not above `node_suspect_after_seconds.min` when both are present, since no valid pair would exist. The engine's own safety ranges still apply after the bounds, so a bound wider than a safety range is not refused here. A roster that narrows the bounds below the current tuning, or drops a setting's bound, is accepted: the coordinator clamps the tuned values into the new bounds and logs each change ([job-queue.md](job-queue.md#tunable-values)).
+
+Older engines refuse a roster with a `scheduling` object as `unknown_field`, so raise `minimum_engine_version` when you first add one.
 
 ## Genesis anchor
 

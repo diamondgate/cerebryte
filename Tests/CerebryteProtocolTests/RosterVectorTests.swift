@@ -38,6 +38,7 @@ private let everyRosterRejection: [RosterRejection] = [
   .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
   .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope, .scopeNotAllowed,
   .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps, .conditionNotAllowed,
+  .invalidSchedulingBounds,
 ]
 
 private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
@@ -53,7 +54,7 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
     .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
     .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope,
     .scopeNotAllowed, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps,
-    .conditionNotAllowed:
+    .conditionNotAllowed, .invalidSchedulingBounds:
     true
   }
 }
@@ -508,6 +509,40 @@ struct RosterVectorGenerator {
             ]
           }, rosterVersion: 0),
         "scope_not_allowed"),
+      single(
+        "valid-scheduling-bounds",
+        "Scheduling bounds for some settings, one pinned with min equal to max, and the retry back-off.",
+        try signed(
+          genesis {
+            $0.scheduling = SchedulingBounds(
+              offerTimeoutSeconds: TuningBound(min: 30, max: 300),
+              nodeSuspectAfterSeconds: TuningBound(min: 30, max: 300),
+              nodeLostAfterSeconds: TuningBound(min: 120, max: 900),
+              queuedLimit: TuningBound(min: 20, max: 20),
+              retryBackoffSeconds: BackoffBound(min: 10, max: 3600, maxSteps: 3))
+          }, rosterVersion: 0),
+        "accepted"),
+      single(
+        "invalid-scheduling-bounds", "A queued_limit bound whose min is above its max.",
+        try signed(
+          genesis { $0.scheduling = SchedulingBounds(queuedLimit: TuningBound(min: 5, max: 4)) },
+          rosterVersion: 0),
+        "invalid_scheduling_bounds"),
+      single(
+        "scheduling-bounds-without-a-liveness-pair",
+        "node_lost_after_seconds can be at most 300 while node_suspect_after_seconds is at least 300.",
+        try signed(
+          genesis {
+            $0.scheduling = SchedulingBounds(
+              nodeSuspectAfterSeconds: TuningBound(min: 300, max: 600),
+              nodeLostAfterSeconds: TuningBound(min: 120, max: 300))
+          }, rosterVersion: 0),
+        "invalid_scheduling_bounds"),
+      single(
+        "scheduling-bounds-unknown-setting", "A scheduling bound for a setting this engine does not know.",
+        try signed(
+          body: Data(#"{"scheduling":{"offer_timeout":{"max":2,"min":1}},"#.utf8) + genesisBody.dropFirst()),
+        "unknown_field"),
       afterGenesis(
         "non-vault-signer", "Version 2 signed by console-1's identity key; console-1 is not in vault_nodes.",
         try signed(
