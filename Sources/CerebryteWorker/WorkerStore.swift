@@ -261,3 +261,17 @@ extension Connection {
     }
   }
 }
+
+extension Connection {
+  /// The attempts a heartbeat lists, oldest first: asked to start, started, or ended with the result unanswered.
+  /// Listing an offer asks to start it, so an attempt never told `started` and told to stop is not listed.
+  func listedAttempts() throws -> [AttemptReference] {
+    try rows(
+      """
+      SELECT job_id, attempt FROM attempts
+      WHERE phase IN ('start_requested', 'told_started', 'executing', 'finished')
+      ORDER BY admitted_at, job_id, attempt
+      """
+    ) { AttemptReference(jobID: try $0.blob(0).lowercaseHex, attempt: try $0.integer(1)) }
+  }
+}

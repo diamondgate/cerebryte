@@ -1,0 +1,205 @@
+import CerebryteJobs
+import CerebryteProtocol
+import CerebryteStorage
+import Foundation
+import Logging
+
+/// What the worker runs with.
+public struct WorkerEnvironment: Sendable {
+  public let identity: NodeIdentity
+  public let trust: FleetTrust
+  /// `worker.sqlite`.
+  public let database: Database
+  /// The allocatable capacity detected at start.
+  public let capacity: Capacity
+  public let transport: any CoordinatorTransport
+  /// For signed-object times and roster staleness.
+  public let wallClock: any WallClock
+  /// For the heartbeat cadence and back-off: never the wall clock, which can step.
+  public let clock: any Clock<Duration>
+  public let alerts: @Sendable (WorkerAlert) -> Void
+  public let logger: Logger
+  /// A value in 0..<1, for back-off jitter.
+  public let random: @Sendable () -> Double
+
+  public init(
+    identity: NodeIdentity, trust: FleetTrust, database: Database, capacity: Capacity,
+    transport: any CoordinatorTransport, wallClock: any WallClock, clock: any Clock<Duration>,
+    alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
+    random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) }
+  ) {
+    self.identity = identity
+    self.trust = trust
+    self.database = database
+    self.capacity = capacity
+    self.transport = transport
+    self.wallClock = wallClock
+    self.clock = clock
+    self.alerts = alerts
+    self.logger = logger
+    self.random = random
+  }
+}
+
+/// The worker: heartbeats, claims, and the attempts it runs (docs/spec/worker.md). Everything it acts on is
+/// checked against the roster it holds; the coordinator is trusted only to relay.
+public actor WorkerEngine {
+  private let environment: WorkerEnvironment
+  private let signer: RequestSigner
+  private var roster: WorkerRoster
+  /// The longest wait a claim may ask for, from the last heartbeat reply; nil before the first, when no claim may
+  /// be sent (`heartbeat_required`).
+  private var maximumClaimWait: Int64?
+  private(set) var resent: [ResendLabels: Int] = [:]
+
+  /// The longest a claim waits for work, whatever the coordinator allows.
+  static let claimWaitCeiling: Int64 = 25
+
+  /// Loads the stored roster chain; a chain that fails re-verification stops the worker from starting.
+  public init(_ environment: WorkerEnvironment) throws(RosterLoadError) {
+    self.environment = environment
+    signer = RequestSigner(
+      identity: environment.identity, fleetID: environment.trust.fleetID, clock: environment.wallClock)
+    roster = WorkerRoster(
+      store: RosterStore(
+        database: environment.database, trust: environment.trust, clock: environment.wallClock),
+      identity: environment.identity, replayStore: SQLiteReplayStore(database: environment.database),
+      clock: environment.wallClock, alerts: environment.alerts, logger: environment.logger)
+    try roster.load()
+  }
+
+  /// Heartbeats every 15 s until cancelled.
+  public func run() async {
+    while !Task.isCancelled {
+      do {
+        try await heartbeat()
+        roster.raiseStaleness(at: now)
+        try await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
+      } catch is CancellationError {
+        return
+      } catch {
+        environment.logger.error("worker_loop_failed", metadata: ["error": "\(error)"])
+        try? await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
+      }
+    }
+  }
+
+  // MARK: Heartbeats
+
+  /// Sends heartbeats until one is answered definitively, applying every roster delivered. Each send is a fresh
+  /// heartbeat, since the coordinator refuses a repeat as `replayed`, except after `roster_changed`, which asks for
+  /// the same bytes again. A worker still behind the coordinator's roster after a reply, or one that caught up from
+  /// an authenticated refusal, heartbeats again at once.
+  func heartbeat() async throws {
+    var backoff = Backoff()
+    var again: SignedRequest?
+    while true {
+      try Task.checkCancellation()
+      let request: SignedRequest
+      if let again, again.expiresAt > now {
+        request = again
+      } else {
+        request = try signer.sign(
+          .heartbeat, body: HeartbeatBody(capacity: environment.capacity, running: try listedAttempts()),
+          under: roster.held)
+      }
+      again = nil
+      switch await environment.transport.send(.heartbeat(request.encoded)) {
+      case .heartbeat(let reply):
+        maximumClaimWait = reply.maximumClaimWaitSeconds
+        let moved = roster.receive(reply.rosters)
+        guard moved, (roster.held?.head.rosterVersion ?? 0) < reply.rosters.rosterVersion else { return }
+        backoff = Backoff()
+      case .refused(let problem):
+        let moved = problem.rosters.map { roster.receive($0) } ?? false
+        if problem.isRosterChanged {
+          countResend(of: .heartbeat)
+          again = request
+        }
+        if problem.isRetryable {
+          try await environment.clock.sleep(
+            for: backoff.next(retryAfterSeconds: problem.retryAfterSeconds, random: environment.random))
+          continue
+        }
+        environment.logger.warning("heartbeat_refused", metadata: ["reason": "\(problem.reason)"])
+        guard moved else { return }
+        backoff = Backoff()
+      case .unreachable, .offer, .noOffer, .accepted:
+        try await environment.clock.sleep(
+          for: backoff.next(retryAfterSeconds: nil, random: environment.random))
+      }
+    }
+  }
+
+  // MARK: Claims
+
+  /// Sends one claim, if the worker may claim, and returns its answer. The same bytes are sent again after a
+  /// failure while they are valid, so a lost answer gets the same offer again.
+  func claim() async throws -> ClaimOutcome {
+    guard let maximumClaimWait, roster.permitsClaims(at: now), try hasRoom() else { return .notClaiming }
+    let wait = min(Self.claimWaitCeiling, maximumClaimWait)
+    var backoff = Backoff()
+    var request = try signer.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
+    while true {
+      try Task.checkCancellation()
+      switch await environment.transport.send(.claim(request.encoded)) {
+      case .offer(let offer):
+        return .offer(offer)
+      case .noOffer:
+        return .noOffer
+      case .refused(let problem) where problem.isRetryable:
+        if problem.isRosterChanged { countResend(of: .jobClaim) }
+        try await environment.clock.sleep(
+          for: backoff.next(retryAfterSeconds: problem.retryAfterSeconds, random: environment.random))
+      case .refused(let problem):
+        environment.logger.warning("claim_refused", metadata: ["reason": "\(problem.reason)"])
+        return .refused(problem.reason)
+      case .unreachable, .heartbeat, .accepted:
+        try await environment.clock.sleep(
+          for: backoff.next(retryAfterSeconds: nil, random: environment.random))
+      }
+      if request.expiresAt <= now {
+        request = try signer.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
+      }
+    }
+  }
+
+  /// Whether one more job of the smallest size could fit: any memory not held by admitted or running attempts.
+  private func hasRoom() throws -> Bool {
+    try environment.database.withConnection { try $0.heldResources() }.memoryBytes
+      < environment.capacity.memoryBytes
+  }
+
+  // MARK: Helpers
+
+  var heldRoster: HeldRoster? { roster.held }
+
+  private var now: Int64 { wholeSeconds(environment.wallClock.now()) }
+
+  private func listedAttempts() throws -> [AttemptReference] {
+    try environment.database.withConnection { try $0.listedAttempts() }
+  }
+
+  /// Counts and logs a request sent again, unchanged, because the roster changed under it. Not an alert: the
+  /// coordinator asks for it.
+  private func countResend(of objectType: ObjectType) {
+    resent[ResendLabels(objectType: objectType, reason: "roster_changed"), default: 0] += 1
+    environment.logger.info(
+      "request_resent_roster_changed", metadata: ["object_type": "\(objectType.name)"])
+  }
+}
+
+/// What a claim came to.
+enum ClaimOutcome: Equatable, Sendable {
+  case offer(Offer)
+  case noOffer
+  case refused(String)
+  /// No claim was sent: no heartbeat answered yet, the roster does not let the node claim, or it has no room.
+  case notClaiming
+}
+
+/// The labels of `worker_requests_resent_total`: until the metrics endpoint exports it, the engine counts here.
+struct ResendLabels: Hashable, Sendable {
+  let objectType: ObjectType
+  let reason: String
+}
