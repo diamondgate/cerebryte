@@ -378,9 +378,10 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
     object, as: .schedulingTuning, from: [.operatorDevice], body: SchedulingTuningBody.self)
   var narrower = Fleet.schedulingBounds
   narrower.offerTimeoutSeconds = TuningBound(min: 30, max: 45)
-  try harness.bound(narrower)
-  await expectRejection(.rosterChanged) { try await harness.queue.tune(request) }
+  try harness.landNextRoster { $0.scheduling = narrower }
+  await expectRejection(.rosterChanged(checked: 2, current: 3)) { try await harness.queue.tune(request) }
   #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 0)
+  #expect(harness.queue.rosterChangedRefusals == [.schedulingTuning: 1])
   // Sent again, it is checked under the current roster, whose bounds refuse it.
   await expectRejection(.tuningOutOfBounds("offer_timeout_seconds")) { try await harness.queue.tune(object) }
   try harness.bound()

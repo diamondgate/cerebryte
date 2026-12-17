@@ -338,8 +338,8 @@ enum CoordinatorTestError: Error {
   #expect(APIProblem.queue(.tuningOutOfBounds("queued_limit")).status == 400)
   #expect(APIProblem.queue(.invalidTuning("lost")).status == 400)
   #expect(APIProblem.queue(.tuningChainBroken).status == 409)
-  #expect(APIProblem.queue(.rosterChanged).status == 409)
-  #expect(APIProblem.queue(.rosterChanged).reason == "roster_changed")
+  #expect(APIProblem.queue(.rosterChanged(checked: 1, current: 2)).status == 409)
+  #expect(APIProblem.queue(.rosterChanged(checked: 1, current: 2)).reason == "roster_changed")
   #expect(APIProblem.queue(.storeUnavailable).response.headers.Retry_hyphen_After == 5)
   #expect(APIProblem.queue(.quotaExceeded).response.headers.Retry_hyphen_After == nil)
 }

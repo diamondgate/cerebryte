@@ -54,9 +54,9 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case invalidTuning(String)
   /// The tuning does not name the current tuning's content hash as the one it replaces.
   case tuningChainBroken
-  /// A new roster arrived between checking the request and applying it; sending it again checks it under the
-  /// new one.
-  case rosterChanged
+  /// A roster was adopted between checking the request, under roster version `checked`, and applying it under
+  /// `current`. Nothing was recorded: sending the same bytes again checks them under the current roster.
+  case rosterChanged(checked: UInt64, current: UInt64)
   /// A published roster was refused; the roster reason is used as is.
   case roster(RosterRejection)
   /// A published roster whose signatures verified is not based on the current roster
@@ -125,6 +125,8 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .rosterOutOfOrder(let basedOn, let current):
       "behind: based on roster version \(basedOn); the coordinator holds version \(current). Sign it again as "
         + "the successor of version \(current)."
+    case .rosterChanged(let checked, let current):
+      "checked under roster version \(checked); the coordinator holds version \(current). Send it again."
     default: nil
     }
   }

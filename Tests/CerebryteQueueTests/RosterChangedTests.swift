@@ -233,6 +233,14 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(harness.queue.rosterChangedRefusals == [.heartbeat: 2])
 }
 
+/// Only a key holder sees it: the request's signatures verified.
+@Test(.timeLimit(.minutes(1))) func theRefusalNamesBothRosterVersions() {
+  let rejection = QueueRejection.rosterChanged(checked: 4, current: 5)
+  #expect(rejection.reason == "roster_changed")
+  #expect(
+    rejection.detail == "checked under roster version 4; the coordinator holds version 5. Send it again.")
+}
+
 // MARK: - Sent again, judged under the roster held then
 
 @Test(.timeLimit(.minutes(1))) func aSubmitterSuspendedInBetweenIsRefusedWhenItSendsAgain() async throws {
