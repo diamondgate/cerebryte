@@ -155,7 +155,9 @@ func transition(
     return Transition(to: .cancelled, reason: .cancelledBySubmitter)
   case (.cancelRequested, .neverRanExpired) where sideEffects:
     return Transition(to: .expired, reason: .specExpired)
-  case (.running, .cancel): return Transition(to: .cancelRequested, reason: .cancelRequested)
+  // A newer cancel replaces the one held: the job keeps waiting for its node.
+  case (.running, .cancel), (.cancelRequested, .cancel):
+    return Transition(to: .cancelRequested, reason: .cancelRequested)
   case (.running, .result(.succeeded)), (.cancelRequested, .result(.succeeded)):
     return Transition(to: .succeeded, reason: .succeeded)
   case (.running, .result(.failed)), (.cancelRequested, .result(.failed)):

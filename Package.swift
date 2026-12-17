@@ -109,7 +109,10 @@ var targets: [Target] = [
   targets += [
     .target(
       name: "CerebryteWorker",
-      dependencies: ["CerebryteCore", "CerebryteProtocol"],
+      dependencies: [
+        "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
+        .product(name: "Logging", package: "swift-log"),
+      ],
       swiftSettings: strict
     ),
     .executableTarget(
@@ -138,7 +141,10 @@ var targets: [Target] = [
     ),
     .testTarget(
       name: "CerebryteWorkerTests",
-      dependencies: ["CerebryteWorker"],
+      dependencies: [
+        "CerebryteWorker", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue",
+        "CerebryteStorage", "CerebryteTestSupport", .product(name: "Logging", package: "swift-log"),
+      ],
       swiftSettings: strict
     ),
     // Insecure development tooling: built and tested, never a product, so never part of a release.

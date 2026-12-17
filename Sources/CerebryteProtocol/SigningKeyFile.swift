@@ -8,8 +8,8 @@ import Foundation
   import Musl
 #endif
 
-/// Why the development signing key file was refused.
-public enum DevelopmentSigningKeyFileError: Error, Equatable, Sendable {
+/// Why a signing key file was refused.
+public enum SigningKeyFileError: Error, Equatable, Sendable {
   /// Group or others have any permission on the file.
   case insecurePermissions
   /// The file belongs to another user.
@@ -18,6 +18,8 @@ public enum DevelopmentSigningKeyFileError: Error, Equatable, Sendable {
   case notARegularFile
   /// Wrong type tag, wrong length, or the key fails its integrity check.
   case malformed
+  /// A key file is already at the path; it is never replaced.
+  case alreadyExists
   /// A system call failed with this errno.
   case io(errno: Int32)
 }
@@ -27,27 +29,56 @@ public enum DevelopmentSigningKeyFileError: Error, Equatable, Sendable {
 /// verifier explicitly in development mode (``RosterTrust/insecureDevelopment(developmentKey:)``); production
 /// verifiers refuse it.
 ///
-/// The key is plain bytes on disk, protected only by file permissions. The file is created with mode 0600 and
-/// refused when group or others have any access or another user owns it. The caller chooses the path.
+/// The key is plain bytes on disk, protected only by file permissions (``TaggedKeyFile``). The caller chooses the
+/// path.
 public enum DevelopmentSigningKeyFile {
-  /// Type tag checked before the key bytes are used, so no other file is ever loaded as this key.
-  private static let tag = Data("cerebryte-development-signing-key-v1\n".utf8)
+  private static let file = TaggedKeyFile(tag: Data("cerebryte-development-signing-key-v1\n".utf8))
 
   /// Loads the key at `path`, creating it on first run. Creation is atomic and never replaces an existing
   /// file: if another process creates it first, that key is loaded.
-  public static func loadOrCreate(at path: String) throws(DevelopmentSigningKeyFileError)
-    -> SoftwareCompositeSigningKey
+  public static func loadOrCreate(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey
   {
     do {
-      return try load(at: path)
+      return try file.load(at: path)
     } catch .io(errno: ENOENT) {
-      return try create(at: path)
+      do {
+        return try file.create(at: path)
+      } catch .alreadyExists {
+        return try file.load(at: path)
+      }
     }
   }
+}
 
-  private static func load(at path: String) throws(DevelopmentSigningKeyFileError)
-    -> SoftwareCompositeSigningKey
-  {
+/// A worker node's identity key, `node-key` in its state directory, until enrolment brings a key held in secure
+/// hardware. A software composite key: the roster records its protection as software.
+///
+/// Created once, when the node is initialised, and only loaded afterwards, so nothing ever replaces a node's key
+/// in place. Plain bytes on disk, protected only by file permissions (``TaggedKeyFile``).
+public enum NodeKeyFile {
+  public static let name = "node-key"
+  private static let file = TaggedKeyFile(tag: Data("cerebryte-node-key-v1\n".utf8))
+
+  public static func path(in stateDirectory: String) -> String { "\(stateDirectory)/\(name)" }
+
+  /// Creates a new node key at `path`; ``SigningKeyFileError/alreadyExists`` if anything is there.
+  public static func create(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey {
+    try file.create(at: path)
+  }
+
+  /// Loads the node key at `path`; never creates one.
+  public static func load(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey {
+    try file.load(at: path)
+  }
+}
+
+/// A software composite key in a file of its own, behind a type tag checked before the key bytes are used, so no
+/// other file is ever loaded as this kind of key. The file is created with mode 0600 and refused when group or
+/// others have any access or another user owns it.
+struct TaggedKeyFile {
+  let tag: Data
+
+  func load(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey {
     // O_NOFOLLOW refuses a symlink in the last component; fstat on the open descriptor checks the same file
     // that is read.
     let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
@@ -68,9 +99,9 @@ public enum DevelopmentSigningKeyFile {
     return key
   }
 
-  private static func create(at path: String) throws(DevelopmentSigningKeyFileError)
-    -> SoftwareCompositeSigningKey
-  {
+  /// Creates a new key at `path`, atomically: the complete file appears under its name or nothing does, and an
+  /// existing file is never replaced.
+  func create(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey {
     let key: SoftwareCompositeSigningKey
     do {
       key = try SoftwareCompositeSigningKey()
@@ -87,23 +118,23 @@ public enum DevelopmentSigningKeyFile {
       do {
         defer { close(descriptor) }
         // The umask can only clear bits; fchmod makes the mode exactly 0600 whatever it is.
-        guard fchmod(descriptor, 0o600) == 0 else { throw DevelopmentSigningKeyFileError.io(errno: errno) }
+        guard fchmod(descriptor, 0o600) == 0 else { throw SigningKeyFileError.io(errno: errno) }
         try writeAll(tag + key.privateKeyRepresentation, to: descriptor)
-        guard fsync(descriptor) == 0 else { throw DevelopmentSigningKeyFileError.io(errno: errno) }
+        guard fsync(descriptor) == 0 else { throw SigningKeyFileError.io(errno: errno) }
       }
       // link(2) publishes the complete file under its final name and fails if the name exists, unlike
       // rename(2).
       published = link(temporary, path) == 0
       if !published, errno != EEXIST { throw .io(errno: errno) }
     }
-    guard published else { return try load(at: path) }
+    guard published else { throw .alreadyExists }
     syncDirectory(containing: path)
     return key
   }
 
   /// Makes the new directory entry durable, so a crash cannot lose a key already in use. Best effort: the key
   /// is published once linked, so a failure here is not reported as a failure to create it.
-  private static func syncDirectory(containing path: String) {
+  private func syncDirectory(containing path: String) {
     let directory = URL(fileURLWithPath: path).deletingLastPathComponent().path
     let descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
     guard descriptor >= 0 else { return }
@@ -111,8 +142,7 @@ public enum DevelopmentSigningKeyFile {
     _ = fsync(descriptor)
   }
 
-  private static func readAll(_ descriptor: Int32, limit: Int) throws(DevelopmentSigningKeyFileError) -> Data
-  {
+  private func readAll(_ descriptor: Int32, limit: Int) throws(SigningKeyFileError) -> Data {
     var result = Data()
     var buffer = [UInt8](repeating: 0, count: 4096)
     while result.count <= limit {
@@ -127,7 +157,7 @@ public enum DevelopmentSigningKeyFile {
     return result
   }
 
-  private static func writeAll(_ bytes: Data, to descriptor: Int32) throws(DevelopmentSigningKeyFileError) {
+  private func writeAll(_ bytes: Data, to descriptor: Int32) throws(SigningKeyFileError) {
     var remaining = bytes[...]
     while !remaining.isEmpty {
       let count = remaining.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }

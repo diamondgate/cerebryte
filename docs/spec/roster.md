@@ -169,6 +169,7 @@ sequenceDiagram
 |---|---|
 | Offline for any length of time | The next heartbeat reply carries every newer roster, whatever its age, then the checkpoint for the newest. The node takes new work again once it holds both |
 | The coordinator is behind too | The node is as current as the coordinator; both stay stale until the vault publishes |
+| Behind an epoch rise, or no roster yet | The node signs its heartbeat under the epoch it holds (0 with no roster), so it is refused as `stale_epoch`. That refusal comes after the signatures verify, so it carries the rosters too ([job-queue.md](job-queue.md#rosters)); the node adopts them and signs again under the new epoch |
 | A version missing from a reply | `roster_stale` for the roster after the gap. The node keeps what it adopted before it and tries again with its next heartbeat |
 | Another roster at a version the node holds (a fork) | `version_not_increasing`, `chain_broken`, or `not_based_on_current_roster` or `replayed` (a reused unique id) when signed by a vault node and a console, with an alert; likewise a vault-signed checkpoint naming it. The node cannot continue on that chain and must be enrolled again |
 | The coordinator's store lost | The coordinator starts with no roster (`roster_unavailable`) until the vault publishes again from version 1 |

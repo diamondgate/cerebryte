@@ -1,5 +1,6 @@
 import CerebryteJobs
 import CerebryteProtocol
+import CerebryteStorage
 import Foundation
 
 /// A job as the queue reports it. Advisory: verifiers trust signed objects, not this.
@@ -241,4 +242,11 @@ public struct RosterDelivery: Equatable, Sendable {
   public let rosterVersion: UInt64
   /// The newest checkpoint naming the current roster, exact bytes.
   public let checkpoint: Data?
+}
+
+extension QueueAlert {
+  static func rosterForkDetected(_ fork: RosterFork) -> QueueAlert {
+    .rosterForkDetected(
+      version: fork.version, held: fork.held.lowercaseHex, published: fork.published?.lowercaseHex ?? "none")
+  }
 }

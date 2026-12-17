@@ -1,0 +1,46 @@
+/// Something the operator is to be alerted to, raised by the worker once per occurrence; logged as a warning
+/// until the alert webhook exists.
+public enum WorkerAlert: Equatable, Sendable {
+  /// A roster with valid signatures was refused. `claimedVersion` is what its body says, unverified.
+  case rosterRefused(reason: String, claimedVersion: UInt64?)
+  /// A checkpoint was refused: one with valid signatures delivered, or the stored one dropped at start.
+  case rosterCheckpointRefused(reason: String, source: WorkerRosterSource)
+  /// Two rosters with valid signatures share a version. Hashes are lowercase hex; `published` is `none` for a
+  /// roster that names no roster before it.
+  case rosterForkDetected(version: UInt64, held: String, published: String)
+  /// No checkpoint names the worker's roster within `boundSeconds`; `ageSeconds` is nil when none names it at
+  /// all. Raised once per crossing.
+  case rosterStale(ageSeconds: Int64?, boundSeconds: Int64)
+  /// The roster lists this node under another key than the one pinned at init: the worker claims nothing under
+  /// it.
+  case identityKeyMismatch(rosterVersion: UInt64)
+  /// A cancel relayed for a running attempt failed verification, so the attempt runs on. Raised once per cancel
+  /// and attempt.
+  case cancelRefused(jobID: String, attempt: Int64, reason: String)
+  /// The coordinator refused a result as `stale_attempt` or `outcome_not_allowed`: it has moved on, having either
+  /// recorded an earlier copy whose answer was lost or ended the attempt. The worker cannot tell which, and stops
+  /// sending it.
+  case resultDeliveryUnconfirmed(jobID: String, attempt: Int64, reason: String)
+  /// No heartbeat has been accepted for longer than the configured threshold, by default the coordinator's
+  /// suspect threshold: by now the coordinator treats the node as suspect. Refused heartbeats do not count, since
+  /// the coordinator does not count them either, unless the worker's roster takes the node out of service, when
+  /// refusals are expected and nothing is raised. Raised once per outage; the next accepted heartbeat logs
+  /// `coordinator_reachable`. `unansweredSeconds` is the time since the last accepted heartbeat.
+  case coordinatorUnreachable(unansweredSeconds: Int64)
+  /// `count` attempts on this node were fenced within `windowSeconds`: more than the coordinator reclaiming
+  /// work now and then, such as a node that keeps losing its link or a coordinator that keeps reassigning its
+  /// work. Raised once per window.
+  case attemptsFencedRepeatedly(count: Int, windowSeconds: Int64)
+  /// The coordinator refused a heartbeat or result as `expired` or `not_yet_valid` (`reason`): the worker's clock
+  /// or the coordinator's is out of step. Raised once per episode, which an answered heartbeat or an accepted
+  /// result ends.
+  case clockSkewSuspected(reason: String)
+}
+
+/// Where the worker took a roster or checkpoint from.
+public enum WorkerRosterSource: String, Equatable, Sendable {
+  /// Its own store, at start.
+  case load
+  /// A heartbeat reply, or a heartbeat refused after its signatures verified.
+  case heartbeat
+}

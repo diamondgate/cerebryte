@@ -1,0 +1,106 @@
+/// The worker's safety limits: configurable, within bounds that keep each one a limit. The roster staleness
+/// bounds are compiled in.
+public struct WorkerLimits: Equatable, Sendable {
+  public static let answeredResultRetentionRange: ClosedRange<Int64> = 3_600...2_592_000
+  public static let retryAfterCeilingRange: ClosedRange<Int64> = 30...3_600
+  /// Never no wait at all, which would let a coordinator drive claims in a loop.
+  public static let claimWaitMinimumRange: ClosedRange<Int64> = 1...10
+  /// Starts where the minimum's range ends, so the minimum is never above the maximum.
+  public static let claimWaitMaximumRange: ClosedRange<Int64> = 10...120
+  public static let clockSkewBackoffFloorRange: ClosedRange<Int64> = 10...300
+  public static let clockSkewBackoffCapRange: ClosedRange<Int64> = 60...3_600
+
+  /// How long a result is kept in the outbox once the coordinator has answered it.
+  public let answeredResultRetentionSeconds: Int64
+  /// The longest `Retry-After` honoured: a coordinator cannot park the worker.
+  public let retryAfterCeilingSeconds: Int64
+  /// What the worker takes of the coordinator's `maximum_claim_wait_seconds`.
+  public let claimWaitMinimumSeconds: Int64
+  public let claimWaitMaximumSeconds: Int64
+  /// The wait after a refusal for a request's time window, doubling from the floor to the cap: a clock out of
+  /// step is not put right in seconds.
+  public let clockSkewBackoffFloorSeconds: Int64
+  public let clockSkewBackoffCapSeconds: Int64
+
+  public static let standard = WorkerLimits(
+    unchecked: 86_400, retryAfterCeilingSeconds: 300, claimWaitMinimumSeconds: 1,
+    claimWaitMaximumSeconds: 120,
+    clockSkewBackoffFloorSeconds: 60, clockSkewBackoffCapSeconds: 900)
+
+  public init(
+    answeredResultRetentionSeconds: Int64 = standard.answeredResultRetentionSeconds,
+    retryAfterCeilingSeconds: Int64 = standard.retryAfterCeilingSeconds,
+    claimWaitMinimumSeconds: Int64 = standard.claimWaitMinimumSeconds,
+    claimWaitMaximumSeconds: Int64 = standard.claimWaitMaximumSeconds,
+    clockSkewBackoffFloorSeconds: Int64 = standard.clockSkewBackoffFloorSeconds,
+    clockSkewBackoffCapSeconds: Int64 = standard.clockSkewBackoffCapSeconds
+  ) throws(WorkerLimitError) {
+    try Self.check(
+      "answered_result_retention_seconds", answeredResultRetentionSeconds, Self.answeredResultRetentionRange)
+    try Self.check("retry_after_ceiling_seconds", retryAfterCeilingSeconds, Self.retryAfterCeilingRange)
+    try Self.check("claim_wait_minimum_seconds", claimWaitMinimumSeconds, Self.claimWaitMinimumRange)
+    try Self.check("claim_wait_maximum_seconds", claimWaitMaximumSeconds, Self.claimWaitMaximumRange)
+    try Self.check(
+      "clock_skew_backoff_cap_seconds", clockSkewBackoffCapSeconds, Self.clockSkewBackoffCapRange)
+    // The cap's range starts above the floor's lowest value, so this range is never empty.
+    let floorRange = Self.clockSkewBackoffFloorRange
+    try Self.check(
+      "clock_skew_backoff_floor_seconds", clockSkewBackoffFloorSeconds,
+      floorRange.lowerBound...min(floorRange.upperBound, clockSkewBackoffCapSeconds))
+    self.init(
+      unchecked: answeredResultRetentionSeconds, retryAfterCeilingSeconds: retryAfterCeilingSeconds,
+      claimWaitMinimumSeconds: claimWaitMinimumSeconds, claimWaitMaximumSeconds: claimWaitMaximumSeconds,
+      clockSkewBackoffFloorSeconds: clockSkewBackoffFloorSeconds,
+      clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds)
+  }
+
+  private init(
+    unchecked retention: Int64, retryAfterCeilingSeconds: Int64, claimWaitMinimumSeconds: Int64,
+    claimWaitMaximumSeconds: Int64, clockSkewBackoffFloorSeconds: Int64, clockSkewBackoffCapSeconds: Int64
+  ) {
+    answeredResultRetentionSeconds = retention
+    self.retryAfterCeilingSeconds = retryAfterCeilingSeconds
+    self.claimWaitMinimumSeconds = claimWaitMinimumSeconds
+    self.claimWaitMaximumSeconds = claimWaitMaximumSeconds
+    self.clockSkewBackoffFloorSeconds = clockSkewBackoffFloorSeconds
+    self.clockSkewBackoffCapSeconds = clockSkewBackoffCapSeconds
+  }
+
+  private static func check(
+    _ name: String, _ value: Int64, _ allowed: ClosedRange<Int64>
+  ) throws(WorkerLimitError) {
+    guard allowed.contains(value) else { throw WorkerLimitError(name: name, value: value, allowed: allowed) }
+  }
+
+  /// Each limit by the name it is configured and refused by.
+  var settings: [(name: String, value: Int64)] {
+    [
+      ("answered_result_retention_seconds", answeredResultRetentionSeconds),
+      ("retry_after_ceiling_seconds", retryAfterCeilingSeconds),
+      ("claim_wait_minimum_seconds", claimWaitMinimumSeconds),
+      ("claim_wait_maximum_seconds", claimWaitMaximumSeconds),
+      ("clock_skew_backoff_floor_seconds", clockSkewBackoffFloorSeconds),
+      ("clock_skew_backoff_cap_seconds", clockSkewBackoffCapSeconds),
+    ]
+  }
+
+  var claimWaitBounds: ClosedRange<Int64> { claimWaitMinimumSeconds...claimWaitMaximumSeconds }
+
+  /// The first wait is the floor itself.
+  var clockSkewBackoff: Backoff {
+    Backoff(
+      initial: .seconds(clockSkewBackoffFloorSeconds), cap: .seconds(clockSkewBackoffCapSeconds),
+      floor: .seconds(clockSkewBackoffFloorSeconds))
+  }
+}
+
+/// A safety limit outside its allowed range.
+public struct WorkerLimitError: Error, Equatable, Sendable, CustomStringConvertible {
+  public let name: String
+  public let value: Int64
+  public let allowed: ClosedRange<Int64>
+
+  public var description: String {
+    "\(name) is \(value); it must be from \(allowed.lowerBound) to \(allowed.upperBound)"
+  }
+}

@@ -1,0 +1,166 @@
+import CerebryteJobs
+import CerebryteProtocol
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Logging
+import Synchronization
+import Testing
+
+@testable import CerebryteWorker
+
+/// What a test logger was given.
+final class CapturedLog: LogHandler, @unchecked Sendable {
+  private let entries = Mutex<[(level: Logger.Level, message: String, metadata: Logger.Metadata)]>([])
+  var metadata: Logger.Metadata = [:]
+  var metadataProvider: Logger.MetadataProvider?
+  var logLevel: Logger.Level = .trace
+
+  var all: [(level: Logger.Level, message: String, metadata: Logger.Metadata)] { entries.withLock { $0 } }
+
+  /// The messages logged, in order.
+  var messages: [String] { all.map(\.message) }
+
+  /// The entries with this message.
+  func entries(_ message: String) -> [(level: Logger.Level, message: String, metadata: Logger.Metadata)] {
+    all.filter { $0.message == message }
+  }
+
+  subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+    get { metadata[key] }
+    set { metadata[key] = newValue }
+  }
+
+  func log(event: LogEvent) {
+    entries.withLock { $0.append((event.level, event.message.description, event.metadata ?? [:])) }
+  }
+
+  var logger: Logger { Logger(label: "test") { _ in self } }
+}
+
+/// The alerts a worker raised, in order.
+final class CapturedAlerts: Sendable {
+  private let alerts = Mutex<[WorkerAlert]>([])
+
+  var all: [WorkerAlert] { alerts.withLock { $0 } }
+
+  var sink: @Sendable (WorkerAlert) -> Void { { alert in self.alerts.withLock { $0.append(alert) } } }
+}
+
+extension Fleet {
+  /// The worker identity of `node`, with the key this fleet's roster lists for it.
+  func nodeIdentity(_ node: String = Fleet.mac) -> NodeIdentity {
+    NodeIdentity(nodeID: node, signingKey: key(node))
+  }
+}
+
+/// A coordinator a test answers by hand: each request waits until the test answers it. A request whose sender is
+/// cancelled is answered as unreachable.
+final class ScriptedTransport: CoordinatorTransport {
+  private struct Pending {
+    let id: UUID
+    let request: CoordinatorRequest
+    let continuation: CheckedContinuation<CoordinatorAnswer, Never>
+  }
+
+  private let pending = Mutex<[Pending]>([])
+  private let sentCount = Mutex(0)
+
+  /// Every request sent so far.
+  var sent: Int { sentCount.withLock { $0 } }
+
+  func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer {
+    let id = UUID()
+    sentCount.withLock { $0 += 1 }
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        // Checked under the lock, so a cancellation that found nothing to resume is seen here.
+        let cancelled = pending.withLock { pending in
+          if Task.isCancelled { return true }
+          pending.append(Pending(id: id, request: request, continuation: continuation))
+          return false
+        }
+        if cancelled { continuation.resume(returning: .unreachable) }
+      }
+    } onCancel: {
+      let cancelled = pending.withLock { pending -> Pending? in
+        guard let index = pending.firstIndex(where: { $0.id == id }) else { return nil }
+        return pending.remove(at: index)
+      }
+      cancelled?.continuation.resume(returning: .unreachable)
+    }
+  }
+
+  /// The oldest request not yet answered that `matches`, once one is sent.
+  func next(where matches: @escaping (CoordinatorRequest) -> Bool = { _ in true }) async throws
+    -> ScriptedRequest
+  {
+    var found: Pending?
+    try await eventually {
+      found = pending.withLock { pending in
+        guard let index = pending.firstIndex(where: { matches($0.request) }) else { return nil }
+        return pending.remove(at: index)
+      }
+      return found != nil
+    }
+    let request = try #require(found)
+    return ScriptedRequest(request: request.request, continuation: request.continuation)
+  }
+
+  /// The oldest heartbeat not yet answered.
+  func nextHeartbeat() async throws -> ScriptedRequest {
+    try await next {
+      if case .heartbeat = $0 { return true }
+      return false
+    }
+  }
+
+  /// Whether a request is waiting for an answer.
+  var hasPending: Bool { pending.withLock { !$0.isEmpty } }
+
+  func hasPending(where matches: (CoordinatorRequest) -> Bool) -> Bool {
+    pending.withLock { $0.contains { matches($0.request) } }
+  }
+}
+
+/// One request sent to a ``ScriptedTransport``; answer it exactly once.
+struct ScriptedRequest {
+  let request: CoordinatorRequest
+  let continuation: CheckedContinuation<CoordinatorAnswer, Never>
+
+  func answer(_ answer: CoordinatorAnswer) { continuation.resume(returning: answer) }
+
+  var object: SignedObject {
+    get throws { try SignedObject(parsing: request.object) }
+  }
+
+  func body<T: Decodable>(_ type: T.Type) throws -> T {
+    try JSONDecoder().decode(T.self, from: try object.body)
+  }
+}
+
+extension Fleet {
+  /// A diagnostic job spec by the laptop, running `runSeconds` and reporting `exitCode`.
+  func diagnosticSpec(
+    runSeconds: Int64 = 5, exitCode: Int64 = 0, memoryBytes: Int64 = 1 << 30,
+    retrySafety: RetrySafety = .idempotent, maxRuntimeSeconds: Int64 = 60, task: JobTask? = nil,
+    jobClass: String = DiagnosticTask.jobClass, lifetime: Int64 = 3600, rosterVersion: UInt64 = 1
+  ) throws -> Data {
+    let schedule = Schedule(
+      jobClass: jobClass, resources: ResourceRequest(memoryBytes: memoryBytes), retrySafety: retrySafety,
+      maxRuntimeSeconds: maxRuntimeSeconds)
+    let payload = JobPayload(
+      task: task ?? .diagnostic(DiagnosticTask(runSeconds: runSeconds, exitCode: exitCode)))
+    return try sign(
+      .jobSpec, body: encode(JobSpecBody(schedule: schedule, payload: try encode(payload))), by: Fleet.laptop,
+      lifetime: lifetime, rosterVersion: rosterVersion)
+  }
+
+  /// An offer of `spec` as `attempt`, under its own job id unless told otherwise.
+  func offer(_ spec: Data, attempt: Int64 = 1, jobID: String? = nil) throws -> Offer {
+    Offer(
+      jobID: try jobID ?? SignedObject(parsing: spec).contentHash.lowercaseHex, attempt: attempt,
+      jobSpec: spec,
+      offerExpiresAt: clock.unixSeconds + 60)
+  }
+}

@@ -844,7 +844,7 @@ private func signedByDevelopmentKey(
   try await publish([harness.fleet.roster], to: harness)
   for rejection in [
     QueueRejection.object(.signerNotActive), .object(.replayed), .permissionDenied(.permissionNotGranted),
-    .rosterChanged(checked: 1, current: 2),
+    .rosterChanged(checked: 1, current: 2), .object(.staleEpoch),
   ] {
     #expect(await harness.queue.delivery(forRefused: try harness.fleet.heartbeat(), rejection) != nil)
     #expect(await harness.queue.delivery(forRefused: try harness.fleet.claim(), rejection) == nil)
@@ -887,6 +887,59 @@ private func signedByDevelopmentKey(
   #expect(
     await harness.queue.delivery(forRefused: refused, .object(.signerNotActive))
       == RosterDelivery(rosters: [suspended.encoded], rosterVersion: 2, checkpoint: nil))
+}
+
+/// A node with no roster signs under version 0 and epoch 0; once the fleet's epoch has risen above that, its
+/// heartbeat is refused as `stale_epoch`, which comes after the signatures verify, so the refusal carries the
+/// chain from version 1 and the node catches up. One whose signatures do not verify is told nothing.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatRefusedForAStaleEpochCarriesTheChain() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let body = try harness.fleet.encode(HeartbeatBody(capacity: Fleet.defaultCapacity, running: []))
+  let behind = try harness.fleet.sign(.heartbeat, body: body, by: Fleet.mac, epoch: 0, rosterVersion: 0)
+  await expectRejection(.object(.staleEpoch)) { try await harness.queue.heartbeat(behind) }
+  #expect(
+    await harness.queue.delivery(forRefused: behind, .object(.staleEpoch))
+      == RosterDelivery(rosters: rosters.map(\.encoded), rosterVersion: 2, checkpoint: nil))
+  let forged = try harness.fleet.sign(
+    .heartbeat, body: body, by: Fleet.mac, epoch: 0, rosterVersion: 0,
+    signingKey: SoftwareCompositeSigningKey())
+  await expectRejection(.object(.invalidSignature)) { try await harness.queue.heartbeat(forged) }
+  #expect(await harness.queue.delivery(forRefused: forged, .object(.invalidSignature)) == nil)
+}
+
+/// The epoch is checked before the time window, so a refusal carries rosters only for a heartbeat within its
+/// validity on the coordinator's clock: a captured old heartbeat is not a lasting token for fetching rosters.
+@Test(.timeLimit(.minutes(1)), arguments: [QueueRejection.object(.staleEpoch), .object(.signerNotActive)])
+func aRefusedHeartbeatOutsideItsValidityCarriesNoRosters(rejection: QueueRejection) async throws {
+  let harness = try Harness(published: false)
+  try await publish(try chain(harness, 2), to: harness)
+  let body = try harness.fleet.encode(HeartbeatBody(capacity: Fleet.defaultCapacity, running: []))
+  let now = harness.clock.unixSeconds
+  let tolerance = SignedObjectVerifier.clockTolerance
+  let stale = { (issuedAt: Int64) in
+    try harness.fleet.sign(
+      .heartbeat, body: body, by: Fleet.mac, issuedAt: issuedAt, epoch: 0, rosterVersion: 0)
+  }
+  let lastValid = try stale(now - 60 - tolerance)
+  let expired = try stale(now - 61 - tolerance)
+  let earliestValid = try stale(now + tolerance)
+  let notYetValid = try stale(now + tolerance + 1)
+  #expect(await harness.queue.delivery(forRefused: lastValid, rejection) != nil)
+  #expect(await harness.queue.delivery(forRefused: earliestValid, rejection) != nil)
+  #expect(await harness.queue.delivery(forRefused: expired, rejection) == nil)
+  #expect(await harness.queue.delivery(forRefused: notYetValid, rejection) == nil)
+  // Answered as the receipt check would: a node whose clock is out of step learns that, not a reason it cannot
+  // act on without the rosters it was not sent.
+  #expect(await harness.queue.refusal(forRefused: lastValid, rejection) == rejection)
+  #expect(await harness.queue.refusal(forRefused: earliestValid, rejection) == rejection)
+  #expect(await harness.queue.refusal(forRefused: expired, rejection) == .object(.expired))
+  #expect(await harness.queue.refusal(forRefused: notYetValid, rejection) == .object(.notYetValid))
+  // Refusals that carry no rosters stand, whatever the time.
+  #expect(
+    await harness.queue.refusal(forRefused: expired, .object(.invalidSignature)) == .object(.invalidSignature)
+  )
 }
 
 /// A heartbeat checked under the roster held before one was adopted is told of the new roster with its refusal,

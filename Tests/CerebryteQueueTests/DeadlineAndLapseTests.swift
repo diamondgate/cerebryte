@@ -25,7 +25,7 @@ private func elapse(
   var stops: [AttemptReply] = []
   var left = seconds
   while left > 0 {
-    let step = min(left, QueuePolicy.heartbeatInterval)
+    let step = min(left, JobObjects.heartbeatInterval)
     harness.clock.advance(by: TimeInterval(step))
     stops = try await harness.heartbeat(node, running: running)
     try await harness.queue.sweep()
@@ -509,12 +509,12 @@ func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(cancelled: Bool) async throw
     try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [
       .stop(.cancelled, cancelObject: cancelObject)
     ])
-  // A second cancel changes nothing.
-  let (_, again) = try await cancel(offer, in: harness)
+  // A newer cancel replaces it, and is the one sent from then on.
+  let (newer, again) = try await cancel(offer, in: harness)
   #expect(again.state == .cancelRequested)
   #expect(
     try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [
-      .stop(.cancelled, cancelObject: cancelObject)
+      .stop(.cancelled, cancelObject: newer)
     ])
   #expect(try await harness.report(offer, .refused).state == .cancelled)
 }

@@ -46,6 +46,7 @@ private let table: [String: String] = [
   "running result_infrastructure_failure": "queued infrastructure_failure",
   "running node_lost": "queued node_lost",
   "running runtime_exceeded": "queued runtime_exceeded",
+  "cancel_requested cancel": "cancel_requested cancel_requested",
   "cancel_requested result_succeeded": "succeeded succeeded",
   "cancel_requested result_failed": "failed job_failed",
   "cancel_requested result_cancelled": "cancelled cancelled_by_submitter",

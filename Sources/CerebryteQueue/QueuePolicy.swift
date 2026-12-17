@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 
 /// The queue's numbers (docs/scheduling.md, docs/failure-and-retries.md). Times are in seconds.
@@ -115,17 +116,14 @@ public struct QueuePolicy: Sendable, Equatable {
   static let retryBackoffWireName = "retry_backoff_seconds"
   static let retryBackoffSafetyRange: ClosedRange<Int64> = 1...86_400
   /// Never suspect before a missed heartbeat, nor lost before three.
-  static let nodeSuspectAfterSafetyRange: ClosedRange<Int64> = (2 * heartbeatInterval)...3_600
-  static let nodeLostAfterSafetyRange: ClosedRange<Int64> = (4 * heartbeatInterval)...86_400
+  static let nodeSuspectAfterSafetyRange: ClosedRange<Int64> = (2 * JobObjects.heartbeatInterval)...3_600
+  static let nodeLostAfterSafetyRange: ClosedRange<Int64> = (4 * JobObjects.heartbeatInterval)...86_400
 
   /// Hard limits no tuning may leave, by setting name; `retry_backoff` is the range of each step.
   public static let safetyRanges: [String: ClosedRange<Int64>] = Dictionary(
     uniqueKeysWithValues: settings.map { ($0.name, $0.safetyRange) } + [
       ("retry_backoff", retryBackoffSafetyRange)
     ])
-
-  /// How often workers send heartbeats (docs/failure-and-retries.md). The liveness ranges are set from it.
-  public static let heartbeatInterval: Int64 = 15
 
   static let maximumRetries = 10
 

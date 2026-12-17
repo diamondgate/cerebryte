@@ -18,6 +18,10 @@ public enum JobObjects {
     .schedulingTuning: 300,
   ]
 
+  /// How often workers send heartbeats, in seconds (docs/failure-and-retries.md). The coordinator's node
+  /// liveness ranges are set from it.
+  public static let heartbeatInterval: Int64 = 15
+
   /// Audience each object type must carry: job specs and cancels address the workers that act on them;
   /// the rest address the coordinator.
   public static func audience(for type: ObjectType) -> String {

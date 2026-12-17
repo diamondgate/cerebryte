@@ -154,6 +154,7 @@ Every change is one row in the job's history, with the time, the states, the att
 | `assigned` | start, or a heartbeat listing the offer, beyond the capacity the node itself reports | `queued` (not a retry) | `over_capacity` |
 | `assigned` | refused | `queued` | `refused_by_worker` |
 | `running` | cancel | `cancel_requested` | `cancel_requested` |
+| `cancel_requested`, holding a cancel | a cancel issued later than the one held | `cancel_requested`, now holding the newer cancel | `cancel_requested` |
 | `running`, `cancel_requested` | result `succeeded` | `succeeded` | `succeeded` |
 | `running`, `cancel_requested` | result `failed` | `failed` | `job_failed` |
 | `running` | result `cancelled` | `cancelled`; `outcome_unknown` if `side_effects` | `cancelled_by_worker` |
@@ -213,7 +214,7 @@ The coordinator stops work on its own word only where a newer attempt exists, th
 | `unknown_attempt` | No such job or attempt. | no |
 | `not_assigned_to_node` | The attempt belongs to another node. | on the reporting node, once per attempt (`fenced_not_assigned_to_node`); never in the other job's history |
 | `superseded` | A newer attempt of the job exists, or the job is terminal. (For an attempt never started, the reply is `withdrawn`, logged the same way.) | in the job's history, once per attempt (`fenced_superseded`), state unchanged |
-| `cancelled` | The job is `cancel_requested`. Carries the submitter's signed cancel, which the worker verifies before stopping. | |
+| `cancelled` | The job is `cancel_requested`. Carries the newest signed cancel the submitter sent, which the worker verifies before stopping. | |
 | `job_expired` | The job is `cancel_requested` because its spec expired while its offer was held. The worker checks the spec's own expiry before stopping. | |
 
 A worker told to stop an attempt it never ran answers with a `refused` result.
@@ -263,7 +264,7 @@ Every refusal is logged and counted; one refused after its signatures verified a
 | `roster_version` | The coordinator's current version. A node still below it after applying `rosters` has more to fetch and may heartbeat again at once |
 | `roster_checkpoint` | The newest checkpoint, when the coordinator holds one for its current roster. Sent in every reply, since the heartbeat does not say which the node holds |
 
-A heartbeat refused after its signature verified (`signer_not_active`, `signer_expired`, `permission_not_granted` and the other grant denials, `stale_heartbeat`, `replayed`, `roster_changed`) carries the same three fields in its problem body. A suspended or revoked node learns of it this way, from the roster that changed it. A refusal before the signature is verified carries none. A heartbeat signed under a roster newer than the coordinator's is `roster_stale` (503), with none.
+A heartbeat refused after its signature verified (`signer_not_active`, `signer_expired`, `permission_not_granted` and the other grant denials, `stale_epoch`, `stale_heartbeat`, `replayed`, `roster_changed`) carries the same three fields in its problem body. A suspended or revoked node learns of it this way, from the roster that changed it. A node behind an epoch rise, or with no roster yet (it signs under version 0 and epoch 0), is refused as `stale_epoch` and catches up the same way, then signs again under the new epoch. A refusal before the signature is verified carries none. A heartbeat outside its validity on the coordinator's clock, issued more than 120 s ahead of it or expired more than 120 s before it, carries none either, and is refused for its time (400 `not_yet_valid` or `expired`) instead of the reason found first. The epoch is checked before the time, so without this a captured heartbeat of any age, refused as `stale_epoch`, would fetch the rosters for ever, and a node whose clock is out of step would be told `stale_epoch` with no rosters to catch up from, rather than learning of its clock. A heartbeat signed under a roster newer than the coordinator's is `roster_stale` (503), with none.
 
 **Staleness.** The coordinator acts on no work itself, so it refuses nothing on a stale roster ([permissions.md](../permissions.md#roster-staleness)). Each sweep it measures the age of its checkpoint and raises `roster_stale` once each time the age crosses 15 minutes or 24 hours, or when it holds a roster and no checkpoint for it.
 
@@ -274,7 +275,7 @@ A signed object is accepted once. Sending the same object again, or a copy with 
 | Object | A repeat |
 |---|---|
 | `job-spec` | Returns the existing job (HTTP 200 instead of 201). The same signer and unique id with different content is `conflicting_resubmission`. |
-| `job-cancel` | Returns the job, if it is cancelled or `cancel_requested` with a cancel already held. Cancelling an already cancelled job with a new object also returns it. A job `cancel_requested` only because its spec expired while held takes the new cancel ([Offers that lapse](#offers-that-lapse)). |
+| `job-cancel` | Returns the job, if it is cancelled or `cancel_requested`. Cancelling an already cancelled job with a new object also returns it. A `cancel_requested` job keeps the newest cancel: a new object issued later than the one it holds replaces it, and its node is relayed the new one from then on, so a cancel that expired before the node heard of it cannot block a later one; an object issued no later than the held one returns the job and changes nothing. A job `cancel_requested` only because its spec expired while held takes the new cancel ([Offers that lapse](#offers-that-lapse)). |
 | `job-claim` | Returns the same offer while it stands. |
 | `attempt-start` | Returns the job while the attempt is running. |
 | `attempt-result` | Returns the job, if it is the result already recorded. |

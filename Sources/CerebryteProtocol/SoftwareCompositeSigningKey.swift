@@ -3,7 +3,8 @@ import Foundation
 
 /// A composite signing key held in process memory, for hosts without a Secure Enclave.
 ///
-/// The only way to persist one is ``DevelopmentSigningKeyFile``, for the development signing key.
+/// The only ways to persist one are ``DevelopmentSigningKeyFile``, for the development signing key, and
+/// ``NodeKeyFile``, for a worker node's identity key.
 public struct SoftwareCompositeSigningKey: CompositeSigningKey {
   private typealias Scheme = MLDSA65ECDSAP256SHA512
 
@@ -21,7 +22,7 @@ public struct SoftwareCompositeSigningKey: CompositeSigningKey {
   }
 
   /// ML-DSA-65 integrity-checked representation (32-byte seed and SHA3-256 of the public key, 64 bytes)
-  /// followed by the 32-byte P-256 scalar. Internal: only ``DevelopmentSigningKeyFile`` writes it out.
+  /// followed by the 32-byte P-256 scalar. Internal: only the key files write it out.
   static let privateKeyRepresentationCount = 96
 
   init(privateKeyRepresentation bytes: Data) throws(CompositeSignatureError) {

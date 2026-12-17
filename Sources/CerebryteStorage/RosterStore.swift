@@ -435,6 +435,11 @@ public struct RosterStore: Sendable {
     }
   }
 
+  /// A read on the store's database, outside any transaction.
+  func read<T: Sendable>(_ body: (Connection) throws -> T) throws -> T {
+    try database.withConnection { connection in try body(connection) }
+  }
+
   /// Work in one transaction; a refusal passes through, anything else is the store's.
   private func write<T: Sendable>(_ body: (Connection) throws -> T) throws(RosterStoreError) -> T {
     do {

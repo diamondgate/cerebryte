@@ -193,6 +193,9 @@ paths:
         Takes a `job-cancel` signed by the job's submitter. A queued or offered job
         is cancelled at once; a running job moves to `cancel_requested` and the
         signed cancel is relayed to its worker, which verifies it and stops.
+        A `cancel_requested` job keeps the newest cancel: one issued later than
+        the cancel it holds replaces it and is relayed instead, so a cancel
+        that expired before the worker heard of it cannot block a later one.
         Cancelling a running side-effects job leaves it `outcome_unknown`. A
         cancel checked under a roster replaced before it was applied is refused
         unrecorded with 409 `roster_changed`; send it again.
@@ -341,11 +344,17 @@ paths:
         coordinator's current roster version, so a node still behind after
         applying them heartbeats again at once; and the newest checkpoint
         naming the current roster, when one is held. A node with no roster
-        signs under version 0 and receives the chain from version 1. A
-        heartbeat refused after its signatures verified (`signer_not_active`,
-        `signer_expired`, a denied permission, `stale_heartbeat`, `replayed`,
-        `roster_changed`) carries the same in its `Problem`, so a suspended node
-        learns of its suspension; no other refusal carries them. A heartbeat
+        signs under version 0 and epoch 0, and receives the chain from version
+        1. A heartbeat refused after its signatures verified
+        (`signer_not_active`, `signer_expired`, a denied permission,
+        `stale_epoch`, `stale_heartbeat`, `replayed`, `roster_changed`) carries
+        the same in its `Problem`, so a suspended node learns of its suspension
+        and a node behind an epoch rise catches up, then signs again under the
+        new epoch; no other refusal carries them. A heartbeat outside its
+        validity on the coordinator's clock (issued more than 120 s ahead, or
+        expired more than 120 s ago) carries none, and is refused 400
+        `not_yet_valid` or `expired` instead of the reason found first, so a
+        node whose clock is out of step learns of it. A heartbeat
         checked under a roster replaced before it was applied is refused with
         409 `roster_changed`, changing nothing: apply the rosters it carries,
         then send it again.

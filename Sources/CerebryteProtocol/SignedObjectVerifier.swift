@@ -431,6 +431,16 @@ public func wholeSeconds(_ date: Date) -> Int64 {
   return Int64(seconds)
 }
 
+extension SignedObjectHeader {
+  /// Why the object is outside its validity at `now`, widened by the clock tolerance on either side, as checks at
+  /// receipt refuse it: `notYetValid` or `expired`. Nil within it.
+  public func validityRejection(at now: Int64) -> SignedObjectRejection? {
+    guard issuedAt <= plusTolerance(now) else { return .notYetValid }
+    guard now <= plusTolerance(expiresAt) else { return .expired }
+    return nil
+  }
+}
+
 /// Adds the clock tolerance, saturating instead of overflowing.
 private func plusTolerance(_ seconds: Int64) -> Int64 {
   let (sum, overflow) = seconds.addingReportingOverflow(SignedObjectVerifier.clockTolerance)

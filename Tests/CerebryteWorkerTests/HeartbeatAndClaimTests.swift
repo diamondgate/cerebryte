@@ -1,0 +1,283 @@
+import CerebryteJobs
+import CerebryteProtocol
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteWorker
+
+/// A worker with no roster signs under version 0 and epoch 0; the refusal carries the chain, and the worker signs
+/// again at once under what it adopted.
+@Test(.timeLimit(.minutes(1))) func aWorkerWithNoRosterCatchesUpFromAStaleEpochRefusal() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  let round = Task { try await engine.heartbeat() }
+  let first = try await setup.transport.next()
+  #expect(try first.object.header.rosterVersion == 0)
+  #expect(try first.object.header.epoch == 0)
+  first.answer(.refused(CoordinatorProblem(status: 403, reason: "stale_epoch", rosters: try setup.chain())))
+  let second = try await setup.transport.next()
+  #expect(try second.object.header.rosterVersion == 1)
+  #expect(try second.object.header.epoch == 1)
+  second.answer(.heartbeat(try setup.reply()))
+  try await value(of: round)
+  #expect(await engine.heldRosterVersion == 1)
+}
+
+/// A reply that leaves the worker behind the coordinator's roster is followed at once by another heartbeat.
+@Test(.timeLimit(.minutes(1))) func aWorkerBehindAfterAReplyHeartbeatsAgainAtOnce() async throws {
+  let setup = try EngineSetup()
+  let second = try setup.fleet.successor(of: setup.fleet.roster) { $0.identities[0].labels = ["second"] }
+  let engine = try setup.engine()
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.next().answer(
+    .heartbeat(
+      try setup.reply(
+        rosters: DeliveredRosters(rosters: [setup.fleet.roster.encoded], rosterVersion: 2, checkpoint: nil))))
+  let again = try await setup.transport.next()
+  #expect(try again.object.header.rosterVersion == 1)
+  again.answer(
+    .heartbeat(
+      try setup.reply(
+        rosters: DeliveredRosters(
+          rosters: [second.encoded], rosterVersion: 2, checkpoint: try setup.fleet.checkpoint(of: second)))))
+  try await value(of: round)
+  #expect(await engine.heldRosterVersion == 2)
+  #expect(setup.transport.sent == 2)
+}
+
+/// A lost reply may mean the coordinator took the heartbeat, so the same bytes would be refused as a replay: each
+/// retry is a fresh heartbeat, after a back-off that honours `Retry-After`.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatWithNoAnswerIsSignedAfreshAfterABackOff() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  let round = Task { try await engine.heartbeat() }
+  let first = try await setup.transport.next()
+  first.answer(.unreachable)
+  try await setup.advanceSleeper(by: .milliseconds(500))
+  let second = try await setup.transport.next()
+  #expect(second.request.object != first.request.object)
+  second.answer(.refused(CoordinatorProblem(status: 503, reason: "store_unavailable", retryAfterSeconds: 7)))
+  try await eventually { setup.clock.sleeperCount == 1 }
+  setup.clock.advance(by: .milliseconds(6_900))
+  #expect(!setup.transport.hasPending)
+  try await setup.advanceSleeper(by: .milliseconds(100))
+  let third = try await setup.transport.next()
+  #expect(third.request.object != second.request.object)
+  third.answer(.heartbeat(try setup.reply()))
+  try await value(of: round)
+}
+
+/// `roster_changed`: apply the rosters it carries, then send the same bytes again; counted and logged, not raised.
+@Test(.timeLimit(.minutes(1))) func rosterChangedResendsTheSameHeartbeatAfterApplyingItsRosters() async throws
+{
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  let round = Task { try await engine.heartbeat() }
+  let first = try await setup.transport.next()
+  first.answer(
+    .refused(CoordinatorProblem(status: 409, reason: "roster_changed", rosters: try setup.chain())))
+  try await eventually { setup.clock.sleeperCount == 1 }
+  #expect(await engine.heldRosterVersion == 1)
+  try await setup.advanceSleeper(by: .milliseconds(500))
+  let again = try await setup.transport.next()
+  #expect(again.request.object == first.request.object)
+  again.answer(.heartbeat(try setup.reply()))
+  try await value(of: round)
+  #expect(await engine.resent == [ResendLabels(objectType: .heartbeat, reason: "roster_changed"): 1])
+  #expect(
+    setup.log.entries("request_resent_roster_changed").map { $0.metadata["object_type"] } == ["heartbeat"])
+  #expect(setup.alerts.all.isEmpty)
+}
+
+/// A definitive refusal ends the round; with no new roster nothing is sent again.
+@Test(.timeLimit(.minutes(1))) func aDefinitiveHeartbeatRefusalEndsTheRound() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.next().answer(.refused(CoordinatorProblem(status: 401, reason: "unknown_signer")))
+  try await value(of: round)
+  #expect(setup.transport.sent == 1)
+  #expect(setup.log.entries("heartbeat_refused").map { $0.metadata["reason"] } == ["unknown_signer"])
+}
+
+/// The heartbeat reports the detected capacity and lists the attempts asked to start, started, or ended with the
+/// result unanswered.
+@Test(.timeLimit(.minutes(1))) func theHeartbeatReportsCapacityAndListsLiveAttempts() async throws {
+  let setup = try EngineSetup()
+  try setup.database.withConnection { connection throws in
+    for (number, phase) in [(1, AttemptPhase.admitted), (2, .startRequested), (3, .startRequested)] {
+      #expect(try connection.insertAttempt(sampleAttempt(number: Int64(number), jobID: "\(number)".jobID)))
+      if phase == .startRequested {
+        let reference = AttemptReference(jobID: "\(number)".jobID, attempt: Int64(number))
+        #expect(try connection.move(reference, from: .admitted, to: .startRequested, at: Fleet.start))
+      }
+    }
+    let refusing = AttemptReference(jobID: "3".jobID, attempt: 3)
+    #expect(try connection.move(refusing, from: .startRequested, to: .refusing, at: Fleet.start))
+  }
+  let engine = try setup.engine()
+  let round = Task { try await engine.heartbeat() }
+  let request = try await setup.transport.next()
+  let body = try request.body(HeartbeatBody.self)
+  #expect(body.capacity == setup.capacity)
+  #expect(body.running == [AttemptReference(jobID: "2".jobID, attempt: 2)])
+  #expect(try request.object.header.signer == .rosterKey(Fleet.mac))
+  #expect(try request.object.header.expiresAt - request.object.header.issuedAt == 120)
+  request.answer(.heartbeat(try setup.reply()))
+  try await value(of: round)
+}
+
+/// No claim before a heartbeat is answered, or while the roster does not let the node claim; a claim waits no
+/// longer than 25 s or the last reply's maximum.
+@Test(.timeLimit(.minutes(1))) func claimsWaitAsTheReplyAllowsAndOnlyWhenPermitted() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  #expect(try await engine.claim() == .notClaiming)
+
+  // A roster but no checkpoint: no claims.
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.next().answer(
+    .heartbeat(
+      try setup.reply(
+        rosters: DeliveredRosters(rosters: [setup.fleet.roster.encoded], rosterVersion: 1, checkpoint: nil))))
+  try await value(of: round)
+  #expect(try await engine.claim() == .notClaiming)
+
+  // The coordinator's maximum is held to 1...120 s by default, so a claim never asks for no wait at all.
+  for (maximum, wait) in [(Int64(10), Int64(10)), (60, 25), (0, 1), (-5, 1)] {
+    try await setup.heartbeatRound(engine, reply: try setup.reply(maximumClaimWaitSeconds: maximum))
+    let claim = Task { try await engine.claim() }
+    let request = try await setup.transport.next()
+    #expect(try request.body(ClaimBody.self).waitSeconds == wait)
+    #expect(try request.object.header.objectType == .jobClaim)
+    request.answer(.noOffer)
+    #expect(try await value(of: claim) == .noOffer)
+  }
+  #expect(setup.transport.sent == 9)
+}
+
+/// A claim is sent again unchanged after a failure while it is valid, so a lost answer gets the same offer; once
+/// expired it is signed afresh. A definitive refusal ends it.
+@Test(.timeLimit(.minutes(1))) func aClaimIsResentUnchangedWhileValid() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  let claim = Task { try await engine.claim() }
+  let first = try await setup.transport.next()
+  first.answer(.unreachable)
+  try await setup.advanceSleeper(by: .milliseconds(500))
+  let second = try await setup.transport.next()
+  #expect(second.request.object == first.request.object)
+  second.answer(.refused(CoordinatorProblem(status: 409, reason: "roster_changed")))
+  try await eventually { setup.clock.sleeperCount == 1 }
+  setup.fleet.clock.advance(by: 120)
+  try await setup.advanceSleeper(by: .seconds(1))
+  let third = try await setup.transport.next()
+  #expect(third.request.object != first.request.object)
+  #expect(try third.object.header.issuedAt == Fleet.start + 120)
+  third.answer(.refused(CoordinatorProblem(status: 403, reason: "permission_not_granted")))
+  #expect(try await value(of: claim) == .refused("permission_not_granted"))
+  #expect(await engine.resent == [ResendLabels(objectType: .jobClaim, reason: "roster_changed"): 1])
+}
+
+/// Heartbeats go every 15 s on the worker's own clock, whatever the wall clock does; a worker with nothing to
+/// claim yet tries again on the same cadence.
+@Test(.timeLimit(.minutes(1))) func theWorkerHeartbeatsEvery15Seconds() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  let running = Task { try? await engine.run() }
+  try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply(rosters: try setup.chain())))
+  // All three loops wait: the heartbeat for its next turn, the claim for a heartbeat to have been answered, the
+  // watch for its next turn.
+  try await eventually { setup.clock.sleeperCount == 3 }
+  setup.fleet.clock.advance(by: 3600)
+  setup.clock.advance(by: .milliseconds(14_999))
+  #expect(!setup.transport.hasPending)
+  setup.clock.advance(by: .milliseconds(1))
+  let second = try await setup.transport.nextHeartbeat()
+  #expect(try second.object.header.issuedAt == Fleet.start + 3600)
+  let claim = try await setup.transport.next()
+  #expect(try claim.object.header.objectType == .jobClaim)
+  running.cancel()
+  second.answer(.unreachable)
+  claim.answer(.unreachable)
+  try await value(of: Task { await running.value })
+}
+
+/// The worker's state, a coordinator answered by hand, and clocks moved by hand.
+struct EngineSetup {
+  let fleet: Fleet
+  let database: Database
+  let transport = ScriptedTransport()
+  let clock = ManualSleepClock()
+  let log = CapturedLog()
+  let alerts = CapturedAlerts()
+  let capacity = Capacity(memoryBytes: 8 << 30, cpuMillis: 4000, gpus: 1, macosVMSlots: 0)
+  /// Nil for the built-in executor on the test's sleep clock.
+  let executor: (any TaskExecutor)?
+  let alertThresholds: WorkerAlertThresholds
+  let limits: WorkerLimits
+
+  init(
+    _ fleet: Fleet? = nil, database: Database? = nil, executor: (any TaskExecutor)? = nil,
+    alertThresholds: WorkerAlertThresholds = .standard, limits: WorkerLimits = .standard
+  ) throws {
+    self.fleet = try fleet ?? Fleet()
+    self.database = try database ?? inMemoryWorkerDatabase()
+    self.executor = executor
+    self.alertThresholds = alertThresholds
+    self.limits = limits
+  }
+
+  func engine() throws -> WorkerEngine {
+    try WorkerEngine(
+      WorkerEnvironment(
+        identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, capacity: capacity,
+        transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), wallClock: fleet.clock,
+        clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,
+        logger: log.logger,
+        random: { 0.5 }))
+  }
+
+  /// The genesis roster and a checkpoint of it.
+  func chain() throws -> DeliveredRosters {
+    DeliveredRosters(
+      rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: try fleet.checkpoint(of: fleet.roster))
+  }
+
+  func reply(
+    attempts: [AttemptAnswer] = [], maximumClaimWaitSeconds: Int64 = 25, rosters: DeliveredRosters? = nil
+  ) throws -> HeartbeatReply {
+    HeartbeatReply(
+      attempts: attempts, maximumClaimWaitSeconds: maximumClaimWaitSeconds,
+      rosters: try rosters
+        ?? DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: fleet.checkpoint(of: fleet.roster)))
+  }
+
+  /// Runs one heartbeat round answered with `reply`.
+  func heartbeatRound(_ engine: WorkerEngine, reply: HeartbeatReply) async throws {
+    let round = Task { try await engine.heartbeat() }
+    try await transport.nextHeartbeat().answer(.heartbeat(reply))
+    try await value(of: round)
+  }
+
+  /// Moves the sleep clock once a task sleeps on it.
+  func advanceSleeper(by duration: Duration) async throws {
+    try await eventually { clock.sleeperCount > 0 }
+    clock.advance(by: duration)
+  }
+}
+
+extension WorkerEngine {
+  var heldRosterVersion: UInt64? { heldRoster?.head.rosterVersion }
+}
+
+extension String {
+  /// A job id made from this label: its bytes in hex, padded to 32 bytes.
+  var jobID: String {
+    let hex = utf8.map { String(format: "%02x", $0) }.joined()
+    return String(repeating: "0", count: max(0, 64 - hex.count)) + hex
+  }
+}
