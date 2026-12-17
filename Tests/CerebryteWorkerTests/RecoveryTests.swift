@@ -33,24 +33,69 @@ import Testing
 }
 
 /// An attempt told started whose run never began runs after a restart (Q17), side effects included: the
-/// recorded phase proves it never ran.
-@Test(.timeLimit(.minutes(1))) func anAttemptToldStartedRunsAfterARestart() async throws {
+/// recorded phase proves it never ran. It is listed first, and runs only once the reply says it is still the
+/// node's, with no stop for it.
+@Test(.timeLimit(.minutes(1))) func anAttemptToldStartedRunsAfterARestartOnceConfirmed() async throws {
   let executor = CountingExecutor()
   let setup = try EngineSetup(executor: executor)
-  let first = try await setup.readyEngine()
-  let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec(runSeconds: 5, retrySafety: .sideEffects))
-  #expect(try await first.admit(offer) == .admitted)
-  try setup.database.withConnection { connection throws in
-    #expect(try connection.move(offer.reference, from: .admitted, to: .startRequested, at: Fleet.start))
-    #expect(try connection.move(offer.reference, from: .startRequested, to: .toldStarted, at: Fleet.start))
-  }
-  await first.shutdown()
+  let offer = try await setup.toldStartedBeforeRestart()
 
   let restarted = try setup.engine()
   let running = Task { await restarted.run() }
+  let first = try await setup.transport.nextHeartbeat()
+  #expect(try first.body(HeartbeatBody.self).running == [offer.reference])
+  first.answer(.heartbeat(try setup.reply()))
+  try await setup.advanceHeartbeat()
+  #expect(executor.runs == 0)
+  #expect(try setup.attempt(offer.reference)?.phase == .toldStarted)
+  try await setup.transport.nextHeartbeat().answer(
+    .heartbeat(try setup.reply(attempts: [AttemptAnswer(reference: offer.reference, status: .started)])))
   try await eventually { executor.runs == 1 }
   #expect(try setup.attempt(offer.reference)?.phase == .executing)
   running.cancel()
+  _ = await running.value
+}
+
+/// An attempt told started is never run after a restart when the reply stops it.
+@Test(.timeLimit(.minutes(1))) func anAttemptToldStartedAndStoppedIsNotRunAfterARestart() async throws {
+  let executor = CountingExecutor()
+  let setup = try EngineSetup(executor: executor)
+  let offer = try await setup.toldStartedBeforeRestart()
+
+  let restarted = try setup.engine()
+  let running = Task { await restarted.run() }
+  try await setup.transport.nextHeartbeat().answer(
+    .heartbeat(
+      try setup.reply(attempts: [
+        AttemptAnswer(reference: offer.reference, status: .stop(.superseded, cancel: nil))
+      ])))
+  try await eventually { try setup.attempt(offer.reference)?.phase == .fenced }
+  #expect(executor.runs == 0)
+  running.cancel()
+  _ = await running.value
+}
+
+/// A cancel obeyed before the restart stays obeyed: the attempt reports `cancelled`, and is not run.
+@Test(.timeLimit(.minutes(1)), arguments: [AttemptPhase.toldStarted, .executing])
+func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
+  let executor = CountingExecutor()
+  let setup = try EngineSetup(executor: executor)
+  let offer = try await setup.toldStartedBeforeRestart()
+  try setup.database.withConnection { connection throws in
+    if phase == .executing {
+      #expect(try connection.move(offer.reference, from: .toldStarted, to: .executing, at: Fleet.start))
+    }
+    try connection.keepCancel(Data(repeating: 7, count: 32), for: offer.reference)
+  }
+
+  let restarted = try setup.engine()
+  let running = Task { await restarted.run() }
+  let result = try await setup.transport.next { if case .result = $0 { return true } else { return false } }
+  let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
+  #expect(body.outcome == .cancelled)
+  #expect(executor.runs == 0)
+  running.cancel()
+  result.answer(.unreachable)
   _ = await running.value
 }
 
@@ -96,6 +141,27 @@ import Testing
   try await eventually { try setup.database.withConnection { try $0.pendingResults() }.isEmpty }
   running.cancel()
   _ = await running.value
+}
+
+extension EngineSetup {
+  /// A side-effects attempt told started whose run never began, left by a worker that stopped.
+  func toldStartedBeforeRestart() async throws -> Offer {
+    let first = try await readyEngine()
+    let offer = try fleet.offer(try fleet.diagnosticSpec(runSeconds: 5, retrySafety: .sideEffects))
+    #expect(try await first.admit(offer) == .admitted)
+    try database.withConnection { connection throws in
+      #expect(try connection.move(offer.reference, from: .admitted, to: .startRequested, at: Fleet.start))
+      #expect(try connection.move(offer.reference, from: .startRequested, to: .toldStarted, at: Fleet.start))
+    }
+    await first.shutdown()
+    return offer
+  }
+
+  /// Moves the sleep clock a heartbeat interval once the running engine's loops all wait.
+  func advanceHeartbeat() async throws {
+    try await eventually { clock.sleeperCount == 3 }
+    clock.advance(by: .seconds(JobObjects.heartbeatInterval))
+  }
 }
 
 /// Counts the runs it starts, each a diagnostic run on a clock no test moves.

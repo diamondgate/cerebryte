@@ -35,6 +35,8 @@ extension WorkerEngine {
         {
           begin(reference)
         }
+      case (.started, .toldStarted):
+        if awaitingConfirmation.remove(reference) != nil { begin(reference) }
       case (.withdrawn, .startRequested):
         _ = try transition(reference, from: .startRequested, to: .dropped, (.dropped, "withdrawn"))
       case (.stop(let reason, _), .startRequested):

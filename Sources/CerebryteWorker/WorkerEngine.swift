@@ -58,6 +58,8 @@ public actor WorkerEngine {
   var executions: [AttemptReference: Task<Void, Never>] = [:]
   /// Why a run in this process is being stopped.
   var stopRequests: [AttemptReference: StopRequest] = [:]
+  /// Attempts told started before a restart, never run, that run once a heartbeat reply confirms them.
+  var awaitingConfirmation: Set<AttemptReference> = []
   /// Cancels not obeyed that were already raised.
   var refusedCancels: Set<CancelKey> = []
   var deliveryTask: Task<Void, Never>?
@@ -118,18 +120,22 @@ public actor WorkerEngine {
   }
 
   /// Settles what the worker's last process left (docs/spec/worker.md, "Restart"): an attempt never asked to start
-  /// is dropped, one asked to start waits for the next heartbeat's reply, one told started that never began runs
-  /// (Q17), and one that began executing may have run in part, so it is reported as an infrastructure failure and
-  /// never run again. Results not yet answered are delivered.
+  /// is dropped, and one asked to start waits for the next heartbeat's reply. One told started that never began
+  /// runs (Q17), but only once a reply says it is still the node's with no stop for it, since it may have been
+  /// stopped or reassigned meanwhile. One that began executing may have run in part, so it is reported as an
+  /// infrastructure failure and never run again. A cancel obeyed before the restart stays obeyed: its attempt
+  /// reports `cancelled`. Results not yet answered are delivered.
   func recover() throws {
     for attempt in try environment.database.withConnection({ try $0.liveAttempts() })
     where executions[attempt.reference] == nil {
-      switch attempt.phase {
-      case .admitted:
+      switch (attempt.phase, attempt.cancelHash) {
+      case (.admitted, _):
         _ = try transition(attempt.reference, from: .admitted, to: .dropped, (.dropped, "worker_restarted"))
-      case .toldStarted:
-        begin(attempt.reference)
-      case .executing:
+      case (.toldStarted, .some), (.executing, .some):
+        try finish(attempt.reference, from: attempt.phase, .cancelled, exitCode: nil, reason: nil)
+      case (.toldStarted, .none):
+        awaitingConfirmation.insert(attempt.reference)
+      case (.executing, .none):
         try finish(attempt.reference, .infrastructureFailure, exitCode: nil, reason: "worker_restarted")
       default:
         break
