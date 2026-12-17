@@ -138,6 +138,8 @@ struct AuthzGuardTests {
       #expect(op.authz?["scopes"] as? [String] == [], "\(op.id) names scopes")
       #expect(op.authz?["condition"] as? String == "none", "\(op.id) names a condition")
       #expect(op.method == "put", "\(op.id) is not a PUT")
+      // Workers verify rosters themselves, on the heartbeat-reply path, not through these operations.
+      #expect(op.authz?["verifiers"] as? [String] == ["coordinator"], "\(op.id) lists other verifiers")
     }
   }
 

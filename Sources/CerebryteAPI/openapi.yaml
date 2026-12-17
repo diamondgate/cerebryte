@@ -422,12 +422,14 @@ paths:
         bytes again answer the state as it is; any other copy is checked like a
         new object. A roster whose header names a roster version the
         coordinator does not hold yet is 503 `roster_stale`: publish the
-        versions before it first.
+        versions before it first. Only the coordinator verifies a roster
+        through this operation; workers verify each roster themselves when it
+        reaches them in a heartbeat reply.
       x-cerebryte-authz:
         permission: roster-signers
         scopes: []
         condition: none
-        verifiers: [coordinator, worker]
+        verifiers: [coordinator]
         transport: any
         audit: log
         enforced: full
@@ -455,11 +457,13 @@ paths:
         epoch; one naming a roster not yet published is 503 `roster_stale`.
         The coordinator keeps the newest checkpoint and sends it with every
         heartbeat reply; how current a node's roster is, is measured from it.
+        Only the coordinator verifies a checkpoint through this operation;
+        workers verify it themselves when it reaches them in a heartbeat reply.
       x-cerebryte-authz:
         permission: roster-signers
         scopes: []
         condition: none
-        verifiers: [coordinator, worker]
+        verifiers: [coordinator]
         transport: any
         audit: log
         enforced: full

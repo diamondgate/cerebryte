@@ -112,7 +112,7 @@ Permissions in the registry so far:
 | Permission | Operations | Verified by |
 |---|---|---|
 | `public` | health | |
-| `roster-signers` | publish a roster or a roster checkpoint: authorised by the object's own signers, not a grant ([roster.md](spec/roster.md#checkpoints)) | coordinator, worker |
+| `roster-signers` | publish a roster or a roster checkpoint: authorised by the object's own signers, not a grant ([roster.md](spec/roster.md#checkpoints)); workers verify each roster and checkpoint themselves when a heartbeat reply brings it | coordinator |
 | `jobs.submit` | submit a job | worker, vault |
 | `jobs.status.read` | read and list one's own jobs | coordinator |
 | `jobs.cancel` | cancel one's own job | coordinator, worker |
