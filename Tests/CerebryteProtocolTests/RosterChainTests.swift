@@ -200,3 +200,74 @@ private struct RosterChainLink {
       highestEpochSeen: current.document.epoch)
   }
 }
+
+// MARK: - Re-verifying a stored chain
+
+/// Versions 1 to 3 accepted by `chain`'s verifier, as a node stores them.
+private func storedChain(_ chain: Chain) throws -> [VerifiedRoster] {
+  var rosters: [VerifiedRoster] = []
+  for _ in 0..<3 {
+    let current = rosters.last
+    let document = try current.map { try chain.fleet.update(of: $0) } ?? chain.fleet.genesis()
+    rosters.append(
+      try chain.accept(try chain.signed(document, after: current, issuedAt: Fixture.now), after: current))
+  }
+  return rosters
+}
+
+private func reverified(_ stored: [Data], by verifier: RosterVerifier) throws -> VerifiedRoster? {
+  var current: VerifiedRoster?
+  for encoded in stored { current = try verifier.reverify(encoded, current: current) }
+  return current
+}
+
+@Test(.timeLimit(.minutes(1))) func aStoredChainReverifiesThirtyDaysLaterThoughItsReplayRecordsAreHeld()
+  throws
+{
+  let store = InMemoryReplayStore()
+  let fleet = try RosterFixture()
+  let verifier = try fleet.developmentVerifier(replayStore: store)
+  var stored: [Data] = []
+  var current: VerifiedRoster?
+  for _ in 0..<3 {
+    let document = try current.map { try fleet.update(of: $0) } ?? fleet.genesis()
+    let encoded = try fleet.signedByDevelopmentKey(document, rosterVersion: current?.rosterVersion ?? 0)
+    current = try verifier.verify(encoded, current: current, highestEpochSeen: current?.document.epoch ?? 0)
+    stored.append(encoded)
+  }
+  #expect(store.count == 3)
+  let head = try reverified(stored, by: verifier)
+  #expect(head?.contentHash == current?.contentHash)
+  fleet.clock.set(TimeInterval(Fixture.now + 30 * 86_400))
+  #expect(try reverified(stored, by: verifier)?.document.version == 3)
+  #expect(store.count == 3)
+}
+
+@Test(.timeLimit(.minutes(1))) func aStoredChainReverifiesWithTheClockSteppedBack() throws {
+  let chain = try Chain()
+  let stored = try storedChain(chain).map(\.encoded)
+  chain.clock.set(TimeInterval(Fixture.now - 600))
+  #expect(try reverified(stored, by: chain.verifier)?.document.version == 3)
+}
+
+@Test(.timeLimit(.minutes(1))) func aStoredChainIsReverifiedAgainstTheConfiguredTrust() throws {
+  let chain = try Chain()
+  let stored = try storedChain(chain).map(\.encoded)
+  let otherFleet = try RosterFixture()
+  #expect(throws: RosterRejection.object(.invalidSignature)) {
+    try reverified(stored, by: try otherFleet.productionVerifier())
+  }
+  #expect(throws: RosterRejection.object(.unknownSigner)) {
+    try reverified(stored, by: try otherFleet.developmentVerifier())
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aTamperedStoredRosterIsRefused() throws {
+  let chain = try Chain()
+  var stored = try storedChain(chain).map(\.encoded)
+  let parsed = try SignedObject(parsing: stored[1])
+  // Length, protected header, body digest, length and salt come before the body.
+  let bodyStart = 4 + parsed.encodedHeader.count + 32 + 4 + parsed.salt.count
+  stored[1] = flipping(stored[1], at: bodyStart + 10)
+  #expect(throws: RosterRejection.object(.bodyDigestMismatch)) { try reverified(stored, by: chain.verifier) }
+}

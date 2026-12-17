@@ -161,6 +161,8 @@ enum ReplayExpectation {
   case notRecorded
   /// Recorded: a repeat.
   case recorded
+  /// Not asked: a stored object re-verified on load, which the store holds or has let lapse.
+  case notConsulted
 }
 
 /// Which of an object's times are compared with the clock (docs/spec/signed-object.md, "Rosters").
@@ -170,6 +172,9 @@ enum TimeRule {
   /// A roster, accepted for its place in the chain rather than its age: issued-at against now, no expiry, and
   /// each signer's expiry against the object's issued-at.
   case rosterChain
+  /// A stored object re-verified on load: neither issued-at nor expiry against now (it passed both when
+  /// accepted, and a clock stepped back must not refuse it), and each signer's expiry against its issued-at.
+  case stored
 }
 
 /// Identifies one verifier (and its copies), so a checked object cannot be committed to another verifier's
@@ -232,8 +237,9 @@ public struct SignedObjectVerifier: Sendable {
   /// - Parameter presenceMayBeAnotherSigner: true only for roster verification, which then requires the
   ///   presence signer to be a console itself.
   /// - Parameter replay: ``ReplayExpectation/recorded`` only for
-  ///   ``checkRepeat(_:expecting:signers:highestEpochSeen:)``.
-  /// - Parameter time: ``TimeRule/rosterChain`` only for roster verification.
+  ///   ``checkRepeat(_:expecting:signers:highestEpochSeen:)``; ``ReplayExpectation/notConsulted`` only with
+  ///   ``TimeRule/stored``.
+  /// - Parameter time: anything but ``TimeRule/atReceipt`` only for rosters and stored objects of this module.
   func check(
     _ encoded: Data, expecting objectType: ObjectType, signers: some SignerDirectory,
     highestEpochSeen: UInt64,
@@ -277,7 +283,9 @@ public struct SignedObjectVerifier: Sendable {
     guard !overflow, lifetime <= policy.maximumLifetime(for: header.objectType) else {
       throw .lifetimeTooLong
     }
-    guard header.issuedAt <= plusTolerance(now) else { throw .notYetValid }
+    if time != .stored {
+      guard header.issuedAt <= plusTolerance(now) else { throw .notYetValid }
+    }
     if time == .atReceipt {
       guard now <= plusTolerance(header.expiresAt) else { throw .expired }
     }
@@ -290,6 +298,7 @@ public struct SignedObjectVerifier: Sendable {
       guard try replayStoreCall({ try replayStore.contains(replayKey, at: checkedAt) }) else {
         throw .notRecorded
       }
+    case .notConsulted: break
     }
 
     // Step 3.

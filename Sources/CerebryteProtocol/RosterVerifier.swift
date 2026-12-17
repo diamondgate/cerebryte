@@ -252,7 +252,8 @@ public struct RosterVerifier: Sendable {
   public func check(
     _ encoded: Data, current: VerifiedRoster?, highestEpochSeen: UInt64
   ) throws(RosterRejection) -> CheckedRoster {
-    try check(encoded, current: current, highestEpochSeen: highestEpochSeen, time: .rosterChain)
+    try check(
+      encoded, current: current, highestEpochSeen: highestEpochSeen, replay: .notRecorded, time: .rosterChain)
   }
 
   /// Records a checked roster against replay through `insert`, inside the caller's transaction, so the record
@@ -270,8 +271,19 @@ public struct RosterVerifier: Sendable {
     return checked.pending
   }
 
+  /// Verifies a stored roster again, as the successor of `current`, when a node loads its chain: every check
+  /// except the replay store and the times against the clock (docs/spec/roster.md, "Persistence and
+  /// re-verification"). Package-internal, since it records nothing and asks no replay store.
+  package func reverify(_ stored: Data, current: VerifiedRoster?) throws(RosterRejection) -> VerifiedRoster {
+    try check(
+      stored, current: current, highestEpochSeen: current?.document.epoch ?? 0, replay: .notConsulted,
+      time: .stored
+    ).pending
+  }
+
   private func check(
-    _ encoded: Data, current: VerifiedRoster?, highestEpochSeen: UInt64, time: TimeRule
+    _ encoded: Data, current: VerifiedRoster?, highestEpochSeen: UInt64, replay: ReplayExpectation,
+    time: TimeRule
   ) throws(RosterRejection) -> CheckedRoster {
     if let current, current.acceptedUnderDevelopmentKey != isDevelopment { throw .trustModeMismatch }
     let directory = try signerDirectory(current: current)
@@ -285,7 +297,7 @@ public struct RosterVerifier: Sendable {
     do {
       checked = try verifier.check(
         encoded, expecting: .roster, signers: directory, highestEpochSeen: highestEpochSeen,
-        presenceMayBeAnotherSigner: true, time: time)
+        presenceMayBeAnotherSigner: true, replay: replay, time: time)
     } catch {
       throw .object(error)
     }
