@@ -1050,14 +1050,14 @@ public actor JobQueue {
   }
 
   /// Whether `header` names signers who may sign a roster under `roster`: one of its vault nodes with one of
-  /// its consoles, or the development key alone under development trust. Their signatures are already verified.
+  /// its consoles under production trust, or the development key alone under development trust. Their signatures are already verified.
   private static func isSignedByRosterSigners(_ header: SignedObjectHeader, of roster: VerifiedRoster) -> Bool
   {
     switch (header.signer, header.presenceSigner) {
     case (.developmentKey, nil):
       return roster.acceptedUnderDevelopmentKey
     case (.rosterKey(let vaultNode), .rosterKey(let console)?):
-      return roster.document.vaultNodes.contains(vaultNode)
+      return !roster.acceptedUnderDevelopmentKey && roster.document.vaultNodes.contains(vaultNode)
         && roster.document.identities.contains { $0.id == console && $0.kind == .console }
     default:
       return false
@@ -1134,7 +1134,9 @@ public actor JobQueue {
     guard rejection == .rosterMismatch || rejection == .object(.replayed) else { return nil }
     switch header.signer {
     case .developmentKey where head.acceptedUnderDevelopmentKey: break
-    case .rosterKey(let vaultNode) where head.document.vaultNodes.contains(vaultNode): break
+    case .rosterKey(let vaultNode)
+    where !head.acceptedUnderDevelopmentKey && head.document.vaultNodes.contains(vaultNode):
+      break
     default: return nil
     }
     guard

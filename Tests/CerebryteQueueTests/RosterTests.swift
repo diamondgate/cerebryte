@@ -449,6 +449,36 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
     ])
 }
 
+/// Under development trust only the development key signs rosters: a vault node and console of the roster
+/// raise no fork.
+@Test(.timeLimit(.minutes(1))) func underDevelopmentTrustAVaultNodeShowsNoFork() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let now = harness.fleet.clock.unixSeconds
+  let header = SignedObjectHeader(
+    protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .roster, fleetID: Fleet.fleetID,
+    uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: now, expiresAt: now + 3600, epoch: 1,
+    rosterVersion: 1,
+    signer: .rosterKey(Fleet.vault), presenceSigner: .rosterKey(Fleet.console),
+    audience: RosterVerifier.audience)
+  let byVault = try SignedObject.sign(
+    header: header, body: try SignedObject(parsing: other.encoded).body,
+    signers: [
+      .identity(.rosterKey(Fleet.vault), harness.fleet.key(Fleet.vault)),
+      .presence(.rosterKey(Fleet.console), harness.fleet.consolePresenceKey),
+    ]
+  ).encoded
+  await expectRejection(.rosterOutOfOrder(basedOn: 1, current: 2)) {
+    try await harness.queue.publishRoster(byVault)
+  }
+  #expect(
+    harness.alerts.all == [
+      .rosterRefused(reason: "not_based_on_current_roster", source: .publish, claimedVersion: 2)
+    ])
+}
+
 /// A checkpoint naming the held roster under another epoch is no copy of a genuine one: raised.
 @Test(.timeLimit(.minutes(1))) func aCheckpointUnderAnotherEpochIsNoCopy() async throws {
   let harness = try Harness(published: false)
