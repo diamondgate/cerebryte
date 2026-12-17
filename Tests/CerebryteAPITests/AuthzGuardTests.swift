@@ -215,6 +215,15 @@ struct AuthzGuardTests {
     }
   }
 
+  /// The coordinator verifies every operation but job submission, whose specs the workers and the vault verify.
+  /// The coordinator's grant enforcement tests take the others, so none may drop out of them unnoticed.
+  @Test(.timeLimit(.minutes(1))) func onlyJobSubmissionIsLeftToTheWorkers() {
+    let unverified = operations.filter { op in
+      (op.authz?["verifiers"] as? [String])?.contains("coordinator") != true
+    }
+    #expect(unverified.map(\.id) == ["submitJob"])
+  }
+
   @Test(.timeLimit(.minutes(1))) func stateChangingOperationsCarryOneSignedObject() {
     for op in operations where Self.stateChangingMethods.contains(op.method) {
       #expect(
