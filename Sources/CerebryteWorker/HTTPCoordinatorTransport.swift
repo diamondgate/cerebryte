@@ -1,0 +1,141 @@
+import CerebryteAPI
+import CerebryteJobs
+import Foundation
+import Logging
+import OpenAPIRuntime
+
+/// The coordinator's control API, through the client generated from its OpenAPI description, over a loopback
+/// address. Sends each request once: anything but an answer the API defines is ``CoordinatorAnswer/unreachable``,
+/// and the engine decides what to send again.
+public struct HTTPCoordinatorTransport: CoordinatorTransport {
+  private let client: Client
+  private let logger: Logger
+
+  public init(address: CoordinatorAddress, logger: Logger = Logger(label: "cerebryte-worker")) {
+    self.init(address: address, configuration: .ephemeral, logger: logger)
+  }
+
+  init(
+    address: CoordinatorAddress, configuration: URLSessionConfiguration,
+    logger: Logger = Logger(label: "cerebryte-worker")
+  ) {
+    client = Client(
+      serverURL: address.url, transport: URLSessionClientTransport(configuration: configuration))
+    self.logger = logger
+  }
+
+  public func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer {
+    do {
+      return try await answer(request)
+    } catch {
+      logger.debug("coordinator_unanswered", metadata: ["error": "\(error)"])
+      return .unreachable
+    }
+  }
+
+  private func answer(_ request: CoordinatorRequest) async throws -> CoordinatorAnswer {
+    let body = Components.RequestBodies.SignedObject
+      .application_vnd_period_cerebryte_period_signed_hyphen_object(HTTPBody(request.object))
+    switch request {
+    case .heartbeat:
+      switch try await client.reportHeartbeat(body: body) {
+      case .ok(let ok): return .heartbeat(try HeartbeatReply(try ok.body.json))
+      case .default(let status, let problem): return try Self.refused(status, problem)
+      }
+    case .claim:
+      switch try await client.claimJob(body: body) {
+      case .ok(let ok): return .offer(Offer(try ok.body.json))
+      case .noContent: return .noOffer
+      case .default(let status, let problem): return try Self.refused(status, problem)
+      }
+    case .start(_, let reference):
+      switch try await client.startAttempt(path: .init(reference), body: body) {
+      case .ok: return .accepted
+      case .default(let status, let problem): return try Self.refused(status, problem)
+      }
+    case .result(_, let reference):
+      switch try await client.reportAttemptResult(path: .init(reference), body: body) {
+      case .ok: return .accepted
+      case .default(let status, let problem): return try Self.refused(status, problem)
+      }
+    }
+  }
+
+  /// A refusal, as a `Problem` with an error status; any other status the API does not define.
+  private static func refused(_ status: Int, _ response: Components.Responses.Problem) throws
+    -> CoordinatorAnswer
+  {
+    guard status >= 400 else { throw MalformedReply.undefinedStatus(status) }
+    let problem = try response.body.json
+    var rosters: DeliveredRosters?
+    if let delivered = problem.rosters, let version = problem.roster_version {
+      rosters = DeliveredRosters(
+        rosters: delivered.map { Data($0.data) }, rosterVersion: try rosterVersion(version),
+        checkpoint: problem.roster_checkpoint.map { Data($0.data) })
+    }
+    return .refused(
+      CoordinatorProblem(
+        status: status, reason: problem.reason, retryAfterSeconds: response.headers.Retry_hyphen_After,
+        rosters: rosters))
+  }
+
+  static func rosterVersion(_ version: Int64) throws -> UInt64 {
+    guard let version = UInt64(exactly: version) else { throw MalformedReply.negativeRosterVersion }
+    return version
+  }
+}
+
+/// A reply the API defines in shape that says nothing the worker can act on.
+enum MalformedReply: Error {
+  case undefinedStatus(Int)
+  case negativeRosterVersion
+  case stopWithoutReason
+}
+
+extension HeartbeatReply {
+  fileprivate init(_ response: Components.Schemas.HeartbeatResponse) throws {
+    self.init(
+      attempts: try response.attempts.map(AttemptAnswer.init),
+      maximumClaimWaitSeconds: response.maximum_claim_wait_seconds,
+      rosters: DeliveredRosters(
+        rosters: response.rosters.map { Data($0.data) },
+        rosterVersion: try HTTPCoordinatorTransport.rosterVersion(response.roster_version),
+        checkpoint: response.roster_checkpoint.map { Data($0.data) }))
+  }
+}
+
+extension AttemptAnswer {
+  fileprivate init(_ reply: Components.Schemas.AttemptReply) throws {
+    let status: AttemptStatus
+    switch reply.status {
+    case .started: status = .started
+    case .withdrawn: status = .withdrawn
+    case .stop:
+      guard let reason = reply.reason.flatMap({ StopReason(rawValue: $0.rawValue) }) else {
+        throw MalformedReply.stopWithoutReason
+      }
+      status = .stop(reason, cancel: reply.cancel_object.map { Data($0.data) })
+    }
+    self.init(reference: AttemptReference(jobID: reply.job_id, attempt: reply.attempt), status: status)
+  }
+}
+
+extension Offer {
+  fileprivate init(_ assignment: Components.Schemas.Assignment) {
+    self.init(
+      jobID: assignment.job_id, attempt: assignment.attempt, jobSpec: Data(assignment.job_spec.data),
+      offerExpiresAt: assignment.offer_expires_at)
+  }
+}
+
+extension Operations.startAttempt.Input.Path {
+  fileprivate init(_ reference: AttemptReference) {
+    self.init(jobId: reference.jobID, attempt: reference.attempt)
+  }
+}
+
+extension Operations.reportAttemptResult.Input.Path {
+  fileprivate init(_ reference: AttemptReference) {
+    self.init(jobId: reference.jobID, attempt: reference.attempt)
+  }
+}

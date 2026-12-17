@@ -110,8 +110,10 @@ var targets: [Target] = [
     .target(
       name: "CerebryteWorker",
       dependencies: [
-        "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
+        "CerebryteAPI", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
+        .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),
+        .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
       ],
       swiftSettings: strict
     ),
@@ -176,7 +178,9 @@ let package = Package(
     .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.2"),
     .package(url: "https://github.com/jpsim/Yams", from: "6.3.0"),
     .package(url: "https://github.com/apple/swift-crypto", from: "5.2.0"),
-    // Already in the graph through Hummingbird; declared because the coordinator uses them directly.
+    // Already in the graph through Hummingbird and the OpenAPI runtime; declared because the coordinator or the
+    // worker uses them directly.
+    .package(url: "https://github.com/apple/swift-http-types", from: "1.8.0"),
     .package(url: "https://github.com/apple/swift-log", from: "1.18.0"),
     .package(url: "https://github.com/swift-server/swift-service-lifecycle", from: "2.13.0"),
   ],
