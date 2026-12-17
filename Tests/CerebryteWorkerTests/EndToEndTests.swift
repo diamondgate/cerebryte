@@ -5,6 +5,7 @@ import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Logging
+import Synchronization
 import Testing
 
 @testable import CerebryteQueue
@@ -21,8 +22,10 @@ private final class EndToEnd {
   let workerDirectory: TemporaryDirectory
   let workerClock = ManualSleepClock()
   let workerLog = CapturedLog()
-  let address: CoordinatorAddress
-  let port: Int
+  private(set) var address: CoordinatorAddress
+  private(set) var port: Int
+  /// Once the worker has the coordinator's address, the coordinator keeps its port.
+  private var portGiven = false
   /// Published in order; the last is the current roster.
   private(set) var rosters: [VerifiedRoster]
   private(set) var queue: JobQueue?
@@ -32,7 +35,7 @@ private final class EndToEnd {
 
   /// A coordinator holding the genesis roster and its successor, which lists the worker's key, and a worker that
   /// has adopted it.
-  private init() async throws {
+  fileprivate init() async throws {
     fleet = try Fleet()
     coordinatorDirectory = try TemporaryDirectory()
     workerDirectory = try TemporaryDirectory()
@@ -90,8 +93,41 @@ private final class EndToEnd {
 
   // MARK: Processes
 
-  /// Opens the queue as `serve` does, once a coordinator stopped before has let go of the database.
+  /// Serves the coordinator on its port. Until the worker has been given the port, one taken since it was picked
+  /// is replaced with a fresh one.
   func startCoordinator() async throws {
+    for _ in 1...3 {
+      let queue = try await openQueue()
+      let application = try CoordinatorServer.makeApplication(
+        queue: queue, configuration: .init(port: port), logger: Self.quiet)
+      let ended = Flag()
+      let run = Task {
+        defer { ended.set() }
+        try await application.run()
+      }
+      // Something else listening on the port may accept a request and never answer it.
+      try await eventually {
+        if ended.isSet { return true }
+        return (try? await send("GET", "/health", timeout: 1)) == 200
+      }
+      guard ended.isSet else {
+        coordinatorRun = run
+        self.queue = queue
+        return
+      }
+      let outcome = await run.result
+      guard !portGiven else {
+        try outcome.get()
+        throw CoordinatorNotServing()
+      }
+      port = try freeLoopbackPort()
+      address = try CoordinatorAddress("http://127.0.0.1:\(port)")
+    }
+    throw CoordinatorNotServing()
+  }
+
+  /// Opens the queue as `serve` does, once a coordinator stopped before has let go of the database.
+  private func openQueue() async throws -> JobQueue {
     var opened: JobQueue?
     try await eventually {
       do throws(CoordinatorStartupError) {
@@ -103,12 +139,7 @@ private final class EndToEnd {
         return false
       }
     }
-    let queue = try #require(opened)
-    let application = try CoordinatorServer.makeApplication(
-      queue: queue, configuration: .init(port: port), logger: Self.quiet)
-    coordinatorRun = Task { try await application.run() }
-    self.queue = queue
-    try await eventually { (try? await send("GET", "/health")) == 200 }
+    return try #require(opened)
   }
 
   func stopCoordinator() async {
@@ -134,6 +165,7 @@ private final class EndToEnd {
       }
     }
     let engine = try #require(opened)
+    portGiven = true
     workerRun = Task { try? await engine.run() }
     self.engine = engine
   }
@@ -172,9 +204,12 @@ private final class EndToEnd {
   static let quiet = Logger(label: "end-to-end") { _ in SwiftLogNoOpLogHandler() }
 
   /// Sends one signed object, or none, and answers the status.
-  func send(_ method: String, _ path: String, _ object: Data? = nil) async throws -> Int {
+  func send(
+    _ method: String, _ path: String, _ object: Data? = nil, timeout: TimeInterval = 60
+  ) async throws -> Int {
     var request = URLRequest(url: address.url.appending(path: path))
     request.httpMethod = method
+    request.timeoutInterval = timeout
     if let object {
       request.setValue("application/vnd.cerebryte.signed-object", forHTTPHeaderField: "Content-Type")
       request.httpBody = object
@@ -280,7 +315,59 @@ private func freeLoopbackPort() throws -> Int {
   return Int(UInt16(bigEndian: address.sin_port))
 }
 
+/// Set once, from any task.
+private final class Flag: Sendable {
+  private let value = Mutex(false)
+
+  var isSet: Bool { value.withLock { $0 } }
+
+  func set() { value.withLock { $0 = true } }
+}
+
+/// The coordinator stopped without serving.
+private struct CoordinatorNotServing: Error {}
+
+/// A socket listening on `port` of 127.0.0.1, so nothing else can serve there.
+private func listening(on port: Int) throws -> Int32 {
+  let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+  guard descriptor >= 0 else { throw POSIXError(.EMFILE) }
+  var address = sockaddr_in()
+  address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+  address.sin_family = sa_family_t(AF_INET)
+  address.sin_addr.s_addr = inet_addr("127.0.0.1")
+  address.sin_port = in_port_t(UInt16(port).bigEndian)
+  let bound = withUnsafePointer(to: &address) { pointer in
+    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+      bind(descriptor, address, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 && listen(descriptor, 1) == 0
+    }
+  }
+  guard bound else {
+    close(descriptor)
+    throw POSIXError(.EADDRINUSE)
+  }
+  return descriptor
+}
+
 // MARK: Scenarios
+
+/// A port taken between being picked and the coordinator binding it is replaced, while the worker has not been
+/// given it yet.
+@Test(.timeLimit(.minutes(1))) func aCoordinatorPortTakenBeforeTheWorkerStartsIsReplaced() async throws {
+  let pair = try await EndToEnd()
+  let taken = pair.port
+  let listener = try listening(on: taken)
+  defer { close(listener) }
+  do {
+    try await pair.startCoordinator()
+    #expect(pair.port != taken)
+    #expect(pair.address.url.port == pair.port)
+    #expect(try await pair.send("GET", "/health") == 200)
+  } catch {
+    await pair.stop()
+    throw error
+  }
+  await pair.stop()
+}
 
 @Test(.timeLimit(.minutes(1))) func aJobRunsToSuccessOverHTTP() async throws {
   try await EndToEnd.scenario { pair in
