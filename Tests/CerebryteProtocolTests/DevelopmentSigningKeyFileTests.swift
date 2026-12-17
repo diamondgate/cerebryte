@@ -35,7 +35,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
     if permissions & 0o077 == 0 {
       _ = try DevelopmentSigningKeyFile.loadOrCreate(at: path)
     } else {
-      #expect(throws: DevelopmentSigningKeyFileError.insecurePermissions) {
+      #expect(throws: SigningKeyFileError.insecurePermissions) {
         try DevelopmentSigningKeyFile.loadOrCreate(at: path)
       }
     }
@@ -48,7 +48,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
     let link = directory.appendingPathComponent("link").path
     _ = try DevelopmentSigningKeyFile.loadOrCreate(at: target)
     try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
-    #expect(throws: DevelopmentSigningKeyFileError.notARegularFile) {
+    #expect(throws: SigningKeyFileError.notARegularFile) {
       try DevelopmentSigningKeyFile.loadOrCreate(at: link)
     }
   }
@@ -59,7 +59,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
     try FileManager.default.createDirectory(
       at: directory.appendingPathComponent("key"), withIntermediateDirectories: false,
       attributes: [.posixPermissions: 0o700])
-    #expect(throws: DevelopmentSigningKeyFileError.notARegularFile) {
+    #expect(throws: SigningKeyFileError.notARegularFile) {
       try DevelopmentSigningKeyFile.loadOrCreate(at: directory.appendingPathComponent("key").path)
     }
   }
@@ -80,7 +80,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
     ]
     for bytes in corrupted {
       try write(bytes, to: path)
-      #expect(throws: DevelopmentSigningKeyFileError.malformed) {
+      #expect(throws: SigningKeyFileError.malformed) {
         try DevelopmentSigningKeyFile.loadOrCreate(at: path)
       }
     }
@@ -90,9 +90,52 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
 @Test(.timeLimit(.minutes(1))) func missingParentDirectoryIsAnIOError() throws {
   try withTemporaryDirectory { directory in
     let path = directory.appendingPathComponent("absent/key").path
-    #expect(throws: DevelopmentSigningKeyFileError.io(errno: ENOENT)) {
+    #expect(throws: SigningKeyFileError.io(errno: ENOENT)) {
       try DevelopmentSigningKeyFile.loadOrCreate(at: path)
     }
+  }
+}
+
+// MARK: - Node key file
+
+/// A node's key is created once, at init, and only loaded afterwards: creating it again never replaces it, and
+/// loading never creates one.
+@Test(.timeLimit(.minutes(1))) func aNodeKeyIsCreatedOnceAndLoadedAfterwards() throws {
+  try withTemporaryDirectory { directory in
+    let path = NodeKeyFile.path(in: directory.path)
+    #expect(path == directory.appendingPathComponent("node-key").path)
+    #expect(throws: SigningKeyFileError.io(errno: ENOENT)) { try NodeKeyFile.load(at: path) }
+    let created = try NodeKeyFile.create(at: path)
+    #expect(try NodeKeyFile.load(at: path).publicKey.rawRepresentation == created.publicKey.rawRepresentation)
+    #expect(try mode(of: path) == 0o600)
+    #expect(throws: SigningKeyFileError.alreadyExists) { try NodeKeyFile.create(at: path) }
+    #expect(try NodeKeyFile.load(at: path).publicKey.rawRepresentation == created.publicKey.rawRepresentation)
+    #expect(chmod(path, 0o640) == 0)
+    #expect(throws: SigningKeyFileError.insecurePermissions) { try NodeKeyFile.load(at: path) }
+  }
+}
+
+/// Each key file carries its own type tag, so the development key is never loaded as a node's key, nor a
+/// node's key as the development key.
+@Test(.timeLimit(.minutes(1))) func aKeyFileOfTheOtherKindIsRefused() throws {
+  try withTemporaryDirectory { directory in
+    let development = directory.appendingPathComponent("development").path
+    let node = directory.appendingPathComponent("node").path
+    _ = try DevelopmentSigningKeyFile.loadOrCreate(at: development)
+    _ = try NodeKeyFile.create(at: node)
+    #expect(throws: SigningKeyFileError.malformed) { try NodeKeyFile.load(at: development) }
+    #expect(throws: SigningKeyFileError.malformed) { try DevelopmentSigningKeyFile.loadOrCreate(at: node) }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aSymlinkedNodeKeyFileIsRefused() throws {
+  try withTemporaryDirectory { directory in
+    let target = directory.appendingPathComponent("real").path
+    let link = directory.appendingPathComponent("link").path
+    _ = try NodeKeyFile.create(at: target)
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
+    #expect(throws: SigningKeyFileError.notARegularFile) { try NodeKeyFile.load(at: link) }
+    #expect(throws: SigningKeyFileError.alreadyExists) { try NodeKeyFile.create(at: link) }
   }
 }
 
