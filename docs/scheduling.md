@@ -49,7 +49,7 @@ The queue's numbers are tunable: the per-identity limits and the node limits abo
 - **Bounds** are set at the vault console, in the roster ([roster](spec/roster.md#scheduling-bounds)). A setting without bounds is not tunable and stays at its default.
 - **Tuning** within the bounds is done from a workstation: an operator device signs a `scheduling-tuning` with its identity key and, with Touch ID, its presence key ([job objects](spec/job-spec.md#scheduling-tuning)), under the permission `schedule.tuning.write`. Each tuning names the one it replaces, so an older one sent late cannot undo a newer one.
 - **Values out of range are refused**, never clamped, when a tuning is applied.
-- **A new roster that narrows the bounds** keeps the tuning and clamps each value into the new bounds, logging every change and raising an alert. Removing a setting's bounds puts it back to its default.
+- **A new roster that changes the bounds** keeps the tuning and clamps each value into the new bounds: narrower bounds pull values in, wider bounds let them move back toward the tuned value, and removing a setting's bounds puts it back to its default. A new engine whose defaults differ moves values too. Each moved value is logged with its cause and raises an alert.
 
 ```mermaid
 %%{init: {"sequence": {"diagramMarginX": 160}}}%%
@@ -62,10 +62,11 @@ sequenceDiagram
   C-->>W: bounds, current tuning,<br/>values in force
   Note over W: Touch ID
   W->>C: PUT /scheduling/tuning<br/>(previous_hash = current)
+  C->>C: roster unchanged since<br/>the object was checked
   C->>C: grant, chain,<br/>bounds and safety ranges
   C-->>W: values in force
-  V->>C: roster with<br/>narrower bounds
-  C->>C: clamp, log each change,<br/>alert
+  V->>C: roster with<br/>new bounds
+  C->>C: clamp, log each change<br/>with its cause, alert
 ```
 
 The checks, the computation of the values in force, when a change takes effect and the defaults and safety ranges are in [the job queue](spec/job-queue.md#tunable-values).
