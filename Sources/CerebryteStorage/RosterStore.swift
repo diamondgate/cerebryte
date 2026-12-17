@@ -213,12 +213,11 @@ public struct RosterStore: Sendable {
   /// Adopts a checkpoint of `held`'s head in its own transaction. The stored checkpoint again, byte for byte,
   /// is a repeat and changes nothing.
   public func adoptCheckpoint(_ encoded: Data, onto held: HeldRoster) throws(RosterStoreError) -> HeldRoster {
+    // Every reply carries the newest checkpoint, expired or not, until a newer one.
+    if try isStoredCheckpoint(encoded) { return held }
     let checked: CheckedCheckpoint
     do {
       checked = try checkCheckpoint(encoded, of: held.head)
-    } catch .object(.replayed) {
-      guard try isStoredCheckpoint(encoded) else { throw .checkpoint(.object(.replayed)) }
-      return held
     } catch {
       throw .checkpoint(error)
     }

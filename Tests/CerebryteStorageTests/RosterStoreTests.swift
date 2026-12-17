@@ -153,6 +153,9 @@ private struct Node {
   #expect(throws: RosterStoreError.checkpoint(.object(.replayed))) {
     try node.store.adoptCheckpoint(try mirrored(checkpoint.encoded), onto: held)
   }
+  // Every heartbeat reply carries the newest checkpoint until there is a newer one, expired or not.
+  node.fleet.clock.advance(by: 3600)
+  #expect(try node.store.adoptCheckpoint(checkpoint.encoded, onto: held).checkpoint == checkpoint)
 }
 
 // A failure after the replay record and before the row rolls both back: the roster is not spent.

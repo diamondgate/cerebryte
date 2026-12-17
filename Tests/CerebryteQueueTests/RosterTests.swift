@@ -252,6 +252,8 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   await expectRejection(.checkpoint(.object(.replayed))) {
     try await harness.queue.publishCheckpoint(try mirrored(newer))
   }
+  harness.clock.advance(by: 3600)
+  #expect(try await harness.queue.publishCheckpoint(newer).checkpointIssuedAt == Fleet.start)
   #expect(
     try harness.scalar(
       "SELECT count(*) FROM development_key_acceptances WHERE object_type = 'roster-checkpoint'") == 2)

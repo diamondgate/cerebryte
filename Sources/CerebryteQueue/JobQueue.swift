@@ -999,9 +999,13 @@ public actor JobQueue {
     _ encoded: Data, of head: VerifiedRoster
   ) throws(QueueRejection) -> CheckedCheckpoint? {
     do {
+      if try rosters.isStoredCheckpoint(encoded) { return nil }
+    } catch {
+      throw .storeUnavailable
+    }
+    do {
       return try rosters.checkCheckpoint(encoded, of: head)
     } catch {
-      if error == .object(.replayed), (try? rosters.isStoredCheckpoint(encoded)) == true { return nil }
       alerts(.rosterCheckpointRefused(reason: error.reason, source: .publish))
       throw .checkpoint(error)
     }
