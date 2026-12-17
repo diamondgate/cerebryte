@@ -128,6 +128,59 @@ import Testing
     try await harness.queue.cancel(try harness.fleet.cancel(job.jobID), jobID: job.jobID).state == .cancelled)
 }
 
+/// A cancel by the job's submitter, issued `secondsAgo` before now.
+private func cancel(_ jobID: String, issuedSecondsAgo secondsAgo: Int64 = 0, in harness: Harness) throws
+  -> Data
+{
+  try harness.fleet.sign(
+    .jobCancel, body: harness.fleet.encode(CancelBody(jobID: jobID)), by: Fleet.laptop,
+    issuedAt: harness.clock.unixSeconds - secondsAgo, lifetime: 300)
+}
+
+/// The cancel the running job's node is told to verify.
+private func relayedCancel(of offer: Offer, in harness: Harness) async throws -> Data? {
+  let replies = try await harness.heartbeat(running: [
+    AttemptReference(jobID: offer.jobID, attempt: offer.attempt)
+  ])
+  guard case .stop(.cancelled, let cancel) = replies.first?.status else { return nil }
+  return cancel
+}
+
+/// A cancel that expired before its node heard of it would never stop the job; the submitter's newer one
+/// replaces it, and the node is relayed that one.
+@Test(.timeLimit(.minutes(1))) func aNewerCancelReplacesTheHeldOne() async throws {
+  let harness = try Harness()
+  let offer = try await harness.running()
+  let first = try cancel(offer.jobID, in: harness)
+  _ = try await harness.queue.cancel(first, jobID: offer.jobID)
+  harness.clock.advance(by: 600)
+  #expect(try await relayedCancel(of: offer, in: harness) == first)
+  let newer = try cancel(offer.jobID, in: harness)
+  let replaced = try await harness.queue.cancel(newer, jobID: offer.jobID)
+  #expect(replaced.state == .cancelRequested)
+  #expect(replaced.reasons.suffix(2) == [.cancelRequested, .cancelRequested])
+  #expect(try await relayedCancel(of: offer, in: harness) == newer)
+  #expect(try await harness.report(offer, .cancelled).state == .cancelled)
+}
+
+/// Only a cancel issued later than the held one replaces it; an older one, or one issued in the same second, is
+/// answered with the job and changes nothing. A repeat of a replaced cancel is still answered.
+@Test(.timeLimit(.minutes(1))) func anOlderCancelLeavesTheHeldOne() async throws {
+  let harness = try Harness()
+  let offer = try await harness.running()
+  let older = try cancel(offer.jobID, issuedSecondsAgo: 20, in: harness)
+  let sameSecond = try cancel(offer.jobID, issuedSecondsAgo: 10, in: harness)
+  let held = try cancel(offer.jobID, issuedSecondsAgo: 10, in: harness)
+  let replaced = try cancel(offer.jobID, issuedSecondsAgo: 30, in: harness)
+  _ = try await harness.queue.cancel(replaced, jobID: offer.jobID)
+  _ = try await harness.queue.cancel(held, jobID: offer.jobID)
+  for cancel in [older, sameSecond, replaced] {
+    #expect(try await harness.queue.cancel(cancel, jobID: offer.jobID).state == .cancelRequested)
+  }
+  #expect(try await relayedCancel(of: offer, in: harness) == held)
+  #expect(try await harness.job(offer.jobID).reasons.filter { $0 == .cancelRequested }.count == 2)
+}
+
 @Test(.timeLimit(.minutes(1))) func anUnstartedJobExpiresWithItsSpec() async throws {
   let harness = try Harness()
   let job = try await harness.submit(lifetime: 600)

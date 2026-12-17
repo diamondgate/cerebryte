@@ -193,6 +193,9 @@ paths:
         Takes a `job-cancel` signed by the job's submitter. A queued or offered job
         is cancelled at once; a running job moves to `cancel_requested` and the
         signed cancel is relayed to its worker, which verifies it and stops.
+        A `cancel_requested` job keeps the newest cancel: one issued later than
+        the cancel it holds replaces it and is relayed instead, so a cancel
+        that expired before the worker heard of it cannot block a later one.
         Cancelling a running side-effects job leaves it `outcome_unknown`. A
         cancel checked under a roster replaced before it was applied is refused
         unrecorded with 409 `roster_changed`; send it again.

@@ -160,14 +160,19 @@ public actor JobQueue {
     try authorize(
       .jobsCancel, request, attributes: RequestAttributes(jobClass: job.schedule.jobClass, own: true))
     if request.isRepeat { return try repeatedCancel(request, of: job) }
-    // A job stopped for its spec's expiry holds no cancel yet; this one is kept, and wins.
-    if job.state == .cancelled || (job.state == .cancelRequested && job.cancelObject != nil) {
+    // A job stopped for its spec's expiry holds no cancel yet; this one is kept, and wins. A held cancel gives
+    // way only to a newer one, so one that expired before its node heard of it cannot block a later one.
+    if job.state == .cancelled
+      || (job.state == .cancelRequested && !Self.isNewer(request.object, than: job.cancelObject))
+    {
       return try read { try record(job, in: $0) }
     }
     guard !job.state.isTerminal, job.state != .outcomeUnknown else { throw .alreadyTerminal }
     let now = self.now
     let cancelled = try accept(request) { connection, _ in
       var job = job
+      // Only a `cancel_requested` job holds a cancel by now: its node is relayed the newer one instead.
+      let replacing = job.cancelObject != nil
       job.cancelObject = request.encoded
       var attemptNumber: Int64?
       var node: String?
@@ -175,7 +180,9 @@ public actor JobQueue {
       if var live = try connection.liveAttempt(of: job.id) {
         attemptNumber = live.number
         node = live.nodeID
-        if try job.state == .cancelRequested || isHeld(live, of: job, at: now, in: connection) {
+        if replacing {
+          // Still waiting for its node, now with the newer cancel.
+        } else if try job.state == .cancelRequested || isHeld(live, of: job, at: now, in: connection) {
           // Its node may have it in hand: the cancel waits for the node.
           event = .cancelWhileHeld
         } else if live.state == .offered {
@@ -189,6 +196,13 @@ public actor JobQueue {
     // A cancelled offer frees its node's capacity and its submitter's live-attempt slot.
     wakeWaiters()
     return cancelled
+  }
+
+  /// Whether `cancel` was issued later than `held`; any cancel is newer than none.
+  private static func isNewer(_ cancel: SignedObject, than held: Data?) -> Bool {
+    guard let held else { return true }
+    guard let heldIssuedAt = try? SignedObject(parsing: held).header.issuedAt else { return true }
+    return cancel.header.issuedAt > heldIssuedAt
   }
 
   private func repeatedCancel(
