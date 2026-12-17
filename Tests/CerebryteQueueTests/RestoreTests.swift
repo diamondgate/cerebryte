@@ -224,18 +224,19 @@ private func resubmitAfterRestoring(_ spec: Data, in directory: TemporaryDirecto
 
 // MARK: - Rosters carried forward
 
-/// A coordinator database holding versions 1 and 2 when snapshotted, then 3 and a checkpoint of it.
+/// A coordinator database holding versions 1 and 2 when snapshotted, then `newer` more and a checkpoint of the
+/// last.
 private struct RosterRestore {
   let fleet: Fleet
   let directory: TemporaryDirectory
   let rosters: [VerifiedRoster]
   let snapshot: String
 
-  init(trust: Fleet.Trust = .development) throws {
+  init(trust: Fleet.Trust = .development, newer: UInt64 = 1) throws {
     let fleet = try Fleet(trust: trust)
     let directory = try TemporaryDirectory()
     var chain = [fleet.roster]
-    for version in 2...3 {
+    for version in 2...(2 + newer) {
       chain.append(
         try fleet.successor(of: chain[chain.count - 1]) { $0.minimumEngineVersion = "0.1.\(version)" })
     }
@@ -251,8 +252,8 @@ private struct RosterRestore {
         at: fleet.clock.unixSeconds)
     }
     fleet.clock.advance(by: 1)
-    held = try store.adopt(chain[2].encoded, onto: held).held
-    _ = try store.adoptCheckpoint(try fleet.checkpoint(of: chain[2]), onto: try #require(held))
+    held = store.adopt(sequence: chain.dropFirst(2).map(\.encoded), onto: held).held
+    _ = try store.adoptCheckpoint(try fleet.checkpoint(of: chain[chain.count - 1]), onto: try #require(held))
     self.fleet = fleet
     self.directory = directory
     rosters = chain
@@ -295,7 +296,8 @@ private struct RosterRestore {
 }
 
 @Test(.timeLimit(.minutes(1))) func aRestoreStopsCarryingAtARosterThatDoesNotReverify() throws {
-  let restore = try RosterRestore()
+  // Version 3 is tampered with; version 4 after it is genuine, and not carried either.
+  let restore = try RosterRestore(newer: 2)
   var tampered = restore.rosters[2].encoded
   tampered[tampered.count - 10] ^= 0x01
   try restore.tamper(version: 3, object: tampered)

@@ -217,10 +217,18 @@ private struct Checkpoints {
 @Test(.timeLimit(.minutes(1))) func aRosterIsStaleWithoutACheckpointNamingIt() throws {
   let checkpoints = try Checkpoints()
   let checkpoint = try checkpoints.verify(try checkpoints.signed())
+  // Another roster at the checkpoint's version: a fork, which the checkpoint does not vouch for.
+  var forked = try checkpoints.fleet.update(of: checkpoints.first)
+  forked.minimumEngineVersion = "0.9.0"
+  let fork = try checkpoints.fleet.productionVerifier().verify(
+    try checkpoints.fleet.signedByVaultAndConsole(forked, rosterVersion: 1), current: checkpoints.first,
+    highestEpochSeen: 1)
+  #expect(fork.rosterVersion == checkpoint.rosterVersion)
   for staleness in [
     RosterStaleness(roster: checkpoints.current, checkpoint: nil),
     RosterStaleness(roster: checkpoints.first, checkpoint: checkpoint),
     RosterStaleness(roster: nil, checkpoint: checkpoint),
+    RosterStaleness(roster: fork, checkpoint: checkpoint),
   ] {
     #expect(staleness.age(at: Fixture.now) == nil)
     #expect(!staleness.permits(.other, at: Fixture.now))

@@ -212,6 +212,18 @@ private struct Node {
   #expect(loaded.checkpointRefusal == nil)
 }
 
+@Test(.timeLimit(.minutes(1))) func aHeldRosterKeepsOnlyACheckpointNamingIt() throws {
+  let node = try Node()
+  let rosters = try node.chain(2)
+  let fork = try node.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let checkpoint = try node.fleet.fleetTrust
+    .checkpointVerifier(clock: node.fleet.clock, replayStore: InMemoryReplayStore())
+    .verify(try node.fleet.checkpoint(of: rosters[1]), current: rosters[1], highestEpochSeen: 1)
+  #expect(HeldRoster(head: rosters[1], checkpoint: checkpoint).checkpoint == checkpoint)
+  #expect(fork.rosterVersion == checkpoint.rosterVersion)
+  #expect(HeldRoster(head: fork, checkpoint: checkpoint).checkpoint == nil)
+}
+
 @Test(.timeLimit(.minutes(1))) func rostersAreDeliveredOldestFirstWithinABudgetAndAtLeastOne() throws {
   let node = try Node()
   let rosters = try node.chain(4)
