@@ -116,32 +116,61 @@ private let fourteenDays: Int64 = 14 * 86_400
   #expect(try harness.scalar("SELECT count(*) FROM development_key_acceptances") == 1)
 }
 
-/// The tuning tables are added to a database holding queue data, after a snapshot, and reopening applies
-/// nothing more.
+/// The tuning tables are added to a database holding jobs and attempts, after a snapshot; the queue then carries
+/// on with them, and reopening applies nothing more.
 @Test(.timeLimit(.minutes(1))) func theTuningMigrationAppliesToAnExistingQueueDatabase() async throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
   let secondRelease = DatabaseKind(
     name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
     migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations.prefix(2))
+  // The queue data of a second-release database: written by this engine, then the tuning tables and their
+  // ledger entry taken out. Migration 3 only adds, so what is left is exactly that release's schema.
+  let running: JobRecord
+  let queued: JobRecord
   do {
-    let database = try StateDatabase.open(secondRelease, in: directory.path, at: Fleet.start)
-    try database.withConnection {
-      try $0.run(
-        "INSERT INTO development_key_acceptances (signer, unique_id, object_type, at) VALUES ('x', ?1, 'heartbeat', ?2)",
-        [.blob(Data(count: 16)), .integer(hostNow())])
+    let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start)
+    let queue = JobQueue(
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    guard case .created(let first) = try await queue.submit(try fleet.jobSpec()) else {
+      throw HarnessError.notCreated
+    }
+    _ = try await queue.heartbeat(try fleet.heartbeat())
+    guard case .offer = try await queue.claim(try fleet.claim()) else { throw HarnessError.noOffer }
+    running = try await queue.start(try fleet.start(first.jobID, attempt: 1), jobID: first.jobID, attempt: 1)
+    guard case .created(let second) = try await queue.submit(try fleet.jobSpec()) else {
+      throw HarnessError.notCreated
+    }
+    queued = second
+    try database.withConnection { connection in
+      try connection.execute("DROP TABLE scheduling_policy_events; DROP TABLE scheduling_tunings")
+      try connection.run("DELETE FROM schema_migrations WHERE component = 'queue' AND version = 3")
     }
   }
+  do { _ = try StateDatabase.open(secondRelease, in: directory.path, at: Fleet.start + 5) }
+  #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).isEmpty)
+
   for reopening in 0..<2 {
     let database = try StateDatabase.open(
       CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10 + Int64(reopening))
-    #expect(
-      try database.withConnection {
-        try $0.row("SELECT count(*) FROM development_key_acceptances") { try $0.integer(0) }
-      } == 1)
     let queue = JobQueue(
       database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
     #expect(try await queue.schedulingState(for: Fleet.laptop).tuning == nil)
+    if reopening == 0 {
+      #expect(try await queue.job(running.jobID, for: Fleet.laptop) == running)
+      #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
+      // The queue carries on: the running attempt reports, and the queued job is offered.
+      let reported = try await queue.report(
+        try fleet.result(running.jobID, attempt: 1, outcome: .succeeded), jobID: running.jobID, attempt: 1)
+      #expect(reported.state == .succeeded)
+      guard case .offer(let offer) = try await queue.claim(try fleet.claim()) else {
+        throw HarnessError.noOffer
+      }
+      #expect(offer.jobID == queued.jobID)
+    } else {
+      #expect(try await queue.job(running.jobID, for: Fleet.laptop).state == .succeeded)
+      #expect(try await queue.job(queued.jobID, for: Fleet.laptop).state == .assigned)
+    }
   }
   #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
 }
