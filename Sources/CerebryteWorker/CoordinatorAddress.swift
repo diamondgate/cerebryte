@@ -19,6 +19,7 @@ public struct CoordinatorAddress: Equatable, Sendable {
     else { throw .notABaseURL }
     let host = components.percentEncodedHost ?? ""
     guard Self.isLoopback(host) else { throw .notLoopback(host) }
+    guard components.port.map(Self.ports.contains) ?? true else { throw .portOutOfRange }
     var base = URLComponents()
     base.scheme = "http"
     base.percentEncodedHost = host
@@ -27,9 +28,14 @@ public struct CoordinatorAddress: Equatable, Sendable {
     self.url = url
   }
 
+  /// The TCP ports a coordinator can listen on.
+  static let ports = 1...65535
+
   /// An IPv4 literal in 127.0.0.0/8 in full dotted form, or the IPv6 literal `::1`. Names, shortened or numeric
   /// forms, zone ids and IPv4-mapped addresses are not taken.
   static func isLoopback(_ host: String) -> Bool {
+    // A zone id scopes an address to an interface, which a loopback address never needs.
+    guard !host.contains("%") else { return false }
     var ipv4 = in_addr()
     if inet_pton(AF_INET, host, &ipv4) == 1 {
       return UInt32(bigEndian: ipv4.s_addr) >> 24 == 127
@@ -50,6 +56,8 @@ public enum CoordinatorAddressError: Error, Equatable, Sendable, CustomStringCon
   /// The host is not a loopback address literal; until encrypted sessions exist the worker reaches only a
   /// coordinator on its own host.
   case notLoopback(String)
+  /// A port outside 1 to 65535.
+  case portOutOfRange
 
   public var description: String {
     switch self {
@@ -58,6 +66,7 @@ public enum CoordinatorAddressError: Error, Equatable, Sendable, CustomStringCon
     case .notLoopback(let host):
       "the coordinator must be on this host: \(host.isEmpty ? "no host" : host) is not a loopback address "
         + "(use 127.0.0.1 or [::1])"
+    case .portOutOfRange: "the coordinator's port must be 1 to 65535"
     }
   }
 }

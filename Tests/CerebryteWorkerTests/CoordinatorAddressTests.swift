@@ -53,3 +53,31 @@ func anAddressThatIsNotPlainHTTPIsRefused(given: String) {
 func anAddressWithMoreThanAHostAndPortIsRefused(given: String) {
   #expect(throws: CoordinatorAddressError.notABaseURL) { try CoordinatorAddress(given) }
 }
+
+/// A port is 1 to 65535: none other names a coordinator the worker could reach.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: ["http://127.0.0.1:0", "http://127.0.0.1:65536", "http://127.0.0.1:99999", "http://[::1]:0"])
+func anAddressWithAPortOutOfRangeIsRefused(given: String) {
+  #expect(throws: CoordinatorAddressError.portOutOfRange) { try CoordinatorAddress(given) }
+}
+
+@Test(.timeLimit(.minutes(1))) func thePortsAtTheEndsOfTheRangeAreTaken() throws {
+  #expect(try CoordinatorAddress("http://127.0.0.1:1").url.port == 1)
+  #expect(try CoordinatorAddress("http://127.0.0.1:65535").url.port == 65535)
+}
+
+/// A zone id scopes an address to an interface; a loopback address needs none, so a host naming one is refused.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: ["http://[::1%25lo0]:23732", "http://127.0.0.1%25lo0:23732", "http://[::1%lo0]:23732"])
+func aHostWithAZoneIDIsRefused(given: String) {
+  #expect {
+    try CoordinatorAddress(given)
+  } throws: { error in
+    switch error as? CoordinatorAddressError {
+    case .notLoopback, .notHTTP: true
+    default: false
+    }
+  }
+}
