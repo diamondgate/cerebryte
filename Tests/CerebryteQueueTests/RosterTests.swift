@@ -275,7 +275,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
       try harness.fleet.sign(
         .roster, body: harness.fleet.encode(next.document), by: "stranger", lifetime: 3600,
         audience: RosterVerifier.audience, rosterVersion: 5, signingKey: stranger),
-      .rosterOutOfOrder(basedOn: 5, current: 1)
+      .roster(.notBasedOnCurrentRoster)
     ),
   ]
   let checkpointJunk: [(Data, QueueRejection)] = [

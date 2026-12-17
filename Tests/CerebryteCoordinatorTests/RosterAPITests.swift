@@ -72,6 +72,15 @@ private struct RosterStateBody: Decodable, Equatable {
       #expect(response.status == status, "\(reason)")
       #expect(response.problem?.reason == reason)
     }
+    // Signed by no key the coordinator knows: the detail tells nothing of the roster it holds.
+    let unknown = try await client.put(
+      "/roster",
+      try fleet.sign(
+        .roster, body: fleet.encode(rosters[2].document), by: "stranger", lifetime: 3600,
+        audience: RosterVerifier.audience, rosterVersion: 5, signingKey: SoftwareCompositeSigningKey()))
+    #expect(unknown.status == .conflict)
+    #expect(unknown.problem?.reason == "not_based_on_current_roster")
+    #expect(unknown.problem?.detail?.contains("version") == false)
     // Out of order either way: the detail tells a publisher which.
     let ahead = try await client.put("/roster", rosters[2].encoded)
     #expect(

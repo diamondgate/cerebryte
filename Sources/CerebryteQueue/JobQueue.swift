@@ -973,6 +973,7 @@ public actor JobQueue {
       let object = try? SignedObject(parsing: encoded)
       let claimed = object.flatMap { try? JSONDecoder().decode(RosterDocument.self, from: $0.body) }
       count(.roster, .publish, refusal.reason)
+      let followsSignatures = rosters.refusalFollowsSignatures(error, of: encoded, after: head)
       // A roster already stored is a copy, whatever it is refused for: anyone holding it can send one.
       let isCopy =
         object.map { object in
@@ -982,14 +983,15 @@ public actor JobQueue {
             ?? false
         } ?? false
       if !isCopy {
-        if rosters.refusalFollowsSignatures(error, of: encoded, after: head), isFirstRaise(of: object) {
+        if followsSignatures, isFirstRaise(of: object) {
           alerts(.rosterRefused(reason: refusal.reason, source: .publish, claimedVersion: claimed?.version))
         }
         if let claimed, let head, let fork = fork(error, claimed: claimed, encoded: encoded, head: head) {
           alerts(fork)
         }
       }
-      if refusal == .notBasedOnCurrentRoster, let object {
+      // Only a key holder learns which version the coordinator holds.
+      if refusal == .notBasedOnCurrentRoster, followsSignatures, let object {
         throw .rosterOutOfOrder(basedOn: object.header.rosterVersion, current: head?.rosterVersion ?? 0)
       }
       throw .roster(refusal)
