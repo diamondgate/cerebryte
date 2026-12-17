@@ -217,12 +217,12 @@ extension WorkerEngine {
     if refused { scheduleDelivery() }
   }
 
-  /// Applies the roster held to the attempts not yet ended (Q11): a node not active stops all its work, and a
+  /// Applies the roster held to the attempts not yet ended (Q11): a node out of service stops all its work, and a
   /// submitter not active has its attempts stopped and those never started refused or dropped.
   func enforceStanding() throws {
     guard heldRoster != nil else { return }
     let now = currentTime
-    let nodeActive = standing != .notActive
+    let nodeActive = !standing.isOutOfService
     for attempt in try environment.database.withConnection({ try $0.liveAttempts() }) {
       let reference = attempt.reference
       if !nodeActive {

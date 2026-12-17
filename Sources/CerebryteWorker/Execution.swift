@@ -105,10 +105,10 @@ extension WorkerEngine {
     }
   }
 
-  /// What the roster held says of a run about to begin: none for a node or submitter not active.
+  /// What the roster held says of a run about to begin: none for a node out of service or a submitter not active.
   private func standingStop(for attempt: WorkerAttempt) -> StopRequest? {
     guard heldRoster != nil else { return nil }
-    if standing == .notActive { return .nodeNotActive }
+    if standing.isOutOfService { return .nodeNotActive }
     if !isActive(attempt.submitter, at: currentTime) { return .cancelled(reason: "submitter_not_active") }
     return nil
   }

@@ -225,14 +225,26 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
     ])
 }
 
-/// A newer roster that suspends this node stops claiming and every run; results stay in the outbox (Q11).
-@Test(.timeLimit(.minutes(1))) func aSuspendedNodeStopsEverything() async throws {
+/// How a newer roster can take this node out of service.
+enum NodeRemoval: CaseIterable, Sendable {
+  case suspended, removed
+}
+
+/// A newer roster that suspends this node, or no longer lists it, stops claiming and every run; results stay in
+/// the outbox (Q11).
+@Test(.timeLimit(.minutes(1)), arguments: NodeRemoval.allCases)
+func aNodeOutOfServiceStopsEverything(removal: NodeRemoval) async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let running = try await setup.running(on: engine)
   let suspended = try setup.fleet.successor(of: setup.fleet.roster) { document in
-    for index in document.identities.indices where document.identities[index].id == Fleet.mac {
-      document.identities[index].status = .suspended
+    switch removal {
+    case .suspended:
+      for index in document.identities.indices where document.identities[index].id == Fleet.mac {
+        document.identities[index].status = .suspended
+      }
+    case .removed:
+      document.identities.removeAll { $0.id == Fleet.mac }
     }
   }
   try await setup.heartbeatRound(
@@ -246,6 +258,28 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
   let results = try setup.database.withConnection { try $0.pendingResults() }
   #expect(results.map(\.outcome) == [.infrastructureFailure])
   #expect(results.map(\.reason) == ["node_not_active"])
+  #expect(try await engine.claim() == .notClaiming)
+}
+
+/// A roster listing this node under another key only stops claims (decision A): the run goes on.
+@Test(.timeLimit(.minutes(1))) func aKeyMismatchOnlyStopsClaims() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let running = try await setup.running(on: engine)
+  let otherKey = try SoftwareCompositeSigningKey().publicKey.rawRepresentation
+  let rekeyed = try setup.fleet.successor(of: setup.fleet.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.mac {
+      document.identities[index].identityKey.publicKey = otherKey
+    }
+  }
+  try await setup.heartbeatRound(
+    engine,
+    reply: try setup.reply(
+      attempts: [AttemptAnswer(reference: running.reference, status: .started)],
+      rosters: DeliveredRosters(
+        rosters: [rekeyed.encoded], rosterVersion: 2, checkpoint: try setup.fleet.checkpoint(of: rekeyed))
+    ))
+  #expect(try setup.attempt(running.reference)?.phase == .executing)
   #expect(try await engine.claim() == .notClaiming)
 }
 
