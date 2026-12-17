@@ -96,17 +96,50 @@ private func refusal(_ json: String) -> String? {
     (#"{"tiers": ["gu*"], "task": \#(diagnostic)}"#, "tiers must be tokens without *"),
     (#"{"tiers": [""], "task": \#(diagnostic)}"#, "tiers must be tokens without *"),
     (#"{"tiers": ["a b"], "task": \#(diagnostic)}"#, "tiers must be tokens without *"),
-    (#"{"repos": ["github.com/acme/*"], "task": \#(diagnostic)}"#, "repos must be host/owner/name without *"),
-    (#"{"repos": ["github.com/acme"], "task": \#(diagnostic)}"#, "repos must be host/owner/name without *"),
+    (#"{"repos": ["github.com/acme/*"], "task": \#(diagnostic)}"#, "repos must be lowercase host/owner/name"),
+    (#"{"repos": ["github.com/acme"], "task": \#(diagnostic)}"#, "repos must be lowercase host/owner/name"),
     (
       #"{"repos": ["github.com/acme/app/x"], "task": \#(diagnostic)}"#,
-      "repos must be host/owner/name without *"
+      "repos must be lowercase host/owner/name"
     ),
-    (#"{"repos": ["github.com//app"], "task": \#(diagnostic)}"#, "repos must be host/owner/name without *"),
-    (#"{"repos": ["/acme/app"], "task": \#(diagnostic)}"#, "repos must be host/owner/name without *"),
+    (#"{"repos": ["github.com//app"], "task": \#(diagnostic)}"#, "repos must be lowercase host/owner/name"),
+    (#"{"repos": ["/acme/app"], "task": \#(diagnostic)}"#, "repos must be lowercase host/owner/name"),
+    (
+      #"{"repos": ["GitHub.com/acme/app"], "task": \#(diagnostic)}"#,
+      "repos must be lowercase host/owner/name"
+    ),
+    (#"{"repos": ["github.com/../app"], "task": \#(diagnostic)}"#, "repos must be lowercase host/owner/name"),
+    (#"{"repos": ["github.com/./app"], "task": \#(diagnostic)}"#, "repos must be lowercase host/owner/name"),
+    (
+      #"{"repos": ["github.com/acme/a\\pp"], "task": \#(diagnostic)}"#,
+      "repos must be lowercase host/owner/name"
+    ),
+    (
+      #"{"repos": ["github.com/acme/app?x"], "task": \#(diagnostic)}"#,
+      "repos must be lowercase host/owner/name"
+    ),
+    (
+      #"{"repos": ["github.com/acme/app#x"], "task": \#(diagnostic)}"#,
+      "repos must be lowercase host/owner/name"
+    ),
+    (
+      #"{"repos": ["github.com/acme/a%20b"], "task": \#(diagnostic)}"#,
+      "repos must be lowercase host/owner/name"
+    ),
   ])
 func invalidPayloadsAreRefused(json: String, detail: String) {
   #expect(refusal(json) == detail)
+}
+
+@Test(.timeLimit(.minutes(1))) func lowercaseRepositoryNamesAreAccepted() throws {
+  let decoded = try payload(
+    #"{"repos": ["github.com/acme/app", "git.example.org/team-1/my_repo.git"], "task": \#(diagnostic)}"#)
+  #expect(decoded.repos == ["github.com/acme/app", "git.example.org/team-1/my_repo.git"])
+  // A token, so at most 255 bytes.
+  let long = "github.com/acme/" + String(repeating: "a", count: 240)
+  #expect(try payload(#"{"repos": ["\#(long.dropLast())"], "task": \#(diagnostic)}"#).repos.count == 1)
+  #expect(
+    refusal(#"{"repos": ["\#(long)"], "task": \#(diagnostic)}"#) == "repos must be lowercase host/owner/name")
 }
 
 @Test(.timeLimit(.minutes(1))) func tiersAndReposListAtMostSixteenEntries() throws {

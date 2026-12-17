@@ -197,7 +197,7 @@ extension JobSpecBody {
       throw InvalidPayload(detail: "tiers must be tokens without *")
     }
     guard repos.allSatisfy(Self.isRepo) else {
-      throw InvalidPayload(detail: "repos must be host/owner/name without *")
+      throw InvalidPayload(detail: "repos must be lowercase host/owner/name")
     }
     switch decoded.task {
     case .diagnostic(let task):
@@ -218,7 +218,6 @@ extension JobSpecBody {
   }
 
   private static func isRepo(_ value: String) -> Bool {
-    let parts = value.split(separator: "/", omittingEmptySubsequences: false)
-    return isMatchableToken(value) && parts.count == 3 && parts.allSatisfy { !$0.isEmpty }
+    Token.isValid(value) && RepoName.isValid(value)
   }
 }

@@ -84,7 +84,7 @@ An absent list is unrestricted. Each entry is an exact value or a prefix followe
 | `job_classes` | The request's job class matches an entry. |
 | `node_labels` | At least one of the request's labels matches an entry. An empty label set is not covered. For running work, the labels are the node's own roster labels: the grant confines where the work lands. |
 | `own` | `true` only: the object is the subject's own. The roster refuses `own: false` (`invalid_scope`). |
-| `tiers`, `repos` | Every tier or repository the request names matches an entry. Naming none is covered: no tiers means no secrets, and no repos means none used. A request that does not supply the dimension is not covered. A repository is `host/owner/name`, so a prefix should end with `/`: `github.com/example/*` covers that owner's repositories, while `github.com/example*` also covers `github.com/example-other/app`. |
+| `tiers`, `repos` | Every tier or repository the request names matches an entry. Naming none is covered: no tiers means no secrets, and no repos means none used. A request that does not supply the dimension is not covered. A repository is a lowercase `host/owner/name` ([job-spec.md](job-spec.md#repository-names)), and each `repos` entry is one, or the prefix of one followed by `*`: the roster refuses anything else (`invalid_pattern`). A prefix should end with `/`: `github.com/example/*` covers that owner's repositories, while `github.com/example*` also covers `github.com/example-other/app`. |
 | `templates`, `endpoints` | No operation supplies these yet, so a grant restricting them covers nothing. |
 
 ## Conditions

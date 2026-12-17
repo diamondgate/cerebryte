@@ -475,6 +475,7 @@ public struct RosterVerifier: Sendable {
       guard !list.isEmpty else { throw .emptyScopeList }
       guard list.allSatisfy(isPattern) else { throw .invalidPattern }
     }
+    guard (scope.repos ?? []).allSatisfy(RepoName.isValidPattern) else { throw .invalidPattern }
     for tier in scope.tiers ?? [] where !tier.hasSuffix("*") {
       guard tiers.contains(tier) else { throw .unknownTier }
     }

@@ -73,11 +73,22 @@ The payload decodes from base64 to an object under the same encoding rules as ev
 | Field | Type | Rule |
 |---|---|---|
 | `tiers` | array of tokens without `*` | Optional, default none; at most 16 entries, counted as listed, duplicates included. Duplicates are then ignored. The secret tiers the job will lease. Grants restrict them by the `tiers` scope, and each tier's ceremony sets the condition `jobs.submit` needs ([grants.md](grants.md#tier-ceremonies)). Until leases exist, the worker refuses a job naming any tier (`leases_unavailable`). |
-| `repos` | array of `host/owner/name` | Optional, default none; at most 16 entries, counted as listed, duplicates included. Duplicates are then ignored. The repositories the job uses, for example `github.com/example/app`: three non-empty parts, a token without `*`. Grants restrict them by the `repos` scope, matched as bytes with no case folding. |
+| `repos` | array of [repository names](#repository-names) | Optional, default none; at most 16 entries, counted as listed, duplicates included. Duplicates are then ignored. The repositories the job uses, for example `github.com/example/app`. Grants restrict them by the `repos` scope, matched as bytes. |
 | `task` | object | Required. A built-in task, selected by `kind`. |
 | `task.kind` | token | Required. `diagnostic` is the only kind so far. |
 | `task.run_seconds` | integer | For `diagnostic`: required, 0 to 86 400. How long the task waits. |
 | `task.exit_code` | integer | For `diagnostic`: required, 0 to 255. The exit code it reports. |
+
+#### Repository names
+
+A repository name is `host/owner/name`, entirely lowercase, so each repository has exactly one spelling and a grant's prefix cannot be dodged by case or by path tricks:
+
+- exactly three segments, separated by `/`;
+- each segment is non-empty and uses only `a-z`, `0-9`, `.`, `_` and `-`;
+- no segment is `.` or `..`;
+- at most 255 bytes in all, like any token.
+
+So `github.com/example/app` and `git.example.org/team-1/my_repo.git` are names. `GitHub.com/example/app`, `github.com/example`, `github.com/example/app/x`, `github.com/../app`, `github.com//app` and anything with `\`, `?`, `#`, `%`, a space or `*` are not. Write a host's mixed-case names in lowercase. A payload naming anything else is refused as `invalid_payload`.
 
 `diagnostic` uses no network, files or processes. It waits, then reports its exit code, so it shows a node can run work and nothing more. A task whose `kind` this engine does not know still decodes, members unread, so the worker refuses it as `unsupported_task` rather than as a broken payload.
 
