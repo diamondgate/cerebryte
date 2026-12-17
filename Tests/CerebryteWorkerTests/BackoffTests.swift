@@ -16,4 +16,7 @@ import Testing
   var honoured = Backoff()
   #expect(honoured.next(retryAfterSeconds: 7, random: { 0.5 }) == .seconds(7))
   #expect(honoured.next(retryAfterSeconds: 0, random: { 0.5 }) == .seconds(1))
+  // A Retry-After beyond 5 minutes is held to it: a coordinator cannot park the worker.
+  var capped = Backoff()
+  #expect(capped.next(retryAfterSeconds: 86_400, random: { 0.5 }) == .seconds(300))
 }

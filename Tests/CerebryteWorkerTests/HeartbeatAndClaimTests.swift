@@ -145,7 +145,8 @@ import Testing
   try await value(of: round)
   #expect(try await engine.claim() == .notClaiming)
 
-  for (maximum, wait) in [(Int64(10), Int64(10)), (60, 25)] {
+  // The coordinator's maximum is held to 1...120 s, so a claim never asks for no wait at all.
+  for (maximum, wait) in [(Int64(10), Int64(10)), (60, 25), (0, 1), (-5, 1)] {
     try await setup.heartbeatRound(engine, reply: try setup.reply(maximumClaimWaitSeconds: maximum))
     let claim = Task { try await engine.claim() }
     let request = try await setup.transport.next()
@@ -154,7 +155,7 @@ import Testing
     request.answer(.noOffer)
     #expect(try await value(of: claim) == .noOffer)
   }
-  #expect(setup.transport.sent == 5)
+  #expect(setup.transport.sent == 9)
 }
 
 /// A claim is sent again unchanged after a failure while it is valid, so a lost answer gets the same offer; once

@@ -73,6 +73,9 @@ public actor WorkerEngine {
 
   /// The longest a claim waits for work, whatever the coordinator allows.
   static let claimWaitCeiling: Int64 = 25
+  /// What the worker takes of the coordinator's `maximum_claim_wait_seconds`: never no wait at all, which would
+  /// let a coordinator drive claims in a loop.
+  static let claimWaitBounds: ClosedRange<Int64> = 1...120
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
   static let watchInterval: Int64 = JobObjects.heartbeatInterval
@@ -319,7 +322,9 @@ public actor WorkerEngine {
       case .heartbeat(let reply):
         heartbeatAnswered()
         clocksAgree()
-        maximumClaimWait = reply.maximumClaimWaitSeconds
+        maximumClaimWait = min(
+          max(reply.maximumClaimWaitSeconds, Self.claimWaitBounds.lowerBound), Self.claimWaitBounds.upperBound
+        )
         // Rosters first, so the answers are judged under the newest roster.
         let moved = roster.receive(reply.rosters)
         try await settle(reply.attempts, listed: Set(listed))
