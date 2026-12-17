@@ -1,6 +1,7 @@
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
+import Crypto
 import Foundation
 
 /// Why the worker ends a run before the run ends it.
@@ -74,7 +75,10 @@ extension WorkerEngine {
 
   /// Whether a relayed cancel is obeyed: verified against the roster held, then recorded against replay with its
   /// content hash on this attempt alone, in one transaction. One that fails is not obeyed and the run goes on.
-  private func obey(_ cancel: Data, for attempt: WorkerAttempt) async throws -> Bool {
+  ///
+  /// Two exchanges may check the same cancel at once; the one that finds it already kept for this attempt takes it
+  /// as obeyed rather than raising it as a replay.
+  func obey(_ cancel: Data, for attempt: WorkerAttempt) async throws -> Bool {
     guard let verifier = currentVerifier else { return false }
     let target = CancelTarget(
       jobID: attempt.reference.jobID, submitter: attempt.submitter, jobClass: attempt.jobClass,
@@ -84,9 +88,7 @@ extension WorkerEngine {
     case .success(let checked):
       accepted = checked
     case .failure(let refusal):
-      // A reason of the worker's own refuses nothing: the cancel comes again with the next reply.
-      if refusal.recovery == nil { cancelRefused(cancel, for: attempt.reference, reason: refusal.reason) }
-      return false
+      return try notObeyed(cancel, for: attempt.reference, refusal)
     }
     guard let current = currentVerifier else { return false }
     let now = currentTime
@@ -107,8 +109,7 @@ extension WorkerEngine {
         }
       }
     } catch let refusal as CancelRefusal {
-      if refusal.recovery == nil { cancelRefused(cancel, for: attempt.reference, reason: refusal.reason) }
-      return false
+      return try notObeyed(cancel, for: attempt.reference, refusal)
     }
     if accepted.acceptedUnderDevelopmentKey {
       environment.logger.warning(
@@ -128,10 +129,23 @@ extension WorkerEngine {
     }
   }
 
-  /// Records and raises a cancel not obeyed, once per cancel and attempt: it is relayed with every reply.
+  /// Settles a cancel that failed its check or its commit: true if it is the cancel this attempt already keeps;
+  /// otherwise raised, unless the reason is the worker's own, which refuses nothing since the cancel comes again
+  /// with the next reply.
+  private func notObeyed(_ cancel: Data, for reference: AttemptReference, _ refusal: CancelRefusal) throws
+    -> Bool
+  {
+    let kept = try environment.database.withConnection { try $0.attempt(reference) }?.cancelHash
+    if let kept, kept == (try? SignedObject(parsing: cancel))?.contentHash { return true }
+    if refusal.recovery == nil { cancelRefused(cancel, for: reference, reason: refusal.reason) }
+    return false
+  }
+
+  /// Records and raises a cancel not obeyed, once per cancel and attempt: it is relayed with every reply. Keyed by
+  /// the SHA-256 of its bytes, which may be anything.
   private func cancelRefused(_ cancel: Data, for reference: AttemptReference, reason: String) {
-    let hash = (try? SignedObject(parsing: cancel).contentHash) ?? cancel
-    guard refusedCancels.insert(CancelKey(reference: reference, contentHash: hash)).inserted else { return }
+    let digest = Data(SHA256.hash(data: cancel))
+    guard refusedCancels[reference, default: []].insert(digest).inserted else { return }
     let now = currentTime
     do {
       try environment.database.withConnection {
@@ -161,6 +175,7 @@ extension WorkerEngine {
     switch request {
     case .fenced(let reason):
       guard try transition(reference, from: phase, to: .fenced, (.fenced, reason.rawValue)) else { return }
+      refusedCancels[reference] = nil
       environment.logger.warning(
         "attempt_fenced",
         metadata: [
@@ -229,10 +244,4 @@ extension WorkerEngine {
       }
     }
   }
-}
-
-/// A cancel relayed for one attempt.
-struct CancelKey: Hashable, Sendable {
-  let reference: AttemptReference
-  let contentHash: Data
 }

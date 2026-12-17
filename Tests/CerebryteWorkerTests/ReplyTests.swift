@@ -109,6 +109,44 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
   #expect(setup.alerts.all == [.cancelRefused(jobID: second.jobID, attempt: 2, reason: "replayed")])
 }
 
+/// Two exchanges checking the same cancel at once: the one that finds it already obeyed for this attempt takes it
+/// as obeyed, not as a replay to raise.
+@Test(.timeLimit(.minutes(1))) func aCancelObeyedMeanwhileIsNotRaisedAsRefused() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try await setup.running(on: engine)
+  let before = try #require(try setup.attempt(offer.reference))
+  let cancel = try setup.fleet.cancel(offer.jobID)
+  try await setup.heartbeatRound(
+    engine,
+    reply: try setup.reply(attempts: [
+      AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: cancel))
+    ]))
+  // The other exchange read the attempt before the cancel was kept.
+  #expect(try await engine.obey(cancel, for: before))
+  #expect(setup.alerts.all.isEmpty)
+}
+
+/// Cancels not obeyed are remembered by the SHA-256 of their bytes, whatever they hold, only while the attempt
+/// lasts.
+@Test(.timeLimit(.minutes(1))) func refusedCancelsAreRememberedUntilTheAttemptEnds() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try await setup.running(on: engine)
+  let garbage = [Data([1, 2, 3]), Data([4, 5, 6]), Data([1, 2, 3])]
+  for cancel in garbage {
+    try await setup.heartbeatRound(
+      engine,
+      reply: try setup.reply(attempts: [
+        AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: cancel))
+      ]))
+  }
+  #expect(setup.alerts.all.count == 2)
+  #expect(await engine.refusedCancels[offer.reference]?.map(\.count) == [32, 32])
+  try await setup.fence(offer, on: engine)
+  #expect(await engine.refusedCancels.isEmpty)
+}
+
 /// Fencing stops end the run with no result: the coordinator refuses results for fenced attempts.
 @Test(.timeLimit(.minutes(1)), arguments: [StopReason.superseded, .notAssignedToNode, .unknownAttempt])
 func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {

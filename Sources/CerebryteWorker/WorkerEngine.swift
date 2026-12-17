@@ -60,8 +60,8 @@ public actor WorkerEngine {
   var stopRequests: [AttemptReference: StopRequest] = [:]
   /// Attempts told started before a restart, never run, that run once a heartbeat reply confirms them.
   var awaitingConfirmation: Set<AttemptReference> = []
-  /// Cancels not obeyed that were already raised.
-  var refusedCancels: Set<CancelKey> = []
+  /// The SHA-256 of each cancel not obeyed that was already raised, by attempt, while the attempt lasts.
+  var refusedCancels: [AttemptReference: Set<Data>] = [:]
   var deliveryTask: Task<Void, Never>?
   var deliveryRequested = false
   /// When a heartbeat was last answered, or the engine made: the start of any outage.

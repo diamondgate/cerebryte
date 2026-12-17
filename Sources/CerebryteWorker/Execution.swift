@@ -126,6 +126,7 @@ extension WorkerEngine {
         jobID: reference.jobID, attempt: reference.attempt, outcome: outcome, exitCode: exitCode,
         reason: reason),
       under: heldRoster)
+    refusedCancels[reference] = nil
     try environment.database.withConnection { connection in
       try connection.transaction {
         guard try connection.move(reference, from: phase, to: .finished, at: now) else { return }

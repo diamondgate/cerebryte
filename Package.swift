@@ -111,7 +111,7 @@ var targets: [Target] = [
       name: "CerebryteWorker",
       dependencies: [
         "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
-        .product(name: "Logging", package: "swift-log"),
+        .product(name: "Crypto", package: "swift-crypto"), .product(name: "Logging", package: "swift-log"),
       ],
       swiftSettings: strict
     ),
