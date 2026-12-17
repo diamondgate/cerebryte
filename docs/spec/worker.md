@@ -51,7 +51,7 @@ Why this order:
 - The node's own entitlement comes before the submitter's: a node never runs work outside its own grant, whatever it is offered.
 - `leases_unavailable` comes after `jobs.submit`, so tier ceremonies are enforced and visible even while no job naming a tier can run.
 
-Passing these checks records nothing. The worker agent then checks local admission: the job's resources against what the node can allocate, and its roster against the staleness bounds ([permissions.md](../permissions.md#roster-staleness)). Only when it admits the attempt does it record the spec against replay, together with the attempt.
+Passing these checks records nothing. The worker agent then checks local admission: the job's resources against what the node can allocate, and its roster against the staleness bounds ([permissions.md](../permissions.md#roster-staleness)). Only when it admits the attempt does it record the spec against replay. That replay record and the attempt are written in one transaction. A crash between the two would otherwise leave the spec recorded with no attempt behind it: a later offer of the same attempt would then be refused as `replayed`, which excludes the node from the job for good.
 
 Every job spec and cancel the worker acts on under a development roster is marked as accepted under the development key ([signed-object.md](signed-object.md#verification)), and the worker logs the mark each time: for later attempts and for a cancel delivered again too.
 
@@ -94,6 +94,6 @@ A cancel reaches a worker only inside a heartbeat reply. The reply carries `stop
 
 A cancel that fails is not obeyed: the attempt keeps running. A cancel from another identity is never obeyed, whatever that identity's grants say.
 
-The same cancel arrives with every heartbeat reply until the attempt's result lands. When the worker first obeys a cancel, it records it against replay and keeps its content hash with the attempt. A later delivery with the same content hash is that cancel, so it is obeyed again without another check, even after it expires. The content hash commits to the header and body, so a copy with mirrored signatures is the same cancel too. Any other cancel already recorded is refused as `replayed`, for example a recorded cancel relayed for another attempt.
+The same cancel arrives with every heartbeat reply until the attempt's result lands. When the worker first obeys a cancel, it records it against replay and keeps its content hash with the attempt, in one transaction. Recorded without the hash, the cancel would be refused as `replayed` on every later delivery, and never obeyed. A later delivery with the same content hash is that cancel, so it is obeyed again without another check, even after it expires. The content hash commits to the header and body, so a copy with mirrored signatures is the same cancel too. Any other cancel already recorded is refused as `replayed`, for example a recorded cancel relayed for another attempt.
 
 The worker never relaxes a cancel's expiry: an expired cancel is not obeyed. `roster_stale` and `replay_store_unavailable` refuse nothing here either: the worker fetches the roster or retries, and the cancel arrives again with the next reply.

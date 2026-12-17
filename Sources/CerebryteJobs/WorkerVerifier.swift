@@ -114,6 +114,7 @@ public struct WorkerVerifier: Sendable {
   /// This worker's roster id.
   public let node: String
   private let clock: any WallClock
+  private let replayStore: any ReplayStore
   private let verifier: SignedObjectVerifier
 
   public init(
@@ -124,6 +125,7 @@ public struct WorkerVerifier: Sendable {
     self.highestEpochSeen = highestEpochSeen
     self.node = node
     self.clock = clock
+    self.replayStore = replayStore
     verifier = SignedObjectVerifier(
       policy: VerifierPolicy(
         fleetID: roster.document.fleetID, audiences: ["workers"],
@@ -221,9 +223,18 @@ public struct WorkerVerifier: Sendable {
   /// Records a first copy against replay; a repeat was recorded already. A copy committed first makes this one a
   /// replay.
   public func commit(_ job: AdmittedJob) throws(WorkerRefusal) {
+    try commit(job, recording: replayStore.insert)
+  }
+
+  /// As `commit(_:)`, recording through `insert` inside the caller's transaction, so the replay
+  /// record and the attempt it allows are written together. Package-internal, as for
+  /// ``SignedObjectVerifier``: an `insert` that records nothing would turn off replay protection.
+  package func commit(
+    _ job: AdmittedJob, recording insert: (ReplayKey, _ retainUntil: Date, _ now: Date) throws -> Bool
+  ) throws(WorkerRefusal) {
     guard let checked = job.checked else { return }
     do {
-      _ = try verifier.commit(checked)
+      _ = try verifier.commit(checked, recording: insert)
     } catch {
       throw .object(error)
     }
@@ -277,9 +288,17 @@ public struct WorkerVerifier: Sendable {
 
   /// Records a cancel obeyed for the first time against replay; one delivered again was recorded already.
   public func commit(_ cancel: AcceptedCancel) throws(CancelRefusal) {
+    try commit(cancel, recording: replayStore.insert)
+  }
+
+  /// As `commit(_:)`, recording through `insert` inside the caller's transaction, so the replay
+  /// record and the obeyed cancel kept with the attempt are written together.
+  package func commit(
+    _ cancel: AcceptedCancel, recording insert: (ReplayKey, _ retainUntil: Date, _ now: Date) throws -> Bool
+  ) throws(CancelRefusal) {
     guard let checked = cancel.checked else { return }
     do {
-      _ = try verifier.commit(checked)
+      _ = try verifier.commit(checked, recording: insert)
     } catch {
       throw .object(error)
     }

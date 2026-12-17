@@ -31,17 +31,6 @@ private struct Scene {
   }
 }
 
-private func expectCancelRefusal<T>(
-  _ expected: CancelRefusal, sourceLocation: SourceLocation = #_sourceLocation, _ body: () throws -> T
-) {
-  do {
-    _ = try body()
-    Issue.record("expected \(expected.reason), but the cancel was obeyed", sourceLocation: sourceLocation)
-  } catch {
-    #expect(error as? CancelRefusal == expected, sourceLocation: sourceLocation)
-  }
-}
-
 @Test(.timeLimit(.minutes(1))) func theSubmittersOwnCancelIsObeyed() throws {
   let scene = try Scene()
   for touched in [false, true] {

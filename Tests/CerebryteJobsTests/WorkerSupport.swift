@@ -96,6 +96,18 @@ func expectRefusal<T>(
   }
 }
 
+/// Expects `body` to throw exactly `expected`.
+func expectCancelRefusal<T>(
+  _ expected: CancelRefusal, sourceLocation: SourceLocation = #_sourceLocation, _ body: () throws -> T
+) {
+  do {
+    _ = try body()
+    Issue.record("expected \(expected.reason), but the cancel was obeyed", sourceLocation: sourceLocation)
+  } catch {
+    #expect(error as? CancelRefusal == expected, sourceLocation: sourceLocation)
+  }
+}
+
 /// A replay store that always fails, as a broken disk would.
 struct BrokenReplayStore: ReplayStore {
   struct Failure: Error {}
