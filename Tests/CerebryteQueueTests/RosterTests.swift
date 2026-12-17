@@ -155,6 +155,21 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(publications.allSatisfy { $0.state.version == 2 })
 }
 
+@Test(.timeLimit(.minutes(1))) func concurrentPublishesOfOneCheckpointKeepItOnce() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 1)
+  try await publish(rosters, to: harness)
+  let checkpoint = try harness.fleet.checkpoint(of: rosters[0])
+  let states = try await withThrowingTaskGroup(of: RosterState.self) { group in
+    for _ in 0..<4 { group.addTask { try await harness.queue.publishCheckpoint(checkpoint) } }
+    return try await group.reduce(into: []) { $0.append($1) }
+  }
+  let issuedAt = try SignedObject(parsing: checkpoint).header.issuedAt
+  #expect(states.allSatisfy { $0.checkpointIssuedAt == issuedAt })
+  #expect(harness.queue.rosterRejections.isEmpty)
+  #expect(harness.alerts.all.isEmpty)
+}
+
 @Test(.timeLimit(.minutes(1))) func aGapIsRefusedAndRaised() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 3)

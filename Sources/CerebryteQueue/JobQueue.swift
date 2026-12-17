@@ -928,7 +928,8 @@ public actor JobQueue {
   private func adopt(
     _ checked: CheckedCheckpoint?, encoded: Data, checkedAgainst head: VerifiedRoster
   ) throws(QueueRejection) -> RosterState {
-    guard var checked else { return try rosterState() }
+    // A concurrent publication of the same bytes may have kept it since this one was checked: a repeat.
+    guard var checked, !(try isStoredCheckpoint(encoded)) else { return try rosterState() }
     if let current = gate.roster.current?.roster, current.contentHash != head.contentHash {
       guard let rechecked = try checkCheckpoint(encoded, of: current) else {
         return try rosterState()
@@ -956,6 +957,14 @@ public actor JobQueue {
 
   /// The signer recorded for an object the development key signed: not an identity id, which never has `_`.
   static let developmentKeySigner = "development_key"
+
+  private nonisolated func isStoredCheckpoint(_ encoded: Data) throws(QueueRejection) -> Bool {
+    do {
+      return try rosters.isStoredCheckpoint(encoded)
+    } catch {
+      throw .storeUnavailable
+    }
+  }
 
   private nonisolated func isStoredRoster(_ encoded: Data) throws(QueueRejection) -> Bool {
     do {
@@ -1077,14 +1086,12 @@ public actor JobQueue {
   private nonisolated func checkCheckpoint(
     _ encoded: Data, of head: VerifiedRoster
   ) throws(QueueRejection) -> CheckedCheckpoint? {
-    do {
-      if try rosters.isStoredCheckpoint(encoded) { return nil }
-    } catch {
-      throw .storeUnavailable
-    }
+    if try isStoredCheckpoint(encoded) { return nil }
     do {
       return try rosters.checkCheckpoint(encoded, of: head)
     } catch {
+      // A concurrent publication of the same bytes kept it after this one found it not stored: a repeat.
+      if error == .object(.replayed), (try? isStoredCheckpoint(encoded)) == true { return nil }
       count(.rosterCheckpoint, .publish, error.reason)
       let object = try? SignedObject(parsing: encoded)
       let named = object.flatMap { try? StrictJSONBody.decode(CheckpointBody.self, from: $0.body).rosterHash }
