@@ -64,7 +64,30 @@ enum OwnerOnlyPath {
     }
   }
 
+  /// Reads an existing owner-only file through the descriptor its checks were made on: at most `limit` bytes,
+  /// or nil when it is longer.
+  static func contents(of path: String, limit: Int) throws(StorageError) -> Data? {
+    let descriptor = try openChecked(path, flags: O_RDONLY)
+    defer { close(descriptor) }
+    var contents = Data()
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    while contents.count <= limit {
+      let count = read(descriptor, &buffer, buffer.count)
+      if count < 0 {
+        guard errno == EINTR else { throw .io(path: path, errno: errno) }
+        continue
+      }
+      if count == 0 { return contents }
+      contents.append(contentsOf: buffer[0..<count])
+    }
+    return nil
+  }
+
   private static func check(_ path: String, flags: Int32) throws(StorageError) {
+    close(try openChecked(path, flags: flags))
+  }
+
+  private static func openChecked(_ path: String, flags: Int32) throws(StorageError) -> Int32 {
     try refuseSymbolicLinks(in: path)
     // O_NOFOLLOW refuses a symlink in the last component again, closing the gap since the walk; fstat checks
     // the file actually opened.
@@ -72,11 +95,23 @@ enum OwnerOnlyPath {
     guard descriptor >= 0 else {
       throw errno == ELOOP ? .symbolicLinkInPath(path: path) : .io(path: path, errno: errno)
     }
-    defer { close(descriptor) }
     var info = stat()
-    guard fstat(descriptor, &info) == 0 else { throw .io(path: path, errno: errno) }
-    guard info.st_mode & S_IFMT == S_IFREG else { throw .notARegularFile(path: path) }
-    guard info.st_uid == geteuid() else { throw .wrongOwner(path: path) }
-    guard info.st_mode & 0o077 == 0 else { throw .insecurePermissions(path: path) }
+    let checked: StorageError? =
+      if fstat(descriptor, &info) != 0 {
+        .io(path: path, errno: errno)
+      } else if info.st_mode & S_IFMT != S_IFREG {
+        .notARegularFile(path: path)
+      } else if info.st_uid != geteuid() {
+        .wrongOwner(path: path)
+      } else if info.st_mode & 0o077 != 0 {
+        .insecurePermissions(path: path)
+      } else {
+        nil
+      }
+    if let checked {
+      close(descriptor)
+      throw checked
+    }
+    return descriptor
   }
 }

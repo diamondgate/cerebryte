@@ -75,20 +75,9 @@ public struct RosterStore: Sendable {
     } catch {
       throw RosterLoadError(version: nil, reason: .unreadable)
     }
-    var head: VerifiedRoster?
-    for row in rows {
-      let roster: VerifiedRoster
-      do {
-        roster = try rosterVerifier.reverify(row.object, current: head)
-      } catch {
-        throw RosterLoadError(version: row.version, reason: .refused(error))
-      }
-      guard row.agrees(with: roster) else {
-        throw RosterLoadError(version: row.version, reason: .columnsDisagree)
-      }
-      head = roster
+    guard let head = try Self.verifiedChain(rows, after: nil, by: rosterVerifier) else {
+      return RosterLoad(held: nil, chainLength: 0, checkpointRefusal: nil)
     }
-    guard let head else { return RosterLoad(held: nil, chainLength: 0, checkpointRefusal: nil) }
     var checkpoint: VerifiedCheckpoint?
     var refusal: RosterCheckpointRejection?
     // One naming an older roster is simply not current: the node adopted a roster after it.
@@ -119,15 +108,7 @@ public struct RosterStore: Sendable {
     let roster = try rosterVerifier.commit(checked) { key, retainUntil, at in
       try SQLiteReplayStore.insert(key, retainUntil: retainUntil, at: at, in: connection)
     }
-    try connection.run(
-      """
-      INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-      """, .integer(Int64(clamping: roster.rosterVersion)), .blob(roster.contentHash),
-      roster.document.previousHash.map(SQLiteValue.blob) ?? .null,
-      .integer(Int64(clamping: roster.document.epoch)),
-      .integer(roster.issuedAt), .integer(roster.acceptedUnderDevelopmentKey ? 1 : 0), .blob(roster.encoded),
-      .integer(now))
+    try Self.insert(roster, acceptedAt: now, in: connection)
     return roster
   }
 
@@ -216,20 +197,8 @@ public struct RosterStore: Sendable {
     let checkpoint = try checkpointVerifier.commit(checked) { key, retainUntil, at in
       try SQLiteReplayStore.insert(key, retainUntil: retainUntil, at: at, in: connection)
     }
-    if let stored = try Self.storedCheckpoint(in: connection),
-      !checkpoint.supersedes(
-        heldRosterVersion: UInt64(clamping: stored.rosterVersion), heldIssuedAt: stored.issuedAt)
-    {
-      return CheckpointAdoption(checkpoint: checkpoint, kept: false)
-    }
-    try connection.run(
-      """
-      INSERT INTO roster_checkpoint (slot, roster_version, issued_at, object, accepted_at) VALUES (1, ?1, ?2, ?3, ?4)
-      ON CONFLICT (slot) DO UPDATE SET roster_version = excluded.roster_version,
-        issued_at = excluded.issued_at, object = excluded.object, accepted_at = excluded.accepted_at
-      """, .integer(Int64(clamping: checkpoint.rosterVersion)), .integer(checkpoint.issuedAt),
-      .blob(checkpoint.encoded), .integer(now))
-    return CheckpointAdoption(checkpoint: checkpoint, kept: true)
+    return CheckpointAdoption(
+      checkpoint: checkpoint, kept: try Self.keep(checkpoint, acceptedAt: now, in: connection))
   }
 
   /// Adopts a checkpoint of `held`'s head in its own transaction. A copy of the stored checkpoint is a repeat
@@ -262,27 +231,140 @@ public struct RosterStore: Sendable {
     }
   }
 
+  // MARK: Restore
+
+  /// The live database's rosters and checkpoint, read before a restore replaces it; nil when it has no
+  /// roster tables.
+  static func carriable(from connection: Connection) throws -> CarriableRosters? {
+    guard try hasRosterTables(connection) else { return nil }
+    return CarriableRosters(
+      rosters: try storedRosters(in: connection), checkpoint: try storedCheckpoint(in: connection))
+  }
+
+  /// Carries `live`'s rosters newer than the restored chain's head into the restored database, then its
+  /// checkpoint if it names the new head and is newer than the restored one, so a restore never moves a
+  /// node's roster backwards. Only rosters that re-verify as successors are carried; carrying stops at the
+  /// first that does not. Inside the restore's transaction.
+  static func carry(
+    _ live: CarriableRosters, into connection: Connection, trust: FleetTrust, at now: Int64
+  ) throws -> RosterCarry {
+    guard !live.rosters.isEmpty else {
+      return RosterCarry(versions: [], checkpointCarried: false, stopped: nil)
+    }
+    guard try hasRosterTables(connection) else { throw StorageError.restoreWouldDropRosters }
+    let clock = FixedWallClock(seconds: now)
+    // Re-verification consults neither the replay store nor the clock's rules.
+    let rosterVerifier = trust.rosterVerifier(clock: clock, replayStore: InMemoryReplayStore())
+    var head: VerifiedRoster?
+    do {
+      head = try verifiedChain(storedRosters(in: connection), after: nil, by: rosterVerifier)
+    } catch let error as RosterLoadError {
+      throw StorageError.restoredRosterChainRefused(error)
+    }
+    var carried: [UInt64] = []
+    var stopped: RosterLoadError?
+    for row in live.rosters where row.version > head?.rosterVersion ?? 0 {
+      let next: VerifiedRoster?
+      do {
+        next = try verifiedChain([row], after: head, by: rosterVerifier)
+      } catch {
+        stopped = error
+        break
+      }
+      guard let next else { break }
+      try insert(next, acceptedAt: row.acceptedAt, in: connection)
+      head = next
+      carried.append(row.version)
+    }
+    var checkpointCarried = false
+    if let head, let stored = live.checkpoint,
+      let checkpoint = try? trust.checkpointVerifier(clock: clock, replayStore: InMemoryReplayStore())
+        .reverify(stored.object, current: head)
+    {
+      checkpointCarried = try keep(checkpoint, acceptedAt: stored.acceptedAt, in: connection)
+    }
+    return RosterCarry(versions: carried, checkpointCarried: checkpointCarried, stopped: stopped)
+  }
+
   // MARK: Rows
+
+  /// Re-verifies `rows` in order as successors of `head`, checking each row's columns against its bytes.
+  static func verifiedChain(
+    _ rows: [StoredRoster], after head: VerifiedRoster?, by verifier: RosterVerifier
+  ) throws(RosterLoadError) -> VerifiedRoster? {
+    var head = head
+    for row in rows {
+      let roster: VerifiedRoster
+      do {
+        roster = try verifier.reverify(row.object, current: head)
+      } catch {
+        throw RosterLoadError(version: row.version, reason: .refused(error))
+      }
+      guard row.agrees(with: roster) else {
+        throw RosterLoadError(version: row.version, reason: .columnsDisagree)
+      }
+      head = roster
+    }
+    return head
+  }
+
+  private static func insert(_ roster: VerifiedRoster, acceptedAt: Int64, in connection: Connection) throws {
+    try connection.run(
+      """
+      INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+      """, .integer(Int64(clamping: roster.rosterVersion)), .blob(roster.contentHash),
+      roster.document.previousHash.map(SQLiteValue.blob) ?? .null,
+      .integer(Int64(clamping: roster.document.epoch)), .integer(roster.issuedAt),
+      .integer(roster.acceptedUnderDevelopmentKey ? 1 : 0), .blob(roster.encoded), .integer(acceptedAt))
+  }
+
+  /// Stores `checkpoint` unless the stored one is as new or newer; whether it was stored.
+  private static func keep(
+    _ checkpoint: VerifiedCheckpoint, acceptedAt: Int64, in connection: Connection
+  ) throws -> Bool {
+    if let stored = try storedCheckpoint(in: connection),
+      !checkpoint.supersedes(
+        heldRosterVersion: UInt64(clamping: stored.rosterVersion), heldIssuedAt: stored.issuedAt)
+    {
+      return false
+    }
+    try connection.run(
+      """
+      INSERT INTO roster_checkpoint (slot, roster_version, issued_at, object, accepted_at) VALUES (1, ?1, ?2, ?3, ?4)
+      ON CONFLICT (slot) DO UPDATE SET roster_version = excluded.roster_version,
+        issued_at = excluded.issued_at, object = excluded.object, accepted_at = excluded.accepted_at
+      """, .integer(Int64(clamping: checkpoint.rosterVersion)), .integer(checkpoint.issuedAt),
+      .blob(checkpoint.encoded), .integer(acceptedAt))
+    return true
+  }
+
+  private static func hasRosterTables(_ connection: Connection) throws -> Bool {
+    try connection.row("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'rosters'") { _ in true }
+      ?? false
+  }
 
   static func storedRosters(in connection: Connection) throws -> [StoredRoster] {
     try connection.rows(
       """
-      SELECT version, content_hash, previous_hash, epoch, issued_at, development, object
+      SELECT version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at
       FROM rosters ORDER BY version
       """
     ) { row in
       StoredRoster(
         version: UInt64(clamping: try row.integer(0)), contentHash: try row.blob(1),
         previousHash: try row.optionalBlob(2), epoch: try row.integer(3), issuedAt: try row.integer(4),
-        development: try row.integer(5), object: try row.blob(6))
+        development: try row.integer(5), object: try row.blob(6), acceptedAt: try row.integer(7))
     }
   }
 
   static func storedCheckpoint(in connection: Connection) throws -> StoredCheckpoint? {
-    try connection.row("SELECT roster_version, issued_at, object FROM roster_checkpoint WHERE slot = 1") {
-      row in
+    try connection.row(
+      "SELECT roster_version, issued_at, object, accepted_at FROM roster_checkpoint WHERE slot = 1"
+    ) { row in
       StoredCheckpoint(
-        rosterVersion: try row.integer(0), issuedAt: try row.integer(1), object: try row.blob(2))
+        rosterVersion: try row.integer(0), issuedAt: try row.integer(1), object: try row.blob(2),
+        acceptedAt: try row.integer(3))
     }
   }
 
@@ -345,6 +427,27 @@ public struct CheckpointAdoption: Sendable {
   public let kept: Bool
 }
 
+/// What a restore carried forward from the database it replaced.
+public struct RosterCarry: Equatable, Sendable {
+  /// Roster versions carried, oldest first.
+  public let versions: [UInt64]
+  public let checkpointCarried: Bool
+  /// The first newer roster that did not re-verify, where carrying stopped: it and those after it must be
+  /// published again.
+  public let stopped: RosterLoadError?
+}
+
+struct CarriableRosters {
+  let rosters: [StoredRoster]
+  let checkpoint: StoredCheckpoint?
+}
+
+/// The restore's own time. Re-verification applies no clock rule, but a verifier needs a clock.
+private struct FixedWallClock: WallClock {
+  let seconds: Int64
+  func now() -> Date { Date(timeIntervalSince1970: TimeInterval(seconds)) }
+}
+
 public enum RosterStoreError: Error, Equatable, Sendable {
   case roster(RosterRejection)
   case checkpoint(RosterCheckpointRejection)
@@ -385,6 +488,7 @@ struct StoredRoster {
   let issuedAt: Int64
   let development: Int64
   let object: Data
+  let acceptedAt: Int64
 
   /// Whether every column says what the roster's own bytes say.
   func agrees(with roster: VerifiedRoster) -> Bool {
@@ -398,4 +502,5 @@ struct StoredCheckpoint {
   let rosterVersion: Int64
   let issuedAt: Int64
   let object: Data
+  let acceptedAt: Int64
 }

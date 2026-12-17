@@ -10,7 +10,7 @@ public enum CoordinatorDatabase {
   public static let kind = DatabaseKind(
     name: "coordinator", applicationID: applicationID,
     migrations: SQLiteReplayStore.migrations + queueMigrations + RosterStore.migrations,
-    replayHolds: replayHolds)
+    replayHolds: replayHolds, carriesRosters: true)
 
   /// What a restore must keep spent: every replay record still held, and the (submitter, unique id) of each
   /// job whose spec has not expired, in case its replay record is gone.
