@@ -1,5 +1,5 @@
 /// When the worker raises an outage, repeated fencing or refused cancels: configurable, within bounds. These are alert thresholds
-/// only; the roster staleness bounds are compiled in (decision C).
+/// only; the roster staleness bounds are compiled in.
 public struct WorkerAlertThresholds: Equatable, Sendable {
   /// From two heartbeat intervals, so a single late answer is not an outage, to an hour: the range the
   /// coordinator allows its own `node_suspect_after`.

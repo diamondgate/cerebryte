@@ -157,12 +157,11 @@ public actor WorkerEngine {
     deliveryTask?.cancel()
   }
 
-  /// Settles what the worker's last process left (docs/spec/worker.md, "Restart"): an attempt never asked to start
-  /// is dropped, and one asked to start waits for the next heartbeat's reply. One told started that never began
-  /// runs (Q17), but only once a reply says it is still the node's with no stop for it, since it may have been
-  /// stopped or reassigned meanwhile. One that began executing may have run in part, so it is reported as an
-  /// infrastructure failure and never run again. A cancel obeyed before the restart stays obeyed: its attempt
-  /// reports `cancelled`. Results not yet answered are delivered.
+  /// Settles what the worker's last process left: an attempt never asked to start is dropped, and one asked to start
+  /// waits for the next heartbeat's reply. One told started that never began runs, but only once a reply says it is
+  /// still the node's with no stop for it, since it may have been stopped or reassigned meanwhile. One that began
+  /// executing may have run in part, so it is reported as an infrastructure failure and never run again. A cancel
+  /// obeyed before the restart stays obeyed: its attempt reports `cancelled`. Results not yet answered are delivered.
   func recover() throws {
     for attempt in try environment.database.withConnection({ try $0.liveAttempts() })
     where executions[attempt.reference] == nil {

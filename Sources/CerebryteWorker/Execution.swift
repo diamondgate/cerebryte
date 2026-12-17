@@ -180,9 +180,9 @@ extension WorkerEngine {
     }
   }
 
-  /// Sends a result until the coordinator answers it (docs/spec/worker.md, "Outages"): the same bytes after every
-  /// failure while they are valid, then a newly signed copy of the same result. A refusal for the node's own
-  /// standing keeps it for the next heartbeat; one saying the coordinator has moved on ends it unconfirmed.
+  /// Sends a result until the coordinator answers it, through any outage: the same bytes after every failure while they
+  /// are valid, then a newly signed copy of the same result. A refusal for the node's own standing keeps it for the
+  /// next heartbeat; one saying the coordinator has moved on ends it unconfirmed.
   private func deliver(_ entry: OutboxEntry) async throws {
     var entry = entry
     var backoff = Backoff()
@@ -232,10 +232,10 @@ extension WorkerEngine {
     }
   }
 
-  /// The coordinator has moved on from the attempt (F8).
+  /// The coordinator has moved on from the attempt.
   private static let movedOnReasons: Set<String> = ["stale_attempt", "outcome_not_allowed"]
 
-  /// Refusals for the node's own standing, which a restored grant or identity undoes: the result is kept (Q11).
+  /// Refusals for the node's own standing, which a restored grant or identity undoes: the result is kept.
   /// `stale_epoch` waits for the heartbeat to catch the roster up, after which the result is signed again.
   private static let keptReasons: Set<String> = [
     "permission_not_granted", "signer_not_active", "signer_expired", "stale_epoch",

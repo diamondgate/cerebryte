@@ -32,7 +32,7 @@ import Testing
   _ = await running.value
 }
 
-/// An attempt told started whose run never began runs after a restart (Q17), side effects included: the
+/// An attempt told started whose run never began runs after a restart, side effects included: the
 /// recorded phase proves it never ran. It is listed first, and runs only once the reply says it is still the
 /// node's, with no stop for it.
 @Test(.timeLimit(.minutes(1))) func anAttemptToldStartedRunsAfterARestartOnceConfirmed() async throws {

@@ -48,7 +48,7 @@ import Testing
 }
 
 /// `stale_attempt` or `outcome_not_allowed`: the coordinator has moved on, whether it recorded an earlier copy or
-/// fenced the attempt; the worker cannot tell which, so it stops, and says so (F8).
+/// fenced the attempt; the worker cannot tell which, so it stops, and says so.
 @Test(.timeLimit(.minutes(1)), arguments: ["stale_attempt", "outcome_not_allowed"])
 func aResultTheCoordinatorMovedOnFromIsUnconfirmed(reason: String) async throws {
   let setup = try EngineSetup()

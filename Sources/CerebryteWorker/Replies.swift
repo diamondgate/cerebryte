@@ -14,8 +14,8 @@ enum StopRequest: Equatable, Sendable {
 }
 
 extension WorkerEngine {
-  /// Acts on the coordinator's answer for each attempt the heartbeat listed (docs/spec/worker.md, "Heartbeat
-  /// replies"). Answers for attempts it did not list are ignored.
+  /// Acts on the coordinator's answer for each attempt the heartbeat listed. Answers for attempts it did not list
+  /// are ignored.
   func settle(_ answers: [AttemptAnswer], listed: Set<AttemptReference>) async throws {
     for answer in answers {
       let reference = answer.reference
@@ -231,7 +231,7 @@ extension WorkerEngine {
     if refused { scheduleDelivery() }
   }
 
-  /// Applies the roster held to the attempts not yet ended (Q11): a node out of service stops all its work, and a
+  /// Applies the roster held to the attempts not yet ended: a node out of service stops all its work, and a
   /// submitter not active has its attempts stopped and those never started refused or dropped.
   func enforceStanding() throws {
     guard heldRoster != nil else { return }

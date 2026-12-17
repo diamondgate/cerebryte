@@ -31,8 +31,8 @@ enum NodeStanding: Equatable, Sendable {
   case notActive
   case active
 
-  /// Suspended, revoked, expired or no longer listed: the node stops its runs as well as its claims (Q11). A key
-  /// mismatch only stops claims (decision A): the roster still lists the node.
+  /// Suspended, revoked, expired or no longer listed: the node stops its runs as well as its claims. A key
+  /// mismatch only stops claims: the roster still lists the node.
   var isOutOfService: Bool { self == .notActive || self == .notInRoster }
 }
 

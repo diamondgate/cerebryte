@@ -25,7 +25,7 @@ import Testing
   #expect(try setup.database.withConnection { try $0.pendingResults() }.isEmpty)
 }
 
-/// Any stop for an attempt never told started is answered `refused`, whatever its cancel says (D3).
+/// Any stop for an attempt never told started is answered `refused`, whatever its cancel says.
 @Test(.timeLimit(.minutes(1)), arguments: [StopReason.cancelled, .jobExpired, .superseded])
 func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
   let setup = try EngineSetup()
@@ -180,7 +180,7 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
   #expect(setup.log.entries("attempt_fenced").count == 1)
 }
 
-/// `job_expired` is obeyed only once the spec's own expiry is more than 120 s past on the worker's clock (D6).
+/// `job_expired` is obeyed only once the spec's own expiry is more than 120 s past on the worker's clock.
 @Test(.timeLimit(.minutes(1))) func anExpiryStopIsObeyedOnlyPastTheSpecsExpiry() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
@@ -214,7 +214,7 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
 }
 
 /// A newer roster that suspends the job's submitter stops its run, reported `cancelled` with reason
-/// `submitter_not_active`, and refuses its offers never started (Q11).
+/// `submitter_not_active`, and refuses its offers never started.
 @Test(.timeLimit(.minutes(1))) func aSuspendedSubmitterStopsItsWork() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
@@ -247,7 +247,7 @@ enum NodeRemoval: CaseIterable, Sendable {
 }
 
 /// A newer roster that suspends this node, or no longer lists it, stops claiming and every run; results stay in
-/// the outbox (Q11).
+/// the outbox.
 @Test(.timeLimit(.minutes(1)), arguments: NodeRemoval.allCases)
 func aNodeOutOfServiceStopsEverything(removal: NodeRemoval) async throws {
   let setup = try EngineSetup()
@@ -277,7 +277,7 @@ func aNodeOutOfServiceStopsEverything(removal: NodeRemoval) async throws {
   #expect(try await engine.claim() == .notClaiming)
 }
 
-/// A roster listing this node under another key only stops claims (decision A): the run goes on.
+/// A roster listing this node under another key only stops claims: the run goes on.
 @Test(.timeLimit(.minutes(1))) func aKeyMismatchOnlyStopsClaims() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
