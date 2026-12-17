@@ -63,6 +63,34 @@ private func suspending(_ id: String, after roster: VerifiedRoster, in harness: 
   #expect(harness.roster.current?.roster.contentHash == harness.fleet.roster.contentHash)
 }
 
+/// A job accepted under a roster newer than the one loaded (its rows truncated) is left for that roster to
+/// judge, as placement would, though its submitter is suspended in the roster loaded.
+@Test(.timeLimit(.minutes(1))) func theStartLeavesAJobAcceptedUnderANewerRoster() async throws {
+  let harness = try Harness(published: false)
+  let first = harness.fleet.roster
+  let suspended = try suspending(Fleet.laptop, after: first, in: harness)
+  let reinstated = try harness.fleet.successor(of: suspended) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
+      document.identities[index].status = .active
+    }
+  }
+  try await publish([first, suspended, reinstated], to: harness)
+  let job = try await harness.submit()
+  try harness.database.withConnection { connection in
+    try connection.execute("DROP TRIGGER rosters_no_delete")
+    try connection.run("DELETE FROM rosters WHERE version = 3")
+  }
+  let loaded = try await harness.queue.loadRoster()
+  #expect(loaded.held?.head.rosterVersion == 2)
+  // Read directly: the suspended submitter may not read it under the roster loaded.
+  let state = try harness.database.withConnection { connection in
+    try connection.row("SELECT state FROM jobs WHERE lower(hex(job_id)) = ?1", [.text(job.jobID)]) {
+      try $0.text(0)
+    }
+  }
+  #expect(state == "queued")
+}
+
 // MARK: - Publishing rosters
 
 @Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.development, .production])
@@ -317,6 +345,39 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 
 /// A suspended, expired or no longer permitted node is told why, with the roster that says so; a heartbeat
 /// whose signatures do not verify is told nothing.
+/// A repeat is answered only while its signer is in standing now, not when it signed.
+@Test(.timeLimit(.minutes(1))) func aRepeatIsRefusedOnceItsSignerHasExpired() async throws {
+  let harness = try Harness(published: false)
+  try await publish([harness.fleet.roster], to: harness)
+  let spec = try harness.fleet.jobSpec()
+  _ = try await harness.submit(spec)
+  let expiring = try harness.fleet.successor(of: harness.fleet.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
+      document.identities[index].expires = Fleet.start + 10
+    }
+  }
+  try await publish([expiring], to: harness)
+  guard case .existing = try await harness.queue.submit(spec) else {
+    Issue.record("not answered as a repeat")
+    return
+  }
+  harness.clock.advance(by: 20)
+  await expectRejection(.object(.signerExpired)) { try await harness.queue.submit(spec) }
+}
+
+/// Only a heartbeat's refusal carries rosters, whatever the refusal.
+@Test(.timeLimit(.minutes(1))) func onlyAHeartbeatsRefusalCarriesRosters() async throws {
+  let harness = try Harness(published: false)
+  try await publish([harness.fleet.roster], to: harness)
+  for rejection in [
+    QueueRejection.object(.signerNotActive), .object(.replayed), .permissionDenied(.permissionNotGranted),
+  ] {
+    #expect(await harness.queue.delivery(forRefused: try harness.fleet.heartbeat(), rejection) != nil)
+    #expect(await harness.queue.delivery(forRefused: try harness.fleet.claim(), rejection) == nil)
+    #expect(await harness.queue.delivery(forRefused: try harness.fleet.jobSpec(), rejection) == nil)
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func onlyAnAuthenticatedRefusalCarriesRosters() async throws {
   let harness = try Harness(published: false)
   try await publish([harness.fleet.roster], to: harness)

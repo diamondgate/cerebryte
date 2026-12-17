@@ -261,6 +261,20 @@ private struct Node {
   #expect(throws: RosterLoadError(version: 3, reason: .columnsDisagree)) { try node.store.load() }
 }
 
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    "UPDATE rosters SET previous_hash = zeroblob(32) WHERE version = 3",
+    "UPDATE rosters SET epoch = epoch + 1 WHERE version = 3",
+    "UPDATE rosters SET development = 1 - development WHERE version = 3",
+  ] as [StaticString])
+func everyStoredColumnMustAgreeWithItsRoster(tampering: StaticString) throws {
+  let node = try Node()
+  try node.adopt(try node.chain(3))
+  try node.tamper(tampering)
+  #expect(throws: RosterLoadError(version: 3, reason: .columnsDisagree)) { try node.store.load() }
+}
+
 @Test(.timeLimit(.minutes(1))) func aRosterRemovedFromTheMiddleIsRefusedOnLoad() throws {
   let node = try Node()
   try node.adopt(try node.chain(3))
