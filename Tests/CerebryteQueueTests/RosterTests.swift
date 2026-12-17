@@ -373,15 +373,46 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
     ])
 }
 
+/// A checkpoint naming the held roster under another epoch is no copy of a genuine one: raised.
+@Test(.timeLimit(.minutes(1))) func aCheckpointUnderAnotherEpochIsNoCopy() async throws {
+  let harness = try Harness(published: false)
+  try await publish([harness.fleet.roster], to: harness)
+  let checkpoint = try signedByDevelopmentKey(
+    .rosterCheckpoint,
+    body: try harness.fleet.encode(CheckpointBody(rosterHash: harness.fleet.roster.contentHash)),
+    reusing: try harness.fleet.checkpoint(of: harness.fleet.roster), rosterVersion: 1, epoch: 2, in: harness)
+  await expectRejection(.checkpoint(.rosterMismatch)) {
+    try await harness.queue.publishCheckpoint(checkpoint)
+  }
+  #expect(harness.alerts.all == [.rosterCheckpointRefused(reason: "roster_mismatch", source: .publish)])
+}
+
+/// Only a vault node's checkpoint can show a fork: any identity of the roster can reuse a unique id of its own.
+@Test(.timeLimit(.minutes(1))) func aReplayedCheckpointByAnotherIdentityIsNoFork() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let heartbeat = try harness.fleet.heartbeat(rosterVersion: 2)
+  _ = try await harness.queue.heartbeat(heartbeat)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let byNode = try harness.fleet.sign(
+    .rosterCheckpoint, body: try harness.fleet.encode(CheckpointBody(rosterHash: other.contentHash)),
+    by: Fleet.mac, lifetime: 300, audience: RosterVerifier.audience,
+    uniqueID: try SignedObject(parsing: heartbeat).header.uniqueID, rosterVersion: 2)
+  await expectRejection(.checkpoint(.object(.replayed))) { try await harness.queue.publishCheckpoint(byNode) }
+  #expect(harness.alerts.all == [.rosterCheckpointRefused(reason: "replayed", source: .publish)])
+}
+
 /// An object signed by the development key with the unique id of `original`.
 private func signedByDevelopmentKey(
-  _ type: ObjectType, body: Data, reusing original: Data, rosterVersion: UInt64, in harness: Harness
+  _ type: ObjectType, body: Data, reusing original: Data, rosterVersion: UInt64, epoch: UInt64 = 1,
+  in harness: Harness
 ) throws -> Data {
   let now = harness.fleet.clock.unixSeconds
   let header = SignedObjectHeader(
     protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: Fleet.fleetID,
     uniqueID: try SignedObject(parsing: original).header.uniqueID, issuedAt: now, expiresAt: now + 600,
-    epoch: 1, rosterVersion: rosterVersion, signer: .developmentKey, audience: RosterVerifier.audience)
+    epoch: epoch, rosterVersion: rosterVersion, signer: .developmentKey, audience: RosterVerifier.audience)
   return try SignedObject.sign(
     header: header, body: body, signers: [.identity(.developmentKey, harness.fleet.developmentKey)]
   ).encoded
