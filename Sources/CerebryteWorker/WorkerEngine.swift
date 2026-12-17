@@ -67,6 +67,7 @@ public actor WorkerEngine {
   private var unreachableRaised = false
   /// When repeated fencing was last raised.
   var fencingRaisedAt: Int64?
+  private var clockSkewRaised = false
 
   /// The longest a claim waits for work, whatever the coordinator allows.
   static let claimWaitCeiling: Int64 = 25
@@ -78,6 +79,8 @@ public actor WorkerEngine {
   /// Fenced attempts within `fencedAttemptsWindow` that raise `attempts_fenced_repeatedly`.
   static let fencedAttemptsAlertCount = 3
   static let fencedAttemptsWindow: Int64 = 3_600
+  /// Refusals for a request's time window: with the clock tolerance, a sign of clocks out of step (cerebryte#23).
+  static let clockSkewReasons: Set<String> = ["expired", "not_yet_valid"]
 
   /// Loads the stored roster chain; a chain that fails re-verification stops the worker from starting.
   public init(_ environment: WorkerEnvironment) throws(RosterLoadError) {
@@ -201,6 +204,19 @@ public actor WorkerEngine {
     lastAnsweredAt = now
   }
 
+  /// Raises `clock_skew_suspected` for a refusal for a request's time window, once per episode.
+  func suspectClockSkew(_ problem: CoordinatorProblem) -> Bool {
+    guard problem.status == 400, Self.clockSkewReasons.contains(problem.reason) else { return false }
+    if !clockSkewRaised {
+      clockSkewRaised = true
+      environment.alerts(.clockSkewSuspected(reason: problem.reason))
+    }
+    return true
+  }
+
+  /// Ends a clock-skew episode: the coordinator took a request's time.
+  func clocksAgree() { clockSkewRaised = false }
+
   /// A failure of the worker's own state, not the coordinator's: logged, then the loop goes on after a heartbeat
   /// interval.
   private func pause(after error: any Error) async {
@@ -240,6 +256,7 @@ public actor WorkerEngine {
       switch await environment.transport.send(.heartbeat(request.encoded)) {
       case .heartbeat(let reply):
         heartbeatAnswered()
+        clocksAgree()
         maximumClaimWait = reply.maximumClaimWaitSeconds
         // Rosters first, so the answers are judged under the newest roster.
         let moved = roster.receive(reply.rosters)
@@ -249,6 +266,7 @@ public actor WorkerEngine {
       case .refused(let problem):
         // A 5xx is the coordinator failing to answer; any other refusal is an answer.
         if problem.status < 500 { heartbeatAnswered() }
+        _ = suspectClockSkew(problem)
         let moved = problem.rosters.map { roster.receive($0) } ?? false
         if problem.isRosterChanged {
           countResend(of: .heartbeat)

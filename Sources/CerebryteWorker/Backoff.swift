@@ -2,14 +2,21 @@
 /// and never less than a `Retry-After` the coordinator gave. Requests are retried forever: an outage is never a
 /// permanent failure.
 struct Backoff {
-  static let initial: Duration = .seconds(1)
-  static let cap: Duration = .seconds(30)
-
+  let initial: Duration
+  let cap: Duration
   private var failures = 0
+
+  init(initial: Duration = .seconds(1), cap: Duration = .seconds(30)) {
+    self.initial = initial
+    self.cap = cap
+  }
+
+  /// After a refusal for the request's time window: a clock out of step is not put right in seconds.
+  static let clockSkew = Backoff(initial: .seconds(60), cap: .seconds(900))
 
   /// The wait after one more failure. `random` gives a value in 0..<1.
   mutating func next(retryAfterSeconds: Int64?, random: () -> Double) -> Duration {
-    let ceiling = min(Self.cap, Self.initial * (1 << min(failures, 5)))
+    let ceiling = min(cap, initial * (1 << min(failures, 5)))
     failures += 1
     let jittered = ceiling * random()
     guard let retryAfterSeconds else { return jittered }

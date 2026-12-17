@@ -114,3 +114,50 @@ extension Connection {
     try pendingResults().contains { $0.reference == reference }
   }
 }
+
+/// A result refused for its time window points at a clock out of step, the worker's or the coordinator's
+/// (cerebryte#23): it is kept and signed again after a slow back-off, and the skew is raised once per episode.
+@Test(.timeLimit(.minutes(1)), arguments: ["expired", "not_yet_valid"])
+func aResultRefusedForItsTimeIsKeptAndSignedAgain(reason: String) async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let reference = try await setup.refusedOffer(on: engine)
+  let first = try await setup.nextResult()
+  first.answer(.refused(CoordinatorProblem(status: 400, reason: reason)))
+  var skew = Backoff.clockSkew
+  try await setup.advanceSleeper(by: skew.next(retryAfterSeconds: nil, random: { 0.5 }) - .seconds(1))
+  #expect(!setup.transport.hasPending)
+  setup.fleet.clock.advance(by: 30)
+  setup.clock.advance(by: .seconds(1))
+  let second = try await setup.nextResult()
+  #expect(try second.object.header.issuedAt == Fleet.start + 30)
+  #expect(
+    try StrictJSONBody.decode(ResultBody.self, from: second.object.body)
+      == StrictJSONBody.decode(ResultBody.self, from: first.object.body))
+  second.answer(.refused(CoordinatorProblem(status: 400, reason: reason)))
+  try await setup.advanceSleeper(by: .seconds(3600))
+  try await setup.nextResult().answer(.accepted)
+  try await eventually { try setup.database.withConnection { try !$0.hasPendingResult(for: reference) } }
+  #expect(setup.alerts.all == [.clockSkewSuspected(reason: reason)])
+}
+
+/// Heartbeats refused for their time window raise the same alert, once per episode; an answered heartbeat ends
+/// the episode.
+@Test(.timeLimit(.minutes(1))) func heartbeatsRefusedForTheirTimeRaiseClockSkewOncePerEpisode() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  for answer in [
+    CoordinatorAnswer.refused(CoordinatorProblem(status: 400, reason: "not_yet_valid")),
+    .refused(CoordinatorProblem(status: 400, reason: "expired")),
+    .heartbeat(try setup.reply()),
+    .refused(CoordinatorProblem(status: 400, reason: "expired")),
+  ] {
+    let round = Task { try await engine.heartbeat() }
+    try await setup.transport.nextHeartbeat().answer(answer)
+    try await value(of: round)
+  }
+  #expect(
+    setup.alerts.all == [
+      .clockSkewSuspected(reason: "not_yet_valid"), .clockSkewSuspected(reason: "expired"),
+    ])
+}

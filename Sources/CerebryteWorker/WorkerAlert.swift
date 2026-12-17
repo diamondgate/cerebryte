@@ -28,6 +28,10 @@ public enum WorkerAlert: Equatable, Sendable {
   /// work now and then, such as a node that keeps losing its link or a coordinator that keeps reassigning its
   /// work. Raised once per window.
   case attemptsFencedRepeatedly(count: Int, windowSeconds: Int64)
+  /// The coordinator refused a heartbeat or result as `expired` or `not_yet_valid` (`reason`): the worker's clock
+  /// or the coordinator's is out of step. Raised once per episode, which an answered heartbeat or an accepted
+  /// result ends.
+  case clockSkewSuspected(reason: String)
 }
 
 /// Where the worker took a roster or checkpoint from.
