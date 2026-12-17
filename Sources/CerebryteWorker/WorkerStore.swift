@@ -73,6 +73,11 @@ struct WorkerEvent: Equatable, Sendable {
 /// The stable tokens of the worker's event log.
 enum WorkerEventKind: String, Sendable {
   case admitted
+  case refused
+  case dropped
+  case toldStarted = "told_started"
+  /// An object accepted under the development roster or key: recorded every time.
+  case developmentKeyAccepted = "development_key_accepted"
 }
 
 /// A value read from the database that the schema should have made impossible.

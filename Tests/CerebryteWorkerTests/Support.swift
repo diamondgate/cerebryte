@@ -5,6 +5,7 @@ import CerebryteTestSupport
 import Foundation
 import Logging
 import Synchronization
+import Testing
 
 @testable import CerebryteWorker
 
@@ -84,11 +85,28 @@ final class ScriptedTransport: CoordinatorTransport {
     }
   }
 
-  /// The oldest request not yet answered, once one is sent.
-  func next() async throws -> ScriptedRequest {
-    try await eventually { pending.withLock { !$0.isEmpty } }
-    let first = pending.withLock { $0.removeFirst() }
-    return ScriptedRequest(request: first.request, continuation: first.continuation)
+  /// The oldest request not yet answered that `matches`, once one is sent.
+  func next(where matches: @escaping (CoordinatorRequest) -> Bool = { _ in true }) async throws
+    -> ScriptedRequest
+  {
+    var found: Pending?
+    try await eventually {
+      found = pending.withLock { pending in
+        guard let index = pending.firstIndex(where: { matches($0.request) }) else { return nil }
+        return pending.remove(at: index)
+      }
+      return found != nil
+    }
+    let request = try #require(found)
+    return ScriptedRequest(request: request.request, continuation: request.continuation)
+  }
+
+  /// The oldest heartbeat not yet answered.
+  func nextHeartbeat() async throws -> ScriptedRequest {
+    try await next {
+      if case .heartbeat = $0 { return true }
+      return false
+    }
   }
 
   /// Whether a request is waiting for an answer.
@@ -108,5 +126,31 @@ struct ScriptedRequest {
 
   func body<T: Decodable>(_ type: T.Type) throws -> T {
     try JSONDecoder().decode(T.self, from: try object.body)
+  }
+}
+
+extension Fleet {
+  /// A diagnostic job spec by the laptop, running `runSeconds` and reporting `exitCode`.
+  func diagnosticSpec(
+    runSeconds: Int64 = 5, exitCode: Int64 = 0, memoryBytes: Int64 = 1 << 30,
+    retrySafety: RetrySafety = .idempotent, maxRuntimeSeconds: Int64 = 60, task: JobTask? = nil,
+    jobClass: String = DiagnosticTask.jobClass, lifetime: Int64 = 3600, rosterVersion: UInt64 = 1
+  ) throws -> Data {
+    let schedule = Schedule(
+      jobClass: jobClass, resources: ResourceRequest(memoryBytes: memoryBytes), retrySafety: retrySafety,
+      maxRuntimeSeconds: maxRuntimeSeconds)
+    let payload = JobPayload(
+      task: task ?? .diagnostic(DiagnosticTask(runSeconds: runSeconds, exitCode: exitCode)))
+    return try sign(
+      .jobSpec, body: encode(JobSpecBody(schedule: schedule, payload: try encode(payload))), by: Fleet.laptop,
+      lifetime: lifetime, rosterVersion: rosterVersion)
+  }
+
+  /// An offer of `spec` as `attempt`, under its own job id unless told otherwise.
+  func offer(_ spec: Data, attempt: Int64 = 1, jobID: String? = nil) throws -> Offer {
+    Offer(
+      jobID: try jobID ?? SignedObject(parsing: spec).contentHash.lowercaseHex, attempt: attempt,
+      jobSpec: spec,
+      offerExpiresAt: clock.unixSeconds + 60)
   }
 }

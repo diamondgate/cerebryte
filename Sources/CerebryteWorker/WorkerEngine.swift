@@ -44,8 +44,8 @@ public struct WorkerEnvironment: Sendable {
 /// The worker: heartbeats, claims, and the attempts it runs (docs/spec/worker.md). Everything it acts on is
 /// checked against the roster it holds; the coordinator is trusted only to relay.
 public actor WorkerEngine {
-  private let environment: WorkerEnvironment
-  private let signer: RequestSigner
+  let environment: WorkerEnvironment
+  let requestSigner: RequestSigner
   private var roster: WorkerRoster
   /// The longest wait a claim may ask for, from the last heartbeat reply; nil before the first, when no claim may
   /// be sent (`heartbeat_required`).
@@ -58,7 +58,7 @@ public actor WorkerEngine {
   /// Loads the stored roster chain; a chain that fails re-verification stops the worker from starting.
   public init(_ environment: WorkerEnvironment) throws(RosterLoadError) {
     self.environment = environment
-    signer = RequestSigner(
+    requestSigner = RequestSigner(
       identity: environment.identity, fleetID: environment.trust.fleetID, clock: environment.wallClock)
     roster = WorkerRoster(
       store: RosterStore(
@@ -68,8 +68,15 @@ public actor WorkerEngine {
     try roster.load()
   }
 
-  /// Heartbeats every 15 s until cancelled.
+  /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until cancelled.
   public func run() async {
+    await withDiscardingTaskGroup { group in
+      group.addTask { await self.heartbeatLoop() }
+      group.addTask { await self.claimLoop() }
+    }
+  }
+
+  private func heartbeatLoop() async {
     while !Task.isCancelled {
       do {
         try await heartbeat()
@@ -78,10 +85,37 @@ public actor WorkerEngine {
       } catch is CancellationError {
         return
       } catch {
-        environment.logger.error("worker_loop_failed", metadata: ["error": "\(error)"])
-        try? await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
+        await pause(after: error)
       }
     }
+  }
+
+  /// Claims again at once after an empty wait; otherwise waits a heartbeat interval, for the roster or room to
+  /// change.
+  private func claimLoop() async {
+    while !Task.isCancelled {
+      do {
+        switch try await claim() {
+        case .offer(let offer):
+          if try await admit(offer) == .admitted { _ = try await start(offer.reference) }
+        case .noOffer:
+          continue
+        case .refused, .notClaiming:
+          try await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
+        }
+      } catch is CancellationError {
+        return
+      } catch {
+        await pause(after: error)
+      }
+    }
+  }
+
+  /// A failure of the worker's own state, not the coordinator's: logged, then the loop goes on after a heartbeat
+  /// interval.
+  private func pause(after error: any Error) async {
+    environment.logger.error("worker_loop_failed", metadata: ["error": "\(error)"])
+    try? await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
   }
 
   // MARK: Heartbeats
@@ -99,7 +133,7 @@ public actor WorkerEngine {
       if let again, again.expiresAt > now {
         request = again
       } else {
-        request = try signer.sign(
+        request = try requestSigner.sign(
           .heartbeat, body: HeartbeatBody(capacity: environment.capacity, running: try listedAttempts()),
           under: roster.held)
       }
@@ -139,7 +173,7 @@ public actor WorkerEngine {
     guard let maximumClaimWait, roster.permitsClaims(at: now), try hasRoom() else { return .notClaiming }
     let wait = min(Self.claimWaitCeiling, maximumClaimWait)
     var backoff = Backoff()
-    var request = try signer.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
+    var request = try requestSigner.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
     while true {
       try Task.checkCancellation()
       switch await environment.transport.send(.claim(request.encoded)) {
@@ -159,7 +193,7 @@ public actor WorkerEngine {
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }
       if request.expiresAt <= now {
-        request = try signer.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
+        request = try requestSigner.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
       }
     }
   }
@@ -174,6 +208,11 @@ public actor WorkerEngine {
 
   var heldRoster: HeldRoster? { roster.held }
 
+  /// The verifier for the roster held now.
+  var currentVerifier: WorkerVerifier? { roster.verifier }
+
+  var currentTime: Int64 { now }
+
   private var now: Int64 { wholeSeconds(environment.wallClock.now()) }
 
   private func listedAttempts() throws -> [AttemptReference] {
@@ -182,7 +221,7 @@ public actor WorkerEngine {
 
   /// Counts and logs a request sent again, unchanged, because the roster changed under it. Not an alert: the
   /// coordinator asks for it.
-  private func countResend(of objectType: ObjectType) {
+  func countResend(of objectType: ObjectType) {
     resent[ResendLabels(objectType: objectType, reason: "roster_changed"), default: 0] += 1
     environment.logger.info(
       "request_resent_roster_changed", metadata: ["object_type": "\(objectType.name)"])

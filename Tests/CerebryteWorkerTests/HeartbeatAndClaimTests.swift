@@ -181,21 +181,26 @@ import Testing
   #expect(await engine.resent == [ResendLabels(objectType: .jobClaim, reason: "roster_changed"): 1])
 }
 
-/// Heartbeats go every 15 s on the worker's own clock, whatever the wall clock does.
+/// Heartbeats go every 15 s on the worker's own clock, whatever the wall clock does; a worker with nothing to
+/// claim yet tries again on the same cadence.
 @Test(.timeLimit(.minutes(1))) func theWorkerHeartbeatsEvery15Seconds() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   let running = Task { await engine.run() }
-  try await setup.transport.next().answer(.heartbeat(try setup.reply(rosters: try setup.chain())))
-  try await eventually { setup.clock.sleeperCount == 1 }
+  try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply(rosters: try setup.chain())))
+  // Both loops wait: the heartbeat for its next turn, the claim for a heartbeat to have been answered.
+  try await eventually { setup.clock.sleeperCount == 2 }
   setup.fleet.clock.advance(by: 3600)
   setup.clock.advance(by: .milliseconds(14_999))
   #expect(!setup.transport.hasPending)
   setup.clock.advance(by: .milliseconds(1))
-  let second = try await setup.transport.next()
+  let second = try await setup.transport.nextHeartbeat()
   #expect(try second.object.header.issuedAt == Fleet.start + 3600)
+  let claim = try await setup.transport.next()
+  #expect(try claim.object.header.objectType == .jobClaim)
   running.cancel()
   second.answer(.unreachable)
+  claim.answer(.unreachable)
   try await value(of: Task { await running.value })
 }
 
