@@ -65,6 +65,8 @@ public struct VerifiedAuthority: Sendable {
   public let expiresAt: Int64
   /// The `enrollment-prekey` exactly as checked.
   public let encoded: Data
+  /// The X-Wing public key requests are sealed to.
+  let publicKey: Data
   let recipient: SealRecipient
 
   public var isDevelopment: Bool { signer == .developmentKey }
@@ -86,6 +88,14 @@ public enum AuthorityPrekey {
     guard EnrollmentBundle.authorityKeyHash(of: authorityKey) == bundle.authorityKeyHash,
       let key = try? CompositePublicKey(rawRepresentation: authorityKey)
     else { throw .authorityKeyMismatch }
+    return try verify(encoded, key: key, fleetID: bundle.fleetID, clock: clock)
+  }
+
+  /// Every check of ``check(_:authorityKey:bundle:clock:)`` after the key's hash: what an authority also applies to
+  /// its own prekey when it restores it.
+  static func verify(
+    _ encoded: Data, key: CompositePublicKey, fleetID: UUID, clock: any WallClock
+  ) throws(AuthorityRejection) -> VerifiedAuthority {
     let header: SignedObjectHeader
     do {
       header = try SignedObject(parsing: encoded).header
@@ -98,7 +108,7 @@ public enum AuthorityPrekey {
     let object: SignedObject
     do {
       object = try PinnedSigner(reference: header.signer, key: key).check(
-        encoded, expecting: .enrollmentPrekey, fleetID: bundle.fleetID, maximumLifetime: maximumLifetime,
+        encoded, expecting: .enrollmentPrekey, fleetID: fleetID, maximumLifetime: maximumLifetime,
         clock: clock)
     } catch {
       throw error == .invalidSignature ? .authorityKeyMismatch : .object(error)
@@ -109,13 +119,13 @@ public enum AuthorityPrekey {
     } catch {
       throw .body(error)
     }
-    let console = try console(of: body, signer: header.signer, authorityKey: authorityKey)
+    let console = try console(of: body, signer: header.signer, authorityKey: key.rawRepresentation)
     guard let recipient = SealRecipient(id: recipientID, prekeyID: header.uniqueID, publicKey: body.publicKey)
     else { throw .invalidPublicKey }
     return VerifiedAuthority(
       fleetID: header.fleetID, signer: header.signer, identityKey: key, console: console?.id,
       consolePresenceKey: console?.key, prekeyID: header.uniqueID, expiresAt: header.expiresAt,
-      encoded: encoded, recipient: recipient)
+      encoded: encoded, publicKey: body.publicKey, recipient: recipient)
   }
 
   /// The id a box sealed to the authority names it by: its roster id, or `development-key`. Nil for a signer that

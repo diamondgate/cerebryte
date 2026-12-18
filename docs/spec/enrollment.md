@@ -85,7 +85,7 @@ An `enrollment-prekey` is a signed object ([signed-object.md](signed-object.md#e
 | Body | Strict I-JSON: `public_key`, a 1216-byte X-Wing public key; and, from a vault node, `console` and `console_presence_key`, the console that approves enrollments and its presence public key |
 | Prekey id | The object's unique id |
 
-It is its own object type, so it never passes as a job-sealing `prekey`, nor the reverse. The authority signs it with a lifetime of 1 to 172 800 seconds (`invalid_lifetime`) and keeps the private key to open the requests sealed to it. An authority is set up with signers that fit the fleet trust: the development key under development trust, or a vault node with its console under production trust with a genesis anchor (`signer_not_authority`).
+It is its own object type, so it never passes as a job-sealing `prekey`, nor the reverse. The authority signs it with a lifetime of 1 to 172 800 seconds (`invalid_lifetime`) and keeps the private key to open the requests sealed to it, until the object expires. An expired prekey opens nothing (`prekey_not_held`). An authority is set up with signers that fit the fleet trust: the development key under development trust, or a vault node with its console under production trust with a genesis anchor (`signer_not_authority`).
 
 The device checks, in order:
 
@@ -266,9 +266,11 @@ A **denial** marks the request denied. Nothing is sent: the device gives up when
 
 What the authority remembers between operations is its ledger: for each token, its id, hash, grant and expiry and whether it is spent; for each request received, its token id, its claim, how a replacement was shown, how many times wrong words were typed for it, and whether it is pending, approved, denied or refused. The claim keeps the SHA-256 of its bytes, not the token. Nothing in the ledger is secret, and the authority's prekey private keys are not in it.
 
-The ledger is stored after every operation that changes it, before the result is acted on, and the next authority starts from what was stored. Copies of an authority share one ledger, and each operation on it runs whole, so a token is spent once however many requests arrive together. A stored ledger has one writer: two authorities that each load it could each spend a token.
+The ledger is stored after every operation that changes it, before the result is acted on, and the next authority starts from what was stored.
 
-A sweep removes every token whose lifetime has passed, with the requests received under it. A request swept is then `unknown_request`, and a token swept is `no_open_token`.
+The prekeys' private keys are not in the ledger. The authority's owner keeps each one with the `enrollment-prekey` it published, in storage only the owner can read, and gives both to the next authority, which restores the prekey only if the object is its own `enrollment-prekey` for that key, passing every check a device applies and not expired (`invalid_prekey` reasons are the device's: the signed-object reason, `signers_not_authorized`, `invalid_console` or `invalid_public_key`). Without its prekeys, a new authority opens no request (`prekey_not_held`), and spends no token. Copies of an authority share one ledger, and each operation on it runs whole, so a token is spent once however many requests arrive together. A stored ledger has one writer: two authorities that each load it could each spend a token.
+
+A sweep removes every token whose lifetime has passed, with the requests received under it, and drops every prekey past its expiry. A request swept is then `unknown_request`, and a token swept is `no_open_token`.
 
 ## Response
 

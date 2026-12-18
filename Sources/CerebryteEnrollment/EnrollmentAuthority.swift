@@ -9,6 +9,9 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
   case signerNotAuthority
   /// The prekey's lifetime is not between one second and ``AuthorityPrekey/maximumLifetime``.
   case invalidLifetime
+  /// The object given to restore a prekey is not this authority's own `enrollment-prekey` for that key, still
+  /// valid: the reason the device's check gives, or `invalid_public_key` for another key.
+  case invalidPrekey(AuthorityRejection)
   /// The grant does not fit the current roster: an id in use or not a token, an unknown role or superseded identity,
   /// or caps or a vault role on the wrong kind.
   case invalidGrant
@@ -52,6 +55,7 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
     switch self {
     case .signerNotAuthority: "signer_not_authority"
     case .invalidLifetime: "invalid_lifetime"
+    case .invalidPrekey(let rejection): rejection.reason
     case .invalidGrant: "invalid_grant"
     case .bundle(let error): error.rawValue
     case .noOpenToken: "no_open_token"
@@ -130,10 +134,17 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   /// Wrong words a request may be given, the last of them refusing it.
   public static let fingerprintAttempts = 3
 
+  private struct HeldPrekey: Sendable {
+    let key: PrekeyPrivateKey
+    /// Unix seconds: the last second it opens a request.
+    let expiresAt: Int64
+  }
+
   private struct State: Sendable {
     var ledger: EnrollmentLedger
-    /// The private keys of the prekeys it published, which open requests sealed to them. Not in the ledger.
-    var prekeys: [UUID: PrekeyPrivateKey] = [:]
+    /// The private keys of the prekeys it published or restored, by prekey id, which open requests sealed to them.
+    /// Not in the ledger.
+    var prekeys: [UUID: HeldPrekey] = [:]
   }
 
   private let trust: FleetTrust
@@ -184,16 +195,21 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   /// The ledger as it stands, to store.
   public var ledger: EnrollmentLedger { state.withLock { $0.ledger } }
 
-  /// Removes every token whose lifetime has passed, and the requests received under it. Returns how many entries
-  /// were removed.
+  /// Removes every token whose lifetime has passed, and the requests received under it, and drops every prekey past
+  /// its expiry. Returns how many were removed.
   public func sweep() -> Int {
     let now = now
-    return state.withLock { $0.ledger.sweep(at: now) }
+    return state.withLock { state in
+      let before = state.prekeys.count
+      state.prekeys = state.prekeys.filter { now <= $0.value.expiresAt }
+      return state.ledger.sweep(at: now) + before - state.prekeys.count
+    }
   }
 
   // MARK: Prekey
 
-  /// Signs an `enrollment-prekey` for `key` and keeps the key to open requests sealed to it.
+  /// Signs an `enrollment-prekey` for `key` and keeps the key, until the object expires, to open requests sealed to
+  /// it. The key is not in the ledger: its owner keeps it, with the object, for ``restorePrekey(_:published:)``.
   public func publishPrekey(
     _ key: PrekeyPrivateKey, lifetime: Int64 = AuthorityPrekey.maximumLifetime, current: VerifiedRoster
   ) throws(EnrollmentAuthorityError) -> Data {
@@ -204,8 +220,28 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     let encoded = try sign(
       .enrollmentPrekey, body: encode(body), lifetime: lifetime, audience: AuthorityPrekey.audience,
       after: current)
-    state.withLock { $0.prekeys[encoded.uniqueID] = key }
+    state.withLock { $0.prekeys[encoded.uniqueID] = HeldPrekey(key: key, expiresAt: encoded.expiresAt) }
     return encoded.data
+  }
+
+  /// Takes back a prekey this authority published, as a new process does from what its owner stored: `published`
+  /// must be this authority's own `enrollment-prekey` for `key`, passing every check a device applies, and not
+  /// expired. The key then opens requests under that object's id until it expires.
+  public func restorePrekey(_ key: PrekeyPrivateKey, published: Data) throws(EnrollmentAuthorityError) {
+    let verified: VerifiedAuthority
+    do {
+      verified = try AuthorityPrekey.verify(
+        published, key: signer.identityKey.publicKey, fleetID: trust.fleetID, clock: clock)
+    } catch {
+      throw .invalidPrekey(error)
+    }
+    guard verified.signer == signer.reference else { throw .invalidPrekey(.signersNotAuthorized) }
+    guard verified.console == signer.console?.id,
+      verified.consolePresenceKey?.rawRepresentation
+        == signer.console?.presenceKey.publicKey.rawRepresentation
+    else { throw .invalidPrekey(.invalidConsole) }
+    guard verified.publicKey == key.publicKeyRepresentation else { throw .invalidPrekey(.invalidPublicKey) }
+    state.withLock { $0.prekeys[verified.prekeyID] = HeldPrekey(key: key, expiresAt: verified.expiresAt) }
   }
 
   // MARK: Tokens
@@ -275,11 +311,11 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
         throw .duplicateRequest
       }
       let supersededKey = try Self.supersededKey(of: token.grant, in: current)
-      let prekeys = state.prekeys
+      let prekeys = state.prekeys.filter { now <= $0.value.expiresAt }
       let checked = Result { () throws(EnrollmentRequestRejection) in
         try ReceivedEnrollment.check(
           envelope, tokenHash: token.hash, grant: token.grant, authority: authority,
-          supersededKey: supersededKey, privateKey: { prekeys[$0] })
+          supersededKey: supersededKey, privateKey: { prekeys[$0]?.key })
       }
       switch checked {
       case .success: state.ledger.tokens[index].isOpen = false
@@ -432,7 +468,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   private func sign(
     _ type: ObjectType, body: Data, lifetime: Int64, audience: String, after roster: VerifiedRoster,
     presence: Bool = false, uniqueID: UUID = SignedObjectHeader.newUniqueID()
-  ) throws(EnrollmentAuthorityError) -> (data: Data, uniqueID: UUID) {
+  ) throws(EnrollmentAuthorityError) -> (data: Data, uniqueID: UUID, expiresAt: Int64) {
     let issued = now
     let console = presence ? signer.console : nil
     let header = SignedObjectHeader(
@@ -444,7 +480,10 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       [ObjectSigner.identity(signer.reference, signer.identityKey)]
       + (console.map { [.presence(.rosterKey($0.id), $0.presenceKey)] } ?? [])
     do {
-      return (try SignedObject.sign(header: header, body: body, signers: signers).encoded, uniqueID)
+      return (
+        try SignedObject.sign(header: header, body: body, signers: signers).encoded, uniqueID,
+        header.expiresAt
+      )
     } catch {
       throw .signingFailed
     }

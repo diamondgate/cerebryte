@@ -14,6 +14,8 @@ struct AuthorityHarness {
   /// The roster the authority holds: the fleet's genesis, or one listing only the authority and its console.
   let genesis: VerifiedRoster
   var authority: EnrollmentAuthority
+  /// The authority's prekey, as its owner stores it apart from the ledger, and the object it published for it.
+  let prekey: PrekeyPrivateKey
   let prekeyObject: Data
 
   /// - Parameter minimal: start from a genesis listing only the vault node and console, or the development key's
@@ -23,7 +25,8 @@ struct AuthorityHarness {
     genesis = minimal ? try Self.minimalGenesis(of: fleet) : fleet.roster
     authority = try EnrollmentAuthority(
       trust: fleet.fleetTrust, signer: Self.signer(fleet), clock: fleet.clock)
-    prekeyObject = try authority.publishPrekey(PrekeyPrivateKey(), current: genesis)
+    prekey = try PrekeyPrivateKey()
+    prekeyObject = try authority.publishPrekey(prekey, current: genesis)
   }
 
   /// The fleet's genesis roster with only the identities an authority needs, signed and checked as the fleet's own.
@@ -72,13 +75,15 @@ struct AuthorityHarness {
 
   /// The device's request under `bundle`, as a device prepares it after checking the served prekey.
   func device(
-    _ bundle: EnrollmentBundle, id: String = AuthorityFixture.deviceID, kind: IdentityKind = .node,
+    _ bundle: EnrollmentBundle, prekey: Data? = nil, id: String = AuthorityFixture.deviceID,
+    kind: IdentityKind = .node,
     key: (any CompositeSigningKey)? = nil, protection: KeyProtection = AuthorityFixture.hardware,
     presence: EnrollmentKey? = nil, confirmation: EnrollmentConfirmation = .localConsole,
     superseding: (id: String, key: any CompositeSigningKey)? = nil, replyKey: PrekeyPrivateKey
   ) throws -> PendingEnrollment {
     let authority = try AuthorityPrekey.check(
-      prekeyObject, authorityKey: authorityKey.rawRepresentation, bundle: bundle, clock: fleet.clock)
+      prekey ?? prekeyObject, authorityKey: authorityKey.rawRepresentation, bundle: bundle, clock: fleet.clock
+    )
     return try PendingEnrollment(
       bundle: bundle, authority: authority, kind: kind, id: id,
       identityKey: EnrollmentKey(signer: key ?? AuthorityFixture.deviceKey.get(), protection: protection),

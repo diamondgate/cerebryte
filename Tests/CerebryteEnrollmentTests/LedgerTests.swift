@@ -4,6 +4,7 @@ import Foundation
 import Testing
 
 @testable import CerebryteEnrollment
+@testable import CerebryteProtocol
 
 // The authority's ledger: stored between operations, shared by copies of the authority, and swept.
 
@@ -23,9 +24,10 @@ extension AuthorityHarness {
   let pending = try harness.device(bundle, replyKey: PrekeyPrivateKey())
   _ = try harness.receive(pending)
   let stored = try JSONEncoder().encode(harness.authority.ledger)
-  for secret in [bundle.token.bytes.base64EncodedString(), Base64URL.encode(bundle.token.bytes)] {
-    #expect(stored.range(of: Data(secret.utf8)) == nil)
+  let secrets = [bundle.token.bytes, harness.prekey.seed, harness.prekey.representation].flatMap { bytes in
+    [bytes.base64EncodedString(), Base64URL.encode(bytes), bytes.hex]
   }
+  for secret in secrets { #expect(stored.range(of: Data(secret.utf8)) == nil) }
   #expect(stored.range(of: Data("prekey".utf8)) == nil)
 
   let ledger = try JSONDecoder().decode(EnrollmentLedger.self, from: stored)
@@ -89,4 +91,54 @@ extension AuthorityHarness {
   #expect(ledger.tokens.map(\.id) == [late.token.id] && ledger.requests.isEmpty)
   #expect(harness.receiving(unused).refusal == .noOpenToken)
   #expect(harness.approving(spent).refusal == .unknownRequest)
+}
+
+/// A new process holds only what was stored: the ledger, and the prekey its owner kept apart. Given both, it opens a
+/// request sealed before; given the ledger alone, it opens none, and spends nothing.
+@Test(.timeLimit(.minutes(1))) func aReloadedAuthorityOpensRequestsWithItsRestoredPrekey() throws {
+  var harness = try AuthorityHarness()
+  let bundle = try harness.issue()
+  let pending = try harness.device(bundle, replyKey: PrekeyPrivateKey())
+  let ledger = harness.authority.ledger
+
+  harness.authority = try harness.reloaded(ledger)
+  #expect(harness.receiving(pending).refusal == .request(.box(.prekeyNotHeld)))
+  harness.authority = try harness.reloaded(ledger)
+  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
+  let waiting = try harness.receive(pending)
+  #expect(waiting.requestID == pending.requestID)
+}
+
+/// Only the authority's own `enrollment-prekey` for that key, still valid, is restored.
+@Test(.timeLimit(.minutes(1))) func onlyTheAuthoritysOwnPrekeyIsRestored() throws {
+  let harness = try AuthorityHarness()
+  let development = try AuthorityHarness(trust: .development)
+  func restoring(_ key: PrekeyPrivateKey, _ published: Data) -> EnrollmentAuthorityError? {
+    do {
+      try harness.authority.restorePrekey(key, published: published)
+      return nil
+    } catch {
+      return error
+    }
+  }
+  #expect(restoring(harness.prekey, development.prekeyObject) != nil)
+  #expect(restoring(try PrekeyPrivateKey(), harness.prekeyObject) == .invalidPrekey(.invalidPublicKey))
+  #expect(restoring(harness.prekey, Data(harness.prekeyObject.dropLast())) != nil)
+  harness.fleet.clock.advance(by: TimeInterval(AuthorityPrekey.maximumLifetime + 121))
+  #expect(restoring(harness.prekey, harness.prekeyObject) == .invalidPrekey(.object(.expired)))
+}
+
+/// A prekey past its expiry opens nothing, and a sweep drops it.
+@Test(.timeLimit(.minutes(1))) func anExpiredPrekeyOpensNothing() throws {
+  var harness = try AuthorityHarness()
+  let shortLived = try harness.publishing(lifetime: 60).get()
+  let bundle = try harness.issue()
+  let pending = try harness.device(bundle, prekey: shortLived, replyKey: PrekeyPrivateKey())
+  harness.fleet.clock.advance(by: 60)
+  #expect(harness.authority.sweep() == 0)
+  harness.fleet.clock.advance(by: 1)
+  #expect(harness.receiving(pending).refusal == .request(.box(.prekeyNotHeld)))
+  #expect(harness.authority.sweep() == 1)
+  let held = try harness.device(bundle, replyKey: PrekeyPrivateKey())
+  #expect(try harness.receive(held).requestID == held.requestID)
 }
