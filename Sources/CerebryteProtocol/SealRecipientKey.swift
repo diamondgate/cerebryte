@@ -2,9 +2,10 @@ import Crypto
 import Foundation
 
 extension SealRecipient {
-  /// A recipient from an X-Wing public key that this package's own checks vouch for: a prekey checked against a
-  /// roster (``PrekeyVerifier``), or a key the enrolment checks pin (docs/spec/enrollment.md). Nil unless the key
-  /// is 1216 bytes, re-encodes to the same bytes, and HPKE will encapsulate to it.
+  /// A recipient from an X-Wing public key the enrolment checks vouch for (docs/spec/enrollment.md): the
+  /// authority's `enrollment-prekey`, pinned by the bundle, or a device's reply key, covered by its proofs. Nil
+  /// unless the key passes the checks ``PrekeyVerifier`` applies to a prekey: 1216 bytes that re-encode to the
+  /// same bytes, and that HPKE will encapsulate to.
   package init?(id: String, prekeyID: UUID, publicKey raw: Data) {
     guard raw.count == PrekeyPrivateKey.publicKeyCount,
       let publicKey = try? XWingMLKEM768X25519.PublicKey(rawRepresentation: raw),

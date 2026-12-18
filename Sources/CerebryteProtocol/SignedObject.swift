@@ -37,6 +37,11 @@ public struct ObjectType: Hashable, Sendable {
   public static let roster = ObjectType(unchecked: "roster")
   /// The vault's statement that a roster is current (docs/spec/roster.md, "Checkpoints").
   public static let rosterCheckpoint = ObjectType(unchecked: "roster-checkpoint")
+  /// The enrolment authority's public key for enrolment requests (docs/spec/enrollment.md). Never a `prekey`, so
+  /// nothing seals a job to it.
+  public static let enrollmentPrekey = ObjectType(unchecked: "enrollment-prekey")
+  /// The authority's answer to an approved enrolment request (docs/spec/enrollment.md).
+  public static let enrollmentResponse = ObjectType(unchecked: "enrollment-response")
   /// A job and its scheduling header (docs/spec/job-spec.md).
   public static let jobSpec = ObjectType(unchecked: "job-spec")
   public static let jobCancel = ObjectType(unchecked: "job-cancel")
@@ -48,11 +53,6 @@ public struct ObjectType: Hashable, Sendable {
   public static let schedulingTuning = ObjectType(unchecked: "scheduling-tuning")
   /// A node's public key for sealed boxes (docs/spec/sealed-box.md, "Prekeys").
   public static let prekey = ObjectType(unchecked: "prekey")
-  /// The enrolment authority's public key for enrolment requests (docs/spec/enrollment.md). Never a `prekey`, so
-  /// nothing seals a job to it.
-  public static let enrollmentPrekey = ObjectType(unchecked: "enrollment-prekey")
-  /// The authority's answer to an approved enrolment request (docs/spec/enrollment.md).
-  public static let enrollmentResponse = ObjectType(unchecked: "enrollment-response")
 
   /// Composite signature context for this type under a protocol major version (docs/spec/signed-object.md).
   /// The `object/` namespace leaves room for other kinds of signature later.
