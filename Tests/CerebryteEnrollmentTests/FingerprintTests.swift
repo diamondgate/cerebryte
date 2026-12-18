@@ -153,7 +153,7 @@ import Testing
   let joined = last.joined(separator: " ")
   for typed in [
     joined, joined.uppercased(), " \t" + last.joined(separator: "\n  ") + " ",
-    last.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: "\u{00A0}"),
+    last.map { $0.prefix(1).uppercased() + String($0.dropFirst()) }.joined(separator: "\u{00A0}"),
   ] {
     #expect(fingerprint.matchesTypedWords(typed), "\(typed.debugDescription)")
   }
