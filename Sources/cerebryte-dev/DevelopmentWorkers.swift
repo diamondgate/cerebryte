@@ -94,38 +94,6 @@ extension DevelopmentFleet {
     var retrySafety: RetrySafety = .idempotent
   }
 
-  /// A signed job spec and its job id.
-  struct SignedJob {
-    let signed: Data
-    let jobID: String
-  }
-
-  /// Signs `job` as the development submitter, under the newest signed roster in `fleetDirectory`. A job the
-  /// worker would refuse for its body or payload is not signed.
-  static func signJob(fleetDirectory: String, job: DiagnosticJob, at now: Int64) throws -> SignedJob {
-    let payload = try JSONEncoder().encode(
-      JobPayload(task: .diagnostic(DiagnosticTask(runSeconds: job.runSeconds, exitCode: job.exitCode))))
-    let body = JobSpecBody(
-      schedule: Schedule(
-        jobClass: DiagnosticTask.jobClass, resources: ResourceRequest(memoryBytes: job.memoryBytes),
-        retrySafety: job.retrySafety, maxRuntimeSeconds: job.maxRuntimeSeconds),
-      payload: payload)
-    do {
-      _ = try body.validated()
-    } catch {
-      throw DevelopmentFleetError.invalidJob(error.detail ?? error.reason)
-    }
-    do {
-      _ = try ValidPayload(decoding: payload)
-    } catch {
-      throw DevelopmentFleetError.invalidJob(error.detail)
-    }
-    let signed = try signAsSubmitter(
-      .jobSpec, body: try JSONEncoder().encode(body), lifetime: jobLifetime, fleetDirectory: fleetDirectory,
-      at: now)
-    return SignedJob(signed: signed, jobID: try SignedObject(parsing: signed).contentHash.lowercaseHex)
-  }
-
   /// Signs a cancel of `jobID` as the development submitter, under the newest signed roster in `fleetDirectory`.
   static func signCancel(fleetDirectory: String, jobID: String, at now: Int64) throws -> Data {
     guard Data(lowercaseHex: jobID, count: 32) != nil else { throw DevelopmentFleetError.invalidJobID(jobID) }
@@ -134,25 +102,33 @@ extension DevelopmentFleet {
       fleetDirectory: fleetDirectory, at: now)
   }
 
-  private static func signAsSubmitter(
-    _ type: ObjectType, body: Data, lifetime: Int64, fleetDirectory: String, at now: Int64
+  static func signAsSubmitter(
+    _ type: ObjectType, body: Data, lifetime: Int64, fleetDirectory: String, at now: Int64,
+    uniqueID: UUID = SignedObjectHeader.newUniqueID()
   ) throws -> Data {
+    let (key, roster) = try listedSubmitter(in: fleetDirectory)
+    let signer = SignerReference.rosterKey(submitterID)
+    let header = SignedObjectHeader(
+      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: roster.fleetID,
+      uniqueID: uniqueID, issuedAt: now, expiresAt: now + lifetime, epoch: roster.epoch,
+      rosterVersion: roster.version, signer: signer, audience: JobObjects.audience(for: type))
+    return try SignedObject.sign(header: header, body: body, signers: [.identity(signer, key)]).encoded
+  }
+
+  /// The development submitter's key and the newest signed roster, which must list it with that key: every worker
+  /// would refuse what the roster does not let this key sign.
+  static func listedSubmitter(
+    in fleetDirectory: String
+  ) throws -> (key: SoftwareCompositeSigningKey, roster: RosterDocument) {
     let key = try loadSubmitterKey(at: "\(fleetDirectory)/\(submitterKeyFileName)")
     let roster = try latestRoster(in: fleetDirectory).document
-    // Every worker would refuse what the newest signed roster does not let this key sign.
     guard let listed = roster.identities.first(where: { $0.id == submitterID }) else {
       throw DevelopmentFleetError.submitterNotListed(rosterVersion: roster.version)
     }
     guard listed.identityKey.publicKey == key.publicKey.rawRepresentation else {
       throw DevelopmentFleetError.submitterKeyNotListed(rosterVersion: roster.version)
     }
-    let signer = SignerReference.rosterKey(submitterID)
-    let header = SignedObjectHeader(
-      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: roster.fleetID,
-      uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: now, expiresAt: now + lifetime,
-      epoch: roster.epoch,
-      rosterVersion: roster.version, signer: signer, audience: JobObjects.audience(for: type))
-    return try SignedObject.sign(header: header, body: body, signers: [.identity(signer, key)]).encoded
+    return (key, roster)
   }
 
   /// The development submitter's key. One return per branch, not a `let` assigned in a `do` with a pattern
@@ -167,7 +143,7 @@ extension DevelopmentFleet {
   }
 
   /// The newest signed roster in `fleetDirectory`: the `roster-<version>.cbo` with the highest version.
-  private static func latestRoster(in fleetDirectory: String) throws -> (
+  static func latestRoster(in fleetDirectory: String) throws -> (
     document: RosterDocument, contentHash: Data
   ) {
     let versions = try FileManager.default.contentsOfDirectory(atPath: fleetDirectory).compactMap { name in

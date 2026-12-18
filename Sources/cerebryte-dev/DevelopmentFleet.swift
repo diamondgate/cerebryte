@@ -170,6 +170,9 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case keyListed
   case invalidJob(String)
   case invalidJobID(String)
+  case malformedDirectoryReply
+  case notSealed(SealingError)
+  case coordinatorNotLoopback(String)
 
   var description: String {
     switch self {
@@ -194,6 +197,14 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
     case .keyListed: "the roster already lists this public key; nothing was written"
     case .invalidJob(let detail): "a worker would refuse this job: \(detail)"
     case .invalidJobID(let id): "\(id) is not a job id: 64 lowercase hex digits"
+    case .malformedDirectoryReply: "the directory reply is not the JSON `POST /directory` answers"
+    case .notSealed(.noRecipients):
+      "no node may run this job and holds a valid prekey in the directory reply; nothing was signed, and a job "
+        + "is never sent in cleartext"
+    case .notSealed(let error): "the payload could not be sealed (\(error.rawValue)); nothing was signed"
+    case .coordinatorNotLoopback(let address):
+      "\(address) is not a loopback coordinator: --send reaches only http://127.0.0.1, http://[::1] or "
+        + "http://localhost"
     }
   }
 }
