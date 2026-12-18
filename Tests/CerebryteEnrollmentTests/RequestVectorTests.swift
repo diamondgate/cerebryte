@@ -448,7 +448,7 @@ struct RequestVectorGenerator {
     let garbledBox = try SealedBox.seal(
       garbled.encoded.dropLast(), to: [fixture.verifiedAuthority().recipient],
       binding: EnrollmentEnvelope.binding(
-        fleetID: Fleet.fleetID, id: AuthorityFixture.deviceID, requestID: garbled.claim.requestID))
+        fleetID: Fleet.fleetID, id: AuthorityFixture.deviceID, requestID: garbled.claim.claim.requestID))
 
     func accepted(_ name: String, _ description: String, _ pending: PendingEnrollment, _ replacement: String)
       -> (String, String, Data, String, String?)
@@ -474,8 +474,10 @@ struct RequestVectorGenerator {
       ("trailing-byte", "Nothing follows the box.", trailing.encoded + [0], "invalid_request", nil),
       (
         "garbled-request", "The sealed request does not parse.",
-        EnrollmentEnvelope(tokenID: fixture.token.id, requestID: garbled.claim.requestID, box: garbledBox)
-          .encoded,
+        EnrollmentEnvelope(
+          tokenID: fixture.token.id, requestID: garbled.claim.claim.requestID, box: garbledBox
+        )
+        .encoded,
         "invalid_request", nil
       ),
       (
@@ -497,16 +499,17 @@ struct RequestVectorGenerator {
         "proof-by-another-signer", "The identity proof is not by the identity key.",
         try fixture.envelope(
           fixture.request(
-            superseding, identityProof: ProofOfPossession.sign(.identity, of: superseding, with: other))
+            superseding, identityProof: ProofOfPossession.sign(.identity, of: superseding.claim, with: other))
         ).encoded, "invalid_proof", nil
       ),
       (
         "old-proof-by-another-signer", "The superseded identity's proof is by another node's key.",
         try fixture.envelope(
           fixture.request(
-            superseding, identityProof: ProofOfPossession.sign(.identity, of: superseding, with: device),
+            superseding,
+            identityProof: ProofOfPossession.sign(.identity, of: superseding.claim, with: device),
             supersededProof: ProofOfPossession.sign(
-              .superseded, of: superseding, with: fixture.fleet.key(Fleet.otherMac))
+              .superseded, of: superseding.claim, with: fixture.fleet.key(Fleet.otherMac))
           )
         ).encoded, "invalid_proof", nil
       ),

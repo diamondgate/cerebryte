@@ -16,12 +16,26 @@ import Testing
     #expect(try EnrollmentEnvelope(parsing: pending.envelope.encoded).encoded == pending.envelope.encoded)
 
     let received = try fixture.check(pending.envelope)
-    #expect(received.claim.encoded == pending.claim.encoded)
+    #expect(received.claim == pending.claim)
     #expect(received.claim.kind == .node && received.claim.id == AuthorityFixture.deviceID)
     #expect(received.claim.identityKey.protection == AuthorityFixture.hardware)
     #expect(received.claim.confirmation == .localConsole)
     #expect(received.replacement == nil)
     #expect(received.reply.id == AuthorityFixture.deviceID && received.reply.prekeyID == pending.requestID)
+  }
+}
+
+/// The token is hashed into the claim but not kept in it, on either side, so a stored claim cannot spend it.
+@Test(.timeLimit(.minutes(1))) func aClaimKeepsItsHashButNotTheToken() throws {
+  let fixture = try AuthorityFixture()
+  let pending = try fixture.pending()
+  let received = try fixture.check(pending.envelope)
+  let token = fixture.token.bytes
+  for claim in [pending.claim, received.claim] {
+    #expect(!Mirror(reflecting: claim).children.contains { $0.label == "token" })
+    let stored = try JSONEncoder().encode(claim)
+    #expect(stored.range(of: Data(token.base64EncodedString().utf8)) == nil)
+    #expect(try JSONDecoder().decode(EnrollmentClaim.self, from: stored) == claim)
   }
 }
 
@@ -115,8 +129,9 @@ import Testing
     let box = try SealedBox.seal(
       plaintext, to: [fixture.verifiedAuthority().recipient],
       binding: EnrollmentEnvelope.binding(
-        fleetID: Fleet.fleetID, id: AuthorityFixture.deviceID, requestID: request.claim.requestID))
-    let envelope = EnrollmentEnvelope(tokenID: fixture.token.id, requestID: request.claim.requestID, box: box)
+        fleetID: Fleet.fleetID, id: AuthorityFixture.deviceID, requestID: request.claim.claim.requestID))
+    let envelope = EnrollmentEnvelope(
+      tokenID: fixture.token.id, requestID: request.claim.claim.requestID, box: box)
     #expect(throws: EnrollmentRequestRejection.invalidRequest) { try fixture.check(envelope) }
   }
   // A proof by the old key with no superseded id in the claim.
@@ -150,9 +165,10 @@ private func longField(_ data: Data) -> Data {
   }
 }
 
-private func claimWithAuthorityHash(_ hash: Data, from claim: EnrollmentClaim) -> EnrollmentClaim {
-  EnrollmentClaim(
-    fleetID: claim.fleetID, authorityKeyHash: hash, requestID: claim.requestID, token: claim.token,
+private func claimWithAuthorityHash(_ hash: Data, from sent: EncodedClaim) -> EncodedClaim {
+  let claim = sent.claim
+  return EncodedClaim(
+    fleetID: claim.fleetID, authorityKeyHash: hash, requestID: claim.requestID, token: sent.token,
     kind: claim.kind,
     id: claim.id, identityKey: claim.identityKey, presenceKey: claim.presenceKey, replyKey: claim.replyKey,
     confirmation: claim.confirmation, supersedes: claim.supersedes)
@@ -167,7 +183,8 @@ private func claimWithAuthorityHash(_ hash: Data, from claim: EnrollmentClaim) -
   let claim = try fixture.claim(supersedes: Fleet.otherMac)
   let request = try fixture.request(
     claim,
-    supersededProof: ProofOfPossession.sign(.superseded, of: claim, with: fixture.fleet.key(Fleet.otherMac)))
+    supersededProof: ProofOfPossession.sign(
+      .superseded, of: claim.claim, with: fixture.fleet.key(Fleet.otherMac)))
   #expect(throws: EnrollmentRequestRejection.grantMismatch) {
     try fixture.check(
       fixture.envelope(request), grant: AuthorityFixture.grant(supersedes: Fleet.mac),
@@ -195,7 +212,7 @@ private func claimWithAuthorityHash(_ hash: Data, from claim: EnrollmentClaim) -
   let grant = EnrollmentGrant(
     kind: .node, id: AuthorityFixture.deviceID, owner: "operator", deviceClass: "mac")
   for claim in claims {
-    let request = try fixture.request(claim, presenceProof: claim.presenceKey.map { _ in Data() })
+    let request = try fixture.request(claim, presenceProof: claim.claim.presenceKey.map { _ in Data() })
     #expect(throws: EnrollmentRequestRejection.invalidKey) {
       try fixture.check(fixture.envelope(request), grant: grant)
     }
@@ -210,8 +227,8 @@ private func claimWithAuthorityHash(_ hash: Data, from claim: EnrollmentClaim) -
   let presenceKey = RosterPublicKey(
     publicKey: presence.publicKey.rawRepresentation, protection: AuthorityFixture.hardware)
   let claim = try fixture.claim(presenceKey: presenceKey)
-  let identityProof = try ProofOfPossession.sign(.identity, of: claim, with: device)
-  let presenceProof = try ProofOfPossession.sign(.presence, of: claim, with: presence)
+  let identityProof = try ProofOfPossession.sign(.identity, of: claim.claim, with: device)
+  let presenceProof = try ProofOfPossession.sign(.presence, of: claim.claim, with: presence)
   let otherClaim = try fixture.claim(presenceKey: presenceKey)
   let requests = [
     // Missing: an empty proof.
@@ -219,21 +236,21 @@ private func claimWithAuthorityHash(_ hash: Data, from claim: EnrollmentClaim) -
     try fixture.request(claim, identityProof: identityProof, presenceProof: Data()),
     // By another key.
     try fixture.request(
-      claim, identityProof: ProofOfPossession.sign(.identity, of: claim, with: other),
+      claim, identityProof: ProofOfPossession.sign(.identity, of: claim.claim, with: other),
       presenceProof: presenceProof),
     try fixture.request(
       claim, identityProof: identityProof,
-      presenceProof: ProofOfPossession.sign(.presence, of: claim, with: other)),
+      presenceProof: ProofOfPossession.sign(.presence, of: claim.claim, with: other)),
     // By the right key, in the other role.
     try fixture.request(
-      claim, identityProof: ProofOfPossession.sign(.presence, of: claim, with: device),
+      claim, identityProof: ProofOfPossession.sign(.presence, of: claim.claim, with: device),
       presenceProof: presenceProof),
     try fixture.request(
       claim, identityProof: identityProof,
-      presenceProof: ProofOfPossession.sign(.identity, of: claim, with: presence)),
+      presenceProof: ProofOfPossession.sign(.identity, of: claim.claim, with: presence)),
     // Over another claim.
     try fixture.request(
-      claim, identityProof: ProofOfPossession.sign(.identity, of: otherClaim, with: device),
+      claim, identityProof: ProofOfPossession.sign(.identity, of: otherClaim.claim, with: device),
       presenceProof: presenceProof),
   ]
   let grant = EnrollmentGrant(
@@ -254,8 +271,8 @@ private func claimWithAuthorityHash(_ hash: Data, from claim: EnrollmentClaim) -
   let grant = AuthorityFixture.grant(supersedes: Fleet.mac)
   let claim = try fixture.claim(supersedes: Fleet.mac)
   for proof in [
-    try ProofOfPossession.sign(.superseded, of: claim, with: fixture.fleet.key(Fleet.otherMac)),
-    try ProofOfPossession.sign(.identity, of: claim, with: oldKey), Data(),
+    try ProofOfPossession.sign(.superseded, of: claim.claim, with: fixture.fleet.key(Fleet.otherMac)),
+    try ProofOfPossession.sign(.identity, of: claim.claim, with: oldKey), Data(),
   ] {
     let envelope = try fixture.envelope(fixture.request(claim, supersededProof: proof))
     #expect(throws: EnrollmentRequestRejection.invalidProof) {
@@ -264,7 +281,8 @@ private func claimWithAuthorityHash(_ hash: Data, from claim: EnrollmentClaim) -
   }
   // Without the old identity's key, its proof cannot be judged, so it is refused.
   let proven = try fixture.envelope(
-    fixture.request(claim, supersededProof: ProofOfPossession.sign(.superseded, of: claim, with: oldKey)))
+    fixture.request(
+      claim, supersededProof: ProofOfPossession.sign(.superseded, of: claim.claim, with: oldKey)))
   #expect(throws: EnrollmentRequestRejection.invalidProof) { try fixture.check(proven, grant: grant) }
   #expect(
     try fixture.check(proven, grant: grant, supersededKey: oldKey.publicKey).replacement == .provenByOldKey)
@@ -327,9 +345,9 @@ private func claimWithAuthorityHash(_ hash: Data, from claim: EnrollmentClaim) -
     try fixture.claim(), try fixture.claim(presenceKey: presence), try fixture.claim(supersedes: Fleet.mac),
     try fixture.claim(presenceKey: presence, supersedes: Fleet.mac),
   ] {
-    let parsed = try EnrollmentClaim(parsing: claim.encoded)
-    #expect(parsed.encoded == claim.encoded && parsed.hash == claim.hash)
-    #expect(parsed.presenceKey == claim.presenceKey && parsed.supersedes == claim.supersedes)
+    let parsed = try EncodedClaim(parsing: claim.encoded)
+    #expect(parsed.encoded == claim.encoded && parsed.claim == claim.claim)
+    #expect(parsed.token.hash == claim.token.hash)
   }
 }
 

@@ -29,7 +29,7 @@ import Testing
 /// Twelve words from the first 132 bits of the digest, 11 bits each, most significant first; four groups of three.
 @Test(.timeLimit(.minutes(1))) func theFingerprintIsTwelveWordsFromTheDigest() throws {
   let fixture = try AuthorityFixture()
-  let claim = try fixture.claim()
+  let claim = try fixture.claim().claim
   let fingerprint = claim.fingerprint(
     authorityKey: fixture.key.publicKey, consolePresenceKey: fixture.fleet.consolePresenceKey.publicKey)
   let digest = Data(
@@ -54,7 +54,8 @@ import Testing
   let fixture = try AuthorityFixture()
   let presence = try AuthorityFixture.devicePresenceKey.get().publicKey.rawRepresentation
   let claim = try fixture.claim(
-    presenceKey: RosterPublicKey(publicKey: presence, protection: AuthorityFixture.hardware))
+    presenceKey: RosterPublicKey(publicKey: presence, protection: AuthorityFixture.hardware)
+  ).claim
   let authority = fixture.key.publicKey.rawRepresentation
   let console = fixture.fleet.consolePresenceKey.publicKey.rawRepresentation
   func long(_ data: Data) -> Data { withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data }
@@ -67,7 +68,7 @@ import Testing
     claim.fingerprintInput(
       authorityKey: fixture.key.publicKey, consolePresenceKey: fixture.fleet.consolePresenceKey.publicKey)
       == expected)
-  let development = try fixture.claim().fingerprintInput(
+  let development = try fixture.claim().claim.fingerprintInput(
     authorityKey: fixture.key.publicKey, consolePresenceKey: nil)
   #expect(development.contains(Data([0]) + short("node")))
 }
@@ -83,28 +84,28 @@ import Testing
     protection: AuthorityFixture.hardware)
   let requestID = SignedObjectHeader.newUniqueID()
   let reply = try PrekeyPrivateKey().publicKeyRepresentation
-  let base = try fixture.claim(requestID: requestID, replyKey: reply)
+  let base = try fixture.claim(requestID: requestID, replyKey: reply).claim
   let words = base.fingerprint(authorityKey: authority, consolePresenceKey: console).words
   let variants: [[String]] = [
     try fixture.claim(fleetID: Fleet.otherFleetID, requestID: requestID, replyKey: reply)
-      .fingerprint(authorityKey: authority, consolePresenceKey: console).words,
+      .claim.fingerprint(authorityKey: authority, consolePresenceKey: console).words,
     base.fingerprint(authorityKey: other, consolePresenceKey: console).words,
     base.fingerprint(authorityKey: authority, consolePresenceKey: other).words,
     base.fingerprint(authorityKey: authority, consolePresenceKey: nil).words,
     try fixture.claim(requestID: requestID, kind: .agent, replyKey: reply)
-      .fingerprint(authorityKey: authority, consolePresenceKey: console).words,
+      .claim.fingerprint(authorityKey: authority, consolePresenceKey: console).words,
     try fixture.claim(requestID: requestID, id: "mac-10", replyKey: reply)
-      .fingerprint(authorityKey: authority, consolePresenceKey: console).words,
+      .claim.fingerprint(authorityKey: authority, consolePresenceKey: console).words,
     try fixture.claim(requestID: requestID, identityKey: other.rawRepresentation, replyKey: reply)
-      .fingerprint(authorityKey: authority, consolePresenceKey: console).words,
+      .claim.fingerprint(authorityKey: authority, consolePresenceKey: console).words,
     try fixture.claim(requestID: requestID, presenceKey: presence, replyKey: reply)
-      .fingerprint(authorityKey: authority, consolePresenceKey: console).words,
+      .claim.fingerprint(authorityKey: authority, consolePresenceKey: console).words,
   ]
   for variant in variants { #expect(variant != words) }
   #expect(Set(variants.map { $0.joined(separator: " ") }).count == variants.count)
   // The request id, the token and the reply key are not shown to the operator.
   #expect(
-    try fixture.claim(token: EnrollmentToken()).fingerprint(
+    try fixture.claim(token: EnrollmentToken()).claim.fingerprint(
       authorityKey: authority, consolePresenceKey: console
     )
     .words == words)

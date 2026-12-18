@@ -64,7 +64,7 @@ struct ResponseVectorFile: EnrollmentVectorDocument {
     let authority = try AuthorityPrekey.check(
       decodeBase64(authority, "authority"), authorityKey: decodeBase64(served, "served"),
       bundle: EnrollmentBundle(parsing: bundle), clock: clock)
-    let claim = try EnrollmentClaim(parsing: decodeBase64(claim, "claim"))
+    let claim = try EncodedClaim(parsing: decodeBase64(claim, "claim")).claim
     let replyKey = try PrekeyPrivateKey(seed: decodeBase64(reply.seed, "reply seed"))
     guard reply.id == claim.requestID else { return ["reply: not named by the claim's request id"] }
     var found: [String] = []
@@ -205,7 +205,7 @@ struct ResponseVectorGenerator {
       now: fleet.clock.unixSeconds, bundle: fixture.bundle.line,
       served: fixture.harness.authorityKey.rawRepresentation.base64EncodedString(),
       authority: fixture.harness.prekeyObject.base64EncodedString(),
-      claim: fixture.pending.claim.encoded.base64EncodedString(),
+      claim: try fixture.sentClaim().encoded.base64EncodedString(),
       reply: VectorPrekey(id: fixture.pending.requestID, seed: fixture.replyKey.seed.base64EncodedString()),
       responses: cases.map { name, description, response, expect in
         ResponseCase(

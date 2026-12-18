@@ -4,7 +4,7 @@ import Foundation
 
 /// How the operator confirms the fingerprint on the device's side. A remote confirmation caps what approval may
 /// grant (docs/spec/enrollment.md, "Ceiling").
-public enum EnrollmentConfirmation: UInt8, Sendable, CaseIterable {
+public enum EnrollmentConfirmation: UInt8, Codable, Sendable, CaseIterable {
   /// At the device's own console.
   case localConsole = 1
   /// Over SSH, or with no console session.
@@ -26,16 +26,14 @@ public struct EnrollmentKey: Sendable {
   }
 }
 
-/// What the device asks for, in the byte layout of docs/spec/enrollment.md, "Request": the proofs of possession
-/// sign its hash, so they cover every field, the reply key included.
-public struct EnrollmentClaim: Sendable {
-  static let version: UInt16 = 1
-
+/// What the device asks for (docs/spec/enrollment.md, "Request"). The proofs of possession sign its ``hash``, so
+/// they cover every field, the reply key included. The token is among the bytes hashed, but the claim keeps only the
+/// hash, so neither side holds the token once the request is made or checked.
+public struct EnrollmentClaim: Codable, Equatable, Sendable {
   public let fleetID: UUID
   /// The bundle's: SHA-256 of the authority's identity key.
   public let authorityKeyHash: Data
   public let requestID: UUID
-  let token: EnrollmentToken
   public let kind: IdentityKind
   public let id: String
   public let identityKey: RosterPublicKey
@@ -45,23 +43,54 @@ public struct EnrollmentClaim: Sendable {
   public let confirmation: EnrollmentConfirmation
   /// The id this identity replaces, when the device still holds that identity's key.
   public let supersedes: String?
+  /// SHA-256 of the claim's bytes, the token among them: what the proofs of possession sign and the response names.
+  public let hash: Data
+
+  enum CodingKeys: String, CodingKey {
+    case fleetID = "fleet_id"
+    case authorityKeyHash = "authority_key_hash"
+    case requestID = "request_id"
+    case kind, id
+    case identityKey = "identity_key"
+    case presenceKey = "presence_key"
+    case replyKey = "reply_key"
+    case confirmation, supersedes, hash
+  }
+}
+
+/// A claim with the bytes that carry it in a request, in the layout of docs/spec/enrollment.md, "Request", and the
+/// token among them. It lives only while a request is made or opened.
+struct EncodedClaim: Sendable {
+  static let version: UInt16 = 1
+
+  let claim: EnrollmentClaim
+  let token: EnrollmentToken
+  let encoded: Data
 
   init(
     fleetID: UUID, authorityKeyHash: Data, requestID: UUID, token: EnrollmentToken, kind: IdentityKind,
     id: String, identityKey: RosterPublicKey, presenceKey: RosterPublicKey?, replyKey: Data,
     confirmation: EnrollmentConfirmation, supersedes: String?
   ) {
-    self.fleetID = fleetID
-    self.authorityKeyHash = authorityKeyHash
-    self.requestID = requestID
+    var writer = ByteWriter()
+    writer.append(Self.version)
+    writer.append(fleetID.enrollmentBytes)
+    writer.append(authorityKeyHash)
+    writer.append(requestID.enrollmentBytes)
+    writer.append(token.bytes)
+    writer.appendShort(Data(kind.rawValue.utf8))
+    writer.appendShort(Data(id.utf8))
+    Self.write(identityKey, to: &writer)
+    writeOptional(presenceKey, to: &writer) { Self.write($0, to: &$1) }
+    writer.appendLong(replyKey)
+    writer.append(confirmation.rawValue)
+    writeOptional(supersedes, to: &writer) { $1.appendShort(Data($0.utf8)) }
+    encoded = writer.bytes
     self.token = token
-    self.kind = kind
-    self.id = id
-    self.identityKey = identityKey
-    self.presenceKey = presenceKey
-    self.replyKey = replyKey
-    self.confirmation = confirmation
-    self.supersedes = supersedes
+    claim = EnrollmentClaim(
+      fleetID: fleetID, authorityKeyHash: authorityKeyHash, requestID: requestID, kind: kind, id: id,
+      identityKey: identityKey, presenceKey: presenceKey, replyKey: replyKey, confirmation: confirmation,
+      supersedes: supersedes, hash: Data(SHA256.hash(data: encoded)))
   }
 
   /// Parses exactly; key bytes are judged later, by the authority's checks.
@@ -83,26 +112,6 @@ public struct EnrollmentClaim: Sendable {
       replyKey: replyKey,
       confirmation: confirmation, supersedes: supersedes)
   }
-
-  var encoded: Data {
-    var writer = ByteWriter()
-    writer.append(Self.version)
-    writer.append(fleetID.enrollmentBytes)
-    writer.append(authorityKeyHash)
-    writer.append(requestID.enrollmentBytes)
-    writer.append(token.bytes)
-    writer.appendShort(Data(kind.rawValue.utf8))
-    writer.appendShort(Data(id.utf8))
-    Self.write(identityKey, to: &writer)
-    writeOptional(presenceKey, to: &writer) { Self.write($0, to: &$1) }
-    writer.appendLong(replyKey)
-    writer.append(confirmation.rawValue)
-    writeOptional(supersedes, to: &writer) { $1.appendShort(Data($0.utf8)) }
-    return writer.bytes
-  }
-
-  /// SHA-256 of ``encoded``: what the proofs of possession sign and the response names.
-  public var hash: Data { Data(SHA256.hash(data: encoded)) }
 
   private static func write(_ key: RosterPublicKey, to writer: inout ByteWriter) {
     writer.appendLong(key.publicKey)
@@ -186,14 +195,14 @@ enum ProofOfPossession {
 
 /// The sealed plaintext of a request: the claim and its proofs.
 struct EnrollmentRequest: Sendable {
-  let claim: EnrollmentClaim
+  let claim: EncodedClaim
   let identityProof: Data
   /// Present exactly when the claim has a presence key.
   let presenceProof: Data?
   /// Only when the claim names an identity it supersedes.
   let supersededProof: Data?
 
-  init(claim: EnrollmentClaim, identityProof: Data, presenceProof: Data?, supersededProof: Data?) {
+  init(claim: EncodedClaim, identityProof: Data, presenceProof: Data?, supersededProof: Data?) {
     self.claim = claim
     self.identityProof = identityProof
     self.presenceProof = presenceProof
@@ -203,15 +212,15 @@ struct EnrollmentRequest: Sendable {
   init(parsing data: Data) throws(EnrollmentRequestRejection) {
     var reader = ByteReader(data)
     guard let claimBytes = reader.readLong() else { throw .invalidRequest }
-    let claim = try EnrollmentClaim(parsing: claimBytes)
+    let claim = try EncodedClaim(parsing: claimBytes)
     guard let identityProof = reader.readLong() else { throw .invalidRequest }
     var presenceProof: Data?
-    if claim.presenceKey != nil {
+    if claim.claim.presenceKey != nil {
       guard let proof = reader.readLong() else { throw .invalidRequest }
       presenceProof = proof
     }
     guard let supersededProof = readOptional(&reader, { $0.readLong() }), reader.isAtEnd,
-      supersededProof == nil || claim.supersedes != nil
+      supersededProof == nil || claim.claim.supersedes != nil
     else { throw .invalidRequest }
     self.init(
       claim: claim, identityProof: identityProof, presenceProof: presenceProof,
@@ -307,15 +316,16 @@ public struct PendingEnrollment: Sendable {
     guard Token.isValid(id), superseding.map({ Token.isValid($0.id) && $0.id != id }) ?? true,
       identity.publicKey != presence?.publicKey
     else { throw .invalidIdentity }
-    let claim = EnrollmentClaim(
+    let sent = EncodedClaim(
       fleetID: bundle.fleetID, authorityKeyHash: bundle.authorityKeyHash,
       requestID: SignedObjectHeader.newUniqueID(), token: bundle.token, kind: kind, id: id,
       identityKey: identity, presenceKey: presence, replyKey: replyKey.publicKeyRepresentation,
       confirmation: confirmation, supersedes: superseding?.id)
+    let claim = sent.claim
     let request: EnrollmentRequest
     do {
       request = EnrollmentRequest(
-        claim: claim,
+        claim: sent,
         identityProof: try ProofOfPossession.sign(.identity, of: claim, with: identityKey.signer),
         presenceProof: try presenceKey.map { key throws(CompositeSignatureError) in
           try ProofOfPossession.sign(.presence, of: claim, with: key.signer)
@@ -403,8 +413,9 @@ public struct ReceivedEnrollment: Sendable {
     supersededKey: CompositePublicKey?, privateKey: (UUID) -> PrekeyPrivateKey?
   ) throws(EnrollmentRequestRejection) -> ReceivedEnrollment {
     let request = try open(envelope, grant: grant, authority: authority, privateKey: privateKey)
-    let claim = request.claim
-    guard claim.token.hash == tokenHash, envelope.tokenID == claim.token.id else { throw .tokenMismatch }
+    let token = request.claim.token
+    let claim = request.claim.claim
+    guard token.hash == tokenHash, envelope.tokenID == token.id else { throw .tokenMismatch }
     guard claim.fleetID == authority.fleetID, claim.authorityKeyHash == authority.keyHash,
       claim.requestID == envelope.requestID
     else { throw .requestMismatch }

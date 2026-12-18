@@ -119,22 +119,22 @@ struct AuthorityFixture {
   func envelope(
     _ request: EnrollmentRequest, id: String = deviceID, requestID: UUID? = nil, tokenID: UUID? = nil
   ) throws -> EnrollmentEnvelope {
-    let requestID = requestID ?? request.claim.requestID
+    let requestID = requestID ?? request.claim.claim.requestID
     let box = try SealedBox.seal(
       request.encoded, to: [verifiedAuthority().recipient],
       binding: EnrollmentEnvelope.binding(fleetID: Fleet.fleetID, id: id, requestID: requestID))
     return EnrollmentEnvelope(tokenID: tokenID ?? token.id, requestID: requestID, box: box)
   }
 
-  /// A claim like a device's, each field overridable.
+  /// A claim like a device's, with the bytes that carry it, each field overridable.
   func claim(
     fleetID: UUID = Fleet.fleetID, requestID: UUID = SignedObjectHeader.newUniqueID(),
     token: EnrollmentToken? = nil,
     kind: IdentityKind = .node, id: String = deviceID, identityKey: Data? = nil,
     presenceKey: RosterPublicKey? = nil,
     replyKey: Data? = nil, supersedes: String? = nil
-  ) throws -> EnrollmentClaim {
-    EnrollmentClaim(
+  ) throws -> EncodedClaim {
+    EncodedClaim(
       fleetID: fleetID, authorityKeyHash: try bundle().authorityKeyHash, requestID: requestID,
       token: token ?? self.token, kind: kind, id: id,
       identityKey: RosterPublicKey(
@@ -146,13 +146,13 @@ struct AuthorityFixture {
 
   /// `claim` with an identity proof by `key` (the device's key by default).
   func request(
-    _ claim: EnrollmentClaim, identityProof: Data? = nil, presenceProof: Data? = nil,
+    _ claim: EncodedClaim, identityProof: Data? = nil, presenceProof: Data? = nil,
     supersededProof: Data? = nil
   ) throws -> EnrollmentRequest {
     EnrollmentRequest(
       claim: claim,
       identityProof: try identityProof
-        ?? ProofOfPossession.sign(.identity, of: claim, with: Self.deviceKey.get()),
+        ?? ProofOfPossession.sign(.identity, of: claim.claim, with: Self.deviceKey.get()),
       presenceProof: presenceProof, supersededProof: supersededProof)
   }
 }

@@ -147,6 +147,19 @@ struct AdoptionFixture {
   }
 
   func defaultTrust() throws -> ResponseTrust { try #require(ResponseTrust(fleet.fleetTrust)) }
+
+  /// The claim the device sent, with its bytes: made again from its fields and the bundle's token, which the
+  /// device's own record does not keep.
+  func sentClaim() throws -> EncodedClaim {
+    let claim = pending.claim
+    let sent = EncodedClaim(
+      fleetID: claim.fleetID, authorityKeyHash: claim.authorityKeyHash, requestID: claim.requestID,
+      token: bundle.token, kind: claim.kind, id: claim.id, identityKey: claim.identityKey,
+      presenceKey: claim.presenceKey, replyKey: claim.replyKey, confirmation: claim.confirmation,
+      supersedes: claim.supersedes)
+    try #require(sent.claim == claim)
+    return sent
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func theDeviceAdoptsAnApprovedResponse() throws {
