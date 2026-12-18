@@ -442,7 +442,10 @@ extension SignedObjectHeader {
 
   /// The last whole second at which the object passes the expiry check at receipt. Its replay record is held
   /// through that same second, so the two cannot drift apart.
-  var lastFreshSecond: Int64 { plusTolerance(expiresAt) }
+  package var lastFreshSecond: Int64 { Self.lastFreshSecond(expiringAt: expiresAt) }
+
+  /// ``lastFreshSecond`` of an object expiring at `expiresAt`, for callers that keep only its expiry.
+  package static func lastFreshSecond(expiringAt expiresAt: Int64) -> Int64 { plusTolerance(expiresAt) }
 }
 
 /// Adds the clock tolerance, saturating instead of overflowing.

@@ -20,14 +20,12 @@ public enum CoordinatorDatabase {
       _ in true
     }
     guard hasJobs == true else { return holds }
-    holds += try connection.rows(
-      "SELECT submitter, unique_id, expires_at + ?1 FROM jobs WHERE expires_at + ?1 >= ?2",
-      [.integer(SignedObjectVerifier.clockTolerance), .integer(now)]
-    ) { row in
+    // Filtered here rather than in SQL, so the bound comes from the freshness check itself.
+    holds += try connection.rows("SELECT submitter, unique_id, expires_at FROM jobs") { row in
       ReplayHold(
         signer: SignerReference.rosterKey(try row.text(0)).wireEncoding, uniqueID: try row.blob(1),
-        retainUntil: try row.integer(2))
-    }
+        retainUntil: SignedObjectHeader.lastFreshSecond(expiringAt: try row.integer(2)))
+    }.filter { $0.retainUntil >= now }
     return holds
   }
 
