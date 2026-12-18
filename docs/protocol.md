@@ -1,6 +1,6 @@
 # Protocol
 
-Status: designed. Implemented in `CerebryteProtocol`: the composite signature primitive (checked against the RFC 10073 test vectors), signed objects with freshness and replay checks, roster verification and catch-up, and roster checkpoints, by which nodes measure how current their roster is. The byte layout, verification order and rejection reasons are specified in [spec/signed-object.md](spec/signed-object.md), with JSON test vectors (including negative cases) in [`spec/vectors/`](../spec/vectors/); the roster body is specified in [spec/roster.md](spec/roster.md). The job objects are specified in [spec/job-spec.md](spec/job-spec.md). Sealed boxes and prekeys are implemented as a library, specified in [spec/sealed-box.md](spec/sealed-box.md), but nothing seals or opens them yet. Sessions and enrollment are not yet implemented.
+Status: designed. Implemented in `CerebryteProtocol`: the composite signature primitive (checked against the RFC 10073 test vectors), signed objects with freshness and replay checks, roster verification and catch-up, and roster checkpoints, by which nodes measure how current their roster is. The byte layout, verification order and rejection reasons are specified in [spec/signed-object.md](spec/signed-object.md), with JSON test vectors (including negative cases) in [`spec/vectors/`](../spec/vectors/); the roster body is specified in [spec/roster.md](spec/roster.md). The job objects are specified in [spec/job-spec.md](spec/job-spec.md). Sealed boxes and prekeys are implemented as a library, specified in [spec/sealed-box.md](spec/sealed-box.md), but nothing seals or opens them yet. Enrollment is implemented as a library in `CerebryteEnrollment`, specified in [spec/enrollment.md](spec/enrollment.md), but nothing enrolls a device with it yet. Sessions are not yet implemented.
 
 ## Encryption termination
 
@@ -86,31 +86,41 @@ Nodes verify a hybrid-signed (ML-DSA-65 + P-256) release manifest against releas
 
 ## Enrollment
 
-- A single-use token from the vault console, in a QR or text bundle that carries the vault key's fingerprint.
-- Device keys are created in the device's own secure hardware.
-- A 12-word fingerprint is shown on both screens. The operator types the last group, then approves with Touch ID.
+The wire format, checks and reasons are in [spec/enrollment.md](spec/enrollment.md).
+
+- The authority is whoever signs rosters: the vault with its console in production, the development key in a development fleet.
+- A single-use token is issued for exactly what the new identity will hold. Approval may narrow that, never widen it. The authority keeps only the token's hash.
+- The operator carries a one-line bundle to the device (a QR code later): the fleet, the SHA-256 of the authority's identity key, the token and an address hint.
+- Device keys are created in the device's own secure hardware. Software keys are possible by explicit option only, and are recorded as such in the roster.
+- The coordinator stores and forwards enrollment messages. It reads none of them and decides nothing. The device checks the authority's key and signed enrollment prekey against the bundle, and seals its request to that prekey.
+- A 12-word fingerprint is shown on both screens. It covers the authority's key, the console's presence key, and the device's id, kind and keys. The operator types the last group shown on the device, then approves with Touch ID.
 - v1: over the local network or the operator's VPN only. No enrollment completes over a relay, phones included.
-- Headless nodes may confirm the fingerprint over SSH only when capped to the lowest secret level; anything higher needs the node's own console.
-- Enrollment events use the journal's signed, hash-chained framing.
-- The device leaves enrollment with a genesis anchor: the vault node's id and full identity public key, and the console's id and full presence public key. It accepts its first roster only if signed by those keys ([spec/roster.md](spec/roster.md#genesis-anchor)).
-- The 12-word fingerprint covers both the vault key and the console presence key. The console presence key reaches the device in an enrollment response signed by the vault key.
+- A device that confirms remotely (over SSH, or with no console session), or that holds a software key, is capped at the lowest ceremony level, with no vault role. Anything higher needs the device's own console and hardware keys.
+- Approval adds the identity to the next roster, and revokes the identity it replaces in the same version.
+- The response is signed by the key the bundle pinned and sealed to the request's reply key. It carries the trust and the roster chain. The device adopts nothing until the chain verifies from that trust to a head that names the authority and lists the device exactly. It then leaves enrollment with its genesis anchor: the vault node's id and full identity public key, and the console's id and full presence public key ([spec/roster.md](spec/roster.md#genesis-anchor)).
+- A key is never replaced in place: a replacement enrolls under a new id ([spec/enrollment.md](spec/enrollment.md#replacement)).
+- Enrollment events will use the journal's signed, hash-chained framing. Each approved enrollment is already a signed, hash-chained roster version.
 
 ```mermaid
 %%{init: {"sequence": {"diagramMarginX": 160}}}%%
 sequenceDiagram
   participant O as Operator
   participant VC as Vault console
+  participant C as Coordinator
   participant D as New device
   O->>VC: create single-use enrollment token
-  VC-->>O: QR or text bundle with vault key fingerprint
+  VC-->>O: bundle with the vault key's hash
   O->>D: provide bundle
   D->>D: create keys in secure hardware
-  D->>VC: enrollment request<br/>over LAN or VPN
+  D->>C: sealed enrollment request<br/>over LAN or VPN
+  C->>VC: waiting request
   VC-->>O: show 12-word fingerprint
   D-->>O: show 12-word fingerprint
   O->>VC: type last group and<br/>approve with Touch ID
-  VC->>VC: add identity to signed roster and journal
-  VC-->>D: vault-signed response with console<br/>presence key, and signed roster
+  VC->>VC: add identity to the next<br/>signed roster
+  VC->>C: vault-signed response,<br/>sealed to the device
+  D->>C: fetch the response
+  D->>D: verify the chain, then adopt
 ```
 
 ## Push notifications

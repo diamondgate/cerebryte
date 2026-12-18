@@ -30,7 +30,7 @@ This adds `Signed-off-by: Your Name <you@example.com>`, matching your git author
 - **Tests first** where practical, with [Swift Testing](https://developer.apple.com/documentation/testing). Secure Enclave tests are tagged and run on real hardware only.
 - **Format:** `swift format lint --strict --recursive Sources Tests Package.swift` must pass (config in `.swift-format`). `swift format format --in-place --recursive Sources Tests Package.swift` fixes most issues.
 - **Warnings are errors** in our targets.
-- **Portability:** `CerebryteCore`, `CerebryteProtocol`, `CerebryteAPI`, `CerebryteStorage`, `CerebryteJobs`, `CerebryteQueue` and `CerebryteCoordinator` must build and test on Linux. Apple-only frameworks belong in the macOS-only targets.
+- **Portability:** `CerebryteCore`, `CerebryteProtocol`, `CerebryteAPI`, `CerebryteStorage`, `CerebryteJobs`, `CerebryteEnrollment`, `CerebryteQueue` and `CerebryteCoordinator` must build and test on Linux. Apple-only frameworks belong in the macOS-only targets.
 - **State changes go through the API.** Database schema changes are new numbered migrations, never edits to applied ones (their checksums are verified). Job state changes go through the single transition function and are logged.
 - **Dependencies:** prefer the standard library and existing dependencies. New packages need a reason in the pull request.
 - **Docs:** a change that adds a build or runtime requirement, or changes setup or deployment, updates [Getting started](docs/getting-started.md) or [Deployment](docs/deployment.md) in the same pull request.
