@@ -3,14 +3,33 @@ import Foundation
 
 /// The nodes a job's payload is sealed to (docs/spec/sealed-box.md, "Recipients"), from a verified roster alone:
 /// every active, unexpired `node` identity whose `node.jobs.run` grant covers the job's class and at least one of
-/// its roster labels, and whose roster labels include every label the job asks for, as placement requires. Of
-/// those, each with a valid prekey is a recipient and the rest are reported. Sealing refuses an empty list or more
-/// than ``SealedBox/maximumRecipients``; nothing falls back to cleartext.
+/// its roster labels, whose roster labels include every label the job asks for, and whose roster caps can hold the
+/// job's resources, as placement requires. Of those, each with a valid prekey is a recipient. Covered nodes left
+/// out are reported. Sealing refuses an empty list or more than ``SealedBox/maximumRecipients``; nothing falls back
+/// to cleartext.
 public struct RecipientSelection: Sendable {
+  /// A node whose grant and labels cover the job but that is not a recipient, and why: the tool says so.
+  public struct LeftOut: Equatable, Sendable {
+    public enum Reason: String, Sendable {
+      /// Its roster caps can never hold the job's resources, so placement would never offer it the job.
+      case capsTooSmall = "caps_too_small"
+      case noValidPrekey = "no_valid_prekey"
+    }
+
+    public let node: String
+    public let reason: Reason
+
+    public init(node: String, reason: Reason) {
+      self.node = node
+      self.reason = reason
+    }
+  }
+
   /// One per recipient node, the node's newest prekey, in ascending byte order of node id.
   public let prekeys: [VerifiedPrekey]
-  /// Covered nodes with no valid prekey, in ascending byte order of id: the tool says so.
-  public let withoutPrekey: [String]
+  /// In ascending byte order of node id. A node whose caps are too small is reported so whether or not it has a
+  /// prekey.
+  public let leftOut: [LeftOut]
 
   public var recipients: [SealRecipient] { prekeys.map(\.recipient) }
 
@@ -24,13 +43,29 @@ public struct RecipientSelection: Sendable {
         ($0.node, $0)
       },
       uniquingKeysWith: { first, second in Self.newer(first, second) })
-    let covered = Self.coveredNodes(for: schedule, in: roster, at: now)
-    self.prekeys = covered.compactMap { newest[$0] }
-    withoutPrekey = covered.filter { newest[$0] == nil }
+    var chosen: [VerifiedPrekey] = []
+    var leftOut: [LeftOut] = []
+    for identity in Self.coveredNodes(for: schedule, in: roster, at: now) {
+      // The fit rule placement applies to the node's roster caps, shared with the queue.
+      guard let caps = identity.capacityCaps, let ceiling = Capacity.ceiling(of: caps),
+        schedule.resources.fit(in: ceiling.resources)
+      else {
+        leftOut.append(LeftOut(node: identity.id, reason: .capsTooSmall))
+        continue
+      }
+      if let prekey = newest[identity.id] {
+        chosen.append(prekey)
+      } else {
+        leftOut.append(LeftOut(node: identity.id, reason: .noValidPrekey))
+      }
+    }
+    self.prekeys = chosen
+    self.leftOut = leftOut
   }
 
+  /// Nodes whose grant and labels cover the job, in ascending byte order of id.
   private static func coveredNodes(for schedule: ValidSchedule, in roster: VerifiedRoster, at now: Int64)
-    -> [String]
+    -> [RosterIdentity]
   {
     let grants = GrantEvaluator(roster: roster)
     let asked = Set(schedule.nodeLabels)
@@ -45,8 +80,7 @@ public struct RecipientSelection: Sendable {
             at: now)
             == .allowed
       }
-      .map(\.id)
-      .sorted { Data($0.utf8).lexicographicallyPrecedes(Data($1.utf8)) }
+      .sorted { Data($0.id.utf8).lexicographicallyPrecedes(Data($1.id.utf8)) }
   }
 
   /// The later issued; on a tie, the later expiring, then the greater id, then the greater bytes, which tell apart

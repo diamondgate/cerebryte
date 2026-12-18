@@ -150,9 +150,17 @@ A submitter chooses the recipients from its own verified roster. Placement offer
 - it is an active `node` identity that has not expired;
 - its `node.jobs.run` grant covers the job's class and at least one of the node's roster labels;
 - every label the job asks for is one of the node's roster labels;
-- it has a valid prekey: one checked against that same roster and inside its validity, widened by the 120-second tolerance. When a node has several, the one issued last is used.
+- its `capacity_caps` in the roster can hold the job's resources, by the rule [placement](job-queue.md#placement) applies: memory, GPUs and macOS VM slots, each within its cap. A dimension with no cap holds anything a node can report. CPU is not placed on yet;
+- it has a valid prekey: one checked against that same roster and inside its validity, widened by the 120-second tolerance. When a node has several, the one issued last is used; ties go to the later expiry, then the greater prekey id, then the greater signed bytes, so the order prekeys arrive in never matters.
 
-A node that qualifies but has no valid prekey is left out, and the submitter's tool says so. With no recipient left, the submitter refuses to sign (`no_recipients`). With more than 16, sealing is refused (`too_many_recipients`).
+A node whose grant and labels cover the job but which is left out anyway is reported by the submitter's tool, with a reason:
+
+| Reason | Why |
+|---|---|
+| `caps_too_small` | Its roster caps can never hold the job's resources, so placement would never offer it the job. This reason applies whether or not the node has a prekey. |
+| `no_valid_prekey` | It has no valid prekey. |
+
+With no recipient left, the submitter refuses to sign (`no_recipients`). With more than 16, sealing is refused (`too_many_recipients`).
 
 A node that is offline when its prekey expires is left out of new jobs until it returns and publishes a new one. A job sealed while it was away can never run on it. That is the cost of sealing before placement.
 

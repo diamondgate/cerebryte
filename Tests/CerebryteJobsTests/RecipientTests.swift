@@ -13,7 +13,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
   let selection = RecipientSelection(
     for: try schedule(), in: fleet.roster, prekeys: prekeys, at: fleet.clock.unixSeconds)
   #expect(selection.prekeys.map(\.node) == allNodes)
-  #expect(selection.withoutPrekey.isEmpty)
+  #expect(selection.leftOut.isEmpty)
   #expect(selection.recipients.map(\.id) == allNodes)
 }
 
@@ -53,7 +53,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
   let prekeys = try fleet.verifiedPrekeys(for: [Fleet.vault, Fleet.linux], under: roster)
   let selection = RecipientSelection(for: try schedule(), in: roster, prekeys: prekeys, at: now)
   #expect(selection.prekeys.map(\.node) == [Fleet.vault])
-  #expect(selection.withoutPrekey.isEmpty)
+  #expect(selection.leftOut.isEmpty)
   // The narrower grant covers its own class.
   #expect(
     RecipientSelection(for: try schedule(jobClass: "test-unit"), in: roster, prekeys: prekeys, at: now)
@@ -66,7 +66,69 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
   let prekeys = try fleet.verifiedPrekeys(for: [Fleet.mac], under: fleet.roster)
   let selection = RecipientSelection(for: try schedule(), in: fleet.roster, prekeys: prekeys, at: now)
   #expect(selection.prekeys.map(\.node) == [Fleet.mac])
-  #expect(selection.withoutPrekey == [Fleet.linux, Fleet.otherMac, Fleet.vault])
+  #expect(selection.leftOut == withoutPrekey([Fleet.linux, Fleet.otherMac, Fleet.vault]))
+}
+
+/// A node whose roster caps can never hold the job's resources is left out and reported, prekey or not: placement
+/// would never offer it the job. A dimension the roster leaves uncapped holds anything a node can report.
+@Test(.timeLimit(.minutes(1))) func aNodeWhoseCapsCanNeverHoldTheJobIsLeftOutAndReported() throws {
+  let fleet = try Fleet()
+  let now = fleet.clock.unixSeconds
+  let roster = try fleet.successor(of: fleet.roster) { document in
+    for index in document.identities.indices {
+      switch document.identities[index].id {
+      case Fleet.mac:
+        document.identities[index].capacityCaps = CapacityCaps(memoryBytes: 1 << 30, cpuMillis: 1000, gpus: 0)
+      case Fleet.otherMac:
+        document.identities[index].capacityCaps = CapacityCaps(
+          memoryBytes: 8 << 30, cpuMillis: 1000, macosVMSlots: 1)
+      default: break
+      }
+    }
+  }
+  let prekeys = try fleet.verifiedPrekeys(for: [Fleet.mac], under: roster)
+  func selection(_ resources: ResourceRequest) throws -> RecipientSelection {
+    RecipientSelection(
+      for: try schedule(labels: ["macos"], resources: resources), in: roster, prekeys: prekeys, at: now)
+  }
+  let tooSmall = RecipientSelection.LeftOut.Reason.capsTooSmall
+  let noPrekey = RecipientSelection.LeftOut.Reason.noValidPrekey
+  // mac-1 holds a prekey and mac-2 none, so mac-2 shows which reason comes first.
+  let cases: [(ResourceRequest, [String], [RecipientSelection.LeftOut])] = [
+    (ResourceRequest(memoryBytes: 1 << 30), [Fleet.mac], [.init(node: Fleet.otherMac, reason: noPrekey)]),
+    (
+      ResourceRequest(memoryBytes: (1 << 30) + 1), [],
+      [.init(node: Fleet.mac, reason: tooSmall), .init(node: Fleet.otherMac, reason: noPrekey)]
+    ),
+    (
+      ResourceRequest(memoryBytes: 1 << 20, gpus: 1), [],
+      [.init(node: Fleet.mac, reason: tooSmall), .init(node: Fleet.otherMac, reason: noPrekey)]
+    ),
+    (
+      ResourceRequest(memoryBytes: 1 << 20, macosVMSlots: 2), [Fleet.mac],
+      [.init(node: Fleet.otherMac, reason: tooSmall)]
+    ),
+    (
+      ResourceRequest(memoryBytes: (8 << 30) + 1), [],
+      [.init(node: Fleet.mac, reason: tooSmall), .init(node: Fleet.otherMac, reason: tooSmall)]
+    ),
+  ]
+  for (resources, recipients, leftOut) in cases {
+    let chosen = try selection(resources)
+    #expect(chosen.prekeys.map(\.node) == recipients, "\(resources)")
+    #expect(chosen.leftOut == leftOut, "\(resources)")
+  }
+  // CPU is not placed on yet, so it never leaves a node out.
+  #expect(
+    try selection(ResourceRequest(memoryBytes: 1 << 20, cpuMillis: 64_000)).prekeys.map(\.node) == [Fleet.mac]
+  )
+  #expect(tooSmall.rawValue == "caps_too_small")
+  #expect(noPrekey.rawValue == "no_valid_prekey")
+  #expect(throws: SealingError.noRecipients) {
+    try SealedBox.seal(
+      Data("payload".utf8), to: try selection(ResourceRequest(memoryBytes: 16 << 30)).recipients,
+      binding: binding(fleet))
+  }
 }
 
 /// With nobody left, there is nothing to seal to, and never a cleartext fallback.
@@ -75,7 +137,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
   let selection = RecipientSelection(
     for: try schedule(), in: fleet.roster, prekeys: [], at: fleet.clock.unixSeconds)
   #expect(selection.prekeys.isEmpty)
-  #expect(selection.withoutPrekey == allNodes)
+  #expect(selection.leftOut == withoutPrekey(allNodes))
   #expect(throws: SealingError.noRecipients) {
     try SealedBox.seal(Data("payload".utf8), to: selection.recipients, binding: binding(fleet))
   }
@@ -99,7 +161,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
   let selection = RecipientSelection(
     for: try schedule(labels: ["macos"]), in: next, prekeys: prekeys, at: start)
   #expect(selection.prekeys.isEmpty)
-  #expect(selection.withoutPrekey == [Fleet.mac, Fleet.otherMac])
+  #expect(selection.leftOut == withoutPrekey([Fleet.mac, Fleet.otherMac]))
 }
 
 @Test(.timeLimit(.minutes(1))) func theNewestPrekeyOfANodeIsChosen() throws {
@@ -156,10 +218,17 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
 
 // MARK: - Helpers
 
-private func schedule(jobClass: String = "build", labels: [String]? = nil) throws -> ValidSchedule {
+private func withoutPrekey(_ nodes: [String]) -> [RecipientSelection.LeftOut] {
+  nodes.map { RecipientSelection.LeftOut(node: $0, reason: .noValidPrekey) }
+}
+
+private func schedule(
+  jobClass: String = "build", labels: [String]? = nil,
+  resources: ResourceRequest = ResourceRequest(memoryBytes: 1 << 20)
+) throws -> ValidSchedule {
   try JobSpecBody(
     schedule: Schedule(
-      jobClass: jobClass, nodeLabels: labels, resources: ResourceRequest(memoryBytes: 1 << 20),
+      jobClass: jobClass, nodeLabels: labels, resources: resources,
       retrySafety: .idempotent, maxRuntimeSeconds: 60),
     payload: Data()
   ).validated()

@@ -292,7 +292,7 @@ public actor JobQueue {
     let now = self.now
     guard let roster = gate.roster.current?.roster, Self.isActive(node, in: roster, at: now),
       let identity = roster.document.identities.first(where: { $0.id == node }),
-      let caps = identity.capacityCaps, let memoryCap = caps.memoryBytes, let cpuCap = caps.cpuMillis
+      let caps = identity.capacityCaps, let ceiling = Capacity.ceiling(of: caps)
     else { return nil }
     let grants = GrantEvaluator(roster: roster)
     let labels = Set(identity.labels)
@@ -314,7 +314,8 @@ public actor JobQueue {
         }
       }
       let inUse = try connection.resourcesInUse(on: node)
-      let capacity = Self.capacity(nodeRow.capacity, memory: memoryCap, cpu: cpuCap, cappedBy: caps)
+      // What it reports, never more than its roster caps. A cap lowered below what is in use leaves nothing free.
+      let capacity = nodeRow.capacity.limited(to: ceiling)
       let placementNode = PlacementNode(
         labels: Set(identity.labels),
         free: Resources(
@@ -342,18 +343,6 @@ public actor JobQueue {
     }
   }
 
-  /// What placement assumes a node has: what it reports, never more than its roster caps. A cap lowered
-  /// below what is in use leaves nothing free.
-  private static func capacity(
-    _ reported: Capacity, memory: Int64, cpu: Int64, cappedBy caps: CapacityCaps
-  ) -> Capacity {
-    Capacity(
-      memoryBytes: min(reported.memoryBytes, memory),
-      cpuMillis: min(reported.cpuMillis, cpu),
-      gpus: min(reported.gpus, caps.gpus ?? reported.gpus),
-      macosVMSlots: min(reported.macosVMSlots, caps.macosVMSlots ?? reported.macosVMSlots))
-  }
-
   /// Why the node's live attempts, an offer about to start among them, do not fit its last reported capacity
   /// as capped by `roster`, or nil when they fit. ``TransitionReason/overCapacity`` when they exceed the node's
   /// own report, which counts against the node; ``TransitionReason/startNotPermitted`` when only the roster's
@@ -362,21 +351,12 @@ public actor JobQueue {
     of node: String, under roster: VerifiedRoster, in connection: Connection
   ) throws -> TransitionReason? {
     guard let caps = roster.document.identities.first(where: { $0.id == node })?.capacityCaps,
-      let memory = caps.memoryBytes, let cpu = caps.cpuMillis,
-      let reported = try connection.node(node)?.capacity
+      let ceiling = Capacity.ceiling(of: caps), let reported = try connection.node(node)?.capacity
     else { return .startNotPermitted }
     let inUse = try connection.resourcesInUse(on: node)
-    guard fits(inUse, in: reported) else { return .overCapacity }
-    guard fits(inUse, in: capacity(reported, memory: memory, cpu: cpu, cappedBy: caps)) else {
-      return .startNotPermitted
-    }
+    guard inUse.fit(in: reported.resources) else { return .overCapacity }
+    guard inUse.fit(in: reported.limited(to: ceiling).resources) else { return .startNotPermitted }
     return nil
-  }
-
-  /// In the dimensions placement checks.
-  private static func fits(_ inUse: Resources, in capacity: Capacity) -> Bool {
-    inUse.memoryBytes <= capacity.memoryBytes && inUse.gpus <= capacity.gpus
-      && inUse.macosVMSlots <= capacity.macosVMSlots
   }
 
   private static func isActive(_ id: String, in roster: VerifiedRoster, at now: Int64) -> Bool {
