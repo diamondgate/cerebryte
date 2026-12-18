@@ -174,7 +174,7 @@ struct RosterCheckpointVectorGenerator {
   let now = Fixture.now
 
   init() throws {
-    fleet = try RosterFixture()
+    fleet = try RosterFixture(keys: .fresh)
     vaultPresence = try SoftwareCompositeSigningKey()
   }
 

@@ -44,25 +44,61 @@ public struct Fleet: Sendable {
   /// The genesis roster.
   public let roster: VerifiedRoster
 
-  public init(trust: Trust = .development) throws {
+  /// Where a fleet's keys come from.
+  public enum Keys: Sendable {
+    /// Keys generated once per process and shared by every fleet that asks for them. Key generation and the
+    /// signatures on the genesis roster dominate a fleet's cost, and most tests only need the fleet's keys to
+    /// agree with its roster. Two shared fleets of one trust are the same fleet.
+    case shared
+    /// Keys no other fleet holds, for a test that needs a fleet its subject has never seen.
+    case fresh
+  }
+
+  /// What a fleet is built from: its keys and the genesis roster they sign.
+  private struct Origin: Sendable {
+    let developmentKey: SoftwareCompositeSigningKey
+    let consolePresenceKey: SoftwareCompositeSigningKey
+    let laptopPresenceKey: SoftwareCompositeSigningKey
+    let keys: [String: SoftwareCompositeSigningKey]
+    let roster: VerifiedRoster
+
+    init(trust: Trust, clock: ManualClock) throws {
+      developmentKey = try SoftwareCompositeSigningKey()
+      consolePresenceKey = try SoftwareCompositeSigningKey()
+      laptopPresenceKey = try SoftwareCompositeSigningKey()
+      var keys: [String: SoftwareCompositeSigningKey] = [:]
+      for id in [
+        Fleet.vault, Fleet.console, Fleet.mac, Fleet.otherMac, Fleet.linux, Fleet.laptop, Fleet.agent,
+        Fleet.otherAgent, Fleet.phone,
+      ] {
+        keys[id] = try SoftwareCompositeSigningKey()
+      }
+      self.keys = keys
+      roster = try Fleet.verify(
+        Fleet.genesisDocument(
+          keys: keys, consolePresenceKey: consolePresenceKey, laptopPresenceKey: laptopPresenceKey),
+        current: nil, trust: trust,
+        clock: clock, developmentKey: developmentKey, keys: keys, consolePresenceKey: consolePresenceKey)
+    }
+  }
+
+  private static let sharedDevelopment = Result { try Origin(trust: .development, clock: ManualClock(start)) }
+  private static let sharedProduction = Result { try Origin(trust: .production, clock: ManualClock(start)) }
+
+  public init(trust: Trust = .development, keys source: Keys = .shared) throws {
     self.trust = trust
     clock = ManualClock(Self.start)
-    developmentKey = try SoftwareCompositeSigningKey()
-    consolePresenceKey = try SoftwareCompositeSigningKey()
-    laptopPresenceKey = try SoftwareCompositeSigningKey()
-    var keys: [String: SoftwareCompositeSigningKey] = [:]
-    for id in [
-      Self.vault, Self.console, Self.mac, Self.otherMac, Self.linux, Self.laptop, Self.agent, Self.otherAgent,
-      Self.phone,
-    ] {
-      keys[id] = try SoftwareCompositeSigningKey()
+    let origin: Origin
+    switch (source, trust) {
+    case (.fresh, _): origin = try Origin(trust: trust, clock: clock)
+    case (.shared, .development): origin = try Self.sharedDevelopment.get()
+    case (.shared, .production): origin = try Self.sharedProduction.get()
     }
-    self.keys = keys
-    roster = try Self.verify(
-      Self.genesisDocument(
-        keys: keys, consolePresenceKey: consolePresenceKey, laptopPresenceKey: laptopPresenceKey),
-      current: nil, trust: trust,
-      clock: clock, developmentKey: developmentKey, keys: keys, consolePresenceKey: consolePresenceKey)
+    developmentKey = origin.developmentKey
+    consolePresenceKey = origin.consolePresenceKey
+    laptopPresenceKey = origin.laptopPresenceKey
+    keys = origin.keys
+    roster = origin.roster
   }
 
   /// What a node of this fleet trusts: the development key, or the genesis anchor.

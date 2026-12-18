@@ -283,7 +283,7 @@ struct VectorAnchor: Codable {
 struct RosterVectorGenerator {
   let fleet: RosterFixture
 
-  init() throws { fleet = try RosterFixture() }
+  init() throws { fleet = try RosterFixture(keys: .fresh) }
 
   /// Every group of cases, in file order, each from a generator with keys of its own. Cases added later go in a
   /// new group at the end: changing a group re-signs all of its cases.

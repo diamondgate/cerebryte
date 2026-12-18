@@ -259,7 +259,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 @Test(.timeLimit(.minutes(1))) func rostersFromTheWrongSignersOrTrustAreRefused() async throws {
   let harness = try Harness(trust: .production, published: false)
   await expectRejection(.roster(.object(.developmentSignerNotAccepted))) {
-    try await harness.queue.publishRoster(try Fleet().roster.encoded)
+    try await harness.queue.publishRoster(try Fleet(keys: .fresh).roster.encoded)
   }
   try await publish([harness.fleet.roster], to: harness)
   let next = try chain(harness, 2)[1]
@@ -284,8 +284,8 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   let stranger = try SoftwareCompositeSigningKey()
   let junk: [(Data, QueueRejection)] = [
     (Data("junk".utf8), .roster(.object(.malformed))),
-    (try Fleet().roster.encoded, .roster(.object(.developmentSignerNotAccepted))),
-    (try Fleet(trust: .production).roster.encoded, .roster(.object(.invalidSignature))),
+    (try Fleet(keys: .fresh).roster.encoded, .roster(.object(.developmentSignerNotAccepted))),
+    (try Fleet(trust: .production, keys: .fresh).roster.encoded, .roster(.object(.invalidSignature))),
     (
       // An unknown signer naming a newer roster: refused before any signature is checked.
       try harness.fleet.sign(
@@ -297,7 +297,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   let checkpointJunk: [(Data, QueueRejection)] = [
     (Data("junk".utf8), .checkpoint(.object(.malformed))),
     (
-      try Fleet(trust: .production).checkpoint(of: harness.fleet.roster),
+      try Fleet(trust: .production, keys: .fresh).checkpoint(of: harness.fleet.roster),
       .checkpoint(.object(.invalidSignature))
     ),
   ]
