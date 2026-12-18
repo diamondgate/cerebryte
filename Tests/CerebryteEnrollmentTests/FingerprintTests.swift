@@ -1,0 +1,163 @@
+import CerebryteProtocol
+import CerebryteTestSupport
+import Crypto
+import Foundation
+import Testing
+
+@testable import CerebryteEnrollment
+
+// MARK: - Word list
+
+/// The embedded list is byte for byte the BIP-39 English list: its SHA-256, one word per line with a final newline,
+/// is the published file's.
+@Test(.timeLimit(.minutes(1))) func theWordListIsTheBIP39EnglishList() {
+  let words = FingerprintWords.english
+  #expect(words.count == 2048)
+  let file = Data((words.joined(separator: "\n") + "\n").utf8)
+  #expect(
+    Data(SHA256.hash(data: file)).hex == "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda")
+  #expect(words == words.sorted())
+  #expect(Set(words.map { $0.prefix(4) }).count == 2048)
+  #expect(
+    words.allSatisfy { word in
+      (3...8).contains(word.utf8.count) && word.utf8.allSatisfy { (0x61...0x7A).contains($0) }
+    })
+}
+
+// MARK: - Fingerprint
+
+/// Twelve words from the first 132 bits of the digest, 11 bits each, most significant first; four groups of three.
+@Test(.timeLimit(.minutes(1))) func theFingerprintIsTwelveWordsFromTheDigest() throws {
+  let fixture = try AuthorityFixture()
+  let claim = try fixture.claim()
+  let fingerprint = claim.fingerprint(
+    authorityKey: fixture.key.publicKey, consolePresenceKey: fixture.fleet.consolePresenceKey.publicKey)
+  let digest = Data(
+    SHA256.hash(
+      data: claim.fingerprintInput(
+        authorityKey: fixture.key.publicKey, consolePresenceKey: fixture.fleet.consolePresenceKey.publicKey)))
+  var bits = digest.flatMap { byte in (0..<8).reversed().map { (byte >> $0) & 1 } }
+  bits.removeLast(256 - 132)
+  let indices = stride(from: 0, to: 132, by: 11).map { start in
+    bits[start..<start + 11].reduce(0) { $0 << 1 | Int($1) }
+  }
+  #expect(fingerprint.words == indices.map { FingerprintWords.english[$0] })
+  #expect(fingerprint.groups.count == 4 && fingerprint.groups.allSatisfy { $0.count == 3 })
+  #expect(fingerprint.groups.flatMap { $0 } == fingerprint.words)
+  #expect(fingerprint.lastGroup == Array(fingerprint.words.suffix(3)))
+  #expect(
+    fingerprint.description == fingerprint.groups.map { $0.joined(separator: " ") }.joined(separator: "  "))
+}
+
+/// The input of docs/spec/enrollment.md, "Fingerprint", byte for byte.
+@Test(.timeLimit(.minutes(1))) func theFingerprintInputIsLaidOutAsSpecified() throws {
+  let fixture = try AuthorityFixture()
+  let presence = try AuthorityFixture.devicePresenceKey.get().publicKey.rawRepresentation
+  let claim = try fixture.claim(
+    presenceKey: RosterPublicKey(publicKey: presence, protection: AuthorityFixture.hardware))
+  let authority = fixture.key.publicKey.rawRepresentation
+  let console = fixture.fleet.consolePresenceKey.publicKey.rawRepresentation
+  func long(_ data: Data) -> Data { withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data }
+  func short(_ text: String) -> Data { Data([UInt8(text.utf8.count)]) + Data(text.utf8) }
+  let expected =
+    short("cerebryte/v1/enrollment/fingerprint") + withUnsafeBytes(of: Fleet.fleetID.uuid) { Data($0) }
+    + long(authority) + [1] + long(console) + short("node") + short(AuthorityFixture.deviceID)
+    + long(claim.identityKey.publicKey) + [1] + long(presence)
+  #expect(
+    claim.fingerprintInput(
+      authorityKey: fixture.key.publicKey, consolePresenceKey: fixture.fleet.consolePresenceKey.publicKey)
+      == expected)
+  let development = try fixture.claim().fingerprintInput(
+    authorityKey: fixture.key.publicKey, consolePresenceKey: nil)
+  #expect(development.contains(Data([0]) + short("node")))
+}
+
+/// Changing any one input changes the words; nothing else the claim carries does.
+@Test(.timeLimit(.minutes(1))) func everyInputChangesTheFingerprint() throws {
+  let fixture = try AuthorityFixture()
+  let authority = fixture.key.publicKey
+  let console = fixture.fleet.consolePresenceKey.publicKey
+  let other = try AuthorityFixture.otherKey.get().publicKey
+  let presence = RosterPublicKey(
+    publicKey: try AuthorityFixture.devicePresenceKey.get().publicKey.rawRepresentation,
+    protection: AuthorityFixture.hardware)
+  let requestID = SignedObjectHeader.newUniqueID()
+  let reply = try PrekeyPrivateKey().publicKeyRepresentation
+  let base = try fixture.claim(requestID: requestID, replyKey: reply)
+  let words = base.fingerprint(authorityKey: authority, consolePresenceKey: console).words
+  let variants: [[String]] = [
+    try fixture.claim(fleetID: Fleet.otherFleetID, requestID: requestID, replyKey: reply)
+      .fingerprint(authorityKey: authority, consolePresenceKey: console).words,
+    base.fingerprint(authorityKey: other, consolePresenceKey: console).words,
+    base.fingerprint(authorityKey: authority, consolePresenceKey: other).words,
+    base.fingerprint(authorityKey: authority, consolePresenceKey: nil).words,
+    try fixture.claim(requestID: requestID, kind: .agent, replyKey: reply)
+      .fingerprint(authorityKey: authority, consolePresenceKey: console).words,
+    try fixture.claim(requestID: requestID, id: "mac-10", replyKey: reply)
+      .fingerprint(authorityKey: authority, consolePresenceKey: console).words,
+    try fixture.claim(requestID: requestID, identityKey: other.rawRepresentation, replyKey: reply)
+      .fingerprint(authorityKey: authority, consolePresenceKey: console).words,
+    try fixture.claim(requestID: requestID, presenceKey: presence, replyKey: reply)
+      .fingerprint(authorityKey: authority, consolePresenceKey: console).words,
+  ]
+  for variant in variants { #expect(variant != words) }
+  #expect(Set(variants.map { $0.joined(separator: " ") }).count == variants.count)
+  // The request id, the token and the reply key are not shown to the operator.
+  #expect(
+    try fixture.claim(token: EnrollmentToken()).fingerprint(
+      authorityKey: authority, consolePresenceKey: console
+    )
+    .words == words)
+}
+
+/// Both sides compute the same words: the device from what it sent, the authority from what it opened.
+@Test(.timeLimit(.minutes(1))) func theDeviceAndTheAuthorityShowTheSameWords() throws {
+  for trust in [Fleet.Trust.production, .development] {
+    let fixture = try AuthorityFixture(trust: trust)
+    let pending = try fixture.pending()
+    let received = try fixture.check(pending.envelope)
+    let console = trust == .production ? fixture.fleet.consolePresenceKey.publicKey : nil
+    #expect(
+      pending.fingerprint
+        == received.claim.fingerprint(authorityKey: fixture.key.publicKey, consolePresenceKey: console))
+  }
+}
+
+// MARK: - The last group
+
+@Test(.timeLimit(.minutes(1))) func theTypedLastGroupMatchesWholeWordsInAnyCaseAndSpacing() throws {
+  let fingerprint = try AuthorityFixture().pending().fingerprint
+  let last = fingerprint.lastGroup
+  let joined = last.joined(separator: " ")
+  for typed in [
+    joined, joined.uppercased(), " \t" + last.joined(separator: "\n  ") + " ",
+    last.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: "\u{00A0}"),
+  ] {
+    #expect(fingerprint.matchesLastGroup(typed), "\(typed.debugDescription)")
+  }
+  let refused = [
+    "", fingerprint.groups[0].joined(separator: " "), String(joined.dropLast()), joined + " abandon",
+    last.dropLast().joined(separator: " "), last.map { String($0.prefix(4)) }.joined(separator: " "),
+    last.joined(separator: ""), last.joined(separator: "-"), last.joined(separator: ", "),
+  ]
+  for typed in refused {
+    #expect(!fingerprint.matchesLastGroup(typed), "\(typed.debugDescription)")
+  }
+}
+
+/// Order counts: the same words in another order are another group.
+@Test(.timeLimit(.minutes(1))) func theLastGroupIsMatchedInOrder() {
+  #expect(EnrollmentFingerprint.matches("able about above", ["able", "about", "above"]))
+  #expect(!EnrollmentFingerprint.matches("above about able", ["able", "about", "above"]))
+}
+
+/// Only ASCII letters are folded: a character whose Unicode lowercase is an ASCII letter, such as the Kelvin sign,
+/// or a lookalike from another script, does not stand for one.
+@Test(.timeLimit(.minutes(1))) func onlyASCIILettersAreCaseFolded() {
+  let group = ["kit", "kite", "able"]
+  #expect(EnrollmentFingerprint.matches("KIT Kite ABLE", group))
+  #expect("\u{212A}it".lowercased() == "kit")
+  #expect(!EnrollmentFingerprint.matches("\u{212A}it kite able", group))
+  #expect(!EnrollmentFingerprint.matches("kit kite \u{0430}ble", group))
+  #expect(!EnrollmentFingerprint.matches("kit kite a\u{0301}ble", group))
+}

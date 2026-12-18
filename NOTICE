@@ -3,3 +3,9 @@ Copyright 2026 Diamondgate Networks Inc.
 
 This product includes software developed by Diamondgate Networks Inc.
 Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes the BIP-39 English word list, as published with
+python-mnemonic (https://github.com/trezor/python-mnemonic),
+Copyright (c) 2013-2016 Pavol Rusnak, under the MIT License. The list
+and the full license text are in
+Sources/CerebryteEnrollment/FingerprintWords.swift.

@@ -1,0 +1,102 @@
+import CerebryteProtocol
+import Crypto
+import Foundation
+
+/// The words the device shows and the authority's operator compares (docs/spec/enrollment.md, "Fingerprint"): twelve
+/// BIP-39 English words, in four groups of three, from SHA-256 of the authority's keys and the device's identity and
+/// keys. The operator types the last group into the authority.
+public struct EnrollmentFingerprint: Equatable, Sendable, CustomStringConvertible {
+  static let context = "cerebryte/v1/enrollment/fingerprint"
+  static let wordCount = 12
+  static let bitsPerWord = 11
+
+  public let words: [String]
+
+  /// The first 132 bits of SHA-256(`input`), eleven at a time, most significant first, as word indices.
+  init(input: Data) {
+    let digest = Array(SHA256.hash(data: input))
+    words = (0..<Self.wordCount).map { word in
+      let index = (0..<Self.bitsPerWord).reduce(0) { index, offset in
+        let bit = word * Self.bitsPerWord + offset
+        return index << 1 | Int(digest[bit / 8] >> (7 - bit % 8) & 1)
+      }
+      return FingerprintWords.english[index]
+    }
+  }
+
+  public var groups: [[String]] {
+    stride(from: 0, to: words.count, by: 3).map { Array(words[$0..<$0 + 3]) }
+  }
+
+  /// What the operator types at the authority.
+  public var lastGroup: [String] { Array(words.suffix(3)) }
+
+  public var description: String { groups.map { $0.joined(separator: " ") }.joined(separator: "  ") }
+
+  /// Whether `typed` is the last group: exactly its three words, in order, separated by any whitespace, with ASCII
+  /// letters in either case.
+  public func matchesLastGroup(_ typed: String) -> Bool {
+    Self.matches(typed, lastGroup)
+  }
+
+  static func matches(_ typed: String, _ group: [String]) -> Bool {
+    typed.split(whereSeparator: { $0.isWhitespace }).map(asciiLowercased) == group
+  }
+
+  /// Folds only `A`–`Z`: Unicode case mapping would let a character such as the Kelvin sign stand for a letter.
+  private static func asciiLowercased(_ word: Substring) -> String {
+    String(decoding: word.utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }, as: UTF8.self)
+  }
+
+  /// The hashed input, in the byte layout of docs/spec/enrollment.md: the authority's keys, then the device's
+  /// identity and keys. Not the reply key, the request id or the token, which the proofs and the box already bind.
+  static func input(
+    fleetID: UUID, authorityKey: Data, consolePresenceKey: Data?, kind: IdentityKind, id: String,
+    identityKey: Data, presenceKey: Data?
+  ) -> Data {
+    var writer = ByteWriter()
+    writer.appendShort(Data(context.utf8))
+    writer.append(fleetID.enrollmentBytes)
+    writer.appendLong(authorityKey)
+    appendOptional(consolePresenceKey, to: &writer)
+    writer.appendShort(Data(kind.rawValue.utf8))
+    writer.appendShort(Data(id.utf8))
+    writer.appendLong(identityKey)
+    appendOptional(presenceKey, to: &writer)
+    return writer.bytes
+  }
+
+  private static func appendOptional(_ key: Data?, to writer: inout ByteWriter) {
+    guard let key else {
+      writer.append(UInt8(0))
+      return
+    }
+    writer.append(UInt8(1))
+    writer.appendLong(key)
+  }
+}
+
+extension EnrollmentClaim {
+  func fingerprintInput(authorityKey: CompositePublicKey, consolePresenceKey: CompositePublicKey?) -> Data {
+    EnrollmentFingerprint.input(
+      fleetID: fleetID, authorityKey: authorityKey.rawRepresentation,
+      consolePresenceKey: consolePresenceKey?.rawRepresentation, kind: kind, id: id,
+      identityKey: identityKey.publicKey, presenceKey: presenceKey?.publicKey)
+  }
+
+  /// The fingerprint of this claim to the authority with `authorityKey`, whose approving console presence-signs with
+  /// `consolePresenceKey` (none under the development key).
+  func fingerprint(authorityKey: CompositePublicKey, consolePresenceKey: CompositePublicKey?)
+    -> EnrollmentFingerprint
+  {
+    EnrollmentFingerprint(
+      input: fingerprintInput(authorityKey: authorityKey, consolePresenceKey: consolePresenceKey))
+  }
+}
+
+extension PendingEnrollment {
+  /// What the device shows the operator.
+  public var fingerprint: EnrollmentFingerprint {
+    claim.fingerprint(authorityKey: authority.identityKey, consolePresenceKey: authority.consolePresenceKey)
+  }
+}
