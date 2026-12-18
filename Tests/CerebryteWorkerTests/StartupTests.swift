@@ -107,7 +107,7 @@ private struct WorkerState {
     _ = try await setup.readyEngine()
   }
   // Another development key under the same fleet id.
-  try Fleet().writeTrustFile(in: state.directory.path)
+  try Fleet(keys: .fresh).writeTrustFile(in: state.directory.path)
   await #expect {
     try await state.open()
   } throws: { error in
