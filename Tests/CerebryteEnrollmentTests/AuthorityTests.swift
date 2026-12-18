@@ -602,6 +602,26 @@ struct AuthorityHarness {
   #expect(EnrollmentCeiling.isExceeded(by: console, in: document))
 }
 
+/// A role holding a permission whose floor needs more than no condition, such as `schedule.tuning.write`, which
+/// needs the device, is above the ceiling.
+@Test(.timeLimit(.minutes(1))) func theCeilingRefusesARoleAboveTheLowestFloor() {
+  let reader = RosterRole(
+    name: "reader", builtin: false,
+    grants: [Grant(permission: "policy.read", scope: GrantScope(), condition: .none)])
+  let document = RosterDocument(
+    fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+    minimumSuite: 1, tiers: [], roles: Fleet.roles + [reader], identities: [], vaultNodes: [],
+    releaseKeys: [],
+    recoveryKey: nil)
+  func laptop(_ role: String) -> EnrollmentGrant {
+    EnrollmentGrant(
+      kind: .operatorDevice, id: "laptop-2", owner: "operator", deviceClass: "mac",
+      bindings: [RoleBinding(role: role, scope: nil, expires: nil)])
+  }
+  #expect(EnrollmentCeiling.isExceeded(by: laptop("scheduler"), in: document))
+  #expect(!EnrollmentCeiling.isExceeded(by: laptop("reader"), in: document))
+}
+
 // MARK: - Narrowing
 
 @Test(.timeLimit(.minutes(1))) func narrowingRules() {

@@ -77,18 +77,20 @@ enum EnrollmentCeiling {
   }
 
   /// Whether `grant`, bound under `roster`'s roles and tiers, goes above the ceiling: a vault node, a console, a role
-  /// holding a console-only permission, or a tier-scoped permission not held to the lowest ceremony level. A
+  /// holding a permission whose floor needs any condition (the device, the vault or the console), or a tier-scoped
+  /// permission not held to the lowest ceremony level. A
   /// tier-scoped permission is held there when its role grant's tier list, its binding's, or both, are present, and
   /// every list present is literal, with no `*`, and names only current tiers whose ceremony is `auto`.
   static func isExceeded(by grant: EnrollmentGrant, in roster: RosterDocument) -> Bool {
     guard !grant.vaultNode, grant.kind != .console else { return true }
     let lowest = Set(roster.tiers.filter { $0.ceremony == .auto }.map(\.name))
     let tierScoped = Set(Permission.catalogue.filter { $0.scopes.contains(.tiers) }.map(\.name))
+    let raisedFloor = Set(Permission.catalogue.filter(Self.hasRaisedFloor).map(\.name))
     for binding in grant.bindings {
       // An unknown role grants nothing; the roster's own checks refuse it.
       guard let role = roster.roles.first(where: { $0.name == binding.role }) else { continue }
       for roleGrant in role.grants {
-        if Permission.consoleOnly.contains(roleGrant.permission) { return true }
+        if raisedFloor.contains(roleGrant.permission) { return true }
         guard tierScoped.contains(roleGrant.permission) else { continue }
         let lists = [roleGrant.scope.tiers, binding.scope?.tiers].compactMap { $0 }
         let heldLowest = lists.allSatisfy { list in
@@ -98,5 +100,11 @@ enum EnrollmentCeiling {
       }
     }
     return false
+  }
+
+  /// A floor that needs a condition whatever the tier. A floor set by tier is judged by the tiers a grant reaches.
+  private static func hasRaisedFloor(_ permission: Permission) -> Bool {
+    guard case .condition(let condition) = permission.floor else { return false }
+    return condition != .none
   }
 }
