@@ -138,7 +138,7 @@ import Testing
   }
   let refused = [
     "", fingerprint.groups[0].joined(separator: " "), String(joined.dropLast()), joined + " abandon",
-    last.dropLast().joined(separator: " "), last.map { String($0.prefix(4)) }.joined(separator: " "),
+    last.dropLast().joined(separator: " "), last.map { String($0.dropLast()) }.joined(separator: " "),
     last.joined(separator: ""), last.joined(separator: "-"), last.joined(separator: ", "),
   ]
   for typed in refused {
