@@ -382,6 +382,29 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
   #expect(throws: WorkerStartupError.prekeys(.malformed(path: renamed))) { try setup.engine() }
 }
 
+/// The recoveries docs/operations.md gives: a damaged file moved out of the state directory, or a restore without
+/// `prekeys/`. The worker starts, refuses a job sealed to the prekey it lost as `prekey_not_held`, and makes and
+/// publishes a new prekey.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aWorkerStartsWithoutALostPrekeyAndMakesANewOne(restoredWithoutPrekeys: Bool) async throws {
+  let setup = try EngineSetup()
+  let path = setup.prekeyFiles.path(of: setup.prekeyID)
+  #expect(truncate(path, 8) == 0)
+  #expect(throws: WorkerStartupError.prekeys(.malformed(path: path))) { try setup.engine() }
+  let aside = try TemporaryDirectory()
+  if restoredWithoutPrekeys {
+    try FileManager.default.removeItem(atPath: setup.prekeyFiles.directory)
+  } else {
+    try FileManager.default.moveItem(atPath: path, toPath: "\(aside.path)/damaged")
+  }
+  let engine = try await setup.readyEngine()
+  let sealedToTheLostPrekey = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
+  #expect(try await engine.admit(sealedToTheLostPrekey) == .refused("prekey_not_held"))
+  let made = try await acceptNextPublication(in: setup, published: 1)
+  #expect(made.prekeyID != setup.prekeyID)
+  #expect(await engine.currentPrekey?.id == made.prekeyID)
+}
+
 @Test(.timeLimit(.minutes(1))) func aPrekeyFileOpenToOthersStopsTheWorker() throws {
   let setup = try EngineSetup()
   let path = setup.prekeyFiles.path(of: setup.prekeyID)
