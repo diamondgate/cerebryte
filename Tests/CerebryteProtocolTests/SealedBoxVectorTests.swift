@@ -172,7 +172,7 @@ struct VectorOpening: Codable {
 /// Builds the sealed-box vectors with throwaway prekeys, whose seeds are written out so the boxes can be opened.
 struct SealedBoxVectorGenerator {
   static let nodeCount = 16
-  let nodes: [(id: String, prekeyID: UUID, key: PrekeyPrivateKey)]
+  var nodes: [(id: String, prekeyID: UUID, key: PrekeyPrivateKey)]
   let binding = SealBinding(
     purpose: .jobPayload, fleetID: Fixture.fleet, signer: .rosterKey("laptop"),
     uniqueID: UUID(uuid: (0x5E, 0xA1, 0xED, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 1)))
@@ -182,6 +182,18 @@ struct SealedBoxVectorGenerator {
       let byte = UInt8(index + 1)
       return (
         "node-\(String(format: "%02d", index))",
+        UUID(
+          uuid: (
+            byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte
+          )),
+        try PrekeyPrivateKey()
+      )
+    }
+    // Two more, whose ids sort one way as bytes and the other way as case-insensitive text.
+    nodes += try ["node-Z", "node-a"].enumerated().map { index, id in
+      let byte = UInt8(0x21 + index)
+      return (
+        id,
         UUID(
           uuid: (
             byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte, byte
@@ -219,7 +231,13 @@ struct SealedBoxVectorGenerator {
   }
 
   private func recipients(_ count: Int) -> [SealRecipient] {
-    nodes.prefix(count).map {
+    recipients(nodes.prefix(count))
+  }
+
+  private func recipients(_ nodes: ArraySlice<(id: String, prekeyID: UUID, key: PrekeyPrivateKey)>)
+    -> [SealRecipient]
+  {
+    nodes.map {
       SealRecipient(id: $0.id, prekeyID: $0.prekeyID, publicKey: $0.key.xwing.publicKey)
     }
   }
@@ -231,6 +249,8 @@ struct SealedBoxVectorGenerator {
     let sixteen = try SealedBox.seal(payload, to: recipients(16), binding: binding)
     let parsedPair = try SealedBox(parsing: pair)
     let pairEntries = parsedPair.recipients.map(rawEntry)
+    let byteOrdered = try SealedBox.seal(payload, to: recipients(nodes.suffix(2)), binding: binding)
+    let byteOrderedEntries = try SealedBox(parsing: byteOrdered).recipients.map(rawEntry)
 
     func opened(_ name: String, _ description: String, _ box: Data, by recipient: String, _ plaintext: Data)
       throws
@@ -367,6 +387,49 @@ struct SealedBoxVectorGenerator {
               rest: lengthPrefixed(parsedPair.recipients[0].encapsulation.dropLast())
                 + lengthPrefixed(parsedPair.recipients[0].wrappedKey))
           ], content: parsedPair.content), "invalid_sealed_payload"),
+      try refused(
+        "short-wrap", "A wrapped content key of 47 bytes.",
+        rawBox(
+          entries: [
+            RawEntry(
+              id: pairEntries[0].id, prekeyID: pairEntries[0].prekeyID,
+              rest: lengthPrefixed(parsedPair.recipients[0].encapsulation)
+                + lengthPrefixed(parsedPair.recipients[0].wrappedKey.dropLast()))
+          ], content: parsedPair.content), "invalid_sealed_payload"),
+      try refused(
+        "content-not-whole-buckets", "Content of a nonce, 1023 bytes of ciphertext and a tag.",
+        rawBox(entries: [pairEntries[0]], content: Data(count: 12 + 1023 + 16)), "invalid_sealed_payload"),
+      try refused(
+        "id-with-space", "A recipient id holding a space, which is not a token.",
+        rawBox(
+          entries: [
+            RawEntry(id: Data("node 00".utf8), prekeyID: pairEntries[0].prekeyID, rest: pairEntries[0].rest)
+          ],
+          content: parsedPair.content), "invalid_sealed_payload"),
+      try refused(
+        "id-with-delete", "A recipient id holding the byte 0x7F, which is not a token.",
+        rawBox(
+          entries: [
+            RawEntry(
+              id: Data("node".utf8) + [0x7F] + Data("00".utf8), prekeyID: pairEntries[0].prekeyID,
+              rest: pairEntries[0].rest)
+          ],
+          content: parsedPair.content), "invalid_sealed_payload"),
+      try refused(
+        "count-above-entries", "A count of 2 before node-00's entry alone.",
+        rawBox(entries: [pairEntries[0]], content: parsedPair.content, count: 2), "invalid_sealed_payload"),
+      try refused(
+        "count-below-entries", "A count of 1 before both of the pair's entries.",
+        rawBox(entries: pairEntries, content: parsedPair.content, count: 1), "invalid_sealed_payload"),
+      try opened(
+        "byte-order",
+        "Recipients node-Z then node-a: ascending as bytes, though not as case-insensitive text.",
+        byteOrdered, by: "node-a", payload),
+      try refused(
+        "text-order",
+        "The byte-order box's entries as node-a then node-Z, ascending only as case-insensitive text.",
+        rawBox(entries: byteOrderedEntries.reversed(), content: try SealedBox(parsing: byteOrdered).content),
+        "invalid_sealed_payload"),
     ]
   }
 }

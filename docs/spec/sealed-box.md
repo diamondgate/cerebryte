@@ -159,7 +159,7 @@ A node that is offline when its prekey expires is left out of new jobs until it 
 
 [`spec/vectors/sealed-box.json`](../../spec/vectors/sealed-box.json) holds:
 
-- an `opener` block: the minimum suite, the default binding, that binding's encoding in hex, and 16 nodes' prekeys, each with its id and 32-byte X-Wing seed;
+- an `opener` block: the minimum suite, the default binding, that binding's encoding in hex, and 18 nodes' prekeys, each with its id and 32-byte X-Wing seed;
 - an `objects` map of base64 boxes;
 - the cases.
 
@@ -172,8 +172,11 @@ Each case's `opening` names the recipient that opens its boxes. Where it differs
 - wrong padding;
 - truncation, a trailing byte and the version;
 - an unknown suite;
-- counts of 0 and 17, and unsorted or duplicate recipients;
-- a short encapsulation.
+- counts of 0 and 17, and counts that disagree with the entries;
+- unsorted or duplicate recipients;
+- the ids `node-Z` and `node-a`, which sort one way as bytes and the other as case-insensitive text: the byte order opens and the other is refused;
+- recipient ids holding a space or the byte `0x7F`;
+- a short encapsulation, a short wrapped key, and content that is not a whole number of buckets.
 
 Sealing is randomised, so check an implementation by opening these boxes, and by sealing boxes that these rules open. Never compare sealed bytes. The binding's encoding is deterministic, so compare it byte for byte.
 
