@@ -211,7 +211,7 @@ The reply key, the token and the request id are not in the input. The proofs and
 
 The operator compares all 12 words on the two screens, then types the **last two groups as the device shows them**: six words, 66 bits. A stolen bundle lets an attacker send its own keys first. The authority then shows the attacker's words, and the real device shows other words. The attacker cannot predict the device's words, because the real request is sealed, and each try spends a token.
 
-The words are secret until the request is approved or refused: they are shown on the two screens and nowhere else, and are never logged. A log line that a fingerprint is ready to compare, such as `enrollment_fingerprint_ready`, carries the request id, never the words.
+The words are secret until the request is answered, by approval, denial or refusal: they are shown on the two screens and nowhere else, and are never logged. A log line that a fingerprint is ready to compare, such as `enrollment_fingerprint_ready`, carries the request id, never the words.
 
 The typed text matches when it is exactly the last two groups' six words, in order, separated and surrounded by any whitespace. Only the letters `A` to `Z` fold to lowercase, and words are then compared as UTF-8 bytes. Neither Unicode case mapping nor canonical equivalence is applied, so a lookalike such as the Kelvin sign or a Cyrillic `а` never matches. Wrong words (`fingerprint_mismatch`) leave the request pending, so a typo can be retyped. The third wrong attempt refuses the request for good (`fingerprint_attempts_exhausted`); its token was spent when it was received.
 
