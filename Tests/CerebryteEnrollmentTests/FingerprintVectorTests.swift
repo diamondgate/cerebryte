@@ -47,8 +47,10 @@ struct FingerprintVectorFile: EnrollmentVectorDocument {
         identityKey: try decodeBase64(vectorCase.identity, "identity"),
         presenceKey: try vectorCase.presence.map { try decodeBase64($0, "presence") })
       if input.hex != vectorCase.input { found.append("\(vectorCase.name): input differs") }
-      if EnrollmentFingerprint(input: input).words != vectorCase.words {
-        found.append("\(vectorCase.name): words differ")
+      let fingerprint = EnrollmentFingerprint(input: input)
+      if fingerprint.words != vectorCase.words { found.append("\(vectorCase.name): words differ") }
+      if fingerprint.typedWords != vectorCase.typedWords {
+        found.append("\(vectorCase.name): typed words differ")
       }
     }
     for typedCase in typed
@@ -74,11 +76,14 @@ struct FingerprintCase: Codable {
   /// The hashed bytes, hex.
   var input: String
   var words: [String]
+  /// What the operator types: the last two groups.
+  var typedWords: [String]
 
   enum CodingKeys: String, CodingKey {
     case name, description
     case fleetID = "fleet_id"
     case signer, console, kind, id, identity, presence, input, words
+    case typedWords = "typed_words"
   }
 }
 
@@ -116,7 +121,8 @@ struct FingerprintVectorGenerator {
         console: console?.base64EncodedString(), kind: kind.rawValue, id: id,
         identity: device.base64EncodedString(),
         presence: presence?.base64EncodedString(), input: input.hex,
-        words: EnrollmentFingerprint(input: input).words)
+        words: EnrollmentFingerprint(input: input).words,
+        typedWords: EnrollmentFingerprint(input: input).typedWords)
     }
     let words = ["kit", "kite", "able", "zoo", "abandon", "wrist"]
     func typedCase(_ name: String, _ typed: String, _ matches: Bool) -> TypedCase {
@@ -124,7 +130,7 @@ struct FingerprintVectorGenerator {
     }
     return FingerprintVectorFile(
       description:
-        "Enrolment fingerprints (docs/spec/enrollment.md). For each case, build the input from the fields (keys are base64, absent optional keys are absent), check it against input (hex), and take SHA-256's first 132 bits, 11 at a time, most significant first, as indices into the BIP-39 English list. For each typed case, check whether the typed text matches the last two groups: six whole words in order, any whitespace between and around them, only A-Z folded to lowercase, then compared as UTF-8 bytes.",
+        "Enrolment fingerprints (docs/spec/enrollment.md). For each case, build the input from the fields (keys are base64, absent optional keys are absent), check it against input (hex), and take SHA-256's first 132 bits, 11 at a time, most significant first, as indices into the BIP-39 English list; the operator types the last six. For each typed case, check whether the typed text matches the last two groups: six whole words in order, any whitespace between and around them, only A-Z folded to lowercase, then compared as UTF-8 bytes.",
       cases: [
         vectorCase("vault-node", "A vault node's authority, with its console."),
         vectorCase("development", "The development key, with no console.", signer: development, console: nil),
