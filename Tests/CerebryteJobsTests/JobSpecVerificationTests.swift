@@ -428,7 +428,8 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
     Fleet.scope("jobs.submit", of: "operator-submit", to: GrantScope(jobClasses: ["build"]), in: &document)
   }
   expectRefusal(.nodeNotPermitted(.outOfScope)) { try fleet.worker(roster).admit(try fleet.spec()) }
-  expectRefusal(.nodeNotPermitted(.unknownSubject)) {
+  // A node outside the roster is never sealed to, so its check stops at the payload.
+  expectRefusal(.sealedPayload(.box(.notARecipient))) {
     try fleet.worker(roster, node: "stranger").admit(try fleet.spec())
   }
 }
@@ -541,15 +542,15 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
   let worker = fleet.worker(try fleet.tieredRoster())
   var build = diagnosticSchedule
   build.jobClass = "build"
-  expectRefusal(.unsupportedTask("task diagnostic runs only as its own built-in class")) {
+  expectRefusal(.unsupportedTask("the task runs only as its own built-in class")) {
     try worker.admit(try fleet.spec(schedule: build))
   }
   var reserved = diagnosticSchedule
   reserved.jobClass = "cerebryte.other"
-  expectRefusal(.unsupportedTask("task diagnostic runs only as its own built-in class")) {
+  expectRefusal(.unsupportedTask("the task runs only as its own built-in class")) {
     try worker.admit(try fleet.spec(schedule: reserved))
   }
-  expectRefusal(.unsupportedTask("task container is not supported")) {
+  expectRefusal(.unsupportedTask("the task is not supported")) {
     try worker.admit(try fleet.spec(payload: JobPayload(task: .unsupported(kind: "container", members: [:]))))
   }
 }

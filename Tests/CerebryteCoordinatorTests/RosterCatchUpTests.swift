@@ -163,8 +163,8 @@ private struct Carried: Decodable {
   #expect(restored.rosters == RosterCarry(versions: [5, 6], checkpointCarried: true, stopped: nil))
   #expect(try await scene.heartbeat().status == .ok)
 
-  // 7. A roster suspending the node: its heartbeat is refused, with that roster, which the node adopts and
-  // so learns it is no longer active.
+  // 7. A roster suspending the node: its heartbeat is refused with the reason alone, since a suspended node may
+  // read no more rosters. Once a roster reinstates it, its heartbeat catches it up on both.
   let suspending = try fleet.successor(of: late[1]) { document in
     for index in document.identities.indices where document.identities[index].id == Fleet.mac {
       document.identities[index].status = .suspended
@@ -172,7 +172,15 @@ private struct Carried: Decodable {
   }
   try await scene.publish([suspending])
   #expect(try await scene.heartbeat().status == .forbidden)
+  #expect(try scene.head()?.rosterVersion == 6)
+  let reinstating = try fleet.successor(of: suspending) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.mac {
+      document.identities[index].status = .active
+    }
+  }
+  try await scene.publish([reinstating])
+  #expect(try await scene.heartbeat().status == .ok)
   let head = try #require(try scene.head())
-  #expect(head.rosterVersion == 7)
-  #expect(head.entry(for: .rosterKey(Fleet.mac))?.isActive == false)
+  #expect(head.rosterVersion == 8)
+  #expect(head.entry(for: .rosterKey(Fleet.mac))?.isActive == true)
 }

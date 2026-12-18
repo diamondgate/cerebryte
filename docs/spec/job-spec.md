@@ -54,13 +54,17 @@ Another identity kind signing an object is `wrong_identity_kind`.
 | `schedule.resources.macos_vm_slots` | integer | Optional, default 0; at most 2. |
 | `schedule.retry_safety` | `idempotent`, `side_effects`, `checkpointed` | Required. See [failure-and-retries.md](../failure-and-retries.md). |
 | `schedule.max_runtime_seconds` | integer | Required, more than 0. Enforced by the worker. |
-| `payload` | base64 string | Required. The [payload](#payload): what the worker runs. The coordinator checks only that it is base64, and never reads it. |
+| `payload` | base64 string | Required. The [payload](#payload): a [sealed box](sealed-box.md) holding what the worker runs. The coordinator reads only the box's recipient list, never its contents. |
 
 The job id is the lowercase hex of the object's content hash ([signed-object.md](signed-object.md#identity-replay-and-hashing)): it commits to the header and body, never to the signatures, so a re-signed or mirrored copy of the same object is the same job.
 
 ### Payload
 
-The payload decodes from base64 to an object under the same encoding rules as every body. Only the worker reads it, and it checks the job spec as a whole ([worker.md](worker.md#verifying-a-job-spec)). Payloads are not sealed yet, so they may carry only built-in tasks with no data. Sealing must land before the first task that carries user data or code, and before the CLI's `submit`. Once it does, the base64 holds a [sealed box](sealed-box.md) for the purpose `job-payload`, sealed to the [recipients](sealed-box.md#recipients) the submitter chose from its roster, whose plaintext is this object.
+The base64 holds a [sealed box](sealed-box.md) for the purpose `job-payload`, sealed to the [recipients](sealed-box.md#recipients) the submitter chose from its roster and bound to the job spec that carries it. Every payload is sealed, in every fleet, development fleets included: there is no cleartext form.
+
+The coordinator reads only the box's header. A payload that is not a box is refused at submit as `payload_not_sealed`, and one whose header does not parse as `invalid_sealed_payload` (or `unknown_suite`), each with status 400. It keeps the recipient list with the job and offers the job only to those nodes ([job-queue.md](job-queue.md#recipients)).
+
+Only a recipient opens the box, after it has checked the job spec as a whole ([worker.md](worker.md#verifying-a-job-spec)). Its plaintext decodes to this object under the same encoding rules as every body:
 
 ```json
 {
@@ -94,7 +98,7 @@ So `github.com/example/app` and `git.example.org/team-1/my_repo.git` are names. 
 
 The engine reserves the job-class prefix `cerebryte.`. Each built-in task runs only as its own class there, and that class runs nothing else: `diagnostic` runs only as `cerebryte.diagnostic`.
 
-A payload that breaks a rule is refused by the worker as `invalid_payload`. The detail is the decoding reason (`malformed_body`, `duplicate_member_name`, `non_ascii_member_name`, `non_integer_number`, `unknown_field`) or the rule broken. Since the coordinator never reads payloads, a broken payload is never a submit error.
+A payload that breaks a rule is refused by the worker as `invalid_payload`. The detail is the decoding reason (`malformed_body`, `duplicate_member_name`, `non_ascii_member_name`, `non_integer_number`, `unknown_field`) or the rule broken. Since the coordinator never reads what a box holds, a broken payload is never a submit error.
 
 ## `job-cancel`
 

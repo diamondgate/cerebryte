@@ -69,6 +69,8 @@ The restore first checks the snapshot is a sound coordinator database, then save
 
 To back up the state directory, stop the coordinator and copy the directory, or copy a snapshot. Putting a copied directory back carries nothing forward: publish the rosters accepted since the copy again, and expect objects accepted since the copy to be accepted again if resent before they expire, since their replay records are gone.
 
+Jobs queued before payload sealing (queue migration 4) carry no recipients. The coordinator never offers them, raises `job_without_recipient` once for each, and lets them expire with their specs; to run one, submit it again.
+
 ### Going back to an older engine
 
 An older coordinator may be unable to read what a newer one wrote, so never go back by swapping the binary alone. From the release that added grant evaluation, an attempt refused at start for its node's grants or capacity ends with the reason `start_not_permitted` or `over_capacity`, values an older coordinator reports as corrupt rows. From the release that added queue tuning, the database holds the tunings and policy events, and an older coordinator refuses it as written by a newer engine; a roster with scheduling bounds is refused by older engines too, so raise the roster's `minimum_engine_version` when you add bounds. Before upgrading, stop the coordinator and back up the state directory (above); to go back, stop the coordinator, put that copy back, or restore a snapshot taken before the upgrade, and only then start the older binary. Tunings applied since the upgrade are then gone.
@@ -87,6 +89,7 @@ A worker keeps everything in the directory given to `cerebryte-worker` with `--s
 - `node-key`: the node's identity key, created by `cerebryte-worker init`, mode 0600. It is a software key, readable by the worker's user; never copy it to another node.
 - `worker.sqlite`: the node id pinned at `init`, the roster chain and newest checkpoint the worker adopted, the replay records of the job specs and cancels it acted on, its attempts, its event log and its result outbox.
 - `fleet-trust.json`: the fleet's trust file, as for the coordinator ([Fleet trust and the roster](#fleet-trust-and-the-roster)). Enrollment will write it; for a development fleet, `cerebryte-dev fleet add-node` does ([Getting started](getting-started.md#run-a-worker)).
+- `prekeys/`: the node's private prekeys, which open the job payloads sealed to it ([worker.md](spec/worker.md#prekeys)). One file per prekey, named by its id, mode 0600, in a directory of mode 0700; never in the database. The worker creates and deletes them itself: each is deleted once more than 86 640 s have passed since its prekey expired, or later while an attempt sealed to it has not ended. A file left half written by a crash (`.tmp`) is removed at start. A file that is damaged, belongs to another node, or is open to others stops the worker from starting with `prekeys`, naming the file. Never edit these files or copy them to another node. A prekey removed makes every job sealed to it unrunnable here, so remove one only to recover from a damaged file (below), and leave `prekeys/` out of backups (below).
 
 `init` pins the node id to the key: run again with the same id it prints the same public key, and with another id it refuses. The roster must list the node under that key; while the roster it holds lists another key for the node, the worker claims nothing and raises `identity_key_mismatch`.
 
@@ -96,7 +99,27 @@ Restoring or replacing the state directory also takes back the worker's replay r
 
 In a development fleet, `cerebryte-dev fleet add-node` refuses an id or a key the roster already lists. To give a node a new key, either set up a new state directory with `init` under a new id and add that id with `add-node`, or put the new key into the node's entry in the next roster document by hand and sign it as any roster change ([Getting started](getting-started.md)). With a new id, set the old one's `status` to `revoked` in a later roster, so its key can no longer sign.
 
-Never edit the database directly. Back it up by stopping the worker and copying the directory.
+Restoring a copy also takes back the `prekeys/` in it, or none if it was left out. Jobs sealed to a prekey the copy does not hold cannot be opened: the worker refuses them as `prekey_not_held`, or ends an attempt it already admitted as `infrastructure_failure` with that reason, and they go to another recipient. The coordinator then names a prekey the worker does not hold, so the worker makes and publishes a new one. A restored coordinator is given each node's prekey again the same way, with the next heartbeat.
+
+If the worker will not start because of `prekeys`, naming a file that is damaged or belongs to another node, move that file out of the state directory, to a place only you can read, and start the worker again. The prekey is then gone from this node, as when a copy without it is restored (above): jobs sealed to it go to another recipient, and the worker makes and publishes a new prekey. The file may hold a private prekey, so remove it once you have looked at it.
+
+Never edit the database directly. Back the directory up only while the worker is stopped, and leave `prekeys/` out. A backup that holds `prekeys/` holds the node's private prekeys: whoever reads it can open every job sealed to them, for as long as the backup exists, long after the worker has deleted them. A worker restored without them heals as above.
+
+### What sealing protects
+
+Every job payload is sealed to the nodes that may run it ([sealed-box.md](spec/sealed-box.md)), so neither the coordinator process nor its database ever holds one in the clear. What each party can still learn:
+
+| Who | Can read or do | Cannot |
+|---|---|---|
+| The coordinator, or anyone holding its database | Each job's schedule, submitter, recipient ids and the payload's size, to the nearest 1 KiB bucket. It can withhold prekeys or serve old ones, and withhold jobs | Read a payload; add a recipient to a sealed job |
+| A worker, or root on its host | Every payload sealed to a prekey it still holds: up to the prekey's 48-hour lifetime plus a day back, including jobs it never ran if it obtains the ciphertext | Read payloads sealed only to other nodes; sign as anyone else |
+| Anyone holding a backup of a worker's state directory that includes `prekeys/` | Every payload sealed to a prekey in the backup, if they obtain the ciphertext, for as long as the backup exists | Read payloads sealed to prekeys made after the backup |
+
+A worker deletes a prekey by removing its file. That is not a secure erase, and the removal is not synced to disk: until the blocks are reused, the key may be recovered from the disk, and a crash right after a deletion may leave the file in place, to be deleted again after the next start. FileVault keeps what is left unreadable on a powered-off machine.
+
+To cut a node off, set its `status` to `revoked` (or `suspended`) in the next roster. Once the roster is published, the coordinator drops its prekey (`node_not_active`) and serves it to no one, offers it nothing, and submitters whose rosters are current stop sealing to it. Jobs sealed to it before then can be opened with the prekeys it still holds, if it obtains them. Giving the machine a new key means a new node id, added in a later roster ([Worker state](#worker-state)).
+
+When a worker runs on the same machine as the coordinator, root there reads that worker's prekey files. On a single-machine fleet, sealing protects the network path and the queue database, not the host. It pays off once the coordinator runs elsewhere.
 
 ### Worker settings
 
@@ -164,7 +187,8 @@ Core alerts decided so far:
 - secret age past the per-tier maximum,
 - a roster older than a staleness bound: the coordinator has not heard from the vault within it,
 - a published roster or checkpoint refused, and a fork (two rosters at one version),
-- a coordinator refusing to start because its stored roster chain failed re-verification.
+- a coordinator refusing to start because its stored roster chain failed re-verification,
+- a node that nothing can be sealed to, a job that no recipient can run, and a payload that fails to open ([Sealing](#sealing)).
 
 The coordinator's decision log is the history of each job: every state change, and every attempt the coordinator fenced, with its time, node, attempt and a stable reason ([job queue](spec/job-queue.md#transitions)). The reasons are the planned labels for queue metrics.
 
@@ -204,7 +228,9 @@ The worker logs with a stable token as each line's message:
 | `roster_store_unavailable` | warning | `source`; the worker tries again with the next reply |
 | `heartbeat_refused`, `claim_refused` | warning | `reason`. A heartbeat refused as `stale_epoch` while the worker holds no roster yet is logged at info: a new worker's first heartbeat always is, and it catches up from the rosters the refusal carries |
 | `request_resent_roster_changed` | info | `object_type`; a request sent again as the same bytes after a `roster_changed` refusal, counted, no alert |
-| `coordinator_reachable` | info | `unanswered_seconds`; the first accepted heartbeat after `coordinator_unreachable` |
+| `coordinator_reachable` | info | `unanswered_seconds`; the first accepted heartbeat, or heartbeat refused for the node's standing, after `coordinator_unreachable` |
+| `standing_refused` | warning | `reason` (`signer_not_active`, `signer_expired`, or `stale_epoch` with no rosters while the worker holds one); the coordinator refused a heartbeat for the node's standing. Once until a heartbeat is accepted; meanwhile the worker claims nothing, and logs no `heartbeat_refused` for these ([worker.md](spec/worker.md#claiming)) |
+| `standing_restored` | info | `reason` (the last standing refusal); a heartbeat accepted after `standing_refused`. The worker claims again |
 | `coordinator_request_failed` | warning, then debug | `error`; a request that got no answer, sent again after a back-off. The first since the coordinator last answered is a warning; the rest are debug until it answers again |
 | `offer_admitted` | info | `job_id`, `attempt` |
 | `offer_refused` | info | `job_id`, `attempt`, `reason`, `detail` |
@@ -228,9 +254,9 @@ Until the alert webhook exists, the worker logs each alert as a warning under it
 
 | Alert | Metadata | When |
 |---|---|---|
-| `coordinator_unreachable` | `unanswered_seconds` | no heartbeat accepted for `coordinator_unreachable_after_seconds`; once per outage |
+| `coordinator_unreachable` | `unanswered_seconds` | no heartbeat accepted, or refused for the node's standing, for `coordinator_unreachable_after_seconds`; once per outage |
 | `attempts_fenced_repeatedly` | `count`, `window_seconds` | `fenced_attempts_count` attempts fenced within the window; once per window |
-| `clock_skew_suspected` | `reason` | a heartbeat or result refused as `expired` or `not_yet_valid`; once until a heartbeat is answered or a result accepted |
+| `clock_skew_suspected` | `reason` | a heartbeat, result or prekey publication refused as `expired` or `not_yet_valid`; once until a heartbeat is answered or a result accepted, or, for a publication, until a publication is accepted. Raised once while both episodes last |
 | `roster_stale` | `age_seconds` (`none` with no checkpoint), `bound_seconds` | the worker's checkpoint crosses 15 minutes or 24 hours; once per crossing |
 | `cancel_refused` | `job_id`, `attempt`, `reason` | a cancel relayed for a running attempt failed its checks; at most once per attempt within `cancel_refused_alert_interval_seconds` |
 | `result_delivery_unconfirmed` | `job_id`, `attempt`, `reason` | the coordinator answered a result `stale_attempt` or `outcome_not_allowed`, so the worker cannot tell whether it landed |
@@ -240,6 +266,43 @@ Until the alert webhook exists, the worker logs each alert as a warning under it
 | `roster_fork_detected` | `version`, `held_hash`, `published_hash` | two rosters with valid signatures at one version; every time |
 
 Reserved worker metric names, exported with the metrics endpoint: `worker_system_reserve_bytes`, `worker_memory_pressure_events_total{level}`, `worker_swap_used_bytes` and `worker_requests_resent_total{object_type,reason}`, beside the roster metrics above. Until it exists, the worker counts them in memory.
+
+### Sealing
+
+The coordinator logs:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `prekey_published` | info | `node_id`, `prekey_id` (the one sent), `held_prekey_id` (the one now held, newer if the coordinator already held a newer one), `expires_at`; every accepted `PUT /prekeys` |
+| `prekey_publication_refused` | info | `reason`; every refused `PUT /prekeys` |
+| `prekey_dropped` | info | `node_id`, `prekey_id`, `reason`: `expired`, `epoch_raised` or `node_not_active` ([job queue](spec/job-queue.md#prekeys)) |
+| `directory_request_refused` | info | `reason`; every refused `POST /directory` |
+| `sealing_check_failed` | warning (alert) | `check` (`drop_prekeys`, `nodes_without_prekey`, `jobs_without_recipient`), `reason`; a sealing check that failed, after the sweep's own work, a roster's adoption or a submit, none of which it holds up. Served prekeys never depend on it, and the next sweep runs it again. Once per check until that check next succeeds; every failure is counted |
+| `submission_refused` | info | `reason`: `payload_not_sealed`, `invalid_sealed_payload` or `unknown_suite`; a job whose payload is not a sealed box with a header that parses |
+| `node_without_prekey` | warning (alert) | `node_id`, `missing_seconds`; an alive node holding `node.jobs.run` has had no valid prekey for two heartbeat intervals, so nothing can be sealed to it. Once until it holds one again |
+| `job_without_recipient` | warning (alert) | `job_id`; a queued job none of whose recipients could be offered it ([job queue](spec/job-queue.md#recipients)). Once per job, checked at submit and every sweep |
+
+The worker logs:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `prekey_created` | info | `prekey_id`, `expires_at` |
+| `prekey_published` | info | `prekey_id`, `expires_at`; once the coordinator names it as held. Also recorded as an event in `worker.sqlite` |
+| `prekey_publish_refused` | warning | `prekey_id`, `reason`; a definitive refusal, not sent again under the same roster, or one for its time window (`not_yet_valid`, `expired`), sent again once the coordinator takes a request's time. `newer_prekey_held`, with `held_prekey_id`, when the coordinator kept a different prekey of this node, one it takes as newer than the one sent. From the next heartbeat the worker treats that one as the coordinator's: if it does not hold it, it makes a new prekey under the unknown-id rule ([worker.md](spec/worker.md#prekeys)); if it holds it, issued beyond the clock tolerance ahead of its clock, it sends its current prekey again with each heartbeat until that one is current |
+| `unknown_prekey_named` | warning | `coordinator_prekey_id`; a heartbeat reply named a prekey of this node the worker does not hold, and the worker made a new one for it ([worker.md](spec/worker.md#prekeys)) |
+| `prekey_publication_failed` | error | `error`; publishing stopped on a local error, and resumes with the next heartbeat |
+| `prekey_deleted` | info | `prekey_id`, `expired_at`. Also recorded as an event |
+| `prekey_deletion_failed` | error | `error`; the worker tries again in its next pass |
+
+`offer_refused` carries the sealing reasons of [worker.md](spec/worker.md#opening-the-payload): `payload_not_sealed`, `invalid_sealed_payload`, `unknown_suite`, `suite_below_floor`, `payload_not_for_this_node`, `prekey_not_held` and `payload_unseal_failed`. The worker's sealing alerts, logged as above with `alert` `true`:
+
+| Alert | Metadata | When |
+|---|---|---|
+| `prekey_unpublished` | `unpublished_seconds` | the coordinator has held no valid prekey of this node, one the worker holds, for 15 minutes of the worker's uptime, while the roster keeps the node in service and the coordinator does not refuse its heartbeats for its standing; once until it is published again |
+| `prekey_churn` | `coordinator_prekey_id`, `reason` (`rate_limited`, `too_many_prekeys`) | the coordinator names prekeys of this node the worker does not hold faster than one per 15 minutes, or while the worker holds eight; at most once per 15 minutes. Suspect the coordinator |
+| `payload_unseal_failed` | `job_id`, `attempt` | a payload sealed to this node's prekey that did not open under its job spec's binding; every time. An honest submitter never causes it: suspect a lifted or altered box |
+
+Until the alert webhook exists, the coordinator logs its sealing alerts as warnings under their tokens, as its other queue alerts, with no `alert` key; the queue counts prekey publications by result, directory requests by result (`answered` or the refusal's reason), failed sealing checks by check and jobs without a recipient in memory. Reserved metric names: `prekey_age_seconds{node}`, `prekey_publications_total{result,reason}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}`, `seal_recipients`, `queue_jobs_without_recipient`, `directory_requests_total{result}` and `sealing_checks_failed_total{check}`.
 
 ## Environment hardening
 

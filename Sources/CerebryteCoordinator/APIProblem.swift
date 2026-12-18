@@ -6,8 +6,9 @@ import OpenAPIRuntime
 /// Why the API refused a request: the queue's reasons, plus what only the HTTP layer can tell.
 enum APIProblem: Error {
   case queue(QueueRejection)
-  /// A heartbeat refused after its signatures verified, with the rosters its reply would have carried.
-  case refusedHeartbeat(QueueRejection, RosterDelivery)
+  /// A heartbeat or directory request refused after its signatures verified, with the rosters its reply would
+  /// have carried.
+  case refusedWithRosters(QueueRejection, RosterDelivery)
   /// A read with no session-authenticated peer.
   case sessionRequired
   case bodyTooLarge
@@ -21,7 +22,7 @@ enum APIProblem: Error {
 
   var reason: String {
     switch self {
-    case .queue(let rejection), .refusedHeartbeat(let rejection, _): rejection.reason
+    case .queue(let rejection), .refusedWithRosters(let rejection, _): rejection.reason
     case .sessionRequired: "session_required"
     case .bodyTooLarge: "body_too_large"
     case .bodyUnreadable: "body_unreadable"
@@ -33,11 +34,13 @@ enum APIProblem: Error {
   /// The status codes of the spec's description.
   var status: Int {
     switch self {
-    case .refusedHeartbeat(let rejection, _): APIProblem.queue(rejection).status
+    case .refusedWithRosters(let rejection, _): APIProblem.queue(rejection).status
     case .queue(.object(let rejection)): Self.status(of: rejection)
     case .queue(.roster(let rejection)): Self.status(of: rejection)
     case .queue(.checkpoint(let rejection)): Self.status(of: rejection)
-    case .queue(.body), .queue(.invalidBody), .queue(.pathBodyMismatch), .queue(.bandNotAllowed),
+    case .queue(.prekey(let rejection)): Self.status(of: rejection)
+    case .queue(.body), .queue(.invalidBody), .queue(.sealedPayload), .queue(.pathBodyMismatch),
+      .queue(.bandNotAllowed),
       .queue(.invalidQuery), .queue(.settingNotTunable), .queue(.tuningOutOfBounds), .queue(.invalidTuning),
       .bodyUnreadable:
       400
@@ -78,6 +81,14 @@ enum APIProblem: Error {
     }
   }
 
+  private static func status(of rejection: PrekeyRejection) -> Int {
+    switch rejection {
+    case .object(let rejection): status(of: rejection)
+    case .body, .invalidPublicKey: 400
+    case .signersNotAuthorized: 403
+    }
+  }
+
   private static func status(of rejection: RosterCheckpointRejection) -> Int {
     switch rejection {
     case .object(let rejection): status(of: rejection)
@@ -108,7 +119,7 @@ enum APIProblem: Error {
     switch self {
     case .queue(let rejection):
       body.detail = rejection.detail
-    case .refusedHeartbeat(let rejection, let delivery):
+    case .refusedWithRosters(let rejection, let delivery):
       body.detail = rejection.detail
       body.rosters = delivery.rosters.map(Base64EncodedData.init)
       body.roster_version = Int64(clamping: delivery.rosterVersion)

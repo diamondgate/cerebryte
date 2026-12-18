@@ -26,14 +26,101 @@ import Testing
   #expect(setup.log.entries("heartbeat_refused").map(\.level) == [.info])
 }
 
-/// A worker that holds a roster and is refused as `stale_epoch` has fallen behind: a warning.
+/// A worker that holds a roster and is refused as `stale_epoch` with the rosters to catch up from has fallen behind
+/// an epoch rise: it adopts them and signs again, and the refusal is a warning.
 @Test(.timeLimit(.minutes(1))) func aStaleEpochRefusalWithARosterHeldIsAWarning() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
+  let raised = try setup.fleet.successor(of: setup.fleet.roster) { $0.epoch = 2 }
   let round = Task { try await engine.heartbeat() }
-  try await setup.transport.next().answer(.refused(CoordinatorProblem(status: 403, reason: "stale_epoch")))
+  try await setup.transport.next().answer(
+    .refused(
+      CoordinatorProblem(
+        status: 403, reason: "stale_epoch",
+        rosters: DeliveredRosters(
+          rosters: [raised.encoded], rosterVersion: 2, checkpoint: try setup.fleet.checkpoint(of: raised)))))
+  let again = try await setup.transport.nextHeartbeat()
+  #expect(try again.object.header.epoch == 2)
+  again.answer(
+    .heartbeat(try setup.reply(rosters: DeliveredRosters(rosters: [], rosterVersion: 2, checkpoint: nil))))
   try await value(of: round)
   #expect(setup.log.entries("heartbeat_refused").map(\.level) == [.warning])
+  #expect(setup.log.entries("standing_refused").isEmpty)
+}
+
+/// One heartbeat round refused with `reason`.
+private func refusedHeartbeat(_ engine: WorkerEngine, in setup: EngineSetup, reason: String) async throws {
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.nextHeartbeat().answer(.refused(CoordinatorProblem(status: 403, reason: reason)))
+  try await value(of: round)
+}
+
+/// A heartbeat refused for the node's standing (docs/spec/worker.md, "Claiming"): `signer_not_active`,
+/// `signer_expired`, or `stale_epoch` carrying no rosters to a worker that holds one. The worker claims nothing,
+/// logs it once, and raises no outage while the refusals go on, since the coordinator answers; once they stop, the
+/// outage is raised as ever. An accepted heartbeat ends it, and the worker claims again.
+@Test(.timeLimit(.minutes(1)), arguments: ["signer_not_active", "signer_expired", "stale_epoch"])
+func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let threshold = WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds
+  for _ in 0..<3 {
+    setup.clock.advance(by: .seconds(threshold))
+    try await refusedHeartbeat(engine, in: setup, reason: reason)
+    await engine.watch()
+  }
+  #expect(setup.alerts.all.isEmpty)
+  #expect(setup.log.entries("standing_refused").map { $0.metadata["reason"] } == ["\(reason)"])
+  #expect(setup.log.entries("heartbeat_refused").isEmpty)
+  #expect(try await engine.claim() == .notClaiming)
+  #expect(setup.transport.sent == 4)
+
+  setup.clock.advance(by: .seconds(threshold + 1))
+  await engine.watch()
+  #expect(setup.alerts.all == [.coordinatorUnreachable(unansweredSeconds: threshold + 1)])
+
+  try await setup.heartbeatRound(engine, reply: try setup.reply())
+  #expect(setup.log.entries("standing_restored").count == 1)
+  #expect(setup.log.entries("coordinator_reachable").count == 1)
+  let claiming = Task { try await engine.claim() }
+  try await setup.transport.next { if case .claim = $0 { true } else { false } }.answer(.noOffer)
+  #expect(try await value(of: claiming) == .noOffer)
+  // A new episode is logged again.
+  try await refusedHeartbeat(engine, in: setup, reason: reason)
+  #expect(setup.log.entries("standing_refused").count == 2)
+}
+
+/// A standing refusal is not acted on: the attempts running go on, and their results are still sent.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatRefusedForStandingStopsNoRunningAttempt() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try await setup.running(on: engine)
+  try await refusedHeartbeat(engine, in: setup, reason: "signer_not_active")
+  try await refusedHeartbeat(engine, in: setup, reason: "signer_not_active")
+  #expect(try setup.attempt(offer.reference)?.phase == .executing)
+  #expect(try setup.events().allSatisfy { $0.event != .fenced && $0.event != .finished })
+}
+
+/// A node the coordinator refuses for its standing is expected to have no prekey there: nothing is raised.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatRefusedForStandingRaisesNoUnpublishedPrekey() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  await engine.coordinatorHolds(nil)
+  try await refusedHeartbeat(engine, in: setup, reason: "signer_not_active")
+  await engine.watch()
+  setup.clock.advance(by: .seconds(900))
+  try await refusedHeartbeat(engine, in: setup, reason: "signer_not_active")
+  await engine.watch()
+  #expect(!setup.alerts.all.contains { if case .prekeyUnpublished = $0 { true } else { false } })
+}
+
+/// A worker with no roster refused as `stale_epoch` is bootstrapping, not out of standing.
+@Test(.timeLimit(.minutes(1))) func aStaleEpochRefusalWithNoRosterHeldIsNoStandingRefusal() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await refusedHeartbeat(engine, in: setup, reason: "stale_epoch")
+  #expect(setup.log.entries("standing_refused").isEmpty)
+  #expect(setup.log.entries("heartbeat_refused").map(\.level) == [.info])
 }
 
 /// A reply that leaves the worker behind the coordinator's roster is followed at once by another heartbeat.
@@ -231,22 +318,44 @@ struct EngineSetup {
   let executor: (any TaskExecutor)?
   let alertThresholds: WorkerAlertThresholds
   let limits: WorkerLimits
+  /// Holds the worker's prekey files.
+  let stateDirectory: TemporaryDirectory
+  let prekeyFiles: PrekeyFiles
+  /// The prekey the worker starts with, which the coordinator holds unless a test says otherwise: the node's
+  /// standing prekey, which job specs are sealed to. One the worker never held when it starts with none.
+  let prekeyID: UUID
 
   init(
     _ fleet: Fleet? = nil, database: Database? = nil, executor: (any TaskExecutor)? = nil,
-    alertThresholds: WorkerAlertThresholds = .standard, limits: WorkerLimits = .standard
+    alertThresholds: WorkerAlertThresholds = .standard, limits: WorkerLimits = .standard,
+    stateDirectory: TemporaryDirectory? = nil, installPrekey: Bool = true
   ) throws {
     self.fleet = try fleet ?? Fleet()
     self.database = try database ?? inMemoryWorkerDatabase()
     self.executor = executor
     self.alertThresholds = alertThresholds
     self.limits = limits
+    self.stateDirectory = try stateDirectory ?? TemporaryDirectory()
+    prekeyFiles = PrekeyFiles(stateDirectory: self.stateDirectory.path)
+    let existing = try prekeyFiles.load(nodeID: Fleet.mac)
+    if let first = existing.first {
+      prekeyID = first.id
+    } else if !installPrekey {
+      prekeyID = UUID()
+    } else {
+      prekeyID = try prekeyFiles.store(
+        key: try Fleet.prekeyKey(for: Fleet.mac),
+        object: try self.fleet.standingPrekey(for: Fleet.mac).encoded,
+        nodeID: Fleet.mac
+      ).id
+    }
   }
 
   func engine() throws -> WorkerEngine {
     try WorkerEngine(
       WorkerEnvironment(
-        identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, capacity: capacity,
+        identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, prekeyFiles: prekeyFiles,
+        capacity: capacity,
         transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), memory: memory,
         wallClock: fleet.clock,
         clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,
@@ -260,13 +369,17 @@ struct EngineSetup {
       rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: try fleet.checkpoint(of: fleet.roster))
   }
 
+  /// - Parameter prekeyID: the prekey the coordinator holds for the node; the one the worker started with unless
+  ///   given.
   func reply(
-    attempts: [AttemptAnswer] = [], maximumClaimWaitSeconds: Int64 = 25, rosters: DeliveredRosters? = nil
+    attempts: [AttemptAnswer] = [], maximumClaimWaitSeconds: Int64 = 25, rosters: DeliveredRosters? = nil,
+    prekeyID: UUID?? = nil
   ) throws -> HeartbeatReply {
     HeartbeatReply(
       attempts: attempts, maximumClaimWaitSeconds: maximumClaimWaitSeconds,
       rosters: try rosters
-        ?? DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: fleet.checkpoint(of: fleet.roster)))
+        ?? DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: fleet.checkpoint(of: fleet.roster)),
+      prekeyID: prekeyID ?? self.prekeyID)
   }
 
   /// Runs one heartbeat round answered with `reply`.

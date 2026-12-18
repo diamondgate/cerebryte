@@ -18,7 +18,7 @@ public actor JobQueue {
   /// Content hash of the roster ``policy`` was last computed under; nil until the first request or sweep.
   private var policyRoster: Data?
   private let database: Database
-  private let gate: RequestGate
+  let gate: RequestGate
   /// The roster chain and checkpoint, kept in the coordinator database.
   private let rosters: RosterStore
   /// The newest checkpoint naming the current roster, delivered with every heartbeat reply.
@@ -27,9 +27,25 @@ public actor JobQueue {
   private var staleBoundsRaised: Set<Int64> = []
   private let clock: any WallClock
   private let sleeper: any Clock<Duration>
-  private let alerts: @Sendable (QueueAlert) -> Void
+  let alerts: @Sendable (QueueAlert) -> Void
+  let notices: @Sendable (QueueNotice) -> Void
+  /// Alive nodes that may run jobs and hold no valid prekey: since when, for `node_without_prekey`.
+  var prekeyMissing: [String: PrekeyAbsence] = [:]
+  /// Queued jobs none of whose recipients could be offered them, as of the last check: `queue_jobs_without_recipient`.
+  var jobsWithoutRecipient: Set<Data> = []
+  /// Jobs `job_without_recipient` was raised for, each once, kept until the job ends.
+  var jobsWithoutRecipientRaised: Set<Data> = []
   private let rejectionCounts = Mutex<[RosterRejectionLabels: Int]>([:])
   private let rosterChangedCounts = Mutex<[ObjectType?: Int]>([:])
+  /// Prekey publications and directory requests by their result (`held`, `answered` or the refusal reason),
+  /// counted until the metrics endpoint exports them.
+  let prekeyPublicationCounts = Mutex<[String: Int]>([:])
+  let directoryRequestCounts = Mutex<[String: Int]>([:])
+  /// Sealing checks that failed, by check, counted until the metrics endpoint exports them as
+  /// `sealing_checks_failed_total{check}`.
+  let sealingCheckFailureCounts = Mutex<[SealingCheck: Int]>([:])
+  /// The sealing checks whose failure was raised, until each next succeeds.
+  var failingSealingChecks: Set<SealingCheck> = []
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
@@ -52,10 +68,12 @@ public actor JobQueue {
   ///   - clock: wall time for timestamps and signed-object checks.
   ///   - sleeper: times claim waits.
   ///   - policy: the defaults, which the roster's bounds and the tuning adjust.
+  ///   - notices: what the queue did on its own that the operator's log shows, such as a prekey dropped.
   public init(
     database: Database, roster: RosterHolder, clock: any WallClock, sleeper: any Clock<Duration>,
     policy: QueuePolicy = QueuePolicy(),
-    alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in }
+    alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
+    notices: @escaping @Sendable (QueueNotice) -> Void = { _ in }
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -63,12 +81,13 @@ public actor JobQueue {
     self.clock = clock
     self.sleeper = sleeper
     self.alerts = alerts
+    self.notices = notices
     self.defaults = policy
     self.inForce = Mutex(policy)
     self.startedAt = wholeSeconds(clock.now())
   }
 
-  private var now: Int64 { wholeSeconds(clock.now()) }
+  var now: Int64 { wholeSeconds(clock.now()) }
 
   // MARK: Submit
 
@@ -82,15 +101,22 @@ public actor JobQueue {
     } catch {
       throw QueueRejection(error)
     }
+    // The coordinator reads the box's header only, for its recipients; it holds no key that opens it.
+    let box: SealedBox
+    do {
+      box = try request.body.sealedPayload()
+    } catch {
+      throw .sealedPayload(error)
+    }
     // Agents may only lower their priority below the class default (docs/scheduling.md).
     if request.signer.kind == .agent, ![.batch, .background].contains(schedule.band) {
       throw .bandNotAllowed
     }
-    return try await submit(request, schedule: schedule)
+    return try await submit(request, schedule: schedule, recipients: box.recipients.map(JobRecipient.init))
   }
 
   func submit(
-    _ request: CheckedRequest<JobSpecBody>, schedule: ValidSchedule
+    _ request: CheckedRequest<JobSpecBody>, schedule: ValidSchedule, recipients: [JobRecipient]
   ) throws(QueueRejection) -> SubmitOutcome {
     try requireCheckedUnderCurrentRoster(request)
     try refreshPolicy()
@@ -121,11 +147,19 @@ public actor JobQueue {
         stateReason: verified.acceptedUnderDevelopmentKey ? .submittedUnderDevelopmentKey : .submitted,
         infrastructureRetries: 0, cancelObject: nil, rosterVersion: request.trust.roster.rosterVersion)
       try connection.insertJob(job)
+      try connection.insertRecipients(recipients, of: job.id)
       try connection.appendEvent(
         job: job.id, at: now, from: nil, to: .queued, attempt: nil, node: nil, reason: job.stateReason)
       return .created(try record(job, in: connection))
     }
     guard let outcome else { return try existingJob(request) }
+    // Committed: a failure of the check is noticed, never answered as the submit's.
+    if case .created = outcome {
+      let roster = request.trust.roster
+      checkSealing(.jobsWithoutRecipient) { () throws(QueueRejection) in
+        try raiseJobsWithoutRecipient(under: roster, at: now)
+      }
+    }
     wakeWaiters()
     return outcome
   }
@@ -287,15 +321,12 @@ public actor JobQueue {
   }
 
   /// Placement against the roster current now, never the one a waiting claim arrived under: only jobs the
-  /// node's grants let it run, within its capacity as capped by the roster.
+  /// roster lets the node run, within its capacity as capped by the roster.
   private func offer(to node: String, claimID: Data) throws(QueueRejection) -> Offer? {
     let now = self.now
-    guard let roster = gate.roster.current?.roster, Self.isActive(node, in: roster, at: now),
-      let identity = roster.document.identities.first(where: { $0.id == node }),
-      let caps = identity.capacityCaps, let ceiling = Capacity.ceiling(of: caps)
+    guard let roster = gate.roster.current?.roster,
+      let eligibility = NodeEligibility(node, under: roster, at: now)
     else { return nil }
-    let grants = GrantEvaluator(roster: roster)
-    let labels = Set(identity.labels)
     return try write { connection in
       guard let nodeRow = try connection.node(node), nodeRow.liveness == .alive,
         try connection.unstartedOffers(on: node) < policy.unstartedOffersPerNode
@@ -303,10 +334,7 @@ public actor JobQueue {
       var candidates: [JobRow] = []
       for var job in try connection.dispatchableJobs(at: now) where job.expiresAt >= now {
         if Self.isActive(job.submitter, in: roster, at: now) {
-          let run = grants.evaluate(
-            .nodeJobsRun, by: node, attributes: Self.runAttributes(of: job, labels: labels), evidence: .none,
-            at: now)
-          if run == .allowed { candidates.append(job) }
+          if eligibility.allows(job) { candidates.append(job) }
         } else if roster.rosterVersion >= job.rosterVersion {
           // Suspension drops the submitter's queued jobs (docs/permissions.md); a roster older than the one
           // the job was accepted under never does.
@@ -315,15 +343,16 @@ public actor JobQueue {
       }
       let inUse = try connection.resourcesInUse(on: node)
       // What it reports, never more than its roster caps. A cap lowered below what is in use leaves nothing free.
-      let capacity = nodeRow.capacity.limited(to: ceiling)
+      let capacity = nodeRow.capacity.limited(to: eligibility.ceiling)
       let placementNode = PlacementNode(
-        labels: Set(identity.labels),
+        labels: eligibility.labels,
         free: Resources(
           memoryBytes: capacity.memoryBytes - inUse.memoryBytes,
           cpuMillis: capacity.cpuMillis - inUse.cpuMillis,
           gpus: capacity.gpus - inUse.gpus, macosVMSlots: capacity.macosVMSlots - inUse.macosVMSlots),
         excluded: try connection.jobsExcluded(
-          for: node, abandonedThreshold: policy.abandonedOffersBeforeExclusion))
+          for: node, abandonedThreshold: policy.abandonedOffersBeforeExclusion),
+        sealedTo: try connection.jobsSealed(to: node))
       let identities = Dictionary(
         roster.document.identities.map { ($0.id, $0.kind) }, uniquingKeysWith: { first, _ in first })
       let limits = PlacementLimits(
@@ -359,7 +388,7 @@ public actor JobQueue {
     return nil
   }
 
-  private static func isActive(_ id: String, in roster: VerifiedRoster, at now: Int64) -> Bool {
+  static func isActive(_ id: String, in roster: VerifiedRoster, at now: Int64) -> Bool {
     guard let entry = roster.entry(for: .rosterKey(id)), entry.isActive else { return false }
     return entry.expiresAt.map { now <= $0 } ?? true
   }
@@ -700,9 +729,10 @@ public actor JobQueue {
     }
     guard let replies else { throw .object(.replayed) }
     wakeWaiters()
+    let prekey = try read { try servedPrekey(of: node, under: request.trust.roster, at: now, in: $0) }
     return HeartbeatReply(
       attempts: replies, maximumClaimWait: policy.maximumClaimWait,
-      roster: try delivery(after: request.object.header.rosterVersion))
+      roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID)
   }
 
   /// The most raw roster bytes one heartbeat reply carries; at least one roster goes whatever its size.
@@ -710,7 +740,7 @@ public actor JobQueue {
 
   /// The rosters newer than `version`, the current version and the checkpoint, for a node signing under
   /// `version`.
-  private func delivery(after version: UInt64) throws(QueueRejection) -> RosterDelivery {
+  func delivery(after version: UInt64) throws(QueueRejection) -> RosterDelivery {
     guard let roster = gate.roster.current?.roster else { throw .rosterUnavailable }
     return RosterDelivery(
       rosters: try read {
@@ -719,43 +749,68 @@ public actor JobQueue {
       rosterVersion: roster.rosterVersion, checkpoint: checkpoint?.encoded)
   }
 
-  /// For a heartbeat refused after its signatures verified, what its reply would have carried, so a suspended
-  /// or expired node learns why from a roster it can verify, one refused for a roster change can apply the new
-  /// roster before it sends the heartbeat again, and one signed under an epoch the fleet has left (a node with
-  /// no roster yet signs under 0) catches up. Nil for every other refusal, which may answer anyone, and for a
-  /// heartbeat outside its validity: the epoch is checked before the time, and a captured old heartbeat must not
-  /// fetch rosters for ever.
-  public func delivery(forRefused heartbeat: Data, _ rejection: QueueRejection) -> RosterDelivery? {
-    guard let header = verifiedHeartbeat(heartbeat, refusedFor: rejection),
+  /// For a heartbeat or directory request refused after its signatures verified, the rosters its reply would have
+  /// carried, so one refused for a roster change can apply the new roster before it sends the request again, and
+  /// one signed under an epoch the fleet has left (an identity with no roster yet signs under 0) catches up. Only
+  /// for a signer the current roster still lets read them (``mayCatchUp(_:under:at:)``): a suspended, revoked or
+  /// expired identity is told the reason alone, and catches up once a roster reinstates it. Nil for every other
+  /// refusal, which may answer anyone, and for a request outside its validity: the epoch is checked before the
+  /// time, and a captured old request must not fetch rosters for ever. A directory request refused for its grants
+  /// gets none: reading the rosters is what `roster.read` allows.
+  public func delivery(forRefused request: Data, _ rejection: QueueRejection) -> RosterDelivery? {
+    guard let header = verifiedRequest(request, refusedFor: rejection),
       header.validityRejection(at: now) == nil
     else { return nil }
     return try? delivery(after: header.rosterVersion)
   }
 
-  /// The refusal to answer for a heartbeat: one that would carry rosters but is outside its validity on the
-  /// coordinator's clock is refused for its time, `not_yet_valid` or `expired`, as the check at receipt would have
-  /// refused it had the epoch not been checked first. A node whose clock is out of step then learns that, instead
-  /// of a reason it cannot act on without the rosters it is not sent. Every other refusal stands.
-  public func refusal(forRefused heartbeat: Data, _ rejection: QueueRejection) -> QueueRejection {
-    guard let header = verifiedHeartbeat(heartbeat, refusedFor: rejection),
+  /// The refusal to answer for a heartbeat or directory request: one that would carry rosters but is outside its
+  /// validity on the coordinator's clock is refused for its time, `not_yet_valid` or `expired`, as the check at
+  /// receipt would have refused it had the epoch not been checked first. A signer whose clock is out of step then
+  /// learns that, instead of a reason it cannot act on without the rosters it is not sent. Every other refusal
+  /// stands.
+  public func refusal(forRefused request: Data, _ rejection: QueueRejection) -> QueueRejection {
+    guard let header = verifiedRequest(request, refusedFor: rejection),
       let late = header.validityRejection(at: now)
     else { return rejection }
     return .object(late)
   }
 
-  /// The header of a heartbeat refused after its signatures verified, for a refusal that carries rosters.
-  private func verifiedHeartbeat(_ heartbeat: Data, refusedFor rejection: QueueRejection)
+  /// The header of a heartbeat or directory request refused after its signatures verified, for a refusal that
+  /// carries rosters, by a signer that may still read them.
+  private func verifiedRequest(_ request: Data, refusedFor rejection: QueueRejection)
     -> SignedObjectHeader?
   {
-    switch rejection {
-    case .object(.signerNotActive), .object(.signerExpired), .object(.replayed), .object(.staleEpoch),
-      .permissionDenied, .staleHeartbeat, .rosterChanged:
-      guard let header = try? SignedObject(parsing: heartbeat).header, header.objectType == .heartbeat else {
-        return nil
-      }
+    guard let header = try? SignedObject(parsing: request).header, let roster = gate.roster.current?.roster,
+      Self.mayCatchUp(header, under: roster, at: now)
+    else { return nil }
+    switch (rejection, header.objectType) {
+    case (.object(.signerNotActive), .heartbeat), (.object(.signerExpired), .heartbeat),
+      (.object(.replayed), .heartbeat), (.object(.staleEpoch), .heartbeat), (.permissionDenied, .heartbeat),
+      (.staleHeartbeat, .heartbeat), (.rosterChanged, .heartbeat),
+      (.object(.signerNotActive), .directoryRequest), (.object(.signerExpired), .directoryRequest),
+      (.object(.replayed), .directoryRequest), (.object(.staleEpoch), .directoryRequest),
+      (.rosterChanged, .directoryRequest):
       return header
     default:
       return nil
+    }
+  }
+
+  /// Whether the signer of a refused request may be sent the rosters: its entry in the coordinator's current
+  /// roster, whatever roster it signed under, is active and unexpired, and is a `node` for a heartbeat, or holds
+  /// `roster.read` for a directory request. The epoch is checked before the signer's standing, so this is checked
+  /// here, whatever the request was refused for.
+  static func mayCatchUp(_ header: SignedObjectHeader, under roster: VerifiedRoster, at now: Int64) -> Bool {
+    guard case .rosterKey(let id) = header.signer, isActive(id, in: roster, at: now) else { return false }
+    switch header.objectType {
+    case .heartbeat:
+      return roster.document.identities.first(where: { $0.id == id })?.kind == .node
+    case .directoryRequest:
+      return GrantEvaluator(roster: roster).evaluate(
+        .rosterRead, by: id, attributes: RequestAttributes(), evidence: .none, at: now) == .allowed
+    default:
+      return false
     }
   }
 
@@ -887,6 +942,7 @@ public actor JobQueue {
     } catch {
       throw .apply(version: held.head.rosterVersion, error)
     }
+    checkSealing(.dropPrekeys) { () throws(QueueRejection) in try dropPrekeys(under: held.head, at: now) }
     return loaded
   }
 
@@ -948,6 +1004,8 @@ public actor JobQueue {
     checkpoint = nil
     try refreshPolicy()
     try dropJobsOfInactiveSubmitters(under: roster)
+    // The roster is adopted: a failure here is noticed, and the sweep drops the prekeys again.
+    checkSealing(.dropPrekeys) { () throws(QueueRejection) in try dropPrekeys(under: roster, at: now) }
     // The roster may add grants, caps or labels that make waiting claims placeable.
     wakeWaiters()
     return RosterPublication(state: try rosterState(), adopted: roster)
@@ -1101,9 +1159,9 @@ public actor JobQueue {
 
   // MARK: Sweep
 
-  /// Applies what time alone decides: node liveness, spec expiry, offer timeouts, runtime deadlines and the
-  /// retention of development-key acceptances, each by the policy in force now. Run every
-  /// ``QueuePolicy/Tuning/sweepInterval`` seconds.
+  /// Applies what time alone decides: node liveness, spec expiry, offer timeouts, runtime deadlines, prekeys
+  /// that expired or whose node did, and the retention of development-key acceptances, each by the policy in force
+  /// now. Run every ``QueuePolicy/Tuning/sweepInterval`` seconds.
   public func sweep() throws(QueueRejection) {
     try refreshPolicy()
     let now = self.now
@@ -1172,6 +1230,8 @@ public actor JobQueue {
       return requeued
     }
     if requeued { wakeWaiters() }
+    // After the queue's own work, which a failure here must never hold up.
+    if let roster = gate.roster.current?.roster { sweepSealing(under: roster, at: now) }
   }
 
   // MARK: Scheduling policy
@@ -1440,7 +1500,7 @@ public actor JobQueue {
   /// under the one held now, so the two must be the same roster. Called in each request's actor turn before its
   /// replay record is written, with no suspension between, so a roster adopted after the check refuses the
   /// request unrecorded; sent again, it is checked under the roster held then.
-  private func requireCheckedUnderCurrentRoster<Body>(
+  func requireCheckedUnderCurrentRoster<Body>(
     _ request: CheckedRequest<Body>
   ) throws(QueueRejection) {
     guard let current = gate.roster.current?.roster else { throw .rosterUnavailable }
@@ -1477,7 +1537,7 @@ public actor JobQueue {
       permission, by: request.signer.id, attributes: attributes, evidence: request.evidence, at: now)
   }
 
-  private func authorize<Body>(
+  func authorize<Body>(
     _ permission: Permission, _ request: CheckedRequest<Body>, attributes: RequestAttributes?
   ) throws(QueueRejection) {
     if case .denied(let denial) = decision(permission, request, attributes: attributes) {
@@ -1492,7 +1552,7 @@ public actor JobQueue {
   }
 
   /// Running a job on a node: its class, and where it lands, which is the node's roster labels.
-  private static func runAttributes(of job: JobRow, labels: Set<String>) -> RequestAttributes {
+  static func runAttributes(of job: JobRow, labels: Set<String>) -> RequestAttributes {
     RequestAttributes(jobClass: job.schedule.jobClass, nodeLabels: labels)
   }
 
@@ -1520,7 +1580,7 @@ public actor JobQueue {
 
   /// Records `request` against replay and makes `change`, in one transaction, logging an acceptance under
   /// the development key. Nil when a copy of the object was recorded first.
-  private func accept<Body, T: Sendable>(
+  func accept<Body, T: Sendable>(
     _ request: CheckedRequest<Body>, _ change: (Connection, VerifiedObject) throws -> T
   ) throws(QueueRejection) -> T? {
     let now = self.now
@@ -1596,11 +1656,11 @@ public actor JobQueue {
 
   /// Database work in one transaction. Queue refusals pass through and roll it back; any other failure is
   /// reported as `store_unavailable`.
-  private func write<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
+  func write<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
     try read { connection in try connection.transaction { try body(connection) } }
   }
 
-  private func read<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
+  func read<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
     do {
       return try database.withConnection(body)
     } catch let rejection as QueueRejection {

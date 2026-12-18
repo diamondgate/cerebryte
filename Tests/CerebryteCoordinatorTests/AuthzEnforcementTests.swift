@@ -35,8 +35,9 @@ private func operationsEnforcingGrants() throws -> [EnforcedOperation] {
       let authz = operation["x-cerebryte-authz"] as? [String: Any],
       ["full", "coordinator-grants"].contains(authz["enforced"] as? String),
       (authz["verifiers"] as? [String])?.contains("coordinator") == true,
-      // Publishing rosters rests on the object's own signature rule, tested with the roster API.
-      let name = authz["permission"] as? String, !["public", "roster-signers"].contains(name)
+      // Publishing rosters and prekeys rests on the object's own signature rule, tested with their APIs.
+      let name = authz["permission"] as? String,
+      !["public", "roster-signers", "prekey-signers"].contains(name)
     else { continue }
     let permission = try #require(Permission.catalogue.first { $0.name == name }, "\(id): \(name)")
     let scopes = authz["scopes"] as? [String] ?? []
@@ -63,7 +64,9 @@ private struct Scene {
 
   /// Who makes each operation's request.
   static func subject(of operation: String) -> String {
-    ["listJobs", "getJob", "cancelJob", "getSchedulingTuning", "setSchedulingTuning"].contains(operation)
+    ["listJobs", "getJob", "cancelJob", "getSchedulingTuning", "setSchedulingTuning", "readDirectory"]
+      .contains(
+        operation)
       ? Fleet.laptop : Fleet.mac
   }
 
@@ -126,6 +129,7 @@ private struct Scene {
     case "reportHeartbeat":
       return try await signed(
         "/nodes/heartbeat", try fleet.heartbeat(running: [AttemptReference(jobID: offered, attempt: 1)]))
+    case "readDirectory": return try await signed("/directory", try fleet.directoryRequest())
     case "getSchedulingTuning":
       let output = try await asLaptop { try await api.getSchedulingTuning(.init()) }
       guard case .default(let status, let problem) = output else { return Outcome(status: 200) }

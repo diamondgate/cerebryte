@@ -24,6 +24,7 @@ A verifier asks one question: may this subject do this, on this, with this evide
 | `node.results.report` | none | none | nodes only |
 | `schedule.tuning.write` | none | `device` | anyone |
 | `policy.read` | none | none | anyone |
+| `roster.read` | none | none | anyone |
 
 The floor is the condition the permission needs whatever the roster says. A floor set by tier ceremony depends on the tiers the request names ([Tier ceremonies](#tier-ceremonies)).
 

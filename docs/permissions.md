@@ -20,10 +20,10 @@ A role is a named list of grants.
 | operator-submit | Built in. Additional operators get submit-level roles only. |
 | client | Built in. |
 | agent | Built in. Coding agents and the MCP server get their own identity, limited to job classes without secrets. |
-| worker | Built in. The node permissions (`node.jobs.run`, `node.heartbeat`, `node.results.report`), bound only to nodes and narrowed per node by job class and labels. |
+| worker | Built in. The node permissions (`node.jobs.run`, `node.heartbeat`, `node.results.report`), bound only to nodes and narrowed per node by job class and labels, and `roster.read`. |
 | custom | Operator-defined, fine-grained, edited only at the vault console. |
 
-Built-in roles are written out in full in the roster, so any change to what a role allows is a visible change the operator approves at the vault console. Console-only permissions can never be bound to a remote identity, and node permissions only to nodes, with the condition `none`, since nodes act unattended. A binding may narrow its role only on dimensions the role's catalogued permissions have, so a narrowing never silently narrows nothing. Workers hold their own entitlements (which job classes and tiers they may receive), checked by the vault on every lease; the coordinator places work only where a node's `node.jobs.run` grant allows it.
+Every built-in role holds `roster.read`, with no scope: a submitter needs the rosters and the nodes' prekeys to seal a job's payload, and the roster holds public keys, grants, labels and tier names, never a secret. Built-in roles are written out in full in the roster, so any change to what a role allows is a visible change the operator approves at the vault console. Console-only permissions can never be bound to a remote identity, and node permissions only to nodes, with the condition `none`, since nodes act unattended. A binding may narrow its role only on dimensions the role's catalogued permissions have, so a narrowing never silently narrows nothing. Workers hold their own entitlements (which job classes and tiers they may receive), checked by the vault on every lease; the coordinator places work only where a node's `node.jobs.run` grant allows it.
 
 ## Ceremony levels
 
@@ -113,6 +113,7 @@ Permissions in the registry so far:
 |---|---|---|
 | `public` | health | |
 | `roster-signers` | publish a roster or a roster checkpoint: authorised by the object's own signers, not a grant ([roster.md](spec/roster.md#checkpoints)); workers verify each roster and checkpoint themselves when a heartbeat reply brings it | coordinator |
+| `prekey-signers` | publish a node's prekey: authorised by the object's own signer, an active `node` identity, not a grant ([job-queue.md](spec/job-queue.md#prekeys)); submitters check each prekey against their own roster before they seal to it | coordinator |
 | `jobs.submit` | submit a job | worker, vault |
 | `jobs.status.read` | read and list one's own jobs | coordinator |
 | `jobs.cancel` | cancel one's own job | coordinator, worker |
@@ -121,8 +122,9 @@ Permissions in the registry so far:
 | `node.results.report` | report how an attempt ended | coordinator |
 | `schedule.tuning.write` | tune the queue within the roster's scheduling bounds, with a touch | coordinator |
 | `policy.read` | read the scheduling bounds, the current tuning and the values in force | coordinator |
+| `roster.read` | read the rosters and the nodes' prekeys, to seal a job's payload ([job-queue.md](spec/job-queue.md#the-directory)) | coordinator |
 
-The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions, `schedule.tuning.write` and `policy.read`. `jobs.submit` is evaluated by the workers and the vault, and workers check cancels again ([spec/worker.md](spec/worker.md)). The worker agent runs those checks on every job it is offered and every cancel relayed to it, so `submitJob` and `cancelJob` are fully enforced; the vault will check `jobs.submit` too once it exists.
+The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions, `schedule.tuning.write`, `policy.read` and `roster.read`. `jobs.submit` is evaluated by the workers and the vault, and workers check cancels again ([spec/worker.md](spec/worker.md)). The worker agent runs those checks on every job it is offered and every cancel relayed to it, so `submitJob` and `cancelJob` are fully enforced; the vault will check `jobs.submit` too once it exists.
 
 Each operation's annotation also says what is enforced today (`enforced`). Every operation is `full` today, and the guard test refuses any other level. The levels below `full` stay defined for an operation added before a verifier it lists exists; allowing one again means listing it in the guard, and such an operation must name the issue that completes it (`tracking`).
 

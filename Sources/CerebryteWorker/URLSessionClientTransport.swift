@@ -31,8 +31,8 @@ final class URLSessionClientTransport: ClientTransport {
   static func hardened(
     _ base: URLSessionConfiguration, claimWaitMaximumSeconds: Int64
   ) -> URLSessionConfiguration {
-    // A copy, so the caller's configuration is left as it was.
-    guard let configuration = base.copy() as? URLSessionConfiguration else { return .ephemeral }
+    // A copy, so the caller's configuration is left as it was; failing that, a new ephemeral one, hardened alike.
+    let configuration = base.copy() as? URLSessionConfiguration ?? .ephemeral
     configuration.connectionProxyDictionary = [:]
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false

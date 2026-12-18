@@ -92,6 +92,8 @@ private func runRandomSequence(seed: UInt64) async throws -> RandomRun {
   var offers: [Offer] = []
   var jobIDs: [String] = []
   var terminal: [String: JobState] = [:]
+  /// The reference model of recipients: whom each job was sealed to, as the submitter chose.
+  var sealedTo: [String: Set<String>] = [:]
 
   for step in 0..<250 {
     do {
@@ -105,12 +107,15 @@ private func runRandomSequence(seed: UInt64) async throws -> RandomRun {
         schedule.retrySafety = RetrySafety.allCases.randomElement(using: &random) ?? .idempotent
         schedule.nodeLabels = [[], ["macos"], ["linux"]].randomElement(using: &random)
         schedule.maxRuntimeSeconds = Int64.random(in: 30...600, using: &random)
+        let chosen = nodes.filter { _ in Bool.random(using: &random) }
+        let recipients = chosen.isEmpty ? nodes : chosen
         if case .created(let job) = try await harness.queue.submit(
           try fleet.jobSpec(
             by: submitters.randomElement(using: &random) ?? Fleet.laptop, schedule: schedule,
-            lifetime: Int64.random(in: 120...3600, using: &random)))
+            sealedTo: recipients, lifetime: Int64.random(in: 120...3600, using: &random)))
         {
           jobIDs.append(job.jobID)
+          sealedTo[job.jobID] = Set(recipients)
         }
       case 2:
         let sender = nodes.randomElement(using: &random) ?? Fleet.mac
@@ -127,6 +132,7 @@ private func runRandomSequence(seed: UInt64) async throws -> RandomRun {
         let node = nodes.randomElement(using: &random) ?? Fleet.mac
         if case .offer(let offer) = try await harness.queue.claim(try fleet.claim(by: node)) {
           offers.append(offer)
+          #expect(sealedTo[offer.jobID]?.contains(node) == true, "seed \(seed) step \(step): not a recipient")
           #expect(
             try await harness.job(offer.jobID, for: try submitter(of: offer, in: harness)).state == .assigned)
         }
@@ -217,6 +223,13 @@ private func checkInvariants(_ harness: Harness, terminal: inout [String: JobSta
     FROM attempts a JOIN jobs j ON j.job_id = a.job_id WHERE a.node_id = n.node_id AND a.state IN ('offered', 'running'))
     """)
   #expect(overcommitted == 0, "\(context): a node holds more memory than it has")
+
+  let offeredToOthers = try harness.scalar(
+    """
+    SELECT count(*) FROM attempts a
+    WHERE NOT EXISTS (SELECT 1 FROM job_recipients r WHERE r.job_id = a.job_id AND r.node_id = a.node_id)
+    """)
+  #expect(offeredToOthers == 0, "\(context): an attempt on a node the job was not sealed to")
 
   let liveMismatch = try harness.scalar(
     """

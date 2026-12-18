@@ -74,11 +74,13 @@ public struct Permission: Hashable, Sendable {
   /// Tuning the queue within the roster's bounds: a touch on the signing device.
   public static let scheduleTuningWrite = Permission("schedule.tuning.write", floor: .condition(.device))
   public static let policyRead = Permission("policy.read")
+  /// Reading the rosters and the nodes' prekeys, to verify the roster and seal job payloads.
+  public static let rosterRead = Permission("roster.read")
 
   /// Every permission in the catalogue. The API's permission registry lists exactly these, plus `public`.
   public static let catalogue: [Permission] = [
     .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat, .nodeResultsReport,
-    .scheduleTuningWrite, .policyRead,
+    .scheduleTuningWrite, .policyRead, .rosterRead,
   ]
 
   /// The catalogue's permissions that may be bound only to a console: those whose floor is the console

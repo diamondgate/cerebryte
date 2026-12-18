@@ -28,7 +28,7 @@ package enum OwnerOnlyPath {
   }
 
   /// Creates the directory with mode 0700 if it is missing, then checks it.
-  static func ensureDirectory(_ path: String) throws(StorageError) {
+  package static func ensureDirectory(_ path: String) throws(StorageError) {
     if mkdir(path, 0o700) != 0, errno != EEXIST { throw .io(path: path, errno: errno) }
     try checkDirectory(path)
   }
@@ -66,7 +66,7 @@ package enum OwnerOnlyPath {
 
   /// Reads an existing owner-only file through the descriptor its checks were made on: at most `limit` bytes,
   /// or nil when it is longer.
-  static func contents(of path: String, limit: Int) throws(StorageError) -> Data? {
+  package static func contents(of path: String, limit: Int) throws(StorageError) -> Data? {
     let descriptor = try openChecked(path, flags: O_RDONLY)
     defer { close(descriptor) }
     var contents = Data()
@@ -86,7 +86,7 @@ package enum OwnerOnlyPath {
   /// Places a new file with mode 0600 at `path`, whole or not at all, and durably; fails if anything exists
   /// there. The contents go to a new file beside it first, which is then hard-linked into place: unlike a
   /// rename, a link never replaces what is there.
-  static func writeNew(_ path: String, contents: Data) throws(StorageError) {
+  package static func writeNew(_ path: String, contents: Data) throws(StorageError) {
     try refuseSymbolicLinks(in: path)
     let slash = path.lastIndex(of: "/")
     let directory = slash.map { $0 == path.startIndex ? "/" : String(path[..<$0]) } ?? "."

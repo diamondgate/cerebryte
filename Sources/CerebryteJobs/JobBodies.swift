@@ -196,6 +196,11 @@ public struct AttemptReference: Codable, Hashable, Sendable {
   }
 }
 
+/// `directory-request`: always `{}`; the header says who asks and which roster version it holds.
+public struct DirectoryRequestBody: Codable, Equatable, Sendable {
+  public init() {}
+}
+
 /// `heartbeat`.
 public struct HeartbeatBody: Codable, Equatable, Sendable {
   public var capacity: Capacity

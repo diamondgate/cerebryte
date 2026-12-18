@@ -1,6 +1,6 @@
 # Sealed boxes and prekeys
 
-Status: implemented as a library in `CerebryteProtocol` (`SealedBox`, `PrekeyVerifier`) and `CerebryteJobs` (`RecipientSelection`), with test vectors in [`spec/vectors/sealed-box.json`](../../spec/vectors/sealed-box.json) and [`spec/vectors/prekey.json`](../../spec/vectors/prekey.json). Nothing calls it yet: the coordinator does not hold or serve prekeys, workers do not make prekeys or open boxes, and job payloads are not sealed yet ([job-spec.md](job-spec.md#payload)). The flow below is the decided design.
+Status: implemented in `CerebryteProtocol` (`SealedBox`, `PrekeyVerifier`) and `CerebryteJobs` (`RecipientSelection`, `DirectoryPrekeys`, the payload's opening), with test vectors in [`spec/vectors/sealed-box.json`](../../spec/vectors/sealed-box.json) and [`spec/vectors/prekey.json`](../../spec/vectors/prekey.json). Every job payload is sealed ([job-spec.md](job-spec.md#payload)). Workers make, publish and delete prekeys and open boxes ([worker.md](worker.md#prekeys)); the coordinator holds and serves prekeys, keeps each job's recipients and offers a job only to them ([job-queue.md](job-queue.md#prekeys)); `cerebryte-dev` seals the jobs it signs ([Getting started](../getting-started.md#run-a-worker)).
 
 A sealed box carries a payload that only its recipients can read: a job's payload, sealed by its submitter to the nodes that may run it. The payload is encrypted once, and its key is wrapped for each recipient with HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) and the X-Wing hybrid KEM (ML-KEM-768 with X25519) to that node's current prekey. A prekey is a short-lived X-Wing public key, published by the node in a signed object.
 
@@ -90,6 +90,7 @@ A recipient opens a box after it has verified the carrying object. It checks in 
 
 | Check | Reason |
 |---|---|
+| The carried bytes are a box: they begin with `Version` 1. A job payload that does not is cleartext, which no worker or coordinator accepts | `payload_not_sealed` |
 | The box parses ([Layout](#layout)) | `invalid_sealed_payload` |
 | Its suite is one this engine implements | `unknown_suite` |
 | Its suite is at least the roster's `minimum_suite` | `suite_below_floor` |
@@ -128,7 +129,10 @@ A node makes a new prekey:
 
 - at start, when it holds none that is still valid;
 - every 24 hours;
-- as soon as it adopts a roster that raises the epoch.
+- as soon as it adopts a roster that raises the epoch;
+- when the coordinator holds a prekey of the node that the node does not hold.
+
+It publishes the current one to the coordinator, which serves the newest valid prekey of every node to submitters ([job-queue.md](job-queue.md#the-directory)). It keeps each private prekey for as long as a job spec sealed to it can live: more than 86 640 s past the prekey's expiry, and longer while an attempt sealed to it has not ended ([worker.md](worker.md#prekeys)).
 
 The 48-hour lifetime lets a node miss one rotation and still be sealed to. A prekey is a software key, because secure hardware holds no X25519 key. Its private half never leaves the node. The node stores it as its 64-byte integrity-checked representation: the 32-byte seed, then the SHA3-256 of the public key. A damaged file is therefore refused rather than read as another key. Elsewhere, such as in the test vectors, X-Wing private keys are given as their 32-byte seed. They are never derived with HPKE's DeriveKeyPair.
 
@@ -142,6 +146,16 @@ A submitter checks each prekey it reads against its own roster before sealing to
 | `public_key` is an X-Wing public key of 1216 bytes that re-encodes to the same bytes, and HPKE will encapsulate to it: its ML-KEM part passes the encapsulation key check of FIPS 203, which a parser need not apply | `invalid_public_key` |
 
 A prekey accepted under a development roster is marked as accepted under the development key, as every signed object is.
+
+The prekeys come from the coordinator, which adds no authority, so a submitter bounds what it reads before it checks any signature:
+
+| Bound | Reason |
+|---|---|
+| Each prekey is at most 64 KiB | `prekey_too_large` |
+| A copy of a prekey already read, by content hash or by unique id, is dropped | none: it is skipped |
+| At most two prekeys per node are checked; each costs a signature check and a trial encapsulation | `too_many_prekeys` |
+
+A prekey refused for any reason is left out, and the submitter's tool reports it with its reason.
 
 ## Recipients
 

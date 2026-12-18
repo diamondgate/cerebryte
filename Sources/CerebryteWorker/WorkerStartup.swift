@@ -12,6 +12,8 @@ public enum WorkerStartupError: Error, Equatable, CustomStringConvertible {
   case capacity(NodeCapacityError)
   /// The stored roster chain failed re-verification against the trust file.
   case rosterLoad(RosterLoadError)
+  /// A private prekey file could not be read.
+  case prekeys(PrekeyFileError)
 
   public var description: String {
     switch self {
@@ -26,6 +28,9 @@ public enum WorkerStartupError: Error, Equatable, CustomStringConvertible {
     case .capacity(.reserveNotBelowPhysicalMemory(let reserve, let physical)):
       "a system reserve of \(reserve) bytes leaves nothing of \(physical) bytes of memory for jobs"
     case .rosterLoad(let error): "stored \(error); see docs/operations.md, \"Worker state\""
+    case .prekeys(.malformed(let path)):
+      "\(path) is not a prekey this node wrote; see docs/operations.md, \"Worker state\""
+    case .prekeys(.storage(let error)): "prekeys: \(error)"
     }
   }
 }
@@ -74,19 +79,22 @@ public enum WorkerStartup {
       throw .capacity(error)
     }
     let engine: WorkerEngine
-    do throws(RosterLoadError) {
+    do throws(WorkerStartupError) {
       engine = try WorkerEngine(
         WorkerEnvironment(
-          identity: identity, trust: trust, database: database, capacity: capacity,
+          identity: identity, trust: trust, database: database,
+          prekeyFiles: PrekeyFiles(stateDirectory: stateDirectory), capacity: capacity,
           transport: HTTPCoordinatorTransport(
             address: coordinator, claimWaitMaximumSeconds: limits.claimWaitMaximumSeconds, logger: logger),
           executor: DiagnosticExecutor(clock: clock), memory: memory, wallClock: wallClock, clock: clock,
           alertThresholds: alertThresholds, limits: limits, alerts: alertLogger(logger), logger: logger))
     } catch {
-      logger.error(
-        "roster_load_failed",
-        metadata: ["version": "\(error.version.map(String.init) ?? "none")", "reason": "\(error.token)"])
-      throw .rosterLoad(error)
+      if case .rosterLoad(let error) = error {
+        logger.error(
+          "roster_load_failed",
+          metadata: ["version": "\(error.version.map(String.init) ?? "none")", "reason": "\(error.token)"])
+      }
+      throw error
     }
     let physical = detector.physicalMemoryBytes
     let rosterVersion = await engine.heldRosterVersion
@@ -137,6 +145,9 @@ extension WorkerAlert {
     case .coordinatorUnreachable: "coordinator_unreachable"
     case .attemptsFencedRepeatedly: "attempts_fenced_repeatedly"
     case .clockSkewSuspected: "clock_skew_suspected"
+    case .prekeyUnpublished: "prekey_unpublished"
+    case .payloadUnsealFailed: "payload_unseal_failed"
+    case .prekeyChurn: "prekey_churn"
     }
   }
 
@@ -164,6 +175,12 @@ extension WorkerAlert {
       ["count": "\(count)", "window_seconds": "\(window)"]
     case .clockSkewSuspected(let reason):
       ["reason": "\(reason)"]
+    case .prekeyUnpublished(let unpublished):
+      ["unpublished_seconds": "\(unpublished)"]
+    case .payloadUnsealFailed(let jobID, let attempt):
+      ["job_id": "\(jobID)", "attempt": "\(attempt)"]
+    case .prekeyChurn(let id, let reason):
+      ["coordinator_prekey_id": "\(id.lowercased)", "reason": "\(reason)"]
     }
   }
 }

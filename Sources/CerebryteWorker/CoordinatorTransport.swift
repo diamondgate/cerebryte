@@ -15,10 +15,14 @@ public enum CoordinatorRequest: Equatable, Sendable {
   case claim(Data)
   case start(Data, AttemptReference)
   case result(Data, AttemptReference)
+  /// The node's signed `prekey`.
+  case publishPrekey(Data)
 
   public var object: Data {
     switch self {
-    case .heartbeat(let object), .claim(let object), .start(let object, _), .result(let object, _): object
+    case .heartbeat(let object), .claim(let object), .start(let object, _), .result(let object, _),
+      .publishPrekey(let object):
+      object
     }
   }
 }
@@ -31,6 +35,9 @@ public enum CoordinatorAnswer: Equatable, Sendable {
   case noOffer
   /// A start or a result taken.
   case accepted
+  /// A prekey publication answered with the prekey the coordinator holds for the node: the one published, or a
+  /// newer one.
+  case prekeyHeld(UUID)
   case refused(CoordinatorProblem)
   /// No answer: a transport error or a timeout.
   case unreachable
@@ -57,11 +64,17 @@ public struct HeartbeatReply: Equatable, Sendable {
   public let attempts: [AttemptAnswer]
   public let maximumClaimWaitSeconds: Int64
   public let rosters: DeliveredRosters
+  /// The prekey the coordinator holds for the node; nil when it holds none.
+  public let prekeyID: UUID?
 
-  public init(attempts: [AttemptAnswer], maximumClaimWaitSeconds: Int64, rosters: DeliveredRosters) {
+  public init(
+    attempts: [AttemptAnswer], maximumClaimWaitSeconds: Int64, rosters: DeliveredRosters,
+    prekeyID: UUID? = nil
+  ) {
     self.attempts = attempts
     self.maximumClaimWaitSeconds = maximumClaimWaitSeconds
     self.rosters = rosters
+    self.prekeyID = prekeyID
   }
 }
 
