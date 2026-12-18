@@ -148,7 +148,13 @@ public actor JobQueue {
       return .created(try record(job, in: connection))
     }
     guard let outcome else { return try existingJob(request) }
-    if case .created = outcome { try raiseJobsWithoutRecipient(under: request.trust.roster, at: now) }
+    // Committed: a failure of the check is noticed, never answered as the submit's.
+    if case .created = outcome {
+      let roster = request.trust.roster
+      checkSealing("jobs_without_recipient") { () throws(QueueRejection) in
+        try raiseJobsWithoutRecipient(under: roster, at: now)
+      }
+    }
     wakeWaiters()
     return outcome
   }
@@ -934,10 +940,10 @@ public actor JobQueue {
     do {
       try refreshPolicy()
       try dropJobsOfInactiveSubmitters(under: held.head)
-      try dropPrekeys(under: held.head, at: now)
     } catch {
       throw .apply(version: held.head.rosterVersion, error)
     }
+    checkSealing("drop_prekeys") { () throws(QueueRejection) in try dropPrekeys(under: held.head, at: now) }
     return loaded
   }
 
@@ -999,7 +1005,8 @@ public actor JobQueue {
     checkpoint = nil
     try refreshPolicy()
     try dropJobsOfInactiveSubmitters(under: roster)
-    try dropPrekeys(under: roster, at: now)
+    // The roster is adopted: a failure here is noticed, and the sweep drops the prekeys again.
+    checkSealing("drop_prekeys") { () throws(QueueRejection) in try dropPrekeys(under: roster, at: now) }
     // The roster may add grants, caps or labels that make waiting claims placeable.
     wakeWaiters()
     return RosterPublication(state: try rosterState(), adopted: roster)
@@ -1160,11 +1167,6 @@ public actor JobQueue {
     try refreshPolicy()
     let now = self.now
     raiseStaleness(at: now)
-    if let roster = gate.roster.current?.roster {
-      try dropPrekeys(under: roster, at: now)
-      try raiseNodesWithoutPrekey(under: roster, at: now)
-      try raiseJobsWithoutRecipient(under: roster, at: now)
-    }
     let requeued = try write { connection in
       try connection.pruneDevelopmentKeyAcceptances()
       var requeued = false
@@ -1229,6 +1231,8 @@ public actor JobQueue {
       return requeued
     }
     if requeued { wakeWaiters() }
+    // After the queue's own work, which a failure here must never hold up.
+    if let roster = gate.roster.current?.roster { sweepSealing(under: roster, at: now) }
   }
 
   // MARK: Scheduling policy

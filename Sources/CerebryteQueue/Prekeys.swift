@@ -54,6 +54,9 @@ public enum PrekeyDropReason: String, Equatable, Sendable {
 /// Something the queue did on its own that the operator's log should show, but that is no alert.
 public enum QueueNotice: Equatable, Sendable {
   case prekeyDropped(node: String, prekeyID: UUID, reason: PrekeyDropReason)
+  /// A sealing check failed and is tried again at the next sweep: `check` is `drop_prekeys`,
+  /// `nodes_without_prekey` or `jobs_without_recipient`, and `reason` the queue's.
+  case sealingCheckFailed(check: String, reason: String)
 }
 
 /// How long an alive node that may run jobs goes without a valid prekey before `node_without_prekey` is raised:
@@ -128,6 +131,29 @@ extension JobQueue {
       roster.document.identities.first(where: { $0.id == prekey.node })?.kind == .node
     else { return .nodeNotActive }
     return prekey.isFresh(at: now) ? nil : .expired
+  }
+
+  /// The sweep's sealing checks, after its own work: prekeys dropped, then nodes without one and jobs without a
+  /// recipient raised. Each failure is noticed, never thrown: what is served never depends on them, since the
+  /// directory and heartbeat replies leave out a prekey to be dropped themselves, and the next sweep runs them
+  /// again.
+  func sweepSealing(under roster: VerifiedRoster, at now: Int64) {
+    checkSealing("drop_prekeys") { () throws(QueueRejection) in try dropPrekeys(under: roster, at: now) }
+    checkSealing("nodes_without_prekey") { () throws(QueueRejection) in
+      try raiseNodesWithoutPrekey(under: roster, at: now)
+    }
+    checkSealing("jobs_without_recipient") { () throws(QueueRejection) in
+      try raiseJobsWithoutRecipient(under: roster, at: now)
+    }
+  }
+
+  /// Runs the sealing check `check`, noticing its failure instead of throwing it.
+  func checkSealing(_ check: String, _ body: () throws(QueueRejection) -> Void) {
+    do {
+      try body()
+    } catch {
+      notices(.sealingCheckFailed(check: check, reason: error.reason))
+    }
   }
 
   /// Drops every held prekey `roster` no longer allows at `now`, and notes each.

@@ -270,3 +270,44 @@ extension Harness {
   #expect(harness.notices.all.count == 1)
   #expect(prekeyAlerts(in: harness).isEmpty)
 }
+
+// MARK: - Sealing checks
+
+/// A failed sealing check is noticed, and holds up neither the sweep's own work nor a roster's adoption; once the
+/// store recovers, the next sweep runs it again.
+@Test(.timeLimit(.minutes(1))) func aFailedPrekeyDropHoldsUpNeitherTheSweepNorARoster() async throws {
+  let harness = try await publishedHarness()
+  let id = try await harness.queue.publishPrekey(try harness.fleet.publishedPrekey(lifetime: 3_600)).published
+  _ = try await harness.submit()
+  _ = try await harness.offer()
+  try harness.database.withConnection { connection in
+    try connection.run(
+      "CREATE TEMP TRIGGER no_drop BEFORE DELETE ON node_prekeys BEGIN SELECT RAISE(ABORT, 'no drop'); END")
+  }
+  try await harness.sweep(after: 3_600 + 121)
+  // The node went silent, so its offer was abandoned, in the same sweep.
+  #expect(try harness.scalar("SELECT count(*) FROM attempts WHERE state = 'abandoned'") == 1)
+  #expect(harness.notices.all == [.sealingCheckFailed(check: "drop_prekeys", reason: "store_unavailable")])
+  let raised = try harness.fleet.successor(of: harness.fleet.roster) { $0.epoch = 2 }
+  #expect(try await harness.queue.publishRoster(raised.encoded).adopted?.contentHash == raised.contentHash)
+  #expect(harness.notices.all.count == 2)
+  try harness.database.withConnection { try $0.run("DROP TRIGGER no_drop") }
+  try await harness.sweep(after: 1)
+  #expect(harness.notices.all.last == .prekeyDropped(node: Fleet.mac, prekeyID: id, reason: .epochRaised))
+}
+
+/// A submit is answered as committed even if the check that follows it fails.
+@Test(.timeLimit(.minutes(1))) func aCommittedSubmitIsAnsweredWhateverTheCheckAfterIt() async throws {
+  let harness = try await publishedHarness()
+  try harness.database.withConnection { connection in
+    try connection.run(
+      """
+      CREATE TEMP TRIGGER garble AFTER INSERT ON jobs
+      BEGIN UPDATE jobs SET node_labels = 'not json' WHERE job_id = NEW.job_id; END
+      """)
+  }
+  _ = try await harness.submit()
+  #expect(
+    harness.notices.all == [.sealingCheckFailed(check: "jobs_without_recipient", reason: "store_unavailable")]
+  )
+}
