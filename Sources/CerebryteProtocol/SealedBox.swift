@@ -66,7 +66,7 @@ public struct SealRecipient: Sendable {
 
 public enum PrekeyKeyError: Error, Equatable, Sendable {
   case keyGenerationFailed
-  /// The seed is not 32 bytes.
+  /// Not a 32-byte seed, or not an integrity-checked representation whose check holds.
   case malformed
 }
 
@@ -100,6 +100,25 @@ public struct PrekeyPrivateKey: Sendable {
 
   /// The public key, as a prekey object's body carries it.
   public var publicKeyRepresentation: Data { xwing.publicKey.rawRepresentation }
+}
+
+/// Kept as the key's integrity-checked representation: the 32-byte seed, then the SHA3-256 of the public key, which
+/// the library checks again on load, so a damaged file is refused rather than read as another key.
+extension PrekeyPrivateKey: TaggedSecret {
+  package static var representationCount: Int { 64 }
+
+  package static func generate() throws -> PrekeyPrivateKey { try PrekeyPrivateKey() }
+
+  package init(representation: Data) throws {
+    guard representation.count == Self.representationCount else { throw PrekeyKeyError.malformed }
+    do {
+      xwing = try XWingMLKEM768X25519.PrivateKey(integrityCheckedRepresentation: representation)
+    } catch {
+      throw PrekeyKeyError.malformed
+    }
+  }
+
+  package var representation: Data { xwing.integrityCheckedRepresentation }
 }
 
 // Keeps key material out of logs, string interpolation and dump().

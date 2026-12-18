@@ -129,7 +129,7 @@ A node makes a new prekey:
 - every 24 hours;
 - as soon as it adopts a roster that raises the epoch.
 
-The 48-hour lifetime lets a node miss one rotation and still be sealed to. A prekey is a software key, because secure hardware holds no X25519 key. Its private half never leaves the node. X-Wing private keys are stored and exchanged as their 32-byte seed, never derived with HPKE's DeriveKeyPair.
+The 48-hour lifetime lets a node miss one rotation and still be sealed to. A prekey is a software key, because secure hardware holds no X25519 key. Its private half never leaves the node. The node stores it as its 64-byte integrity-checked representation: the 32-byte seed, then the SHA3-256 of the public key. A damaged file is therefore refused rather than read as another key. Elsewhere, such as in the test vectors, X-Wing private keys are given as their 32-byte seed. They are never derived with HPKE's DeriveKeyPair.
 
 A submitter checks each prekey it reads against its own roster before sealing to it. It runs every check of [signed-object.md](signed-object.md#verification) except replay: a prekey is read many times, so reading one again is not a replay, and nothing is recorded. The checks use the roster's fleet id and minimum suite, the highest epoch the submitter has seen, and the clock tolerance. Then:
 
