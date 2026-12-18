@@ -1,0 +1,242 @@
+import CerebryteJobs
+import Foundation
+import Logging
+import Testing
+
+@testable import CerebryteWorker
+
+private let signedObjectMediaType = "application/vnd.cerebryte.signed-object"
+private let jobID = String(repeating: "ab", count: 32)
+
+/// The transport over a stub coordinator, through the URL loading system.
+private func makeTransport(
+  _ stub: StubCoordinator, logger: Logger = Logger(label: "test") { _ in SwiftLogNoOpLogHandler() }
+) throws -> HTTPCoordinatorTransport {
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [StubURLProtocol.self]
+  return HTTPCoordinatorTransport(
+    address: try CoordinatorAddress(stub.address), configuration: configuration,
+    claimWaitMaximumSeconds: WorkerLimits.standard.claimWaitMaximumSeconds, logger: logger)
+}
+
+private func json(_ object: Any) throws -> Data { try JSONSerialization.data(withJSONObject: object) }
+
+/// A `Job` as the coordinator answers a start or a result; the worker reads nothing from it.
+private func job() throws -> Data {
+  try json([
+    "job_id": jobID, "state": "running", "state_reason": "started", "job_class": "cerebryte.diagnostic",
+    "band": "batch", "node_labels": [String](),
+    "resources": ["memory_bytes": 1 << 30, "cpu_millis": 0, "gpus": 0, "macos_vm_slots": 0],
+    "retry_safety": "idempotent", "max_runtime_seconds": 60, "submitter": "laptop", "issued_at": 1,
+    "expires_at": 2, "submitted_at": 1, "not_before": 1, "infrastructure_retries": 0, "attempts": [Any](),
+    "history": [Any](),
+  ])
+}
+
+/// Each request is POSTed as its signed object's exact bytes, to its operation's path.
+@Test(.timeLimit(.minutes(1))) func requestsArePostedAsTheirSignedBytes() async throws {
+  let stub = StubCoordinator([
+    "/attempts/claim": .init(status: 204),
+    "/jobs/\(jobID)/attempts/2/start": .init(status: 200, body: try job()),
+    "/jobs/\(jobID)/attempts/2/result": .init(status: 200, body: try job()),
+  ])
+  let transport = try makeTransport(stub)
+  let reference = AttemptReference(jobID: jobID, attempt: 2)
+  #expect(await transport.send(.claim(Data("claim".utf8))) == .noOffer)
+  #expect(await transport.send(.start(Data("start".utf8), reference)) == .accepted)
+  #expect(await transport.send(.result(Data("result".utf8), reference)) == .accepted)
+  let requests = stub.requests
+  #expect(requests.map(\.method) == ["POST", "POST", "POST"])
+  #expect(
+    requests.map(\.path) == [
+      "/attempts/claim", "/jobs/\(jobID)/attempts/2/start", "/jobs/\(jobID)/attempts/2/result",
+    ])
+  #expect(requests.map(\.contentType) == Array(repeating: signedObjectMediaType, count: 3))
+  #expect(requests.map(\.body) == ["claim", "start", "result"].map { Data($0.utf8) })
+}
+
+@Test(.timeLimit(.minutes(1))) func aHeartbeatReplyIsReadInFull() async throws {
+  let cancel = Data("cancel".utf8)
+  let roster = Data("roster".utf8)
+  let checkpoint = Data("checkpoint".utf8)
+  let stub = StubCoordinator([
+    "/nodes/heartbeat": .init(
+      status: 200,
+      body: try json([
+        "attempts": [
+          ["job_id": jobID, "attempt": 1, "status": "started"],
+          ["job_id": jobID, "attempt": 2, "status": "withdrawn"],
+          [
+            "job_id": jobID, "attempt": 3, "status": "stop", "reason": "cancelled",
+            "cancel_object": cancel.base64EncodedString(),
+          ],
+          ["job_id": jobID, "attempt": 4, "status": "stop", "reason": "superseded"],
+        ],
+        "maximum_claim_wait_seconds": 20, "rosters": [roster.base64EncodedString()], "roster_version": 2,
+        "roster_checkpoint": checkpoint.base64EncodedString(),
+      ]))
+  ])
+  let answer = await (try makeTransport(stub)).send(.heartbeat(Data("heartbeat".utf8)))
+  let reference = { AttemptReference(jobID: jobID, attempt: $0) }
+  #expect(
+    answer
+      == .heartbeat(
+        HeartbeatReply(
+          attempts: [
+            AttemptAnswer(reference: reference(1), status: .started),
+            AttemptAnswer(reference: reference(2), status: .withdrawn),
+            AttemptAnswer(reference: reference(3), status: .stop(.cancelled, cancel: cancel)),
+            AttemptAnswer(reference: reference(4), status: .stop(.superseded, cancel: nil)),
+          ],
+          maximumClaimWaitSeconds: 20,
+          rosters: DeliveredRosters(rosters: [roster], rosterVersion: 2, checkpoint: checkpoint))))
+  #expect(stub.requests.map(\.path) == ["/nodes/heartbeat"])
+}
+
+@Test(.timeLimit(.minutes(1))) func anOfferIsReadAsItsSignedSpec() async throws {
+  let spec = Data("spec".utf8)
+  let stub = StubCoordinator([
+    "/attempts/claim": .init(
+      status: 200,
+      body: try json([
+        "job_id": jobID, "attempt": 1, "job_spec": spec.base64EncodedString(),
+        "offer_expires_at": 1_800_000_060,
+      ]))
+  ])
+  #expect(
+    await (try makeTransport(stub)).send(.claim(Data("claim".utf8)))
+      == .offer(Offer(jobID: jobID, attempt: 1, jobSpec: spec, offerExpiresAt: 1_800_000_060)))
+}
+
+/// A refusal keeps its status, reason and `Retry-After`; one for a heartbeat refused after its signatures
+/// verified keeps the rosters it carries.
+@Test(.timeLimit(.minutes(1))) func aRefusalIsReadAsAProblem() async throws {
+  let roster = Data("roster".utf8)
+  let stub = StubCoordinator([
+    "/attempts/claim": .init(
+      status: 503, headers: ["Content-Type": "application/json", "Retry-After": "5"],
+      body: try json(["reason": "store_unavailable"])),
+    "/nodes/heartbeat": .init(
+      status: 409,
+      body: try json([
+        "reason": "roster_changed", "detail": "checked under 1, current 2",
+        "rosters": [roster.base64EncodedString()], "roster_version": 2,
+      ])),
+    "/jobs/\(jobID)/attempts/1/start": .init(status: 403, body: try json(["reason": "out_of_scope"])),
+  ])
+  let transport = try makeTransport(stub)
+  #expect(
+    await transport.send(.claim(Data()))
+      == .refused(CoordinatorProblem(status: 503, reason: "store_unavailable", retryAfterSeconds: 5)))
+  #expect(
+    await transport.send(.heartbeat(Data()))
+      == .refused(
+        CoordinatorProblem(
+          status: 409, reason: "roster_changed",
+          rosters: DeliveredRosters(rosters: [roster], rosterVersion: 2, checkpoint: nil))))
+  #expect(
+    await transport.send(.start(Data(), AttemptReference(jobID: jobID, attempt: 1)))
+      == .refused(CoordinatorProblem(status: 403, reason: "out_of_scope")))
+}
+
+/// No answer, or one the API does not define, is no answer at all: the engine sends again after a back-off.
+@Test(.timeLimit(.minutes(1))) func anythingButAnAnswerTheAPIDefinesIsUnreachable() async throws {
+  let stub = StubCoordinator([
+    "/nodes/heartbeat": .init(status: 200, body: Data("{".utf8)),
+    "/attempts/claim": .init(status: 200, headers: ["Content-Type": "text/plain"], body: Data("offer".utf8)),
+    "/jobs/\(jobID)/attempts/1/start": .init(status: 302, body: try json(["reason": "found"])),
+    "/jobs/\(jobID)/attempts/1/result": .init(status: 502, headers: [:], body: Data("bad gateway".utf8)),
+  ])
+  let transport = try makeTransport(stub)
+  let reference = AttemptReference(jobID: jobID, attempt: 1)
+  #expect(await transport.send(.heartbeat(Data())) == .unreachable)
+  #expect(await transport.send(.claim(Data())) == .unreachable)
+  #expect(await transport.send(.start(Data(), reference)) == .unreachable)
+  #expect(await transport.send(.result(Data(), reference)) == .unreachable)
+  // Nothing listening.
+  let silent = try makeTransport(StubCoordinator())
+  #expect(await silent.send(.heartbeat(Data())) == .unreachable)
+}
+
+/// The first request failure of an outage is a warning, with its error; the rest are debug until the coordinator
+/// answers anything again.
+@Test(.timeLimit(.minutes(1))) func theFirstFailureOfEachOutageIsAWarning() async throws {
+  let stub = StubCoordinator([
+    "/attempts/claim": .init(status: 403, body: try json(["reason": "out_of_scope"]))
+  ])
+  let log = CapturedLog()
+  let transport = try makeTransport(stub, logger: log.logger)
+  #expect(await transport.send(.heartbeat(Data())) == .unreachable)
+  #expect(await transport.send(.heartbeat(Data())) == .unreachable)
+  #expect(
+    await transport.send(.claim(Data())) == .refused(CoordinatorProblem(status: 403, reason: "out_of_scope")))
+  #expect(await transport.send(.heartbeat(Data())) == .unreachable)
+  let failures = log.entries("coordinator_request_failed")
+  #expect(failures.map(\.level) == [.warning, .debug, .warning])
+  #expect(failures.allSatisfy { $0.metadata["error"] != nil })
+}
+
+/// A stop with no reason, a negative roster version or an unknown status is a malformed reply.
+@Test(.timeLimit(.minutes(1)), arguments: ["stop", "paused"])
+func aMalformedHeartbeatReplyIsUnreachable(status: String) async throws {
+  let stub = StubCoordinator([
+    "/nodes/heartbeat": .init(
+      status: 200,
+      body: try json([
+        "attempts": [["job_id": jobID, "attempt": 1, "status": status]], "maximum_claim_wait_seconds": 20,
+        "rosters": [String](), "roster_version": 1,
+      ]))
+  ])
+  #expect(await (try makeTransport(stub)).send(.heartbeat(Data())) == .unreachable)
+  stub.reply(
+    to: "/nodes/heartbeat",
+    with: .init(
+      status: 200,
+      body: try json([
+        "attempts": [Any](), "maximum_claim_wait_seconds": 20, "rosters": [String](), "roster_version": -1,
+      ])))
+  #expect(await (try makeTransport(stub)).send(.heartbeat(Data())) == .unreachable)
+}
+
+/// A redirect is never followed: it could lead off the worker's host.
+@Test(.timeLimit(.minutes(1))) func aRedirectIsNotFollowed() async throws {
+  let elsewhere = StubCoordinator(["/attempts/claim": .init(status: 204)])
+  let stub = StubCoordinator([
+    "/attempts/claim": .init(
+      status: 307, redirect: URL(string: "\(elsewhere.address)/attempts/claim"))
+  ])
+  #expect(await (try makeTransport(stub)).send(.claim(Data("claim".utf8))) == .unreachable)
+  #expect(elsewhere.requests.isEmpty)
+}
+
+/// A reply larger than any the API sends is cut off, not read into memory.
+@Test(.timeLimit(.minutes(1))) func anOversizedReplyIsUnreachable() async throws {
+  let padding = String(repeating: "a", count: URLSessionClientTransport.responseBodyLimit)
+  let stub = StubCoordinator([
+    "/jobs/\(jobID)/attempts/1/result": .init(
+      status: 409, body: try json(["reason": "stale_attempt", "detail": padding]))
+  ])
+  #expect(
+    await (try makeTransport(stub)).send(.result(Data(), AttemptReference(jobID: jobID, attempt: 1)))
+      == .unreachable)
+}
+
+/// The session keeps nothing between requests and goes through no proxy.
+@Test(.timeLimit(.minutes(1))) func theSessionKeepsNothingAndUsesNoProxy() {
+  let configuration = URLSessionClientTransport.hardened(.default, claimWaitMaximumSeconds: 25)
+  #expect(configuration.connectionProxyDictionary?.isEmpty == true)
+  #expect(configuration.httpCookieStorage == nil)
+  #expect(configuration.urlCache == nil)
+  #expect(configuration.urlCredentialStorage == nil)
+  #expect(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
+}
+
+/// A request waits 35 s beyond the longest claim wait configured, so a long poll is never cut short.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: WorkerLimits.claimWaitMaximumRange.lowerBound...WorkerLimits.claimWaitMaximumRange.upperBound)
+func theRequestTimeoutOutlastsTheLongestClaimWait(maximum: Int64) {
+  let configuration = URLSessionClientTransport.hardened(.default, claimWaitMaximumSeconds: maximum)
+  #expect(configuration.timeoutIntervalForRequest == TimeInterval(maximum + 35))
+  #expect(configuration.timeoutIntervalForResource > configuration.timeoutIntervalForRequest)
+}

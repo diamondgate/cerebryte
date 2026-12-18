@@ -59,6 +59,8 @@ The coordinator Mac needs a state directory for the queue: an existing directory
 
 The state directory must hold the fleet's trust file, `fleet-trust.json`, before the coordinator starts: the fleet id and the anchor the first roster is checked against, public keys only, mode 0600 ([roster.md](spec/roster.md#the-fleet-trust-file)). Enrollment will write it (M0); until then only a development fleet can be set up, with `cerebryte-dev` ([Getting started](getting-started.md#run-the-coordinator)). Once the coordinator runs, publish the first roster and its checkpoint to it (`PUT /roster`, then `PUT /roster/checkpoint`); until then it answers every signed request `roster_unavailable`. From M2 the vault publishes both itself.
 
+A worker needs its own state directory, under the same rules, given to `cerebryte-worker` with `--state-dir`. `cerebryte-worker init --node-id <id>` creates the node's key there (`node-key`, mode 0600, a software key that never leaves the Mac) and prints its public key; the roster must list the node under that key. The directory also needs the fleet's trust file. For a development fleet, `cerebryte-dev fleet add-node` writes it and the roster document that lists the node ([Getting started](getting-started.md#run-a-worker), [Operations](operations.md#worker-state)). For now a worker reaches the coordinator only over plain HTTP on a loopback address, so it must run on the coordinator's own Mac. Workers on other Macs wait for the control API's encrypted sessions.
+
 ## 5. Initialise the vault and enroll nodes
 
 *To be written (M0 enrollment, M2 vault).*

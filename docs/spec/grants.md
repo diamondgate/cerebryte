@@ -1,6 +1,6 @@
 # Grant evaluation
 
-Status: implemented in `CerebryteProtocol` (`Permission`, `GrantEvaluator`), with test vectors in [`spec/vectors/grants.json`](../../spec/vectors/grants.json), tier ceremonies included. The coordinator evaluates grants for the scheduling plane ([job-queue.md](job-queue.md#what-the-coordinator-checks)). The worker's checks of job specs and cancels evaluate `jobs.submit` and `jobs.cancel` the same way ([worker.md](worker.md)); the worker agent that runs them is not built yet (diamondgate/cerebryte#12). The vault will evaluate the same way, against the same vectors.
+Status: implemented in `CerebryteProtocol` (`Permission`, `GrantEvaluator`), with test vectors in [`spec/vectors/grants.json`](../../spec/vectors/grants.json), tier ceremonies included. The coordinator evaluates grants for the scheduling plane ([job-queue.md](job-queue.md#what-the-coordinator-checks)). The worker's checks of job specs and cancels evaluate `jobs.submit` and `jobs.cancel` the same way ([worker.md](worker.md)). The vault will evaluate the same way, against the same vectors.
 
 A verifier asks one question: may this subject do this, on this, with this evidence, now? The answer comes only from the verified roster ([roster.md](roster.md)). It is a pure function of the roster, the request and the time. Allow or deny never depends on the order of roles, grants or bindings.
 

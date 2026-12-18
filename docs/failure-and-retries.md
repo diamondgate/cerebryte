@@ -1,6 +1,6 @@
 # Failure and retries
 
-Status: partly implemented. M0's coordinator implements heartbeats and node states, attempts with fencing, and retries by retry-safety class, as specified in [the job queue](spec/job-queue.md). Leases, gang jobs, services and the worker side are later work.
+Status: partly implemented. M0's coordinator implements heartbeats and node states, attempts with fencing, and retries by retry-safety class, as specified in [the job queue](spec/job-queue.md). The worker side is implemented for the built-in diagnostic task: it starts attempts only once told `started`, recovers after a restart and rides out coordinator outages with a durable result outbox ([worker.md](spec/worker.md)). Leases, gang jobs, services and log buffering are later work.
 
 ## Heartbeats and node states
 

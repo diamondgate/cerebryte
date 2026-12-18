@@ -1,0 +1,101 @@
+import ArgumentParser
+import Testing
+
+@testable import CerebryteWorker
+@testable import cerebryte_worker
+
+/// The settings by the names they are configured, logged and refused by: every stored property of the safety
+/// limits and alert thresholds, which `settings` must list in full.
+private let settingNames =
+  WorkerAlertThresholds.standard.settings.map(\.name) + WorkerLimits.standard.settings.map(\.name)
+
+private func settings(of run: Run) throws -> [String: Int64] {
+  Dictionary(
+    uniqueKeysWithValues: try run.alertThresholds.settings + run.limits.settings.map { ($0.name, $0.value) })
+}
+
+private func storedPropertyNames(of value: Any) -> [String] {
+  Mirror(reflecting: value).children.compactMap(\.label).map { label in
+    label.reduce(into: "") { name, character in
+      name += character.isUppercase ? "_" + character.lowercased() : String(character)
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func everyStoredSettingIsListed() {
+  #expect(
+    storedPropertyNames(of: WorkerAlertThresholds.standard)
+      == WorkerAlertThresholds.standard.settings.map(\.name))
+  #expect(storedPropertyNames(of: WorkerLimits.standard) == WorkerLimits.standard.settings.map(\.name))
+}
+
+/// Every safety limit and alert threshold has an option named as it is logged, listed in the help, and each
+/// reaches the settings the worker runs with, changing only its own.
+@Test(.timeLimit(.minutes(1)), arguments: settingNames)
+func everySettingHasAnOptionThatReachesTheWorker(name: String) throws {
+  let option = "--" + name.replacing("_", with: "-")
+  #expect(Run.helpMessage(columns: 400).contains(option))
+  let defaults = try settings(of: try Run.parse(["--state-dir", "/private/tmp/worker"]))
+  let standard = try #require(defaults[name])
+  // One step from the default, whichever way stays in range.
+  let run =
+    try (try? Run.parse(["--state-dir", "/private/tmp/worker", option, "\(standard + 1)"]))
+    ?? Run.parse(["--state-dir", "/private/tmp/worker", option, "\(standard - 1)"])
+  let changed: Int64 = try #require(try settings(of: run)[name])
+  #expect(changed != standard)
+  var expected = defaults
+  expected[name] = changed
+  #expect(try settings(of: run) == expected)
+}
+
+@Test(.timeLimit(.minutes(1))) func theStateDirectoryCoordinatorAndReserveReachTheWorker() throws {
+  let run = try Run.parse([
+    "--state-dir", "/private/tmp/worker", "--coordinator", "http://127.0.0.1:24000",
+    "--system-reserve-bytes", "8589934592",
+  ])
+  #expect(run.state.stateDir == "/private/tmp/worker")
+  #expect(try run.coordinatorAddress == CoordinatorAddress("http://127.0.0.1:24000"))
+  #expect(run.systemReserveBytes == 8 << 30)
+}
+
+@Test(.timeLimit(.minutes(1))) func withoutOptionsTheWorkerRunsWithTheDefaults() throws {
+  let run = try Run.parse(["--state-dir", "/private/tmp/worker"])
+  #expect(try run.coordinatorAddress == CoordinatorAddress(CoordinatorAddress.standard))
+  #expect(run.systemReserveBytes == nil)
+  #expect(try run.alertThresholds == .standard)
+  #expect(try run.limits == .standard)
+}
+
+/// A setting outside its range, a coordinator off this host, or a relative state directory refuses the command
+/// before anything is opened, naming what is wrong.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (["--fenced-attempts-count", "0"], "fenced_attempts_count is 0; it must be from 1 to 100"),
+    (
+      ["--claim-wait-maximum-seconds", "56"], "claim_wait_maximum_seconds is 56; it must be from 10 to 55"
+    ),
+    (
+      ["--coordinator", "http://192.168.1.5:23732"],
+      "the coordinator must be on this host: 192.168.1.5 is not a loopback address (use 127.0.0.1 or [::1])"
+    ),
+    (["--system-reserve-bytes=-1"], "--system-reserve-bytes must not be negative."),
+  ])
+func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
+  #expect {
+    try Run.parse(["--state-dir", "/private/tmp/worker"] + arguments)
+  } throws: { error in
+    Run.message(for: error) == message
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func theStateDirectoryMustBeAbsolute() {
+  #expect(throws: (any Error).self) { try Run.parse(["--state-dir", "worker"]) }
+  #expect(throws: (any Error).self) { try Initialize.parse(["--state-dir", "worker", "--node-id", "mac-1"]) }
+}
+
+@Test(.timeLimit(.minutes(1))) func initialisingNamesTheStateDirectoryAndNodeID() throws {
+  let initialize = try Initialize.parse(["--state-dir", "/private/tmp/worker", "--node-id", "mac-1"])
+  #expect(initialize.state.stateDir == "/private/tmp/worker")
+  #expect(initialize.nodeID == "mac-1")
+}

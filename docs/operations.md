@@ -80,6 +80,43 @@ From the release that added roster persistence, the coordinator needs `fleet-tru
 
 A copy carries nothing forward. The older coordinator forgets the rosters, and the replay records of every signed object accepted since the copy: until each such object expires (a day at most, for a job spec), the same bytes can be accepted again, so keep clients from resending them, or wait that long before serving again. Upgrading again starts from the copy, so publish the roster chain from version 1 again.
 
+## Worker state
+
+A worker keeps everything in the directory given to `cerebryte-worker` with `--state-dir`, under the same rules as the coordinator's state directory (above): an existing absolute path with no symbolic links in it, owned by the worker's user with mode 0700, and one worker per directory. It holds:
+
+- `node-key`: the node's identity key, created by `cerebryte-worker init`, mode 0600. It is a software key, readable by the worker's user; never copy it to another node.
+- `worker.sqlite`: the node id pinned at `init`, the roster chain and newest checkpoint the worker adopted, the replay records of the job specs and cancels it acted on, its attempts, its event log and its result outbox.
+- `fleet-trust.json`: the fleet's trust file, as for the coordinator ([Fleet trust and the roster](#fleet-trust-and-the-roster)). Enrollment will write it; for a development fleet, `cerebryte-dev fleet add-node` does ([Getting started](getting-started.md#run-a-worker)).
+
+`init` pins the node id to the key: run again with the same id it prints the same public key, and with another id it refuses. The roster must list the node under that key; while the roster it holds lists another key for the node, the worker claims nothing and raises `identity_key_mismatch`.
+
+`run` refuses to start, naming the problem, when the directory or a file in it breaks these rules, `init` was never run, the system reserve is not below physical memory, or the database cannot be settled after the last run ([worker.md](spec/worker.md#restarts)). It re-verifies its stored roster chain against the trust file at every start. If that fails, it logs `roster_load_failed` with the version and reason and refuses to start: a stored roster, the trust file or the database has changed since the rosters were accepted. Never edit the trust file to make it start. To recover, put back a copy of the state directory taken while the worker was stopped. Without one, set up a new state directory with `init` and list the node's new key in the next roster. The new directory knows nothing of the old one's attempts: results it had not delivered are lost, and the coordinator settles those attempts as it does for a lost node.
+
+Restoring or replacing the state directory also takes back the worker's replay records. A worker started on a copy taken earlier, or on a new directory, has no record of the job specs it admitted since. It would admit such a spec again if it were offered again, and run it a second time, side effects included. So before starting it, wait until every job spec the old directory admitted can no longer verify: 1 day and 4 minutes after the last one it admitted. That is the longest job-spec lifetime, 1 day, plus the 120 s clock tolerance twice, since a spec may be issued up to 120 s ahead of the worker's clock and is taken until 120 s past its expiry. If you cannot wait, start it only once you have explicitly accepted that risk.
+
+In a development fleet, `cerebryte-dev fleet add-node` refuses an id or a key the roster already lists. To give a node a new key, either set up a new state directory with `init` under a new id and add that id with `add-node`, or put the new key into the node's entry in the next roster document by hand and sign it as any roster change ([Getting started](getting-started.md)). With a new id, set the old one's `status` to `revoked` in a later roster, so its key can no longer sign.
+
+Never edit the database directly. Back it up by stopping the worker and copying the directory.
+
+### Worker settings
+
+The worker's alert thresholds and safety limits can be set when it starts, each with an option of the same name in dashes (`--coordinator-unreachable-after-seconds` for `coordinator_unreachable_after_seconds`). A value outside its range is refused before anything starts, naming the setting and the range. Each setting other than its default is logged at start as `worker_setting_changed`, a warning, so a changed setting is seen in the log.
+
+| Setting | Default | Range | What it does |
+|---|---|---|---|
+| `coordinator_unreachable_after_seconds` | 60 | 30 to 3 600 | Raise `coordinator_unreachable` once no heartbeat has been accepted for this long. The default is the coordinator's default `node_suspect_after`. |
+| `fenced_attempts_count` | 3 | 1 to 100 | Raise `attempts_fenced_repeatedly` once this many attempts are fenced within the window. |
+| `fenced_attempts_window_seconds` | 3 600 | 60 to 86 400 | The window for `fenced_attempts_count`. |
+| `cancel_refused_alert_interval_seconds` | 3 600 | 60 to 86 400 | Raise `cancel_refused` at most once per attempt within this long; every refusal is still logged and counted. |
+| `answered_result_retention_seconds` | 86 400 | 3 600 to 2 592 000 | Keep a result in the outbox this long after the coordinator answered it. |
+| `retry_after_ceiling_seconds` | 300 | 30 to 3 600 | The longest `Retry-After` honoured, so a coordinator cannot park the worker. |
+| `claim_wait_minimum_seconds` | 1 | 1 to 10 | The shortest wait for work the worker takes from the coordinator's `maximum_claim_wait_seconds`. |
+| `claim_wait_maximum_seconds` | 25 | 10 to 55 | The longest wait for work in one claim. A request to the coordinator may go unanswered for this plus 35 s before the worker gives up on it. It stays under the coordinator's 60 s idle timeout, so a waiting claim is never dropped. |
+| `clock_skew_backoff_floor_seconds` | 60 | 10 to 300, and at most the cap | The first wait after the coordinator refuses a request for its time window (`expired`, `not_yet_valid`). |
+| `clock_skew_backoff_cap_seconds` | 900 | 60 to 3 600 | The longest such wait; the waits double from the floor. |
+
+`--system-reserve-bytes` replaces the computed system reserve ([scheduling.md](scheduling.md#reserves)); it must not be negative, and must be below physical memory. `--coordinator` names the coordinator's address: plain HTTP to a loopback address of this Mac only, by default `http://127.0.0.1:23732`. The host must be an IPv4 address in 127.0.0.0/8 written out in full, such as `127.0.0.1`, or `[::1]`. A name such as `localhost`, a shortened or numeric form, an IPv4-mapped address or a zone id is refused. The port must be 1 to 65535. The address is only a scheme, a host and a port. The worker follows no redirects and uses no proxy. The roster staleness bounds are compiled in, not settings ([permissions.md](permissions.md#roster-staleness)).
+
 ## Time sync
 
 Clock offset is measured from signed heartbeats, with a metric and alert. Nodes outside the plus or minus 120 s tolerance are refused. Node bootstrap verifies time sync.
@@ -149,7 +186,60 @@ Roster log lines carry a stable token as their message:
 | `roster_stale` | warning (alert) | `age_seconds` (`none` with no checkpoint), `bound_seconds`; once each time the age crosses 15 minutes or 24 hours, or with no checkpoint for the current roster |
 | `request_refused_roster_changed` | info | `operation` (the API operation id), `object_type` (the signed object's type, such as `attempt-start`; `none` for the policy read), `checked_version`, `current_version`; every request refused as `roster_changed` because a roster was adopted between its check and its application ([job queue](spec/job-queue.md#what-the-coordinator-checks)). Its client sends it again, so this is not an alert |
 
-A refused publication raises an alert only when it is refused after its signatures verified, so a key the roster names made it: out of order, from the wrong signers, misaddressed, or a fork. Anyone who can reach the API can send objects refused before that (malformed, unknown or invalid signatures, the development key under production trust); those are only logged at info and counted, so they cannot flood the alerts. A copy of a genuine object is also only logged and counted, whatever it is refused for (`replayed`, `stale_epoch`, `roster_not_current` and so on): anyone holding a genuine roster or checkpoint can send one, and a mirrored ECDSA signature makes new bytes that still verify. A roster is a copy when a roster with its content hash is stored. A checkpoint is a copy only when it could be an old genuine one: it is refused as `replayed`, `expired`, `stale_epoch` or `roster_not_current`; a vault node of the roster it names signed it (the development key under development trust); it names a stored roster at the version and epoch its header claims; and, refused as `stale_epoch` or `roster_not_current`, it was issued no later than 120 s after the next roster, since a vault node signs a checkpoint with every roster. Any other refused checkpoint is a key holder's doing and raises an alert. Each refused object raises its alert once, by content hash, however often it is sent (a mirrored copy has the same content hash): while the coordinator is behind, anyone holding a genuine later roster or checkpoint could otherwise repeat it. The coordinator remembers the last 4096 objects it raised, in memory, so after a restart, or 4096 other refused objects, the same one raises again. Every refusal is still counted and logged, and `roster_fork_detected` is raised every time. A replay that is not a copy reuses a genuine object's unique id, so a key holder made it: it raises an alert and is checked for a fork. The queue counts every refusal by its labels until the metrics endpoint exports them, and counts requests refused as `roster_changed` by object type, policy reads under `none`. Reserved metric names, exported with the metrics endpoint: `authz_roster_version{verifier}`, `authz_roster_age_seconds{verifier}`, `roster_epoch`, `roster_chain_length`, `roster_load_seconds`, `roster_adoptions_total{source}`, `roster_rejections_total{source,reason}`, `roster_checkpoint_rejections_total{source,reason}`, `roster_delivered_total`, `roster_delivery_bytes` and `queue_roster_changed_total{object_type}`. Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
+A refused publication raises an alert only when it is refused after its signatures verified, so a key the roster names made it: out of order, from the wrong signers, misaddressed, or a fork. Anyone who can reach the API can send objects refused before that (malformed, unknown or invalid signatures, the development key under production trust); those are only logged at info and counted, so they cannot flood the alerts. A copy of a genuine object is also only logged and counted, whatever it is refused for (`replayed`, `stale_epoch`, `roster_not_current` and so on): anyone holding a genuine roster or checkpoint can send one, and a mirrored ECDSA signature makes new bytes that still verify. A roster is a copy when a roster with its content hash is stored. A checkpoint is a copy only when it could be an old genuine one: it is refused as `replayed`, `expired`, `stale_epoch` or `roster_not_current`; a vault node of the roster it names signed it (the development key under development trust); it names a stored roster at the version and epoch its header claims; and, refused as `stale_epoch` or `roster_not_current`, it was issued no later than 120 s after the next roster, since a vault node signs a checkpoint with every roster. Any other refused checkpoint is a key holder's doing and raises an alert. Each refused object raises its alert once, by content hash, however often it is sent (a mirrored copy has the same content hash): while the coordinator is behind, anyone holding a genuine later roster or checkpoint could otherwise repeat it. The coordinator remembers the last 4096 objects it raised, in memory, so after a restart, or 4096 other refused objects, the same one raises again. Every refusal is still counted and logged, and `roster_fork_detected` is raised every time. A replay that is not a copy reuses a genuine object's unique id, so a key holder made it: it raises an alert and is checked for a fork. The queue counts every refusal by its labels until the metrics endpoint exports them, and counts requests refused as `roster_changed` by object type, policy reads under `none`. Reserved metric names, exported with the metrics endpoint (workers export the roster ones too, with `verifier` `worker` and `source` `heartbeat`): `authz_roster_version{verifier}`, `authz_roster_age_seconds{verifier}`, `roster_epoch`, `roster_chain_length`, `roster_load_seconds`, `roster_adoptions_total{source}`, `roster_rejections_total{source,reason}`, `roster_checkpoint_rejections_total{source,reason}`, `roster_delivered_total`, `roster_delivery_bytes` and `queue_roster_changed_total{object_type}`. Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
+
+### Worker log
+
+The worker logs with a stable token as each line's message:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `worker_started` | info | `node_id`, `coordinator`, `roster_version` (`none` before the first roster), `physical_memory_bytes`, `system_reserve_bytes`, `memory_bytes`, `cpu_millis`, `gpus` |
+| `worker_setting_changed` | warning | `setting`, `value`, `default`; at start, for each setting not at its default |
+| `worker_stopping` | info | `signal` |
+| `worker_recovery_failed` | error | `error`; the worker does not start |
+| `roster_load_failed` | error | `version`, `reason`; the worker does not start |
+| `roster_adopted` | info | `version`, `epoch`, `content_hash`, `source` (`heartbeat`), `development` |
+| `roster_delivery_refused`, `roster_checkpoint_delivery_refused` | info | `reason`, `source`; a roster or checkpoint from a reply that is refused before its signatures verified, or is a copy, so it is no alert |
+| `roster_store_unavailable` | warning | `source`; the worker tries again with the next reply |
+| `heartbeat_refused`, `claim_refused` | warning | `reason`. A heartbeat refused as `stale_epoch` while the worker holds no roster yet is logged at info: a new worker's first heartbeat always is, and it catches up from the rosters the refusal carries |
+| `request_resent_roster_changed` | info | `object_type`; a request sent again as the same bytes after a `roster_changed` refusal, counted, no alert |
+| `coordinator_reachable` | info | `unanswered_seconds`; the first accepted heartbeat after `coordinator_unreachable` |
+| `coordinator_request_failed` | warning, then debug | `error`; a request that got no answer, sent again after a back-off. The first since the coordinator last answered is a warning; the rest are debug until it answers again |
+| `offer_admitted` | info | `job_id`, `attempt` |
+| `offer_refused` | info | `job_id`, `attempt`, `reason`, `detail` |
+| `duplicate_offer` | info | `job_id`, `attempt` |
+| `development_key_accepted` | warning | `object_type`, `job_id`; every job spec or cancel acted on under a development roster |
+| `attempt_dropped` | info | `job_id`, `attempt`, `reason`; a start the coordinator refused, so it never ran |
+| `attempt_finished` | info | `job_id`, `attempt`, `outcome`, `reason` |
+| `attempt_fenced` | warning | `job_id`, `attempt`, `reason` |
+| `attempt_execution_failed` | error | `job_id`, `attempt`, `error` |
+| `stop_not_obeyed` | info | `job_id`, `attempt`, `reason`; for example a `job_expired` stop before the spec's expiry plus 120 s on the worker's clock |
+| `unexpected_attempt_reply` | info | `job_id`, `attempt`; a reply for an attempt the heartbeat did not list |
+| `cancel_refused` | warning | `job_id`, `attempt`, `reason`, `refusals`; every cancel not obeyed |
+| `result_kept` | info or warning | `job_id`, `attempt`, `reason`; a result refused for the node's standing (info) or its time window (warning), kept to send again |
+| `result_refused` | warning | `job_id`, `attempt`, `reason`; a result refused for good |
+| `result_after_fencing` | info | `job_id`, `attempt`, `reason`; the refusal of an attempt fenced before it started, which the coordinator had moved on from |
+| `result_delivery_failed`, `outbox_prune_failed`, `standing_not_applied`, `worker_event_not_recorded`, `worker_loop_failed` | error | `error`; the worker carries on and tries again |
+| `memory_pressure` | warning | `level` (`warning` or `critical`); each memory-pressure event the system signals while an attempt runs |
+| `swap_in_use` | info | `bytes`; with each heartbeat while an attempt runs and swap is in use |
+
+Until the alert webhook exists, the worker logs each alert as a warning under its token, with `alert` `true` among its metadata:
+
+| Alert | Metadata | When |
+|---|---|---|
+| `coordinator_unreachable` | `unanswered_seconds` | no heartbeat accepted for `coordinator_unreachable_after_seconds`; once per outage |
+| `attempts_fenced_repeatedly` | `count`, `window_seconds` | `fenced_attempts_count` attempts fenced within the window; once per window |
+| `clock_skew_suspected` | `reason` | a heartbeat or result refused as `expired` or `not_yet_valid`; once until a heartbeat is answered or a result accepted |
+| `roster_stale` | `age_seconds` (`none` with no checkpoint), `bound_seconds` | the worker's checkpoint crosses 15 minutes or 24 hours; once per crossing |
+| `cancel_refused` | `job_id`, `attempt`, `reason` | a cancel relayed for a running attempt failed its checks; at most once per attempt within `cancel_refused_alert_interval_seconds` |
+| `result_delivery_unconfirmed` | `job_id`, `attempt`, `reason` | the coordinator answered a result `stale_attempt` or `outcome_not_allowed`, so the worker cannot tell whether it landed |
+| `identity_key_mismatch` | `roster_version` | the roster lists this node under another key than the one in `node-key` |
+| `roster_refused` | `reason`, `source`, `claimed_version` | a roster from a reply refused once its signatures verified, and not a copy |
+| `roster_checkpoint_refused` | `reason`, `source` | likewise for a checkpoint, or the stored one dropped at start (`source` `load`) |
+| `roster_fork_detected` | `version`, `held_hash`, `published_hash` | two rosters with valid signatures at one version; every time |
+
+Reserved worker metric names, exported with the metrics endpoint: `worker_system_reserve_bytes`, `worker_memory_pressure_events_total{level}`, `worker_swap_used_bytes` and `worker_requests_resent_total{object_type,reason}`, beside the roster metrics above. Until it exists, the worker counts them in memory.
 
 ## Environment hardening
 

@@ -1,6 +1,6 @@
 # Permissions
 
-Status: designed. Grant evaluation is implemented ([spec/grants.md](spec/grants.md)), tier ceremonies for `jobs.submit` included. The coordinator evaluates the scheduling-plane permissions below. The worker's checks of job specs and cancels are implemented ([spec/worker.md](spec/worker.md)), but the worker agent that runs them is not built yet. The vault is not built yet.
+Status: designed. Grant evaluation is implemented ([spec/grants.md](spec/grants.md)), tier ceremonies for `jobs.submit` included. The coordinator evaluates the scheduling-plane permissions below. Workers check every job spec they are offered and every cancel relayed to them ([spec/worker.md](spec/worker.md)). The vault is not built yet.
 
 ## Grants
 
@@ -89,7 +89,7 @@ flowchart TD
   day -- no --> none
 ```
 
-The coordinator is not an acting verifier, so it refuses nothing on a stale roster: it reports the age of its own checkpoint and raises an alert when it crosses a bound ([operations.md](operations.md#observability)). Workers apply the bounds once they store rosters.
+The coordinator is not an acting verifier, so it refuses nothing on a stale roster: it reports the age of its own checkpoint and raises an alert when it crosses a bound ([operations.md](operations.md#observability)). Workers apply the bounds: a worker claims nothing without a checkpoint for its roster within the bound for work without secrets, refuses an offer past the bound for its work (`roster_stale_for_work`), and raises `roster_stale` as each bound is crossed ([worker.md](spec/worker.md#claiming)).
 
 Workers trust a signed roster of identities and roles, not a single pinned coordinator key.
 
@@ -122,9 +122,9 @@ Permissions in the registry so far:
 | `schedule.tuning.write` | tune the queue within the roster's scheduling bounds, with a touch | coordinator |
 | `policy.read` | read the scheduling bounds, the current tuning and the values in force | coordinator |
 
-The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions, `schedule.tuning.write` and `policy.read`. `jobs.submit` is evaluated by the workers and the vault, and workers check cancels again ([spec/worker.md](spec/worker.md)). The worker agent that runs those checks is tracked in diamondgate/cerebryte#12; until it exists, `submitJob` and `cancelJob` are not fully enforced.
+The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions, `schedule.tuning.write` and `policy.read`. `jobs.submit` is evaluated by the workers and the vault, and workers check cancels again ([spec/worker.md](spec/worker.md)). The worker agent runs those checks on every job it is offered and every cancel relayed to it, so `submitJob` and `cancelJob` are fully enforced; the vault will check `jobs.submit` too once it exists.
 
-Each operation's annotation also says what is enforced today (`enforced`) and, where that falls short of the declared permission, names the issue that completes it (`tracking`); the guard test refuses an operation that is not fully enforced and names no issue.
+Each operation's annotation also says what is enforced today (`enforced`). Every operation is `full` today, and the guard test refuses any other level. The levels below `full` stay defined for an operation added before a verifier it lists exists; allowing one again means listing it in the guard, and such an operation must name the issue that completes it (`tracking`).
 
 The coordinator's grant checks are scheduling-plane control only: they give it no authority over what runs, which the workers and the vault decide on the job spec and cancel they verify. A heartbeat can start a standing offer, so it is checked against `node.jobs.run` as well as `node.heartbeat` (its `also_requires`). A request checked under one roster and applied after the next was adopted is refused (`roster_changed`) and checked again under the new roster when it is sent again, so a revocation applies to every request applied after its roster is adopted. Which operation checks what is listed in [the job queue](spec/job-queue.md#what-the-coordinator-checks).
 

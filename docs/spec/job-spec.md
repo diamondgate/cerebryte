@@ -1,6 +1,6 @@
 # Job objects
 
-Status: implemented in `CerebryteJobs` (`JobBodies.swift`, `JobObjects.swift`), with the scheduling tuning in `CerebryteQueue` (`Bodies.swift`), and the coordinator API in [`openapi.yaml`](../../Sources/CerebryteAPI/openapi.yaml). Workers check job specs and cancels with the same code ([worker.md](worker.md)); the worker agent that runs those checks is not built yet.
+Status: implemented in `CerebryteJobs` (`JobBodies.swift`, `JobObjects.swift`), with the scheduling tuning in `CerebryteQueue` (`Bodies.swift`), and the coordinator API in [`openapi.yaml`](../../Sources/CerebryteAPI/openapi.yaml). Workers check job specs and cancels with the same code ([worker.md](worker.md)).
 
 The bodies of the signed objects that make up the job protocol: the submitter's job spec and cancel, the node's claim, start, heartbeat and result, and the operator's tuning of the queue. Each is the body of a signed object ([signed-object.md](signed-object.md)), sent to the coordinator as the exact bytes with media type `application/vnd.cerebryte.signed-object`. How the coordinator acts on them is in [job-queue.md](job-queue.md).
 

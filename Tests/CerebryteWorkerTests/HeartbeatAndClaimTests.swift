@@ -8,7 +8,7 @@ import Testing
 @testable import CerebryteWorker
 
 /// A worker with no roster signs under version 0 and epoch 0; the refusal carries the chain, and the worker signs
-/// again at once under what it adopted.
+/// again at once under what it adopted. Every fresh worker starts this way, so the refusal is logged at info.
 @Test(.timeLimit(.minutes(1))) func aWorkerWithNoRosterCatchesUpFromAStaleEpochRefusal() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
@@ -23,6 +23,17 @@ import Testing
   second.answer(.heartbeat(try setup.reply()))
   try await value(of: round)
   #expect(await engine.heldRosterVersion == 1)
+  #expect(setup.log.entries("heartbeat_refused").map(\.level) == [.info])
+}
+
+/// A worker that holds a roster and is refused as `stale_epoch` has fallen behind: a warning.
+@Test(.timeLimit(.minutes(1))) func aStaleEpochRefusalWithARosterHeldIsAWarning() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.next().answer(.refused(CoordinatorProblem(status: 403, reason: "stale_epoch")))
+  try await value(of: round)
+  #expect(setup.log.entries("heartbeat_refused").map(\.level) == [.warning])
 }
 
 /// A reply that leaves the worker behind the coordinator's roster is followed at once by another heartbeat.
@@ -145,7 +156,7 @@ import Testing
   try await value(of: round)
   #expect(try await engine.claim() == .notClaiming)
 
-  // The coordinator's maximum is held to 1...120 s by default, so a claim never asks for no wait at all.
+  // The coordinator's maximum is held to 1...25 s by default, so a claim never asks for no wait at all.
   for (maximum, wait) in [(Int64(10), Int64(10)), (60, 25), (0, 1), (-5, 1)] {
     try await setup.heartbeatRound(engine, reply: try setup.reply(maximumClaimWaitSeconds: maximum))
     let claim = Task { try await engine.claim() }
@@ -214,6 +225,7 @@ struct EngineSetup {
   let clock = ManualSleepClock()
   let log = CapturedLog()
   let alerts = CapturedAlerts()
+  let memory = FakeMemoryWatch()
   let capacity = Capacity(memoryBytes: 8 << 30, cpuMillis: 4000, gpus: 1, macosVMSlots: 0)
   /// Nil for the built-in executor on the test's sleep clock.
   let executor: (any TaskExecutor)?
@@ -235,7 +247,8 @@ struct EngineSetup {
     try WorkerEngine(
       WorkerEnvironment(
         identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, capacity: capacity,
-        transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), wallClock: fleet.clock,
+        transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), memory: memory,
+        wallClock: fleet.clock,
         clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,
         logger: log.logger,
         random: { 0.5 }))
@@ -268,10 +281,6 @@ struct EngineSetup {
     try await eventually { clock.sleeperCount > 0 }
     clock.advance(by: duration)
   }
-}
-
-extension WorkerEngine {
-  var heldRosterVersion: UInt64? { heldRoster?.head.rosterVersion }
 }
 
 extension String {
