@@ -77,3 +77,6 @@ struct FixedClock: WallClock {
 
   func now() -> Date { Date(timeIntervalSince1970: TimeInterval(seconds)) }
 }
+
+/// Stands for an id a manifest leaves out.
+let nullUUID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))

@@ -272,8 +272,6 @@ struct RequestCase: Codable {
   }
 }
 
-private let nullUUID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
-
 // MARK: - Generator
 
 /// Builds the request vectors with throwaway keys. Only the authority's prekey seed is private, and only for these
