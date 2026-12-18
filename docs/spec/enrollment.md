@@ -243,7 +243,7 @@ A request confirmed remotely, or with either half of either key held in software
 - the identity would be named in `vault_nodes`;
 - it is a `console`;
 - it is bound to a role holding a console-only permission;
-- a binding gives a permission scoped by tier, and the tiers it reaches are unrestricted, or can match a roster tier whose ceremony is above `auto`. The tiers it reaches are the grant's tier list narrowed by the binding's; a tier is reached when it matches both lists, and an absent list matches every tier.
+- a binding gives a permission scoped by tier that is not held to the lowest level. It is held there only when the role grant's tier list, the binding's, or both, are present, and every list present is literal (no `*`) and names only tiers of the current roster whose ceremony is `auto`. A pattern is refused even when it matches only such tiers today, since a later roster may add one it matches.
 
 For a worker node, this changes nothing but the refusal of a vault role.
 

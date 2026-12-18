@@ -573,8 +573,14 @@ struct AuthorityHarness {
   #expect(submitter(["r*"], binding: ["rel*"]))
   #expect(!submitter(["routine"], binding: nil))
   #expect(!submitter(nil, binding: ["routine"]))
-  #expect(!submitter(["r*"], binding: ["rou*"]))
-  #expect(!submitter(["routine", "release"], binding: ["routine"]))
+  #expect(!submitter(["routine"], binding: ["routine"]))
+  // Every list that limits the tiers is literal and names only current tiers at the lowest level.
+  #expect(submitter(["r*"], binding: ["rou*"]))
+  #expect(submitter(["r*"], binding: ["routine"]))
+  #expect(submitter(["routine"], binding: ["rou*"]))
+  #expect(submitter(["routine", "release"], binding: ["routine"]))
+  #expect(submitter(["routine"], binding: ["routine", "release"]))
+  #expect(submitter(["routine", "staging"], binding: nil))
   // Unrestricted tiers are refused even when every tier today is at the lowest level: a later roster may add one.
   let lowest = [RosterTier(name: "routine", ceremony: .auto)]
   #expect(submitter(nil, binding: nil, tiers: lowest))

@@ -77,11 +77,12 @@ enum EnrollmentCeiling {
   }
 
   /// Whether `grant`, bound under `roster`'s roles and tiers, goes above the ceiling: a vault node, a console, a role
-  /// holding a console-only permission, or a tier-scoped permission whose tiers, the grant's narrowed by the
-  /// binding's, are unrestricted or can match a tier above the lowest ceremony level.
+  /// holding a console-only permission, or a tier-scoped permission not held to the lowest ceremony level. A
+  /// tier-scoped permission is held there when its role grant's tier list, its binding's, or both, are present, and
+  /// every list present is literal, with no `*`, and names only current tiers whose ceremony is `auto`.
   static func isExceeded(by grant: EnrollmentGrant, in roster: RosterDocument) -> Bool {
     guard !grant.vaultNode, grant.kind != .console else { return true }
-    let raised = roster.tiers.filter { $0.ceremony != .auto }.map(\.name)
+    let lowest = Set(roster.tiers.filter { $0.ceremony == .auto }.map(\.name))
     let tierScoped = Set(Permission.catalogue.filter { $0.scopes.contains(.tiers) }.map(\.name))
     for binding in grant.bindings {
       // An unknown role grants nothing; the roster's own checks refuse it.
@@ -90,10 +91,10 @@ enum EnrollmentCeiling {
         if Permission.consoleOnly.contains(roleGrant.permission) { return true }
         guard tierScoped.contains(roleGrant.permission) else { continue }
         let lists = [roleGrant.scope.tiers, binding.scope?.tiers].compactMap { $0 }
-        if lists.isEmpty { return true }
-        if raised.contains(where: { tier in lists.allSatisfy { ScopePattern.matches(tier, anyOf: $0) } }) {
-          return true
+        let heldLowest = lists.allSatisfy { list in
+          list.allSatisfy { !$0.contains("*") && lowest.contains($0) }
         }
+        if lists.isEmpty || !heldLowest { return true }
       }
     }
     return false
