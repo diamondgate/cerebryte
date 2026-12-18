@@ -47,7 +47,8 @@ extension CoordinatorServer {
       throw .storage(error)
     }
     let queue = JobQueue(
-      database: database, roster: RosterHolder(fleet: trust), clock: clock, sleeper: sleeper, alerts: alerts)
+      database: database, roster: RosterHolder(fleet: trust), clock: clock, sleeper: sleeper, alerts: alerts,
+      notices: noticeLogger(logger))
     let started = ContinuousClock.now
     let loaded: RosterLoad
     do {

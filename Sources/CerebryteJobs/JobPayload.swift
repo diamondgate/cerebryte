@@ -1,8 +1,8 @@
 import CerebryteProtocol
 import Foundation
 
-/// The job-spec payload, v1 (docs/spec/job-spec.md, "Payload"): what the worker runs and what it will use. Only
-/// the worker reads it. It is cleartext until payload sealing exists, so it carries built-in tasks with no data.
+/// The job-spec payload, v1 (docs/spec/job-spec.md, "Payload"): what the worker runs and what it will use. It
+/// travels sealed to its recipients, so only a recipient reads it.
 public struct JobPayload: Codable, Equatable, Sendable {
   /// Absent means none: the secret tiers the job will lease.
   public var tiers: [String]?
@@ -169,15 +169,13 @@ public struct InvalidPayload: Error, Equatable, Sendable {
   public var reason: String { "invalid_payload" }
 }
 
-extension JobSpecBody {
+extension ValidPayload {
   /// Most tiers, and most repos, a payload may list.
   static let maximumListed = 16
 
-  /// The payload decoded under the rules of every signed body, then checked against the payload's own rules.
-  public func decodedPayload() throws(InvalidPayload) -> ValidPayload {
-    guard let bytes = Data(base64Encoded: payload) else {
-      throw InvalidPayload(detail: "payload is not base64")
-    }
+  /// The payload, opened from its box, decoded under the rules of every signed body, then checked against the
+  /// payload's own rules.
+  public init(decoding bytes: Data) throws(InvalidPayload) {
     let decoded: JobPayload
     do {
       decoded = try StrictJSONBody.decode(JobPayload.self, from: bytes)
@@ -210,7 +208,7 @@ extension JobSpecBody {
     case .unsupported(let kind, _):
       guard Token.isValid(kind) else { throw InvalidPayload(detail: "task kind must be a token") }
     }
-    return ValidPayload(tiers: Set(tiers), repos: Set(repos), task: decoded.task)
+    self.init(tiers: Set(tiers), repos: Set(repos), task: decoded.task)
   }
 
   private static func isMatchableToken(_ value: String) -> Bool {

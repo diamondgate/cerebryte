@@ -28,7 +28,9 @@ The coordinator evaluates grants for scheduling-plane control only. It gains no 
 | result | `node.results.report` | The grant, held, before the attempt is looked up; then ownership. |
 | cancel | `jobs.cancel` | Ownership first (`not_found`), then the grant against the job's class and `own`. |
 | status reads | `jobs.status.read` | Ownership first (`not_found`), then the grant against the job's class and `own`. A listing first checks the grant is held at all. |
-| submit | not evaluated here | The workers and the vault evaluate `jobs.submit`, whose condition depends on tier ceremonies. |
+| submit | not evaluated here | The workers and the vault evaluate `jobs.submit`, whose condition depends on tier ceremonies. The payload must be a sealed box whose header parses ([Recipients](#recipients)). |
+| prekey publication | none: the node's own signature (`prekey-signers`) | An active `node` identity's identity signature alone ([Prekeys](#prekeys)). |
+| directory read | `roster.read` | The grant, held, first among the grant checks ([The directory](#the-directory)). |
 | tuning | `schedule.tuning.write` | The grant, with the signer's presence signature (its floor is `device`), first among the grant checks; then the checks in [Tunable values](#tunable-values). |
 | policy read | `policy.read` | The grant, held, first among the grant checks. |
 
@@ -181,6 +183,7 @@ When a node claims, the coordinator places against the roster it holds at that m
 
 The coordinator considers every `queued` job whose back-off has ended and whose spec has not expired. A job fits the node when:
 
+- the node is one of the job's [recipients](#recipients): the job's payload is sealed to it,
 - the node's grants allow it to run the job: `node.jobs.run` covering the job's class and at least one of the node's roster labels ([grants.md](grants.md)),
 - the node has not refused it, nor let its offers lapse too often ([limits](#limits-on-what-a-node-holds)),
 - every label it asks for is one of the node's labels **in the roster** (never the node's own claim),
@@ -264,7 +267,9 @@ Every refusal is logged and counted; one refused after its signatures verified a
 | `roster_version` | The coordinator's current version. A node still below it after applying `rosters` has more to fetch and may heartbeat again at once |
 | `roster_checkpoint` | The newest checkpoint, when the coordinator holds one for its current roster. Sent in every reply, since the heartbeat does not say which the node holds |
 
-A heartbeat refused after its signature verified (`signer_not_active`, `signer_expired`, `permission_not_granted` and the other grant denials, `stale_epoch`, `stale_heartbeat`, `replayed`, `roster_changed`) carries the same three fields in its problem body. A suspended or revoked node learns of it this way, from the roster that changed it. A node behind an epoch rise, or with no roster yet (it signs under version 0 and epoch 0), is refused as `stale_epoch` and catches up the same way, then signs again under the new epoch. A refusal before the signature is verified carries none. A heartbeat outside its validity on the coordinator's clock, issued more than 120 s ahead of it or expired more than 120 s before it, carries none either, and is refused for its time (400 `not_yet_valid` or `expired`) instead of the reason found first. The epoch is checked before the time, so without this a captured heartbeat of any age, refused as `stale_epoch`, would fetch the rosters for ever, and a node whose clock is out of step would be told `stale_epoch` with no rosters to catch up from, rather than learning of its clock. A heartbeat signed under a roster newer than the coordinator's is `roster_stale` (503), with none.
+A heartbeat refused after its signature verified (`signer_not_active`, `signer_expired`, `permission_not_granted` and the other grant denials, `stale_epoch`, `stale_heartbeat`, `replayed`, `roster_changed`) carries the same three fields in its problem body, but only when the coordinator's current roster lists its signer as an active, unexpired `node`, whatever roster the heartbeat was signed under. A suspended, revoked or expired node is told the reason alone: a roster is not served to an identity the fleet has taken out of service, which catches up once a roster reinstates it. The epoch is checked before the signer's standing, so this holds for a `stale_epoch` refusal too: a node taken out of service by a roster that also raised the epoch is refused as `stale_epoch`, with no rosters, rather than `signer_not_active`. A node behind an epoch rise, or with no roster yet (it signs under version 0 and epoch 0), is refused as `stale_epoch` and catches up the same way, then signs again under the new epoch. A refusal before the signature is verified carries none. A heartbeat outside its validity on the coordinator's clock, issued more than 120 s ahead of it or expired more than 120 s before it, carries none either, and is refused for its time (400 `not_yet_valid` or `expired`) instead of the reason found first. The epoch is checked before the time, so without this a captured heartbeat of any age, refused as `stale_epoch`, would fetch the rosters for ever, and a node whose clock is out of step would be told `stale_epoch` with no rosters to catch up from, rather than learning of its clock. A heartbeat signed under a roster newer than the coordinator's is `roster_stale` (503), with none.
+
+A heartbeat reply also carries `prekey_id`, the id of the prekey the coordinator holds for the node, absent when it holds none ([Prekeys](#prekeys)).
 
 **Staleness.** The coordinator acts on no work itself, so it refuses nothing on a stale roster ([permissions.md](../permissions.md#roster-staleness)). Each sweep it measures the age of its checkpoint and raises `roster_stale` once each time the age crosses 15 minutes or 24 hours, or when it holds a roster and no checkpoint for it.
 
@@ -361,6 +366,52 @@ Fixed values:
 | Rosters per heartbeat reply | within 1 MiB of signed bytes, at least one |
 | `PUT /roster`, `PUT /roster/checkpoint` body | at most 1 MiB, 64 KiB |
 
+## Prekeys
+
+Each node publishes its current [prekey](sealed-box.md#prekeys) with `PUT /prekeys` (`publishPrekey`): one signed `prekey`, exact bytes, at most 64 KiB (413 beyond). The authority is the object's own signature, not a grant (`prekey-signers` in the [registry](../permissions.md#x-cerebryte-authz)): one identity signature by an active `node` identity of the current roster, and no presence signature. The checks are those of [sealed-box.md](sealed-box.md#prekeys), with the prekey recorded against replay like any request.
+
+| Answer | When |
+|---|---|
+| 200 | The node's id, the id of the prekey now held for it and that prekey's expiry. The same prekey sent again is answered the same way. A prekey older than the one held is accepted, but the newer is kept and named |
+| 400 | The body reasons, `invalid_public_key`; `not_yet_valid`, `expired`, `lifetime_too_long` |
+| 401 | `invalid_signature`, `unknown_signer`, `development_signer_not_accepted` |
+| 403 | `wrong_identity_kind`, `signers_not_authorized`, `wrong_fleet`, `wrong_audience`, `stale_epoch`, `signer_not_active`, `signer_expired` |
+| 409 | `replayed` (other content under the same unique id); `roster_changed`, which the node sends again |
+| 413 | `body_too_large` |
+
+The coordinator keeps the newest valid prekey of each node (issued later; on a tie, expiring later, then the greater id, then the greater bytes) and drops it:
+
+- once it expires, beyond the 120 s tolerance (`expired`);
+- when a roster raises the epoch above the prekey's (`epoch_raised`);
+- when its node stops being an active `node` of the roster (`node_not_active`).
+
+Each drop is logged as `prekey_dropped` with its reason. The coordinator checks every sweep, and whenever it adopts a roster. Each heartbeat reply names the prekey held (`prekey_id`), so a node that sees another id, or none, publishes its own again. That includes a coordinator restored from a snapshot, or one whose database was replaced.
+
+An alive node holding `node.jobs.run` with no valid prekey for two heartbeat intervals raises `node_without_prekey`, once until it holds one again: no job can be sealed to it.
+
+## The directory
+
+A submitter reads the rosters and every node's prekey with `POST /directory` (`readDirectory`): one signed `directory-request`, by any active identity holding `roster.read`, audience `coordinator`, at most 120 s, body `{}`. It is recorded against replay. The answer carries:
+
+| Field | Content |
+|---|---|
+| `rosters` | Every stored roster above the request header's roster version, oldest first, within the heartbeat's 1 MiB budget ([Rosters](#rosters)) |
+| `roster_version` | The coordinator's current version |
+| `roster_checkpoint` | The newest checkpoint for the current roster, when one is held |
+| `prekeys` | The newest valid prekey of every active node, exact signed bytes, in ascending byte order of node id. A node without one is absent |
+
+A request refused after its signature verified carries the three roster fields in its problem body, as a refused heartbeat does, but only when the coordinator's current roster lists its signer as active and unexpired and holding `roster.read`, whatever the request was refused for. One refused for its grants carries none, nor does a suspended, revoked or expired signer's, under any epoch: reading the rosters is what `roster.read` allows. An identity with no roster signs under version 0, catches up from what the refusal carries, and asks again. Refusals are logged as `directory_request_refused`.
+
+The coordinator adds no authority. A submitter verifies each roster from its own, and checks each prekey against its verified roster before it seals to it ([sealed-box.md](sealed-box.md#prekeys)). It bounds what it reads first, since the reply comes from a party it does not trust: each prekey at most 64 KiB (`prekey_too_large`), copies by content hash or by unique id dropped, and at most two prekeys per node checked (`too_many_prekeys`), each of which costs a signature check and a trial encapsulation.
+
+## Recipients
+
+At submit, the coordinator reads the payload's [box](sealed-box.md#layout) header and nothing else: it holds no key that opens it. A payload that is not a box, because it does not begin with the box version 1, is refused as `payload_not_sealed`; one whose header does not parse as `invalid_sealed_payload`, or `unknown_suite` for a suite this engine does not implement. Each is HTTP 400, logged as `submission_refused`, and records nothing. The recipients, each a node id and the id of the prekey it was sealed to, are kept with the job and never changed.
+
+[Placement](#placement) offers the job only to a recipient. A recipient the roster does not list, or does not let run the job, is never offered it, and the worker's own check stays the authority ([worker.md](worker.md#verifying-a-job-spec)).
+
+A job none of whose recipients could be offered it (each is inactive, not in the roster, without the grant or the labels, too small for the job by its roster caps, or excluded from the job) is still accepted, since a roster can change. It waits until its spec expires, as an excluded job does. The coordinator checks at submit and every sweep, counts such jobs (`queue_jobs_without_recipient`) and raises `job_without_recipient` once per job.
+
 ## Storage
 
-The queue lives in `coordinator.sqlite` in the coordinator's state directory, with the replay records of every accepted object, so a restarted coordinator still refuses replays. Restoring a snapshot keeps them: the restore carries every replay record of the database it replaces, and holds each of its jobs' (submitter, unique id) until the spec's expiry plus 120 s, so no object accepted since the snapshot can be accepted again. A restore also takes the tuning back to the snapshot's: a tuning applied since stays spent, and the next must chain on the snapshot's tuning. A restore never takes the roster back: rosters newer than the snapshot's, and a newer checkpoint, are re-verified and carried into the restored database. The roster chain is append-only and kept for the life of the database; only the newest checkpoint is kept. More logs sit beside the append-only job histories: node events (fences of other nodes' attempts and `started_without_acknowledgement` violations); every tuning applied, as its exact signed bytes, and every policy event, each with the values in force after it and the bounds they were computed under; all three append-only and kept; and acceptances under the development key, kept 14 days ([data-lifecycle.md](../data-lifecycle.md)) and then pruned by the sweep. The database refuses to delete a development-key acceptance younger than 14 days by its own clock, which the pruning also reads. Jobs are kept; nothing prunes them yet. The schema is applied by numbered migrations, recorded with checksums; before applying any to an existing database, the coordinator takes a snapshot. Operating the state directory is described in [operations.md](../operations.md#coordinator-state).
+The queue lives in `coordinator.sqlite` in the coordinator's state directory, with the replay records of every accepted object, so a restarted coordinator still refuses replays. Restoring a snapshot keeps them: the restore carries every replay record of the database it replaces, and holds each of its jobs' (submitter, unique id) until the spec's expiry plus 120 s, so no object accepted since the snapshot can be accepted again. A restore also takes the tuning back to the snapshot's: a tuning applied since stays spent, and the next must chain on the snapshot's tuning. A restore never takes the roster back: rosters newer than the snapshot's, and a newer checkpoint, are re-verified and carried into the restored database. The roster chain is append-only and kept for the life of the database; only the newest checkpoint is kept. Each job's recipients are kept with it and never changed; the newest prekey of each node is kept until it is dropped ([Prekeys](#prekeys)), so the directory survives a restart. More logs sit beside the append-only job histories: node events (fences of other nodes' attempts and `started_without_acknowledgement` violations); every tuning applied, as its exact signed bytes, and every policy event, each with the values in force after it and the bounds they were computed under; all three append-only and kept; and acceptances under the development key, kept 14 days ([data-lifecycle.md](../data-lifecycle.md)) and then pruned by the sweep. The database refuses to delete a development-key acceptance younger than 14 days by its own clock, which the pruning also reads. Jobs are kept; nothing prunes them yet. The schema is applied by numbered migrations, recorded with checksums; before applying any to an existing database, the coordinator takes a snapshot. Operating the state directory is described in [operations.md](../operations.md#coordinator-state).

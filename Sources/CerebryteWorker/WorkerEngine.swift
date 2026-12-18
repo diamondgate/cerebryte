@@ -10,6 +10,8 @@ public struct WorkerEnvironment: Sendable {
   public let trust: FleetTrust
   /// `worker.sqlite`.
   public let database: Database
+  /// Where the private prekeys are kept.
+  public let prekeyFiles: PrekeyFiles
   /// The allocatable capacity detected at start.
   public let capacity: Capacity
   public let transport: any CoordinatorTransport
@@ -28,7 +30,8 @@ public struct WorkerEnvironment: Sendable {
   public let random: @Sendable () -> Double
 
   public init(
-    identity: NodeIdentity, trust: FleetTrust, database: Database, capacity: Capacity,
+    identity: NodeIdentity, trust: FleetTrust, database: Database, prekeyFiles: PrekeyFiles,
+    capacity: Capacity,
     transport: any CoordinatorTransport, executor: any TaskExecutor, memory: any MemoryWatch,
     wallClock: any WallClock,
     clock: any Clock<Duration>, alertThresholds: WorkerAlertThresholds = .standard,
@@ -38,6 +41,7 @@ public struct WorkerEnvironment: Sendable {
     self.identity = identity
     self.trust = trust
     self.database = database
+    self.prekeyFiles = prekeyFiles
     self.capacity = capacity
     self.transport = transport
     self.executor = executor
@@ -74,17 +78,44 @@ public actor WorkerEngine {
   var deliveryRequested = false
   /// The worker's monotonic clock, for outages and alert intervals.
   let uptime: Uptime
-  /// When a heartbeat was last accepted, or the engine made, in uptime: the start of any outage.
+  /// When a heartbeat was last accepted or refused for the node's standing, or the engine made, in uptime: the
+  /// start of any outage.
   private var lastAnsweredAt: Int64 = 0
   private var unreachableRaised = false
+  /// Why the coordinator last refused a heartbeat for the node's standing, until it accepts one: while set, the
+  /// worker claims nothing.
+  private(set) var standingRefusal: String?
   /// When repeated fencing was last raised, in uptime.
   var fencingRaisedAt: Int64?
   private var clockSkewRaised = false
+  /// Whether a prekey publication refused for its time raised `clock_skew_suspected`, until one is accepted.
+  private var publicationClockSkewRaised = false
   /// Memory-pressure events while attempts ran, by level, and the swap in use when last read while they ran:
   /// until the metrics endpoint exports them as `worker_memory_pressure_events_total{level}` and
   /// `worker_swap_used_bytes`.
   private(set) var memoryPressureEvents: [MemoryPressureLevel: Int] = [:]
   private(set) var swapUsedBytes: Int64?
+  /// The private prekeys held, by prekey id.
+  var prekeys: [UUID: WorkerPrekey]
+  /// The prekey the coordinator last said it holds for this node.
+  var coordinatorPrekeyID: UUID?
+  var publicationTask: Task<Void, Never>?
+  var publicationRequested = false
+  /// The prekey whose publication the event log last recorded since the worker started.
+  var recordedPublication: UUID?
+  /// The last prekey the coordinator refused definitively, not sent again under the same roster.
+  var refusedPublication: PrekeyRefusal?
+  /// A publication refused for its time window waits until the coordinator takes a request's time again.
+  var publicationAwaitsClocks = false
+  /// The prekey ids, unknown to the worker, that the coordinator named and the worker made a new prekey for, oldest
+  /// first, and when in uptime it last did.
+  var strangersReplaced: [UUID] = []
+  var strangerReplacedAt: Int64?
+  /// When, in uptime, `prekey_churn` was last raised.
+  var prekeyChurnRaisedAt: Int64?
+  /// Since when, in uptime, the coordinator has held no valid prekey of this node; nil while it holds one.
+  var unpublishedSince: Int64? = 0
+  var unpublishedRaised = false
 
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
@@ -92,8 +123,9 @@ public actor WorkerEngine {
   /// Refusals for a request's time window: with the clock tolerance, a sign of clocks out of step (cerebryte#23).
   static let clockSkewReasons: Set<String> = ["expired", "not_yet_valid"]
 
-  /// Loads the stored roster chain; a chain that fails re-verification stops the worker from starting.
-  public init(_ environment: WorkerEnvironment) throws(RosterLoadError) {
+  /// Loads the stored roster chain and the prekeys held; a chain that fails re-verification, or a prekey file that
+  /// cannot be read, stops the worker from starting.
+  public init(_ environment: WorkerEnvironment) throws(WorkerStartupError) {
     self.environment = environment
     requestSigner = RequestSigner(
       identity: environment.identity, fleetID: environment.trust.fleetID, clock: environment.wallClock)
@@ -103,7 +135,19 @@ public actor WorkerEngine {
       identity: environment.identity, replayStore: SQLiteReplayStore(database: environment.database),
       clock: environment.wallClock, alerts: environment.alerts, logger: environment.logger)
     uptime = Uptime(environment.clock)
-    try roster.load()
+    do {
+      prekeys = Dictionary(
+        uniqueKeysWithValues: try environment.prekeyFiles.load(nodeID: environment.identity.nodeID).map {
+          ($0.id, $0)
+        })
+    } catch {
+      throw .prekeys(error)
+    }
+    do {
+      try roster.load()
+    } catch {
+      throw .rosterLoad(error)
+    }
   }
 
   /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until cancelled. Refuses to
@@ -172,6 +216,7 @@ public actor WorkerEngine {
   func shutdown() {
     for execution in executions.values { execution.cancel() }
     deliveryTask?.cancel()
+    publicationTask?.cancel()
   }
 
   /// Settles what the worker's last process left: an attempt never asked to start is dropped, and one asked to start
@@ -303,6 +348,12 @@ public actor WorkerEngine {
       environment.logger.error("standing_not_applied", metadata: ["error": "\(error)"])
     }
     pruneAnsweredResults()
+    do {
+      try deleteLapsedPrekeys()
+    } catch {
+      environment.logger.error("prekey_deletion_failed", metadata: ["error": "\(error)"])
+    }
+    watchPrekeyPublication()
     let unanswered = uptime.seconds - lastAnsweredAt
     // A node its roster takes out of service expects its heartbeats refused.
     guard unanswered > environment.alertThresholds.coordinatorUnreachableAfterSeconds, !unreachableRaised,
@@ -325,9 +376,41 @@ public actor WorkerEngine {
     }
   }
 
-  /// Notes a heartbeat the coordinator accepted, ending any outage raised. A refusal, even a final one, is not
-  /// enough: the coordinator counts only accepted heartbeats, so to it the node is suspect all the same.
+  /// Notes a heartbeat the coordinator accepted, ending any outage raised and any standing refusal.
   private func heartbeatAnswered() {
+    if let reason = standingRefusal {
+      standingRefusal = nil
+      environment.logger.info("standing_restored", metadata: ["reason": "\(reason)"])
+    }
+    coordinatorAnswered()
+  }
+
+  /// Notes a heartbeat refused for the node's standing, logged once until a heartbeat is accepted. Only a hint,
+  /// since the coordinator adds no authority: the worker stops claiming, which the coordinator would refuse, and
+  /// stops nothing it runs. The coordinator answered, so this is no outage.
+  private func standingRefused(_ reason: String) {
+    if standingRefusal == nil {
+      environment.logger.warning("standing_refused", metadata: ["reason": "\(reason)"])
+    }
+    standingRefusal = reason
+    coordinatorAnswered()
+  }
+
+  /// Whether `problem`, refusing a heartbeat, says the coordinator's roster has taken this node out of service:
+  /// `signer_not_active` or `signer_expired`, or `stale_epoch` carrying no rosters to a worker that holds one, since
+  /// a node in service behind an epoch rise is sent them (docs/spec/job-queue.md, "Rosters").
+  private func refusesStanding(_ problem: CoordinatorProblem) -> Bool {
+    guard problem.status == 403 else { return false }
+    switch problem.reason {
+    case "signer_not_active", "signer_expired": return true
+    case "stale_epoch": return roster.held != nil && problem.rosters == nil
+    default: return false
+    }
+  }
+
+  /// Ends any outage raised: the coordinator answered a heartbeat. Any other refusal is not enough, since the
+  /// coordinator counts only accepted heartbeats, so to it the node is suspect all the same.
+  private func coordinatorAnswered() {
     if unreachableRaised {
       unreachableRaised = false
       environment.logger.info(
@@ -336,18 +419,44 @@ public actor WorkerEngine {
     lastAnsweredAt = uptime.seconds
   }
 
-  /// Raises `clock_skew_suspected` for a refusal for a request's time window, once per episode.
+  /// Raises `clock_skew_suspected` for a refusal for a request's time window, once per episode, and not while a
+  /// publication's episode has raised it.
   func suspectClockSkew(_ problem: CoordinatorProblem) -> Bool {
-    guard problem.status == 400, Self.clockSkewReasons.contains(problem.reason) else { return false }
-    if !clockSkewRaised {
-      clockSkewRaised = true
+    guard Self.isRefusedForItsTime(problem) else { return false }
+    if !clockSkewRaised, !publicationClockSkewRaised {
       environment.alerts(.clockSkewSuspected(reason: problem.reason))
     }
+    clockSkewRaised = true
     return true
   }
 
+  /// Raises `clock_skew_suspected` for a prekey publication refused for its time window, unless already raised,
+  /// once until a publication is accepted: heartbeats accepted meanwhile do not end the episode, since it is the
+  /// prekey's time that is refused.
+  func suspectPublicationClockSkew(_ problem: CoordinatorProblem) -> Bool {
+    guard Self.isRefusedForItsTime(problem) else { return false }
+    if !publicationClockSkewRaised, !clockSkewRaised {
+      environment.alerts(.clockSkewSuspected(reason: problem.reason))
+    }
+    publicationClockSkewRaised = true
+    return true
+  }
+
+  /// Ends a publication's clock-skew episode: the coordinator held a prekey the worker sent.
+  func publicationAccepted() {
+    publicationClockSkewRaised = false
+    clocksAgree()
+  }
+
+  private static func isRefusedForItsTime(_ problem: CoordinatorProblem) -> Bool {
+    problem.status == 400 && clockSkewReasons.contains(problem.reason)
+  }
+
   /// Ends a clock-skew episode: the coordinator took a request's time.
-  func clocksAgree() { clockSkewRaised = false }
+  func clocksAgree() {
+    clockSkewRaised = false
+    publicationAwaitsClocks = false
+  }
 
   /// A failure of the worker's own state, not the coordinator's: logged, then the loop goes on after a heartbeat
   /// interval.
@@ -367,6 +476,7 @@ public actor WorkerEngine {
     try enforceStanding()
     // Results kept for the node's standing, or left by an outage, are tried again with every heartbeat.
     scheduleDelivery()
+    try maintainPrekeys()
   }
 
   private func exchangeHeartbeats() async throws {
@@ -390,6 +500,7 @@ public actor WorkerEngine {
       case .heartbeat(let reply):
         heartbeatAnswered()
         clocksAgree()
+        coordinatorHolds(reply.prekeyID)
         maximumClaimWait = min(
           max(reply.maximumClaimWaitSeconds, environment.limits.claimWaitBounds.lowerBound),
           environment.limits.claimWaitBounds.upperBound
@@ -413,12 +524,16 @@ public actor WorkerEngine {
             for: backoff.next(retryAfterSeconds: honouredRetryAfter(problem), random: environment.random))
           continue
         }
-        environment.logger.log(
-          level: bootstrapping ? .info : .warning, "heartbeat_refused",
-          metadata: ["reason": "\(problem.reason)"])
+        if refusesStanding(problem) {
+          standingRefused(problem.reason)
+        } else {
+          environment.logger.log(
+            level: bootstrapping ? .info : .warning, "heartbeat_refused",
+            metadata: ["reason": "\(problem.reason)"])
+        }
         guard moved else { return }
         backoff = Backoff()
-      case .unreachable, .offer, .noOffer, .accepted:
+      case .unreachable, .offer, .noOffer, .accepted, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }
@@ -430,7 +545,9 @@ public actor WorkerEngine {
   /// Sends one claim, if the worker may claim, and returns its answer. The same bytes are sent again after a
   /// failure while they are valid, so a lost answer gets the same offer again.
   func claim() async throws -> ClaimOutcome {
-    guard maximumClaimWait != nil, roster.permitsClaims(at: now), try hasRoom() else { return .notClaiming }
+    guard maximumClaimWait != nil, standingRefusal == nil, roster.permitsClaims(at: now), try hasRoom() else {
+      return .notClaiming
+    }
     let wait = claimWait
     var backoff = Backoff()
     var request = try requestSigner.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
@@ -448,7 +565,7 @@ public actor WorkerEngine {
       case .refused(let problem):
         environment.logger.warning("claim_refused", metadata: ["reason": "\(problem.reason)"])
         return .refused(problem.reason)
-      case .unreachable, .heartbeat, .accepted:
+      case .unreachable, .heartbeat, .accepted, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }

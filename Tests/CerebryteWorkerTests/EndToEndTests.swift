@@ -1,7 +1,6 @@
 import CerebryteCoordinator
 import CerebryteJobs
 import CerebryteProtocol
-import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Logging
@@ -9,6 +8,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteQueue
+@testable import CerebryteStorage
 @testable import CerebryteWorker
 
 /// The coordinator as `serve` runs it, from its state directory on a loopback port, and a worker as `run` starts
@@ -142,6 +142,41 @@ private final class EndToEnd {
     return try #require(opened)
   }
 
+  /// Takes a snapshot of the stopped coordinator's database, as an operator would before a change; answers its name.
+  func snapshotCoordinator() async throws -> String {
+    var opened: Database?
+    try await eventually {
+      do throws(StorageError) {
+        opened = try StateDatabase.open(
+          CoordinatorDatabase.kind, in: coordinatorDirectory.path, at: fleet.clock.unixSeconds)
+        return true
+      } catch .alreadyOpenInThisProcess {
+        return false
+      }
+    }
+    let database = try #require(opened)
+    let directory = coordinatorDirectory.path
+    let now = fleet.clock.unixSeconds
+    return try database.withConnection { connection in
+      try Snapshots.take(
+        of: connection, kind: CoordinatorDatabase.kind, in: directory, label: "manual", at: now)
+    }
+  }
+
+  /// Puts the stopped coordinator's database back to `snapshot`, as `restore-snapshot` does.
+  func restoreCoordinator(to snapshot: String) async throws {
+    try await eventually {
+      do throws(StorageError) {
+        _ = try Snapshots.restore(
+          CoordinatorDatabase.kind, in: coordinatorDirectory.path, snapshot: snapshot,
+          at: fleet.clock.unixSeconds, trust: fleet.fleetTrust)
+        return true
+      } catch .alreadyOpenInThisProcess {
+        return false
+      }
+    }
+  }
+
   func stopCoordinator() async {
     coordinatorRun?.cancel()
     _ = await coordinatorRun?.result
@@ -207,6 +242,13 @@ private final class EndToEnd {
   func send(
     _ method: String, _ path: String, _ object: Data? = nil, timeout: TimeInterval = 60
   ) async throws -> Int {
+    try await exchange(method, path, object, timeout: timeout).status
+  }
+
+  /// Sends one signed object, or none, and answers the status and the body.
+  func exchange(
+    _ method: String, _ path: String, _ object: Data? = nil, timeout: TimeInterval = 60
+  ) async throws -> (status: Int, body: Data) {
     var request = URLRequest(url: address.url.appending(path: path))
     request.httpMethod = method
     request.timeoutInterval = timeout
@@ -214,8 +256,43 @@ private final class EndToEnd {
       request.setValue("application/vnd.cerebryte.signed-object", forHTTPHeaderField: "Content-Type")
       request.httpBody = object
     }
-    let (_, response) = try await URLSession.shared.data(for: request)
-    return try #require(response as? HTTPURLResponse).statusCode
+    let (body, response) = try await URLSession.shared.data(for: request)
+    return (try #require(response as? HTTPURLResponse).statusCode, body)
+  }
+
+  /// The prekeys a submitter reads from the directory, each checked against the current roster.
+  func directory(by submitter: String) async throws -> DirectoryPrekeys {
+    struct Reply: Decodable {
+      let prekeys: [Data]
+    }
+    let request = try fleet.directoryRequest(by: submitter, rosterVersion: rosterVersion)
+    let (status, body) = try await exchange("POST", "/directory", request)
+    #expect(status == 200)
+    let roster = rosters[rosters.count - 1]
+    return DirectoryPrekeys(
+      try JSONDecoder().decode(Reply.self, from: body).prekeys, under: roster,
+      highestEpochSeen: roster.document.epoch, clock: fleet.clock)
+  }
+
+  /// `payload` sealed, as a submitter seals it, to the recipients of `schedule` under the current roster, from the
+  /// directory once it holds the worker's prekey.
+  func seal(
+    _ payload: Data, for schedule: Schedule, by submitter: String, uniqueID: UUID,
+    onlyTo chosen: Set<String>? = nil
+  ) async throws -> Data {
+    let roster = rosters[rosters.count - 1]
+    var prekeys: [VerifiedPrekey] = []
+    try await until {
+      prekeys = try await directory(by: submitter).prekeys
+      return prekeys.contains { $0.node == Fleet.mac }
+    }
+    let selection = RecipientSelection(
+      for: try JobSpecBody(schedule: schedule, payload: Data()).validated(), in: roster, prekeys: prekeys,
+      at: fleet.clock.unixSeconds)
+    return try SealedBox.seal(
+      payload, to: selection.recipients.filter { chosen?.contains($0.id) ?? true },
+      binding: JobPayloadSeal.binding(
+        fleetID: Fleet.fleetID, signer: .rosterKey(submitter), uniqueID: uniqueID))
   }
 
   func publish(_ roster: VerifiedRoster) async throws {
@@ -235,18 +312,21 @@ private final class EndToEnd {
   /// A diagnostic job by `submitter`, submitted; answers its job id.
   func submit(
     runSeconds: Int64, exitCode: Int64 = 0, maxRuntimeSeconds: Int64 = 90_000, tiers: [String]? = nil,
-    retrySafety: RetrySafety = .idempotent, by submitter: String = Fleet.laptop, touched: Bool = false
+    retrySafety: RetrySafety = .idempotent, by submitter: String = Fleet.laptop, touched: Bool = false,
+    onlyTo chosen: Set<String>? = nil
   ) async throws -> String {
+    let schedule = Schedule(
+      jobClass: DiagnosticTask.jobClass, resources: ResourceRequest(memoryBytes: 1 << 30),
+      retrySafety: retrySafety, maxRuntimeSeconds: maxRuntimeSeconds)
+    let payload = try fleet.encode(
+      JobPayload(tiers: tiers, task: .diagnostic(DiagnosticTask(runSeconds: runSeconds, exitCode: exitCode))))
+    let uniqueID = SignedObjectHeader.newUniqueID()
     let body = JobSpecBody(
-      schedule: Schedule(
-        jobClass: DiagnosticTask.jobClass, resources: ResourceRequest(memoryBytes: 1 << 30),
-        retrySafety: retrySafety, maxRuntimeSeconds: maxRuntimeSeconds),
-      payload: try fleet.encode(
-        JobPayload(
-          tiers: tiers, task: .diagnostic(DiagnosticTask(runSeconds: runSeconds, exitCode: exitCode)))))
+      schedule: schedule,
+      payload: try await seal(payload, for: schedule, by: submitter, uniqueID: uniqueID, onlyTo: chosen))
     let spec = try fleet.sign(
-      .jobSpec, body: fleet.encode(body), by: submitter, lifetime: 3600, rosterVersion: rosterVersion,
-      presenceKey: touched ? fleet.laptopPresenceKey : nil)
+      .jobSpec, body: fleet.encode(body), by: submitter, lifetime: 3600, uniqueID: uniqueID,
+      rosterVersion: rosterVersion, presenceKey: touched ? fleet.laptopPresenceKey : nil)
     #expect(try await send("POST", "/jobs", spec) == 201)
     return try SignedObject(parsing: spec).contentHash.lowercaseHex
   }
@@ -555,4 +635,52 @@ private func listening(on port: Int) throws -> Int32 {
       try await pair.result(job)
         == ResultBody(jobID: job, attempt: 1, outcome: .cancelled, reason: "submitter_not_active"))
   }
+}
+
+/// Two nodes hold prekeys. A job sealed to the other node alone is never offered to this worker, however often it
+/// claims, and goes to its recipient; one sealed to this worker alone runs here.
+@Test(.timeLimit(.minutes(1))) func aSealedJobIsOfferedOnlyToItsRecipient() async throws {
+  try await EndToEnd.scenario { pair in
+    let fleet = pair.fleet
+    #expect(try await pair.send("PUT", "/prekeys", fleet.publishedPrekey(for: Fleet.otherMac)) == 200)
+    try await pair.until { try await pair.directory(by: Fleet.laptop).prekeys.count == 2 }
+    #expect(try await pair.directory(by: Fleet.laptop).prekeys.map(\.node) == [Fleet.mac, Fleet.otherMac])
+    let elsewhere = try await pair.submit(runSeconds: 5, onlyTo: [Fleet.otherMac])
+    for _ in 0..<3 { try await pair.round() }
+    #expect(try await pair.state(elsewhere) == .queued)
+    #expect(try await pair.send("POST", "/nodes/heartbeat", fleet.heartbeat(by: Fleet.otherMac)) == 200)
+    #expect(try await pair.send("POST", "/attempts/claim", fleet.claim(by: Fleet.otherMac)) == 200)
+    #expect(try await pair.job(elsewhere).attempts.map(\.nodeID) == [Fleet.otherMac])
+    let here = try await pair.submit(runSeconds: 5, onlyTo: [Fleet.mac])
+    try await pair.until { try await pair.state(here) == .succeeded }
+    #expect(try await pair.job(here).attempts.map(\.nodeID) == [Fleet.mac])
+    #expect(pair.workerLog.entries("offer_admitted").count == 1)
+  }
+}
+
+/// A coordinator restored to a snapshot taken before the worker published its prekey holds none; the worker sees
+/// that in its next heartbeat reply, publishes the same prekey again, and sealed jobs run.
+@Test(.timeLimit(.minutes(1))) func aRestoredCoordinatorIsGivenThePrekeyAgain() async throws {
+  let pair = try await EndToEnd()
+  do {
+    try await pair.startCoordinator()
+    for roster in pair.rosters { try await pair.publish(roster) }
+    await pair.stopCoordinator()
+    let snapshot = try await pair.snapshotCoordinator()
+    try await pair.startCoordinator()
+    try await pair.startWorker()
+    try await pair.until { try await !pair.directory(by: Fleet.laptop).prekeys.isEmpty }
+    let published = try await pair.directory(by: Fleet.laptop).prekeys.map(\.prekeyID)
+    await pair.stopCoordinator()
+    try await pair.restoreCoordinator(to: snapshot)
+    try await pair.startCoordinator()
+    try await pair.until { pair.workerLog.entries("prekey_published").count == 2 }
+    #expect(try await pair.directory(by: Fleet.laptop).prekeys.map(\.prekeyID) == published)
+    let job = try await pair.submit(runSeconds: 5)
+    try await pair.until { try await pair.state(job) == .succeeded }
+  } catch {
+    await pair.stop()
+    throw error
+  }
+  await pair.stop()
 }

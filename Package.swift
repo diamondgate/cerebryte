@@ -177,7 +177,7 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte-dev",
       dependencies: [
-        "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
+        "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ],
       swiftSettings: strict

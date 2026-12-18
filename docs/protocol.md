@@ -1,12 +1,12 @@
 # Protocol
 
-Status: designed. Implemented in `CerebryteProtocol`: the composite signature primitive (checked against the RFC 10073 test vectors), signed objects with freshness and replay checks, roster verification and catch-up, and roster checkpoints, by which nodes measure how current their roster is. The byte layout, verification order and rejection reasons are specified in [spec/signed-object.md](spec/signed-object.md), with JSON test vectors (including negative cases) in [`spec/vectors/`](../spec/vectors/); the roster body is specified in [spec/roster.md](spec/roster.md). The job objects are specified in [spec/job-spec.md](spec/job-spec.md). Sealed boxes and prekeys are implemented as a library, specified in [spec/sealed-box.md](spec/sealed-box.md), but nothing seals or opens them yet. Enrollment is implemented as a library in `CerebryteEnrollment`, specified in [spec/enrollment.md](spec/enrollment.md), but nothing enrolls a device with it yet. Sessions are not yet implemented.
+Status: designed. Implemented in `CerebryteProtocol`: the composite signature primitive (checked against the RFC 10073 test vectors), signed objects with freshness and replay checks, roster verification and catch-up, and roster checkpoints, by which nodes measure how current their roster is. The byte layout, verification order and rejection reasons are specified in [spec/signed-object.md](spec/signed-object.md), with JSON test vectors (including negative cases) in [`spec/vectors/`](../spec/vectors/); the roster body is specified in [spec/roster.md](spec/roster.md). The job objects are specified in [spec/job-spec.md](spec/job-spec.md). Sealed boxes and prekeys are specified in [spec/sealed-box.md](spec/sealed-box.md): every job payload is sealed by its submitter to the nodes that may run it, and opened only by them. Enrollment is implemented as a library in `CerebryteEnrollment`, specified in [spec/enrollment.md](spec/enrollment.md), but nothing enrolls a device with it yet. Sessions are not yet implemented.
 
 ## Encryption termination
 
 End-to-end encryption ends at the verifier that acts: a worker, the vault or the session proxy. The coordinator and any relay route ciphertext.
 
-The coordinator also reads a signed scheduling header: class, labels, resources, priority, retry safety, expiry and submitter. It never sees job bodies, parameters, leases or logs. It checks signed job specs and cancels as a courtesy; the workers and the vault that act on them always re-check. It also evaluates the signer's grants for claims, starts, heartbeats, results, cancels and status reads ([spec/grants.md](spec/grants.md)): scheduling-plane control only ([permissions.md](permissions.md#x-cerebryte-authz)).
+The coordinator also reads a signed scheduling header: class, labels, resources, priority, retry safety, expiry and submitter, and the recipient list of the sealed payload. It never sees job bodies, parameters, leases or logs. It checks signed job specs and cancels as a courtesy; the workers and the vault that act on them always re-check. It also evaluates the signer's grants for claims, starts, heartbeats, results, cancels and status reads ([spec/grants.md](spec/grants.md)): scheduling-plane control only ([permissions.md](permissions.md#x-cerebryte-authz)).
 
 Logs stay on the worker that ran the job and are served from there. The coordinator holds only signed log heads.
 
@@ -76,7 +76,7 @@ A mirrored or recombined signature therefore verifies, but it carries the same u
 
 ## Job objects and transport
 
-Job specs, cancels, claims, starts, heartbeats and results are signed objects ([spec/job-spec.md](spec/job-spec.md)), each sent as its exact bytes with media type `application/vnd.cerebryte.signed-object`. A job spec's body has two parts: `schedule`, which the coordinator reads to place the job, and `payload`, which it passes to the worker unread. Job specs and cancels are addressed to the audience `workers`, because the worker re-verifies them; the node's own objects are addressed to `coordinator`.
+Job specs, cancels, claims, starts, heartbeats and results are signed objects ([spec/job-spec.md](spec/job-spec.md)), each sent as its exact bytes with media type `application/vnd.cerebryte.signed-object`. A job spec's body has two parts: `schedule`, which the coordinator reads to place the job, and `payload`, a [sealed box](spec/sealed-box.md) it passes unread to the recipients named in the box, and offers to no other node. Job specs and cancels are addressed to the audience `workers`, because the worker re-verifies them; the node's own objects are addressed to `coordinator`.
 
 Workers pull work by long-polling: a claim waits up to 25 seconds for a job that fits. Server-sent events are not used.
 

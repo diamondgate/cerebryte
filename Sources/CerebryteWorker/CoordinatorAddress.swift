@@ -3,7 +3,7 @@ import Foundation
 
 /// Where the worker reaches the coordinator: plain HTTP to a loopback address literal on the worker's own host.
 /// Every request is a signed object, so the address carries no authority; keeping the coordinator on the same host
-/// keeps cleartext payloads and unauthenticated replies off the network until encrypted sessions exist.
+/// keeps scheduling headers and unauthenticated replies off the network until encrypted sessions exist.
 public struct CoordinatorAddress: Equatable, Sendable {
   /// The coordinator's own default address.
   public static let standard = "http://127.0.0.1:23732"

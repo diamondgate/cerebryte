@@ -20,10 +20,13 @@ private func job(
     infrastructureRetries: 0, cancelObject: nil, rosterVersion: 1)
 }
 
+/// Every job these tests make is sealed to the node.
+private let sealedToNode = Set((1...6).map { Data(repeating: UInt8($0), count: 32) })
+
 private let roomy = PlacementNode(
   labels: ["apple-silicon", "macos"],
   free: Resources(memoryBytes: 100, cpuMillis: 0, gpus: 1, macosVMSlots: 2),
-  excluded: [])
+  excluded: [], sealedTo: sealedToNode)
 private let unlimited = PlacementLimits(liveAttempts: [:], limited: [], liveAttemptLimit: 2)
 
 @Test(.timeLimit(.minutes(1))) func higherBandsGoFirstThenOlderSubmissionsThenLowerJobIDs() {
@@ -56,7 +59,7 @@ private let unlimited = PlacementLimits(liveAttempts: [:], limited: [], liveAtte
   #expect(place([job(1, vmSlots: 2)], on: roomy, limits: unlimited) != nil)
   let busy = PlacementNode(
     labels: roomy.labels, free: Resources(memoryBytes: 100, cpuMillis: 0, gpus: 0, macosVMSlots: 1),
-    excluded: [])
+    excluded: [], sealedTo: sealedToNode)
   #expect(place([job(1, gpus: 1)], on: busy, limits: unlimited) == nil)
   #expect(place([job(1, vmSlots: 2)], on: busy, limits: unlimited) == nil)
   // A job that does not fit does not block a smaller one behind it.
@@ -77,7 +80,14 @@ private let unlimited = PlacementLimits(liveAttempts: [:], limited: [], liveAtte
 
 @Test(.timeLimit(.minutes(1))) func aNodeThatRefusedAJobIsNotOfferedItAgain() {
   let refusing = PlacementNode(
-    labels: roomy.labels, free: roomy.free, excluded: [Data(repeating: 1, count: 32)])
+    labels: roomy.labels, free: roomy.free, excluded: [Data(repeating: 1, count: 32)], sealedTo: sealedToNode)
   #expect(place([job(1)], on: refusing, limits: unlimited) == nil)
   #expect(place([job(1), job(2)], on: refusing, limits: unlimited)?.id[0] == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) func aNodeIsOfferedOnlyJobsSealedToIt() {
+  let node = PlacementNode(
+    labels: roomy.labels, free: roomy.free, excluded: [], sealedTo: [Data(repeating: 2, count: 32)])
+  #expect(place([job(1)], on: node, limits: unlimited) == nil)
+  #expect(place([job(1, band: .interactive), job(2)], on: node, limits: unlimited)?.id[0] == 2)
 }

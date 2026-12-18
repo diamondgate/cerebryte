@@ -28,15 +28,32 @@ extension Fleet {
     }
   }
 
-  /// A job spec by `signer`, with the laptop's presence signature when `touched`.
+  /// A job spec by `signer`, with the laptop's presence signature when `touched`, its payload sealed to the
+  /// standing prekeys of `recipients`.
   func spec(
     by signer: String = Fleet.laptop, schedule: Schedule = diagnosticSchedule,
-    payload: JobPayload = JobPayload(task: diagnosticTask), touched: Bool = false, lifetime: Int64 = 3600,
-    issuedAt: Int64? = nil, audience: String? = nil, fleetID: UUID = Fleet.fleetID, rosterVersion: UInt64 = 1,
+    payload: JobPayload = JobPayload(task: diagnosticTask), sealedTo recipients: [String] = Fleet.nodes,
+    touched: Bool = false, lifetime: Int64 = 3600, issuedAt: Int64? = nil, audience: String? = nil,
+    fleetID: UUID = Fleet.fleetID, rosterVersion: UInt64 = 1,
+    uniqueID: UUID = SignedObjectHeader.newUniqueID()
+  ) throws -> Data {
+    try spec(
+      by: signer, schedule: schedule,
+      sealedPayload: sealed(
+        try encode(payload), to: recipients, by: signer, uniqueID: uniqueID, fleetID: fleetID),
+      touched: touched, lifetime: lifetime, issuedAt: issuedAt, audience: audience, fleetID: fleetID,
+      rosterVersion: rosterVersion, uniqueID: uniqueID)
+  }
+
+  /// A job spec carrying `sealedPayload` as is: a box, or anything a hostile submitter puts there.
+  func spec(
+    by signer: String = Fleet.laptop, schedule: Schedule = diagnosticSchedule, sealedPayload: Data,
+    touched: Bool = false, lifetime: Int64 = 3600, issuedAt: Int64? = nil, audience: String? = nil,
+    fleetID: UUID = Fleet.fleetID, rosterVersion: UInt64 = 1,
     uniqueID: UUID = SignedObjectHeader.newUniqueID()
   ) throws -> Data {
     try sign(
-      .jobSpec, body: encode(JobSpecBody(schedule: schedule, payload: try encode(payload))), by: signer,
+      .jobSpec, body: encode(JobSpecBody(schedule: schedule, payload: sealedPayload)), by: signer,
       issuedAt: issuedAt, lifetime: lifetime, audience: audience, uniqueID: uniqueID, fleetID: fleetID,
       rosterVersion: rosterVersion, presenceKey: touched ? laptopPresenceKey : nil)
   }
@@ -79,8 +96,23 @@ func jobID(of spec: Data) throws -> String { try SignedObject(parsing: spec).con
 
 extension WorkerVerifier {
   /// The checks for attempt `attempt` of `spec`, offered under its own job id.
-  func admit(_ spec: Data, attempt: Int64 = 1, history: JobHistory = .none) throws -> AdmittedJob {
-    try admit(jobID: try jobID(of: spec), attempt: attempt, spec: spec, history: history)
+  /// The node holds its standing prekeys unless `privateKey` says otherwise.
+  func admit(
+    _ spec: Data, attempt: Int64 = 1, history: JobHistory = .none,
+    privateKey: ((UUID) -> PrekeyPrivateKey?)? = nil
+  ) throws -> AdmittedJob {
+    let node = node
+    return try admit(
+      jobID: try jobID(of: spec), attempt: attempt, spec: spec, history: history,
+      privateKey: privateKey ?? { Fleet.standingKey($0, of: node) })
+  }
+
+  /// An offer's checks, by a node holding its standing prekeys.
+  func admit(jobID: String, attempt: Int64, spec: Data, history: JobHistory) throws -> AdmittedJob {
+    let node = node
+    return try admit(
+      jobID: jobID, attempt: attempt, spec: spec, history: history,
+      privateKey: { Fleet.standingKey($0, of: node) })
   }
 }
 

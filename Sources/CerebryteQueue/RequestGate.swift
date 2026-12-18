@@ -31,17 +31,19 @@ struct RequestGate: Sendable {
   let replayStore: any ReplayStore
 
   /// Every check of docs/spec/signed-object.md except recording the object against replay, then the
-  /// identity-kind gate and the strict body decode.
+  /// identity-kind gate and the strict body decode. The audience and the longest lifetime are the job objects'
+  /// unless given.
   func check<Body: Codable & Sendable>(
-    _ encoded: Data, as type: ObjectType, from kinds: Set<IdentityKind>, body: Body.Type
+    _ encoded: Data, as type: ObjectType, from kinds: Set<IdentityKind>, body: Body.Type,
+    audience: String? = nil, maximumLifetimes: [ObjectType: Int64] = JobObjects.maximumLifetimes
   ) throws(QueueRejection) -> CheckedRequest<Body> {
     guard let trust = roster.current else { throw .rosterUnavailable }
     let document = trust.roster.document
     let verifier = SignedObjectVerifier(
       policy: VerifierPolicy(
-        fleetID: document.fleetID, audiences: [JobObjects.audience(for: type)],
+        fleetID: document.fleetID, audiences: [audience ?? JobObjects.audience(for: type)],
         minimumSuite: SignatureSuite(rawValue: document.minimumSuite),
-        maximumLifetimes: JobObjects.maximumLifetimes),
+        maximumLifetimes: maximumLifetimes),
       clock: clock, replayStore: replayStore)
     let checked: CheckedObject?
     let object: SignedObject

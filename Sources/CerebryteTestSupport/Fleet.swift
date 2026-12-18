@@ -212,13 +212,16 @@ public struct Fleet: Sendable {
     jobClass: "build", resources: ResourceRequest(memoryBytes: 1 << 30), retrySafety: .idempotent,
     maxRuntimeSeconds: 600)
 
+  /// A job spec whose payload is sealed to the standing prekeys of `recipients`.
   public func jobSpec(
     by signer: String = Fleet.laptop, schedule: Schedule = Fleet.defaultSchedule,
-    payload: Data = Data("echo hello".utf8), lifetime: Int64 = 3600,
+    payload: Data = Data("echo hello".utf8), sealedTo recipients: [String] = Fleet.nodes,
+    lifetime: Int64 = 3600,
     uniqueID: UUID = SignedObjectHeader.newUniqueID()
   ) throws -> Data {
-    try sign(
-      .jobSpec, body: encode(JobSpecBody(schedule: schedule, payload: payload)), by: signer,
+    let sealed = try sealed(payload, to: recipients, by: signer, uniqueID: uniqueID)
+    return try sign(
+      .jobSpec, body: encode(JobSpecBody(schedule: schedule, payload: sealed)), by: signer,
       lifetime: lifetime,
       uniqueID: uniqueID)
   }
@@ -314,11 +317,15 @@ public struct Fleet: Sendable {
       Grant(permission: permission, scope: scope, condition: .none)
     }
     let own = GrantScope(own: true)
-    let submitter = [grant("jobs.submit"), grant("jobs.status.read", own), grant("jobs.cancel", own)]
+    let submitter = [
+      grant("jobs.submit"), grant("jobs.status.read", own), grant("jobs.cancel", own), grant("roster.read"),
+    ]
     return [
       RosterRole(
         name: "worker", builtin: true,
-        grants: [grant("node.jobs.run"), grant("node.heartbeat"), grant("node.results.report")]),
+        grants: [
+          grant("node.jobs.run"), grant("node.heartbeat"), grant("node.results.report"), grant("roster.read"),
+        ]),
       RosterRole(name: "operator-submit", builtin: true, grants: submitter),
       RosterRole(name: "agent", builtin: true, grants: submitter),
       RosterRole(name: "client", builtin: true, grants: submitter),

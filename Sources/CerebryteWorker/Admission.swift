@@ -94,15 +94,17 @@ extension WorkerEngine {
   func check(_ offer: Offer) async throws -> OfferCheck {
     guard let verifier = currentVerifier else { return .recover(.fetchRoster) }
     let history = try environment.database.withConnection { try $0.history(of: offer.jobID) }
-    return await Self.verify(offer, with: verifier, history: history)
+    return await Self.verify(offer, with: verifier, history: history, prekeys: prekeys.mapValues(\.key))
   }
 
   private nonisolated static func verify(
-    _ offer: Offer, with verifier: WorkerVerifier, history: JobHistory
+    _ offer: Offer, with verifier: WorkerVerifier, history: JobHistory, prekeys: [UUID: PrekeyPrivateKey]
   ) async -> OfferCheck {
     do {
       return .admitted(
-        try verifier.admit(jobID: offer.jobID, attempt: offer.attempt, spec: offer.jobSpec, history: history))
+        try verifier.admit(
+          jobID: offer.jobID, attempt: offer.attempt, spec: offer.jobSpec, history: history,
+          privateKey: { prekeys[$0] }))
     } catch {
       if let recovery = error.recovery { return .recover(recovery) }
       return .refused(reason: error.reason, detail: error.detail)
@@ -194,6 +196,10 @@ extension WorkerEngine {
     }
     guard queued else { return duplicate(offer) }
     scheduleDelivery()
+    // An honest submitter never causes it: the box was corrupted or tampered with.
+    if reason == SealedBoxRejection.unsealFailed.rawValue {
+      environment.alerts(.payloadUnsealFailed(jobID: offer.jobID, attempt: offer.attempt))
+    }
     environment.logger.info(
       "offer_refused",
       metadata: [
@@ -267,7 +273,7 @@ extension WorkerEngine {
             "job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "reason": "\(problem.reason)",
           ])
         return .dropped(problem.reason)
-      case .unreachable, .heartbeat, .offer, .noOffer:
+      case .unreachable, .heartbeat, .offer, .noOffer, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }

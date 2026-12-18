@@ -50,6 +50,28 @@ private struct WorkerFleet {
     return signed
   }
 
+  /// A directory answer carrying a prekey of `node` signed with the node's key, and the private prekey that opens
+  /// what is sealed to it.
+  func directoryReply(
+    node: String = Fleet.mac, signingKey: SoftwareCompositeSigningKey? = nil, rosterVersion: UInt64 = 2
+  ) throws -> (reply: Data, key: PrekeyPrivateKey, prekeyID: UUID) {
+    let key = try Fleet.prekeyKey(for: node)
+    let fleetID = try FleetTrustFile.load(from: worker.path).fleetID
+    let header = SignedObjectHeader(
+      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .prekey, fleetID: fleetID,
+      uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: Fleet.start,
+      expiresAt: Fleet.start + PrekeyVerifier.maximumLifetime, epoch: 1, rosterVersion: rosterVersion,
+      signer: .rosterKey(node), audience: RosterVerifier.audience)
+    let prekey = try SignedObject.sign(
+      header: header, body: try JSONEncoder().encode(PrekeyBody(publicKey: key.publicKeyRepresentation)),
+      signers: [.identity(.rosterKey(node), signingKey ?? nodeKey)]
+    ).encoded
+    let reply = try JSONSerialization.data(withJSONObject: [
+      "rosters": [String](), "roster_version": rosterVersion, "prekeys": [prekey.base64EncodedString()],
+    ])
+    return (reply, key, header.uniqueID)
+  }
+
   /// The signed rosters from version 1, verified as the worker verifies them, under its own trust file.
   func verifiedChain(through version: UInt64) throws -> VerifiedRoster {
     let verifier = try FleetTrustFile.load(from: worker.path).rosterVerifier(
@@ -98,22 +120,28 @@ private struct WorkerFleet {
   #expect(document.roles.filter(\.builtin).map(\.name).sorted() == ["operator-submit", "worker"])
 }
 
-/// A job signed by the development submitter is admitted by the new node under the new roster, and the
-/// submitter's cancel of it verifies; jobs of any other class are outside its grant.
+/// A job signed by the development submitter, its payload sealed to the node from a directory answer, is admitted
+/// by the new node under the new roster, and the submitter's cancel of it verifies; jobs of any other class are
+/// outside its grant.
 @Test(.timeLimit(.minutes(1))) func theDevelopmentSubmittersJobsAndCancelsVerifyAtTheWorker() throws {
   let fleet = try WorkerFleet()
   _ = try fleet.addNode()
   _ = try fleet.sign(version: 2)
   let roster = try fleet.verifiedChain(through: 2)
+  let directory = try fleet.directoryReply()
   let job = try DevelopmentFleet.signJob(
     fleetDirectory: fleet.fleetDirectory,
     job: DevelopmentFleet.DiagnosticJob(
       runSeconds: 7, exitCode: 3, maxRuntimeSeconds: 30, memoryBytes: gib, retrySafety: .sideEffects),
-    at: Fleet.start)
+    directory: directory.reply, at: Fleet.start)
+  #expect(job.recipients == [Fleet.mac])
+  #expect(job.leftOut.isEmpty && job.refused.isEmpty)
   let verifier = WorkerVerifier(
     roster: roster, highestEpochSeen: 1, node: Fleet.mac, clock: fleet.clock,
     replayStore: InMemoryReplayStore())
-  let admitted = try verifier.admit(jobID: job.jobID, attempt: 1, spec: job.signed, history: .none)
+  let admitted = try verifier.admit(
+    jobID: job.jobID, attempt: 1, spec: job.signed, history: .none,
+    privateKey: { $0 == directory.prekeyID ? directory.key : nil })
   #expect(admitted.submitter == DevelopmentFleet.submitterID)
   #expect(admitted.schedule.jobClass == DiagnosticTask.jobClass)
   #expect(admitted.schedule.retrySafety == .sideEffects)
@@ -151,7 +179,9 @@ private struct WorkerFleet {
     DevelopmentFleet.DiagnosticJob(runSeconds: 5, exitCode: 0, memoryBytes: 0),
   ] {
     #expect(throws: (any Error).self) {
-      try DevelopmentFleet.signJob(fleetDirectory: fleet.fleetDirectory, job: job, at: Fleet.start)
+      try DevelopmentFleet.signJob(
+        fleetDirectory: fleet.fleetDirectory, job: job, directory: try fleet.directoryReply().reply,
+        at: Fleet.start)
     }
   }
   for jobID in ["", String(repeating: "A", count: 64), String(repeating: "a", count: 63)] {
@@ -170,19 +200,25 @@ private struct WorkerFleet {
   let jobID = String(repeating: "a", count: 64)
   // The roster that adds the submitter is not signed yet.
   #expect(throws: DevelopmentFleetError.submitterNotListed(rosterVersion: 1)) {
-    try DevelopmentFleet.signJob(fleetDirectory: fleet.fleetDirectory, job: job, at: Fleet.start)
+    try DevelopmentFleet.signJob(
+      fleetDirectory: fleet.fleetDirectory, job: job, directory: try fleet.directoryReply().reply,
+      at: Fleet.start)
   }
   #expect(throws: DevelopmentFleetError.submitterNotListed(rosterVersion: 1)) {
     try DevelopmentFleet.signCancel(fleetDirectory: fleet.fleetDirectory, jobID: jobID, at: Fleet.start)
   }
   _ = try fleet.sign(version: 2)
-  _ = try DevelopmentFleet.signJob(fleetDirectory: fleet.fleetDirectory, job: job, at: Fleet.start)
+  _ = try DevelopmentFleet.signJob(
+    fleetDirectory: fleet.fleetDirectory, job: job, directory: try fleet.directoryReply().reply,
+    at: Fleet.start)
   // A key file the roster does not list for the submitter.
   let keyPath = fleet.file(DevelopmentFleet.submitterKeyFileName)
   #expect(unlink(keyPath) == 0)
   _ = try DevelopmentFleet.submitterKeyFile.create(at: keyPath)
   #expect(throws: DevelopmentFleetError.submitterKeyNotListed(rosterVersion: 2)) {
-    try DevelopmentFleet.signJob(fleetDirectory: fleet.fleetDirectory, job: job, at: Fleet.start)
+    try DevelopmentFleet.signJob(
+      fleetDirectory: fleet.fleetDirectory, job: job, directory: try fleet.directoryReply().reply,
+      at: Fleet.start)
   }
   #expect(throws: DevelopmentFleetError.submitterKeyNotListed(rosterVersion: 2)) {
     try DevelopmentFleet.signCancel(fleetDirectory: fleet.fleetDirectory, jobID: jobID, at: Fleet.start)
@@ -272,4 +308,241 @@ func anAddNodeThatFailsLateLeavesNothingBehind() throws {
   // Run again once the directory is writable, it succeeds.
   try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: worker)
   #expect(try fleet.addNode(into: worker).document == fleet.file("roster-2.json"))
+}
+
+/// A job is sealed only to prekeys that pass their checks against the fleet's own signed rosters: with none left,
+/// nothing is signed, and nothing ever goes in cleartext. Prekeys left out are reported.
+@Test(.timeLimit(.minutes(1))) func aJobIsSealedOnlyToPrekeysTheRostersVouchFor() throws {
+  let fleet = try WorkerFleet()
+  _ = try fleet.addNode()
+  _ = try fleet.sign(version: 2)
+  let job = DevelopmentFleet.DiagnosticJob(runSeconds: 5, exitCode: 0)
+  // Signed by a key the roster does not list for the node, as a hostile coordinator might serve.
+  let forged = try fleet.directoryReply(signingKey: try SoftwareCompositeSigningKey())
+  #expect(throws: DevelopmentFleetError.notSealed(.noRecipients)) {
+    try DevelopmentFleet.signJob(
+      fleetDirectory: fleet.fleetDirectory, job: job, directory: forged.reply, at: Fleet.start)
+  }
+  let empty = Data(#"{"rosters": [], "roster_version": 2, "prekeys": []}"#.utf8)
+  #expect(throws: DevelopmentFleetError.notSealed(.noRecipients)) {
+    try DevelopmentFleet.signJob(
+      fleetDirectory: fleet.fleetDirectory, job: job, directory: empty, at: Fleet.start)
+  }
+  #expect(throws: DevelopmentFleetError.malformedDirectoryReply) {
+    try DevelopmentFleet.signJob(
+      fleetDirectory: fleet.fleetDirectory, job: job, directory: Data("[]".utf8), at: Fleet.start)
+  }
+  #expect(try fleet.contents.filter { $0.hasPrefix("job") }.isEmpty)
+  // A second node holds no prekey yet: it is left out. The forged prekey of the first is reported.
+  let otherWorker = try TemporaryDirectory()
+  _ = try fleet.addNode(
+    Fleet.otherMac, publicKey: try SoftwareCompositeSigningKey().publicKey.rawRepresentation,
+    into: otherWorker.path)
+  _ = try fleet.sign(version: 3)
+  let genuine = try fleet.directoryReply(rosterVersion: 3)
+  let both = try JSONSerialization.data(withJSONObject: [
+    "rosters": [String](), "roster_version": 3,
+    "prekeys": try [genuine.reply, forged.reply].flatMap(prekeys(in:)),
+  ])
+  let sealed = try DevelopmentFleet.signJob(
+    fleetDirectory: fleet.fleetDirectory, job: job, directory: both, at: Fleet.start)
+  #expect(sealed.recipients == [Fleet.mac])
+  #expect(sealed.leftOut == [RecipientSelection.LeftOut(node: Fleet.otherMac, reason: .noValidPrekey)])
+  #expect(sealed.refused == [DirectoryPrekeys.Refused(node: Fleet.mac, reason: "invalid_signature")])
+}
+
+private func prekeys(in reply: Data) throws -> [String] {
+  try #require(try JSONSerialization.jsonObject(with: reply) as? [String: Any])["prekeys"] as? [String] ?? []
+}
+
+/// A directory request is signed by the submitter for the coordinator, valid 60 s, with an empty body.
+@Test(.timeLimit(.minutes(1))) func aDirectoryRequestIsSignedByTheSubmitter() throws {
+  let fleet = try WorkerFleet()
+  _ = try fleet.addNode()
+  _ = try fleet.sign(version: 2)
+  let request = try SignedObject(
+    parsing: try DevelopmentFleet.signDirectoryRequest(fleetDirectory: fleet.fleetDirectory, at: Fleet.start))
+  #expect(request.header.objectType == .directoryRequest)
+  #expect(request.header.signer == .rosterKey(DevelopmentFleet.submitterID))
+  #expect(request.header.audience == "coordinator")
+  #expect(request.header.expiresAt - request.header.issuedAt == 60)
+  #expect(request.header.rosterVersion == 2)
+  #expect(request.body == Data("{}".utf8))
+}
+
+/// `--send` reaches a coordinator on this machine only.
+/// Only a loopback address literal, as the worker takes: a name such as `localhost` could resolve anywhere.
+@Test(.timeLimit(.minutes(1))) func onlyALoopbackCoordinatorIsSentTo() throws {
+  for (address, url) in [
+    ("http://127.0.0.1:8080", "http://127.0.0.1:8080"), ("http://[::1]:8080", "http://[::1]:8080"),
+    ("http://127.0.0.1:1/", "http://127.0.0.1:1"),
+  ] {
+    #expect(try LoopbackCoordinator(address).url.absoluteString == url)
+  }
+  for address in [
+    "https://127.0.0.1:8080", "http://10.0.0.2:8080", "http://example.com", "http://user@127.0.0.1:8080",
+    "http://127.0.0.1:8080/api", "http://127.0.0.1:8080?x=1", "127.0.0.1:8080", "", "http://localhost:9000",
+    "http://127.1:8080", "http://[::ffff:127.0.0.1]:8080",
+  ] {
+    #expect(throws: DevelopmentFleetError.coordinatorNotLoopback(address)) {
+      try LoopbackCoordinator(address)
+    }
+  }
+}
+
+/// The session keeps nothing between requests and goes through no proxy, as the worker's does.
+@Test(.timeLimit(.minutes(1))) func aSendKeepsNothingAndGoesThroughNoProxy() throws {
+  let base = URLSessionConfiguration.ephemeral
+  base.connectionProxyDictionary = [kCFNetworkProxiesHTTPEnable: 1, kCFNetworkProxiesHTTPProxy: "192.0.2.1"]
+  let configuration = LoopbackCoordinator.hardened(base)
+  #expect(configuration.connectionProxyDictionary?.isEmpty == true)
+  #expect(configuration.httpCookieStorage == nil && !configuration.httpShouldSetCookies)
+  #expect(configuration.urlCache == nil && configuration.urlCredentialStorage == nil)
+  #expect(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
+}
+
+/// An answer larger than any a coordinator sends is refused rather than read without bound, from the coordinator
+/// and from a file alike.
+@Test(.timeLimit(.minutes(1))) func anOversizedAnswerIsRefused() async throws {
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [OversizedReply.self]
+  let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
+  await #expect(throws: DevelopmentFleetError.answerTooLarge("http://127.0.0.1:9/directory")) {
+    _ = try await coordinator.send(Data(), to: "/directory")
+  }
+  let directory = try TemporaryDirectory()
+  let path = "\(directory.path)/directory.json"
+  try Data(count: LoopbackCoordinator.answerLimit + 1).write(to: URL(fileURLWithPath: path))
+  #expect(throws: DevelopmentFleetError.answerTooLarge(path)) { try DevelopmentFleet.readAnswer(at: path) }
+  try Data(count: 3).write(to: URL(fileURLWithPath: path))
+  #expect(try DevelopmentFleet.readAnswer(at: path) == Data(count: 3))
+}
+
+/// Answers every request with a body one byte over the limit.
+private final class OversizedReply: URLProtocol, @unchecked Sendable {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    guard let url = request.url,
+      let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])
+    else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+      return
+    }
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(count: LoopbackCoordinator.answerLimit + 1))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
+
+/// An answer is read as it arrives, in pieces: one of exactly the limit is read whole, and one byte more is refused.
+@Test(.timeLimit(.minutes(1))) func anAnswerIsReadInPiecesUpToTheLimit() async throws {
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [ChunkedReply.self]
+  let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
+  let answer = try await coordinator.send(Data(), to: "/at-limit")
+  #expect(answer.status == 200)
+  #expect(answer.body == ChunkedReply.body(count: LoopbackCoordinator.answerLimit))
+  await #expect(throws: DevelopmentFleetError.answerTooLarge("http://127.0.0.1:9/over-limit")) {
+    _ = try await coordinator.send(Data(), to: "/over-limit")
+  }
+}
+
+/// Answers with a body of the limit, or one byte over it for `/over-limit`, in four pieces.
+private final class ChunkedReply: URLProtocol, @unchecked Sendable {
+  static func body(count: Int) -> Data { Data((0..<count).map { UInt8($0 % 251) }) }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    guard let url = request.url,
+      let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])
+    else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+      return
+    }
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    let body = Self.body(count: LoopbackCoordinator.answerLimit + (url.path == "/over-limit" ? 1 : 0))
+    let piece = body.count / 4 + 1
+    for start in stride(from: 0, to: body.count, by: piece) {
+      client?.urlProtocol(self, didLoad: body.subdata(in: start..<min(start + piece, body.count)))
+    }
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
+
+/// A redirect is answered as it came, never followed: it could lead off this machine.
+@Test(.timeLimit(.minutes(1))) func aSendFollowsNoRedirect() async throws {
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [RedirectingReply.self]
+  let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
+  let answer = try await coordinator.send(Data(), to: "/directory")
+  #expect(answer.status == 307)
+  #expect(answer.body != Data("followed".utf8))
+}
+
+/// Redirects `/directory` to `/elsewhere`, which answers `followed`.
+private final class RedirectingReply: URLProtocol, @unchecked Sendable {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    guard let url = request.url,
+      let elsewhere = URL(string: "http://127.0.0.1:9/elsewhere"),
+      let redirect = HTTPURLResponse(
+        url: url, statusCode: 307, httpVersion: "HTTP/1.1",
+        headerFields: ["Location": elsewhere.absoluteString]),
+      let followed = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])
+    else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+      return
+    }
+    if url.path == "/directory" {
+      client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: elsewhere), redirectResponse: redirect)
+    } else {
+      client?.urlProtocol(self, didReceive: followed, cacheStoragePolicy: .notAllowed)
+      client?.urlProtocol(self, didLoad: Data("followed".utf8))
+    }
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
+
+/// `--send` takes a loopback coordinator, and a directory request sent needs somewhere to keep the answer.
+@Test(.timeLimit(.minutes(1))) func sendingIsCheckedBeforeAnythingIsSigned() throws {
+  let request = ["--dir", "/fleet", "--output", "/request.cbo"]
+  _ = try DirectoryCommand.Request.parse(request)
+  _ = try DirectoryCommand.Request.parse(request + ["--send", "--reply", "/directory.json"])
+  for invalid in [
+    ["--send"], ["--reply", "/directory.json"],
+    ["--send", "--reply", "/directory.json", "--coordinator", "http://192.0.2.1:8080"],
+  ] {
+    #expect(throws: (any Error).self) { try DirectoryCommand.Request.parse(request + invalid) }
+  }
+  let sign = ["--dir", "/fleet", "--directory", "/directory.json", "--output", "/job.cbo"]
+  _ = try JobCommand.Sign.parse(sign + ["--send", "--coordinator", "http://[::1]:8080"])
+  #expect(throws: (any Error).self) {
+    try JobCommand.Sign.parse(sign + ["--send", "--coordinator", "https://127.0.0.1:8080"])
+  }
+  #expect(throws: (any Error).self) {
+    try JobCommand.Sign.parse(["--dir", "/fleet", "--output", "/job.cbo"])
+  }
+}
+
+/// Without `--coordinator`, `--send` reaches a coordinator started with its defaults.
+@Test(.timeLimit(.minutes(1))) func sendingDefaultsToTheCoordinatorsOwnAddress() throws {
+  let sign = try JobCommand.Sign.parse([
+    "--dir", "/fleet", "--directory", "/directory.json", "--output", "/job.cbo", "--send",
+  ])
+  #expect(sign.sending.coordinator == "http://127.0.0.1:23732")
 }

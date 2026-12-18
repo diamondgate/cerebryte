@@ -15,6 +15,7 @@ struct Harness {
   let roster: RosterHolder
   let sleeper = ManualSleepClock()
   let alerts = AlertLog()
+  let notices = NoticeLog()
   let queue: JobQueue
 
   /// - Parameter published: whether the fleet's genesis roster is held, as if loaded; otherwise none is, as
@@ -28,7 +29,7 @@ struct Harness {
     self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
     queue = JobQueue(
       database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, policy: policy,
-      alerts: alerts.record)
+      alerts: alerts.record, notices: notices.record)
   }
 
   var clock: ManualClock { fleet.clock }
@@ -132,14 +133,27 @@ extension JobRecord {
 final class AlertLog: Sendable {
   private let raised = Mutex<[QueueAlert]>([])
 
-  /// Every alert but roster staleness, which a harness's first sweep raises unless a checkpoint was published.
+  /// Every alert but roster staleness, which a harness's first sweep raises unless a checkpoint was published, and
+  /// nodes without a prekey, which its sweeps raise for every node that heartbeats and published none.
   var all: [QueueAlert] {
     everything.filter {
-      if case .rosterStale = $0 { false } else { true }
+      switch $0 {
+      case .rosterStale, .nodeWithoutPrekey: false
+      default: true
+      }
     }
   }
 
   var everything: [QueueAlert] { raised.withLock { $0 } }
 
   @Sendable func record(_ alert: QueueAlert) { raised.withLock { $0.append(alert) } }
+}
+
+/// The notices a queue gave, in order.
+final class NoticeLog: Sendable {
+  private let given = Mutex<[QueueNotice]>([])
+
+  var all: [QueueNotice] { given.withLock { $0 } }
+
+  @Sendable func record(_ notice: QueueNotice) { given.withLock { $0.append(notice) } }
 }

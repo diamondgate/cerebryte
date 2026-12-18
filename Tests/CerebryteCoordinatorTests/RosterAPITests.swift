@@ -121,7 +121,9 @@ private struct RosterCarrier: Decodable {
   let roster_checkpoint: Data?
 }
 
-@Test(.timeLimit(.minutes(1))) func heartbeatsCarryRostersAndASuspendedNodeLearnsWhy() async throws {
+/// A heartbeat's reply carries the rosters; a suspended node's refusal carries its reason alone.
+@Test(.timeLimit(.minutes(1))) func heartbeatsCarryRostersAndASuspendedNodeIsToldOnlyTheReason() async throws
+{
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
   let suspending = try fleet.successor(of: fleet.roster) { document in
@@ -154,9 +156,7 @@ private struct RosterCarrier: Decodable {
     #expect(refused.status == .forbidden)
     let refusal = try refused.json(RosterCarrier.self)
     #expect(refusal.reason == "signer_not_active")
-    #expect(refusal.rosters == [suspending.encoded])
-    #expect(refusal.roster_version == 2)
-    #expect(refusal.roster_checkpoint == nil)
+    #expect(refusal.rosters == nil && refusal.roster_version == nil && refusal.roster_checkpoint == nil)
   }
 }
 

@@ -17,16 +17,18 @@ import Testing
     schema == [
       "index attempts_by_node", "index attempts_one_live_per_job",
       "index development_key_acceptances_by_time",
-      "index jobs_by_state",
+      "index job_recipients_by_node", "index jobs_by_state",
       "index jobs_by_submission",
       "index jobs_by_submitter", "index replay_entries_by_retain_until",
-      "table attempts", "table development_key_acceptances", "table job_events", "table job_refusals",
-      "table jobs", "table node_events", "table nodes", "table replay_entries", "table roster_checkpoint",
+      "table attempts", "table development_key_acceptances", "table job_events", "table job_recipients",
+      "table job_refusals", "table jobs", "table node_events", "table node_prekeys", "table nodes",
+      "table replay_entries", "table roster_checkpoint",
       "table rosters", "table scheduling_policy_events", "table scheduling_tunings",
       "table schema_migrations",
       "trigger attempts_ended_are_final", "trigger development_key_acceptances_kept_14_days",
       "trigger development_key_acceptances_no_update", "trigger job_events_no_delete",
-      "trigger job_events_no_update", "trigger jobs_terminal_states_are_final",
+      "trigger job_events_no_update", "trigger job_recipients_no_update",
+      "trigger jobs_terminal_states_are_final",
       "trigger node_events_no_delete",
       "trigger node_events_no_update", "trigger rosters_chain", "trigger rosters_no_delete",
       "trigger rosters_no_update", "trigger scheduling_policy_events_no_delete",
@@ -48,6 +50,7 @@ import Testing
       "1 98ae11560d26dcf42cc4b51b41ba505f29b496f1545a45188c79a7c4b8e37387",
       "2 8eb59fdf4630b7405887e92f952c7d810f44eedfbafe79e96f572a5d130c7e08",
       "3 c9e1d4318eccd38daff1577580cc1d9f32ae6d30240ef0121e5d0a5ca6a698fb",
+      "4 e584f497d6d0f6434c8f4521244e75a8484a9a2ff05121bb122b97f4e9405d27",
     ])
 }
 
@@ -149,10 +152,10 @@ private let fourteenDays: Int64 = 14 * 86_400
       try connection.execute(
         """
         DROP TABLE scheduling_policy_events; DROP TABLE scheduling_tunings;
-        DROP TABLE roster_checkpoint; DROP TABLE rosters
+        DROP TABLE roster_checkpoint; DROP TABLE rosters; DROP TABLE job_recipients; DROP TABLE node_prekeys
         """)
       try connection.run(
-        "DELETE FROM schema_migrations WHERE (component = 'queue' AND version = 3) OR component = 'roster'")
+        "DELETE FROM schema_migrations WHERE (component = 'queue' AND version >= 3) OR component = 'roster'")
     }
   }
   // The reconstruction is exactly what that release creates.
@@ -177,17 +180,17 @@ private let fourteenDays: Int64 = 14 * 86_400
     if reopening == 0 {
       #expect(try await queue.job(running.jobID, for: Fleet.laptop) == running)
       #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
-      // The queue carries on: the running attempt reports, and the queued job is offered.
+      // The queue carries on: the running attempt reports. The queued job names no recipients, as no job of that
+      // release did, so it is never offered and waits until its spec expires.
       let reported = try await queue.report(
         try fleet.result(running.jobID, attempt: 1, outcome: .succeeded), jobID: running.jobID, attempt: 1)
       #expect(reported.state == .succeeded)
-      guard case .offer(let offer) = try await queue.claim(try fleet.claim()) else {
-        throw HarnessError.noOffer
+      if case .offer = try await queue.claim(try fleet.claim()) {
+        Issue.record("a job without recipients was offered")
       }
-      #expect(offer.jobID == queued.jobID)
     } else {
       #expect(try await queue.job(running.jobID, for: Fleet.laptop).state == .succeeded)
-      #expect(try await queue.job(queued.jobID, for: Fleet.laptop).state == .assigned)
+      #expect(try await queue.job(queued.jobID, for: Fleet.laptop).state == .queued)
     }
   }
   #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
@@ -205,23 +208,21 @@ private func schema(of database: Database) throws -> [String] {
   }
 }
 
-/// A third-release coordinator database gains the roster tables, after a snapshot, with its queue untouched;
-/// the queue carries on, and the first roster published is stored.
+/// A third-release coordinator database gains the roster tables and every later queue table, after a snapshot,
+/// with its queue untouched; the queue carries on, and the first roster published is stored.
 @Test(.timeLimit(.minutes(1))) func theRosterMigrationAppliesToAnExistingCoordinatorDatabase() async throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
   let thirdRelease = DatabaseKind(
     name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
-    migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations)
+    migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations.prefix(3))
   let queued: JobRecord
   do {
     let database = try StateDatabase.open(thirdRelease, in: directory.path, at: Fleet.start)
     let queue = JobQueue(
       database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
-    guard case .created(let job) = try await queue.submit(try fleet.jobSpec()) else {
-      throw HarnessError.notCreated
-    }
-    queued = job
+    let jobID = try queueAsBeforeSealing(try fleet.jobSpec(), in: database, at: Fleet.start)
+    queued = try await queue.job(jobID, for: Fleet.laptop)
   }
   let before = try schema(of: StateDatabase.open(thirdRelease, in: directory.path, at: Fleet.start + 5))
   let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
@@ -231,9 +232,11 @@ private func schema(of database: Database) throws -> [String] {
   #expect(
     after.filter { !before.contains($0) }.map { $0.split(separator: " ").prefix(2).joined(separator: " ") }
       == [
-        "index sqlite_autoindex_rosters_1", "table roster_checkpoint", "table rosters",
-        "trigger rosters_chain",
-        "trigger rosters_no_delete", "trigger rosters_no_update", "roster 1",
+        "index job_recipients_by_node", "index sqlite_autoindex_node_prekeys_1",
+        "index sqlite_autoindex_rosters_1", "table job_recipients",
+        "table node_prekeys", "table roster_checkpoint", "table rosters", "trigger job_recipients_no_update",
+        "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_update", "queue 4",
+        "roster 1",
       ])
   let queue = JobQueue(
     database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())

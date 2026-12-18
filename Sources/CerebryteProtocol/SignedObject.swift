@@ -53,6 +53,9 @@ public struct ObjectType: Hashable, Sendable {
   public static let schedulingTuning = ObjectType(unchecked: "scheduling-tuning")
   /// A node's public key for sealed boxes (docs/spec/sealed-box.md, "Prekeys").
   public static let prekey = ObjectType(unchecked: "prekey")
+  /// Asks the coordinator for the rosters and the nodes' prekeys a submitter seals with
+  /// (docs/spec/job-queue.md, "The directory").
+  public static let directoryRequest = ObjectType(unchecked: "directory-request")
 
   /// Composite signature context for this type under a protocol major version (docs/spec/signed-object.md).
   /// The `object/` namespace leaves room for other kinds of signature later.

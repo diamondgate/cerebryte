@@ -130,6 +130,16 @@ public enum QueueAlert: Equatable, Sendable {
   /// checkpoint naming it within `boundSeconds`. `ageSeconds` is nil when none names it at all. Raised once
   /// per crossing.
   case rosterStale(ageSeconds: Int64?, boundSeconds: Int64)
+  /// An alive node that may run jobs has held no valid prekey for `missingSeconds`, at least two heartbeat
+  /// intervals: no job can be sealed to it. Raised once until it holds one again.
+  case nodeWithoutPrekey(node: String, missingSeconds: Int64)
+  /// A queued job none of whose recipients could be offered it under the current roster: each is inactive, not in
+  /// the roster, without the grant or the labels, too small, or excluded from the job. It waits, since a roster can
+  /// change, until its spec expires. Raised once per job; `jobID` is lowercase hex.
+  case jobWithoutRecipient(jobID: String)
+  /// A sealing check failed, after the work it follows, which went on. Tried again at the next sweep, and raised
+  /// once until it next succeeds; `reason` is the queue's.
+  case sealingCheckFailed(check: SealingCheck, reason: String)
 }
 
 /// The coordinator's current roster and how current it is.
@@ -232,6 +242,9 @@ public struct HeartbeatReply: Equatable, Sendable {
   /// The longest `wait_seconds` a claim may ask for now; it can change with the tuning.
   public let maximumClaimWait: Int64
   public let roster: RosterDelivery
+  /// The prekey the coordinator holds for the node, when it holds a valid one: a node that holds another
+  /// publishes its own again.
+  public let prekeyID: UUID?
 }
 
 /// What a heartbeat reply carries for the node's roster (docs/spec/job-queue.md, "Heartbeat").

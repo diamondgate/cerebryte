@@ -5,19 +5,46 @@ import CerebryteProtocol
 import Foundation
 
 @main
-struct DevCommand: ParsableCommand {
+struct DevCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "cerebryte-dev",
     abstract:
       "Insecure development tooling: sign rosters and checkpoints with the development key, add worker nodes, "
-      + "and sign diagnostic jobs and their cancels as a development submitter.",
+      + "read the prekey directory, and sign sealed diagnostic jobs and their cancels as a development submitter.",
     discussion: """
       Everything this signs is accepted only by a node whose fleet-trust.json is in development mode. It \
-      writes files; publish them with curl. Never part of a release.
+      writes files; publish them with curl, or with --send where offered, to a loopback coordinator only. Never \
+      part of a release.
       """,
     version: CerebryteVersion.current,
-    subcommands: [FleetCommand.self, RosterCommand.self, CheckpointCommand.self, JobCommand.self]
+    subcommands: [
+      FleetCommand.self, RosterCommand.self, CheckpointCommand.self, DirectoryCommand.self, JobCommand.self,
+    ]
   )
+}
+
+/// Sends what a command wrote to a coordinator on this machine.
+struct SendOptions: ParsableArguments {
+  @Flag(help: "Also send it to the coordinator at --coordinator, and print the answer.")
+  var send = false
+
+  @Option(
+    help:
+      "The coordinator to send to: a loopback address literal, such as http://127.0.0.1 or http://[::1], with its port."
+  )
+  var coordinator = "http://127.0.0.1:23732"
+
+  func validate() throws {
+    guard send else { return }
+    do {
+      _ = try LoopbackCoordinator(coordinator)
+    } catch {
+      throw ValidationError("\(error)")
+    }
+  }
+
+  /// The coordinator, when sending.
+  func target() throws -> LoopbackCoordinator? { send ? try LoopbackCoordinator(coordinator) : nil }
 }
 
 /// The development fleet's directory: its development key and the files it signs.
@@ -182,17 +209,73 @@ struct CheckpointCommand: ParsableCommand {
   }
 }
 
-struct JobCommand: ParsableCommand {
+struct DirectoryCommand: ParsableCommand {
   static let configuration = CommandConfiguration(
-    commandName: "job", abstract: "Sign diagnostic jobs and their cancels as the development submitter.",
-    subcommands: [Sign.self, Cancel.self])
+    commandName: "directory", abstract: "Read the prekey directory as the development submitter.",
+    subcommands: [Request.self])
 
-  struct Sign: ParsableCommand {
+  struct Request: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-      abstract: "Sign a cerebryte.diagnostic job spec under the newest signed roster.",
-      discussion: "Submit it with POST /jobs; the job id printed is the one to cancel.")
+      abstract: "Sign a directory request under the newest signed roster.",
+      discussion: """
+        Send it with POST /directory, or with --send, and save the answer for `job sign --directory`. A request \
+        is valid for \(DevelopmentFleet.directoryRequestLifetime) s and is accepted once.
+        """)
 
     @OptionGroup var fleet: FleetDirectoryOption
+
+    @Option(help: "Where to write the signed request. Never replaced.")
+    var output: String
+
+    @Option(help: "Where to write the coordinator's answer, with --send. Never replaced.")
+    var reply: String?
+
+    @OptionGroup var sending: SendOptions
+
+    func validate() throws {
+      guard sending.send == (reply != nil) else {
+        throw ValidationError("--reply is where --send writes the answer: give both or neither.")
+      }
+    }
+
+    func run() async throws {
+      let request = try DevelopmentFleet.signDirectoryRequest(
+        fleetDirectory: fleet.dir, at: wholeSeconds(SystemWallClock().now()))
+      try DevelopmentFleet.writeNew(request, to: output)
+      print("Directory request: \(output) (valid \(DevelopmentFleet.directoryRequestLifetime) s)")
+      guard let coordinator = try sending.target(), let reply else { return }
+      let answer = try await coordinator.send(request, to: "/directory")
+      print("Sent to \(coordinator.url.absoluteString)/directory: \(answer.status)")
+      guard answer.status == 200 else {
+        print(String(decoding: answer.body, as: UTF8.self))
+        throw ExitCode.failure
+      }
+      try DevelopmentFleet.writeNew(answer.body, to: reply)
+      print("Directory:         \(reply)")
+    }
+  }
+}
+
+struct JobCommand: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "job",
+    abstract: "Sign sealed diagnostic jobs and their cancels as the development submitter.",
+    subcommands: [Sign.self, Cancel.self])
+
+  struct Sign: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Sign a cerebryte.diagnostic job spec, its payload sealed, under the newest signed roster.",
+      discussion: """
+        The payload is sealed to every node whose grant covers the job and whose prekey in the directory answer \
+        passes its checks against the fleet's signed rosters; nodes left out are listed. With no such node \
+        nothing is signed: a job is never sent in cleartext. Submit it with POST /jobs, or with --send; the \
+        job id printed is the one to cancel.
+        """)
+
+    @OptionGroup var fleet: FleetDirectoryOption
+
+    @Option(help: "The coordinator's answer to a directory request, as `directory request --send` saved it.")
+    var directory: String
 
     @Option(help: "How long the task waits before it reports, 0 to 86400.")
     var runSeconds: Int64 = 5
@@ -212,19 +295,30 @@ struct JobCommand: ParsableCommand {
     @Option(help: "Where to write the signed job spec. Never replaced.")
     var output: String
 
-    func run() throws {
+    @OptionGroup var sending: SendOptions
+
+    func run() async throws {
       let job = try DevelopmentFleet.signJob(
         fleetDirectory: fleet.dir,
         job: DevelopmentFleet.DiagnosticJob(
           runSeconds: runSeconds, exitCode: exitCode, maxRuntimeSeconds: maxRuntimeSeconds,
           memoryBytes: memoryBytes, retrySafety: retrySafety),
+        directory: try DevelopmentFleet.readAnswer(at: directory),
         at: wholeSeconds(SystemWallClock().now()))
       try DevelopmentFleet.writeNew(job.signed, to: output)
-      print(
-        """
-        Job spec: \(output) (valid \(DevelopmentFleet.jobLifetime) s)
-        Job id:   \(job.jobID)
-        """)
+      var lines = [
+        "Job spec:   \(output) (valid \(DevelopmentFleet.jobLifetime) s)",
+        "Job id:     \(job.jobID)",
+        "Sealed to:  \(job.recipients.joined(separator: ", "))",
+      ]
+      lines += job.leftOut.map { "Left out:   \($0.node) (\($0.reason.rawValue))" }
+      lines += job.refused.map { "Refused:    a prekey of \($0.node ?? "an unknown signer") (\($0.reason))" }
+      print(lines.joined(separator: "\n"))
+      guard let coordinator = try sending.target() else { return }
+      let answer = try await coordinator.send(job.signed, to: "/jobs")
+      print("Sent to \(coordinator.url.absoluteString)/jobs: \(answer.status)")
+      print(String(decoding: answer.body, as: UTF8.self))
+      guard (200..<300).contains(answer.status) else { throw ExitCode.failure }
     }
   }
 

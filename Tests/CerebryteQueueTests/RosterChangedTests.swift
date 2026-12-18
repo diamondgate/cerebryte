@@ -14,10 +14,12 @@ import Testing
 extension Harness {
   /// `object` checked as the queue checks a request before applying it, against the roster held now.
   func checked<Body: Codable & Sendable>(
-    _ object: Data, as type: ObjectType, from kinds: Set<IdentityKind> = [.node], body: Body.Type
+    _ object: Data, as type: ObjectType, from kinds: Set<IdentityKind> = [.node], body: Body.Type,
+    audience: String? = nil, maximumLifetimes: [ObjectType: Int64] = JobObjects.maximumLifetimes
   ) throws -> CheckedRequest<Body> {
     try RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
-      .check(object, as: type, from: kinds, body: body)
+      .check(
+        object, as: type, from: kinds, body: body, audience: audience, maximumLifetimes: maximumLifetimes)
   }
 
   /// Holds the successor of the current roster, with `change` applied, as adopting it would.
@@ -71,7 +73,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   let before = try harness.requestRows()
   try harness.landNextRoster()
   await expectRejection(.rosterChanged(checked: 1, current: 2)) {
-    try await harness.queue.submit(request, schedule: try request.body.validated())
+    try await harness.queue.submit(request, schedule: try request.body.validated(), recipients: [])
   }
   #expect(try harness.requestRows() == before)
   let job = try await harness.submit(spec)
@@ -81,7 +83,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   let rows = try harness.requestRows()
   try harness.landNextRoster()
   await expectRejection(.rosterChanged(checked: 2, current: 3)) {
-    try await harness.queue.submit(repeated, schedule: try repeated.body.validated())
+    try await harness.queue.submit(repeated, schedule: try repeated.body.validated(), recipients: [])
   }
   #expect(try harness.requestRows() == rows)
   #expect(harness.queue.rosterChangedRefusals == [.jobSpec: 2])
@@ -249,7 +251,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   let request = try submission(spec, in: harness)
   try harness.landNextRoster { $0.update(Fleet.laptop) { $0.status = .suspended } }
   await expectRejection(.rosterChanged(checked: 1, current: 2)) {
-    try await harness.queue.submit(request, schedule: try request.body.validated())
+    try await harness.queue.submit(request, schedule: try request.body.validated(), recipients: [])
   }
   await expectRejection(.object(.signerNotActive)) { try await harness.queue.submit(spec) }
   #expect(try harness.scalar("SELECT count(*) FROM jobs") == 0)

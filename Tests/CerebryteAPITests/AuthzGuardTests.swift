@@ -21,8 +21,10 @@ struct AuthzGuardTests {
   static let publicOperations: Set<String> = ["getHealth"]
   /// Operations whose authority is the signed object's own signature rule (docs/spec/roster.md), not a grant.
   static let rosterSignerOperations: Set<String> = ["publishRoster", "publishRosterCheckpoint"]
+  /// Operations any active node may make on its own signature for itself alone (docs/spec/sealed-box.md).
+  static let prekeySignerOperations: Set<String> = ["publishPrekey"]
   /// Registry values that are not catalogue permissions.
-  static let reservedPermissions: Set<String> = ["public", "roster-signers"]
+  static let reservedPermissions: Set<String> = ["public", "roster-signers", "prekey-signers"]
   /// Parties that act on a request (docs/permissions.md); clients route by this list.
   static let verifiers: Set<String> = ["coordinator", "worker", "vault", "session-proxy"]
   /// State-changing requests are individually signed (docs/protocol.md), whatever the transport.
@@ -141,6 +143,19 @@ struct AuthzGuardTests {
       #expect(op.authz?["condition"] as? String == "none", "\(op.id) names a condition")
       #expect(op.method == "put", "\(op.id) is not a PUT")
       // Workers verify rosters themselves, on the heartbeat-reply path, not through these operations.
+      #expect(op.authz?["verifiers"] as? [String] == ["coordinator"], "\(op.id) lists other verifiers")
+    }
+  }
+
+  /// Publishing a node's own prekey, and nothing else, rests on the node's own signature; the coordinator checks
+  /// it, and every submitter checks it again before sealing to it.
+  @Test(.timeLimit(.minutes(1))) func onlyPrekeyPublicationRestsOnTheNodesOwnSignature() {
+    let named = Set(operations.filter { $0.authz?["permission"] as? String == "prekey-signers" }.map(\.id))
+    #expect(named == Self.prekeySignerOperations)
+    for op in operations where Self.prekeySignerOperations.contains(op.id) {
+      #expect(op.authz?["scopes"] as? [String] == [], "\(op.id) names scopes")
+      #expect(op.authz?["condition"] as? String == "none", "\(op.id) names a condition")
+      #expect(op.method == "put", "\(op.id) is not a PUT")
       #expect(op.authz?["verifiers"] as? [String] == ["coordinator"], "\(op.id) lists other verifiers")
     }
   }

@@ -14,13 +14,27 @@ struct RequestSigner: Sendable {
   static func lifetime(of type: ObjectType) -> Int64 { type == .attemptResult ? 600 : 120 }
 
   func sign(_ type: ObjectType, body: some Encodable, under held: HeldRoster?) throws -> SignedRequest {
+    try sign(
+      type, body: body, under: held, lifetime: Self.lifetime(of: type),
+      audience: JobObjects.audience(for: type))
+  }
+
+  /// The node's signed `prekey` for `key`: for every member of the fleet, valid as long as a prekey may be.
+  func signPrekey(for key: PrekeyPrivateKey, under held: HeldRoster) throws -> SignedRequest {
+    try sign(
+      .prekey, body: PrekeyBody(publicKey: key.publicKeyRepresentation), under: held,
+      lifetime: PrekeyVerifier.maximumLifetime, audience: RosterVerifier.audience)
+  }
+
+  private func sign(
+    _ type: ObjectType, body: some Encodable, under held: HeldRoster?, lifetime: Int64, audience: String
+  ) throws -> SignedRequest {
     let issuedAt = wholeSeconds(clock.now())
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: fleetID,
-      uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issuedAt,
-      expiresAt: issuedAt + Self.lifetime(of: type),
+      uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issuedAt, expiresAt: issuedAt + lifetime,
       epoch: held?.highestEpochSeen ?? 0, rosterVersion: held?.head.rosterVersion ?? 0,
-      signer: .rosterKey(identity.nodeID), audience: JobObjects.audience(for: type))
+      signer: .rosterKey(identity.nodeID), audience: audience)
     let object = try SignedObject.sign(
       header: header, body: try JSONEncoder().encode(body),
       signers: [.identity(.rosterKey(identity.nodeID), identity.signingKey)])

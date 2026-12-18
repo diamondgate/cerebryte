@@ -44,12 +44,15 @@ info:
     again, and they are checked under the roster held then
     (docs/spec/job-queue.md, "What the coordinator checks").
 # Registry of permissions operations may name. `public` is reserved for
-# unauthenticated liveness checks, and `roster-signers` for publishing rosters
+# unauthenticated liveness checks, `roster-signers` for publishing rosters
 # and roster checkpoints, whose authority is the object's own signature rule
-# (docs/spec/roster.md), not a grant. Both are restricted by a guard test.
+# (docs/spec/roster.md), not a grant, and `prekey-signers` for publishing a
+# node's own prekey, which any active node may do on its own signature
+# (docs/spec/sealed-box.md). All three are restricted by a guard test.
 x-cerebryte-permissions:
   - public
   - roster-signers
+  - prekey-signers
   - jobs.submit
   - jobs.status.read
   - jobs.cancel
@@ -58,6 +61,7 @@ x-cerebryte-permissions:
   - node.results.report
   - schedule.tuning.write
   - policy.read
+  - roster.read
 paths:
   /health:
     get:
@@ -89,7 +93,11 @@ paths:
         signer and unique id with different content is refused with 409
         `conflicting_resubmission`. A submission checked under a roster replaced
         before it was applied is refused unrecorded with 409 `roster_changed`;
-        send it again.
+        send it again. The payload must be a sealed box (docs/spec/sealed-box.md):
+        one that is not is refused with 400 `payload_not_sealed`, and one whose
+        header does not parse with 400 `invalid_sealed_payload` (or
+        `unknown_suite`). The coordinator reads only the box's recipient list,
+        keeps it with the job and offers the job only to those recipients.
       x-cerebryte-authz:
         permission: jobs.submit
         scopes: [job_classes, tiers, node_labels, repos]
@@ -225,8 +233,8 @@ paths:
       summary: Claim work (worker long-poll)
       description: |
         Takes a `job-claim` signed by a node. Waits up to the claim's
-        `wait_seconds` for a job that fits the node, then offers it as a new
-        attempt. The worker verifies the returned job spec and calls `startAttempt`
+        `wait_seconds` for a job that fits the node and whose payload is sealed
+        to it, then offers it as a new attempt. The worker verifies the returned job spec and calls `startAttempt`
         before running anything. Re-sending the same claim returns the same offer.
         A claim checked under a roster replaced before it was recorded is refused
         unrecorded with 409 `roster_changed`, without waiting; send it again. A
@@ -346,9 +354,10 @@ paths:
         1. A heartbeat refused after its signatures verified
         (`signer_not_active`, `signer_expired`, a denied permission,
         `stale_epoch`, `stale_heartbeat`, `replayed`, `roster_changed`) carries
-        the same in its `Problem`, so a suspended node learns of its suspension
-        and a node behind an epoch rise catches up, then signs again under the
-        new epoch; no other refusal carries them. A heartbeat outside its
+        the same in its `Problem` when the current roster lists its signer as
+        an active, unexpired `node`, so a node behind an epoch rise catches up,
+        then signs again under the new epoch; a suspended, revoked or expired
+        node is told the reason alone, and no other refusal carries them. A heartbeat outside its
         validity on the coordinator's clock (issued more than 120 s ahead, or
         expired more than 120 s ago) carries none, and is refused 400
         `not_yet_valid` or `expired` instead of the reason found first, so a
@@ -433,6 +442,46 @@ paths:
                 $ref: "#/components/schemas/SchedulingPolicy"
         default:
           $ref: "#/components/responses/Problem"
+  /directory:
+    post:
+      operationId: readDirectory
+      summary: Read the rosters and the nodes' prekeys
+      description: |
+        Takes a `directory-request` signed by any active identity holding
+        `roster.read`: audience `coordinator`, at most 120 s, body `{}`. It is
+        recorded against replay. The answer carries the rosters newer than the
+        request header's roster version, as a heartbeat reply does (oldest
+        first, within a 1 MiB budget), the current roster version and
+        checkpoint, and the newest valid prekey of every active node, exact
+        signed bytes. The coordinator adds no authority: a submitter verifies
+        each roster from its own, and each prekey against the verified roster,
+        before sealing a job's payload to it (docs/spec/sealed-box.md). A
+        request refused after its signatures verified, other than for its
+        grants, carries the rosters as a refused heartbeat does when the
+        current roster lists its signer as active, unexpired and holding
+        `roster.read`, so an identity with no roster yet signs under version 0,
+        catches up and asks again. A
+        request checked under a roster replaced before it was answered is
+        refused unrecorded with 409 `roster_changed`; send it again.
+      x-cerebryte-authz:
+        permission: roster.read
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The rosters and the prekeys.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Directory"
+        default:
+          $ref: "#/components/responses/Problem"
   /roster:
     put:
       operationId: publishRoster
@@ -512,6 +561,45 @@ paths:
                 $ref: "#/components/schemas/RosterState"
         default:
           $ref: "#/components/responses/Problem"
+  /prekeys:
+    put:
+      operationId: publishPrekey
+      summary: Publish a node's prekey
+      description: |
+        Takes a signed `prekey` (docs/spec/sealed-box.md, "Prekeys"), at most
+        64 KiB: one identity signature by an active `node` identity, no
+        presence signature, audience `fleet`, at most 172 800 s, and a body
+        whose `public_key` is an X-Wing public key a box can be sealed to. Any
+        active node may publish its own prekey on its own signature; it needs
+        no grant. The coordinator keeps the newest valid prekey of each node,
+        exact bytes, and serves it to submitters through `readDirectory`; it
+        drops it once it expires, when its node stops being active, and when
+        the roster raises the epoch. The answer names the prekey held for the
+        node, which is a newer one than the prekey published if the
+        coordinator holds one; the same prekey published again is answered the
+        same way. A prekey checked under a roster replaced before it was
+        applied is refused unrecorded with 409 `roster_changed`; send it again.
+        The coordinator adds no authority: submitters check every prekey
+        against their own roster before they seal to it.
+      x-cerebryte-authz:
+        permission: prekey-signers
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The prekey held for the node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrekeyState"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   parameters:
     JobID:
@@ -575,8 +663,9 @@ components:
         rosters:
           type: array
           description: |
-            Only on a heartbeat refused after its signatures verified: the
-            rosters newer than its header's, as `HeartbeatResponse.rosters`.
+            Only on a heartbeat or directory request refused after its
+            signatures verified: the rosters newer than its header's, as
+            `HeartbeatResponse.rosters`.
           items:
             type: string
             contentEncoding: base64
@@ -835,6 +924,58 @@ components:
           description: |
             The newest signed `roster-checkpoint` naming the current roster.
             Absent when none is held.
+        prekey_id:
+          type: string
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          description: |
+            The unique id of the prekey the coordinator holds for the node,
+            lowercase. Absent when it holds no valid one. A node whose current
+            prekey is another publishes it again.
+    Directory:
+      type: object
+      required: [rosters, roster_version, prekeys]
+      properties:
+        rosters:
+          type: array
+          description: |
+            Exact signed rosters newer than the request header's roster
+            version, oldest first, as `HeartbeatResponse.rosters`.
+          items:
+            type: string
+            contentEncoding: base64
+        roster_version:
+          type: integer
+          format: int64
+          description: The coordinator's current roster version.
+        roster_checkpoint:
+          type: string
+          contentEncoding: base64
+          description: |
+            The newest signed `roster-checkpoint` naming the current roster.
+            Absent when none is held.
+        prekeys:
+          type: array
+          description: |
+            The newest valid signed `prekey` of every active node, exact bytes,
+            in ascending byte order of node id. A node without a valid prekey is
+            absent.
+          items:
+            type: string
+            contentEncoding: base64
+    PrekeyState:
+      type: object
+      required: [node_id, prekey_id, expires_at]
+      properties:
+        node_id:
+          type: string
+        prekey_id:
+          type: string
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          description: The unique id of the prekey held for the node, lowercase.
+        expires_at:
+          type: integer
+          format: int64
+          description: Unix seconds.
     TuningBound:
       type: object
       required: [min, max]
