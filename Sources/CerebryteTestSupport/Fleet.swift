@@ -283,11 +283,12 @@ public struct Fleet: Sendable {
   /// `node`'s `prekey` with `key`, addressed to the fleet.
   public func prekey(
     for node: String = Fleet.mac, key: PrekeyPrivateKey, issuedAt: Int64? = nil, lifetime: Int64 = 86_400,
-    epoch: UInt64 = 1, rosterVersion: UInt64 = 1
+    epoch: UInt64 = 1, rosterVersion: UInt64 = 1, uniqueID: UUID = SignedObjectHeader.newUniqueID()
   ) throws -> Data {
     try sign(
       .prekey, body: encode(PrekeyBody(publicKey: key.publicKeyRepresentation)), by: node, issuedAt: issuedAt,
-      lifetime: lifetime, audience: RosterVerifier.audience, epoch: epoch, rosterVersion: rosterVersion)
+      lifetime: lifetime, audience: RosterVerifier.audience, uniqueID: uniqueID, epoch: epoch,
+      rosterVersion: rosterVersion)
   }
 
   /// Bounds for every setting that hold every default, so a test may tune any setting.

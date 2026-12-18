@@ -49,12 +49,14 @@ public struct RecipientSelection: Sendable {
       .sorted { Data($0.utf8).lexicographicallyPrecedes(Data($1.utf8)) }
   }
 
-  /// The later issued; on a tie, the later expiring, then the greater id, so the choice never depends on order.
+  /// The later issued; on a tie, the later expiring, then the greater id, then the greater bytes, which tell apart
+  /// even a mirrored copy, so the choice never depends on the order prekeys arrive in.
   private static func newer(_ first: VerifiedPrekey, _ second: VerifiedPrekey) -> VerifiedPrekey {
     if first.issuedAt != second.issuedAt { return first.issuedAt > second.issuedAt ? first : second }
     if first.expiresAt != second.expiresAt { return first.expiresAt > second.expiresAt ? first : second }
-    return withUnsafeBytes(of: second.prekeyID.uuid) { secondID in
-      withUnsafeBytes(of: first.prekeyID.uuid) { secondID.lexicographicallyPrecedes($0) }
-    } ? first : second
+    let firstID = withUnsafeBytes(of: first.prekeyID.uuid) { Data($0) }
+    let secondID = withUnsafeBytes(of: second.prekeyID.uuid) { Data($0) }
+    if firstID != secondID { return secondID.lexicographicallyPrecedes(firstID) ? first : second }
+    return second.encoded.lexicographicallyPrecedes(first.encoded) ? first : second
   }
 }

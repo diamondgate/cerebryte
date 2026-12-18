@@ -114,6 +114,28 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
   }
 }
 
+/// Copies that tie on every time and id, a mirrored one and one reusing the unique id with another key, are chosen
+/// between by their bytes, so every order of arrival gives the same choice.
+@Test(.timeLimit(.minutes(1))) func theChoiceNeverDependsOnTheOrderPrekeysArriveIn() throws {
+  let fleet = try Fleet()
+  let now = fleet.clock.unixSeconds
+  let verifier = PrekeyVerifier(roster: fleet.roster, highestEpochSeen: 1, clock: fleet.clock)
+  let uniqueID = SignedObjectHeader.newUniqueID()
+  let original = try fleet.prekey(
+    for: Fleet.mac, key: try PrekeyPrivateKey(), issuedAt: now, uniqueID: uniqueID)
+  let reused = try fleet.prekey(
+    for: Fleet.mac, key: try PrekeyPrivateKey(), issuedAt: now, uniqueID: uniqueID)
+  let prekeys = try [original, try mirrored(original), reused].map { try verifier.check($0) }
+  let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+  let chosen = try orders.map { order in
+    RecipientSelection(
+      for: try schedule(labels: ["macos"]), in: fleet.roster, prekeys: order.map { prekeys[$0] }, at: now
+    ).prekeys.map(\.encoded)
+  }
+  #expect(Set(chosen).count == 1)
+  #expect(chosen.first?.count == 1)
+}
+
 @Test(.timeLimit(.minutes(1))) func aSelectionSealsABoxEveryRecipientOpens() throws {
   let fleet = try Fleet()
   let keys = try [Fleet.mac, Fleet.otherMac].map { _ in try PrekeyPrivateKey() }
