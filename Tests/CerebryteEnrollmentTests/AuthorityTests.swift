@@ -1,9 +1,9 @@
-import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
 import Testing
 
 @testable import CerebryteEnrollment
+@testable import CerebryteProtocol
 
 // The authority: tokens, receiving requests, approval into the next roster, and the response. Production runs use
 // the fleet's throwaway vault-node and console keys as the injected signer.
@@ -693,6 +693,39 @@ struct AuthorityHarness {
   }
   #expect(EnrollmentCeiling.isExceeded(by: laptop("scheduler"), in: document))
   #expect(!EnrollmentCeiling.isExceeded(by: laptop("reader"), in: document))
+}
+
+/// Which permissions the tier rule covers comes from their floors: a floor set by tier, and only when its lowest
+/// level needs no condition; a permission whose floor does not depend on the tier is judged by that floor alone.
+@Test(.timeLimit(.minutes(1))) func theCeilingReadsTierRulesFromTheFloors() {
+  let document = RosterDocument(
+    fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+    minimumSuite: 1, tiers: [RosterTier(name: "routine", ceremony: .auto)],
+    roles: [
+      RosterRole(
+        name: "holder", builtin: false,
+        grants: [Grant(permission: "held", scope: GrantScope(tiers: ["routine"]), condition: .none)]),
+      RosterRole(
+        name: "anywhere", builtin: false,
+        grants: [Grant(permission: "held", scope: GrantScope(), condition: .none)]
+      ),
+    ],
+    identities: [], vaultNodes: [], releaseKeys: [], recoveryKey: nil)
+  func exceeded(_ role: String, _ floor: PermissionFloor) -> Bool {
+    let grant = EnrollmentGrant(
+      kind: .operatorDevice, id: "laptop-2", owner: "operator", deviceClass: "mac",
+      bindings: [RoleBinding(role: role, scope: nil, expires: nil)])
+    return EnrollmentCeiling.isExceeded(by: grant, in: document, floors: ["held": floor])
+  }
+  func tiered(auto: FloorRequirement) -> PermissionFloor {
+    .byTier(TierFloor(auto: auto, touch: .condition(.device), template: .template, deploy: .template))
+  }
+  #expect(!exceeded("holder", tiered(auto: .condition(.none))))
+  #expect(exceeded("anywhere", tiered(auto: .condition(.none))))
+  #expect(exceeded("holder", tiered(auto: .condition(.device))))
+  #expect(exceeded("holder", tiered(auto: .template)))
+  #expect(!exceeded("anywhere", .condition(.none)))
+  #expect(exceeded("anywhere", .condition(.device)))
 }
 
 // MARK: - Narrowing

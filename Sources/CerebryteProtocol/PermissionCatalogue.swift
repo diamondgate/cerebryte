@@ -23,7 +23,7 @@ public struct TierFloor: Hashable, Sendable {
   let template: FloorRequirement
   let deploy: FloorRequirement
 
-  func requirement(for ceremony: CeremonyLevel) -> FloorRequirement {
+  package func requirement(for ceremony: CeremonyLevel) -> FloorRequirement {
     switch ceremony {
     case .auto: auto
     case .touch: touch

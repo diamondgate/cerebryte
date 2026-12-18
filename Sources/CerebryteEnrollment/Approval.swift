@@ -77,21 +77,24 @@ enum EnrollmentCeiling {
   }
 
   /// Whether `grant`, bound under `roster`'s roles and tiers, goes above the ceiling: a vault node, a console, a role
-  /// holding a permission whose floor needs any condition (the device, the vault or the console), or a tier-scoped
-  /// permission not held to the lowest ceremony level. A tier-scoped permission is held there when its role grant's
-  /// tier list, its binding's, or both, are present, and every entry of every list present is the name of a current
-  /// tier whose ceremony is `auto`. A roster's tier names never hold `*`, so no pattern is such a name.
-  static func isExceeded(by grant: EnrollmentGrant, in roster: RosterDocument) -> Bool {
+  /// holding a permission whose floor needs any condition (the device, the vault or the console) at every tier or at
+  /// the lowest ceremony level, or a permission whose floor is set by tier not held to the lowest level. Such a
+  /// permission is held there when its role grant's tier list, its binding's, or both, are present, and every entry
+  /// of every list present is the name of a current tier whose ceremony is `auto`. A roster's tier names never hold
+  /// `*`, so no pattern is such a name. `floors` gives each permission's floor, by name: the catalogue's.
+  static func isExceeded(
+    by grant: EnrollmentGrant, in roster: RosterDocument, floors: [String: PermissionFloor] = catalogueFloors
+  ) -> Bool {
     guard !grant.vaultNode, grant.kind != .console else { return true }
     let lowest = Set(roster.tiers.filter { $0.ceremony == .auto }.map(\.name))
-    let tierScoped = Set(Permission.catalogue.filter { $0.scopes.contains(.tiers) }.map(\.name))
-    let raisedFloor = Set(Permission.catalogue.filter(Self.hasRaisedFloor).map(\.name))
     for binding in grant.bindings {
       // An unknown role grants nothing; the roster's own checks refuse it.
       guard let role = roster.roles.first(where: { $0.name == binding.role }) else { continue }
       for roleGrant in role.grants {
-        if raisedFloor.contains(roleGrant.permission) { return true }
-        guard tierScoped.contains(roleGrant.permission) else { continue }
+        // A permission outside the catalogue loads but never matches, so it grants nothing.
+        guard let floor = floors[roleGrant.permission] else { continue }
+        if Self.isRaised(floor) { return true }
+        guard case .byTier = floor else { continue }
         let lists = [roleGrant.scope.tiers, binding.scope?.tiers].compactMap { $0 }
         let heldLowest = lists.allSatisfy { $0.allSatisfy(lowest.contains) }
         if lists.isEmpty || !heldLowest { return true }
@@ -100,9 +103,15 @@ enum EnrollmentCeiling {
     return false
   }
 
-  /// A floor that needs a condition whatever the tier. A floor set by tier is judged by the tiers a grant reaches.
-  private static func hasRaisedFloor(_ permission: Permission) -> Bool {
-    guard case .condition(let condition) = permission.floor else { return false }
-    return condition != .none
+  static let catalogueFloors = Dictionary(
+    uniqueKeysWithValues: Permission.catalogue.map { ($0.name, $0.floor) })
+
+  /// A floor that needs a condition whatever the tier, or at the lowest level already. Any other floor set by tier
+  /// is judged by the tiers a grant reaches.
+  private static func isRaised(_ floor: PermissionFloor) -> Bool {
+    switch floor {
+    case .condition(let condition): condition != .none
+    case .byTier(let tiers): tiers.requirement(for: .auto) != .condition(.none)
+    }
   }
 }

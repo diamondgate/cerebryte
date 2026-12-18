@@ -1,4 +1,3 @@
-import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
 import Testing
