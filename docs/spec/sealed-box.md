@@ -201,7 +201,7 @@ Each case's `opening` names the recipient that opens its boxes. Where it differs
 - recipient ids holding a space or the byte `0x7F`;
 - a short encapsulation, a short wrapped key, and content that is not a whole number of buckets.
 
-Sealing is randomised, so check an implementation by opening these boxes, and by sealing boxes that these rules open. Never compare sealed bytes. The binding's encoding is deterministic, so compare it byte for byte.
+Sealing is randomized, so check an implementation by opening these boxes, and by sealing boxes that these rules open. Never compare sealed bytes. The binding's encoding is deterministic, so compare it byte for byte.
 
 [`spec/vectors/prekey.json`](../../spec/vectors/prekey.json) holds:
 

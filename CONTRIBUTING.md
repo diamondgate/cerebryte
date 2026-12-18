@@ -55,7 +55,7 @@ The area is the part of the system the issue is about, such as `Queue`, `Storage
 | Label | Use |
 |---|---|
 | `bug` | Something isn't working |
-| `enhancement` | New or changed behaviour |
+| `enhancement` | New or changed behavior |
 | `documentation` | Docs only, or a reference or watch item |
 | `security` | Remediates a vulnerability or hardens the system (reports go through private reporting, below) |
 | `github-actions` | CI workflows |

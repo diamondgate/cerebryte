@@ -114,10 +114,10 @@ import Testing
   let row = try #require(try harness.database.withConnection { try $0.job(jobID) })
   let roster = harness.fleet.roster
   let now = harness.clock.unixSeconds
-  let labelled = Set(roster.document.identities.filter { $0.labels.contains("macos") }.map(\.id))
+  let labeled = Set(roster.document.identities.filter { $0.labels.contains("macos") }.map(\.id))
   for node in [Fleet.mac, Fleet.otherMac, Fleet.linux, Fleet.vault, Fleet.laptop, "stranger"] {
     #expect(
-      (NodeEligibility(node, under: roster, at: now)?.allows(row) ?? false) == labelled.contains(node),
+      (NodeEligibility(node, under: roster, at: now)?.allows(row) ?? false) == labeled.contains(node),
       "\(node)")
   }
 }

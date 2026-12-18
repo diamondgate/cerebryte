@@ -158,12 +158,12 @@ import Testing
   let last = fingerprint.typedWords
   let joined = last.joined(separator: " ")
   let spaced: String = " \t" + last.joined(separator: "\n  ") + " "
-  let capitalised: [String] = last.map { (word: String) -> String in
+  let capitalized: [String] = last.map { (word: String) -> String in
     let first: String = word.prefix(1).uppercased()
     let rest = String(word.dropFirst())
     return first + rest
   }
-  let accepted: [String] = [joined, joined.uppercased(), spaced, capitalised.joined(separator: "\u{00A0}")]
+  let accepted: [String] = [joined, joined.uppercased(), spaced, capitalized.joined(separator: "\u{00A0}")]
   for typed in accepted {
     #expect(fingerprint.matchesTypedWords(typed), "\(typed.debugDescription)")
   }

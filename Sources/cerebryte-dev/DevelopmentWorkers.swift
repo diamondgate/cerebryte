@@ -38,7 +38,7 @@ extension DevelopmentFleet {
     }
     let developmentKey = try loadKey(fleetDirectory: fleetDirectory)
     let latest = try latestRoster(in: fleetDirectory)
-    // The checks read `current`, never the `next` being built: Swift 6.3's mandatory optimiser crashes on
+    // The checks read `current`, never the `next` being built: Swift 6.3's mandatory optimizer crashes on
     // closures that capture a local var which is mutated around them.
     let current = latest.document
     guard !current.identities.contains(where: { $0.id == nodeID }) else {
@@ -132,7 +132,7 @@ extension DevelopmentFleet {
   }
 
   /// The development submitter's key. One return per branch, not a `let` assigned in a `do` with a pattern
-  /// `catch`: Swift 6.3's mandatory optimiser crashes on that shape.
+  /// `catch`: Swift 6.3's mandatory optimizer crashes on that shape.
   private static func loadSubmitterKey(at path: String) throws -> SoftwareCompositeSigningKey {
     do {
       return try submitterKeyFile.load(at: path)

@@ -485,7 +485,7 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
   #expect(!AuthorizationEvidence.none.presence)
 }
 
-/// Evidence is honoured only by an evaluator over the roster its signatures were checked against, identified by
+/// Evidence is honored only by an evaluator over the roster its signatures were checked against, identified by
 /// content hash, so another roster of the same version does not count: under any other, even a grant with no
 /// condition is refused. ``AuthorizationEvidence/none`` proves nothing, so it fits every roster.
 @Test(.timeLimit(.minutes(1))) func evidenceFromAnotherRosterIsRefused() throws {

@@ -11,7 +11,7 @@ private let gib: Int64 = 1 << 30
 
 /// `init` creates the node key in the state directory and pins the node id with it; running it again with the
 /// same id gives the same key, and with another id is refused.
-@Test(.timeLimit(.minutes(1))) func initialisingAWorkerPinsItsIDWithANewKey() throws {
+@Test(.timeLimit(.minutes(1))) func initializingAWorkerPinsItsIDWithANewKey() throws {
   let directory = try TemporaryDirectory()
   let identity = try WorkerStartup.initialize(
     stateDirectory: directory.path, nodeID: Fleet.mac, at: Fleet.start)
@@ -31,11 +31,11 @@ private struct WorkerState {
   let coordinator: CoordinatorAddress
   let log = CapturedLog()
 
-  init(trust: Bool = true, initialised: Bool = true) throws {
+  init(trust: Bool = true, initialized: Bool = true) throws {
     directory = try TemporaryDirectory()
     fleet = try Fleet()
     coordinator = try CoordinatorAddress(CoordinatorAddress.standard)
-    if initialised {
+    if initialized {
       _ = try WorkerStartup.initialize(stateDirectory: directory.path, nodeID: Fleet.mac, at: Fleet.start)
     }
     if trust { try fleet.writeTrustFile(in: directory.path) }
@@ -88,8 +88,8 @@ private struct WorkerState {
     guard case .trust(.missing) = error as? WorkerStartupError else { return false }
     return true
   }
-  await #expect(throws: WorkerStartupError.identity(.notInitialised)) {
-    try await WorkerState(initialised: false).open()
+  await #expect(throws: WorkerStartupError.identity(.notInitialized)) {
+    try await WorkerState(initialized: false).open()
   }
   let small = try WorkerState()
   await #expect(

@@ -12,7 +12,7 @@ import Synchronization
 ///
 /// POSIX advisory locks belong to the process: closing any descriptor on a file drops all of them, including
 /// SQLite's lock for a database the process has open. So a database open in this process is refused before
-/// anything opens its file again, and opening is serialised so no two opens interleave.
+/// anything opens its file again, and opening is serialized so no two opens interleave.
 enum OpenDatabases {
   struct FileID: Hashable {
     let device: UInt64
@@ -29,7 +29,7 @@ enum OpenDatabases {
   }
 
   private static let open = Mutex<Set<FileID>>([])
-  /// Serialises opening, separately from the set, which `Registration.deinit` takes.
+  /// Serializes opening, separately from the set, which `Registration.deinit` takes.
   private static let opening = Mutex(())
 
   /// Runs `body`, which opens the database at `path`, unless this process already has it open; then registers

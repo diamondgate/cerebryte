@@ -14,9 +14,9 @@ import Testing
     ])
   var jittered = Backoff()
   #expect(jittered.next(retryAfterSeconds: nil, random: { 0 }) == .zero)
-  var honoured = Backoff()
-  #expect(honoured.next(retryAfterSeconds: 7, random: { 0.5 }) == .seconds(7))
-  #expect(honoured.next(retryAfterSeconds: 0, random: { 0.5 }) == .seconds(1))
+  var honored = Backoff()
+  #expect(honored.next(retryAfterSeconds: 7, random: { 0.5 }) == .seconds(7))
+  #expect(honored.next(retryAfterSeconds: 0, random: { 0.5 }) == .seconds(1))
 
   // After a refusal for a request's time, never less than a minute: the jitter is above the floor.
   var skew = WorkerLimits.standard.clockSkewBackoff

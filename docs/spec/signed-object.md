@@ -89,7 +89,7 @@ For protocol 1.x and object type `job-spec` the context is `cerebryte/v1/object/
 
 Rules for the signature list:
 
-- The labels of the signatures, in order, must equal the header's signer list exactly. Stripping, adding, duplicating, reordering or relabelling a slot is `signer_list_mismatch`. Because the header is signed, every signature commits to the full set of signers.
+- The labels of the signatures, in order, must equal the header's signer list exactly. Stripping, adding, duplicating, reordering or relabeling a slot is `signer_list_mismatch`. Because the header is signed, every signature commits to the full set of signers.
 - The presence signature is by the header signer (the `device` condition). Only roster verification accepts a presence signature by another identity, which must then be a console ([Rosters](#rosters)); everywhere else it is `presence_signer_mismatch`.
 - Every signature must verify. An object is never accepted on a subset of its signatures.
 

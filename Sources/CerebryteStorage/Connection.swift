@@ -182,7 +182,7 @@ public final class Connection {
   }
 }
 
-/// A prepared statement, finalised when released.
+/// A prepared statement, finalized when released.
 public final class Statement {
   private let handle: OpaquePointer
   private let database: OpaquePointer
