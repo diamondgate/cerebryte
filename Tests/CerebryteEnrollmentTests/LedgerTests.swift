@@ -131,6 +131,18 @@ extension AuthorityHarness {
   #expect(waiting.requestID == pending.requestID)
 }
 
+/// A restored prekey keeps its object's expiry: past it, it opens nothing.
+@Test(.timeLimit(.minutes(1))) func aRestoredPrekeyExpiresWithItsObject() throws {
+  var harness = try AuthorityHarness()
+  let key = try PrekeyPrivateKey()
+  let published = try harness.authority.publishPrekey(key, lifetime: 60, current: harness.genesis)
+  let pending = try harness.device(harness.issue(), prekey: published, replyKey: PrekeyPrivateKey())
+  harness.authority = try harness.reloaded(harness.authority.ledger)
+  try harness.authority.restorePrekey(key, published: published)
+  harness.fleet.clock.advance(by: 61)
+  #expect(harness.receiving(pending).refusal == .request(.box(.prekeyNotHeld)))
+}
+
 /// Only the authority's own `enrollment-prekey` for that key, still valid, is restored.
 @Test(.timeLimit(.minutes(1))) func onlyTheAuthoritysOwnPrekeyIsRestored() throws {
   let harness = try AuthorityHarness()

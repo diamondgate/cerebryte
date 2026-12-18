@@ -516,10 +516,20 @@ struct AuthorityHarness {
   let pending = try harness.device(
     harness.issue(chain: [harness.genesis, second]), replyKey: PrekeyPrivateKey())
   _ = try harness.receive(pending)
-  for chain in [[harness.genesis], [harness.genesis, otherSecond]] {
+  for chain in [[harness.genesis], [harness.genesis, otherSecond], [second, third]] {
     #expect(harness.approving(pending, chain: chain).refusal == .chainNotHeld)
   }
   #expect(harness.approving(pending, chain: [harness.genesis, second, third]).refusal == nil)
+}
+
+/// Issue and receipt hold a chain whole too: one that does not start at the first roster is refused.
+@Test(.timeLimit(.minutes(1))) func issueAndReceiptRefuseAChainNotFromTheFirstRoster() throws {
+  var harness = try AuthorityHarness()
+  let second = try harness.fleet.successor(of: harness.genesis) { _ in }
+  let pending = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
+  #expect(harness.issuing(AuthorityFixture.grant(id: "mac-10"), chain: [second]).refusal == .chainNotHeld)
+  #expect(harness.receiving(pending, chain: [second]).refusal == .chainNotHeld)
+  #expect(harness.receiving(pending, chain: [harness.genesis, second]).refusal == nil)
 }
 
 /// A chain is whole when each roster names the one before by its content hash, as nodes require; a node may skip
