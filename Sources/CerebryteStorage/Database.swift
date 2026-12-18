@@ -1,6 +1,6 @@
 import Synchronization
 
-/// The shared handle to one connection. Calls are serialised: the database has a single writer, and each
+/// The shared handle to one connection. Calls are serialized: the database has a single writer, and each
 /// call is short. Calls must not nest; a nested call would wait on itself.
 public final class Database: Sendable {
   private let connection: Mutex<Connection>

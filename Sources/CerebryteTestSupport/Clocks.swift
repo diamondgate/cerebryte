@@ -77,7 +77,7 @@ public final class ManualSleepClock: Clock {
 
 /// How long a test waits on another task before failing. A bound for hangs, not a performance check: on a
 /// 4-core Linux runner every test target shares one process, and the tests' signing (ML-DSA in BoringSSL,
-/// unoptimised in debug builds) can hold every thread for over 10 s. Well under the 1-minute test limit.
+/// unoptimized in debug builds) can hold every thread for over 10 s. Well under the 1-minute test limit.
 public let testWaitLimit: Duration = .seconds(30)
 
 /// Polls `condition` until it holds, for state another task reaches asynchronously. Fails after `timeout`.

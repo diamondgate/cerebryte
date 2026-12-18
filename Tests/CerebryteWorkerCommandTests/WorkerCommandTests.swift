@@ -94,7 +94,7 @@ func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
   #expect(throws: (any Error).self) { try Initialize.parse(["--state-dir", "worker", "--node-id", "mac-1"]) }
 }
 
-@Test(.timeLimit(.minutes(1))) func initialisingNamesTheStateDirectoryAndNodeID() throws {
+@Test(.timeLimit(.minutes(1))) func initializingNamesTheStateDirectoryAndNodeID() throws {
   let initialize = try Initialize.parse(["--state-dir", "/private/tmp/worker", "--node-id", "mac-1"])
   #expect(initialize.state.stateDir == "/private/tmp/worker")
   #expect(initialize.nodeID == "mac-1")

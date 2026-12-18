@@ -19,7 +19,7 @@ public enum WorkerStartupError: Error, Equatable, CustomStringConvertible {
     switch self {
     case .trust(let error): "\(error)"
     case .storage(let error): "worker database: \(error)"
-    case .identity(.notInitialised):
+    case .identity(.notInitialized):
       "this state directory has no node id: run `cerebryte-worker init` first"
     case .identity(.pinnedToAnotherNode(let pinned)):
       "this state directory belongs to node \(pinned); a node id is never changed"

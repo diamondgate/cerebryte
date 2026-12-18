@@ -45,7 +45,7 @@ Deploy-tier keys are excluded from the break-glass export (see below).
 
 Each tier is wrapped in one of two classes. This is an operator setting per tier.
 
-| Class | Behaviour after reboot |
+| Class | Behavior after reboot |
 |---|---|
 | Touch ID required (default for every tier on new installs) | Sealed until unlocked at the vault keyboard. |
 | Unattended | Unseals automatically. |
@@ -129,5 +129,5 @@ Every production database registered as an export source carries a "contains per
 ## Open questions
 
 - Whether keychain access groups work from a launchd daemon at all (they may need an app bundle and provisioning profile). To be tested with a real Developer ID certificate in M2.
-- Secure Enclave behaviour for biometric-only ACLs at the keyboard versus over SSH and Screen Sharing: confirmed that SSH can raise the prompt; remaining interactive tests are not recorded as complete.
+- Secure Enclave behavior for biometric-only ACLs at the keyboard versus over SSH and Screen Sharing: confirmed that SSH can raise the prompt; remaining interactive tests are not recorded as complete.
 - The post-quantum story for web clients.

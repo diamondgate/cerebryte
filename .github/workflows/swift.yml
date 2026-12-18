@@ -120,7 +120,7 @@ jobs:
           docker exec swift bash -c
           'for i in 1 2 3; do swift package resolve && exit 0; sleep $((i * 15)); done; exit 1'
       # Package.swift only declares the Linux-portable targets on Linux.
-      # The C targets (BoringSSL in swift-crypto) are built with optimisation: unoptimised, its ML-DSA is slow
+      # The C targets (BoringSSL in swift-crypto) are built with optimization: unoptimized, its ML-DSA is slow
       # enough to stall the whole test process (#11). Build and Test pass the same flags, so nothing rebuilds.
       - name: Build
         run: docker exec swift swift build -Xcc -O2

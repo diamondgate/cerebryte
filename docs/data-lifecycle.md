@@ -30,7 +30,7 @@ One cache per trust level. A job writes only its own level's cache and reads cac
 
 ### Agent access
 
-- Agents may analyse an export only inside a sealed analysis job class: no network access, declared outputs marked sensitive automatically, and any fix returned as a proposal for human review, never a direct write.
+- Agents may analyze an export only inside a sealed analysis job class: no network access, declared outputs marked sensitive automatically, and any fix returned as a proposal for human review, never a direct write.
 - Local models on the fleet may query export rows inside that class.
 - Cloud-hosted models receive only aggregates and findings (counts, distributions, record IDs, the failing check), unless the operator enables raw rows for a job class.
 - Each export source carries a "contains personal data" flag (default "yes"). Raw rows can be enabled for cloud-hosted agents only when the flag is "no". Local models in the sealed class are unaffected. See [vault.md](vault.md).

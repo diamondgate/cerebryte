@@ -18,7 +18,7 @@ Status: the engine is at its first milestone (M0). What exists today builds, tes
 
 `swift-format` ships with the toolchain (`swift format`).
 
-Only the Mac you build on needs Xcode; nodes that only run the engine do not. After installing Xcode, open it once, then select it for command-line builds and accept its licence:
+Only the Mac you build on needs Xcode; nodes that only run the engine do not. After installing Xcode, open it once, then select it for command-line builds and accept its license:
 
 ```sh
 sudo xcode-select -s /Applications/Xcode.app/Contents/Developer

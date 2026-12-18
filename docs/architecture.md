@@ -43,7 +43,7 @@ One scheduler handles four shapes:
 1. Node-local batch: builds, tests, analysis. Ordinary queue semantics.
 2. Services (leases): long-running LLM endpoints (MLX or llama.cpp, OpenAI-compatible). Leases on a node's memory and bandwidth that batch placement respects.
 3. Interactive agent sessions: same lease shape as services.
-4. Exclusive-cluster jobs: a distributed MLX run needs every member simultaneously. Members are selected by label (by default the nodes labelled `cluster`). Flow: drain, barrier, launch, dissolve.
+4. Exclusive-cluster jobs: a distributed MLX run needs every member simultaneously. Members are selected by label (by default the nodes labeled `cluster`). Flow: drain, barrier, launch, dissolve.
 
 Cluster mode shards memory; it does not pool it. A Thunderbolt 5 link (about 10 GB/s) is about 100 times slower than local memory bandwidth, so cluster mode unlocks models larger than one node's RAM but not throughput. Independent per-node serving remains the right tool for bulk inference. Ring cabling stays in place alongside normal Ethernet.
 
@@ -54,7 +54,7 @@ Placement is decided by who wrote the code, not only where it runs.
 | Job | Runs in | Allowed on a vault node |
 |---|---|---|
 | Linux CI, data jobs, any untrusted code | Linux container (Apple `container`, one VM per container) | yes |
-| Xcode/macOS CI, including outside code | Ephemeral macOS VM (Virtualization.framework, cloned from a prepared image; at most 2 concurrent macOS VMs per Mac under the macOS licence) | yes |
+| Xcode/macOS CI, including outside code | Ephemeral macOS VM (Virtualization.framework, cloned from a prepared image; at most 2 concurrent macOS VMs per Mac under the macOS license) | yes |
 | MLX and cluster runs via first-party signed job wrappers | Host (needs the real GPU and Thunderbolt 5) | yes, signed first-party job classes only |
 | Untrusted code on the host | never | no |
 | LLM-agent job class (receives no secrets) | Container only | yes |
@@ -166,7 +166,7 @@ A deployment mode could run the coordinator (queue, scheduling, web UI) cloud-na
 | After M2 | iOS/iPadOS app; log and audit forwarding. |
 | Later | Web UI, view-only at first. |
 
-The full milestone plan will be published here as it is finalised.
+The full milestone plan will be published here as it is finalized.
 
 ## Open questions
 

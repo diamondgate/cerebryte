@@ -13,7 +13,7 @@ public struct WorkerLimits: Equatable, Sendable {
 
   /// How long a result is kept in the outbox once the coordinator has answered it.
   public let answeredResultRetentionSeconds: Int64
-  /// The longest `Retry-After` honoured: a coordinator cannot park the worker.
+  /// The longest `Retry-After` honored: a coordinator cannot park the worker.
   public let retryAfterCeilingSeconds: Int64
   /// What the worker takes of the coordinator's `maximum_claim_wait_seconds`. The maximum is the longest any
   /// claim waits, and sets how long a request may go unanswered.
