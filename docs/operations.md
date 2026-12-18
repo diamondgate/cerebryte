@@ -288,7 +288,7 @@ The worker logs:
 |---|---|---|
 | `prekey_created` | info | `prekey_id`, `expires_at` |
 | `prekey_published` | info | `prekey_id`, `expires_at`; once the coordinator names it as held. Also recorded as an event in `worker.sqlite` |
-| `prekey_publish_refused` | warning | `prekey_id`, `reason`; a definitive refusal, not sent again under the same roster, or one for its time window (`not_yet_valid`, `expired`), sent again once the coordinator takes a request's time. `newer_prekey_held`, with `held_prekey_id`, when the coordinator holds a newer prekey of this node than the worker's newest: the worker then makes a new one |
+| `prekey_publish_refused` | warning | `prekey_id`, `reason`; a definitive refusal, not sent again under the same roster, or one for its time window (`not_yet_valid`, `expired`), sent again once the coordinator takes a request's time. `newer_prekey_held`, with `held_prekey_id`, when the coordinator kept a different prekey of this node, one it takes as newer than the one sent. From the next heartbeat the worker treats that one as the coordinator's: if it does not hold it, it makes a new prekey under the unknown-id rule ([worker.md](spec/worker.md#prekeys)); if it holds it, issued beyond the clock tolerance ahead of its clock, it sends its current prekey again with each heartbeat until that one is current |
 | `unknown_prekey_named` | warning | `coordinator_prekey_id`; a heartbeat reply named a prekey of this node the worker does not hold, and the worker made a new one for it ([worker.md](spec/worker.md#prekeys)) |
 | `prekey_publication_failed` | error | `error`; publishing stopped on a local error, and resumes with the next heartbeat |
 | `prekey_deleted` | info | `prekey_id`, `expired_at`. Also recorded as an event |

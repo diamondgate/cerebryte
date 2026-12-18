@@ -138,8 +138,9 @@ extension WorkerEngine {
         publicationAccepted()
         coordinatorPrekeyID = id
         guard id == prekey.id else {
-          // The coordinator holds a newer prekey of this node's than the worker's newest; the next heartbeat makes
-          // a newer one still.
+          // The coordinator kept a different prekey of this node's, one it takes as newer. The next heartbeat
+          // treats it as the prekey the coordinator holds: one the worker does not hold goes by the unknown-id rule,
+          // and one it holds but is not current yet has the current one sent again.
           environment.logger.warning(
             "prekey_publish_refused",
             metadata: [
