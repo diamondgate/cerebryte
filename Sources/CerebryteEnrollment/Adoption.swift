@@ -137,7 +137,7 @@ extension EnrollmentAdoption {
   ) throws(EnrollmentResponseRejection) -> EnrollmentResponsePlaintext {
     let plaintext: Data
     do {
-      plaintext = try SealedBox(parsing: sealed).open(
+      plaintext = try SealedBox.enrollmentBox(parsing: sealed).open(
         as: claim.id,
         binding: EnrollmentResponse.binding(
           fleetID: header.fleetID, signer: header.signer, uniqueID: header.uniqueID),

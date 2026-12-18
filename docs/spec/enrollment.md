@@ -177,6 +177,7 @@ The authority checks a request in this order and stops at the first failure. A r
 | It has not expired | `token_expired` | no |
 | No request with that id is held | `duplicate_request` | no |
 | The identity the token replaces is still in the roster | `stale_grant` | no |
+| The box parses and has exactly one recipient | `invalid_sealed_payload` | no |
 | The box opens for the authority under the binding above | the opening reasons of [sealed-box.md](sealed-box.md#opening) | no |
 | The request and claim parse | `invalid_request` | no |
 | The claim holds the token, and the envelope names that token's id | `token_mismatch` | no |
@@ -279,7 +280,7 @@ An `enrollment-response` is a signed object ([signed-object.md](signed-object.md
 | Largest size | 16 MiB (16 777 216 bytes) |
 | Body | Strict I-JSON: `request_id`, the request answered; `request_hash`, base64 SHA-256 of its claim; `sealed`, a base64 box |
 
-The box has one recipient: the id the device asked for, with the request id as the prekey id and the reply key as the prekey. It is bound to the purpose `enrollment-response` and to the response object's fleet, signer and unique id. AES-GCM does not commit to its key, so each enrollment box has exactly one recipient. The box holds strict I-JSON:
+The box has one recipient: the id the device asked for, with the request id as the prekey id and the reply key as the prekey. It is bound to the purpose `enrollment-response` and to the response object's fleet, signer and unique id. AES-GCM does not commit to its key, so each enrollment box has exactly one recipient, and a box with more is refused when opened. The box holds strict I-JSON:
 
 ```json
 {"trust": {"mode": "production",
@@ -305,6 +306,7 @@ The device checks the response in this order. Any failure leaves nothing written
 | Every signed-object check except replay, under the key the bundle pinned. A signature that does not verify is `response_signer_mismatch` | the signed-object reason |
 | The body is strict I-JSON of this shape | the body reasons of [roster.md](roster.md) |
 | It names this request's id and the hash of the claim sent | `request_mismatch` |
+| The box parses and has exactly one recipient | `invalid_sealed_payload` |
 | The box opens with the reply key, as the id asked for, under the response's binding | the opening reasons of [sealed-box.md](sealed-box.md#opening) |
 | The plaintext is strict I-JSON of this shape | `invalid_response` |
 | It assigns the id asked for | `id_mismatch` |

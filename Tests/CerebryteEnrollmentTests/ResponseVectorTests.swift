@@ -18,6 +18,7 @@ import Testing
   let expected = Set(try ResponseVectorFile.load(ResponseVectorFile.name).responses.map(\.expect))
   let reasons: [EnrollmentResponseRejection] = [
     .object(.expired), .signerMismatch, .body(.unknownField), .requestMismatch, .box(.unsealFailed),
+    .box(.invalidSealedPayload),
     .invalidResponse, .idMismatch, .trustMismatch, .roster(.object(.invalidSignature)),
     .authorityNotVaultNode,
     .deviceNotListed, .consoleMismatch,
@@ -157,6 +158,11 @@ struct ResponseVectorGenerator {
         "sealed-to-another-key", "The box is sealed to another reply key under this request's name.",
         try fixture.response(plaintext: unopened, sealedTo: PrekeyPrivateKey().publicKeyRepresentation),
         "payload_unseal_failed"
+      ),
+      (
+        "two-recipients", "The box is sealed to a second recipient as well as the reply key.",
+        try fixture.response(plaintext: unopened, alsoTo: AuthorityFixture.strayRecipient()),
+        "invalid_sealed_payload"
       ),
       (
         "not-a-response", "The sealed plaintext is not a response.",

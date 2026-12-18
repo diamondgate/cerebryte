@@ -93,6 +93,15 @@ import Testing
   }
 }
 
+/// AES-GCM does not commit to its key, so a request box with a second recipient is refused, spending nothing.
+@Test(.timeLimit(.minutes(1))) func aRequestBoxWithTwoRecipientsIsRefused() throws {
+  let fixture = try AuthorityFixture()
+  let envelope = try fixture.envelope(
+    fixture.request(fixture.claim()), alsoTo: AuthorityFixture.strayRecipient())
+  #expect(try SealedBox(parsing: envelope.box).recipients.count == 2)
+  #expect(throws: EnrollmentRequestRejection.box(.invalidSealedPayload)) { try fixture.check(envelope) }
+}
+
 @Test(.timeLimit(.minutes(1))) func anEnvelopeParsesExactly() throws {
   let fixture = try AuthorityFixture()
   let encoded = try fixture.pending().envelope.encoded

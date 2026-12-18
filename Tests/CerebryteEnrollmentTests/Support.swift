@@ -1,6 +1,7 @@
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
+import Testing
 
 @testable import CerebryteEnrollment
 
@@ -81,6 +82,14 @@ struct AuthorityFixture {
       clock: fleet.clock)
   }
 
+  /// A second recipient for a box that must have one.
+  static func strayRecipient() throws -> SealRecipient {
+    try #require(
+      SealRecipient(
+        id: "stray-1", prekeyID: SignedObjectHeader.newUniqueID(),
+        publicKey: PrekeyPrivateKey().publicKeyRepresentation))
+  }
+
   /// What the token binds by default: a worker node.
   static func grant(id: String = deviceID, supersedes: String? = nil) -> EnrollmentGrant {
     EnrollmentGrant(
@@ -114,14 +123,15 @@ struct AuthorityFixture {
       privateKey: { [prekey, prekeyID] in $0 == prekeyID ? prekey : nil })
   }
 
-  /// An envelope holding `request` sealed to the authority, bound as `id`'s request `requestID`: for requests a
-  /// device would never prepare.
+  /// An envelope holding `request` sealed to the authority, and to `alsoTo` if given, bound as `id`'s request
+  /// `requestID`: for requests a device would never prepare.
   func envelope(
-    _ request: EnrollmentRequest, id: String = deviceID, requestID: UUID? = nil, tokenID: UUID? = nil
+    _ request: EnrollmentRequest, id: String = deviceID, requestID: UUID? = nil, tokenID: UUID? = nil,
+    alsoTo stray: SealRecipient? = nil
   ) throws -> EnrollmentEnvelope {
     let requestID = requestID ?? request.claim.claim.requestID
     let box = try SealedBox.seal(
-      request.encoded, to: [verifiedAuthority().recipient],
+      request.encoded, to: [verifiedAuthority().recipient] + (stray.map { [$0] } ?? []),
       binding: EnrollmentEnvelope.binding(fleetID: Fleet.fleetID, id: id, requestID: requestID))
     return EnrollmentEnvelope(tokenID: tokenID ?? token.id, requestID: requestID, box: box)
   }

@@ -456,7 +456,7 @@ public struct ReceivedEnrollment: Sendable {
   ) throws(EnrollmentRequestRejection) -> EnrollmentRequest {
     let plaintext: Data
     do {
-      plaintext = try SealedBox(parsing: envelope.box).open(
+      plaintext = try SealedBox.enrollmentBox(parsing: envelope.box).open(
         as: authority.recipientID,
         binding: EnrollmentEnvelope.binding(
           fleetID: authority.fleetID, id: grant.id, requestID: envelope.requestID),

@@ -26,7 +26,9 @@ import Testing
       .object(.expired), .object(.lifetimeTooLong),
     ].map(\.reason)
     + [
-      EnrollmentRequestRejection.invalidRequest, .box(.unsealFailed), .tokenMismatch, .requestMismatch,
+      EnrollmentRequestRejection.invalidRequest, .box(.unsealFailed), .box(.invalidSealedPayload),
+      .tokenMismatch,
+      .requestMismatch,
       .grantMismatch, .invalidKey, .invalidProof,
     ].map(\.reason)
   for reason in reasons { #expect(expected.contains(reason), "no vector for \(reason)") }
@@ -470,6 +472,12 @@ struct RequestVectorGenerator {
         "other-identity", "Sealed as another identity's request, so it does not open under this token's.",
         try fixture.envelope(fixture.request(fixture.claim(id: "mac-10")), id: "mac-10").encoded,
         "payload_unseal_failed", nil
+      ),
+      (
+        "two-recipients", "The box is sealed to a second recipient as well as the authority.",
+        try fixture.envelope(fixture.request(fixture.claim()), alsoTo: AuthorityFixture.strayRecipient())
+          .encoded,
+        "invalid_sealed_payload", nil
       ),
       ("trailing-byte", "Nothing follows the box.", trailing.encoded + [0], "invalid_request", nil),
       (

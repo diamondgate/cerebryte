@@ -58,7 +58,7 @@ struct AdoptionFixture {
     trust: ResponseTrust? = nil, id: String = AuthorityFixture.deviceID, rosters: [Data]? = nil,
     requestID: UUID? = nil, requestHash: Data? = nil, signer: SignerReference? = nil,
     key: (any CompositeSigningKey)? = nil, presence: (any CompositeSigningKey)? = nil, plaintext: Data? = nil,
-    sealedTo replyKey: Data? = nil
+    sealedTo replyKey: Data? = nil, alsoTo stray: SealRecipient? = nil
   ) throws -> Data {
     let signer = signer ?? AuthorityHarness.signer(fleet).reference
     let key = key ?? AuthorityHarness.signer(fleet).identityKey
@@ -76,7 +76,7 @@ struct AdoptionFixture {
         id: AuthorityFixture.deviceID, prekeyID: pending.requestID,
         publicKey: replyKey ?? pending.claim.replyKey))
     let sealed = try SealedBox.seal(
-      encoded, to: [reply],
+      encoded, to: [reply] + (stray.map { [$0] } ?? []),
       binding: EnrollmentResponse.binding(fleetID: Fleet.fleetID, signer: signer, uniqueID: uniqueID))
     let body = try JSONEncoder().encode(
       EnrollmentResponseBody(
@@ -211,6 +211,13 @@ struct AdoptionFixture {
   #expect(fixture.adopt(otherID).refusal == .requestMismatch)
   #expect(fixture.adopt(otherClaim).refusal == .requestMismatch)
   #expect(try fixture.refusal(of: fixture.response(), replyKey: PrekeyPrivateKey()) == .box(.unsealFailed))
+}
+
+/// AES-GCM does not commit to its key, so a response box with a second recipient is refused.
+@Test(.timeLimit(.minutes(1))) func aResponseBoxWithTwoRecipientsIsRefused() throws {
+  let fixture = try AdoptionFixture()
+  let response = try fixture.response(alsoTo: AuthorityFixture.strayRecipient())
+  #expect(fixture.adopt(response).refusal == .box(.invalidSealedPayload))
 }
 
 @Test(.timeLimit(.minutes(1))) func aResponseMustAssignTheIDAskedFor() throws {
