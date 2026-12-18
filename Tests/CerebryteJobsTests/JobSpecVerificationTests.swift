@@ -1,6 +1,7 @@
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Testing
@@ -90,6 +91,21 @@ func aWorkerTakesOnlyALaterAttemptAndNeverRerunsSideEffects(
   expectRefusal(.staleOffer) {
     try worker.admit(spec, attempt: 2, history: JobHistory(highestAttempt: 2, executed: false))
   }
+}
+
+/// A spec passes freshness through the whole of second expiry + 120, so until then it is a repeat, never a first
+/// copy recorded again (cerebryte#21).
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aSpecOfferedAgainInTheLastSecondItCanPassFreshnessIsARepeat(persistentStore: Bool) throws {
+  let fleet = try Fleet()
+  let replayStore: any ReplayStore =
+    persistentStore ? SQLiteReplayStore(database: try inMemoryCoordinatorDatabase()) : InMemoryReplayStore()
+  let worker = fleet.worker(try fleet.tieredRoster(), replayStore: replayStore)
+  let spec = try fleet.spec(lifetime: 3600)
+  try worker.commit(try worker.admit(spec))
+  fleet.clock.advance(by: TimeInterval(3600 + SignedObjectVerifier.clockTolerance) + 0.999)
+  let again = try worker.admit(spec, attempt: 2, history: JobHistory(highestAttempt: 1, executed: false))
+  #expect(again.isRepeat)
 }
 
 /// A repeat proves what its own signatures prove: a touched spec meets a `device` grant again on its next attempt.

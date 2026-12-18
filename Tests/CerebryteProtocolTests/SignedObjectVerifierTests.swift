@@ -252,6 +252,43 @@ import Testing
   #expect(throws: SignedObjectRejection.replayed) { try harness.verify(object) }
 }
 
+// `now` is floored, so an object passes freshness through the whole of second expiry + 120. Its replay record must
+// be held as long, and is let go only once the object can no longer pass (cerebryte#21).
+@Test(.timeLimit(.minutes(1)), arguments: ReplayStoreKind.allCases)
+func anObjectIsAReplayThroughTheLastSecondItCanPassFreshness(store kind: ReplayStoreKind) throws {
+  let store = try kind.make()
+  let harness = try VerifierHarness(replayStore: store)
+  let object = try harness.sign()
+  _ = try harness.verify(object)
+  let key = ReplayKey(signer: object.header.signer, uniqueID: object.header.uniqueID)
+  let lastFreshSecond = TimeInterval(object.header.expiresAt + SignedObjectVerifier.clockTolerance)
+  for offset in [0, 0.5, 0.999] {
+    harness.clock.set(lastFreshSecond + offset)
+    #expect(throws: SignedObjectRejection.replayed) { try harness.verify(object) }
+    #expect(try store.contains(key, at: harness.clock.now()))
+  }
+  harness.clock.set(lastFreshSecond + 1)
+  #expect(throws: SignedObjectRejection.expired) { try harness.verify(object) }
+  #expect(try !store.contains(key, at: harness.clock.now()))
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ReplayStoreKind.allCases)
+func aCopyCheckedBeforeTheFirstWasRecordedIsAReplayAtCommitThroughTheLastFreshSecond(
+  store kind: ReplayStoreKind
+) throws {
+  let harness = try VerifierHarness(replayStore: try kind.make())
+  let verifier = harness.verifier()
+  let type = try ObjectType(Fixture.objectType)
+  let object = try harness.sign()
+  let first = try verifier.check(
+    object.encoded, expecting: type, signers: harness.directory, highestEpochSeen: 1)
+  let second = try verifier.check(
+    object.encoded, expecting: type, signers: harness.directory, highestEpochSeen: 1)
+  _ = try verifier.commit(first)
+  harness.clock.set(TimeInterval(object.header.expiresAt + SignedObjectVerifier.clockTolerance) + 0.999)
+  #expect(throws: SignedObjectRejection.replayed) { try verifier.commit(second) }
+}
+
 // docs/protocol.md design note: a mirrored ECDSA half verifies, but carries the same unique id.
 @Test(.timeLimit(.minutes(1))) func mirroredSignatureVerifiesButIsRejectedAsAReplay() throws {
   let harness = try VerifierHarness()
@@ -557,6 +594,20 @@ final class VerifierHarness {
     try verifier().verify(
       encoded, expecting: try ObjectType(Fixture.objectType), signers: directory,
       highestEpochSeen: highestEpochSeen)
+  }
+}
+
+/// The replay stores a verifier is used with.
+enum ReplayStoreKind: String, CaseIterable, CustomTestStringConvertible {
+  case memory, sqlite
+
+  var testDescription: String { rawValue }
+
+  func make() throws -> any ReplayStore {
+    switch self {
+    case .memory: return InMemoryReplayStore()
+    case .sqlite: return try makeSQLiteReplayStore()
+    }
   }
 }
 

@@ -307,7 +307,7 @@ public struct SignedObjectVerifier: Sendable {
       guard header.issuedAt <= plusTolerance(now) else { throw .notYetValid }
     }
     if time == .atReceipt {
-      guard now <= plusTolerance(header.expiresAt) else { throw .expired }
+      guard now <= header.lastFreshSecond else { throw .expired }
     }
     switch replay {
     case .notRecorded:
@@ -330,7 +330,7 @@ public struct SignedObjectVerifier: Sendable {
 
     return CheckedObject(
       object: object, checkedBy: instance, replayKey: replayKey,
-      retainUntil: Date(timeIntervalSince1970: TimeInterval(plusTolerance(header.expiresAt))),
+      retainUntil: Date(timeIntervalSince1970: TimeInterval(header.lastFreshSecond)),
       signersExpireAt: resolved.compactMap(\.signer.entry.expiresAt).min(),
       acceptedUnderDevelopmentKey: signers.acceptedUnderDevelopmentKey
         || object.signatures.contains { $0.signer == .developmentKey },
@@ -384,7 +384,7 @@ public struct SignedObjectVerifier: Sendable {
   ) throws(SignedObjectRejection) {
     guard checkedBy === instance else { throw .checkedByAnotherVerifier }
     let now = wholeSeconds(date)
-    guard now <= plusTolerance(object.header.expiresAt) else { throw .expired }
+    guard now <= object.header.lastFreshSecond else { throw .expired }
     if let signersExpireAt, now > signersExpireAt { throw .signerExpired }
   }
 
@@ -436,9 +436,13 @@ extension SignedObjectHeader {
   /// receipt refuse it: `notYetValid` or `expired`. Nil within it.
   public func validityRejection(at now: Int64) -> SignedObjectRejection? {
     guard issuedAt <= plusTolerance(now) else { return .notYetValid }
-    guard now <= plusTolerance(expiresAt) else { return .expired }
+    guard now <= lastFreshSecond else { return .expired }
     return nil
   }
+
+  /// The last whole second at which the object passes the expiry check at receipt. Its replay record is held
+  /// through that same second, so the two cannot drift apart.
+  var lastFreshSecond: Int64 { plusTolerance(expiresAt) }
 }
 
 /// Adds the clock tolerance, saturating instead of overflowing.

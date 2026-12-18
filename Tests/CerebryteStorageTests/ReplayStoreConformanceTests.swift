@@ -38,17 +38,27 @@ func firstInsertSucceedsAndASecondIsRefused(kind: StoreKind) throws {
   #expect(try !store.insert(key, retainUntil: at(100), at: at(1)))
 }
 
+// Times compare as whole seconds, as the freshness check compares them (cerebryte#21).
 @Test(.timeLimit(.minutes(1)), arguments: StoreKind.allCases)
-func entriesAreHeldThroughTheirRetentionTimeInclusive(kind: StoreKind) throws {
+func entriesAreHeldThroughTheWholeSecondOfTheirRetentionTime(kind: StoreKind) throws {
   let store = try kind.make()
   #expect(try store.insert(key, retainUntil: at(100), at: at(0)))
-  #expect(try store.contains(key, at: at(100)))
   #expect(try store.contains(key, at: at(99.5)))
-  #expect(try !store.insert(key, retainUntil: at(200), at: at(100)))
-  #expect(try !store.contains(key, at: at(100.25)))
+  #expect(try store.contains(key, at: at(100)))
+  #expect(try store.contains(key, at: at(100.25)))
+  #expect(try store.contains(key, at: at(100.999)))
+  #expect(try !store.insert(key, retainUntil: at(200), at: at(100.999)))
   #expect(try !store.contains(key, at: at(101)))
-  #expect(try store.insert(key, retainUntil: at(200), at: at(100.25)))
+  #expect(try store.insert(key, retainUntil: at(200), at: at(101)))
   #expect(try store.contains(key, at: at(150)))
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: StoreKind.allCases)
+func aRetentionTimeWithinASecondHoldsThroughThatWholeSecond(kind: StoreKind) throws {
+  let store = try kind.make()
+  #expect(try store.insert(key, retainUntil: at(100.5), at: at(0)))
+  #expect(try store.contains(key, at: at(100.999)))
+  #expect(try !store.contains(key, at: at(101)))
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: StoreKind.allCases)
