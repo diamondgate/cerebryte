@@ -87,6 +87,12 @@ func aCleartextPayloadIsRefused(trust: Fleet.Trust) throws {
   #expect(
     try worker.admit(try fleet.spec(sealedPayload: original, uniqueID: uniqueID)).payload.task
       == diagnosticTask)
+  // Replay records are per signer, so another submitter may reuse the unique id; the signer in the binding
+  // still keeps the box from opening in its spec.
+  expectRefusal(.sealedPayload(.box(.unsealFailed))) {
+    try fleet.worker(try fleet.tieredRoster()).admit(
+      try fleet.spec(by: Fleet.agent, sealedPayload: original, uniqueID: uniqueID))
+  }
   var tampered = original
   tampered[tampered.endIndex - 1] ^= 1
   expectRefusal(.sealedPayload(.box(.unsealFailed))) {

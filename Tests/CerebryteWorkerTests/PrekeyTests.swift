@@ -251,6 +251,17 @@ private func verified(_ object: Data, by fleet: Fleet, under roster: VerifiedRos
       contents: PrekeyFiles.tag + (try Fleet.prekeyKey(for: Fleet.otherMac)).representation + other,
       attributes: [.posixPermissions: 0o600]))
   #expect(throws: WorkerStartupError.prekeys(.malformed(path: path))) { try setup.engine() }
+
+  // This node's own prekey under another prekey's name is refused: it would never be deleted by its own name.
+  try FileManager.default.removeItem(atPath: path)
+  let renamed = setup.prekeyFiles.path(of: UUID())
+  let own = try setup.fleet.publishedPrekey(for: Fleet.mac, uniqueID: setup.prekeyID)
+  #expect(
+    FileManager.default.createFile(
+      atPath: renamed,
+      contents: PrekeyFiles.tag + (try Fleet.prekeyKey(for: Fleet.mac)).representation + own,
+      attributes: [.posixPermissions: 0o600]))
+  #expect(throws: WorkerStartupError.prekeys(.malformed(path: renamed))) { try setup.engine() }
 }
 
 @Test(.timeLimit(.minutes(1))) func aPrekeyFileOpenToOthersStopsTheWorker() throws {
