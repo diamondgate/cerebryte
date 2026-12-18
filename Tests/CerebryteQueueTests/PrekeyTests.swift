@@ -273,40 +273,56 @@ extension Harness {
 
 // MARK: - Sealing checks
 
-/// A failed sealing check is noticed, and holds up neither the sweep's own work nor a roster's adoption; once the
-/// store recovers, the next sweep runs it again.
+private func sealingAlerts(in harness: Harness) -> [QueueAlert] {
+  harness.alerts.everything.filter { if case .sealingCheckFailed = $0 { true } else { false } }
+}
+
+private func blockPrekeyDrops(in harness: Harness) throws {
+  try harness.database.withConnection { connection in
+    try connection.run(
+      "CREATE TEMP TRIGGER no_drop BEFORE DELETE ON node_prekeys BEGIN SELECT RAISE(ABORT, 'no drop'); END")
+  }
+}
+
+/// A failed sealing check is raised once until it next succeeds, and counted every time. It holds up neither the
+/// sweep's own work nor a roster's adoption; once the store recovers, the next sweep runs it again.
 @Test(.timeLimit(.minutes(1))) func aFailedPrekeyDropHoldsUpNeitherTheSweepNorARoster() async throws {
   let harness = try await publishedHarness()
   let id = try await harness.queue.publishPrekey(try harness.fleet.publishedPrekey(lifetime: 3_600)).published
   _ = try await harness.submit()
   _ = try await harness.offer()
-  try harness.database.withConnection { connection in
-    try connection.run(
-      "CREATE TEMP TRIGGER no_drop BEFORE DELETE ON node_prekeys BEGIN SELECT RAISE(ABORT, 'no drop'); END")
-  }
+  try blockPrekeyDrops(in: harness)
   try await harness.sweep(after: 3_600 + 121)
   // The node went silent, so its offer was abandoned, in the same sweep.
   #expect(try harness.scalar("SELECT count(*) FROM attempts WHERE state = 'abandoned'") == 1)
-  #expect(harness.notices.all == [.sealingCheckFailed(check: "drop_prekeys", reason: "store_unavailable")])
+  let failed = QueueAlert.sealingCheckFailed(check: .dropPrekeys, reason: "store_unavailable")
+  #expect(sealingAlerts(in: harness) == [failed])
   let raised = try harness.fleet.successor(of: harness.fleet.roster) { $0.epoch = 2 }
   #expect(try await harness.queue.publishRoster(raised.encoded).adopted?.contentHash == raised.contentHash)
-  #expect(harness.notices.all.count == 2)
+  #expect(sealingAlerts(in: harness) == [failed])
+  #expect(harness.queue.sealingCheckFailures == [.dropPrekeys: 2])
   try harness.database.withConnection { try $0.run("DROP TRIGGER no_drop") }
   try await harness.sweep(after: 1)
   #expect(harness.notices.all.last == .prekeyDropped(node: Fleet.mac, prekeyID: id, reason: .epochRaised))
+  // Succeeded: a later failure is raised again.
+  _ = try await harness.queue.publishPrekey(
+    try harness.fleet.publishedPrekey(
+      issuedAt: harness.clock.unixSeconds, lifetime: 3_600, epoch: 2, rosterVersion: 2))
+  try blockPrekeyDrops(in: harness)
+  try await harness.sweep(after: 3_600 + 121)
+  #expect(sealingAlerts(in: harness) == [failed, failed])
+  #expect(harness.queue.sealingCheckFailures == [.dropPrekeys: 3])
 }
 
 /// A coordinator whose prekey drop fails at start still starts, holding its roster.
 @Test(.timeLimit(.minutes(1))) func aFailedPrekeyDropAtStartDoesNotStopTheCoordinator() async throws {
   let harness = try await publishedHarness()
   _ = try await harness.queue.publishPrekey(try harness.fleet.publishedPrekey(lifetime: 3_600))
-  try harness.database.withConnection { connection in
-    try connection.run(
-      "CREATE TEMP TRIGGER no_drop BEFORE DELETE ON node_prekeys BEGIN SELECT RAISE(ABORT, 'no drop'); END")
-  }
+  try blockPrekeyDrops(in: harness)
   harness.clock.advance(by: 3_600 + 121)
   #expect(try await harness.queue.loadRoster().held?.head.rosterVersion == 1)
-  #expect(harness.notices.all == [.sealingCheckFailed(check: "drop_prekeys", reason: "store_unavailable")])
+  #expect(
+    sealingAlerts(in: harness) == [.sealingCheckFailed(check: .dropPrekeys, reason: "store_unavailable")])
 }
 
 /// A submit is answered as committed even if the check that follows it fails.
@@ -321,6 +337,8 @@ extension Harness {
   }
   _ = try await harness.submit()
   #expect(
-    harness.notices.all == [.sealingCheckFailed(check: "jobs_without_recipient", reason: "store_unavailable")]
-  )
+    sealingAlerts(in: harness) == [
+      .sealingCheckFailed(check: .jobsWithoutRecipient, reason: "store_unavailable")
+    ])
+  #expect(harness.queue.sealingCheckFailures == [.jobsWithoutRecipient: 1])
 }

@@ -54,9 +54,13 @@ public enum PrekeyDropReason: String, Equatable, Sendable {
 /// Something the queue did on its own that the operator's log should show, but that is no alert.
 public enum QueueNotice: Equatable, Sendable {
   case prekeyDropped(node: String, prekeyID: UUID, reason: PrekeyDropReason)
-  /// A sealing check failed and is tried again at the next sweep: `check` is `drop_prekeys`,
-  /// `nodes_without_prekey` or `jobs_without_recipient`, and `reason` the queue's.
-  case sealingCheckFailed(check: String, reason: String)
+}
+
+/// One of the queue's sealing checks, which run after the work they follow and never hold it up.
+public enum SealingCheck: String, Sendable {
+  case dropPrekeys = "drop_prekeys"
+  case nodesWithoutPrekey = "nodes_without_prekey"
+  case jobsWithoutRecipient = "jobs_without_recipient"
 }
 
 /// How long an alive node that may run jobs goes without a valid prekey before `node_without_prekey` is raised:
@@ -134,26 +138,36 @@ extension JobQueue {
   }
 
   /// The sweep's sealing checks, after its own work: prekeys dropped, then nodes without one and jobs without a
-  /// recipient raised. Each failure is noticed, never thrown: what is served never depends on them, since the
+  /// recipient raised. Each failure is raised, never thrown: what is served never depends on them, since the
   /// directory and heartbeat replies leave out a prekey to be dropped themselves, and the next sweep runs them
   /// again.
   func sweepSealing(under roster: VerifiedRoster, at now: Int64) {
-    checkSealing("drop_prekeys") { () throws(QueueRejection) in try dropPrekeys(under: roster, at: now) }
-    checkSealing("nodes_without_prekey") { () throws(QueueRejection) in
+    checkSealing(.dropPrekeys) { () throws(QueueRejection) in try dropPrekeys(under: roster, at: now) }
+    checkSealing(.nodesWithoutPrekey) { () throws(QueueRejection) in
       try raiseNodesWithoutPrekey(under: roster, at: now)
     }
-    checkSealing("jobs_without_recipient") { () throws(QueueRejection) in
+    checkSealing(.jobsWithoutRecipient) { () throws(QueueRejection) in
       try raiseJobsWithoutRecipient(under: roster, at: now)
     }
   }
 
-  /// Runs the sealing check `check`, noticing its failure instead of throwing it.
-  func checkSealing(_ check: String, _ body: () throws(QueueRejection) -> Void) {
+  /// Runs the sealing check `check`. A failure is counted and, instead of being thrown, raised as
+  /// `sealing_check_failed`, once until the check next succeeds.
+  func checkSealing(_ check: SealingCheck, _ body: () throws(QueueRejection) -> Void) {
     do {
       try body()
+      failingSealingChecks.remove(check)
     } catch {
-      notices(.sealingCheckFailed(check: check, reason: error.reason))
+      sealingCheckFailureCounts.withLock { $0[check, default: 0] += 1 }
+      if failingSealingChecks.insert(check).inserted {
+        alerts(.sealingCheckFailed(check: check, reason: error.reason))
+      }
     }
+  }
+
+  /// Sealing checks that failed since the queue started, by check.
+  public nonisolated var sealingCheckFailures: [SealingCheck: Int] {
+    sealingCheckFailureCounts.withLock { $0 }
   }
 
   /// Drops every held prekey `roster` no longer allows at `now`, and notes each.

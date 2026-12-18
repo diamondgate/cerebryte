@@ -137,6 +137,9 @@ public enum QueueAlert: Equatable, Sendable {
   /// the roster, without the grant or the labels, too small, or excluded from the job. It waits, since a roster can
   /// change, until its spec expires. Raised once per job; `jobID` is lowercase hex.
   case jobWithoutRecipient(jobID: String)
+  /// A sealing check failed, after the work it follows, which went on. Tried again at the next sweep, and raised
+  /// once until it next succeeds; `reason` is the queue's.
+  case sealingCheckFailed(check: SealingCheck, reason: String)
 }
 
 /// The coordinator's current roster and how current it is.

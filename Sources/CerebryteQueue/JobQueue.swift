@@ -41,6 +41,11 @@ public actor JobQueue {
   /// counted until the metrics endpoint exports them.
   let prekeyPublicationCounts = Mutex<[String: Int]>([:])
   let directoryRequestCounts = Mutex<[String: Int]>([:])
+  /// Sealing checks that failed, by check, counted until the metrics endpoint exports them as
+  /// `sealing_checks_failed_total{check}`.
+  let sealingCheckFailureCounts = Mutex<[SealingCheck: Int]>([:])
+  /// The sealing checks whose failure was raised, until each next succeeds.
+  var failingSealingChecks: Set<SealingCheck> = []
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
@@ -151,7 +156,7 @@ public actor JobQueue {
     // Committed: a failure of the check is noticed, never answered as the submit's.
     if case .created = outcome {
       let roster = request.trust.roster
-      checkSealing("jobs_without_recipient") { () throws(QueueRejection) in
+      checkSealing(.jobsWithoutRecipient) { () throws(QueueRejection) in
         try raiseJobsWithoutRecipient(under: roster, at: now)
       }
     }
@@ -937,7 +942,7 @@ public actor JobQueue {
     } catch {
       throw .apply(version: held.head.rosterVersion, error)
     }
-    checkSealing("drop_prekeys") { () throws(QueueRejection) in try dropPrekeys(under: held.head, at: now) }
+    checkSealing(.dropPrekeys) { () throws(QueueRejection) in try dropPrekeys(under: held.head, at: now) }
     return loaded
   }
 
@@ -1000,7 +1005,7 @@ public actor JobQueue {
     try refreshPolicy()
     try dropJobsOfInactiveSubmitters(under: roster)
     // The roster is adopted: a failure here is noticed, and the sweep drops the prekeys again.
-    checkSealing("drop_prekeys") { () throws(QueueRejection) in try dropPrekeys(under: roster, at: now) }
+    checkSealing(.dropPrekeys) { () throws(QueueRejection) in try dropPrekeys(under: roster, at: now) }
     // The roster may add grants, caps or labels that make waiting claims placeable.
     wakeWaiters()
     return RosterPublication(state: try rosterState(), adopted: roster)

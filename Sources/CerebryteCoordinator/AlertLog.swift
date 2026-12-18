@@ -9,7 +9,7 @@ extension CoordinatorServer {
     { alert in logger.warning(alert.message, metadata: alert.metadata) }
   }
 
-  /// Logs each queue notice under its token: at info, or at error for a failed sealing check.
+  /// Logs each queue notice at info, under its token.
   public static func noticeLogger(
     _ logger: Logger = Logger(label: "cerebryte-coordinator")
   ) -> @Sendable (QueueNotice) -> Void {
@@ -21,8 +21,6 @@ extension CoordinatorServer {
           metadata: [
             "node_id": "\(node)", "prekey_id": "\(prekeyID.lowercased)", "reason": "\(reason.rawValue)",
           ])
-      case .sealingCheckFailed(let check, let reason):
-        logger.error("sealing_check_failed", metadata: ["check": "\(check)", "reason": "\(reason)"])
       }
     }
   }
@@ -49,6 +47,7 @@ extension QueueAlert {
     case .rosterStale: "roster_stale"
     case .nodeWithoutPrekey: "node_without_prekey"
     case .jobWithoutRecipient: "job_without_recipient"
+    case .sealingCheckFailed: "sealing_check_failed"
     }
   }
 
@@ -78,6 +77,8 @@ extension QueueAlert {
       ["node_id": "\(node)", "missing_seconds": "\(missing)"]
     case .jobWithoutRecipient(let jobID):
       ["job_id": "\(jobID)"]
+    case .sealingCheckFailed(let check, let reason):
+      ["check": "\(check.rawValue)", "reason": "\(reason)"]
     }
   }
 }

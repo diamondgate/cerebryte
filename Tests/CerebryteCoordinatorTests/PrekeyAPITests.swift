@@ -168,6 +168,16 @@ private struct ProblemWithRosters: Decodable {
     ])
 }
 
+@Test(.timeLimit(.minutes(1))) func aFailedSealingCheckIsLogged() throws {
+  let log = CapturedLog()
+  CoordinatorServer.alertLogger(Logger(label: "test") { _ in log })(
+    .sealingCheckFailed(check: .nodesWithoutPrekey, reason: "store_unavailable"))
+  #expect(log.all.map(\.1) == ["sealing_check_failed"])
+  #expect(log.all[0].0 == .warning)
+  #expect(log.all[0].2["check"] == "nodes_without_prekey")
+  #expect(log.all[0].2["reason"] == "store_unavailable")
+}
+
 @Test(.timeLimit(.minutes(1))) func aJobWithoutRecipientIsLogged() throws {
   let log = CapturedLog()
   CoordinatorServer.alertLogger(Logger(label: "test") { _ in log })(.jobWithoutRecipient(jobID: "ab"))

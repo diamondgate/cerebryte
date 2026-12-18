@@ -277,7 +277,7 @@ The coordinator logs:
 | `prekey_publication_refused` | info | `reason`; every refused `PUT /prekeys` |
 | `prekey_dropped` | info | `node_id`, `prekey_id`, `reason`: `expired`, `epoch_raised` or `node_not_active` ([job queue](spec/job-queue.md#prekeys)) |
 | `directory_request_refused` | info | `reason`; every refused `POST /directory` |
-| `sealing_check_failed` | error | `check` (`drop_prekeys`, `nodes_without_prekey`, `jobs_without_recipient`), `reason`; a sealing check that failed, after the sweep's own work, a roster's adoption or a submit, none of which it holds up. Served prekeys never depend on it, and the next sweep runs it again |
+| `sealing_check_failed` | warning (alert) | `check` (`drop_prekeys`, `nodes_without_prekey`, `jobs_without_recipient`), `reason`; a sealing check that failed, after the sweep's own work, a roster's adoption or a submit, none of which it holds up. Served prekeys never depend on it, and the next sweep runs it again. Once per check until that check next succeeds; every failure is counted |
 | `submission_refused` | info | `reason`: `payload_not_sealed`, `invalid_sealed_payload` or `unknown_suite`; a job whose payload is not a sealed box with a header that parses |
 | `node_without_prekey` | warning (alert) | `node_id`, `missing_seconds`; an alive node holding `node.jobs.run` has had no valid prekey for two heartbeat intervals, so nothing can be sealed to it. Once until it holds one again |
 | `job_without_recipient` | warning (alert) | `job_id`; a queued job none of whose recipients could be offered it ([job queue](spec/job-queue.md#recipients)). Once per job, checked at submit and every sweep |
@@ -302,7 +302,7 @@ The worker logs:
 | `prekey_churn` | `coordinator_prekey_id`, `reason` (`rate_limited`, `too_many_prekeys`) | the coordinator names prekeys of this node the worker does not hold faster than one per 15 minutes, or while the worker holds eight; at most once per 15 minutes. Suspect the coordinator |
 | `payload_unseal_failed` | `job_id`, `attempt` | a payload sealed to this node's prekey that did not open under its job spec's binding; every time. An honest submitter never causes it: suspect a lifted or altered box |
 
-Until the alert webhook exists, the coordinator logs its sealing alerts as warnings under their tokens, as its other queue alerts, with no `alert` key; the queue counts prekey publications by result, directory requests by result (`answered` or the refusal's reason) and jobs without a recipient in memory. Reserved metric names: `prekey_age_seconds{node}`, `prekey_publications_total{result,reason}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}`, `seal_recipients`, `queue_jobs_without_recipient` and `directory_requests_total{result}`.
+Until the alert webhook exists, the coordinator logs its sealing alerts as warnings under their tokens, as its other queue alerts, with no `alert` key; the queue counts prekey publications by result, directory requests by result (`answered` or the refusal's reason), failed sealing checks by check and jobs without a recipient in memory. Reserved metric names: `prekey_age_seconds{node}`, `prekey_publications_total{result,reason}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}`, `seal_recipients`, `queue_jobs_without_recipient`, `directory_requests_total{result}` and `sealing_checks_failed_total{check}`.
 
 ## Environment hardening
 
