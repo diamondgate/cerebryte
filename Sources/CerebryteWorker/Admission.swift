@@ -267,7 +267,7 @@ extension WorkerEngine {
             "job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "reason": "\(problem.reason)",
           ])
         return .dropped(problem.reason)
-      case .unreachable, .heartbeat, .offer, .noOffer:
+      case .unreachable, .heartbeat, .offer, .noOffer, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }

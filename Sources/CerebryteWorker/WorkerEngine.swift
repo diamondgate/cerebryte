@@ -10,6 +10,8 @@ public struct WorkerEnvironment: Sendable {
   public let trust: FleetTrust
   /// `worker.sqlite`.
   public let database: Database
+  /// Where the private prekeys are kept.
+  public let prekeyFiles: PrekeyFiles
   /// The allocatable capacity detected at start.
   public let capacity: Capacity
   public let transport: any CoordinatorTransport
@@ -28,7 +30,8 @@ public struct WorkerEnvironment: Sendable {
   public let random: @Sendable () -> Double
 
   public init(
-    identity: NodeIdentity, trust: FleetTrust, database: Database, capacity: Capacity,
+    identity: NodeIdentity, trust: FleetTrust, database: Database, prekeyFiles: PrekeyFiles,
+    capacity: Capacity,
     transport: any CoordinatorTransport, executor: any TaskExecutor, memory: any MemoryWatch,
     wallClock: any WallClock,
     clock: any Clock<Duration>, alertThresholds: WorkerAlertThresholds = .standard,
@@ -38,6 +41,7 @@ public struct WorkerEnvironment: Sendable {
     self.identity = identity
     self.trust = trust
     self.database = database
+    self.prekeyFiles = prekeyFiles
     self.capacity = capacity
     self.transport = transport
     self.executor = executor
@@ -85,6 +89,17 @@ public actor WorkerEngine {
   /// `worker_swap_used_bytes`.
   private(set) var memoryPressureEvents: [MemoryPressureLevel: Int] = [:]
   private(set) var swapUsedBytes: Int64?
+  /// The private prekeys held, by prekey id.
+  var prekeys: [UUID: WorkerPrekey]
+  /// The prekey the coordinator last said it holds for this node.
+  var coordinatorPrekeyID: UUID?
+  var publicationTask: Task<Void, Never>?
+  var publicationRequested = false
+  /// The last prekey the coordinator refused definitively, not sent again under the same roster.
+  var refusedPublication: PrekeyRefusal?
+  /// Since when, in uptime, the coordinator has held no valid prekey of this node; nil while it holds one.
+  var unpublishedSince: Int64? = 0
+  var unpublishedRaised = false
 
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
@@ -92,8 +107,9 @@ public actor WorkerEngine {
   /// Refusals for a request's time window: with the clock tolerance, a sign of clocks out of step (cerebryte#23).
   static let clockSkewReasons: Set<String> = ["expired", "not_yet_valid"]
 
-  /// Loads the stored roster chain; a chain that fails re-verification stops the worker from starting.
-  public init(_ environment: WorkerEnvironment) throws(RosterLoadError) {
+  /// Loads the stored roster chain and the prekeys held; a chain that fails re-verification, or a prekey file that
+  /// cannot be read, stops the worker from starting.
+  public init(_ environment: WorkerEnvironment) throws(WorkerStartupError) {
     self.environment = environment
     requestSigner = RequestSigner(
       identity: environment.identity, fleetID: environment.trust.fleetID, clock: environment.wallClock)
@@ -103,7 +119,19 @@ public actor WorkerEngine {
       identity: environment.identity, replayStore: SQLiteReplayStore(database: environment.database),
       clock: environment.wallClock, alerts: environment.alerts, logger: environment.logger)
     uptime = Uptime(environment.clock)
-    try roster.load()
+    do {
+      prekeys = Dictionary(
+        uniqueKeysWithValues: try environment.prekeyFiles.load(nodeID: environment.identity.nodeID).map {
+          ($0.id, $0)
+        })
+    } catch {
+      throw .prekeys(error)
+    }
+    do {
+      try roster.load()
+    } catch {
+      throw .rosterLoad(error)
+    }
   }
 
   /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until cancelled. Refuses to
@@ -172,6 +200,7 @@ public actor WorkerEngine {
   func shutdown() {
     for execution in executions.values { execution.cancel() }
     deliveryTask?.cancel()
+    publicationTask?.cancel()
   }
 
   /// Settles what the worker's last process left: an attempt never asked to start is dropped, and one asked to start
@@ -303,6 +332,12 @@ public actor WorkerEngine {
       environment.logger.error("standing_not_applied", metadata: ["error": "\(error)"])
     }
     pruneAnsweredResults()
+    do {
+      try deleteLapsedPrekeys()
+    } catch {
+      environment.logger.error("prekey_deletion_failed", metadata: ["error": "\(error)"])
+    }
+    watchPrekeyPublication()
     let unanswered = uptime.seconds - lastAnsweredAt
     // A node its roster takes out of service expects its heartbeats refused.
     guard unanswered > environment.alertThresholds.coordinatorUnreachableAfterSeconds, !unreachableRaised,
@@ -367,6 +402,7 @@ public actor WorkerEngine {
     try enforceStanding()
     // Results kept for the node's standing, or left by an outage, are tried again with every heartbeat.
     scheduleDelivery()
+    try maintainPrekeys()
   }
 
   private func exchangeHeartbeats() async throws {
@@ -390,6 +426,7 @@ public actor WorkerEngine {
       case .heartbeat(let reply):
         heartbeatAnswered()
         clocksAgree()
+        coordinatorHolds(reply.prekeyID)
         maximumClaimWait = min(
           max(reply.maximumClaimWaitSeconds, environment.limits.claimWaitBounds.lowerBound),
           environment.limits.claimWaitBounds.upperBound
@@ -418,7 +455,7 @@ public actor WorkerEngine {
           metadata: ["reason": "\(problem.reason)"])
         guard moved else { return }
         backoff = Backoff()
-      case .unreachable, .offer, .noOffer, .accepted:
+      case .unreachable, .offer, .noOffer, .accepted, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }
@@ -448,7 +485,7 @@ public actor WorkerEngine {
       case .refused(let problem):
         environment.logger.warning("claim_refused", metadata: ["reason": "\(problem.reason)"])
         return .refused(problem.reason)
-      case .unreachable, .heartbeat, .accepted:
+      case .unreachable, .heartbeat, .accepted, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }

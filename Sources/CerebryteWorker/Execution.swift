@@ -225,7 +225,7 @@ extension WorkerEngine {
         environment.logger.warning("result_refused", metadata: logged(entry, reason: problem.reason))
         try answered(entry, problem.reason)
         return
-      case .unreachable, .heartbeat, .offer, .noOffer:
+      case .unreachable, .heartbeat, .offer, .noOffer, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }

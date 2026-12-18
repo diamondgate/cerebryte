@@ -231,22 +231,43 @@ struct EngineSetup {
   let executor: (any TaskExecutor)?
   let alertThresholds: WorkerAlertThresholds
   let limits: WorkerLimits
+  /// Holds the worker's prekey files.
+  let stateDirectory: TemporaryDirectory
+  let prekeyFiles: PrekeyFiles
+  /// The prekey the worker starts with, which the coordinator holds unless a test says otherwise: issued at the
+  /// fleet's start under the genesis roster, from the key ``Fleet/prekeyKey(for:)`` shares with submitters. One the
+  /// worker never held when it starts with none.
+  let prekeyID: UUID
 
   init(
     _ fleet: Fleet? = nil, database: Database? = nil, executor: (any TaskExecutor)? = nil,
-    alertThresholds: WorkerAlertThresholds = .standard, limits: WorkerLimits = .standard
+    alertThresholds: WorkerAlertThresholds = .standard, limits: WorkerLimits = .standard,
+    stateDirectory: TemporaryDirectory? = nil, installPrekey: Bool = true
   ) throws {
     self.fleet = try fleet ?? Fleet()
     self.database = try database ?? inMemoryWorkerDatabase()
     self.executor = executor
     self.alertThresholds = alertThresholds
     self.limits = limits
+    self.stateDirectory = try stateDirectory ?? TemporaryDirectory()
+    prekeyFiles = PrekeyFiles(stateDirectory: self.stateDirectory.path)
+    let existing = try prekeyFiles.load(nodeID: Fleet.mac)
+    if let first = existing.first {
+      prekeyID = first.id
+    } else if !installPrekey {
+      prekeyID = UUID()
+    } else {
+      prekeyID = try prekeyFiles.store(
+        key: try Fleet.prekeyKey(for: Fleet.mac), object: try self.fleet.publishedPrekey(), nodeID: Fleet.mac
+      ).id
+    }
   }
 
   func engine() throws -> WorkerEngine {
     try WorkerEngine(
       WorkerEnvironment(
-        identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, capacity: capacity,
+        identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, prekeyFiles: prekeyFiles,
+        capacity: capacity,
         transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), memory: memory,
         wallClock: fleet.clock,
         clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,
@@ -260,13 +281,17 @@ struct EngineSetup {
       rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: try fleet.checkpoint(of: fleet.roster))
   }
 
+  /// - Parameter prekeyID: the prekey the coordinator holds for the node; the one the worker started with unless
+  ///   given.
   func reply(
-    attempts: [AttemptAnswer] = [], maximumClaimWaitSeconds: Int64 = 25, rosters: DeliveredRosters? = nil
+    attempts: [AttemptAnswer] = [], maximumClaimWaitSeconds: Int64 = 25, rosters: DeliveredRosters? = nil,
+    prekeyID: UUID?? = nil
   ) throws -> HeartbeatReply {
     HeartbeatReply(
       attempts: attempts, maximumClaimWaitSeconds: maximumClaimWaitSeconds,
       rosters: try rosters
-        ?? DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: fleet.checkpoint(of: fleet.roster)))
+        ?? DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: fleet.checkpoint(of: fleet.roster)),
+      prekeyID: prekeyID ?? self.prekeyID)
   }
 
   /// Runs one heartbeat round answered with `reply`.

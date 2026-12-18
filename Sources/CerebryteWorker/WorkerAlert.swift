@@ -35,6 +35,9 @@ public enum WorkerAlert: Equatable, Sendable {
   /// or the coordinator's is out of step. Raised once per episode, which an answered heartbeat or an accepted
   /// result ends.
   case clockSkewSuspected(reason: String)
+  /// The coordinator has held no valid prekey of this node for `unpublishedSeconds`, at least 15 minutes: no new
+  /// job can be sealed to the node. Raised once per episode, unless the roster takes the node out of service.
+  case prekeyUnpublished(unpublishedSeconds: Int64)
 }
 
 /// Where the worker took a roster or checkpoint from.

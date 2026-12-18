@@ -87,6 +87,10 @@ enum WorkerEventKind: String, Sendable {
   case cancelRefused = "cancel_refused"
   /// An object accepted under the development roster or key: recorded every time.
   case developmentKeyAccepted = "development_key_accepted"
+  /// The coordinator holds the prekey named in the reason.
+  case prekeyPublished = "prekey_published"
+  /// The private prekey named in the reason was deleted.
+  case prekeyDeleted = "prekey_deleted"
 }
 
 /// A value read from the database that the schema should have made impossible.

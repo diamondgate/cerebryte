@@ -240,3 +240,38 @@ func theRequestTimeoutOutlastsTheLongestClaimWait(maximum: Int64) {
   #expect(configuration.timeoutIntervalForRequest == TimeInterval(maximum + 35))
   #expect(configuration.timeoutIntervalForResource > configuration.timeoutIntervalForRequest)
 }
+
+/// A prekey is PUT as its signed bytes; the answer names the prekey the coordinator holds, and a heartbeat reply's
+/// `prekey_id` is read too.
+@Test(.timeLimit(.minutes(1))) func aPrekeyIsPublishedAndTheHeldOneRead() async throws {
+  let held = "6f1d3c1e-9a4b-4c55-8e2a-3b7d9f0a1c24"
+  let stub = StubCoordinator([
+    "/prekeys": .init(
+      status: 200, body: try json(["node_id": "mac-1", "prekey_id": held, "expires_at": 1_800_172_800])),
+    "/nodes/heartbeat": .init(
+      status: 200,
+      body: try json([
+        "attempts": [Any](), "maximum_claim_wait_seconds": 20, "rosters": [Any](), "roster_version": 1,
+        "prekey_id": held,
+      ])),
+  ])
+  let transport = try makeTransport(stub)
+  let id = try #require(UUID(uuidString: held))
+  #expect(await transport.send(.publishPrekey(Data("prekey".utf8))) == .prekeyHeld(id))
+  guard case .heartbeat(let reply) = await transport.send(.heartbeat(Data("heartbeat".utf8))) else {
+    Issue.record("the heartbeat reply was not read")
+    return
+  }
+  #expect(reply.prekeyID == id)
+  #expect(stub.requests.map(\.method) == ["PUT", "POST"])
+  #expect(stub.requests.first?.body == Data("prekey".utf8))
+  #expect(stub.requests.first?.contentType == signedObjectMediaType)
+}
+
+/// A prekey id that is not one is an answer the API does not define.
+@Test(.timeLimit(.minutes(1))) func aMalformedPrekeyIDIsUnreachable() async throws {
+  let stub = StubCoordinator([
+    "/prekeys": .init(status: 200, body: try json(["node_id": "mac-1", "prekey_id": "x", "expires_at": 1]))
+  ])
+  #expect(await (try makeTransport(stub)).send(.publishPrekey(Data())) == .unreachable)
+}

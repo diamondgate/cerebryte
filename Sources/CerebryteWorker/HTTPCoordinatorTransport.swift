@@ -73,6 +73,11 @@ public struct HTTPCoordinatorTransport: CoordinatorTransport {
       case .ok: return .accepted
       case .default(let status, let problem): return try Self.refused(status, problem)
       }
+    case .publishPrekey:
+      switch try await client.publishPrekey(body: body) {
+      case .ok(let ok): return .prekeyHeld(try Self.prekeyID(try ok.body.json.prekey_id))
+      case .default(let status, let problem): return try Self.refused(status, problem)
+      }
     }
   }
 
@@ -94,6 +99,11 @@ public struct HTTPCoordinatorTransport: CoordinatorTransport {
         rosters: rosters))
   }
 
+  static func prekeyID(_ id: String) throws -> UUID {
+    guard let parsed = UUID(uuidString: id) else { throw MalformedReply.invalidPrekeyID }
+    return parsed
+  }
+
   static func rosterVersion(_ version: Int64) throws -> UInt64 {
     guard let version = UInt64(exactly: version) else { throw MalformedReply.negativeRosterVersion }
     return version
@@ -105,6 +115,7 @@ enum MalformedReply: Error {
   case undefinedStatus(Int)
   case negativeRosterVersion
   case stopWithoutReason
+  case invalidPrekeyID
 }
 
 extension HeartbeatReply {
@@ -115,7 +126,8 @@ extension HeartbeatReply {
       rosters: DeliveredRosters(
         rosters: response.rosters.map { Data($0.data) },
         rosterVersion: try HTTPCoordinatorTransport.rosterVersion(response.roster_version),
-        checkpoint: response.roster_checkpoint.map { Data($0.data) }))
+        checkpoint: response.roster_checkpoint.map { Data($0.data) }),
+      prekeyID: try response.prekey_id.map(HTTPCoordinatorTransport.prekeyID))
   }
 }
 
