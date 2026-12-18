@@ -346,7 +346,8 @@ public actor JobQueue {
           cpuMillis: capacity.cpuMillis - inUse.cpuMillis,
           gpus: capacity.gpus - inUse.gpus, macosVMSlots: capacity.macosVMSlots - inUse.macosVMSlots),
         excluded: try connection.jobsExcluded(
-          for: node, abandonedThreshold: policy.abandonedOffersBeforeExclusion))
+          for: node, abandonedThreshold: policy.abandonedOffersBeforeExclusion),
+        sealedTo: try connection.jobsSealed(to: node))
       let identities = Dictionary(
         roster.document.identities.map { ($0.id, $0.kind) }, uniquingKeysWith: { first, _ in first })
       let limits = PlacementLimits(

@@ -9,6 +9,8 @@ struct PlacementNode: Equatable {
   let free: Resources
   /// Jobs never to be offered to this node again: refused by it, or let lapse too often.
   let excluded: Set<Data>
+  /// Jobs whose payload is sealed to this node: the only ones it can open.
+  let sealedTo: Set<Data>
 }
 
 /// What placement knows about submitters.
@@ -26,7 +28,7 @@ struct PlacementLimits: Equatable {
 func place(_ candidates: [JobRow], on node: PlacementNode, limits: PlacementLimits) -> JobRow? {
   candidates
     .filter { job in
-      !node.excluded.contains(job.id)
+      node.sealedTo.contains(job.id) && !node.excluded.contains(job.id)
         && Set(job.schedule.nodeLabels).isSubset(of: node.labels)
         && job.schedule.resources.fit(in: node.free)
         && (!limits.limited.contains(job.submitter)

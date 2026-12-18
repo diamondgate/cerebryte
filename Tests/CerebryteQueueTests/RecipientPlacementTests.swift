@@ -35,7 +35,7 @@ func recipientsAreTheNodesPlacementWouldOfferTheJobTo(seed: UInt64) async throws
     let selected = RecipientSelection(
       for: try JobSpecBody(schedule: schedule, payload: Data()).validated(), in: roster, prekeys: prekeys,
       at: now)
-    let spec = try fleet.jobSpec(schedule: schedule)
+    let spec = try fleet.jobSpec(schedule: schedule, sealedTo: nodes)
     var offered: [String] = []
     for node in nodes where try await placementOffers(spec, to: node, under: roster) {
       offered.append(node)

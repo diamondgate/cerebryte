@@ -145,7 +145,7 @@ extension Fleet {
     runSeconds: Int64 = 5, exitCode: Int64 = 0, memoryBytes: Int64 = 1 << 30,
     retrySafety: RetrySafety = .idempotent, maxRuntimeSeconds: Int64 = 60, task: JobTask? = nil,
     jobClass: String = DiagnosticTask.jobClass, lifetime: Int64 = 3600, rosterVersion: UInt64 = 1,
-    sealedTo recipients: [String] = Fleet.workers
+    sealedTo recipients: [String] = Fleet.nodes
   ) throws -> Data {
     let schedule = Schedule(
       jobClass: jobClass, resources: ResourceRequest(memoryBytes: memoryBytes), retrySafety: retrySafety,

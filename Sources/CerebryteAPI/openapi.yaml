@@ -97,7 +97,7 @@ paths:
         one that is not is refused with 400 `payload_not_sealed`, and one whose
         header does not parse with 400 `invalid_sealed_payload` (or
         `unknown_suite`). The coordinator reads only the box's recipient list,
-        and keeps it with the job.
+        keeps it with the job and offers the job only to those recipients.
       x-cerebryte-authz:
         permission: jobs.submit
         scopes: [job_classes, tiers, node_labels, repos]
@@ -233,8 +233,8 @@ paths:
       summary: Claim work (worker long-poll)
       description: |
         Takes a `job-claim` signed by a node. Waits up to the claim's
-        `wait_seconds` for a job that fits the node, then offers it as a new
-        attempt. The worker verifies the returned job spec and calls `startAttempt`
+        `wait_seconds` for a job that fits the node and whose payload is sealed
+        to it, then offers it as a new attempt. The worker verifies the returned job spec and calls `startAttempt`
         before running anything. Re-sending the same claim returns the same offer.
         A claim checked under a roster replaced before it was recorded is refused
         unrecorded with 409 `roster_changed`, without waiting; send it again. A

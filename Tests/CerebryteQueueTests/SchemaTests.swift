@@ -180,17 +180,17 @@ private let fourteenDays: Int64 = 14 * 86_400
     if reopening == 0 {
       #expect(try await queue.job(running.jobID, for: Fleet.laptop) == running)
       #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
-      // The queue carries on: the running attempt reports, and the queued job is offered.
+      // The queue carries on: the running attempt reports. The queued job names no recipients, as no job of that
+      // release did, so it is never offered and waits until its spec expires.
       let reported = try await queue.report(
         try fleet.result(running.jobID, attempt: 1, outcome: .succeeded), jobID: running.jobID, attempt: 1)
       #expect(reported.state == .succeeded)
-      guard case .offer(let offer) = try await queue.claim(try fleet.claim()) else {
-        throw HarnessError.noOffer
+      if case .offer = try await queue.claim(try fleet.claim()) {
+        Issue.record("a job without recipients was offered")
       }
-      #expect(offer.jobID == queued.jobID)
     } else {
       #expect(try await queue.job(running.jobID, for: Fleet.laptop).state == .succeeded)
-      #expect(try await queue.job(queued.jobID, for: Fleet.laptop).state == .assigned)
+      #expect(try await queue.job(queued.jobID, for: Fleet.laptop).state == .queued)
     }
   }
   #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)

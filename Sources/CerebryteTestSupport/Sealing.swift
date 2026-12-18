@@ -29,8 +29,9 @@ extension Fleet {
       rosterVersion: rosterVersion, uniqueID: uniqueID)
   }
 
-  /// The worker nodes: every one is a recipient of a job spec unless a test says otherwise.
-  public static let workers = [Fleet.mac, Fleet.otherMac, Fleet.linux]
+  /// The fleet's nodes, the vault node among them: every one is a recipient of a job spec unless a test says
+  /// otherwise.
+  public static let nodes = [Fleet.vault, Fleet.mac, Fleet.otherMac, Fleet.linux]
 
   /// `node`'s standing prekey: one per node and fleet, issued at the fleet's start for the longest lifetime a prekey
   /// may have, for the node's shared private key, and checked against the genesis roster then. Job specs are sealed

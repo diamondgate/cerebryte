@@ -77,6 +77,17 @@ extension Connection {
     }
   }
 
+  /// The queued jobs whose payload names `node` among its recipients.
+  func jobsSealed(to node: String) throws -> Set<Data> {
+    Set(
+      try rows(
+        """
+        SELECT job_recipients.job_id FROM job_recipients JOIN jobs ON jobs.job_id = job_recipients.job_id
+        WHERE job_recipients.node_id = ?1 AND jobs.state = 'queued'
+        """, [.text(node)]
+      ) { try $0.blob(0) })
+  }
+
   /// In ascending byte order of node id, as the box lists them.
   func recipients(of job: Data) throws -> [JobRecipient] {
     try rows(

@@ -32,7 +32,7 @@ extension Fleet {
   /// standing prekeys of `recipients`.
   func spec(
     by signer: String = Fleet.laptop, schedule: Schedule = diagnosticSchedule,
-    payload: JobPayload = JobPayload(task: diagnosticTask), sealedTo recipients: [String] = Fleet.workers,
+    payload: JobPayload = JobPayload(task: diagnosticTask), sealedTo recipients: [String] = Fleet.nodes,
     touched: Bool = false, lifetime: Int64 = 3600, issuedAt: Int64? = nil, audience: String? = nil,
     fleetID: UUID = Fleet.fleetID, rosterVersion: UInt64 = 1,
     uniqueID: UUID = SignedObjectHeader.newUniqueID()

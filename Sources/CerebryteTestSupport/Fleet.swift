@@ -215,7 +215,7 @@ public struct Fleet: Sendable {
   /// A job spec whose payload is sealed to the standing prekeys of `recipients`.
   public func jobSpec(
     by signer: String = Fleet.laptop, schedule: Schedule = Fleet.defaultSchedule,
-    payload: Data = Data("echo hello".utf8), sealedTo recipients: [String] = Fleet.workers,
+    payload: Data = Data("echo hello".utf8), sealedTo recipients: [String] = Fleet.nodes,
     lifetime: Int64 = 3600,
     uniqueID: UUID = SignedObjectHeader.newUniqueID()
   ) throws -> Data {

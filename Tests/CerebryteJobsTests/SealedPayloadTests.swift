@@ -83,7 +83,7 @@ func aCleartextPayloadIsRefused(trust: Fleet.Trust) throws {
   }
   let uniqueID = SignedObjectHeader.newUniqueID()
   let original = try fleet.sealed(
-    try fleet.encode(task), to: Fleet.workers, by: Fleet.laptop, uniqueID: uniqueID)
+    try fleet.encode(task), to: Fleet.nodes, by: Fleet.laptop, uniqueID: uniqueID)
   #expect(
     try worker.admit(try fleet.spec(sealedPayload: original, uniqueID: uniqueID)).payload.task
       == diagnosticTask)

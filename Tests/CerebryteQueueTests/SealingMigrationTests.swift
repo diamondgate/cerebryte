@@ -119,7 +119,7 @@ private let addedBySealing = [
 @Test(.timeLimit(.minutes(1))) func recipientsAreKeptAsTheJobWasSubmitted() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
-  let expected = try Fleet.workers.sorted().map {
+  let expected = try Fleet.nodes.sorted().map {
     JobRecipient(node: $0, prekeyID: try harness.fleet.standingPrekey(for: $0).prekeyID)
   }
   let jobID = try #require(Data(lowercaseHex: job.jobID, count: 32))
@@ -132,6 +132,6 @@ private let addedBySealing = [
       )
     }
   }
-  #expect(try harness.scalar("SELECT count(*) FROM job_recipients") == 3)
+  #expect(try harness.scalar("SELECT count(*) FROM job_recipients") == 4)
   #expect(try await harness.job(job.jobID).jobID == job.jobID)
 }
