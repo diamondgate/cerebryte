@@ -296,6 +296,19 @@ extension Harness {
   #expect(harness.notices.all.last == .prekeyDropped(node: Fleet.mac, prekeyID: id, reason: .epochRaised))
 }
 
+/// A coordinator whose prekey drop fails at start still starts, holding its roster.
+@Test(.timeLimit(.minutes(1))) func aFailedPrekeyDropAtStartDoesNotStopTheCoordinator() async throws {
+  let harness = try await publishedHarness()
+  _ = try await harness.queue.publishPrekey(try harness.fleet.publishedPrekey(lifetime: 3_600))
+  try harness.database.withConnection { connection in
+    try connection.run(
+      "CREATE TEMP TRIGGER no_drop BEFORE DELETE ON node_prekeys BEGIN SELECT RAISE(ABORT, 'no drop'); END")
+  }
+  harness.clock.advance(by: 3_600 + 121)
+  #expect(try await harness.queue.loadRoster().held?.head.rosterVersion == 1)
+  #expect(harness.notices.all == [.sealingCheckFailed(check: "drop_prekeys", reason: "store_unavailable")])
+}
+
 /// A submit is answered as committed even if the check that follows it fails.
 @Test(.timeLimit(.minutes(1))) func aCommittedSubmitIsAnsweredWhateverTheCheckAfterIt() async throws {
   let harness = try await publishedHarness()
