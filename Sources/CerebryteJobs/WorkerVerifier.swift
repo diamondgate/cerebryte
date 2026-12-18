@@ -259,12 +259,11 @@ public struct WorkerVerifier: Sendable {
       evidence: evidence, at: now)
     if case .denied(let denial) = submit { throw .submitterNotPermitted(denial) }
 
-    // 6. What this engine runs.
-    guard payload.task.isSupported else {
-      throw .unsupportedTask("task \(payload.task.kind) is not supported")
-    }
+    // 6. What this engine runs. The details are fixed: the task came out of the sealed payload, and a refusal's
+    // detail is logged.
+    guard payload.task.isSupported else { throw .unsupportedTask("the task is not supported") }
     guard payload.task.runs(as: schedule.jobClass) else {
-      throw .unsupportedTask("task \(payload.task.kind) runs only as its own built-in class")
+      throw .unsupportedTask("the task runs only as its own built-in class")
     }
     guard payload.tiers.isEmpty else { throw .leasesUnavailable }
 
