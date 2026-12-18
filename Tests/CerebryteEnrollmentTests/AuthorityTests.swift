@@ -1,0 +1,630 @@
+import CerebryteProtocol
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteEnrollment
+
+// The authority: tokens, receiving requests, approval into the next roster, and the response. Production runs use
+// the fleet's throwaway vault-node and console keys as the injected signer.
+
+/// An authority over a test fleet, with the device's side alongside.
+struct AuthorityHarness {
+  let fleet: Fleet
+  var authority: EnrollmentAuthority
+  let prekeyObject: Data
+
+  init(trust: Fleet.Trust = .production) throws {
+    fleet = try Fleet(trust: trust)
+    authority = try EnrollmentAuthority(
+      trust: fleet.fleetTrust, signer: Self.signer(fleet), clock: fleet.clock)
+    prekeyObject = try authority.publishPrekey(PrekeyPrivateKey(), current: fleet.roster)
+  }
+
+  static func signer(_ fleet: Fleet) -> EnrollmentSigner {
+    fleet.trust == .production
+      ? .vaultNode(
+        Fleet.vault, identityKey: fleet.key(Fleet.vault), console: Fleet.console,
+        consolePresenceKey: fleet.consolePresenceKey)
+      : .development(fleet.developmentKey)
+  }
+
+  var authorityKey: CompositePublicKey {
+    fleet.trust == .production ? fleet.key(Fleet.vault).publicKey : fleet.developmentKey.publicKey
+  }
+
+  mutating func issue(_ grant: EnrollmentGrant = AuthorityFixture.grant()) throws -> EnrollmentBundle {
+    try issuing(grant).get()
+  }
+
+  /// The device's request under `bundle`, as a device prepares it after checking the served prekey.
+  func device(
+    _ bundle: EnrollmentBundle, id: String = AuthorityFixture.deviceID, kind: IdentityKind = .node,
+    key: (any CompositeSigningKey)? = nil, protection: KeyProtection = AuthorityFixture.hardware,
+    presence: EnrollmentKey? = nil, confirmation: EnrollmentConfirmation = .localConsole,
+    superseding: (id: String, key: any CompositeSigningKey)? = nil, replyKey: PrekeyPrivateKey
+  ) throws -> PendingEnrollment {
+    let authority = try AuthorityPrekey.check(
+      prekeyObject, authorityKey: authorityKey.rawRepresentation, bundle: bundle, clock: fleet.clock)
+    return try PendingEnrollment(
+      bundle: bundle, authority: authority, kind: kind, id: id,
+      identityKey: EnrollmentKey(signer: key ?? AuthorityFixture.deviceKey.get(), protection: protection),
+      presenceKey: presence, replyKey: replyKey, confirmation: confirmation, superseding: superseding)
+  }
+
+  mutating func receive(_ pending: PendingEnrollment) throws -> PendingApproval {
+    try receiving(pending.envelope.encoded).get()
+  }
+
+  mutating func receiving(_ encoded: Data) -> Result<PendingApproval, EnrollmentAuthorityError> {
+    do {
+      return .success(try authority.receive(encoded, current: fleet.roster))
+    } catch {
+      return .failure(error)
+    }
+  }
+
+  mutating func receiving(_ pending: PendingEnrollment) -> Result<PendingApproval, EnrollmentAuthorityError> {
+    receiving(pending.envelope.encoded)
+  }
+
+  /// Approves `pending` as `grant` (the default token grant), typing the device's last group unless told otherwise.
+  mutating func approve(
+    _ pending: PendingEnrollment, grant: EnrollmentGrant = AuthorityFixture.grant(), typed: String? = nil,
+    chain: [VerifiedRoster]? = nil
+  ) throws -> EnrollmentApproval {
+    try approving(pending, grant: grant, typed: typed, chain: chain).get()
+  }
+
+  mutating func approving(
+    _ pending: PendingEnrollment, grant: EnrollmentGrant = AuthorityFixture.grant(), typed: String? = nil,
+    chain: [VerifiedRoster]? = nil
+  ) -> Result<EnrollmentApproval, EnrollmentAuthorityError> {
+    do {
+      return .success(
+        try authority.approve(
+          pending.requestID, typedLastGroup: typed ?? pending.fingerprint.lastGroup.joined(separator: " "),
+          grant: grant, chain: chain ?? [fleet.roster]))
+    } catch {
+      return .failure(error)
+    }
+  }
+
+  mutating func issuing(
+    _ grant: EnrollmentGrant, addressHint: String = "127.0.0.1:7600"
+  ) -> Result<EnrollmentBundle, EnrollmentAuthorityError> {
+    do {
+      return .success(try authority.issue(grant, addressHint: addressHint, current: fleet.roster))
+    } catch {
+      return .failure(error)
+    }
+  }
+
+  mutating func denying(_ requestID: UUID) -> Result<Void, EnrollmentAuthorityError> {
+    do {
+      return .success(try authority.deny(requestID))
+    } catch {
+      return .failure(error)
+    }
+  }
+
+  mutating func publishing(lifetime: Int64) throws -> Result<Data, EnrollmentAuthorityError> {
+    let key = try PrekeyPrivateKey()
+    do {
+      return .success(try authority.publishPrekey(key, lifetime: lifetime, current: fleet.roster))
+    } catch {
+      return .failure(error)
+    }
+  }
+
+  /// Issues `grant`, sends a request for it and receives it.
+  mutating func pending(
+    _ grant: EnrollmentGrant = AuthorityFixture.grant(),
+    protection: KeyProtection = AuthorityFixture.hardware,
+    confirmation: EnrollmentConfirmation = .localConsole, key: (any CompositeSigningKey)? = nil
+  ) throws -> (PendingEnrollment, PendingApproval, PrekeyPrivateKey) {
+    let replyKey = try PrekeyPrivateKey()
+    let pending = try device(
+      issue(grant), id: grant.id, kind: grant.kind, key: key, protection: protection,
+      confirmation: confirmation,
+      replyKey: replyKey)
+    return (pending, try receive(pending), replyKey)
+  }
+}
+
+// MARK: - Approval
+
+@Test(.timeLimit(.minutes(1))) func anApprovalAddsTheIdentityToTheNextRoster() throws {
+  for trust in [Fleet.Trust.production, .development] {
+    var harness = try AuthorityHarness(trust: trust)
+    let (pending, waiting, _) = try harness.pending()
+    #expect(waiting.requestID == pending.requestID && waiting.grant == AuthorityFixture.grant())
+    #expect(
+      waiting.fingerprint == pending.fingerprint && waiting.replacement == nil && !waiting.ceilingApplies)
+    let approval = try harness.approve(pending)
+
+    let roster = approval.roster
+    #expect(roster.rosterVersion == 2 && roster.document.previousHash == harness.fleet.roster.contentHash)
+    let added = try #require(roster.document.identities.last)
+    #expect(added.id == AuthorityFixture.deviceID && added.kind == .node && added.status == .active)
+    #expect(added.identityKey == pending.claim.identityKey && added.presenceKey == nil)
+    #expect(added.capacityCaps == Fleet.defaultCaps && added.labels == ["apple-silicon", "macos"])
+    #expect(roster.document.identities.dropLast() == harness.fleet.roster.document.identities[...])
+    let header = try SignedObject(parsing: roster.encoded).header
+    if trust == .production {
+      #expect(header.signer == .rosterKey(Fleet.vault) && header.presenceSigner == .rosterKey(Fleet.console))
+    } else {
+      #expect(header.signer == .developmentKey && header.presenceSigner == nil)
+    }
+
+    let checkpoint = try harness.fleet.fleetTrust.checkpointVerifier(
+      clock: harness.fleet.clock, replayStore: InMemoryReplayStore()
+    ).verify(approval.checkpoint, current: roster, highestEpochSeen: 1)
+    #expect(checkpoint.rosterHash == roster.contentHash)
+    let response = try SignedObject(parsing: approval.response)
+    #expect(response.header.objectType == .enrollmentResponse && response.header.signer == header.signer)
+  }
+}
+
+/// The response box has one recipient, the request's reply key, and the request box one, the authority: AES-GCM
+/// does not commit to its key, so neither box may be shared.
+@Test(.timeLimit(.minutes(1))) func eachEnrolmentBoxHasOneRecipient() throws {
+  var harness = try AuthorityHarness()
+  let (pending, _, _) = try harness.pending()
+  let request = try SealedBox(parsing: pending.envelope.box)
+  #expect(request.recipients.map(\.id) == [Fleet.vault])
+  let response = try harness.approve(pending).response
+  let body = try JSONDecoder().decode(
+    EnrollmentResponseBody.self, from: SignedObject(parsing: response).body)
+  let box = try SealedBox(parsing: body.sealed)
+  #expect(box.recipients.map(\.id) == [AuthorityFixture.deviceID])
+  #expect(box.recipients.map(\.prekeyID) == [pending.requestID])
+}
+
+@Test(.timeLimit(.minutes(1))) func aReplacementRevokesTheOldIdentityInTheSameRoster() throws {
+  for proven in [true, false] {
+    var harness = try AuthorityHarness()
+    let grant = AuthorityFixture.grant(supersedes: Fleet.mac)
+    let bundle = try harness.issue(grant)
+    let pending = try harness.device(
+      bundle, superseding: proven ? (Fleet.mac, harness.fleet.key(Fleet.mac)) : nil,
+      replyKey: PrekeyPrivateKey())
+    let waiting = try harness.receive(pending)
+    #expect(waiting.replacement == (proven ? .provenByOldKey : .oldKeyUnavailable))
+    let roster = try harness.approve(pending, grant: grant).roster
+    let identities = roster.document.identities
+    #expect(identities.first { $0.id == Fleet.mac }?.status == .revoked)
+    #expect(identities.first { $0.id == AuthorityFixture.deviceID }?.status == .active)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aVaultNodeGrantNamesTheIdentityInVaultNodes() throws {
+  var harness = try AuthorityHarness()
+  var grant = AuthorityFixture.grant()
+  grant.vaultNode = true
+  let (pending, _, _) = try harness.pending(grant)
+  #expect(try harness.approve(pending, grant: grant).roster.document.vaultNodes == [Fleet.vault, grant.id])
+}
+
+@Test(.timeLimit(.minutes(1))) func anApprovalMayNarrowTheGrant() throws {
+  var harness = try AuthorityHarness()
+  let (pending, _, _) = try harness.pending()
+  var narrowed = AuthorityFixture.grant()
+  narrowed.labels = ["macos"]
+  narrowed.expires = Fleet.start + 86_400
+  narrowed.capacityCaps?.gpus = 0
+  narrowed.bindings = [
+    RoleBinding(role: "worker", scope: GrantScope(jobClasses: ["build"]), expires: Fleet.start + 3600)
+  ]
+  let added = try #require(harness.approve(pending, grant: narrowed).roster.document.identities.last)
+  #expect(added.labels == ["macos"] && added.expires == narrowed.expires && added.capacityCaps?.gpus == 0)
+  #expect(added.bindings == narrowed.bindings)
+}
+
+// MARK: - Tokens
+
+/// Single use: a second request under a spent token is refused, whatever became of the first.
+@Test(.timeLimit(.minutes(1))) func aTokenIsSpentByItsFirstRequest() throws {
+  var harness = try AuthorityHarness()
+  let bundle = try harness.issue()
+  let first = try harness.device(bundle, replyKey: PrekeyPrivateKey())
+  let second = try harness.device(bundle, replyKey: PrekeyPrivateKey())
+  _ = try harness.receive(first)
+  let again = harness.receiving(second)
+  let replayed = harness.receiving(first)
+  #expect(again.refusal == .tokenUsed && replayed.refusal == .tokenUsed)
+}
+
+/// A token is open for 600 seconds after issue, through the 600th.
+@Test(.timeLimit(.minutes(1))) func aTokenExpiresAfterSixHundredSeconds() throws {
+  var harness = try AuthorityHarness()
+  let onTime = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
+  let late = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
+  harness.fleet.clock.advance(by: 600)
+  _ = try harness.receive(onTime)
+  harness.fleet.clock.advance(by: 1)
+  let refusal = harness.receiving(late)
+  #expect(refusal.refusal == .tokenExpired)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRequestForATokenNeverIssuedIsRefused() throws {
+  var harness = try AuthorityHarness()
+  var other = try AuthorityHarness()
+  let pending = try other.device(other.issue(), replyKey: PrekeyPrivateKey())
+  let refusal = harness.receiving(pending)
+  #expect(refusal.refusal == .noOpenToken)
+}
+
+/// A refusal after the request proves it holds the token spends it; one before does not, since anyone who has seen
+/// the token id could send it.
+@Test(.timeLimit(.minutes(1))) func onlyRefusalsAfterTheTokenIsProvenSpendIt() throws {
+  var harness = try AuthorityHarness()
+  let bundle = try harness.issue()
+  let pending = try harness.device(bundle, replyKey: PrekeyPrivateKey())
+  let unopenable = EnrollmentEnvelope(
+    tokenID: pending.envelope.tokenID, requestID: pending.requestID,
+    box: Data(pending.envelope.box.dropLast()))
+  let truncated = harness.receiving(unopenable.encoded.dropLast())
+  let garbled = harness.receiving(unopenable.encoded)
+  #expect(truncated.refusal == .request(.invalidRequest))
+  #expect(garbled.refusal == .request(.box(.invalidSealedPayload)))
+  let wrongKind = try harness.device(bundle, kind: .agent, replyKey: PrekeyPrivateKey())
+  let mismatch = harness.receiving(wrongKind)
+  let spent = harness.receiving(pending)
+  #expect(mismatch.refusal == .request(.grantMismatch) && spent.refusal == .tokenUsed)
+
+  let fresh = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
+  let lifted = EnrollmentEnvelope(
+    tokenID: fresh.envelope.tokenID, requestID: fresh.requestID, box: pending.envelope.box)
+  let unsealed = harness.receiving(lifted.encoded)
+  #expect(unsealed.refusal == .request(.box(.unsealFailed)))
+  _ = try harness.receive(fresh)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRequestIDIsHeldOnce() throws {
+  var harness = try AuthorityHarness()
+  let (first, _, _) = try harness.pending()
+  let second = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
+  let reused = EnrollmentEnvelope(
+    tokenID: second.envelope.tokenID, requestID: first.requestID, box: second.envelope.box)
+  let refusal = harness.receiving(reused.encoded)
+  #expect(refusal.refusal == .duplicateRequest)
+}
+
+@Test(.timeLimit(.minutes(1))) func issuingRefusesAGrantTheRosterCannotHold() throws {
+  var harness = try AuthorityHarness()
+  func with(_ change: (inout EnrollmentGrant) -> Void) -> EnrollmentGrant {
+    var grant = AuthorityFixture.grant()
+    change(&grant)
+    return grant
+  }
+  let refused = [
+    with { $0.id = Fleet.mac }, with { $0.id = "with space" }, with { $0.owner = "" },
+    with { $0.labels = ["mac*"] },
+    with { $0.bindings = [RoleBinding(role: "admin", scope: nil, expires: nil)] },
+    with { $0.capacityCaps = nil }, with { $0.capacityCaps = CapacityCaps(memoryBytes: 1, cpuMillis: nil) },
+    with { $0.supersedes = "mac-404" }, with { $0.supersedes = $0.id },
+    with {
+      $0.kind = .agent
+      $0.capacityCaps = nil
+      $0.vaultNode = true
+    },
+    with { $0.kind = .agent },
+  ]
+  for grant in refused {
+    let refusal = harness.issuing(grant)
+    #expect(refusal.refusal == .invalidGrant, "\(grant)")
+  }
+  let badHint = harness.issuing(AuthorityFixture.grant(), addressHint: "no hint")
+  #expect(badHint.refusal == .bundle(.invalidBundle))
+}
+
+// MARK: - Approval refusals
+
+/// The operator must type the device's last group; a wrong one leaves the request pending.
+@Test(.timeLimit(.minutes(1))) func approvalNeedsTheDevicesLastGroup() throws {
+  var harness = try AuthorityHarness()
+  let (pending, _, _) = try harness.pending()
+  let words = pending.fingerprint
+  for typed in [
+    "", words.groups[0].joined(separator: " "), words.lastGroup.dropLast().joined(separator: " "),
+  ] {
+    let refusal = harness.approving(pending, typed: typed)
+    #expect(refusal.refusal == .fingerprintMismatch)
+  }
+  _ = try harness.approve(pending, typed: words.lastGroup.joined(separator: "  ").uppercased())
+}
+
+/// A stolen bundle: the attacker's request shows other words, so the last group the device shows does not match.
+@Test(.timeLimit(.minutes(1))) func anAttackersRequestDoesNotMatchTheDevicesWords() throws {
+  var harness = try AuthorityHarness()
+  let bundle = try harness.issue()
+  let attacker = try harness.device(
+    bundle, key: AuthorityFixture.otherKey.get(), replyKey: PrekeyPrivateKey())
+  let device = try harness.device(bundle, replyKey: PrekeyPrivateKey())
+  _ = try harness.receive(attacker)
+  #expect(attacker.fingerprint != device.fingerprint)
+  let refusal = harness.approving(attacker, typed: device.fingerprint.lastGroup.joined(separator: " "))
+  #expect(refusal.refusal == .fingerprintMismatch)
+}
+
+@Test(.timeLimit(.minutes(1))) func approvalRefusesAWiderGrant() throws {
+  var harness = try AuthorityHarness()
+  let (pending, _, _) = try harness.pending()
+  var wider = AuthorityFixture.grant()
+  wider.labels.append("gpu")
+  let refusal = harness.approving(pending, grant: wider)
+  #expect(refusal.refusal == .wideningRefused)
+}
+
+@Test(.timeLimit(.minutes(1))) func approvalAfterTheTokensLifetimeIsRefused() throws {
+  var harness = try AuthorityHarness()
+  let (pending, _, _) = try harness.pending()
+  harness.fleet.clock.advance(by: 601)
+  let refusal = harness.approving(pending)
+  #expect(refusal.refusal == .requestExpired)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRequestIsApprovedOrDeniedOnce() throws {
+  var harness = try AuthorityHarness()
+  let (approved, _, _) = try harness.pending()
+  _ = try harness.approve(approved)
+  let twice = harness.approving(approved)
+  let deniedAfter = harness.denying(approved.requestID)
+  #expect(twice.refusal == .requestNotPending && deniedAfter.refusal == .requestNotPending)
+
+  var grant = AuthorityFixture.grant(id: "mac-10")
+  grant.labels = []
+  let (denied, _, _) = try harness.pending(grant, key: AuthorityFixture.otherKey.get())
+  try harness.authority.deny(denied.requestID)
+  let afterDenial = harness.approving(denied, grant: grant)
+  let unknown = harness.denying(SignedObjectHeader.newUniqueID())
+  #expect(afterDenial.refusal == .requestNotPending && unknown.refusal == .unknownRequest)
+}
+
+@Test(.timeLimit(.minutes(1))) func approvalRefusesAChainItDoesNotHoldWhole() throws {
+  var harness = try AuthorityHarness()
+  let (pending, _, _) = try harness.pending()
+  let second = try harness.fleet.successor(of: harness.fleet.roster) { _ in }
+  for chain in [[], [second], [harness.fleet.roster, harness.fleet.roster]] {
+    let refusal = harness.approving(pending, chain: chain)
+    #expect(refusal.refusal == .chainNotHeld)
+  }
+}
+
+/// The roster moved on since the token was issued.
+@Test(.timeLimit(.minutes(1))) func approvalRefusesAGrantTheRosterNoLongerFits() throws {
+  var harness = try AuthorityHarness()
+  let (pending, _, _) = try harness.pending()
+  let phoneKey = harness.fleet.key(Fleet.phone).publicKey.rawRepresentation
+  let taken = try harness.fleet.successor(of: harness.fleet.roster) { document in
+    var identity = document.identities[2]
+    identity.id = AuthorityFixture.deviceID
+    identity.identityKey.publicKey = phoneKey
+    document.identities.removeAll { $0.id == Fleet.phone }
+    document.identities.append(identity)
+  }
+  let refusal = harness.approving(pending, chain: [harness.fleet.roster, taken])
+  #expect(refusal.refusal == .staleGrant)
+}
+
+/// The identity a token supersedes left the roster before the request came.
+@Test(.timeLimit(.minutes(1))) func receivingRefusesAGrantWhoseSupersededIdentityIsGone() throws {
+  var harness = try AuthorityHarness()
+  let pending = try harness.device(
+    harness.issue(AuthorityFixture.grant(supersedes: Fleet.mac)), replyKey: PrekeyPrivateKey())
+  let without = try harness.fleet.successor(of: harness.fleet.roster) { document in
+    document.identities.removeAll { $0.id == Fleet.mac }
+  }
+  var refusal: EnrollmentAuthorityError?
+  do {
+    _ = try harness.authority.receive(pending.envelope.encoded, current: without)
+  } catch {
+    refusal = error
+  }
+  #expect(refusal == .staleGrant)
+}
+
+/// The next roster gets every check a node applies: here, a device key already in the roster.
+@Test(.timeLimit(.minutes(1))) func approvalRefusesARosterNodesWouldRefuse() throws {
+  var harness = try AuthorityHarness()
+  let (pending, _, _) = try harness.pending(key: harness.fleet.key(Fleet.phone))
+  let refusal = harness.approving(pending)
+  #expect(refusal.refusal == .roster(.duplicateKey))
+}
+
+// MARK: - Ceiling
+
+@Test(.timeLimit(.minutes(1))) func theCeilingAppliesToARemoteConfirmationOrASoftwareKey() throws {
+  var harness = try AuthorityHarness()
+  var vault = AuthorityFixture.grant()
+  vault.vaultNode = true
+  let cases: [(KeyProtection, EnrollmentConfirmation, Bool)] = [
+    (AuthorityFixture.hardware, .localConsole, false), (AuthorityFixture.hardware, .remote, true),
+    (KeyProtection(mldsa: .software, ecdsa: .hardware), .localConsole, true),
+    (KeyProtection(mldsa: .hardware, ecdsa: .software), .localConsole, true),
+  ]
+  for (index, (protection, confirmation, applies)) in cases.enumerated() {
+    var grant = vault
+    grant.id = "mac-\(20 + index)"
+    let (pending, waiting, _) = try harness.pending(grant, protection: protection, confirmation: confirmation)
+    #expect(waiting.ceilingApplies == applies)
+    if applies {
+      let refusal = harness.approving(pending, grant: grant)
+      #expect(refusal.refusal == .ceilingExceeded)
+      var ordinary = grant
+      ordinary.vaultNode = false
+      _ = try harness.approve(pending, grant: ordinary)
+    } else {
+      _ = try harness.approve(pending, grant: grant)
+    }
+  }
+}
+
+/// A software presence key also brings the ceiling.
+@Test(.timeLimit(.minutes(1))) func aSoftwarePresenceKeyBringsTheCeiling() throws {
+  var harness = try AuthorityHarness()
+  let pending = try harness.device(
+    harness.issue(),
+    presence: EnrollmentKey(
+      signer: AuthorityFixture.devicePresenceKey.get(), protection: AuthorityFixture.software),
+    replyKey: PrekeyPrivateKey())
+  #expect(try harness.receive(pending).ceilingApplies)
+}
+
+@Test(.timeLimit(.minutes(1))) func theCeilingRefusesTiersAboveTheLowestCeremonyLevel() {
+  func submitter(_ grantTiers: [String]?, binding bindingTiers: [String]?) -> Bool {
+    var roster = RosterDocument(
+      fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+      minimumSuite: 1,
+      tiers: [RosterTier(name: "routine", ceremony: .auto), RosterTier(name: "release", ceremony: .touch)],
+      roles: [], identities: [], vaultNodes: [], releaseKeys: [], recoveryKey: nil)
+    roster.roles = [
+      RosterRole(
+        name: "submit", builtin: false,
+        grants: [Grant(permission: "jobs.submit", scope: GrantScope(tiers: grantTiers), condition: .none)])
+    ]
+    let grant = EnrollmentGrant(
+      kind: .operatorDevice, id: "laptop-2", owner: "operator", deviceClass: "mac",
+      bindings: [RoleBinding(role: "submit", scope: bindingTiers.map { GrantScope(tiers: $0) }, expires: nil)]
+    )
+    return EnrollmentCeiling.isExceeded(by: grant, in: roster)
+  }
+  #expect(submitter(nil, binding: nil))
+  #expect(submitter(["release"], binding: nil))
+  #expect(submitter(["r*"], binding: nil))
+  #expect(submitter(nil, binding: ["re*"]))
+  #expect(submitter(["r*"], binding: ["rel*"]))
+  #expect(!submitter(["routine"], binding: nil))
+  #expect(!submitter(nil, binding: ["routine"]))
+  #expect(!submitter(["r*"], binding: ["rou*"]))
+  #expect(!submitter(["routine", "release"], binding: ["routine"]))
+}
+
+@Test(.timeLimit(.minutes(1))) func theCeilingRefusesAConsoleAndAVaultNode() {
+  let roster = Fleet.roles
+  let document = RosterDocument(
+    fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+    minimumSuite: 1, tiers: [], roles: roster, identities: [], vaultNodes: [], releaseKeys: [],
+    recoveryKey: nil)
+  var grant = AuthorityFixture.grant()
+  #expect(!EnrollmentCeiling.isExceeded(by: grant, in: document))
+  grant.vaultNode = true
+  #expect(EnrollmentCeiling.isExceeded(by: grant, in: document))
+  let console = EnrollmentGrant(kind: .console, id: "console-2", owner: "operator", deviceClass: "mac")
+  #expect(EnrollmentCeiling.isExceeded(by: console, in: document))
+}
+
+// MARK: - Narrowing
+
+@Test(.timeLimit(.minutes(1))) func narrowingRules() {
+  let token = EnrollmentGrant(
+    kind: .node, id: "mac-9", owner: "operator", deviceClass: "mac", labels: ["macos", "gpu"],
+    bindings: [
+      RoleBinding(role: "worker", scope: GrantScope(jobClasses: ["build", "test"]), expires: 2000),
+      RoleBinding(role: "scheduler", scope: nil, expires: nil),
+    ],
+    capacityCaps: CapacityCaps(memoryBytes: 100, cpuMillis: 10), expires: 5000, vaultNode: true,
+    supersedes: "mac-1")
+  func with(_ change: (inout EnrollmentGrant) -> Void) -> EnrollmentGrant {
+    var grant = token
+    change(&grant)
+    return grant
+  }
+  let admitted = [
+    token, with { $0.labels = [] }, with { $0.bindings = [] }, with { $0.bindings.removeFirst() },
+    with { $0.bindings[0].scope = GrantScope(jobClasses: ["build"]) }, with { $0.bindings[0].expires = 1999 },
+    with { $0.bindings[1].scope = GrantScope(jobClasses: ["build*"]) },
+    with { $0.bindings[1].expires = 10 }, with { $0.bindings[1].scope = GrantScope(own: true) },
+    with { $0.capacityCaps = CapacityCaps(memoryBytes: 99, cpuMillis: 10, gpus: 0) },
+    with { $0.expires = 4999 }, with { $0.vaultNode = false },
+  ]
+  for grant in admitted { #expect(token.admits(grant)) }
+  let refused = [
+    with { $0.kind = .agent }, with { $0.id = "mac-10" }, with { $0.owner = "other" },
+    with { $0.deviceClass = "linux" }, with { $0.supersedes = nil }, with { $0.supersedes = "mac-2" },
+    with { $0.labels.append("linux") },
+    with { $0.bindings.append(RoleBinding(role: "operator-submit", scope: nil, expires: nil)) },
+    with { $0.bindings[0].role = "agent" }, with { $0.bindings[0].scope = nil },
+    with { $0.bindings[0].scope = GrantScope(jobClasses: ["build", "deploy"]) },
+    with { $0.bindings[0].scope = GrantScope(jobClasses: ["b*"]) },
+    with { $0.bindings[0].scope = GrantScope(jobClasses: ["build"], own: false) },
+    with { $0.bindings[0].expires = nil }, with { $0.bindings[0].expires = 2001 },
+    with { $0.capacityCaps = CapacityCaps(memoryBytes: 101, cpuMillis: 10) },
+    with { $0.capacityCaps = CapacityCaps(memoryBytes: nil, cpuMillis: 10) }, with { $0.capacityCaps = nil },
+    with { $0.expires = nil }, with { $0.expires = 5001 },
+  ]
+  for grant in refused { #expect(!token.admits(grant)) }
+
+  var ordinary = token
+  ordinary.vaultNode = false
+  #expect(!ordinary.admits(with { $0.vaultNode = true }))
+  var patterned = token
+  patterned.bindings[0].scope = GrantScope(repos: ["github.com/acme/*"])
+  #expect(patterned.admits(patterned))
+  #expect(!patterned.admits(with { $0.bindings[0].scope = GrantScope(repos: ["github.com/acme/tools"]) }))
+}
+
+// MARK: - The authority's own setup
+
+@Test(.timeLimit(.minutes(1))) func theSignerMustFitTheFleetTrust() throws {
+  let production = try Fleet(trust: .production)
+  let development = try Fleet(trust: .development)
+  let other = try AuthorityFixture.otherKey.get()
+  let refused: [(FleetTrust, EnrollmentSigner)] = [
+    (development.fleetTrust, .development(other)),
+    (development.fleetTrust, AuthorityHarness.signer(production)),
+    (production.fleetTrust, .development(production.developmentKey)),
+    (
+      FleetTrust(fleetID: Fleet.fleetID, rosters: .production(genesisAnchor: nil)),
+      AuthorityHarness.signer(production)
+    ),
+  ]
+  for (trust, signer) in refused {
+    #expect(throws: EnrollmentAuthorityError.signerNotAuthority) {
+      try EnrollmentAuthority(trust: trust, signer: signer, clock: production.clock)
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func thePrekeyLifetimeIsBounded() throws {
+  var harness = try AuthorityHarness()
+  for lifetime in [0, AuthorityPrekey.maximumLifetime + 1] {
+    let refusal = try harness.publishing(lifetime: lifetime)
+    #expect(refusal.refusal == .invalidLifetime)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func theAuthorityIsRedacted() throws {
+  var harness = try AuthorityHarness()
+  _ = try harness.pending()
+  #expect("\(harness.authority)" == "EnrollmentAuthority(redacted)")
+  #expect(String(reflecting: harness.authority) == "EnrollmentAuthority(redacted)")
+  var dump = ""
+  Swift.dump(harness.authority, to: &dump)
+  #expect(!dump.contains("hash") && !dump.contains("prekey"))
+}
+
+@Test(.timeLimit(.minutes(1))) func authorityErrorReasonsAreStable() {
+  let reasons: [(EnrollmentAuthorityError, String)] = [
+    (.signerNotAuthority, "signer_not_authority"), (.invalidLifetime, "invalid_lifetime"),
+    (.invalidGrant, "invalid_grant"), (.bundle(.invalidBundle), "invalid_bundle"),
+    (.noOpenToken, "no_open_token"), (.tokenUsed, "token_used"), (.tokenExpired, "token_expired"),
+    (.duplicateRequest, "duplicate_request"), (.request(.invalidProof), "invalid_proof"),
+    (.unknownRequest, "unknown_request"), (.requestNotPending, "request_not_pending"),
+    (.requestExpired, "request_expired"), (.fingerprintMismatch, "fingerprint_mismatch"),
+    (.wideningRefused, "widening_refused"), (.ceilingExceeded, "ceiling_exceeded"),
+    (.staleGrant, "stale_grant"), (.chainNotHeld, "chain_not_held"),
+    (.roster(.duplicateKey), "duplicate_key"),
+    (.signingFailed, "signing_failed"), (.sealingFailed, "sealing_failed"),
+  ]
+  for (error, reason) in reasons { #expect(error.reason == reason) }
+}
+
+extension Result {
+  /// The failure, or nil on success.
+  var refusal: Failure? {
+    guard case .failure(let error) = self else { return nil }
+    return error
+  }
+}

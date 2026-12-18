@@ -1,0 +1,101 @@
+import CerebryteProtocol
+import Foundation
+
+// What an approval may grant (docs/spec/enrollment.md, "Approval" and "Ceiling").
+
+extension EnrollmentGrant {
+  /// Whether `approved` is this token's grant or a narrowing of it. Kind, id, owner, device class and the
+  /// superseded id are fixed. Labels and bindings may only be dropped; a binding's scope may only keep, drop literal
+  /// entries from, or newly restrict a dimension, since containment between patterns is not shown. Expiries may be
+  /// added or brought earlier, caps lowered or added, and a vault node made an ordinary one.
+  func admits(_ approved: EnrollmentGrant) -> Bool {
+    guard approved.kind == kind, approved.id == id, approved.owner == owner,
+      approved.deviceClass == deviceClass, approved.supersedes == supersedes,
+      Set(approved.labels).isSubset(of: labels),
+      approved.bindings.allSatisfy({ binding in bindings.contains { $0.admits(binding) } }),
+      Self.isWithin(approved.expires, expires),
+      approved.vaultNode == vaultNode || !approved.vaultNode
+    else { return false }
+    switch (capacityCaps, approved.capacityCaps) {
+    case (nil, nil): return true
+    case (let caps?, let narrowed?): return caps.admits(narrowed)
+    default: return false
+    }
+  }
+
+  /// An expiry or cap: anything under none, else one at most `bound`.
+  static func isWithin(_ value: Int64?, _ bound: Int64?) -> Bool {
+    guard let bound else { return true }
+    return value.map { $0 <= bound } ?? false
+  }
+}
+
+extension RoleBinding {
+  fileprivate func admits(_ approved: RoleBinding) -> Bool {
+    guard approved.role == role, EnrollmentGrant.isWithin(approved.expires, expires) else {
+      return false
+    }
+    guard let scope else { return approved.scope?.own != false }
+    guard let narrowed = approved.scope else { return false }
+    return scope.admits(narrowed)
+  }
+}
+
+extension GrantScope {
+  fileprivate func admits(_ approved: GrantScope) -> Bool {
+    let lists: [([String]?, [String]?)] = [
+      (jobClasses, approved.jobClasses), (tiers, approved.tiers), (nodeLabels, approved.nodeLabels),
+      (repos, approved.repos), (templates, approved.templates), (endpoints, approved.endpoints),
+    ]
+    // `own` is `true` or absent; `false` means nothing and a roster refuses it.
+    let ownKept = approved.own != false && (own == nil || approved.own == true)
+    return ownKept
+      && lists.allSatisfy { granted, narrowed in
+        guard let granted else { return true }
+        return narrowed.map { Set($0).isSubset(of: granted) } ?? false
+      }
+  }
+}
+
+extension CapacityCaps {
+  fileprivate func admits(_ approved: CapacityCaps) -> Bool {
+    [
+      (memoryBytes, approved.memoryBytes), (cpuMillis, approved.cpuMillis), (gpus, approved.gpus),
+      (macosVMSlots, approved.macosVMSlots),
+    ].allSatisfy { granted, narrowed in EnrollmentGrant.isWithin(narrowed, granted) }
+  }
+}
+
+/// The ceiling on what a request confirmed remotely, or holding a software key, may be granted: nothing above the
+/// lowest ceremony level, and no vault role. The device's word for how it is confirmed and how its keys are held
+/// can only lower what it gets.
+enum EnrollmentCeiling {
+  static func applies(to claim: EnrollmentClaim) -> Bool {
+    let protections = [claim.identityKey.protection] + (claim.presenceKey.map { [$0.protection] } ?? [])
+    return claim.confirmation == .remote
+      || protections.contains { $0.mldsa == .software || $0.ecdsa == .software }
+  }
+
+  /// Whether `grant`, bound under `roster`'s roles and tiers, goes above the ceiling: a vault node, a console, a role
+  /// holding a console-only permission, or a tier-scoped permission whose tiers, the grant's narrowed by the
+  /// binding's, are unrestricted or can match a tier above the lowest ceremony level.
+  static func isExceeded(by grant: EnrollmentGrant, in roster: RosterDocument) -> Bool {
+    guard !grant.vaultNode, grant.kind != .console else { return true }
+    let raised = roster.tiers.filter { $0.ceremony != .auto }.map(\.name)
+    let tierScoped = Set(Permission.catalogue.filter { $0.scopes.contains(.tiers) }.map(\.name))
+    for binding in grant.bindings {
+      // An unknown role grants nothing; the roster's own checks refuse it.
+      guard let role = roster.roles.first(where: { $0.name == binding.role }) else { continue }
+      for roleGrant in role.grants {
+        if Permission.consoleOnly.contains(roleGrant.permission) { return true }
+        guard tierScoped.contains(roleGrant.permission) else { continue }
+        let lists = [roleGrant.scope.tiers, binding.scope?.tiers].compactMap { $0 }
+        if lists.isEmpty { return true }
+        if raised.contains(where: { tier in lists.allSatisfy { ScopePattern.matches(tier, anyOf: $0) } }) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+}

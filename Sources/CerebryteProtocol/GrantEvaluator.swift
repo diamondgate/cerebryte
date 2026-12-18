@@ -242,14 +242,14 @@ public struct GrantEvaluator: Sendable {
 
 /// Scope entries: an exact value, or a prefix followed by one trailing `*`. Compared as bytes, never as text, so
 /// no Unicode equivalence or case folding applies.
-enum ScopePattern {
+package enum ScopePattern {
   static func matches(_ value: String, pattern: String) -> Bool {
     let entry = Array(pattern.utf8)
     if entry.last == UInt8(ascii: "*") { return value.utf8.starts(with: entry.dropLast()) }
     return value.utf8.elementsEqual(entry)
   }
 
-  static func matches(_ value: String, anyOf entries: [String]) -> Bool {
+  package static func matches(_ value: String, anyOf entries: [String]) -> Bool {
     entries.contains { matches(value, pattern: $0) }
   }
 }
