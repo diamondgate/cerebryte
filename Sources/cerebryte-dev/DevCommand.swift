@@ -29,7 +29,9 @@ struct SendOptions: ParsableArguments {
   var send = false
 
   @Option(
-    help: "The coordinator to send to: http://127.0.0.1, http://[::1] or http://localhost, with its port.")
+    help:
+      "The coordinator to send to: a loopback address literal, such as http://127.0.0.1 or http://[::1], with its port."
+  )
   var coordinator = "http://127.0.0.1:23732"
 
   func validate() throws {
@@ -301,7 +303,7 @@ struct JobCommand: ParsableCommand {
         job: DevelopmentFleet.DiagnosticJob(
           runSeconds: runSeconds, exitCode: exitCode, maxRuntimeSeconds: maxRuntimeSeconds,
           memoryBytes: memoryBytes, retrySafety: retrySafety),
-        directory: try Data(contentsOf: URL(fileURLWithPath: directory)),
+        directory: try DevelopmentFleet.readAnswer(at: directory),
         at: wholeSeconds(SystemWallClock().now()))
       try DevelopmentFleet.writeNew(job.signed, to: output)
       var lines = [

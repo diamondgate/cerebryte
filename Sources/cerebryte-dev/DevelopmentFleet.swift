@@ -173,6 +173,7 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case malformedDirectoryReply
   case notSealed(SealingError)
   case coordinatorNotLoopback(String)
+  case answerTooLarge(String)
 
   var description: String {
     switch self {
@@ -203,8 +204,10 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
         + "is never sent in cleartext"
     case .notSealed(let error): "the payload could not be sealed (\(error.rawValue)); nothing was signed"
     case .coordinatorNotLoopback(let address):
-      "\(address) is not a loopback coordinator: --send reaches only http://127.0.0.1, http://[::1] or "
-        + "http://localhost"
+      "\(address) is not a loopback coordinator: --send reaches only a loopback address literal, such as "
+        + "http://127.0.0.1 or http://[::1], with a port"
+    case .answerTooLarge(let source):
+      "the answer from \(source) is larger than any a coordinator sends (\(LoopbackCoordinator.answerLimit) bytes)"
     }
   }
 }

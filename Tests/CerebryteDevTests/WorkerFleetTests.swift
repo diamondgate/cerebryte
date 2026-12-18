@@ -371,20 +371,72 @@ private func prekeys(in reply: Data) throws -> [String] {
 }
 
 /// `--send` reaches a coordinator on this machine only.
+/// Only a loopback address literal, as the worker takes: a name such as `localhost` could resolve anywhere.
 @Test(.timeLimit(.minutes(1))) func onlyALoopbackCoordinatorIsSentTo() throws {
-  for address in [
-    "http://127.0.0.1:8080", "http://[::1]:8080", "http://localhost:9000", "http://127.0.0.1:1/",
+  for (address, url) in [
+    ("http://127.0.0.1:8080", "http://127.0.0.1:8080"), ("http://[::1]:8080", "http://[::1]:8080"),
+    ("http://127.0.0.1:1/", "http://127.0.0.1:1"),
   ] {
-    #expect(try LoopbackCoordinator(address).url.absoluteString == address)
+    #expect(try LoopbackCoordinator(address).url.absoluteString == url)
   }
   for address in [
     "https://127.0.0.1:8080", "http://10.0.0.2:8080", "http://example.com", "http://user@127.0.0.1:8080",
-    "http://127.0.0.1:8080/api", "http://127.0.0.1:8080?x=1", "127.0.0.1:8080", "",
+    "http://127.0.0.1:8080/api", "http://127.0.0.1:8080?x=1", "127.0.0.1:8080", "", "http://localhost:9000",
+    "http://127.1:8080", "http://[::ffff:127.0.0.1]:8080",
   ] {
     #expect(throws: DevelopmentFleetError.coordinatorNotLoopback(address)) {
       try LoopbackCoordinator(address)
     }
   }
+}
+
+/// The session keeps nothing between requests and goes through no proxy, as the worker's does.
+@Test(.timeLimit(.minutes(1))) func aSendKeepsNothingAndGoesThroughNoProxy() throws {
+  let base = URLSessionConfiguration.ephemeral
+  base.connectionProxyDictionary = [kCFNetworkProxiesHTTPEnable: 1, kCFNetworkProxiesHTTPProxy: "192.0.2.1"]
+  let configuration = LoopbackCoordinator.hardened(base)
+  #expect(configuration.connectionProxyDictionary?.isEmpty == true)
+  #expect(configuration.httpCookieStorage == nil && !configuration.httpShouldSetCookies)
+  #expect(configuration.urlCache == nil && configuration.urlCredentialStorage == nil)
+  #expect(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
+}
+
+/// An answer larger than any a coordinator sends is refused rather than read without bound, from the coordinator
+/// and from a file alike.
+@Test(.timeLimit(.minutes(1))) func anOversizedAnswerIsRefused() async throws {
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [OversizedReply.self]
+  let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
+  await #expect(throws: DevelopmentFleetError.answerTooLarge("http://127.0.0.1:9/directory")) {
+    _ = try await coordinator.send(Data(), to: "/directory")
+  }
+  let directory = try TemporaryDirectory()
+  let path = "\(directory.path)/directory.json"
+  try Data(count: LoopbackCoordinator.answerLimit + 1).write(to: URL(fileURLWithPath: path))
+  #expect(throws: DevelopmentFleetError.answerTooLarge(path)) { try DevelopmentFleet.readAnswer(at: path) }
+  try Data(count: 3).write(to: URL(fileURLWithPath: path))
+  #expect(try DevelopmentFleet.readAnswer(at: path) == Data(count: 3))
+}
+
+/// Answers every request with a body one byte over the limit.
+private final class OversizedReply: URLProtocol, @unchecked Sendable {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    guard let url = request.url,
+      let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])
+    else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+      return
+    }
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(count: LoopbackCoordinator.answerLimit + 1))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
 }
 
 /// `--send` takes a loopback coordinator, and a directory request sent needs somewhere to keep the answer.
