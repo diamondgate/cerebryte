@@ -101,6 +101,8 @@ public actor WorkerEngine {
   var coordinatorPrekeyID: UUID?
   var publicationTask: Task<Void, Never>?
   var publicationRequested = false
+  /// The prekey whose publication the event log last recorded since the worker started.
+  var recordedPublication: UUID?
   /// The last prekey the coordinator refused definitively, not sent again under the same roster.
   var refusedPublication: PrekeyRefusal?
   /// A publication refused for its time window waits until the coordinator takes a request's time again.

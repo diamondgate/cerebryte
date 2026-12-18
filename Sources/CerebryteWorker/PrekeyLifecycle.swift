@@ -152,9 +152,12 @@ extension WorkerEngine {
         environment.logger.info(
           "prekey_published",
           metadata: ["prekey_id": "\(id.lowercased)", "expires_at": "\(prekey.expiresAt)"])
+        // A coordinator that keeps forgetting the prekey must not grow the event log without bound.
+        guard recordedPublication != id else { return }
         try environment.database.withConnection {
           try $0.appendEvent(at: currentTime, .prekeyPublished, reason: id.lowercased)
         }
+        recordedPublication = id
         return
       case .refused(let problem) where problem.isRetryable:
         if problem.isRosterChanged { countResend(of: .prekey) }

@@ -184,6 +184,22 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
   return prekey
 }
 
+/// A coordinator that forgets the prekey, as by a restore or on purpose, gets it published again each time, but the
+/// event log records a publication only when the prekey held changes, so it cannot be made to grow without bound.
+@Test(.timeLimit(.minutes(1))) func aPrekeyPublishedAgainIsRecordedOnce() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(
+    engine, reply: try setup.reply(rosters: try setup.chain(), prekeyID: .some(nil)))
+  for published in 1...3 {
+    try await setup.transport.nextPublication().answer(.prekeyHeld(setup.prekeyID))
+    try await eventually { setup.log.entries("prekey_published").count == published }
+    try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: .some(nil)))
+  }
+  let recorded = try setup.database.withConnection { try $0.events() }.filter { $0.event == .prekeyPublished }
+  #expect(recorded.map(\.reason) == [setup.prekeyID.uuidString.lowercased()])
+}
+
 /// A coordinator naming prekey ids the worker does not hold gets a new prekey once per id and at most once per
 /// 15 minutes; naming them faster gets the current prekey published again, and the churn raised once per 15 minutes.
 @Test(.timeLimit(.minutes(1))) func unknownPrekeyIDsAreAnsweredAtMostOncePer15Minutes() async throws {
