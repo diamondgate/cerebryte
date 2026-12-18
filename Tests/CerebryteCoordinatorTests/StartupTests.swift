@@ -73,7 +73,7 @@ private func open(_ directory: TemporaryDirectory, _ fleet: Fleet) async throws(
   let directory = try stateDirectory(fleet, storing: [fleet.roster])
   // The trust file now names another fleet's development key: the stored genesis no longer verifies.
   try FileManager.default.removeItem(atPath: "\(directory.path)/fleet-trust.json")
-  try Fleet().writeTrustFile(in: directory.path)
+  try Fleet(keys: .fresh).writeTrustFile(in: directory.path)
   await #expect(
     throws: CoordinatorStartupError.rosterLoad(
       RosterLoadError(version: 1, reason: .refused(.object(.invalidSignature))))

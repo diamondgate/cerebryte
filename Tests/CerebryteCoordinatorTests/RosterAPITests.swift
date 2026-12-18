@@ -58,7 +58,7 @@ private struct RosterStateBody: Decodable, Equatable {
       ("/roster", rosters[2].encoded, .conflict, "not_based_on_current_roster"),
       ("/roster", try mirrored(rosters[0].encoded), .conflict, "replayed"),
       ("/roster", Data("junk".utf8), .badRequest, "malformed"),
-      ("/roster", try Fleet().roster.encoded, .unauthorized, "invalid_signature"),
+      ("/roster", try Fleet(keys: .fresh).roster.encoded, .unauthorized, "invalid_signature"),
       ("/roster/checkpoint", try fleet.checkpoint(of: rosters[1]), .serviceUnavailable, "roster_stale"),
       (
         "/roster",

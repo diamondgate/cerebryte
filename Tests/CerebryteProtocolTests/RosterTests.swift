@@ -894,15 +894,47 @@ struct RosterFixture {
   let releaseKey: SoftwareCompositeSigningKey
   let clock = ManualClock(Fixture.now)
 
-  init() throws {
-    developmentKey = try SoftwareCompositeSigningKey()
-    vaultNode = try SoftwareCompositeSigningKey()
-    console = try SoftwareCompositeSigningKey()
-    consolePresence = try SoftwareCompositeSigningKey()
-    worker = try SoftwareCompositeSigningKey()
-    operatorKey = try SoftwareCompositeSigningKey()
-    operatorPresence = try SoftwareCompositeSigningKey()
-    releaseKey = try SoftwareCompositeSigningKey()
+  enum KeySource {
+    /// Keys generated once per process: most tests only need the fixture's keys to agree with its rosters.
+    case shared
+    /// Keys no other fixture holds, for a test that needs a fleet the subject has never seen.
+    case fresh
+  }
+
+  private struct Keys: Sendable {
+    let development: SoftwareCompositeSigningKey
+    let vaultNode: SoftwareCompositeSigningKey
+    let console: SoftwareCompositeSigningKey
+    let consolePresence: SoftwareCompositeSigningKey
+    let worker: SoftwareCompositeSigningKey
+    let operatorKey: SoftwareCompositeSigningKey
+    let operatorPresence: SoftwareCompositeSigningKey
+    let release: SoftwareCompositeSigningKey
+
+    init() throws {
+      development = try SoftwareCompositeSigningKey()
+      vaultNode = try SoftwareCompositeSigningKey()
+      console = try SoftwareCompositeSigningKey()
+      consolePresence = try SoftwareCompositeSigningKey()
+      worker = try SoftwareCompositeSigningKey()
+      operatorKey = try SoftwareCompositeSigningKey()
+      operatorPresence = try SoftwareCompositeSigningKey()
+      release = try SoftwareCompositeSigningKey()
+    }
+  }
+
+  private static let sharedKeys = Result { try Keys() }
+
+  init(keys source: KeySource = .shared) throws {
+    let keys = try source == .shared ? Self.sharedKeys.get() : Keys()
+    developmentKey = keys.development
+    vaultNode = keys.vaultNode
+    console = keys.console
+    consolePresence = keys.consolePresence
+    worker = keys.worker
+    operatorKey = keys.operatorKey
+    operatorPresence = keys.operatorPresence
+    releaseKey = keys.release
   }
 
   func genesis() throws -> RosterDocument {
