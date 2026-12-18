@@ -175,9 +175,10 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
       AttemptAnswer(reference: offer.reference, status: .stop(reason, cancel: nil))
     ]))
   try await eventually { try setup.attempt(offer.reference)?.phase == .fenced }
+  // The fence is recorded before it is logged, so the log line may come a moment after the phase.
+  try await eventually { setup.log.entries("attempt_fenced").count == 1 }
   #expect(try setup.database.withConnection { try $0.pendingResults() }.isEmpty)
   #expect(try setup.events().contains { $0.event == .fenced && $0.reason == reason.rawValue })
-  #expect(setup.log.entries("attempt_fenced").count == 1)
 }
 
 /// `job_expired` is obeyed only once the spec's own expiry is more than 120 s past on the worker's clock.
