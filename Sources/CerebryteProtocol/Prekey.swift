@@ -1,4 +1,3 @@
-import Crypto
 import Foundation
 
 /// Why a prekey was refused. ``reason`` is a stable string suitable as a metric label.
@@ -115,14 +114,12 @@ public struct PrekeyVerifier: Sendable {
     } catch {
       throw .body(error)
     }
-    guard body.publicKey.count == PrekeyPrivateKey.publicKeyCount,
-      let publicKey = try? XWingMLKEM768X25519.PublicKey(rawRepresentation: body.publicKey),
-      publicKey.rawRepresentation == body.publicKey, SealedBox.canSeal(to: publicKey)
-    else { throw .invalidPublicKey }
+    guard let recipient = SealRecipient(id: node, prekeyID: header.uniqueID, publicKey: body.publicKey) else {
+      throw .invalidPublicKey
+    }
     return VerifiedPrekey(
       node: node, header: header, encoded: encoded, rosterContentHash: checked.rosterContentHash,
-      acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey,
-      recipient: SealRecipient(id: node, prekeyID: header.uniqueID, publicKey: publicKey))
+      acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey, recipient: recipient)
   }
 }
 

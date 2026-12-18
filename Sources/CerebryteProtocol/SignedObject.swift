@@ -48,6 +48,11 @@ public struct ObjectType: Hashable, Sendable {
   public static let schedulingTuning = ObjectType(unchecked: "scheduling-tuning")
   /// A node's public key for sealed boxes (docs/spec/sealed-box.md, "Prekeys").
   public static let prekey = ObjectType(unchecked: "prekey")
+  /// The enrolment authority's public key for enrolment requests (docs/spec/enrollment.md). Never a `prekey`, so
+  /// nothing seals a job to it.
+  public static let enrollmentPrekey = ObjectType(unchecked: "enrollment-prekey")
+  /// The authority's answer to an approved enrolment request (docs/spec/enrollment.md).
+  public static let enrollmentResponse = ObjectType(unchecked: "enrollment-response")
 
   /// Composite signature context for this type under a protocol major version (docs/spec/signed-object.md).
   /// The `object/` namespace leaves room for other kinds of signature later.
@@ -449,7 +454,7 @@ public enum Token {
 
 extension ByteReader {
   /// A `short` field holding a token; the bytes are checked before they become a string.
-  mutating func readToken() -> String? {
+  package mutating func readToken() -> String? {
     guard let bytes = readShort(), Token.isValid(bytes) else { return nil }
     return String(decoding: bytes, as: UTF8.self)
   }
@@ -469,7 +474,7 @@ extension UUID {
 }
 
 /// From the system's cryptographically secure generator (arc4random on Apple platforms, getrandom on Linux).
-func randomBytes(count: Int) -> Data {
+package func randomBytes(count: Int) -> Data {
   var generator = SystemRandomNumberGenerator()
   return Data((0..<count).map { _ in generator.next() })
 }
