@@ -134,6 +134,13 @@ import Testing
     try fixture.verifier(roster: raised).check(encoded)
   }
   _ = try fixture.verifier(roster: raised).check(fixture.prekey(by: "worker-1", epoch: 2, rosterVersion: 2))
+  // The roster's own epoch is a floor even when the caller passes a lower highest epoch seen.
+  for highestEpochSeen: UInt64 in [0, 1] {
+    #expect(throws: PrekeyRejection.object(.staleEpoch)) {
+      try PrekeyVerifier(roster: raised, highestEpochSeen: highestEpochSeen, clock: ManualClock(Fixture.now))
+        .check(encoded)
+    }
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func theHeaderMustBeAPrekeysForThisFleet() throws {

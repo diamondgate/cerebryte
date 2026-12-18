@@ -83,10 +83,11 @@ public struct PrekeyVerifier: Sendable {
   private let highestEpochSeen: UInt64
   private let verifier: SignedObjectVerifier
 
-  /// - Parameter highestEpochSeen: raise it only from vault-signed rosters, never from other objects.
+  /// - Parameter highestEpochSeen: raise it only from vault-signed rosters, never from other objects. The roster's
+  ///   own epoch is a floor under it, so a caller that passes a stale value cannot accept an older epoch.
   public init(roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any WallClock) {
     self.roster = roster
-    self.highestEpochSeen = highestEpochSeen
+    self.highestEpochSeen = max(highestEpochSeen, roster.document.epoch)
     verifier = SignedObjectVerifier(
       policy: VerifierPolicy(
         fleetID: roster.document.fleetID, audiences: [RosterVerifier.audience],
