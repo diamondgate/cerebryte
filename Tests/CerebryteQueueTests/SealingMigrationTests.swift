@@ -13,7 +13,7 @@ import Testing
 /// The coordinator database of the release before payload sealing.
 private let fourthRelease = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
-  migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations.prefix(3)
+  migrations: SQLiteReplayStore.migrations + Array(CoordinatorDatabase.queueMigrations.prefix(3))
     + RosterStore.migrations)
 
 private func objects(of database: Database) throws -> [String] {
