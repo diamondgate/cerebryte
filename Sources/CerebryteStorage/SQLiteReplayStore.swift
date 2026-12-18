@@ -21,7 +21,7 @@ public final class SQLiteReplayStore: ReplayStore {
         """)
   ]
 
-  /// Expired entries removed per insert, so pruning never makes one insert slow.
+  /// Entries past ``pruneHorizon(at:)`` removed per insert, so pruning never makes one insert slow.
   static let pruneBatch: Int64 = 256
 
   private let database: Database
@@ -52,7 +52,7 @@ public final class SQLiteReplayStore: ReplayStore {
       """
       DELETE FROM replay_entries WHERE (signer, unique_id) IN (
         SELECT signer, unique_id FROM replay_entries WHERE retain_until < ?1 LIMIT ?2)
-      """, .integer(wholeSeconds(now)), .integer(Self.pruneBatch))
+      """, .integer(pruneHorizon(at: now)), .integer(Self.pruneBatch))
     // One statement: inserts, or replaces only an entry no longer held.
     try connection.run(
       """

@@ -289,6 +289,20 @@ func aCopyCheckedBeforeTheFirstWasRecordedIsAReplayAtCommitThroughTheLastFreshSe
   #expect(throws: SignedObjectRejection.replayed) { try verifier.commit(second) }
 }
 
+// A record pruned once its object lapsed must not reopen when the wall clock steps back within the tolerance.
+@Test(.timeLimit(.minutes(1)), arguments: ReplayStoreKind.allCases)
+func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayStoreKind) throws {
+  let harness = try VerifierHarness(replayStore: try kind.make())
+  let object = try harness.sign()
+  _ = try harness.verify(object)
+  let lastFreshSecond = TimeInterval(object.header.expiresAt + SignedObjectVerifier.clockTolerance)
+  harness.clock.set(lastFreshSecond + 1.2)
+  _ = try harness.verify(
+    try harness.sign(try Fixture.header(issuedAt: Fixture.now + 3600, expiresAt: Fixture.now + 7200)))
+  harness.clock.set(lastFreshSecond + 0.8)
+  #expect(throws: SignedObjectRejection.replayed) { try harness.verify(object) }
+}
+
 // docs/protocol.md design note: a mirrored ECDSA half verifies, but carries the same unique id.
 @Test(.timeLimit(.minutes(1))) func mirroredSignatureVerifiesButIsRejectedAsAReplay() throws {
   let harness = try VerifierHarness()

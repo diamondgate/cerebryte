@@ -25,8 +25,8 @@ public struct ReplayKey: Hashable, Sendable {
 
 /// Remembers accepted objects until they could no longer pass the freshness check (expiry plus clock
 /// tolerance). Times compare as whole seconds, floored with ``wholeSeconds(_:)`` as the freshness check floors its
-/// clock, so a record is held for as long as its object passes. Errors make the verifier refuse the object: replay
-/// protection fails closed.
+/// clock, so a record is held for as long as its object passes. A lapsed record is pruned only once it lapsed
+/// more than the clock tolerance ago, so a clock stepped back within it cannot reopen the record. Errors make the verifier refuse the object: replay protection fails closed.
 public protocol ReplayStore: Sendable {
   /// Whether `key` is held at `now`.
   func contains(_ key: ReplayKey, at now: Date) throws -> Bool
@@ -53,11 +53,20 @@ public final class InMemoryReplayStore: ReplayStore {
 
   public func insert(_ key: ReplayKey, retainUntil: Date, at now: Date) -> Bool {
     entries.withLock { entries in
-      let second = wholeSeconds(now)
-      entries = entries.filter { second <= $0.value }
-      guard entries[key] == nil else { return false }
+      let horizon = pruneHorizon(at: now)
+      entries = entries.filter { horizon <= $0.value }
+      if let held = entries[key], wholeSeconds(now) <= held { return false }
       entries[key] = wholeSeconds(retainUntil)
       return true
     }
   }
+}
+
+/// The second before which lapsed replay records may be pruned: the clock tolerance before `now`. A record pruned
+/// at a clock that then steps back by up to the tolerance could no longer be held at the earlier clock either, so
+/// the step cannot make a store accept an object again.
+package func pruneHorizon(at now: Date) -> Int64 {
+  let (horizon, overflow) = wholeSeconds(now).subtractingReportingOverflow(
+    SignedObjectVerifier.clockTolerance)
+  return overflow ? .min : horizon
 }
