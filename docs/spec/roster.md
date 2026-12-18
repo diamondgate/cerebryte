@@ -1,6 +1,6 @@
 # Roster document
 
-Status: implemented in `CerebryteProtocol` (`RosterDocument`, `RosterVerifier`, `RosterCheckpointVerifier`), with test vectors in [`spec/vectors/roster.json`](../../spec/vectors/roster.json), [`spec/vectors/roster-chain.json`](../../spec/vectors/roster-chain.json) and [`spec/vectors/roster-checkpoint.json`](../../spec/vectors/roster-checkpoint.json). The roster chain and its newest checkpoint are stored by `CerebryteStorage` (`RosterStore`); the coordinator stores them, accepts them over its API and delivers them with heartbeat replies ([job-queue.md](job-queue.md#rosters)). Workers do not yet store or act on rosters. How grants are evaluated is specified in [grants.md](grants.md); how the coordinator tunes the queue within the scheduling bounds, in [job-queue.md](job-queue.md#tunable-values).
+Status: implemented in `CerebryteProtocol` (`RosterDocument`, `RosterVerifier`, `RosterCheckpointVerifier`), with test vectors in [`spec/vectors/roster.json`](../../spec/vectors/roster.json), [`spec/vectors/roster-chain.json`](../../spec/vectors/roster-chain.json) and [`spec/vectors/roster-checkpoint.json`](../../spec/vectors/roster-checkpoint.json). The roster chain and its newest checkpoint are stored by `CerebryteStorage` (`RosterStore`); the coordinator stores them, accepts them over its API and delivers them with heartbeat replies ([job-queue.md](job-queue.md#rosters)). Workers store the rosters delivered to them and check job specs and cancels against the newest ([worker.md](worker.md)). How grants are evaluated is specified in [grants.md](grants.md); how the coordinator tunes the queue within the scheduling bounds, in [job-queue.md](job-queue.md#tunable-values).
 
 The roster is the JSON body of a signed object of type `roster` ([signed-object.md](signed-object.md#rosters)). Verifiers parse the exact bytes they verified and never re-encode them.
 
@@ -29,7 +29,7 @@ Binary values (public keys, hashes) are standard base64. Public keys are RFC 100
 | `previous_hash` | base64, optional | Content hash of the roster this one replaces; absent only at version 1 |
 | `epoch` | integer | Equals the signed header's epoch |
 | `minimum_engine_version` | token | Lowest engine version allowed in the fleet |
-| `minimum_suite` | integer | Lowest signature suite; must be one the verifier implements |
+| `minimum_suite` | integer | Lowest suite, for signatures and [sealed boxes](sealed-box.md#layout) alike; must be one the verifier implements |
 | `tiers` | array of tier | Unique names |
 | `roles` | array of role | Unique names |
 | `identities` | array of identity | Unique ids |

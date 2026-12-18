@@ -60,7 +60,7 @@ The job id is the lowercase hex of the object's content hash ([signed-object.md]
 
 ### Payload
 
-The payload decodes from base64 to an object under the same encoding rules as every body. Only the worker reads it, and it checks the job spec as a whole ([worker.md](worker.md#verifying-a-job-spec)). Payloads are not sealed yet, so they may carry only built-in tasks with no data. Sealing must land before the first task that carries user data or code, and before the CLI's `submit`. Once it exists, the base64 holds a sealed box whose plaintext is this object.
+The payload decodes from base64 to an object under the same encoding rules as every body. Only the worker reads it, and it checks the job spec as a whole ([worker.md](worker.md#verifying-a-job-spec)). Payloads are not sealed yet, so they may carry only built-in tasks with no data. Sealing must land before the first task that carries user data or code, and before the CLI's `submit`. Once it does, the base64 holds a [sealed box](sealed-box.md) for the purpose `job-payload`, sealed to the [recipients](sealed-box.md#recipients) the submitter chose from its roster, whose plaintext is this object.
 
 ```json
 {
