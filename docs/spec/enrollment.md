@@ -211,7 +211,7 @@ The reply key, the token and the request id are not in the input. The proofs and
 
 A stolen bundle lets an attacker send its own keys first. The authority then shows the attacker's words, and the real device shows other words. The operator types the **last group as the device shows it**. The attacker cannot predict that group, because the real request is sealed, and each try spends a token.
 
-The typed text matches when it is exactly the last group's three words, in order, separated and surrounded by any whitespace. Only the letters `A` to `Z` fold to lowercase. Unicode case mapping is not applied, so a lookalike such as the Kelvin sign or a Cyrillic `а` never matches. A wrong group (`fingerprint_mismatch`) leaves the request pending, so a typo can be retyped. The third wrong group refuses the request for good (`fingerprint_attempts_exhausted`); its token was spent when it was received.
+The typed text matches when it is exactly the last group's three words, in order, separated and surrounded by any whitespace. Only the letters `A` to `Z` fold to lowercase, and words are then compared as UTF-8 bytes. Neither Unicode case mapping nor canonical equivalence is applied, so a lookalike such as the Kelvin sign or a Cyrillic `а` never matches. A wrong group (`fingerprint_mismatch`) leaves the request pending, so a typo can be retyped. The third wrong group refuses the request for good (`fingerprint_attempts_exhausted`); its token was spent when it was received.
 
 ## Approval
 

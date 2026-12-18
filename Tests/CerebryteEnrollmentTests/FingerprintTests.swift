@@ -161,4 +161,7 @@ import Testing
   #expect(!EnrollmentFingerprint.matches("\u{212A}it kite able", group))
   #expect(!EnrollmentFingerprint.matches("kit kite \u{0430}ble", group))
   #expect(!EnrollmentFingerprint.matches("kit kite a\u{0301}ble", group))
+  // Compared by bytes, not by Unicode canonical equivalence, under which the Kelvin sign is the letter K.
+  #expect("\u{212A}" == "K")
+  #expect(!EnrollmentFingerprint.matches("\u{212A}", ["K"]))
 }

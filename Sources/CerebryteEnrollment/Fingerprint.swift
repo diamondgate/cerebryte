@@ -39,13 +39,15 @@ public struct EnrollmentFingerprint: Equatable, Sendable, CustomStringConvertibl
     Self.matches(typed, lastGroup)
   }
 
+  /// Words are compared as UTF-8 bytes: String equality is canonical equivalence, under which the Kelvin sign is
+  /// the letter `K`.
   static func matches(_ typed: String, _ group: [String]) -> Bool {
-    typed.split(whereSeparator: { $0.isWhitespace }).map(asciiLowercased) == group
+    typed.split(whereSeparator: { $0.isWhitespace }).map(asciiLowercased) == group.map { Array($0.utf8) }
   }
 
   /// Folds only `A`–`Z`: Unicode case mapping would let a character such as the Kelvin sign stand for a letter.
-  private static func asciiLowercased(_ word: Substring) -> String {
-    String(decoding: word.utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }, as: UTF8.self)
+  private static func asciiLowercased(_ word: Substring) -> [UInt8] {
+    word.utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }
   }
 
   /// The hashed input, in the byte layout of docs/spec/enrollment.md: the authority's keys, then the device's
