@@ -210,7 +210,7 @@ The reply key, the token and the request id are not in the input. The proofs and
 
 A stolen bundle lets an attacker send its own keys first. The authority then shows the attacker's words, and the real device shows other words. The operator types the **last group as the device shows it**. The attacker cannot predict that group, because the real request is sealed, and each try spends a token.
 
-The typed text matches when it is exactly the last group's three words, in order, separated and surrounded by any whitespace. Only the letters `A` to `Z` fold to lowercase. Unicode case mapping is not applied, so a lookalike such as the Kelvin sign or a Cyrillic `а` never matches. A wrong group (`fingerprint_mismatch`) leaves the request pending, so a typo can be retyped.
+The typed text matches when it is exactly the last group's three words, in order, separated and surrounded by any whitespace. Only the letters `A` to `Z` fold to lowercase. Unicode case mapping is not applied, so a lookalike such as the Kelvin sign or a Cyrillic `а` never matches. A wrong group (`fingerprint_mismatch`) leaves the request pending, so a typo can be retyped. The third wrong group refuses the request for good (`fingerprint_attempts_exhausted`); its token was spent when it was received.
 
 ## Approval
 
@@ -219,9 +219,9 @@ The operator approves a pending request with the typed last group and a grant: t
 | Check | Reason |
 |---|---|
 | The request is held | `unknown_request` |
-| It is pending, not approved or denied | `request_not_pending` |
+| It is pending, not approved, denied or refused | `request_not_pending` |
 | The token's lifetime has not passed | `request_expired` |
-| The typed text is the last group | `fingerprint_mismatch` |
+| The typed text is the last group | `fingerprint_mismatch`, or `fingerprint_attempts_exhausted` on the third wrong group |
 | The grant is the token's or narrows it | `widening_refused` |
 | The chain given runs from version 1, one version at a time | `chain_not_held` |
 | The [ceiling](#ceiling) allows the grant | `ceiling_exceeded` |
@@ -260,7 +260,7 @@ A **denial** marks the request denied. Nothing is sent: the device gives up when
 
 ## Ledger
 
-What the authority remembers between operations is its ledger: for each token, its id, hash, grant and expiry and whether it is spent; for each request received, its token id, its claim, how a replacement was shown, and whether it is pending, approved or denied. The claim keeps the SHA-256 of its bytes, not the token. Nothing in the ledger is secret, and the authority's prekey private keys are not in it.
+What the authority remembers between operations is its ledger: for each token, its id, hash, grant and expiry and whether it is spent; for each request received, its token id, its claim, how a replacement was shown, how many wrong groups were typed for it, and whether it is pending, approved, denied or refused. The claim keeps the SHA-256 of its bytes, not the token. Nothing in the ledger is secret, and the authority's prekey private keys are not in it.
 
 The ledger is stored after every operation that changes it, before the result is acted on, and the next authority starts from what was stored. Copies of an authority share one ledger, and each operation on it runs whole, so a token is spent once however many requests arrive together. A stored ledger has one writer: two authorities that each load it could each spend a token.
 

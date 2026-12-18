@@ -29,6 +29,8 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
   case requestExpired
   /// The typed words are not the last group of the request's fingerprint.
   case fingerprintMismatch
+  /// The typed words were wrong ``EnrollmentAuthority/fingerprintAttempts`` times: the request is refused.
+  case fingerprintAttemptsExhausted
   /// The approved grant is not the token's or a narrowing of it.
   case wideningRefused
   /// The request was confirmed remotely or holds a software key, and the grant goes above what that allows.
@@ -57,6 +59,7 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
     case .requestNotPending: "request_not_pending"
     case .requestExpired: "request_expired"
     case .fingerprintMismatch: "fingerprint_mismatch"
+    case .fingerprintAttemptsExhausted: "fingerprint_attempts_exhausted"
     case .wideningRefused: "widening_refused"
     case .ceilingExceeded: "ceiling_exceeded"
     case .staleGrant: "stale_grant"
@@ -118,6 +121,8 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
 {
   static let rosterLifetime: Int64 = 3600
   static let checkpointLifetime: Int64 = 300
+  /// Wrong groups a request may be given, the last of them refusing it.
+  public static let fingerprintAttempts = 3
 
   private struct State: Sendable {
     var ledger: EnrollmentLedger
@@ -267,7 +272,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       state.ledger.requests.append(
         EnrollmentLedger.Request(
           id: envelope.requestID, tokenID: token.id, claim: received.claim, replacement: received.replacement,
-          state: .pending))
+          state: .pending, wrongGroups: 0))
       return (received, token.grant)
     }
     return PendingApproval(
@@ -322,7 +327,14 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       guard request.state == .pending else { throw .requestNotPending }
       guard now <= token.expiresAt else { throw .requestExpired }
       let claim = request.claim
-      guard fingerprint(of: claim).matchesLastGroup(typedLastGroup) else { throw .fingerprintMismatch }
+      guard fingerprint(of: claim).matchesLastGroup(typedLastGroup) else {
+        state.ledger.requests[index].wrongGroups += 1
+        guard state.ledger.requests[index].wrongGroups < Self.fingerprintAttempts else {
+          state.ledger.requests[index].state = .refused
+          throw .fingerprintAttemptsExhausted
+        }
+        throw .fingerprintMismatch
+      }
       guard token.grant.admits(grant) else { throw .wideningRefused }
       guard let head = chain.last,
         chain.enumerated().allSatisfy({ $0.element.rosterVersion == UInt64($0.offset) + 1 })

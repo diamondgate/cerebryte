@@ -326,13 +326,26 @@ struct AuthorityHarness {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let words = pending.fingerprint
-  for typed in [
-    "", words.groups[0].joined(separator: " "), words.lastGroup.dropLast().joined(separator: " "),
-  ] {
+  for typed in [words.groups[0].joined(separator: " "), words.lastGroup.dropLast().joined(separator: " ")] {
     let refusal = harness.approving(pending, typed: typed)
     #expect(refusal.refusal == .fingerprintMismatch)
   }
   _ = try harness.approve(pending, typed: words.lastGroup.joined(separator: "  ").uppercased())
+}
+
+/// The third wrong group refuses the request for good.
+@Test(.timeLimit(.minutes(1))) func threeWrongGroupsRefuseTheRequest() throws {
+  var harness = try AuthorityHarness()
+  let (pending, _, _) = try harness.pending()
+  let wrong = pending.fingerprint.groups[0].joined(separator: " ")
+  let first = harness.approving(pending, typed: wrong)
+  let second = harness.approving(pending, typed: wrong)
+  let third = harness.approving(pending, typed: wrong)
+  #expect(first.refusal == .fingerprintMismatch && second.refusal == .fingerprintMismatch)
+  #expect(third.refusal == .fingerprintAttemptsExhausted)
+  #expect(harness.approving(pending).refusal == .requestNotPending)
+  #expect(harness.denying(pending.requestID).refusal == .requestNotPending)
+  #expect(harness.authority.ledger.requests.map(\.state) == [.refused])
 }
 
 /// A stolen bundle: the attacker's request shows other words, so the last group the device shows does not match.
@@ -622,6 +635,7 @@ struct AuthorityHarness {
     (.duplicateRequest, "duplicate_request"), (.request(.invalidProof), "invalid_proof"),
     (.unknownRequest, "unknown_request"), (.requestNotPending, "request_not_pending"),
     (.requestExpired, "request_expired"), (.fingerprintMismatch, "fingerprint_mismatch"),
+    (.fingerprintAttemptsExhausted, "fingerprint_attempts_exhausted"),
     (.wideningRefused, "widening_refused"), (.ceilingExceeded, "ceiling_exceeded"),
     (.staleGrant, "stale_grant"), (.chainNotHeld, "chain_not_held"),
     (.roster(.duplicateKey), "duplicate_key"),

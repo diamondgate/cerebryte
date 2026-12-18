@@ -25,6 +25,8 @@ public struct EnrollmentLedger: Codable, Equatable, Sendable {
 
   enum RequestState: String, Codable, Sendable {
     case pending, approved, denied
+    /// Refused after too many wrong groups.
+    case refused
   }
 
   struct Request: Codable, Equatable, Sendable {
@@ -33,11 +35,14 @@ public struct EnrollmentLedger: Codable, Equatable, Sendable {
     let claim: EnrollmentClaim
     let replacement: ReceivedEnrollment.Replacement?
     var state: RequestState
+    /// Wrong groups typed for it so far.
+    var wrongGroups: Int
 
     enum CodingKeys: String, CodingKey {
       case id
       case tokenID = "token_id"
       case claim, replacement, state
+      case wrongGroups = "wrong_groups"
     }
   }
 
