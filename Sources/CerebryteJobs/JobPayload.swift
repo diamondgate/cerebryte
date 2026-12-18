@@ -1,8 +1,8 @@
 import CerebryteProtocol
 import Foundation
 
-/// The job-spec payload, v1 (docs/spec/job-spec.md, "Payload"): what the worker runs and what it will use. Only
-/// the worker reads it. It is cleartext until payload sealing exists, so it carries built-in tasks with no data.
+/// The job-spec payload, v1 (docs/spec/job-spec.md, "Payload"): what the worker runs and what it will use. It
+/// travels sealed to its recipients, so only a recipient reads it.
 public struct JobPayload: Codable, Equatable, Sendable {
   /// Absent means none: the secret tiers the job will lease.
   public var tiers: [String]?

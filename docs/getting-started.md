@@ -109,17 +109,25 @@ Sign the new roster and a checkpoint for it, and publish both, as for any roster
 swift run cerebryte-worker run --state-dir "$HOME/cerebryte-worker"
 ```
 
-It logs `worker_started` with its capacity net of the [system reserve](scheduling.md#reserves), then `roster_adopted` with `source` `heartbeat` for each roster it takes from the coordinator. It claims work only while it holds a checkpoint for its roster, and adopts a checkpoint only while it is valid: if the worker starts more than 10 minutes after you published the checkpoint, sign and publish a new one. The worker reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes only a loopback address on this Mac. It stops on Ctrl-C or SIGTERM; what it was running is settled when it starts again ([worker.md](spec/worker.md#restarts)).
+It logs `worker_started` with its capacity net of the [system reserve](scheduling.md#reserves), then `roster_adopted` with `source` `heartbeat` for each roster it takes from the coordinator, then `prekey_created` and `prekey_published`: its first prekey, which submitters seal jobs to ([worker.md](spec/worker.md#prekeys)). It keeps the private prekey in `prekeys/` in its state directory. It claims work only while it holds a checkpoint for its roster, and adopts a checkpoint only while it is valid: if the worker starts more than 10 minutes after you published the checkpoint, sign and publish a new one. The worker reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes only a loopback address on this Mac. It stops on Ctrl-C or SIGTERM; what it was running is settled when it starts again ([worker.md](spec/worker.md#restarts)).
 
-Sign a diagnostic job as `operator-1` and submit it. The task waits `--run-seconds`, then reports `--exit-code`:
+Every job's payload is sealed to the nodes that may run it ([sealed boxes](spec/sealed-box.md)), so submitting takes two exchanges: read the prekey directory, then sign and submit the job. `--send` makes each exchange with the coordinator on this Mac, printing the answer, and still writes the files; it reaches only `http://127.0.0.1`, `http://[::1]` or `http://localhost` (by default `http://127.0.0.1:23732`, otherwise give `--coordinator`). Without it, send the files with `curl` to `POST /directory` and `POST /jobs`.
+
+Read the directory as `operator-1`. The request is valid for 60 s and is accepted once:
 
 ```sh
-swift run cerebryte-dev job sign --dir "$F" --run-seconds 5 --exit-code 0 --output "$F/job-1.cbo"
-curl -X POST -H 'Content-Type: application/vnd.cerebryte.signed-object' \
-  --data-binary @"$F/job-1.cbo" http://127.0.0.1:23732/jobs
+swift run cerebryte-dev directory request --dir "$F" --output "$F/directory-request-1.cbo" \
+  --send --reply "$F/directory-1.json"
 ```
 
-`job sign` prints the job id; it signs nothing until the newest signed roster in the fleet directory lists `operator-1` with the key in `operator-1-key`. The coordinator answers with the job. The worker logs `offer_admitted` and then `attempt_finished` with the outcome: `succeeded` for exit code 0, `failed` otherwise, and `failed` with `max_runtime_exceeded` for a job that runs past `--max-runtime-seconds`. A job whose `--run-seconds` equals its `--max-runtime-seconds` may fail on the limit too, so leave headroom. A job spec is valid for an hour. To cancel a job, sign a cancel (valid 5 minutes) and send it:
+Then sign a diagnostic job and submit it. The task waits `--run-seconds`, then reports `--exit-code`:
+
+```sh
+swift run cerebryte-dev job sign --dir "$F" --directory "$F/directory-1.json" \
+  --run-seconds 5 --exit-code 0 --output "$F/job-1.cbo" --send
+```
+
+`job sign` checks every prekey in the directory against the fleet's signed rosters, verified as a chain from version 1, never on the coordinator's word. It seals the payload to each node whose grant covers the job and whose prekey passes, and prints the job id, the nodes it sealed to, and any node left out or prekey refused, with the reason. It signs nothing when no node is left, since a job is never sent in cleartext, and nothing until the newest signed roster in the fleet directory lists `operator-1` with the key in `operator-1-key`. A directory read before a roster change may be out of date: read it again. The coordinator answers with the job, and offers it only to the nodes it was sealed to. The worker logs `offer_admitted` and then `attempt_finished` with the outcome: `succeeded` for exit code 0, `failed` otherwise, and `failed` with `max_runtime_exceeded` for a job that runs past `--max-runtime-seconds`. A job whose `--run-seconds` equals its `--max-runtime-seconds` may fail on the limit too, so leave headroom. A job spec is valid for an hour. To cancel a job, sign a cancel (valid 5 minutes) and send it:
 
 ```sh
 swift run cerebryte-dev job cancel --dir "$F" --job-id <job id> --output "$F/cancel-1.cbo"
@@ -127,7 +135,7 @@ curl -X POST -H 'Content-Type: application/vnd.cerebryte.signed-object' \
   --data-binary @"$F/cancel-1.cbo" http://127.0.0.1:23732/jobs/<job id>/cancel
 ```
 
-The coordinator relays the cancel with the worker's next heartbeat reply; the worker checks it was signed by the job's submitter, stops the task and reports it `cancelled`. Reading a job back (`GET /jobs/<job id>`) needs an encrypted session, which does not exist yet, so follow a job in the worker's log and in the coordinator's answers to the requests above. `cerebryte-dev` never sends anything itself: it writes signed files for you to send.
+The coordinator relays the cancel with the worker's next heartbeat reply; the worker checks it was signed by the job's submitter, stops the task and reports it `cancelled`. Reading a job back (`GET /jobs/<job id>`) needs an encrypted session, which does not exist yet, so follow a job in the worker's log and in the coordinator's answers to the requests above.
 
 ## Repository layout
 
@@ -145,7 +153,7 @@ The coordinator relays the cancel with the worker's next heartbeat reply; the wo
 | `Sources/CerebryteTestSupport` | Throwaway test fleets, clocks and fixtures, for tests only. |
 | `Sources/CerebryteWorker`, `Sources/cerebryte-worker` | Worker agent library and executable. macOS only. |
 | `Sources/cerebryte` | The `cerebryte` CLI. macOS only. |
-| `Sources/cerebryte-dev` | Insecure development tooling: create a development fleet, add worker nodes, sign rosters and checkpoints with its development key, and sign diagnostic jobs and cancels as a development submitter. macOS only; never a release product. |
+| `Sources/cerebryte-dev` | Insecure development tooling: create a development fleet, add worker nodes, sign rosters and checkpoints with its development key, read the prekey directory, and sign sealed diagnostic jobs and cancels as a development submitter, sending them to a loopback coordinator on request. macOS only; never a release product. |
 | `Tests/` | Swift Testing suites, one per target. |
 | `docs/` | Design reference, this guide and the deployment guide. `docs/spec/` holds the wire-format specifications. |
 | `spec/vectors/` | Language-neutral JSON test vectors for the wire formats, loaded by the Swift tests. |

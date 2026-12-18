@@ -191,7 +191,11 @@ Roster rejection reasons, after the signed-object reasons above: `not_based_on_c
 
 ## Prekeys
 
-A prekey is a signed object of type `prekey`, audience `fleet`, at most 172 800 seconds long, signed by a `node` identity's identity key alone: the X-Wing public key that boxes are sealed to for that node. A submitter checks it with every check above except replay, since a prekey is read many times, and records nothing. Its rules and rejection reasons are in [sealed-box.md](sealed-box.md#prekeys).
+A prekey is a signed object of type `prekey`, audience `fleet`, at most 172 800 seconds long, signed by a `node` identity's identity key alone: the X-Wing public key that boxes are sealed to for that node. A submitter checks it with every check above except replay, since a prekey is read many times, and records nothing. Its rules and rejection reasons are in [sealed-box.md](sealed-box.md#prekeys). A node publishes it to the coordinator, which checks it with every check above, replay included, against the roster it holds ([job-queue.md](job-queue.md#prekeys)).
+
+## Directory requests
+
+A directory request is a signed object of type `directory-request`, audience `coordinator`, at most 120 seconds long, with the body `{}`: an identity holding `roster.read` asking the coordinator for the rosters and the nodes' prekeys before it seals a job ([job-queue.md](job-queue.md#the-directory)). The coordinator checks it with every check above and records it against replay.
 
 ## Test vectors
 
