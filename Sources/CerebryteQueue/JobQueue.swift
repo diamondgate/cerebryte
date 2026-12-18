@@ -33,6 +33,10 @@ public actor JobQueue {
   var prekeyMissing: [String: PrekeyAbsence] = [:]
   private let rejectionCounts = Mutex<[RosterRejectionLabels: Int]>([:])
   private let rosterChangedCounts = Mutex<[ObjectType?: Int]>([:])
+  /// Prekey publications and directory requests by their result (`held`, `answered` or the refusal reason),
+  /// counted until the metrics endpoint exports them.
+  let prekeyPublicationCounts = Mutex<[String: Int]>([:])
+  let directoryRequestCounts = Mutex<[String: Int]>([:])
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
@@ -717,7 +721,7 @@ public actor JobQueue {
 
   /// The rosters newer than `version`, the current version and the checkpoint, for a node signing under
   /// `version`.
-  private func delivery(after version: UInt64) throws(QueueRejection) -> RosterDelivery {
+  func delivery(after version: UInt64) throws(QueueRejection) -> RosterDelivery {
     guard let roster = gate.roster.current?.roster else { throw .rosterUnavailable }
     return RosterDelivery(
       rosters: try read {
@@ -726,40 +730,45 @@ public actor JobQueue {
       rosterVersion: roster.rosterVersion, checkpoint: checkpoint?.encoded)
   }
 
-  /// For a heartbeat refused after its signatures verified, what its reply would have carried, so a suspended
-  /// or expired node learns why from a roster it can verify, one refused for a roster change can apply the new
-  /// roster before it sends the heartbeat again, and one signed under an epoch the fleet has left (a node with
-  /// no roster yet signs under 0) catches up. Nil for every other refusal, which may answer anyone, and for a
-  /// heartbeat outside its validity: the epoch is checked before the time, and a captured old heartbeat must not
-  /// fetch rosters for ever.
-  public func delivery(forRefused heartbeat: Data, _ rejection: QueueRejection) -> RosterDelivery? {
-    guard let header = verifiedHeartbeat(heartbeat, refusedFor: rejection),
+  /// For a heartbeat or directory request refused after its signatures verified, the rosters its reply would have
+  /// carried, so a suspended or expired identity learns why from a roster it can verify, one refused for a roster
+  /// change can apply the new roster before it sends the request again, and one signed under an epoch the fleet
+  /// has left (an identity with no roster yet signs under 0) catches up. Nil for every other refusal, which may
+  /// answer anyone, and for a request outside its validity: the epoch is checked before the time, and a captured
+  /// old request must not fetch rosters for ever. A directory request refused for its grants gets none: reading
+  /// the rosters is what `roster.read` allows.
+  public func delivery(forRefused request: Data, _ rejection: QueueRejection) -> RosterDelivery? {
+    guard let header = verifiedRequest(request, refusedFor: rejection),
       header.validityRejection(at: now) == nil
     else { return nil }
     return try? delivery(after: header.rosterVersion)
   }
 
-  /// The refusal to answer for a heartbeat: one that would carry rosters but is outside its validity on the
-  /// coordinator's clock is refused for its time, `not_yet_valid` or `expired`, as the check at receipt would have
-  /// refused it had the epoch not been checked first. A node whose clock is out of step then learns that, instead
-  /// of a reason it cannot act on without the rosters it is not sent. Every other refusal stands.
-  public func refusal(forRefused heartbeat: Data, _ rejection: QueueRejection) -> QueueRejection {
-    guard let header = verifiedHeartbeat(heartbeat, refusedFor: rejection),
+  /// The refusal to answer for a heartbeat or directory request: one that would carry rosters but is outside its
+  /// validity on the coordinator's clock is refused for its time, `not_yet_valid` or `expired`, as the check at
+  /// receipt would have refused it had the epoch not been checked first. A signer whose clock is out of step then
+  /// learns that, instead of a reason it cannot act on without the rosters it is not sent. Every other refusal
+  /// stands.
+  public func refusal(forRefused request: Data, _ rejection: QueueRejection) -> QueueRejection {
+    guard let header = verifiedRequest(request, refusedFor: rejection),
       let late = header.validityRejection(at: now)
     else { return rejection }
     return .object(late)
   }
 
-  /// The header of a heartbeat refused after its signatures verified, for a refusal that carries rosters.
-  private func verifiedHeartbeat(_ heartbeat: Data, refusedFor rejection: QueueRejection)
+  /// The header of a heartbeat or directory request refused after its signatures verified, for a refusal that
+  /// carries rosters.
+  private func verifiedRequest(_ request: Data, refusedFor rejection: QueueRejection)
     -> SignedObjectHeader?
   {
-    switch rejection {
-    case .object(.signerNotActive), .object(.signerExpired), .object(.replayed), .object(.staleEpoch),
-      .permissionDenied, .staleHeartbeat, .rosterChanged:
-      guard let header = try? SignedObject(parsing: heartbeat).header, header.objectType == .heartbeat else {
-        return nil
-      }
+    guard let header = try? SignedObject(parsing: request).header else { return nil }
+    switch (rejection, header.objectType) {
+    case (.object(.signerNotActive), .heartbeat), (.object(.signerExpired), .heartbeat),
+      (.object(.replayed), .heartbeat), (.object(.staleEpoch), .heartbeat), (.permissionDenied, .heartbeat),
+      (.staleHeartbeat, .heartbeat), (.rosterChanged, .heartbeat),
+      (.object(.signerNotActive), .directoryRequest), (.object(.signerExpired), .directoryRequest),
+      (.object(.replayed), .directoryRequest), (.object(.staleEpoch), .directoryRequest),
+      (.rosterChanged, .directoryRequest):
       return header
     default:
       return nil
@@ -1490,7 +1499,7 @@ public actor JobQueue {
       permission, by: request.signer.id, attributes: attributes, evidence: request.evidence, at: now)
   }
 
-  private func authorize<Body>(
+  func authorize<Body>(
     _ permission: Permission, _ request: CheckedRequest<Body>, attributes: RequestAttributes?
   ) throws(QueueRejection) {
     if case .denied(let denial) = decision(permission, request, attributes: attributes) {

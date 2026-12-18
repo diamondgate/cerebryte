@@ -87,3 +87,56 @@ private struct HeartbeatPrekeyBody: Decodable {
   #expect(log.all[1].2["node_id"] == "\(Fleet.mac)")
   #expect(log.all[1].2["missing_seconds"] == "30")
 }
+
+private struct DirectoryBody: Decodable {
+  let rosters: [String]
+  let roster_version: Int64
+  let roster_checkpoint: String?
+  let prekeys: [String]
+}
+
+@Test(.timeLimit(.minutes(1))) func theDirectoryIsReadOverTheAPI() async throws {
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  let log = CapturedLog()
+  let prekey = try fleet.publishedPrekey()
+  try await coordinator.application(log: log).test(.router) { client in
+    #expect(try await client.put("/roster", fleet.roster.encoded).status == .ok)
+    let checkpoint = try fleet.checkpoint(of: fleet.roster)
+    #expect(try await client.put("/roster/checkpoint", checkpoint).status == .ok)
+    #expect(try await client.put("/prekeys", prekey).status == .ok)
+    let answered = try await client.post("/directory", try fleet.directoryRequest(rosterVersion: 0))
+    #expect(answered.status == .ok)
+    let body = try answered.json(DirectoryBody.self)
+    #expect(body.rosters == [fleet.roster.encoded.base64EncodedString()])
+    #expect(body.roster_version == 1)
+    #expect(body.roster_checkpoint == checkpoint.base64EncodedString())
+    #expect(body.prekeys == [prekey.base64EncodedString()])
+
+    // A replayed request is refused after its signatures verified: it carries the rosters, like a heartbeat.
+    let request = try fleet.directoryRequest(rosterVersion: 0)
+    #expect(try await client.post("/directory", request).status == .ok)
+    let replayed = try await client.post("/directory", request)
+    #expect(replayed.status == .conflict)
+    let problem = try replayed.json(ProblemWithRosters.self)
+    #expect(problem.reason == "replayed")
+    #expect(problem.rosters == [fleet.roster.encoded.base64EncodedString()])
+    // A forged one is told nothing.
+    let forged = try await client.post(
+      "/directory",
+      try fleet.sign(
+        .directoryRequest, body: Data("{}".utf8), by: Fleet.laptop,
+        signingKey: SoftwareCompositeSigningKey()))
+    #expect(forged.status == .unauthorized)
+    #expect(try forged.json(ProblemWithRosters.self).rosters == nil)
+  }
+  #expect(
+    log.all.filter { $0.1 == "directory_request_refused" }.map { "\($0.2["reason"] ?? "")" } == [
+      "replayed", "invalid_signature",
+    ])
+}
+
+private struct ProblemWithRosters: Decodable {
+  let reason: String
+  let rosters: [String]?
+}

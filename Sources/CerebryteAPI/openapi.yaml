@@ -61,6 +61,7 @@ x-cerebryte-permissions:
   - node.results.report
   - schedule.tuning.write
   - policy.read
+  - roster.read
 paths:
   /health:
     get:
@@ -436,6 +437,44 @@ paths:
                 $ref: "#/components/schemas/SchedulingPolicy"
         default:
           $ref: "#/components/responses/Problem"
+  /directory:
+    post:
+      operationId: readDirectory
+      summary: Read the rosters and the nodes' prekeys
+      description: |
+        Takes a `directory-request` signed by any active identity holding
+        `roster.read`: audience `coordinator`, at most 120 s, body `{}`. It is
+        recorded against replay. The answer carries the rosters newer than the
+        request header's roster version, as a heartbeat reply does (oldest
+        first, within a 1 MiB budget), the current roster version and
+        checkpoint, and the newest valid prekey of every active node, exact
+        signed bytes. The coordinator adds no authority: a submitter verifies
+        each roster from its own, and each prekey against the verified roster,
+        before sealing a job's payload to it (docs/spec/sealed-box.md). A
+        request refused after its signatures verified, other than for its
+        grants, carries the rosters as a refused heartbeat does, so an identity
+        with no roster yet signs under version 0, catches up and asks again. A
+        request checked under a roster replaced before it was answered is
+        refused unrecorded with 409 `roster_changed`; send it again.
+      x-cerebryte-authz:
+        permission: roster.read
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The rosters and the prekeys.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Directory"
+        default:
+          $ref: "#/components/responses/Problem"
   /roster:
     put:
       operationId: publishRoster
@@ -617,8 +656,9 @@ components:
         rosters:
           type: array
           description: |
-            Only on a heartbeat refused after its signatures verified: the
-            rosters newer than its header's, as `HeartbeatResponse.rosters`.
+            Only on a heartbeat or directory request refused after its
+            signatures verified: the rosters newer than its header's, as
+            `HeartbeatResponse.rosters`.
           items:
             type: string
             contentEncoding: base64
@@ -884,6 +924,37 @@ components:
             The unique id of the prekey the coordinator holds for the node,
             lowercase. Absent when it holds no valid one. A node whose current
             prekey is another publishes it again.
+    Directory:
+      type: object
+      required: [rosters, roster_version, prekeys]
+      properties:
+        rosters:
+          type: array
+          description: |
+            Exact signed rosters newer than the request header's roster
+            version, oldest first, as `HeartbeatResponse.rosters`.
+          items:
+            type: string
+            contentEncoding: base64
+        roster_version:
+          type: integer
+          format: int64
+          description: The coordinator's current roster version.
+        roster_checkpoint:
+          type: string
+          contentEncoding: base64
+          description: |
+            The newest signed `roster-checkpoint` naming the current roster.
+            Absent when none is held.
+        prekeys:
+          type: array
+          description: |
+            The newest valid signed `prekey` of every active node, exact bytes,
+            in ascending byte order of node id. A node without a valid prekey is
+            absent.
+          items:
+            type: string
+            contentEncoding: base64
     PrekeyState:
       type: object
       required: [node_id, prekey_id, expires_at]

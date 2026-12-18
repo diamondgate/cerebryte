@@ -838,18 +838,28 @@ private func signedByDevelopmentKey(
   await expectRejection(.object(.signerExpired)) { try await harness.queue.submit(spec) }
 }
 
-/// Only a heartbeat's refusal carries rosters, whatever the refusal.
-@Test(.timeLimit(.minutes(1))) func onlyAHeartbeatsRefusalCarriesRosters() async throws {
+/// Only the refusal of a heartbeat or a directory request carries rosters. A directory request refused for its
+/// grants carries none: reading the rosters is what `roster.read` allows.
+@Test(.timeLimit(.minutes(1))) func onlyAHeartbeatsOrDirectoryRequestsRefusalCarriesRosters() async throws {
   let harness = try Harness(published: false)
   try await publish([harness.fleet.roster], to: harness)
   for rejection in [
-    QueueRejection.object(.signerNotActive), .object(.replayed), .permissionDenied(.permissionNotGranted),
-    .rosterChanged(checked: 1, current: 2), .object(.staleEpoch),
+    QueueRejection.object(.signerNotActive), .object(.signerExpired), .object(.replayed),
+    .permissionDenied(.permissionNotGranted), .rosterChanged(checked: 1, current: 2), .object(.staleEpoch),
   ] {
     #expect(await harness.queue.delivery(forRefused: try harness.fleet.heartbeat(), rejection) != nil)
+    let directory = await harness.queue.delivery(forRefused: try harness.fleet.directoryRequest(), rejection)
+    if case .permissionDenied = rejection {
+      #expect(directory == nil)
+    } else {
+      #expect(directory != nil)
+    }
     #expect(await harness.queue.delivery(forRefused: try harness.fleet.claim(), rejection) == nil)
     #expect(await harness.queue.delivery(forRefused: try harness.fleet.jobSpec(), rejection) == nil)
+    #expect(await harness.queue.delivery(forRefused: try harness.fleet.publishedPrekey(), rejection) == nil)
   }
+  #expect(
+    await harness.queue.delivery(forRefused: try harness.fleet.directoryRequest(), .staleHeartbeat) == nil)
 }
 
 /// A suspended, expired or no longer permitted node is told why, with the roster that says so; a heartbeat

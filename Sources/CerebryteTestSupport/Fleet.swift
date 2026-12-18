@@ -314,11 +314,15 @@ public struct Fleet: Sendable {
       Grant(permission: permission, scope: scope, condition: .none)
     }
     let own = GrantScope(own: true)
-    let submitter = [grant("jobs.submit"), grant("jobs.status.read", own), grant("jobs.cancel", own)]
+    let submitter = [
+      grant("jobs.submit"), grant("jobs.status.read", own), grant("jobs.cancel", own), grant("roster.read"),
+    ]
     return [
       RosterRole(
         name: "worker", builtin: true,
-        grants: [grant("node.jobs.run"), grant("node.heartbeat"), grant("node.results.report")]),
+        grants: [
+          grant("node.jobs.run"), grant("node.heartbeat"), grant("node.results.report"), grant("roster.read"),
+        ]),
       RosterRole(name: "operator-submit", builtin: true, grants: submitter),
       RosterRole(name: "agent", builtin: true, grants: submitter),
       RosterRole(name: "client", builtin: true, grants: submitter),

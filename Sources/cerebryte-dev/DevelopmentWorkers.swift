@@ -189,12 +189,14 @@ extension DevelopmentFleet {
     return [
       RosterRole(
         name: "worker", builtin: true,
-        grants: [grant("node.jobs.run"), grant("node.heartbeat"), grant("node.results.report")]),
+        grants: [
+          grant("node.jobs.run"), grant("node.heartbeat"), grant("node.results.report"), grant("roster.read"),
+        ]),
       RosterRole(
         name: "operator-submit", builtin: true,
         grants: [
           grant("jobs.submit"), grant("jobs.status.read", GrantScope(own: true)),
-          grant("jobs.cancel", GrantScope(own: true)),
+          grant("jobs.cancel", GrantScope(own: true)), grant("roster.read"),
         ]),
     ]
   }()

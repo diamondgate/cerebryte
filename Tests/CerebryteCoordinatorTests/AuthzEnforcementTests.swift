@@ -64,7 +64,9 @@ private struct Scene {
 
   /// Who makes each operation's request.
   static func subject(of operation: String) -> String {
-    ["listJobs", "getJob", "cancelJob", "getSchedulingTuning", "setSchedulingTuning"].contains(operation)
+    ["listJobs", "getJob", "cancelJob", "getSchedulingTuning", "setSchedulingTuning", "readDirectory"]
+      .contains(
+        operation)
       ? Fleet.laptop : Fleet.mac
   }
 
@@ -127,6 +129,7 @@ private struct Scene {
     case "reportHeartbeat":
       return try await signed(
         "/nodes/heartbeat", try fleet.heartbeat(running: [AttemptReference(jobID: offered, attempt: 1)]))
+    case "readDirectory": return try await signed("/directory", try fleet.directoryRequest())
     case "getSchedulingTuning":
       let output = try await asLaptop { try await api.getSchedulingTuning(.init()) }
       guard case .default(let status, let problem) = output else { return Outcome(status: 200) }

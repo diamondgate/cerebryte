@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 import Foundation
 import Synchronization
@@ -26,5 +27,16 @@ extension Fleet {
     try prekey(
       for: node, key: try Self.prekeyKey(for: node), issuedAt: issuedAt, lifetime: lifetime, epoch: epoch,
       rosterVersion: rosterVersion, uniqueID: uniqueID)
+  }
+
+  /// A signed `directory-request`, by the laptop unless told otherwise.
+  public func directoryRequest(
+    by signer: String = Fleet.laptop, issuedAt: Int64? = nil, lifetime: Int64 = 60, epoch: UInt64 = 1,
+    rosterVersion: UInt64 = 1, uniqueID: UUID = SignedObjectHeader.newUniqueID()
+  ) throws -> Data {
+    try sign(
+      .directoryRequest, body: encode(DirectoryRequestBody()), by: signer, issuedAt: issuedAt,
+      lifetime: lifetime,
+      uniqueID: uniqueID, epoch: epoch, rosterVersion: rosterVersion)
   }
 }

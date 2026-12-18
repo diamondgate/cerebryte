@@ -141,14 +141,8 @@ public struct CoordinatorAPI: APIProtocol {
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let reply = try await loggingRosterChange(of: Operations.reportHeartbeat.id, objectType: .heartbeat) {
         () async throws(APIProblem) in
-        do throws(QueueRejection) {
-          return try await queue.heartbeat(object)
-        } catch {
-          let refusal = await queue.refusal(forRefused: object, error)
-          guard let delivery = await queue.delivery(forRefused: object, refusal) else {
-            throw .queue(refusal)
-          }
-          throw .refusedHeartbeat(refusal, delivery)
+        try await carryingRosters(object) { () async throws(QueueRejection) in
+          try await queue.heartbeat(object)
         }
       }
       return .ok(
@@ -255,6 +249,48 @@ extension CoordinatorAPI {
   }
 }
 
+extension CoordinatorAPI {
+  public func readDirectory(_ input: Operations.readDirectory.Input) async throws
+    -> Operations.readDirectory.Output
+  {
+    await respond(or: Operations.readDirectory.Output.default) { () async throws(APIProblem) in
+      let directory = try await logged("directory_request_refused") { () async throws(APIProblem) in
+        let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+        return try await loggingRosterChange(of: Operations.readDirectory.id, objectType: .directoryRequest) {
+          () async throws(APIProblem) in
+          try await carryingRosters(object) { () async throws(QueueRejection) in
+            try await queue.readDirectory(object)
+          }
+        }
+      }
+      return .ok(
+        .init(
+          body: .json(
+            .init(
+              rosters: directory.roster.rosters.map(Base64EncodedData.init),
+              roster_version: Int64(clamping: directory.roster.rosterVersion),
+              roster_checkpoint: directory.roster.checkpoint.map(Base64EncodedData.init),
+              prekeys: directory.prekeys.map { Base64EncodedData($0.encoded) }))))
+    }
+  }
+
+  /// Runs `body` for the signed `object`; a refusal after its signatures verified carries the rosters the reply
+  /// would have, when the queue says it does.
+  fileprivate func carryingRosters<T>(
+    _ object: Data, _ body: () async throws(QueueRejection) -> T
+  ) async throws(APIProblem) -> T {
+    do throws(QueueRejection) {
+      return try await body()
+    } catch {
+      let refusal = await queue.refusal(forRefused: object, error)
+      guard let delivery = await queue.delivery(forRefused: object, refusal) else {
+        throw .queue(refusal)
+      }
+      throw .refusedWithRosters(refusal, delivery)
+    }
+  }
+}
+
 extension UUID {
   /// The UUID as the API writes it: lowercase, with hyphens.
   var lowercased: String { uuidString.lowercased() }
@@ -287,7 +323,7 @@ extension CoordinatorAPI {
     } catch {
       switch error {
       case .queue(.rosterChanged(let checked, let current)),
-        .refusedHeartbeat(.rosterChanged(let checked, let current), _):
+        .refusedWithRosters(.rosterChanged(let checked, let current), _):
         logger.info(
           "request_refused_roster_changed",
           metadata: [

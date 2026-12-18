@@ -2,6 +2,7 @@ import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
+import Synchronization
 
 /// A node's prekey as the coordinator holds it: the newest valid one it published (docs/spec/job-queue.md,
 /// "Prekeys"). The coordinator adds no authority to it: a submitter checks the signed bytes against its own roster.
@@ -66,17 +67,27 @@ extension JobQueue {
   /// identity signature by an active `node`, the audience `fleet`, at most 172 800 s, and a public key a box can be
   /// sealed to. The same prekey published again is answered with what is held.
   public nonisolated func publishPrekey(_ encoded: Data) async throws(QueueRejection) -> PrekeyPublication {
-    let request = try gate.check(
-      encoded, as: .prekey, from: [.node], body: PrekeyBody.self, audience: RosterVerifier.audience,
-      maximumLifetimes: [.prekey: PrekeyVerifier.maximumLifetime])
-    guard request.object.header.presenceSigner == nil else { throw .prekey(.signersNotAuthorized) }
-    do {
-      _ = try request.body.sealablePublicKey()
+    do throws(QueueRejection) {
+      let request = try gate.check(
+        encoded, as: .prekey, from: [.node], body: PrekeyBody.self, audience: RosterVerifier.audience,
+        maximumLifetimes: [.prekey: PrekeyVerifier.maximumLifetime])
+      guard request.object.header.presenceSigner == nil else { throw .prekey(.signersNotAuthorized) }
+      do {
+        _ = try request.body.sealablePublicKey()
+      } catch {
+        throw .prekey(error)
+      }
+      let publication = try await publishPrekey(request)
+      prekeyPublicationCounts.withLock { $0["held", default: 0] += 1 }
+      return publication
     } catch {
-      throw .prekey(error)
+      prekeyPublicationCounts.withLock { $0[error.reason, default: 0] += 1 }
+      throw error
     }
-    return try await publishPrekey(request)
   }
+
+  /// Prekey publications since the queue started, by result: `held` when answered, or the reason refused.
+  public nonisolated var prekeyPublications: [String: Int] { prekeyPublicationCounts.withLock { $0 } }
 
   func publishPrekey(_ request: CheckedRequest<PrekeyBody>) throws(QueueRejection) -> PrekeyPublication {
     try requireCheckedUnderCurrentRoster(request)
