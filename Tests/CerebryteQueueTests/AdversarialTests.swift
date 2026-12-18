@@ -53,6 +53,19 @@ import Testing
   await expectRejection(.object(.replayed)) { try await harness.queue.claim(claim) }
 }
 
+// A claim passes freshness through the whole of second expiry + 120; its replay record must last as long
+// (cerebryte#21).
+@Test(.timeLimit(.minutes(1))) func aClaimCannotBeReplayedInTheLastSecondItCanPassFreshness() async throws {
+  let harness = try Harness()
+  try await harness.heartbeat()
+  let claim = try harness.fleet.claim()
+  #expect(try await harness.queue.claim(claim) == .noWork)
+  let lastFreshSecond =
+    try SignedObject(parsing: claim).header.expiresAt + SignedObjectVerifier.clockTolerance
+  harness.clock.advance(by: TimeInterval(lastFreshSecond) + 0.999 - harness.clock.now().timeIntervalSince1970)
+  await expectRejection(.object(.replayed)) { try await harness.queue.claim(claim) }
+}
+
 @Test(.timeLimit(.minutes(1))) func aNodeWithoutAHeartbeatGetsNoWork() async throws {
   let harness = try Harness()
   _ = try await harness.submit()

@@ -103,6 +103,27 @@ private func resubmitAfterRestoring(_ spec: Data, in directory: TemporaryDirecto
     } == 0)
 }
 
+/// A job's hold lasts through the whole second its spec can last pass freshness, as its replay record would.
+@Test(.timeLimit(.minutes(1)), arguments: [Int64(0), 1])
+func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: Int64) async throws {
+  let fleet = try Fleet()
+  let spec = try fleet.jobSpec(lifetime: 300)
+  let (directory, _) = try await stateDirectoryAfterRunning(spec, fleet: fleet) { database in
+    try database.withConnection { try $0.run("DELETE FROM replay_entries") }
+  }
+  let header = try SignedObject(parsing: spec).header
+  // `restoring` moves the clock on 10 s before it restores.
+  let restoreAt = header.expiresAt + SignedObjectVerifier.clockTolerance + secondsPast
+  fleet.clock.advance(by: Double(restoreAt - 10 - fleet.clock.unixSeconds))
+  let (database, _) = try restoring(directory, fleet: fleet)
+  #expect(
+    try database.withConnection {
+      try $0.row("SELECT count(*) FROM replay_entries WHERE unique_id = ?1", [.blob(header.uniqueID.bytes)]) {
+        try $0.integer(0)
+      }
+    } == (secondsPast == 0 ? 1 : 0))
+}
+
 /// A restore forgets the starts acknowledged after its snapshot (docs/operations.md, "Coordinator state").
 @Test(.timeLimit(.minutes(1))) func aResultForAStartTheRestoreForgotIsRefusedAndRaisesAViolation()
   async throws

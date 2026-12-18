@@ -38,6 +38,7 @@ private func at(_ seconds: Int64) -> Date { Date(timeIntervalSince1970: TimeInte
     #expect(store.insert(other, retainUntil: at(10), at: at(0)))
   }
   #expect(store.count == 10)
-  #expect(store.insert(key, retainUntil: at(100), at: at(11)))
+  // Lapsed more than the clock tolerance ago.
+  #expect(store.insert(key, retainUntil: at(200), at: at(10 + SignedObjectVerifier.clockTolerance + 1)))
   #expect(store.count == 1)
 }

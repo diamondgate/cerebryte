@@ -4,9 +4,8 @@ import Foundation
 /// A ``ReplayStore`` that survives restarts. Keys are (signer, unique id), never signature bytes
 /// (docs/protocol.md, "Design note: signature malleability").
 ///
-/// Times are stored as whole Unix seconds. An entry is held while `now <= retainUntil`; storing the retention
-/// rounded up and comparing it with `now` rounded up keeps that rule exact (for a whole number R and any t,
-/// t <= R exactly when ceil(t) <= R), and rounding retention up errs towards holding longer.
+/// Times are stored and compared as whole Unix seconds, floored as the ``ReplayStore`` contract says: an entry is
+/// held while `now` floored is at most `retain_until`.
 public final class SQLiteReplayStore: ReplayStore {
   public static let migrations = [
     Migration(
@@ -22,7 +21,7 @@ public final class SQLiteReplayStore: ReplayStore {
         """)
   ]
 
-  /// Expired entries removed per insert, so pruning never makes one insert slow.
+  /// Entries past ``pruneHorizon(at:)`` removed per insert, so pruning never makes one insert slow.
   static let pruneBatch: Int64 = 256
 
   private let database: Database
@@ -33,7 +32,7 @@ public final class SQLiteReplayStore: ReplayStore {
     try database.withConnection { connection in
       try connection.row(
         "SELECT 1 FROM replay_entries WHERE signer = ?1 AND unique_id = ?2 AND retain_until >= ?3",
-        [.blob(key.signer.wireEncoding), .blob(key.uniqueID.data), .integer(ceilingSeconds(now))]
+        [.blob(key.signer.wireEncoding), .blob(key.uniqueID.data), .integer(wholeSeconds(now))]
       ) { _ in true } ?? false
     }
   }
@@ -53,7 +52,7 @@ public final class SQLiteReplayStore: ReplayStore {
       """
       DELETE FROM replay_entries WHERE (signer, unique_id) IN (
         SELECT signer, unique_id FROM replay_entries WHERE retain_until < ?1 LIMIT ?2)
-      """, .integer(ceilingSeconds(now)), .integer(Self.pruneBatch))
+      """, .integer(pruneHorizon(at: now)), .integer(Self.pruneBatch))
     // One statement: inserts, or replaces only an entry no longer held.
     try connection.run(
       """
@@ -61,8 +60,8 @@ public final class SQLiteReplayStore: ReplayStore {
       ON CONFLICT (signer, unique_id) DO UPDATE SET retain_until = excluded.retain_until
       WHERE replay_entries.retain_until < ?4
       """, .blob(key.signer.wireEncoding), .blob(key.uniqueID.data),
-      .integer(ceilingSeconds(retainUntil)),
-      .integer(ceilingSeconds(now)))
+      .integer(wholeSeconds(retainUntil)),
+      .integer(wholeSeconds(now)))
     return connection.changes == 1
   }
 
@@ -120,15 +119,6 @@ extension ReplayHold.Key {
     self.signer = signer
     self.uniqueID = uniqueID
   }
-}
-
-/// Unix seconds rounded up. NaN reads as the earliest time; values outside Int64 saturate.
-func ceilingSeconds(_ date: Date) -> Int64 {
-  let seconds = date.timeIntervalSince1970.rounded(.up)
-  guard !seconds.isNaN else { return .min }
-  guard seconds < 0x1p63 else { return .max }
-  guard seconds >= -0x1p63 else { return .min }
-  return Int64(seconds)
 }
 
 extension UUID {

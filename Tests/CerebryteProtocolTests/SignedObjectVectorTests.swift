@@ -17,7 +17,7 @@ import Testing
   #expect(try VectorFile.load().mismatches(replayStore: makeSQLiteReplayStore) == [])
 }
 
-private func makeSQLiteReplayStore() throws -> any ReplayStore {
+func makeSQLiteReplayStore() throws -> any ReplayStore {
   let connection = try Connection.openInMemory()
   try Migrator.apply(Migrator.pending(SQLiteReplayStore.migrations, in: connection), to: connection, at: 0)
   return SQLiteReplayStore(database: Database(connection))

@@ -57,7 +57,7 @@ extension WorkerEngine {
       try stop(reference, .fenced(reason))
     case .jobExpired:
       // The coordinator's word is not enough: the spec's own expiry must be past, beyond clock tolerance.
-      guard currentTime > attempt.specExpiresAt + SignedObjectVerifier.clockTolerance else {
+      guard currentTime > SignedObjectHeader.lastFreshSecond(expiringAt: attempt.specExpiresAt) else {
         environment.logger.info(
           "stop_not_obeyed",
           metadata: [
