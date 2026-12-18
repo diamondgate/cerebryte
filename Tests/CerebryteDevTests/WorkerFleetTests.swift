@@ -407,3 +407,11 @@ private func prekeys(in reply: Data) throws -> [String] {
     try JobCommand.Sign.parse(["--dir", "/fleet", "--output", "/job.cbo"])
   }
 }
+
+/// Without `--coordinator`, `--send` reaches a coordinator started with its defaults.
+@Test(.timeLimit(.minutes(1))) func sendingDefaultsToTheCoordinatorsOwnAddress() throws {
+  let sign = try JobCommand.Sign.parse([
+    "--dir", "/fleet", "--directory", "/directory.json", "--output", "/job.cbo", "--send",
+  ])
+  #expect(sign.sending.coordinator == "http://127.0.0.1:23732")
+}

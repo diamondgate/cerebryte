@@ -30,7 +30,7 @@ struct SendOptions: ParsableArguments {
 
   @Option(
     help: "The coordinator to send to: http://127.0.0.1, http://[::1] or http://localhost, with its port.")
-  var coordinator = "http://127.0.0.1:8080"
+  var coordinator = "http://127.0.0.1:23732"
 
   func validate() throws {
     guard send else { return }
