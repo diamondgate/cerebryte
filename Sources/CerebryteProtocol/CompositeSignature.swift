@@ -39,7 +39,7 @@ package enum MLDSA65ECDSAP256SHA512 {
   /// ASCII "CompositeAlgorithmSignatures2025" (§2.2).
   static let prefix = Data("CompositeAlgorithmSignatures2025".utf8)
   /// Bound into M' and also passed to ML-DSA as its own context (§3.2, steps 2 and 4).
-  static let label = Data("COMPSIG-MLDSA65-ECDSA-P256-SHA512".utf8)
+  package static let label = Data("COMPSIG-MLDSA65-ECDSA-P256-SHA512".utf8)
   /// len(ctx) is a single byte (§2.2).
   static let maximumContextCount = 255
   /// Fixed ML-DSA-65 sizes (§4, Table 1).
@@ -61,7 +61,7 @@ package enum MLDSA65ECDSAP256SHA512 {
   }
 
   /// mldsaSig || tradSig, the ECDSA half DER-encoded as Ecdsa-Sig-Value (§4, §4.3).
-  static func serializeSignature(mldsa: Data, ecdsa: P256.Signing.ECDSASignature) -> Data {
+  package static func serializeSignature(mldsa: Data, ecdsa: P256.Signing.ECDSASignature) -> Data {
     mldsa + ecdsa.derRepresentation
   }
 }

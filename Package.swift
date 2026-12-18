@@ -131,6 +131,22 @@ var targets: [Target] = [
       ],
       swiftSettings: strict
     ),
+    // The node's identity key held in the Secure Enclave.
+    .target(
+      name: "CerebryteSecureEnclave",
+      dependencies: [
+        "CerebryteProtocol", "CerebryteStorage", .product(name: "Crypto", package: "swift-crypto"),
+      ],
+      swiftSettings: strict
+    ),
+    .testTarget(
+      name: "CerebryteSecureEnclaveTests",
+      dependencies: [
+        "CerebryteSecureEnclave", "CerebryteProtocol", "CerebryteTestSupport",
+        .product(name: "Crypto", package: "swift-crypto"),
+      ],
+      swiftSettings: strict
+    ),
     .executableTarget(
       name: "cerebryte",
       dependencies: [
