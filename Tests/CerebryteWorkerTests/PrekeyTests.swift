@@ -250,6 +250,41 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
   try await eventually { setup.log.entries("prekey_published").count == 1 }
 }
 
+/// A publication refused for its time raises `clock_skew_suspected` once until a publication is accepted, though
+/// the heartbeats in between are accepted: they do not end the episode, since it is the prekey's time that is
+/// refused.
+@Test(.timeLimit(.minutes(1))) func aPublicationRefusedForItsTimeRaisesClockSkewOncePerEpisode() async throws
+{
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  func skew() -> [WorkerAlert] {
+    setup.alerts.all.filter { if case .clockSkewSuspected = $0 { true } else { false } }
+  }
+  func refuseNextPublication(_ refused: Int) async throws {
+    try await setup.transport.nextPublication().answer(
+      .refused(CoordinatorProblem(status: 400, reason: "not_yet_valid")))
+    try await eventually { setup.log.entries("prekey_publish_refused").count == refused }
+  }
+  try await setup.heartbeatRound(
+    engine, reply: try setup.reply(rosters: try setup.chain(), prekeyID: .some(nil)))
+  for refused in 1...3 {
+    try await refuseNextPublication(refused)
+    try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: .some(nil)))
+  }
+  #expect(skew() == [.clockSkewSuspected(reason: "not_yet_valid")])
+  // A heartbeat refused for its time meanwhile is the same skew: not raised again.
+  let refusedRound = Task { try await engine.heartbeat() }
+  try await setup.transport.nextHeartbeat().answer(
+    .refused(CoordinatorProblem(status: 400, reason: "expired")))
+  try await value(of: refusedRound)
+  #expect(skew().count == 1)
+  try await setup.transport.nextPublication().answer(.prekeyHeld(setup.prekeyID))
+  try await eventually { setup.log.entries("prekey_published").count == 1 }
+  try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: .some(nil)))
+  try await refuseNextPublication(4)
+  #expect(skew().count == 2)
+}
+
 /// A prekey issued beyond the clock tolerance ahead of the worker's clock, as by a clock that ran ahead, is not
 /// current: no submitter could seal to it yet, so a new one is made.
 @Test(.timeLimit(.minutes(1))) func aPrekeyIssuedAheadOfTheClockIsReplaced() async throws {

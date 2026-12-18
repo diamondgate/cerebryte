@@ -88,6 +88,8 @@ public actor WorkerEngine {
   /// When repeated fencing was last raised, in uptime.
   var fencingRaisedAt: Int64?
   private var clockSkewRaised = false
+  /// Whether a prekey publication refused for its time raised `clock_skew_suspected`, until one is accepted.
+  private var publicationClockSkewRaised = false
   /// Memory-pressure events while attempts ran, by level, and the swap in use when last read while they ran:
   /// until the metrics endpoint exports them as `worker_memory_pressure_events_total{level}` and
   /// `worker_swap_used_bytes`.
@@ -415,14 +417,37 @@ public actor WorkerEngine {
     lastAnsweredAt = uptime.seconds
   }
 
-  /// Raises `clock_skew_suspected` for a refusal for a request's time window, once per episode.
+  /// Raises `clock_skew_suspected` for a refusal for a request's time window, once per episode, and not while a
+  /// publication's episode has raised it.
   func suspectClockSkew(_ problem: CoordinatorProblem) -> Bool {
-    guard problem.status == 400, Self.clockSkewReasons.contains(problem.reason) else { return false }
-    if !clockSkewRaised {
-      clockSkewRaised = true
+    guard Self.isRefusedForItsTime(problem) else { return false }
+    if !clockSkewRaised, !publicationClockSkewRaised {
       environment.alerts(.clockSkewSuspected(reason: problem.reason))
     }
+    clockSkewRaised = true
     return true
+  }
+
+  /// Raises `clock_skew_suspected` for a prekey publication refused for its time window, unless already raised,
+  /// once until a publication is accepted: heartbeats accepted meanwhile do not end the episode, since it is the
+  /// prekey's time that is refused.
+  func suspectPublicationClockSkew(_ problem: CoordinatorProblem) -> Bool {
+    guard Self.isRefusedForItsTime(problem) else { return false }
+    if !publicationClockSkewRaised, !clockSkewRaised {
+      environment.alerts(.clockSkewSuspected(reason: problem.reason))
+    }
+    publicationClockSkewRaised = true
+    return true
+  }
+
+  /// Ends a publication's clock-skew episode: the coordinator held a prekey the worker sent.
+  func publicationAccepted() {
+    publicationClockSkewRaised = false
+    clocksAgree()
+  }
+
+  private static func isRefusedForItsTime(_ problem: CoordinatorProblem) -> Bool {
+    problem.status == 400 && clockSkewReasons.contains(problem.reason)
   }
 
   /// Ends a clock-skew episode: the coordinator took a request's time.

@@ -256,7 +256,7 @@ Until the alert webhook exists, the worker logs each alert as a warning under it
 |---|---|---|
 | `coordinator_unreachable` | `unanswered_seconds` | no heartbeat accepted, or refused for the node's standing, for `coordinator_unreachable_after_seconds`; once per outage |
 | `attempts_fenced_repeatedly` | `count`, `window_seconds` | `fenced_attempts_count` attempts fenced within the window; once per window |
-| `clock_skew_suspected` | `reason` | a heartbeat or result refused as `expired` or `not_yet_valid`; once until a heartbeat is answered or a result accepted |
+| `clock_skew_suspected` | `reason` | a heartbeat, result or prekey publication refused as `expired` or `not_yet_valid`; once until a heartbeat is answered or a result accepted, or, for a publication, until a publication is accepted. Raised once while both episodes last |
 | `roster_stale` | `age_seconds` (`none` with no checkpoint), `bound_seconds` | the worker's checkpoint crosses 15 minutes or 24 hours; once per crossing |
 | `cancel_refused` | `job_id`, `attempt`, `reason` | a cancel relayed for a running attempt failed its checks; at most once per attempt within `cancel_refused_alert_interval_seconds` |
 | `result_delivery_unconfirmed` | `job_id`, `attempt`, `reason` | the coordinator answered a result `stale_attempt` or `outcome_not_allowed`, so the worker cannot tell whether it landed |

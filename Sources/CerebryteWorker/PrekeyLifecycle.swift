@@ -135,7 +135,7 @@ extension WorkerEngine {
       }
       switch await environment.transport.send(.publishPrekey(prekey.object)) {
       case .prekeyHeld(let id):
-        clocksAgree()
+        publicationAccepted()
         coordinatorPrekeyID = id
         guard id == prekey.id else {
           // The coordinator holds a newer prekey of this node's than the worker's newest; the next heartbeat makes
@@ -162,7 +162,7 @@ extension WorkerEngine {
       case .refused(let problem):
         // Refused for its time: sent again once the coordinator takes a request's time, rather than never under
         // this roster.
-        if suspectClockSkew(problem) {
+        if suspectPublicationClockSkew(problem) {
           publicationAwaitsClocks = true
         } else {
           refusedPublication = PrekeyRefusal(prekeyID: prekey.id, rosterHash: held.head.contentHash)
