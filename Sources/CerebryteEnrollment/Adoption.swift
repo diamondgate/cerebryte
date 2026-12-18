@@ -4,6 +4,8 @@ import Foundation
 /// Why the device refused the authority's response. ``reason`` is a stable string suitable as a metric label; every
 /// refusal is an `enrollment_response_refused`.
 public enum EnrollmentResponseRejection: Error, Equatable, Sendable {
+  /// Larger than ``EnrollmentResponse/maximumCount``: not read at all.
+  case tooLarge
   /// The signed object itself failed verification.
   case object(SignedObjectRejection)
   /// Not one identity signature, by the authority the bundle's key hash pinned.
@@ -31,6 +33,7 @@ public enum EnrollmentResponseRejection: Error, Equatable, Sendable {
 
   public var reason: String {
     switch self {
+    case .tooLarge: "response_too_large"
     case .object(let rejection): rejection.rawValue
     case .signerMismatch: "response_signer_mismatch"
     case .body(let error): error.rawValue
@@ -67,14 +70,15 @@ extension PendingEnrollment {
 }
 
 extension EnrollmentAdoption {
-  /// The checks in order: the signature by the pinned authority; the request id and claim hash; the box under the
+  /// The checks in order: the size; the signature by the pinned authority; the request id and claim hash; the box under the
   /// reply key; the id; the trust against the authority; the chain from that trust; then the newest roster names
   /// the authority (production) and the device, and the roster that added the device carries the fingerprinted
   /// console's presence signature (production).
   static func check(
     _ response: Data, authority: VerifiedAuthority, claim: EnrollmentClaim, replyKey: PrekeyPrivateKey,
-    clock: any WallClock
+    clock: any WallClock, maximumCount: Int = EnrollmentResponse.maximumCount
   ) throws(EnrollmentResponseRejection) -> EnrollmentAdoption {
+    guard response.count <= maximumCount else { throw .tooLarge }
     let object = try verifiedObject(response, authority: authority, clock: clock)
     let body: EnrollmentResponseBody
     do {

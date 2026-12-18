@@ -14,8 +14,8 @@ struct AdoptionFixture {
   let pending: PendingEnrollment
   let replyKey: PrekeyPrivateKey
 
-  init(trust: Fleet.Trust = .production) throws {
-    harness = try AuthorityHarness(trust: trust)
+  init(trust: Fleet.Trust = .production, minimal: Bool = false) throws {
+    harness = try AuthorityHarness(trust: trust, minimal: minimal)
     bundle = try harness.issue()
     replyKey = try PrekeyPrivateKey()
     pending = try harness.device(bundle, replyKey: replyKey)
@@ -23,6 +23,7 @@ struct AdoptionFixture {
   }
 
   var fleet: Fleet { harness.fleet }
+  var genesis: VerifiedRoster { harness.genesis }
 
   func adopt(_ response: Data, replyKey: PrekeyPrivateKey? = nil) -> Result<
     EnrollmentAdoption, EnrollmentResponseRejection
@@ -49,7 +50,7 @@ struct AdoptionFixture {
 
   /// A chain of the fleet's genesis and one successor with `change`, signed as the fleet signs.
   func chain(_ change: (inout RosterDocument) -> Void) throws -> [Data] {
-    [fleet.roster.encoded, try fleet.successor(of: fleet.roster, change).encoded]
+    [genesis.encoded, try fleet.successor(of: genesis, change).encoded]
   }
 
   /// A response answering this request, each part overridable, signed and sealed as the authority would.
@@ -135,7 +136,7 @@ struct AdoptionFixture {
     addingDeviceUnder console: String, key consoleKey: any CompositeSigningKey,
     after change: (inout RosterDocument) -> Void
   ) throws -> [Data] {
-    let second = try fleet.successor(of: fleet.roster, change)
+    let second = try fleet.successor(of: genesis, change)
     var third = second.document
     third.version = 3
     third.previousHash = second.contentHash
@@ -154,7 +155,7 @@ struct AdoptionFixture {
         .presence(.rosterKey(console), consoleKey),
       ]
     ).encoded
-    return [fleet.roster.encoded, second.encoded, signed]
+    return [genesis.encoded, second.encoded, signed]
   }
 
   func defaultTrust() throws -> ResponseTrust { try #require(ResponseTrust(fleet.fleetTrust)) }
@@ -315,8 +316,38 @@ struct AdoptionFixture {
   }
 }
 
+/// A response is at most 16 MiB: the authority sends none larger and the device reads none larger.
+@Test(.timeLimit(.minutes(1))) func aResponseIsBoundedInSize() throws {
+  #expect(EnrollmentResponse.maximumCount == 16_777_216)
+  var fixture = try AdoptionFixture()
+  let harness = fixture.harness
+  fixture.harness.authority = try EnrollmentAuthority(
+    trust: harness.fleet.fleetTrust, signer: AuthorityHarness.signer(harness.fleet),
+    clock: harness.fleet.clock,
+    ledger: harness.authority.ledger, maximumResponseCount: 1024)
+  #expect(fixture.harness.approving(fixture.pending).refusal == .responseTooLarge)
+  #expect(fixture.harness.authority.ledger.requests.map(\.state) == [.pending])
+
+  fixture.harness.authority = harness.authority
+  let response = try fixture.harness.approve(fixture.pending).response
+  func adopt(within maximum: Int) -> EnrollmentResponseRejection? {
+    do {
+      _ = try EnrollmentAdoption.check(
+        response, authority: fixture.pending.authority, claim: fixture.pending.claim,
+        replyKey: fixture.replyKey,
+        clock: fixture.fleet.clock, maximumCount: maximum)
+      return nil
+    } catch {
+      return error
+    }
+  }
+  #expect(adopt(within: response.count - 1) == .tooLarge)
+  #expect(adopt(within: response.count) == nil)
+}
+
 @Test(.timeLimit(.minutes(1))) func responseReasonsAreStable() {
   let reasons: [(EnrollmentResponseRejection, String)] = [
+    (.tooLarge, "response_too_large"),
     (.object(.expired), "expired"), (.signerMismatch, "response_signer_mismatch"),
     (.body(.unknownField), "unknown_field"), (.requestMismatch, "request_mismatch"),
     (.box(.unsealFailed), "payload_unseal_failed"), (.invalidResponse, "invalid_response"),

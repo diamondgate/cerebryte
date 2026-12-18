@@ -106,7 +106,7 @@ struct ResponseCase: Codable {
 
 struct ResponseVectorGenerator {
   func file() throws -> ResponseVectorFile {
-    var fixture = try AdoptionFixture()
+    var fixture = try AdoptionFixture(minimal: true)
     let approval = try fixture.harness.approve(fixture.pending)
     let other = try AuthorityFixture.otherKey.get()
     let development = try AdoptionFixture(trust: .development).defaultTrust()
@@ -178,14 +178,14 @@ struct ResponseVectorGenerator {
       ),
       (
         "not-listed", "The head does not list the device.",
-        try fixture.response(rosters: [fleet.roster.encoded]), "device_not_listed"
+        try fixture.response(rosters: [fixture.genesis.encoded]), "device_not_listed"
       ),
       (
         "responder-not-vault-node", "The head names another vault node.",
         try fixture.response(
           rosters: fixture.chain { document in
             document.identities.append(listing)
-            document.vaultNodes = [Fleet.mac]
+            document.vaultNodes = [AuthorityFixture.deviceID]
           }), "authority_not_vault_node"
       ),
       (
@@ -202,7 +202,7 @@ struct ResponseVectorGenerator {
         try fixture.response(rosters: fixture.chainUnderAReplacedConsoleKey()), "console_mismatch"
       ),
     ]
-    let hashes = [fleet.roster.contentHash.hex, approval.roster.contentHash.hex]
+    let hashes = [fixture.genesis.contentHash.hex, approval.roster.contentHash.hex]
     return ResponseVectorFile(
       description:
         "Enrolment responses as the device checks them (docs/spec/enrollment.md, \"Adoption\"). Check the authority object and served key against the bundle at now, parse the claim, derive the reply key from its seed (named by the claim's request id), then check each response at now. Expect accepted, with the id and the content hash of each roster adopted, or a refusal reason. Keys are throwaway.",

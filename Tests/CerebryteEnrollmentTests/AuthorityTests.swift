@@ -11,14 +11,47 @@ import Testing
 /// An authority over a test fleet, with the device's side alongside.
 struct AuthorityHarness {
   let fleet: Fleet
+  /// The roster the authority holds: the fleet's genesis, or one listing only the authority and its console.
+  let genesis: VerifiedRoster
   var authority: EnrollmentAuthority
   let prekeyObject: Data
 
-  init(trust: Fleet.Trust = .production) throws {
+  /// - Parameter minimal: start from a genesis listing only the vault node and console, or the development key's
+  ///   fleet with no identities, to keep vectors small.
+  init(trust: Fleet.Trust = .production, minimal: Bool = false) throws {
     fleet = try Fleet(trust: trust)
+    genesis = minimal ? try Self.minimalGenesis(of: fleet) : fleet.roster
     authority = try EnrollmentAuthority(
       trust: fleet.fleetTrust, signer: Self.signer(fleet), clock: fleet.clock)
-    prekeyObject = try authority.publishPrekey(PrekeyPrivateKey(), current: fleet.roster)
+    prekeyObject = try authority.publishPrekey(PrekeyPrivateKey(), current: genesis)
+  }
+
+  /// The fleet's genesis roster with only the identities an authority needs, signed and checked as the fleet's own.
+  private static func minimalGenesis(of fleet: Fleet) throws -> VerifiedRoster {
+    var document = fleet.roster.document
+    document.identities.removeAll { ![Fleet.vault, Fleet.console].contains($0.id) }
+    let production = fleet.trust == .production
+    let signer: SignerReference = production ? .rosterKey(Fleet.vault) : .developmentKey
+    let issued = fleet.clock.unixSeconds
+    let header = SignedObjectHeader(
+      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .roster,
+      fleetID: Fleet.fleetID,
+      uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued, expiresAt: issued + 3600, epoch: 1,
+      rosterVersion: 0, signer: signer, presenceSigner: production ? .rosterKey(Fleet.console) : nil,
+      audience: RosterVerifier.audience)
+    let signers: [ObjectSigner] =
+      production
+      ? [
+        .identity(signer, fleet.key(Fleet.vault)),
+        .presence(.rosterKey(Fleet.console), fleet.consolePresenceKey),
+      ]
+      : [.identity(signer, fleet.developmentKey)]
+    let encoded = try SignedObject.sign(
+      header: header, body: JSONEncoder().encode(document), signers: signers
+    )
+    .encoded
+    return try fleet.fleetTrust.rosterVerifier(clock: fleet.clock, replayStore: InMemoryReplayStore()).verify(
+      encoded, current: nil, highestEpochSeen: 0)
   }
 
   static func signer(_ fleet: Fleet) -> EnrollmentSigner {
@@ -58,7 +91,7 @@ struct AuthorityHarness {
 
   mutating func receiving(_ encoded: Data) -> Result<PendingApproval, EnrollmentAuthorityError> {
     do {
-      return .success(try authority.receive(encoded, current: fleet.roster))
+      return .success(try authority.receive(encoded, current: genesis))
     } catch {
       return .failure(error)
     }
@@ -84,7 +117,7 @@ struct AuthorityHarness {
       return .success(
         try authority.approve(
           pending.requestID, typedLastGroup: typed ?? pending.fingerprint.lastGroup.joined(separator: " "),
-          grant: grant, chain: chain ?? [fleet.roster]))
+          grant: grant, chain: chain ?? [genesis]))
     } catch {
       return .failure(error)
     }
@@ -94,7 +127,7 @@ struct AuthorityHarness {
     _ grant: EnrollmentGrant, addressHint: String = "127.0.0.1:7600"
   ) -> Result<EnrollmentBundle, EnrollmentAuthorityError> {
     do {
-      return .success(try authority.issue(grant, addressHint: addressHint, current: fleet.roster))
+      return .success(try authority.issue(grant, addressHint: addressHint, current: genesis))
     } catch {
       return .failure(error)
     }
@@ -111,7 +144,7 @@ struct AuthorityHarness {
   mutating func publishing(lifetime: Int64) throws -> Result<Data, EnrollmentAuthorityError> {
     let key = try PrekeyPrivateKey()
     do {
-      return .success(try authority.publishPrekey(key, lifetime: lifetime, current: fleet.roster))
+      return .success(try authority.publishPrekey(key, lifetime: lifetime, current: genesis))
     } catch {
       return .failure(error)
     }
@@ -669,6 +702,7 @@ struct AuthorityHarness {
     (.staleGrant, "stale_grant"), (.idReused, "id_reused"), (.chainNotHeld, "chain_not_held"),
     (.roster(.duplicateKey), "duplicate_key"),
     (.signingFailed, "signing_failed"), (.sealingFailed, "sealing_failed"),
+    (.responseTooLarge, "response_too_large"),
   ]
   for (error, reason) in reasons { #expect(error.reason == reason) }
 }

@@ -229,7 +229,7 @@ The operator approves a pending request with the typed last group and a grant: t
 | The identity being replaced is still present | `stale_grant` |
 | The next roster passes every check a node applies to it | the roster reasons of [signed-object.md](signed-object.md#rosters) |
 
-A failure to sign or seal is `signing_failed` or `sealing_failed`, and nothing is approved.
+A failure to sign or seal is `signing_failed` or `sealing_failed`, and a response larger than the [maximum](#response) is `response_too_large`. In each case nothing is approved, and the request stays pending.
 
 **Narrowing.** The kind, id, owner, device class and superseded id are fixed. Labels and bindings may only be dropped; bindings are matched by role. A binding's expiry may be added or brought earlier. Each scope dimension of a binding may keep the token's list, keep a subset of its literal entries, or become restricted where the token's was unrestricted. Narrowing a pattern to a narrower pattern (from `github.com/*` to `github.com/acme/*`, say) is refused, since containment between patterns is not checked. `own` may be added, never removed, and `false` is never accepted. Caps may be lowered, and a dimension without a cap may gain one. The identity's expiry may be added or brought earlier. A vault-node grant may become an ordinary one, never the reverse.
 
@@ -276,6 +276,7 @@ An `enrollment-response` is a signed object ([signed-object.md](signed-object.md
 | Signed by | The authority's identity key alone, under the signer reference of its `enrollment-prekey` |
 | Audience | `enrollment` |
 | Longest lifetime | 3600 s |
+| Largest size | 16 MiB (16 777 216 bytes) |
 | Body | Strict I-JSON: `request_id`, the request answered; `request_hash`, base64 SHA-256 of its claim; `sealed`, a base64 box |
 
 The box has one recipient: the id the device asked for, with the request id as the prekey id and the reply key as the prekey. It is bound to the purpose `enrollment-response` and to the response object's fleet, signer and unique id. AES-GCM does not commit to its key, so each enrollment box has exactly one recipient. The box holds strict I-JSON:
@@ -290,12 +291,15 @@ The box has one recipient: the id the device asked for, with the request id as t
 
 Under the development key, `trust` is `{"mode": "development", "development_key": "<base64>"}`. These are the members of the [fleet trust file](roster.md#the-fleet-trust-file), without the fleet id, which the signed header carries.
 
+The response carries every roster from version 1, so its size grows with the fleet's history; the test vectors' accepted response, two rosters of a few identities, is about 80 KB. The 16 MiB bound leaves room for a long chain while keeping what a device reads bounded. The authority sends no larger response, and the device reads no larger one. A later protocol version replaces the full chain with a start from a signed checkpoint, so the response no longer grows with history.
+
 ## Adoption
 
 The device checks the response in this order. Any failure leaves nothing written, and is an `enrollment_response_refused`.
 
 | Check | Reason |
 |---|---|
+| It is at most 16 MiB | `response_too_large` |
 | The object parses | the signed-object reason |
 | Its header signer is the authority of the checked `enrollment-prekey`, with no presence signer | `response_signer_mismatch` |
 | Every signed-object check except replay, under the key the bundle pinned. A signature that does not verify is `response_signer_mismatch` | the signed-object reason |
@@ -341,6 +345,6 @@ Its cases cover:
 - the device's state: `now`, the bundle, the served key and `enrollment-prekey`, the claim it sent, and its reply key's seed, named by the request id;
 - responses: one accepted, with the id and each roster's content hash; and each adoption reason.
 
-Responses refused before the box is opened hold an empty object in their box.
+Its rosters list only the authority, its console and the device, to keep the file small. Responses refused before the box is opened hold an empty object in their box. The size bound has no vector, since one would be over 16 MiB.
 
 The Swift tests regenerate these files with new throwaway keys, as described in [signed-object.md](signed-object.md#test-vectors). A file is left untouched while its cases are unchanged and still pass.

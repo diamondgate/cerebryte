@@ -67,10 +67,14 @@ struct ResponseTrust: Codable, Equatable, Sendable {
   }
 }
 
-enum EnrollmentResponse {
+public enum EnrollmentResponse {
   static let audience = AuthorityPrekey.audience
   /// Expiry minus issued-at, at most: the device fetches the response within the hour the coordinator keeps it.
   static let maximumLifetime: Int64 = 3600
+  /// The most an `enrollment-response` may be, in bytes: the authority sends none larger, and the device reads none
+  /// larger. It carries every roster from version 1, so a long-lived fleet's chain can outgrow it; a start from a
+  /// checkpoint replaces the full chain then.
+  public static let maximumCount = 16 * 1024 * 1024
 
   /// What the response box is bound to: the signed object that carries it.
   static func binding(fleetID: UUID, signer: SignerReference, uniqueID: UUID) -> SealBinding {

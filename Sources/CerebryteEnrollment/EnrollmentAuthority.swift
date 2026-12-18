@@ -45,6 +45,8 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
   case roster(RosterRejection)
   case signingFailed
   case sealingFailed
+  /// The response would be larger than ``EnrollmentResponse/maximumCount``.
+  case responseTooLarge
 
   public var reason: String {
     switch self {
@@ -70,6 +72,7 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
     case .roster(let rejection): rejection.reason
     case .signingFailed: "signing_failed"
     case .sealingFailed: "sealing_failed"
+    case .responseTooLarge: "response_too_large"
     }
   }
 }
@@ -138,11 +141,21 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   private let signer: EnrollmentSigner
   private let clock: any WallClock
   private let state: Mutex<State>
+  private let maximumResponseCount: Int
 
   /// - Parameter ledger: what an earlier authority stored, or an empty one.
-  public init(
+  public convenience init(
     trust: FleetTrust, signer: EnrollmentSigner, clock: any WallClock,
     ledger: EnrollmentLedger = EnrollmentLedger()
+  ) throws(EnrollmentAuthorityError) {
+    try self.init(
+      trust: trust, signer: signer, clock: clock, ledger: ledger,
+      maximumResponseCount: EnrollmentResponse.maximumCount)
+  }
+
+  init(
+    trust: FleetTrust, signer: EnrollmentSigner, clock: any WallClock, ledger: EnrollmentLedger,
+    maximumResponseCount: Int
   ) throws(EnrollmentAuthorityError) {
     guard let responseTrust = ResponseTrust(trust) else { throw .signerNotAuthority }
     switch (trust.rosters, signer.reference, signer.console) {
@@ -159,6 +172,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     self.signer = signer
     self.clock = clock
     state = Mutex(State(ledger: ledger))
+    self.maximumResponseCount = maximumResponseCount
   }
 
   public var description: String { "EnrollmentAuthority(redacted)" }
@@ -403,10 +417,12 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       throw .sealingFailed
     }
     let body = EnrollmentResponseBody(requestID: claim.requestID, requestHash: claim.hash, sealed: sealed)
-    return try sign(
+    let response = try sign(
       .enrollmentResponse, body: encode(body), lifetime: EnrollmentResponse.maximumLifetime,
       audience: EnrollmentResponse.audience, after: roster, uniqueID: uniqueID
     ).data
+    guard response.count <= maximumResponseCount else { throw .responseTooLarge }
+    return response
   }
 
   // MARK: Signing
