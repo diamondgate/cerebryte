@@ -596,6 +596,10 @@ struct AuthorityHarness {
     with { $0.bindings[0].scope = GrantScope(jobClasses: ["build", "deploy"]) },
     with { $0.bindings[0].scope = GrantScope(jobClasses: ["b*"]) },
     with { $0.bindings[0].scope = GrantScope(jobClasses: ["build"], own: false) },
+    // A restricted dimension dropped, though another is added.
+    with { $0.bindings[0].scope = GrantScope(own: true) },
+    // An unscoped binding given `own: false`, which means nothing.
+    with { $0.bindings[1].scope = GrantScope(own: false) },
     with { $0.bindings[0].expires = nil }, with { $0.bindings[0].expires = 2001 },
     with { $0.capacityCaps = CapacityCaps(memoryBytes: 101, cpuMillis: 10) },
     with { $0.capacityCaps = CapacityCaps(memoryBytes: nil, cpuMillis: 10) }, with { $0.capacityCaps = nil },
