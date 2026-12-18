@@ -2,7 +2,7 @@ import CerebryteProtocol
 import CerebryteStorage
 
 /// The coordinator's database: `coordinator.sqlite` in its state directory, with the job queue, the replay
-/// store of the objects it has accepted, and the roster chain.
+/// store of the objects it has accepted, the roster chain and the nodes' prekeys.
 public enum CoordinatorDatabase {
   /// "CBCO" in the file header.
   public static let applicationID: Int32 = 0x4342_434F
@@ -227,6 +227,32 @@ public enum CoordinatorDatabase {
 
         CREATE TRIGGER scheduling_policy_events_no_delete BEFORE DELETE ON scheduling_policy_events
         BEGIN SELECT RAISE(ABORT, 'scheduling_policy_events is append-only'); END;
+        """),
+    // Payload sealing (docs/spec/sealed-box.md): the nodes each job is sealed to, read from its box's header at
+    // submit and kept with the job, and the newest prekey each node published. Prekeys are public: the private
+    // halves never leave their nodes.
+    Migration(
+      component: "queue", version: 4,
+      sql: """
+        CREATE TABLE job_recipients (
+          job_id    BLOB NOT NULL REFERENCES jobs (job_id) ON DELETE RESTRICT,
+          node_id   TEXT NOT NULL,
+          prekey_id BLOB NOT NULL CHECK (length(prekey_id) = 16),
+          PRIMARY KEY (job_id, node_id)
+        ) STRICT, WITHOUT ROWID;
+        CREATE INDEX job_recipients_by_node ON job_recipients (node_id, job_id);
+
+        CREATE TRIGGER job_recipients_no_update BEFORE UPDATE ON job_recipients
+        BEGIN SELECT RAISE(ABORT, 'job_recipients never change'); END;
+
+        CREATE TABLE node_prekeys (
+          node_id    TEXT    PRIMARY KEY,
+          prekey_id  BLOB    NOT NULL CHECK (length(prekey_id) = 16),
+          issued_at  INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL CHECK (expires_at > issued_at),
+          epoch      INTEGER NOT NULL CHECK (epoch >= 0),
+          object     BLOB    NOT NULL
+        ) STRICT;
         """),
   ]
 }

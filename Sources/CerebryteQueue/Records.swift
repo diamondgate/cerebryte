@@ -130,6 +130,9 @@ public enum QueueAlert: Equatable, Sendable {
   /// checkpoint naming it within `boundSeconds`. `ageSeconds` is nil when none names it at all. Raised once
   /// per crossing.
   case rosterStale(ageSeconds: Int64?, boundSeconds: Int64)
+  /// An alive node that may run jobs has held no valid prekey for `missingSeconds`, at least two heartbeat
+  /// intervals: no job can be sealed to it. Raised once until it holds one again.
+  case nodeWithoutPrekey(node: String, missingSeconds: Int64)
 }
 
 /// The coordinator's current roster and how current it is.
@@ -232,6 +235,9 @@ public struct HeartbeatReply: Equatable, Sendable {
   /// The longest `wait_seconds` a claim may ask for now; it can change with the tuning.
   public let maximumClaimWait: Int64
   public let roster: RosterDelivery
+  /// The prekey the coordinator holds for the node, when it holds a valid one: a node that holds another
+  /// publishes its own again.
+  public let prekeyID: UUID?
 }
 
 /// What a heartbeat reply carries for the node's roster (docs/spec/job-queue.md, "Heartbeat").

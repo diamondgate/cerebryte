@@ -14,10 +14,12 @@ import Testing
 extension Harness {
   /// `object` checked as the queue checks a request before applying it, against the roster held now.
   func checked<Body: Codable & Sendable>(
-    _ object: Data, as type: ObjectType, from kinds: Set<IdentityKind> = [.node], body: Body.Type
+    _ object: Data, as type: ObjectType, from kinds: Set<IdentityKind> = [.node], body: Body.Type,
+    audience: String? = nil, maximumLifetimes: [ObjectType: Int64] = JobObjects.maximumLifetimes
   ) throws -> CheckedRequest<Body> {
     try RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
-      .check(object, as: type, from: kinds, body: body)
+      .check(
+        object, as: type, from: kinds, body: body, audience: audience, maximumLifetimes: maximumLifetimes)
   }
 
   /// Holds the successor of the current roster, with `change` applied, as adopting it would.

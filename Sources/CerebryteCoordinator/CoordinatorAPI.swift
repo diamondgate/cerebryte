@@ -159,7 +159,8 @@ public struct CoordinatorAPI: APIProtocol {
               maximum_claim_wait_seconds: reply.maximumClaimWait,
               rosters: reply.roster.rosters.map(Base64EncodedData.init),
               roster_version: Int64(clamping: reply.roster.rosterVersion),
-              roster_checkpoint: reply.roster.checkpoint.map(Base64EncodedData.init)))))
+              roster_checkpoint: reply.roster.checkpoint.map(Base64EncodedData.init),
+              prekey_id: reply.prekeyID.map(\.lowercased)))))
     }
   }
 
@@ -225,6 +226,38 @@ extension CoordinatorAPI {
       return .ok(.init(body: .json(Components.Schemas.RosterState(state))))
     }
   }
+}
+
+extension CoordinatorAPI {
+  public func publishPrekey(_ input: Operations.publishPrekey.Input) async throws
+    -> Operations.publishPrekey.Output
+  {
+    await respond(or: Operations.publishPrekey.Output.default) { () async throws(APIProblem) in
+      let publication = try await logged("prekey_publication_refused") { () async throws(APIProblem) in
+        let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+        return try await loggingRosterChange(of: Operations.publishPrekey.id, objectType: .prekey) {
+          () async throws(APIProblem) in
+          try await queued { try await queue.publishPrekey(object) }
+        }
+      }
+      let held = publication.held
+      logger.info(
+        "prekey_published",
+        metadata: [
+          "node_id": "\(held.node)", "prekey_id": "\(publication.published.lowercased)",
+          "held_prekey_id": "\(held.prekeyID.lowercased)", "expires_at": "\(held.expiresAt)",
+        ])
+      return .ok(
+        .init(
+          body: .json(
+            .init(node_id: held.node, prekey_id: held.prekeyID.lowercased, expires_at: held.expiresAt))))
+    }
+  }
+}
+
+extension UUID {
+  /// The UUID as the API writes it: lowercase, with hyphens.
+  var lowercased: String { uuidString.lowercased() }
 }
 
 extension CoordinatorAPI {

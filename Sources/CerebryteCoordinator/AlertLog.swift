@@ -8,6 +8,22 @@ extension CoordinatorServer {
   ) -> @Sendable (QueueAlert) -> Void {
     { alert in logger.warning(alert.message, metadata: alert.metadata) }
   }
+
+  /// Logs each queue notice at info, under its token.
+  public static func noticeLogger(
+    _ logger: Logger = Logger(label: "cerebryte-coordinator")
+  ) -> @Sendable (QueueNotice) -> Void {
+    { notice in
+      switch notice {
+      case .prekeyDropped(let node, let prekeyID, let reason):
+        logger.info(
+          "prekey_dropped",
+          metadata: [
+            "node_id": "\(node)", "prekey_id": "\(prekeyID.lowercased)", "reason": "\(reason.rawValue)",
+          ])
+      }
+    }
+  }
 }
 
 extension QueueAlert {
@@ -29,6 +45,7 @@ extension QueueAlert {
     case .rosterRefused: "roster_refused"
     case .rosterForkDetected: "roster_fork_detected"
     case .rosterStale: "roster_stale"
+    case .nodeWithoutPrekey: "node_without_prekey"
     }
   }
 
@@ -54,6 +71,8 @@ extension QueueAlert {
       ["version": "\(version)", "held_hash": "\(held)", "published_hash": "\(published)"]
     case .rosterStale(let age, let bound):
       ["age_seconds": "\(age.map(String.init) ?? "none")", "bound_seconds": "\(bound)"]
+    case .nodeWithoutPrekey(let node, let missing):
+      ["node_id": "\(node)", "missing_seconds": "\(missing)"]
     }
   }
 }

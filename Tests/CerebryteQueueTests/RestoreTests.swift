@@ -386,7 +386,7 @@ private struct RosterRestore {
   let older = try TemporaryDirectory()
   let thirdRelease = DatabaseKind(
     name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
-    migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations)
+    migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations.prefix(3))
   let name = try StateDatabase.open(thirdRelease, in: older.path, at: Fleet.start).withConnection {
     try Snapshots.take(
       of: $0, kind: thirdRelease, in: restore.directory.path, label: "third-release", at: Fleet.start)

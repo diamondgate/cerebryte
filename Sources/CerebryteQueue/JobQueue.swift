@@ -18,7 +18,7 @@ public actor JobQueue {
   /// Content hash of the roster ``policy`` was last computed under; nil until the first request or sweep.
   private var policyRoster: Data?
   private let database: Database
-  private let gate: RequestGate
+  let gate: RequestGate
   /// The roster chain and checkpoint, kept in the coordinator database.
   private let rosters: RosterStore
   /// The newest checkpoint naming the current roster, delivered with every heartbeat reply.
@@ -27,7 +27,10 @@ public actor JobQueue {
   private var staleBoundsRaised: Set<Int64> = []
   private let clock: any WallClock
   private let sleeper: any Clock<Duration>
-  private let alerts: @Sendable (QueueAlert) -> Void
+  let alerts: @Sendable (QueueAlert) -> Void
+  let notices: @Sendable (QueueNotice) -> Void
+  /// Alive nodes that may run jobs and hold no valid prekey: since when, for `node_without_prekey`.
+  var prekeyMissing: [String: PrekeyAbsence] = [:]
   private let rejectionCounts = Mutex<[RosterRejectionLabels: Int]>([:])
   private let rosterChangedCounts = Mutex<[ObjectType?: Int]>([:])
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
@@ -52,10 +55,12 @@ public actor JobQueue {
   ///   - clock: wall time for timestamps and signed-object checks.
   ///   - sleeper: times claim waits.
   ///   - policy: the defaults, which the roster's bounds and the tuning adjust.
+  ///   - notices: what the queue did on its own that the operator's log shows, such as a prekey dropped.
   public init(
     database: Database, roster: RosterHolder, clock: any WallClock, sleeper: any Clock<Duration>,
     policy: QueuePolicy = QueuePolicy(),
-    alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in }
+    alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
+    notices: @escaping @Sendable (QueueNotice) -> Void = { _ in }
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -63,12 +68,13 @@ public actor JobQueue {
     self.clock = clock
     self.sleeper = sleeper
     self.alerts = alerts
+    self.notices = notices
     self.defaults = policy
     self.inForce = Mutex(policy)
     self.startedAt = wholeSeconds(clock.now())
   }
 
-  private var now: Int64 { wholeSeconds(clock.now()) }
+  var now: Int64 { wholeSeconds(clock.now()) }
 
   // MARK: Submit
 
@@ -359,7 +365,7 @@ public actor JobQueue {
     return nil
   }
 
-  private static func isActive(_ id: String, in roster: VerifiedRoster, at now: Int64) -> Bool {
+  static func isActive(_ id: String, in roster: VerifiedRoster, at now: Int64) -> Bool {
     guard let entry = roster.entry(for: .rosterKey(id)), entry.isActive else { return false }
     return entry.expiresAt.map { now <= $0 } ?? true
   }
@@ -700,9 +706,10 @@ public actor JobQueue {
     }
     guard let replies else { throw .object(.replayed) }
     wakeWaiters()
+    let prekey = try read { try servedPrekey(of: node, under: request.trust.roster, at: now, in: $0) }
     return HeartbeatReply(
       attempts: replies, maximumClaimWait: policy.maximumClaimWait,
-      roster: try delivery(after: request.object.header.rosterVersion))
+      roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID)
   }
 
   /// The most raw roster bytes one heartbeat reply carries; at least one roster goes whatever its size.
@@ -884,6 +891,7 @@ public actor JobQueue {
     do {
       try refreshPolicy()
       try dropJobsOfInactiveSubmitters(under: held.head)
+      try dropPrekeys(under: held.head, at: now)
     } catch {
       throw .apply(version: held.head.rosterVersion, error)
     }
@@ -948,6 +956,7 @@ public actor JobQueue {
     checkpoint = nil
     try refreshPolicy()
     try dropJobsOfInactiveSubmitters(under: roster)
+    try dropPrekeys(under: roster, at: now)
     // The roster may add grants, caps or labels that make waiting claims placeable.
     wakeWaiters()
     return RosterPublication(state: try rosterState(), adopted: roster)
@@ -1101,13 +1110,17 @@ public actor JobQueue {
 
   // MARK: Sweep
 
-  /// Applies what time alone decides: node liveness, spec expiry, offer timeouts, runtime deadlines and the
-  /// retention of development-key acceptances, each by the policy in force now. Run every
-  /// ``QueuePolicy/Tuning/sweepInterval`` seconds.
+  /// Applies what time alone decides: node liveness, spec expiry, offer timeouts, runtime deadlines, prekeys
+  /// that expired or whose node did, and the retention of development-key acceptances, each by the policy in force
+  /// now. Run every ``QueuePolicy/Tuning/sweepInterval`` seconds.
   public func sweep() throws(QueueRejection) {
     try refreshPolicy()
     let now = self.now
     raiseStaleness(at: now)
+    if let roster = gate.roster.current?.roster {
+      try dropPrekeys(under: roster, at: now)
+      try raiseNodesWithoutPrekey(under: roster, at: now)
+    }
     let requeued = try write { connection in
       try connection.pruneDevelopmentKeyAcceptances()
       var requeued = false
@@ -1440,7 +1453,7 @@ public actor JobQueue {
   /// under the one held now, so the two must be the same roster. Called in each request's actor turn before its
   /// replay record is written, with no suspension between, so a roster adopted after the check refuses the
   /// request unrecorded; sent again, it is checked under the roster held then.
-  private func requireCheckedUnderCurrentRoster<Body>(
+  func requireCheckedUnderCurrentRoster<Body>(
     _ request: CheckedRequest<Body>
   ) throws(QueueRejection) {
     guard let current = gate.roster.current?.roster else { throw .rosterUnavailable }
@@ -1520,7 +1533,7 @@ public actor JobQueue {
 
   /// Records `request` against replay and makes `change`, in one transaction, logging an acceptance under
   /// the development key. Nil when a copy of the object was recorded first.
-  private func accept<Body, T: Sendable>(
+  func accept<Body, T: Sendable>(
     _ request: CheckedRequest<Body>, _ change: (Connection, VerifiedObject) throws -> T
   ) throws(QueueRejection) -> T? {
     let now = self.now
@@ -1596,11 +1609,11 @@ public actor JobQueue {
 
   /// Database work in one transaction. Queue refusals pass through and roll it back; any other failure is
   /// reported as `store_unavailable`.
-  private func write<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
+  func write<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
     try read { connection in try connection.transaction { try body(connection) } }
   }
 
-  private func read<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
+  func read<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
     do {
       return try database.withConnection(body)
     } catch let rejection as QueueRejection {

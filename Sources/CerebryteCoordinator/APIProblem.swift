@@ -37,6 +37,7 @@ enum APIProblem: Error {
     case .queue(.object(let rejection)): Self.status(of: rejection)
     case .queue(.roster(let rejection)): Self.status(of: rejection)
     case .queue(.checkpoint(let rejection)): Self.status(of: rejection)
+    case .queue(.prekey(let rejection)): Self.status(of: rejection)
     case .queue(.body), .queue(.invalidBody), .queue(.pathBodyMismatch), .queue(.bandNotAllowed),
       .queue(.invalidQuery), .queue(.settingNotTunable), .queue(.tuningOutOfBounds), .queue(.invalidTuning),
       .bodyUnreadable:
@@ -75,6 +76,14 @@ enum APIProblem: Error {
       .consoleOnlyPermissionBoundRemotely, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps,
       .invalidCapacityCaps, .invalidSchedulingBounds, .noActiveVaultNode, .noActiveConsole:
       400
+    }
+  }
+
+  private static func status(of rejection: PrekeyRejection) -> Int {
+    switch rejection {
+    case .object(let rejection): status(of: rejection)
+    case .body, .invalidPublicKey: 400
+    case .signersNotAuthorized: 403
     }
   }
 

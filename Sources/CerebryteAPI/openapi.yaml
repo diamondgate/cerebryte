@@ -44,12 +44,15 @@ info:
     again, and they are checked under the roster held then
     (docs/spec/job-queue.md, "What the coordinator checks").
 # Registry of permissions operations may name. `public` is reserved for
-# unauthenticated liveness checks, and `roster-signers` for publishing rosters
+# unauthenticated liveness checks, `roster-signers` for publishing rosters
 # and roster checkpoints, whose authority is the object's own signature rule
-# (docs/spec/roster.md), not a grant. Both are restricted by a guard test.
+# (docs/spec/roster.md), not a grant, and `prekey-signers` for publishing a
+# node's own prekey, which any active node may do on its own signature
+# (docs/spec/sealed-box.md). All three are restricted by a guard test.
 x-cerebryte-permissions:
   - public
   - roster-signers
+  - prekey-signers
   - jobs.submit
   - jobs.status.read
   - jobs.cancel
@@ -512,6 +515,45 @@ paths:
                 $ref: "#/components/schemas/RosterState"
         default:
           $ref: "#/components/responses/Problem"
+  /prekeys:
+    put:
+      operationId: publishPrekey
+      summary: Publish a node's prekey
+      description: |
+        Takes a signed `prekey` (docs/spec/sealed-box.md, "Prekeys"), at most
+        64 KiB: one identity signature by an active `node` identity, no
+        presence signature, audience `fleet`, at most 172 800 s, and a body
+        whose `public_key` is an X-Wing public key a box can be sealed to. Any
+        active node may publish its own prekey on its own signature; it needs
+        no grant. The coordinator keeps the newest valid prekey of each node,
+        exact bytes, and serves it to submitters through `readDirectory`; it
+        drops it once it expires, when its node stops being active, and when
+        the roster raises the epoch. The answer names the prekey held for the
+        node, which is a newer one than the prekey published if the
+        coordinator holds one; the same prekey published again is answered the
+        same way. A prekey checked under a roster replaced before it was
+        applied is refused unrecorded with 409 `roster_changed`; send it again.
+        The coordinator adds no authority: submitters check every prekey
+        against their own roster before they seal to it.
+      x-cerebryte-authz:
+        permission: prekey-signers
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The prekey held for the node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrekeyState"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   parameters:
     JobID:
@@ -835,6 +877,27 @@ components:
           description: |
             The newest signed `roster-checkpoint` naming the current roster.
             Absent when none is held.
+        prekey_id:
+          type: string
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          description: |
+            The unique id of the prekey the coordinator holds for the node,
+            lowercase. Absent when it holds no valid one. A node whose current
+            prekey is another publishes it again.
+    PrekeyState:
+      type: object
+      required: [node_id, prekey_id, expires_at]
+      properties:
+        node_id:
+          type: string
+        prekey_id:
+          type: string
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          description: The unique id of the prekey held for the node, lowercase.
+        expires_at:
+          type: integer
+          format: int64
+          description: Unix seconds.
     TuningBound:
       type: object
       required: [min, max]

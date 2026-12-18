@@ -31,6 +31,16 @@ public struct PrekeyBody: Codable, Equatable, Sendable {
   enum CodingKeys: String, CodingKey {
     case publicKey = "public_key"
   }
+
+  /// The X-Wing public key a box can be sealed to: 1216 bytes that re-encode to themselves and that HPKE will
+  /// encapsulate to. The coordinator applies the same check to the prekeys it holds.
+  package func sealablePublicKey() throws(PrekeyRejection) -> XWingMLKEM768X25519.PublicKey {
+    guard publicKey.count == PrekeyPrivateKey.publicKeyCount,
+      let parsed = try? XWingMLKEM768X25519.PublicKey(rawRepresentation: publicKey),
+      parsed.rawRepresentation == publicKey, SealedBox.canSeal(to: parsed)
+    else { throw .invalidPublicKey }
+    return parsed
+  }
 }
 
 /// A prekey that passed every check against a roster: a box may be sealed to it while it stays valid.
@@ -115,10 +125,7 @@ public struct PrekeyVerifier: Sendable {
     } catch {
       throw .body(error)
     }
-    guard body.publicKey.count == PrekeyPrivateKey.publicKeyCount,
-      let publicKey = try? XWingMLKEM768X25519.PublicKey(rawRepresentation: body.publicKey),
-      publicKey.rawRepresentation == body.publicKey, SealedBox.canSeal(to: publicKey)
-    else { throw .invalidPublicKey }
+    let publicKey = try body.sealablePublicKey()
     return VerifiedPrekey(
       node: node, header: header, encoded: encoded, rosterContentHash: checked.rosterContentHash,
       acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey,

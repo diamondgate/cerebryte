@@ -66,6 +66,8 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case rosterOutOfOrder(basedOn: UInt64, current: UInt64)
   /// A published roster checkpoint was refused; the checkpoint reason is used as is.
   case checkpoint(RosterCheckpointRejection)
+  /// A published prekey was refused for a prekey's own rules; the prekey reason is used as is.
+  case prekey(PrekeyRejection)
 
   public var reason: String {
     switch self {
@@ -100,6 +102,7 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .roster(let rejection): rejection.reason
     case .rosterOutOfOrder: RosterRejection.notBasedOnCurrentRoster.reason
     case .checkpoint(let rejection): rejection.reason
+    case .prekey(let rejection): rejection.reason
     }
   }
 
