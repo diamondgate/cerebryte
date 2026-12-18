@@ -90,6 +90,24 @@ private let addedBySealing = [
   #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
 }
 
+/// A job queued before payload sealing has no recipients (docs/operations.md, "Snapshots"): it is never offered, is
+/// raised once as `job_without_recipient`, and expires with its spec.
+@Test(.timeLimit(.minutes(1))) func aJobQueuedBeforeSealingIsNeverOfferedAndWaitsOutItsExpiry() async throws {
+  let harness = try Harness()
+  let jobID = try queueAsBeforeSealing(
+    try harness.fleet.jobSpec(lifetime: 600), in: harness.database, at: harness.clock.unixSeconds)
+  try await harness.heartbeat()
+  #expect(try await harness.claim() == nil)
+  try await harness.sweep(after: 1)
+  try await harness.heartbeat()
+  #expect(try await harness.claim() == nil)
+  try await harness.sweep(after: 1)
+  let raised = harness.alerts.everything.filter { $0 == .jobWithoutRecipient(jobID: jobID) }
+  #expect(raised.count == 1)
+  try await harness.sweep(after: 600)
+  #expect(try await harness.queue.job(jobID, for: Fleet.laptop).state == .expired)
+}
+
 /// A migration that fails part way leaves no table and no ledger entry, and applies in full when retried.
 @Test(.timeLimit(.minutes(1))) func anInterruptedSealingMigrationLeavesNoTraceAndAppliesWhenRetried() throws {
   let directory = try TemporaryDirectory()

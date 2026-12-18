@@ -69,6 +69,8 @@ The restore first checks the snapshot is a sound coordinator database, then save
 
 To back up the state directory, stop the coordinator and copy the directory, or copy a snapshot. Putting a copied directory back carries nothing forward: publish the rosters accepted since the copy again, and expect objects accepted since the copy to be accepted again if resent before they expire, since their replay records are gone.
 
+Jobs queued before payload sealing (queue migration 4) carry no recipients. The coordinator never offers them, raises `job_without_recipient` once for each, and lets them expire with their specs; to run one, submit it again.
+
 ### Going back to an older engine
 
 An older coordinator may be unable to read what a newer one wrote, so never go back by swapping the binary alone. From the release that added grant evaluation, an attempt refused at start for its node's grants or capacity ends with the reason `start_not_permitted` or `over_capacity`, values an older coordinator reports as corrupt rows. From the release that added queue tuning, the database holds the tunings and policy events, and an older coordinator refuses it as written by a newer engine; a roster with scheduling bounds is refused by older engines too, so raise the roster's `minimum_engine_version` when you add bounds. Before upgrading, stop the coordinator and back up the state directory (above); to go back, stop the coordinator, put that copy back, or restore a snapshot taken before the upgrade, and only then start the older binary. Tunings applied since the upgrade are then gone.
