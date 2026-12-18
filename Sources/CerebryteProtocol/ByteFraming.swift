@@ -35,6 +35,9 @@ struct ByteReader {
 
   var isAtEnd: Bool { offset == bytes.count }
 
+  /// How many bytes the reads so far consumed.
+  var consumedCount: Int { offset }
+
   mutating func read<T: FixedWidthInteger>(_: T.Type) -> T? {
     guard let field = read(count: MemoryLayout<T>.size) else { return nil }
     return field.reduce(T.zero) { ($0 << 8) | T($1) }

@@ -264,11 +264,48 @@ public struct ResultBody: Codable, Equatable, Sendable {
 }
 
 extension Capacity {
+  /// The most a node can report: the bounds ``validated()`` enforces.
+  public static let largestReportable = Capacity(
+    memoryBytes: maximumInteger, cpuMillis: maximumInteger, gpus: 1, macosVMSlots: 2)
+
   public func validated() throws(JobBodyError) {
     guard [memoryBytes, cpuMillis, gpus, macosVMSlots].allSatisfy(isIJSONInteger) else {
       throw .invalidBody("integer out of range")
     }
-    guard gpus <= 1, macosVMSlots <= 2 else { throw .invalidBody("capacity out of range") }
+    guard gpus <= Self.largestReportable.gpus, macosVMSlots <= Self.largestReportable.macosVMSlots else {
+      throw .invalidBody("capacity out of range")
+    }
+  }
+
+  /// The most placement ever assumes of a node with these roster caps, whatever it reports: each cap, and in a
+  /// dimension the roster leaves uncapped, the most a node can report. Nil when the caps name no memory or no CPU,
+  /// since such a node is offered nothing.
+  public static func ceiling(of caps: CapacityCaps) -> Capacity? {
+    guard let memory = caps.memoryBytes, let cpu = caps.cpuMillis else { return nil }
+    return largestReportable.limited(
+      to: Capacity(
+        memoryBytes: memory, cpuMillis: cpu, gpus: caps.gpus ?? largestReportable.gpus,
+        macosVMSlots: caps.macosVMSlots ?? largestReportable.macosVMSlots))
+  }
+
+  /// What placement assumes a node has: what it reports, never more than `ceiling` in any dimension.
+  public func limited(to ceiling: Capacity) -> Capacity {
+    Capacity(
+      memoryBytes: min(memoryBytes, ceiling.memoryBytes), cpuMillis: min(cpuMillis, ceiling.cpuMillis),
+      gpus: min(gpus, ceiling.gpus), macosVMSlots: min(macosVMSlots, ceiling.macosVMSlots))
+  }
+
+  /// The same amounts, to compare with what jobs hold or ask for.
+  public var resources: Resources {
+    Resources(memoryBytes: memoryBytes, cpuMillis: cpuMillis, gpus: gpus, macosVMSlots: macosVMSlots)
+  }
+}
+
+extension Resources {
+  /// Whether these fit in `available`, in the dimensions placement checks: memory, GPUs and macOS VM slots. CPU is
+  /// not checked in M0.
+  public func fit(in available: Resources) -> Bool {
+    memoryBytes <= available.memoryBytes && gpus <= available.gpus && macosVMSlots <= available.macosVMSlots
   }
 }
 

@@ -139,6 +139,61 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   }
 }
 
+// MARK: - Tagged key file
+
+/// The file keeps any fixed-length secret behind its tag, not only signing keys.
+@Test(.timeLimit(.minutes(1))) func aTaggedKeyFileKeepsAnyFixedLengthSecret() throws {
+  try withTemporaryDirectory { directory in
+    let path = directory.appendingPathComponent("secret").path
+    let file = TaggedKeyFile<FixedSecret>(tag: Data("cerebryte-test-secret-v1\n".utf8))
+    let created = try file.create(at: path)
+    #expect(try file.load(at: path) == created)
+    #expect(try mode(of: path) == 0o600)
+    #expect(throws: SigningKeyFileError.alreadyExists) { try file.create(at: path) }
+    let valid = try Data(contentsOf: URL(fileURLWithPath: path))
+    for bytes in [valid.dropLast(), valid + [0x00], flipping(valid, at: 0)] {
+      try write(bytes, to: path)
+      #expect(throws: SigningKeyFileError.malformed) { try file.load(at: path) }
+    }
+  }
+}
+
+/// A prekey's private half is kept as its integrity-checked representation, the seed and the SHA3-256 of its public
+/// key, so a damaged file is refused rather than read as another key.
+@Test(.timeLimit(.minutes(1))) func aPrekeyIsKeptWithItsIntegrityCheck() throws {
+  try withTemporaryDirectory { directory in
+    let path = directory.appendingPathComponent("prekey").path
+    let tag = Data("cerebryte-test-prekey-v1\n".utf8)
+    let file = TaggedKeyFile<PrekeyPrivateKey>(tag: tag)
+    let created = try file.create(at: path)
+    #expect(try file.load(at: path).publicKeyRepresentation == created.publicKeyRepresentation)
+    #expect(PrekeyPrivateKey.representationCount == 64)
+    let valid = try Data(contentsOf: URL(fileURLWithPath: path))
+    #expect(valid.count == tag.count + 64)
+    // The first and last bytes of the seed, then of the public key's hash.
+    for offset in [tag.count, tag.count + 31, tag.count + 32, valid.count - 1] {
+      try write(flipping(valid, at: offset), to: path)
+      #expect(throws: SigningKeyFileError.malformed, "byte \(offset - tag.count)") { try file.load(at: path) }
+    }
+  }
+}
+
+/// Exactly 32 bytes, with no integrity check of its own.
+private struct FixedSecret: TaggedSecret, Equatable {
+  static let representationCount = 32
+  let representation: Data
+
+  init(representation: Data) throws(SigningKeyFileError) {
+    guard representation.count == Self.representationCount else { throw .malformed }
+    self.representation = representation
+  }
+
+  static func generate() throws -> FixedSecret {
+    var generator = SystemRandomNumberGenerator()
+    return try FixedSecret(representation: Data((0..<representationCount).map { _ in generator.next() }))
+  }
+}
+
 // MARK: - Helpers
 
 private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {

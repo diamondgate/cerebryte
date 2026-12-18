@@ -8,7 +8,8 @@ public struct SignatureSuite: RawRepresentable, Hashable, Comparable, Sendable {
 
   public init(rawValue: UInt16) { self.rawValue = rawValue }
 
-  /// Suite 1: RFC 10073 MLDSA65-ECDSA-P256-SHA512 composite signatures (``CompositePublicKey``).
+  /// Suite 1: RFC 10073 MLDSA65-ECDSA-P256-SHA512 composite signatures (``CompositePublicKey``), and sealed
+  /// boxes with HPKE, the X-Wing KEM, HKDF-SHA256 and AES-256-GCM (``SealedBox``).
   public static let compositeMLDSA65ECDSAP256 = SignatureSuite(rawValue: 1)
 
   /// Suites this build can verify.
@@ -45,6 +46,8 @@ public struct ObjectType: Hashable, Sendable {
   public static let attemptResult = ObjectType(unchecked: "attempt-result")
   /// The queue's tuning within the roster's bounds (docs/spec/job-spec.md).
   public static let schedulingTuning = ObjectType(unchecked: "scheduling-tuning")
+  /// A node's public key for sealed boxes (docs/spec/sealed-box.md, "Prekeys").
+  public static let prekey = ObjectType(unchecked: "prekey")
 
   /// Composite signature context for this type under a protocol major version (docs/spec/signed-object.md).
   /// The `object/` namespace leaves room for other kinds of signature later.

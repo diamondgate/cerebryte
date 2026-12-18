@@ -26,12 +26,9 @@ struct PlacementLimits: Equatable {
 func place(_ candidates: [JobRow], on node: PlacementNode, limits: PlacementLimits) -> JobRow? {
   candidates
     .filter { job in
-      let resources = job.schedule.resources
-      return !node.excluded.contains(job.id)
+      !node.excluded.contains(job.id)
         && Set(job.schedule.nodeLabels).isSubset(of: node.labels)
-        && resources.memoryBytes <= node.free.memoryBytes
-        && resources.gpus <= node.free.gpus
-        && resources.macosVMSlots <= node.free.macosVMSlots
+        && job.schedule.resources.fit(in: node.free)
         && (!limits.limited.contains(job.submitter)
           || limits.liveAttempts[job.submitter, default: 0] < limits.liveAttemptLimit)
     }
