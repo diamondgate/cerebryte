@@ -26,14 +26,101 @@ import Testing
   #expect(setup.log.entries("heartbeat_refused").map(\.level) == [.info])
 }
 
-/// A worker that holds a roster and is refused as `stale_epoch` has fallen behind: a warning.
+/// A worker that holds a roster and is refused as `stale_epoch` with the rosters to catch up from has fallen behind
+/// an epoch rise: it adopts them and signs again, and the refusal is a warning.
 @Test(.timeLimit(.minutes(1))) func aStaleEpochRefusalWithARosterHeldIsAWarning() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
+  let raised = try setup.fleet.successor(of: setup.fleet.roster) { $0.epoch = 2 }
   let round = Task { try await engine.heartbeat() }
-  try await setup.transport.next().answer(.refused(CoordinatorProblem(status: 403, reason: "stale_epoch")))
+  try await setup.transport.next().answer(
+    .refused(
+      CoordinatorProblem(
+        status: 403, reason: "stale_epoch",
+        rosters: DeliveredRosters(
+          rosters: [raised.encoded], rosterVersion: 2, checkpoint: try setup.fleet.checkpoint(of: raised)))))
+  let again = try await setup.transport.nextHeartbeat()
+  #expect(try again.object.header.epoch == 2)
+  again.answer(
+    .heartbeat(try setup.reply(rosters: DeliveredRosters(rosters: [], rosterVersion: 2, checkpoint: nil))))
   try await value(of: round)
   #expect(setup.log.entries("heartbeat_refused").map(\.level) == [.warning])
+  #expect(setup.log.entries("standing_refused").isEmpty)
+}
+
+/// One heartbeat round refused with `reason`.
+private func refusedHeartbeat(_ engine: WorkerEngine, in setup: EngineSetup, reason: String) async throws {
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.nextHeartbeat().answer(.refused(CoordinatorProblem(status: 403, reason: reason)))
+  try await value(of: round)
+}
+
+/// A heartbeat refused for the node's standing (docs/spec/worker.md, "Claiming"): `signer_not_active`,
+/// `signer_expired`, or `stale_epoch` carrying no rosters to a worker that holds one. The worker claims nothing,
+/// logs it once, and raises no outage while the refusals go on, since the coordinator answers; once they stop, the
+/// outage is raised as ever. An accepted heartbeat ends it, and the worker claims again.
+@Test(.timeLimit(.minutes(1)), arguments: ["signer_not_active", "signer_expired", "stale_epoch"])
+func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let threshold = WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds
+  for _ in 0..<3 {
+    setup.clock.advance(by: .seconds(threshold))
+    try await refusedHeartbeat(engine, in: setup, reason: reason)
+    await engine.watch()
+  }
+  #expect(setup.alerts.all.isEmpty)
+  #expect(setup.log.entries("standing_refused").map { $0.metadata["reason"] } == ["\(reason)"])
+  #expect(setup.log.entries("heartbeat_refused").isEmpty)
+  #expect(try await engine.claim() == .notClaiming)
+  #expect(setup.transport.sent == 4)
+
+  setup.clock.advance(by: .seconds(threshold + 1))
+  await engine.watch()
+  #expect(setup.alerts.all == [.coordinatorUnreachable(unansweredSeconds: threshold + 1)])
+
+  try await setup.heartbeatRound(engine, reply: try setup.reply())
+  #expect(setup.log.entries("standing_restored").count == 1)
+  #expect(setup.log.entries("coordinator_reachable").count == 1)
+  let claiming = Task { try await engine.claim() }
+  try await setup.transport.next { if case .claim = $0 { true } else { false } }.answer(.noOffer)
+  #expect(try await value(of: claiming) == .noOffer)
+  // A new episode is logged again.
+  try await refusedHeartbeat(engine, in: setup, reason: reason)
+  #expect(setup.log.entries("standing_refused").count == 2)
+}
+
+/// A standing refusal is not acted on: the attempts running go on, and their results are still sent.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatRefusedForStandingStopsNoRunningAttempt() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try await setup.running(on: engine)
+  try await refusedHeartbeat(engine, in: setup, reason: "signer_not_active")
+  try await refusedHeartbeat(engine, in: setup, reason: "signer_not_active")
+  #expect(try setup.attempt(offer.reference)?.phase == .executing)
+  #expect(try setup.events().allSatisfy { $0.event != .fenced && $0.event != .finished })
+}
+
+/// A node the coordinator refuses for its standing is expected to have no prekey there: nothing is raised.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatRefusedForStandingRaisesNoUnpublishedPrekey() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  await engine.coordinatorHolds(nil)
+  try await refusedHeartbeat(engine, in: setup, reason: "signer_not_active")
+  await engine.watch()
+  setup.clock.advance(by: .seconds(900))
+  try await refusedHeartbeat(engine, in: setup, reason: "signer_not_active")
+  await engine.watch()
+  #expect(!setup.alerts.all.contains { if case .prekeyUnpublished = $0 { true } else { false } })
+}
+
+/// A worker with no roster refused as `stale_epoch` is bootstrapping, not out of standing.
+@Test(.timeLimit(.minutes(1))) func aStaleEpochRefusalWithNoRosterHeldIsNoStandingRefusal() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await refusedHeartbeat(engine, in: setup, reason: "stale_epoch")
+  #expect(setup.log.entries("standing_refused").isEmpty)
+  #expect(setup.log.entries("heartbeat_refused").map(\.level) == [.info])
 }
 
 /// A reply that leaves the worker behind the coordinator's roster is followed at once by another heartbeat.

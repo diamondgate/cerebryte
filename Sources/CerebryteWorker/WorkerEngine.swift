@@ -78,9 +78,13 @@ public actor WorkerEngine {
   var deliveryRequested = false
   /// The worker's monotonic clock, for outages and alert intervals.
   let uptime: Uptime
-  /// When a heartbeat was last accepted, or the engine made, in uptime: the start of any outage.
+  /// When a heartbeat was last accepted or refused for the node's standing, or the engine made, in uptime: the
+  /// start of any outage.
   private var lastAnsweredAt: Int64 = 0
   private var unreachableRaised = false
+  /// Why the coordinator last refused a heartbeat for the node's standing, until it accepts one: while set, the
+  /// worker claims nothing.
+  private(set) var standingRefusal: String?
   /// When repeated fencing was last raised, in uptime.
   var fencingRaisedAt: Int64?
   private var clockSkewRaised = false
@@ -368,9 +372,41 @@ public actor WorkerEngine {
     }
   }
 
-  /// Notes a heartbeat the coordinator accepted, ending any outage raised. A refusal, even a final one, is not
-  /// enough: the coordinator counts only accepted heartbeats, so to it the node is suspect all the same.
+  /// Notes a heartbeat the coordinator accepted, ending any outage raised and any standing refusal.
   private func heartbeatAnswered() {
+    if let reason = standingRefusal {
+      standingRefusal = nil
+      environment.logger.info("standing_restored", metadata: ["reason": "\(reason)"])
+    }
+    coordinatorAnswered()
+  }
+
+  /// Notes a heartbeat refused for the node's standing, logged once until a heartbeat is accepted. Only a hint,
+  /// since the coordinator adds no authority: the worker stops claiming, which the coordinator would refuse, and
+  /// stops nothing it runs. The coordinator answered, so this is no outage.
+  private func standingRefused(_ reason: String) {
+    if standingRefusal == nil {
+      environment.logger.warning("standing_refused", metadata: ["reason": "\(reason)"])
+    }
+    standingRefusal = reason
+    coordinatorAnswered()
+  }
+
+  /// Whether `problem`, refusing a heartbeat, says the coordinator's roster has taken this node out of service:
+  /// `signer_not_active` or `signer_expired`, or `stale_epoch` carrying no rosters to a worker that holds one, since
+  /// a node in service behind an epoch rise is sent them (docs/spec/job-queue.md, "Rosters").
+  private func refusesStanding(_ problem: CoordinatorProblem) -> Bool {
+    guard problem.status == 403 else { return false }
+    switch problem.reason {
+    case "signer_not_active", "signer_expired": return true
+    case "stale_epoch": return roster.held != nil && problem.rosters == nil
+    default: return false
+    }
+  }
+
+  /// Ends any outage raised: the coordinator answered a heartbeat. Any other refusal is not enough, since the
+  /// coordinator counts only accepted heartbeats, so to it the node is suspect all the same.
+  private func coordinatorAnswered() {
     if unreachableRaised {
       unreachableRaised = false
       environment.logger.info(
@@ -461,9 +497,13 @@ public actor WorkerEngine {
             for: backoff.next(retryAfterSeconds: honouredRetryAfter(problem), random: environment.random))
           continue
         }
-        environment.logger.log(
-          level: bootstrapping ? .info : .warning, "heartbeat_refused",
-          metadata: ["reason": "\(problem.reason)"])
+        if refusesStanding(problem) {
+          standingRefused(problem.reason)
+        } else {
+          environment.logger.log(
+            level: bootstrapping ? .info : .warning, "heartbeat_refused",
+            metadata: ["reason": "\(problem.reason)"])
+        }
         guard moved else { return }
         backoff = Backoff()
       case .unreachable, .offer, .noOffer, .accepted, .prekeyHeld:
@@ -478,7 +518,9 @@ public actor WorkerEngine {
   /// Sends one claim, if the worker may claim, and returns its answer. The same bytes are sent again after a
   /// failure while they are valid, so a lost answer gets the same offer again.
   func claim() async throws -> ClaimOutcome {
-    guard maximumClaimWait != nil, roster.permitsClaims(at: now), try hasRoom() else { return .notClaiming }
+    guard maximumClaimWait != nil, standingRefusal == nil, roster.permitsClaims(at: now), try hasRoom() else {
+      return .notClaiming
+    }
     let wait = claimWait
     var backoff = Backoff()
     var request = try requestSigner.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)

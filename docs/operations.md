@@ -228,7 +228,9 @@ The worker logs with a stable token as each line's message:
 | `roster_store_unavailable` | warning | `source`; the worker tries again with the next reply |
 | `heartbeat_refused`, `claim_refused` | warning | `reason`. A heartbeat refused as `stale_epoch` while the worker holds no roster yet is logged at info: a new worker's first heartbeat always is, and it catches up from the rosters the refusal carries |
 | `request_resent_roster_changed` | info | `object_type`; a request sent again as the same bytes after a `roster_changed` refusal, counted, no alert |
-| `coordinator_reachable` | info | `unanswered_seconds`; the first accepted heartbeat after `coordinator_unreachable` |
+| `coordinator_reachable` | info | `unanswered_seconds`; the first accepted heartbeat, or heartbeat refused for the node's standing, after `coordinator_unreachable` |
+| `standing_refused` | warning | `reason` (`signer_not_active`, `signer_expired`, or `stale_epoch` with no rosters while the worker holds one); the coordinator refused a heartbeat for the node's standing. Once until a heartbeat is accepted; meanwhile the worker claims nothing, and logs no `heartbeat_refused` for these ([worker.md](spec/worker.md#claiming)) |
+| `standing_restored` | info | `reason` (the last standing refusal); a heartbeat accepted after `standing_refused`. The worker claims again |
 | `coordinator_request_failed` | warning, then debug | `error`; a request that got no answer, sent again after a back-off. The first since the coordinator last answered is a warning; the rest are debug until it answers again |
 | `offer_admitted` | info | `job_id`, `attempt` |
 | `offer_refused` | info | `job_id`, `attempt`, `reason`, `detail` |
@@ -252,7 +254,7 @@ Until the alert webhook exists, the worker logs each alert as a warning under it
 
 | Alert | Metadata | When |
 |---|---|---|
-| `coordinator_unreachable` | `unanswered_seconds` | no heartbeat accepted for `coordinator_unreachable_after_seconds`; once per outage |
+| `coordinator_unreachable` | `unanswered_seconds` | no heartbeat accepted, or refused for the node's standing, for `coordinator_unreachable_after_seconds`; once per outage |
 | `attempts_fenced_repeatedly` | `count`, `window_seconds` | `fenced_attempts_count` attempts fenced within the window; once per window |
 | `clock_skew_suspected` | `reason` | a heartbeat or result refused as `expired` or `not_yet_valid`; once until a heartbeat is answered or a result accepted |
 | `roster_stale` | `age_seconds` (`none` with no checkpoint), `bound_seconds` | the worker's checkpoint crosses 15 minutes or 24 hours; once per crossing |
@@ -296,7 +298,7 @@ The worker logs:
 
 | Alert | Metadata | When |
 |---|---|---|
-| `prekey_unpublished` | `unpublished_seconds` | the coordinator has held no valid prekey of this node, one the worker holds, for 15 minutes of the worker's uptime, while the roster keeps the node in service; once until it is published again |
+| `prekey_unpublished` | `unpublished_seconds` | the coordinator has held no valid prekey of this node, one the worker holds, for 15 minutes of the worker's uptime, while the roster keeps the node in service and the coordinator does not refuse its heartbeats for its standing; once until it is published again |
 | `prekey_churn` | `coordinator_prekey_id`, `reason` (`rate_limited`, `too_many_prekeys`) | the coordinator names prekeys of this node the worker does not hold faster than one per 15 minutes, or while the worker holds eight; at most once per 15 minutes. Suspect the coordinator |
 | `payload_unseal_failed` | `job_id`, `attempt` | a payload sealed to this node's prekey that did not open under its job spec's binding; every time. An honest submitter never causes it: suspect a lifted or altered box |
 

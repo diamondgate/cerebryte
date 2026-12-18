@@ -205,7 +205,8 @@ extension WorkerEngine {
   }
 
   /// Raises `prekey_unpublished` once the coordinator has held no valid prekey of this node for 15 minutes, once
-  /// per episode, unless the roster takes the node out of service.
+  /// per episode, unless the roster takes the node out of service or the coordinator refuses its heartbeats for its
+  /// standing.
   func watchPrekeyPublication() {
     let now = currentTime
     // Whatever the worker's current prekey, the coordinator holds one of this node's that is valid.
@@ -221,7 +222,10 @@ extension WorkerEngine {
     let since = unpublishedSince ?? uptime.seconds
     unpublishedSince = since
     let unpublished = uptime.seconds - since
-    guard unpublished >= Self.prekeyUnpublishedAfter, !unpublishedRaised, !standing.isOutOfService else {
+    // Out of service by the roster held, or by the coordinator's word, the node is expected to have none.
+    guard unpublished >= Self.prekeyUnpublishedAfter, !unpublishedRaised, !standing.isOutOfService,
+      standingRefusal == nil
+    else {
       return
     }
     unpublishedRaised = true
