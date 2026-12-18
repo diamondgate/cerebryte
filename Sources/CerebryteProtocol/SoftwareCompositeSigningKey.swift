@@ -56,6 +56,16 @@ public struct SoftwareCompositeSigningKey: CompositeSigningKey {
   }
 }
 
+extension SoftwareCompositeSigningKey: TaggedSecret {
+  package static var representationCount: Int { privateKeyRepresentationCount }
+
+  package static func generate() throws -> SoftwareCompositeSigningKey { try SoftwareCompositeSigningKey() }
+
+  package init(representation: Data) throws { try self.init(privateKeyRepresentation: representation) }
+
+  package var representation: Data { privateKeyRepresentation }
+}
+
 // Keeps key material out of logs, string interpolation and dump().
 extension SoftwareCompositeSigningKey: CustomStringConvertible, CustomDebugStringConvertible,
   CustomReflectable

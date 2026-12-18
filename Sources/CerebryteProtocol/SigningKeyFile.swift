@@ -32,7 +32,8 @@ public enum SigningKeyFileError: Error, Equatable, Sendable {
 /// The key is plain bytes on disk, protected only by file permissions (``TaggedKeyFile``). The caller chooses the
 /// path.
 public enum DevelopmentSigningKeyFile {
-  private static let file = TaggedKeyFile(tag: Data("cerebryte-development-signing-key-v1\n".utf8))
+  private static let file = TaggedKeyFile<SoftwareCompositeSigningKey>(
+    tag: Data("cerebryte-development-signing-key-v1\n".utf8))
 
   /// Loads the key at `path`, creating it on first run. Creation is atomic and never replaces an existing
   /// file: if another process creates it first, that key is loaded.
@@ -57,7 +58,8 @@ public enum DevelopmentSigningKeyFile {
 /// in place. Plain bytes on disk, protected only by file permissions (``TaggedKeyFile``).
 public enum NodeKeyFile {
   public static let name = "node-key"
-  private static let file = TaggedKeyFile(tag: Data("cerebryte-node-key-v1\n".utf8))
+  private static let file = TaggedKeyFile<SoftwareCompositeSigningKey>(
+    tag: Data("cerebryte-node-key-v1\n".utf8))
 
   public static func path(in stateDirectory: String) -> String { "\(stateDirectory)/\(name)" }
 
@@ -72,15 +74,26 @@ public enum NodeKeyFile {
   }
 }
 
-/// A software composite key in a file of its own, behind a type tag checked before the key bytes are used, so no
-/// other file is ever loaded as this kind of key. The file is created with mode 0600 and refused when group or
-/// others have any access or another user owns it.
-package struct TaggedKeyFile: Sendable {
+/// A secret a ``TaggedKeyFile`` keeps: always the same number of bytes, checked when they are read back.
+package protocol TaggedSecret: Sendable {
+  /// The length of ``representation``; a file holding any other length is malformed.
+  static var representationCount: Int { get }
+  /// A fresh secret from the system's cryptographically secure generator.
+  static func generate() throws -> Self
+  /// Refuses bytes that are not a valid secret of this type.
+  init(representation: Data) throws
+  var representation: Data { get }
+}
+
+/// A fixed-length secret in a file of its own, behind a type tag checked before the secret's bytes are used, so
+/// no other file is ever loaded as this kind of secret. The file is created with mode 0600 and refused when group
+/// or others have any access or another user owns it.
+package struct TaggedKeyFile<Secret: TaggedSecret>: Sendable {
   let tag: Data
 
   package init(tag: Data) { self.tag = tag }
 
-  package func load(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey {
+  package func load(at path: String) throws(SigningKeyFileError) -> Secret {
     // O_NOFOLLOW refuses a symlink in the last component; fstat on the open descriptor checks the same file
     // that is read.
     let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
@@ -92,21 +105,19 @@ package struct TaggedKeyFile: Sendable {
     guard info.st_uid == geteuid() else { throw .wrongOwner }
     guard info.st_mode & 0o077 == 0 else { throw .insecurePermissions }
 
-    let bytes = try readAll(
-      descriptor, limit: tag.count + SoftwareCompositeSigningKey.privateKeyRepresentationCount)
-    guard bytes.count == tag.count + SoftwareCompositeSigningKey.privateKeyRepresentationCount,
-      bytes.prefix(tag.count) == tag,
-      let key = try? SoftwareCompositeSigningKey(privateKeyRepresentation: Data(bytes.dropFirst(tag.count)))
+    let bytes = try readAll(descriptor, limit: tag.count + Secret.representationCount)
+    guard bytes.count == tag.count + Secret.representationCount, bytes.prefix(tag.count) == tag,
+      let secret = try? Secret(representation: Data(bytes.dropFirst(tag.count)))
     else { throw .malformed }
-    return key
+    return secret
   }
 
-  /// Creates a new key at `path`, atomically: the complete file appears under its name or nothing does, and an
-  /// existing file is never replaced.
-  package func create(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey {
-    let key: SoftwareCompositeSigningKey
+  /// Creates a new secret at `path`, atomically: the complete file appears under its name or nothing does, and
+  /// an existing file is never replaced.
+  package func create(at path: String) throws(SigningKeyFileError) -> Secret {
+    let secret: Secret
     do {
-      key = try SoftwareCompositeSigningKey()
+      secret = try Secret.generate()
     } catch {
       throw .malformed
     }
@@ -121,7 +132,7 @@ package struct TaggedKeyFile: Sendable {
         defer { close(descriptor) }
         // The umask can only clear bits; fchmod makes the mode exactly 0600 whatever it is.
         guard fchmod(descriptor, 0o600) == 0 else { throw SigningKeyFileError.io(errno: errno) }
-        try writeAll(tag + key.privateKeyRepresentation, to: descriptor)
+        try writeAll(tag + secret.representation, to: descriptor)
         guard fsync(descriptor) == 0 else { throw SigningKeyFileError.io(errno: errno) }
       }
       // link(2) publishes the complete file under its final name and fails if the name exists, unlike
@@ -131,7 +142,7 @@ package struct TaggedKeyFile: Sendable {
     }
     guard published else { throw .alreadyExists }
     syncDirectory(containing: path)
-    return key
+    return secret
   }
 
   /// Makes the new directory entry durable, so a crash cannot lose a key already in use. Best effort: the key

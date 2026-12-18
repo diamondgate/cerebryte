@@ -8,7 +8,7 @@ import Foundation
 extension DevelopmentFleet {
   static let submitterID = "operator-1"
   static let submitterKeyFileName = "operator-1-key"
-  static let submitterKeyFile = TaggedKeyFile(
+  static let submitterKeyFile = TaggedKeyFile<SoftwareCompositeSigningKey>(
     tag: Data("cerebryte-development-submitter-key-v1\n".utf8))
   static let jobLifetime: Int64 = 3600
   static let cancelLifetime: Int64 = 300

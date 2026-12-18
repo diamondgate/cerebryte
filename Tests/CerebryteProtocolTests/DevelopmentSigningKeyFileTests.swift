@@ -139,6 +139,41 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   }
 }
 
+// MARK: - Tagged key file
+
+/// The file keeps any fixed-length secret behind its tag, not only signing keys.
+@Test(.timeLimit(.minutes(1))) func aTaggedKeyFileKeepsAnyFixedLengthSecret() throws {
+  try withTemporaryDirectory { directory in
+    let path = directory.appendingPathComponent("secret").path
+    let file = TaggedKeyFile<FixedSecret>(tag: Data("cerebryte-test-secret-v1\n".utf8))
+    let created = try file.create(at: path)
+    #expect(try file.load(at: path) == created)
+    #expect(try mode(of: path) == 0o600)
+    #expect(throws: SigningKeyFileError.alreadyExists) { try file.create(at: path) }
+    let valid = try Data(contentsOf: URL(fileURLWithPath: path))
+    for bytes in [valid.dropLast(), valid + [0x00], flipping(valid, at: 0)] {
+      try write(bytes, to: path)
+      #expect(throws: SigningKeyFileError.malformed) { try file.load(at: path) }
+    }
+  }
+}
+
+/// Exactly 32 bytes, with no integrity check of its own.
+private struct FixedSecret: TaggedSecret, Equatable {
+  static let representationCount = 32
+  let representation: Data
+
+  init(representation: Data) throws(SigningKeyFileError) {
+    guard representation.count == Self.representationCount else { throw .malformed }
+    self.representation = representation
+  }
+
+  static func generate() throws -> FixedSecret {
+    var generator = SystemRandomNumberGenerator()
+    return try FixedSecret(representation: Data((0..<representationCount).map { _ in generator.next() }))
+  }
+}
+
 // MARK: - Helpers
 
 private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
