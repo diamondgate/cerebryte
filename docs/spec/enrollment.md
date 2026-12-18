@@ -236,7 +236,7 @@ A failure to sign or seal is `signing_failed` or `sealing_failed`, and a respons
 
 ### Ceiling
 
-A request confirmed remotely, or with either half of either key held in software, is approved below a ceiling: nothing above the lowest ceremony level, and no vault role. The device's report can only lower what it gets. Approval is refused (`ceiling_exceeded`) if any of these holds:
+A request confirmed remotely, or with either half of either key held in software, is approved below a ceiling: nothing above the lowest ceremony level, and no vault role. The device's report can only lower what it gets. How its keys are held and how it was confirmed are the device's own word, which nothing proves: the ceiling protects against an honest device with a weak setup, and against a device that lies, the control is the operator's judgment at approval. Approval is refused (`ceiling_exceeded`) if any of these holds:
 
 - the identity would be named in `vault_nodes`;
 - it is a `console`;
@@ -338,14 +338,14 @@ Its cases cover:
 
 - bundles: valid; an address hint with colons; an uppercase fleet id; padding; unused bits set; a short token; a trailing newline; leading zeros; missing and empty fields; newer and other versions;
 - `enrollment-prekey` objects with a served key: valid from a vault node and from the development key; another key served or signing; another fleet or audience; a node's `prekey` type; expired; too long; a presence signature; each console rule; a key that is not X-Wing or that HPKE refuses; an unknown member;
-- envelopes: accepted with and without the old key's proof, with the claim hash; and each request reason, with whether it spends the token.
+- envelopes: accepted with and without the old key's proof, with the claim hash; each reason of the checks after the box opens; and two opening reasons, a second recipient (`invalid_sealed_payload`) and a box sealed as another identity's request (`payload_unseal_failed`). Each refusal says whether it spends the token. The other opening reasons are covered by [`spec/vectors/sealed-box.json`](../../spec/vectors/sealed-box.json).
 
 [`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) holds fingerprint inputs field by field, with the input bytes in hex and the 12 words. The cases are a vault node with its console, the development key, a presence key, another kind, and a 255-byte id. It also holds typed last groups that match or do not: case, whitespace, order, joins and punctuation, lookalike and fullwidth letters, and a combining accent. Fingerprints are deterministic, so compare them byte for byte.
 
 [`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json) holds:
 
 - the device's state: `now`, the bundle, the served key and `enrollment-prekey`, the claim it sent, and its reply key's seed, named by the request id;
-- responses: one accepted, with the id and each roster's content hash; and each adoption reason.
+- responses: one accepted, with the id and each roster's content hash; and each adoption reason of the table above except `response_too_large`. Of the signed-object, body, opening and roster reasons it passes on, each kind has at least one case.
 
 Its rosters list only the authority, its console and the device, to keep the file small. Responses refused before the box is opened hold an empty object in their box. The size bound has no vector, since one would be over 16 MiB.
 
