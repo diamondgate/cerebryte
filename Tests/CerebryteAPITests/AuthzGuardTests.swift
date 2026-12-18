@@ -16,11 +16,31 @@ struct AuthzGuardTests {
   /// `kind-gates-only` for such an operation; none is allowed today.
   static let partialEnforcementLevels: Set<String> = []
   static let conditions: Set<String> = ["none", "device", "vault", "console", "by-tier"]
-  static let transports: Set<String> = ["any", "vault-local"]
-  /// Operations allowed to be unauthenticated. Keep this list short and reviewed.
-  static let publicOperations: Set<String> = ["getHealth"]
-  /// Operations whose authority is the signed object's own signature rule (docs/spec/roster.md), not a grant.
-  static let rosterSignerOperations: Set<String> = ["publishRoster", "publishRosterCheckpoint"]
+  static let transports: Set<String> = ["any", "vault-local", "direct"]
+  /// Operations allowed to be unauthenticated. Keep this list short and reviewed: the liveness check, and the
+  /// enrollment operations a device makes before it holds a key the fleet knows, whose answers check themselves.
+  static let publicOperations: Set<String> = [
+    "getHealth", "getEnrollmentAuthority", "submitEnrollmentRequest", "getEnrollmentResponse",
+  ]
+  /// Operations whose authority is the signed object's own signature rule (docs/spec/roster.md,
+  /// docs/spec/enrollment.md), not a grant.
+  static let rosterSignerOperations: Set<String> = [
+    "publishRoster", "publishRosterCheckpoint", "publishEnrollmentPrekey", "openEnrollmentToken",
+    "listPendingEnrollmentRequests", "storeEnrollmentResponse",
+  ]
+  /// The enrollment authority's request for the requests waiting is answered at once, so it is a POST, as reading
+  /// the directory is; every other roster-signer operation publishes, and is a PUT.
+  static let rosterSignerReads: Set<String> = ["listPendingEnrollmentRequests"]
+  /// Enrollment is never offered through a relay (docs/spec/enrollment.md, "Routing").
+  static let enrollmentOperations: Set<String> = [
+    "getEnrollmentAuthority", "publishEnrollmentPrekey", "openEnrollmentToken", "submitEnrollmentRequest",
+    "listPendingEnrollmentRequests", "storeEnrollmentResponse", "getEnrollmentResponse",
+  ]
+  /// The one state-changing operation whose body is not a signed object: a device's enrollment request, sealed to
+  /// the authority, sent before the device holds a key the fleet knows.
+  static let unsignedStateChangingOperations: [String: String] = [
+    "submitEnrollmentRequest": "application/vnd.cerebryte.enrollment-request"
+  ]
   /// Operations any active node may make on its own signature for itself alone (docs/spec/sealed-box.md).
   static let prekeySignerOperations: Set<String> = ["publishPrekey"]
   /// Registry values that are not catalogue permissions.
@@ -33,6 +53,7 @@ struct AuthzGuardTests {
 
   struct Operation {
     let id: String
+    let path: String
     let method: String
     let authz: [String: Any]?
     let requestMediaTypes: Set<String>?
@@ -51,11 +72,11 @@ struct AuthzGuardTests {
     let paths = try #require(spec["paths"] as? [String: [String: Any]])
     let components = spec["components"] as? [String: Any]
     let requestBodies = components?["requestBodies"] as? [String: [String: Any]] ?? [:]
-    operations = paths.values.flatMap { item in
+    operations = paths.flatMap { path, item in
       item.compactMap { method, value -> Operation? in
         guard Self.httpMethods.contains(method), let op = value as? [String: Any] else { return nil }
         return Operation(
-          id: op["operationId"] as? String ?? "?", method: method,
+          id: op["operationId"] as? String ?? "?", path: path, method: method,
           authz: op["x-cerebryte-authz"] as? [String: Any],
           requestMediaTypes: Self.mediaTypes(of: op["requestBody"], resolvingIn: requestBodies))
       }
@@ -134,14 +155,17 @@ struct AuthzGuardTests {
     }
   }
 
-  /// Publishing rosters and checkpoints, and nothing else, rests on the object's signature rule alone.
-  @Test(.timeLimit(.minutes(1))) func onlyRosterPublicationRestsOnTheRosterSigners() {
+  /// Publishing rosters and checkpoints and the enrollment authority's operations, and nothing else, rest on the
+  /// object's signature rule alone.
+  @Test(.timeLimit(.minutes(1))) func onlyRosterAndAuthorityOperationsRestOnTheRosterSigners() {
     let named = Set(operations.filter { $0.authz?["permission"] as? String == "roster-signers" }.map(\.id))
     #expect(named == Self.rosterSignerOperations)
     for op in operations where Self.rosterSignerOperations.contains(op.id) {
       #expect(op.authz?["scopes"] as? [String] == [], "\(op.id) names scopes")
       #expect(op.authz?["condition"] as? String == "none", "\(op.id) names a condition")
-      #expect(op.method == "put", "\(op.id) is not a PUT")
+      #expect(
+        op.method == (Self.rosterSignerReads.contains(op.id) ? "post" : "put"),
+        "\(op.id) has the wrong method")
       // Workers verify rosters themselves, on the heartbeat-reply path, not through these operations.
       #expect(op.authz?["verifiers"] as? [String] == ["coordinator"], "\(op.id) lists other verifiers")
     }
@@ -158,6 +182,15 @@ struct AuthzGuardTests {
       #expect(op.method == "put", "\(op.id) is not a PUT")
       #expect(op.authz?["verifiers"] as? [String] == ["coordinator"], "\(op.id) lists other verifiers")
     }
+  }
+
+  /// Every enrollment operation, and nothing else, is `direct`: the coordinator answers it only on a direct
+  /// connection, never through a relay.
+  @Test(.timeLimit(.minutes(1))) func enrollmentIsNeverRelayed() {
+    let direct = Set(operations.filter { $0.authz?["transport"] as? String == "direct" }.map(\.id))
+    #expect(direct == Self.enrollmentOperations)
+    let underEnrollment = Set(operations.filter { $0.path.hasPrefix("/enrollment/") }.map(\.id))
+    #expect(underEnrollment == Self.enrollmentOperations)
   }
 
   @Test(.timeLimit(.minutes(1))) func conditionsAndTransportsAreValid() {
@@ -241,9 +274,13 @@ struct AuthzGuardTests {
 
   @Test(.timeLimit(.minutes(1))) func stateChangingOperationsCarryOneSignedObject() {
     for op in operations where Self.stateChangingMethods.contains(op.method) {
-      #expect(
-        op.requestMediaTypes == [Self.signedObjectMediaType],
-        "\(op.id) must take exactly one \(Self.signedObjectMediaType) body")
+      let mediaType = Self.unsignedStateChangingOperations[op.id] ?? Self.signedObjectMediaType
+      #expect(op.requestMediaTypes == [mediaType], "\(op.id) must take exactly one \(mediaType) body")
+    }
+    // The allowlist names exactly operations that exist and are public, so none is left behind unnoticed.
+    for (id, _) in Self.unsignedStateChangingOperations {
+      let op = operations.first { $0.id == id }
+      #expect(op?.authz?["permission"] as? String == "public", "\(id) is allowlisted but not public")
     }
     for op in operations where !Self.stateChangingMethods.contains(op.method) {
       #expect(op.requestMediaTypes == nil, "\(op.id) is a read and must not take a body")

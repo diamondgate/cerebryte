@@ -16,17 +16,19 @@ import Testing
   #expect(
     schema == [
       "index attempts_by_node", "index attempts_one_live_per_job",
-      "index development_key_acceptances_by_time",
+      "index development_key_acceptances_by_time", "index enrollment_requests_by_receipt",
       "index job_recipients_by_node", "index jobs_by_state",
       "index jobs_by_submission",
       "index jobs_by_submitter", "index replay_entries_by_retain_until",
-      "table attempts", "table development_key_acceptances", "table job_events", "table job_recipients",
+      "table attempts", "table development_key_acceptances", "table enrollment_prekey",
+      "table enrollment_requests", "table enrollment_tokens", "table job_events", "table job_recipients",
       "table job_refusals", "table jobs", "table node_events", "table node_prekeys", "table nodes",
       "table replay_entries", "table roster_checkpoint",
       "table rosters", "table scheduling_policy_events", "table scheduling_tunings",
       "table schema_migrations",
       "trigger attempts_ended_are_final", "trigger development_key_acceptances_kept_14_days",
-      "trigger development_key_acceptances_no_update", "trigger job_events_no_delete",
+      "trigger development_key_acceptances_no_update", "trigger enrollment_requests_keep_their_envelope",
+      "trigger job_events_no_delete",
       "trigger job_events_no_update", "trigger job_recipients_no_update",
       "trigger jobs_terminal_states_are_final",
       "trigger node_events_no_delete",
@@ -51,6 +53,7 @@ import Testing
       "2 8eb59fdf4630b7405887e92f952c7d810f44eedfbafe79e96f572a5d130c7e08",
       "3 c9e1d4318eccd38daff1577580cc1d9f32ae6d30240ef0121e5d0a5ca6a698fb",
       "4 e584f497d6d0f6434c8f4521244e75a8484a9a2ff05121bb122b97f4e9405d27",
+      "5 1a6543515377d9e9257cf3c660a383ce434412eafa8e44475d79c80eeae8f74e",
     ])
 }
 
@@ -152,7 +155,8 @@ private let fourteenDays: Int64 = 14 * 86_400
       try connection.execute(
         """
         DROP TABLE scheduling_policy_events; DROP TABLE scheduling_tunings;
-        DROP TABLE roster_checkpoint; DROP TABLE rosters; DROP TABLE job_recipients; DROP TABLE node_prekeys
+        DROP TABLE roster_checkpoint; DROP TABLE rosters; DROP TABLE job_recipients; DROP TABLE node_prekeys;
+        DROP TABLE enrollment_prekey; DROP TABLE enrollment_tokens; DROP TABLE enrollment_requests
         """)
       try connection.run(
         "DELETE FROM schema_migrations WHERE (component = 'queue' AND version >= 3) OR component = 'roster'")
@@ -232,10 +236,15 @@ private func schema(of database: Database) throws -> [String] {
   #expect(
     after.filter { !before.contains($0) }.map { $0.split(separator: " ").prefix(2).joined(separator: " ") }
       == [
-        "index job_recipients_by_node", "index sqlite_autoindex_node_prekeys_1",
-        "index sqlite_autoindex_rosters_1", "table job_recipients",
-        "table node_prekeys", "table roster_checkpoint", "table rosters", "trigger job_recipients_no_update",
+        "index enrollment_requests_by_receipt", "index job_recipients_by_node",
+        "index sqlite_autoindex_enrollment_requests_1", "index sqlite_autoindex_enrollment_requests_2",
+        "index sqlite_autoindex_enrollment_tokens_1", "index sqlite_autoindex_node_prekeys_1",
+        "index sqlite_autoindex_rosters_1", "table enrollment_prekey", "table enrollment_requests",
+        "table enrollment_tokens", "table job_recipients", "table node_prekeys", "table roster_checkpoint",
+        "table rosters", "trigger enrollment_requests_keep_their_envelope",
+        "trigger job_recipients_no_update",
         "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_update", "queue 4",
+        "queue 5",
         "roster 1",
       ])
   let queue = JobQueue(

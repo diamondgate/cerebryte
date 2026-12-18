@@ -1,0 +1,408 @@
+import CerebryteEnrollment
+import CerebryteProtocol
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteQueue
+
+// Enrollment routing (docs/spec/enrollment.md, "Routing"): the coordinator holds the authority's prekey, the slots
+// its token announcements open, each request a device sends under one, and the response, and opens none of them.
+
+/// A queue and the fleet's enrollment authority.
+private struct Routing {
+  let harness: Harness
+  let scene: EnrollmentScene
+
+  /// A queue holding the fleet's genesis roster as published, so the rosters approvals write can follow it.
+  init(trust: Fleet.Trust = .development) async throws {
+    harness = try Harness(trust: trust, published: false)
+    scene = try EnrollmentScene(fleet: harness.fleet)
+    _ = try await harness.queue.publishRoster(harness.fleet.roster.encoded)
+  }
+
+  var queue: JobQueue { harness.queue }
+  var fleet: Fleet { harness.fleet }
+
+  /// A token announced to the queue, and a device's request under it.
+  func announcedRequest(
+    _ grant: EnrollmentGrant = EnrollmentScene.nodeGrant()
+  ) async throws -> (bundle: EnrollmentBundle, pending: PendingEnrollment, replyKey: PrekeyPrivateKey) {
+    let (bundle, announcement) = try scene.issue(grant)
+    _ = try await queue.openEnrollmentToken(announcement, tokenID: bundle.token.id)
+    let (pending, replyKey) = try scene.device(bundle, id: grant.id)
+    return (bundle, pending, replyKey)
+  }
+
+  /// The authority's approval of `pending`, with the roster that adds the device published first, as the authority
+  /// publishes it before the response.
+  func approve(
+    _ pending: PendingEnrollment, grant: EnrollmentGrant = EnrollmentScene.nodeGrant()
+  ) async throws -> EnrollmentApproval {
+    let approval = try scene.approve(pending, grant: grant)
+    _ = try await queue.publishRoster(approval.roster.encoded)
+    return approval
+  }
+
+  /// `type` signed by `signer` for the coordinator, with `body`.
+  func signed(_ type: ObjectType, _ body: some Encodable, by signer: String) throws -> Data {
+    try fleet.sign(
+      type, body: JSONEncoder().encode(body), by: signer,
+      audience: type == .enrollmentPrekey || type == .enrollmentResponse ? "enrollment" : "coordinator")
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func theAuthoritysPrekeyIsServedWithItsKey() async throws {
+  for trust in [Fleet.Trust.production, .development] {
+    let routing = try await Routing(trust: trust)
+    #expect(try await routing.queue.enrollmentAuthority() == nil)
+    let held = try await routing.queue.publishEnrollmentPrekey(routing.scene.prekeyObject)
+    #expect(held.encoded == routing.scene.prekeyObject)
+    let served = try #require(try await routing.queue.enrollmentAuthority())
+    #expect(served.prekey == routing.scene.prekeyObject)
+    #expect(served.identityKey == routing.scene.authorityKey.rawRepresentation)
+    // What is served passes the device's checks against a bundle of the authority's.
+    let (bundle, _) = try routing.scene.issue()
+    _ = try AuthorityPrekey.check(
+      served.prekey, authorityKey: served.identityKey, bundle: bundle, clock: routing.fleet.clock)
+  }
+}
+
+/// The newest prekey is held, by the order submitters apply to node prekeys, so the order they arrive in never
+/// matters; the same one again is answered with what is held. Once it expires it is served no more, and the sweep
+/// drops it.
+@Test(.timeLimit(.minutes(1))) func theNewestPrekeyIsHeldUntilItExpires() async throws {
+  let routing = try await Routing()
+  let older = routing.scene.prekeyObject
+  routing.fleet.clock.advance(by: 10)
+  let newer = try routing.scene.authority.publishPrekey(
+    PrekeyPrivateKey(), lifetime: 600, current: routing.fleet.roster)
+  #expect(try await routing.queue.publishEnrollmentPrekey(newer).encoded == newer)
+  #expect(try await routing.queue.publishEnrollmentPrekey(older).encoded == newer)
+  #expect(try await routing.queue.publishEnrollmentPrekey(newer).encoded == newer)
+  #expect(try await routing.queue.enrollmentAuthority()?.prekey == newer)
+  routing.fleet.clock.advance(by: 600 + 120 + 1)
+  #expect(try await routing.queue.enrollmentAuthority() == nil)
+  try await routing.queue.sweep()
+  #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_prekey") == 0)
+}
+
+/// Only the authority signs what the coordinator routes for it: one identity signature, by a vault node of the
+/// current roster or, under development trust, the development key. Anyone else is refused, before anything is held.
+@Test(.timeLimit(.minutes(1))) func authorityObjectsFromAnyoneElseAreRefused() async throws {
+  let routing = try await Routing(trust: .production)
+  let tokenID = EnrollmentToken().id
+  let token = EnrollmentTokenBody(tokenID: tokenID)
+  let byNode = try routing.signed(.enrollmentToken, token, by: Fleet.mac)
+  let byDevelopmentKey = try routing.fleet.signByDevelopmentKey(
+    .enrollmentToken, body: JSONEncoder().encode(token))
+  await expectRejection(.signersNotAuthorized) {
+    try await routing.queue.openEnrollmentToken(byNode, tokenID: tokenID)
+  }
+  await expectRejection(.object(.developmentSignerNotAccepted)) {
+    try await routing.queue.openEnrollmentToken(byDevelopmentKey, tokenID: tokenID)
+  }
+  // A vault node that holds a presence key still signs as the authority with its identity key alone.
+  let vaultPresenceKey = try SoftwareCompositeSigningKey()
+  let withVaultPresence = try routing.fleet.successor(of: routing.fleet.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.vault {
+      document.identities[index].presenceKey = RosterPublicKey(
+        publicKey: vaultPresenceKey.publicKey.rawRepresentation,
+        protection: KeyProtection(mldsa: .software, ecdsa: .software))
+    }
+  }
+  _ = try await routing.queue.publishRoster(withVaultPresence.encoded)
+  let withPresence = try routing.fleet.sign(
+    .enrollmentToken, body: JSONEncoder().encode(token), by: Fleet.vault, audience: "coordinator",
+    rosterVersion: 2,
+    presenceKey: vaultPresenceKey)
+  await expectRejection(.signersNotAuthorized) {
+    try await routing.queue.openEnrollmentToken(withPresence, tokenID: tokenID)
+  }
+  await expectRejection(.signersNotAuthorized) {
+    try await routing.queue.pendingEnrollmentRequests(
+      try routing.signed(.enrollmentPending, EnrollmentPendingBody(), by: Fleet.laptop))
+  }
+  let prekeyByNode = try routing.signed(
+    .enrollmentPrekey,
+    EnrollmentPrekeyBody(
+      publicKey: PrekeyPrivateKey().publicKeyRepresentation, console: nil, consolePresenceKey: nil),
+    by: Fleet.mac)
+  await expectRejection(.signersNotAuthorized) {
+    try await routing.queue.publishEnrollmentPrekey(prekeyByNode)
+  }
+  #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_tokens") == 0)
+  #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_prekey") == 0)
+
+  // Under development trust a vault node is no authority: the development key is.
+  let development = try await Routing()
+  let byVault = try development.signed(.enrollmentToken, token, by: Fleet.vault)
+  await expectRejection(.signersNotAuthorized) {
+    try await development.queue.openEnrollmentToken(byVault, tokenID: tokenID)
+  }
+}
+
+/// Each authority object is checked for its own type, audience and lifetime.
+@Test(.timeLimit(.minutes(1))) func authorityObjectsAreCheckedForTheirTypeAudienceAndLifetime() async throws {
+  let routing = try await Routing()
+  let tokenID = EnrollmentToken().id
+  let body = try JSONEncoder().encode(EnrollmentTokenBody(tokenID: tokenID))
+  let key = routing.fleet.developmentKey
+  func token(audience: String = "coordinator", lifetime: Int64 = 600, type: ObjectType = .enrollmentToken)
+    throws
+    -> Data
+  {
+    let issued = routing.fleet.clock.unixSeconds
+    let header = SignedObjectHeader(
+      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: Fleet.fleetID,
+      uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued, expiresAt: issued + lifetime, epoch: 1,
+      rosterVersion: 1, signer: .developmentKey, audience: audience)
+    return try SignedObject.sign(header: header, body: body, signers: [.identity(.developmentKey, key)])
+      .encoded
+  }
+  await expectRejection(.object(.wrongAudience)) {
+    try await routing.queue.openEnrollmentToken(try token(audience: "enrollment"), tokenID: tokenID)
+  }
+  await expectRejection(.object(.lifetimeTooLong)) {
+    try await routing.queue.openEnrollmentToken(try token(lifetime: 601), tokenID: tokenID)
+  }
+  await expectRejection(.object(.unexpectedObjectType)) {
+    try await routing.queue.openEnrollmentToken(try token(type: .enrollmentPending), tokenID: tokenID)
+  }
+  let slot = try await routing.queue.openEnrollmentToken(try token(), tokenID: tokenID)
+  #expect(slot.opened && slot.expiresAt == routing.fleet.clock.unixSeconds + 600)
+}
+
+/// A prekey the coordinator is to serve passes every check a device makes under the authority's key.
+@Test(.timeLimit(.minutes(1))) func aPrekeyADeviceWouldRefuseIsNotHeld() async throws {
+  let routing = try await Routing()
+  let key = try PrekeyPrivateKey().publicKeyRepresentation
+  func prekey(_ body: EnrollmentPrekeyBody) throws -> Data {
+    let encoded = try routing.fleet.signByDevelopmentKey(.enrollmentPrekey, body: JSONEncoder().encode(body))
+    var header = try SignedObject(parsing: encoded).header
+    header.audience = AuthorityPrekey.audience
+    return try SignedObject.sign(
+      header: header, body: JSONEncoder().encode(body),
+      signers: [.identity(.developmentKey, routing.fleet.developmentKey)]
+    ).encoded
+  }
+  let withConsole = try prekey(
+    EnrollmentPrekeyBody(
+      publicKey: key, console: Fleet.console,
+      consolePresenceKey: routing.fleet.consolePresenceKey.publicKey.rawRepresentation))
+  let shortKey = try prekey(
+    EnrollmentPrekeyBody(publicKey: key.prefix(32), console: nil, consolePresenceKey: nil))
+  await expectRejection(.enrollmentPrekey(.invalidConsole)) {
+    try await routing.queue.publishEnrollmentPrekey(withConsole)
+  }
+  await expectRejection(.enrollmentPrekey(.invalidPublicKey)) {
+    try await routing.queue.publishEnrollmentPrekey(shortKey)
+  }
+  // A prekey is addressed to devices, never to the coordinator.
+  let toCoordinator = try routing.fleet.signByDevelopmentKey(
+    .enrollmentPrekey,
+    body: JSONEncoder().encode(EnrollmentPrekeyBody(publicKey: key, console: nil, consolePresenceKey: nil)))
+  await expectRejection(.object(.wrongAudience)) {
+    try await routing.queue.publishEnrollmentPrekey(toCoordinator)
+  }
+  #expect(try await routing.queue.enrollmentAuthority() == nil)
+}
+
+/// An announcement opens one slot for its token id until it expires; the same or another announcement of an open
+/// slot answers it as it is; the path must name the body's token.
+@Test(.timeLimit(.minutes(1))) func aTokenOpensOneSlotUntilItsAnnouncementExpires() async throws {
+  let routing = try await Routing()
+  let (bundle, announcement) = try routing.scene.issue()
+  let tokenID = bundle.token.id
+  await expectRejection(.pathBodyMismatch) {
+    try await routing.queue.openEnrollmentToken(announcement, tokenID: EnrollmentToken().id)
+  }
+  let opened = try await routing.queue.openEnrollmentToken(announcement, tokenID: tokenID)
+  #expect(opened == EnrollmentSlot(tokenID: tokenID, expiresAt: Fleet.start + 600, opened: true))
+  let again = try await routing.queue.openEnrollmentToken(announcement, tokenID: tokenID)
+  #expect(again == EnrollmentSlot(tokenID: tokenID, expiresAt: Fleet.start + 600, opened: false))
+  routing.fleet.clock.advance(by: 30)
+  let later = try routing.scene.authority.announce(tokenID, current: routing.fleet.roster)
+  #expect(try await routing.queue.openEnrollmentToken(later, tokenID: tokenID).opened == false)
+  routing.fleet.clock.advance(by: 600 + 120 - 30 + 1)
+  await expectRejection(.object(.expired)) {
+    try await routing.queue.openEnrollmentToken(later, tokenID: tokenID)
+  }
+}
+
+/// A slot takes one request. The same envelope again is answered as before; another under the slot is
+/// `token_used`; another under the same request id is a conflict; bytes that are no envelope are refused. Every
+/// attempt is counted.
+@Test(.timeLimit(.minutes(1))) func aSlotTakesOneRequest() async throws {
+  let routing = try await Routing()
+  let (bundle, pending, _) = try await routing.announcedRequest()
+  let envelope = pending.envelope.encoded
+  let first = try await routing.queue.submitEnrollmentRequest(envelope)
+  #expect(first == EnrollmentReceipt(tokenID: bundle.token.id, requestID: pending.requestID, received: true))
+  #expect(try await routing.queue.submitEnrollmentRequest(envelope).received == false)
+  let (another, _) = try routing.scene.device(bundle)
+  await expectRejection(.tokenUsed) {
+    try await routing.queue.submitEnrollmentRequest(another.envelope.encoded)
+  }
+  var altered = envelope
+  altered[altered.count - 1] ^= 1
+  await expectRejection(.conflictingResubmission) { try await routing.queue.submitEnrollmentRequest(altered) }
+  await expectRejection(.enrollmentRequest(.invalidRequest)) {
+    try await routing.queue.submitEnrollmentRequest(envelope.dropLast())
+  }
+  #expect(
+    routing.queue.enrollmentAttempts == [
+      "received": 1, "repeated": 1, "token_used": 1, "conflicting_resubmission": 1, "invalid_request": 1,
+    ])
+  #expect(try await routing.queue.pendingEnrollmentCount() == 1)
+  #expect(routing.harness.alerts.everything.isEmpty)
+}
+
+/// A request under a token id with no open slot, never announced or expired, is refused and counted every time, and
+/// raises `enrollment_without_token` once per token id.
+@Test(.timeLimit(.minutes(1))) func aRequestWithNoOpenTokenIsRefusedAndRaisedOncePerToken() async throws {
+  let routing = try await Routing()
+  let (unannounced, _) = try routing.scene.issue()
+  let (pending, _) = try routing.scene.device(unannounced)
+  for _ in 0..<3 {
+    await expectRejection(.tokenNotOpen) {
+      try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
+    }
+  }
+  let (expiring, late, _) = try await routing.announcedRequest()
+  routing.fleet.clock.advance(by: 601)
+  await expectRejection(.tokenNotOpen) {
+    try await routing.queue.submitEnrollmentRequest(late.envelope.encoded)
+  }
+  #expect(routing.queue.enrollmentAttempts == ["token_not_open": 4])
+  #expect(
+    routing.harness.alerts.everything == [
+      .enrollmentWithoutToken(tokenID: unannounced.token.id.uuidString.lowercased()),
+      .enrollmentWithoutToken(tokenID: expiring.token.id.uuidString.lowercased()),
+    ])
+  #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_requests") == 0)
+}
+
+/// The authority reads every request waiting, oldest first, each envelope exact; its request is recorded, so a
+/// captured copy is answered no more. A request answered, or whose slot expired, waits no more.
+@Test(.timeLimit(.minutes(1))) func theAuthorityReadsTheWaitingRequestsOldestFirst() async throws {
+  for trust in [Fleet.Trust.production, .development] {
+    let routing = try await Routing(trust: trust)
+    let (_, first, _) = try await routing.announcedRequest(EnrollmentScene.nodeGrant(id: "mac-10"))
+    _ = try await routing.queue.submitEnrollmentRequest(first.envelope.encoded)
+    routing.fleet.clock.advance(by: 5)
+    let (_, second, _) = try await routing.announcedRequest(EnrollmentScene.nodeGrant(id: "mac-11"))
+    _ = try await routing.queue.submitEnrollmentRequest(second.envelope.encoded)
+
+    let ask = try routing.scene.authority.pendingRequest(current: routing.fleet.roster)
+    let pending = try await routing.queue.pendingEnrollmentRequests(ask)
+    #expect(pending.map(\.envelope) == [first.envelope.encoded, second.envelope.encoded])
+    #expect(pending.map(\.requestID) == [first.requestID, second.requestID])
+    await expectRejection(.object(.replayed)) { try await routing.queue.pendingEnrollmentRequests(ask) }
+
+    let approval = try await routing.approve(first, grant: EnrollmentScene.nodeGrant(id: "mac-10"))
+    _ = try await routing.queue.storeEnrollmentResponse(approval.response, requestID: first.requestID)
+    let after = try await routing.queue.pendingEnrollmentRequests(
+      try routing.scene.authority.pendingRequest(current: routing.fleet.roster))
+    #expect(after.map(\.requestID) == [second.requestID])
+    routing.fleet.clock.advance(by: 601)
+    let expired = try await routing.queue.pendingEnrollmentRequests(
+      try routing.scene.authority.pendingRequest(current: routing.fleet.roster))
+    #expect(expired.isEmpty)
+    #expect(try await routing.queue.pendingEnrollmentCount() == 0)
+  }
+}
+
+/// The device fetches the response the authority stored, exact bytes, and adopts it once it catches up; until then
+/// it waits. A request the coordinator does not hold is `not_found`.
+@Test(.timeLimit(.minutes(1))) func theDeviceFetchesTheResponseTheAuthorityStored() async throws {
+  for trust in [Fleet.Trust.production, .development] {
+    let routing = try await Routing(trust: trust)
+    let (_, pending, replyKey) = try await routing.announcedRequest()
+    await expectRejection(.notFound) { try await routing.queue.enrollmentResponse(pending.requestID) }
+    _ = try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
+    #expect(try await routing.queue.enrollmentResponse(pending.requestID) == .waiting)
+
+    let approval = try await routing.approve(pending)
+    let stored = try await routing.queue.storeEnrollmentResponse(
+      approval.response, requestID: pending.requestID)
+    #expect(stored == EnrollmentResponseStorage(requestID: pending.requestID, stored: true))
+    #expect(try await routing.queue.enrollmentResponse(pending.requestID) == .ready(approval.response))
+    let again = try await routing.queue.storeEnrollmentResponse(
+      approval.response, requestID: pending.requestID)
+    #expect(again.stored == false)
+
+    let opened = try pending.open(approval.response, replyKey: replyKey, clock: routing.fleet.clock)
+    let adoption = try opened.adopt(
+      chain: [routing.fleet.roster.encoded, approval.roster.encoded], clock: routing.fleet.clock)
+    #expect(adoption.id == pending.claim.id)
+  }
+}
+
+/// A response names a request the coordinator holds, the path's, and is stored once.
+@Test(.timeLimit(.minutes(1))) func aResponseIsStoredOnceForARequestHeld() async throws {
+  let routing = try await Routing()
+  let (_, pending, _) = try await routing.announcedRequest()
+  let approval = try await routing.approve(pending)
+  await expectRejection(.notFound) {
+    try await routing.queue.storeEnrollmentResponse(approval.response, requestID: pending.requestID)
+  }
+  _ = try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
+  await expectRejection(.pathBodyMismatch) {
+    try await routing.queue.storeEnrollmentResponse(
+      approval.response, requestID: SignedObjectHeader.newUniqueID())
+  }
+  _ = try await routing.queue.storeEnrollmentResponse(approval.response, requestID: pending.requestID)
+  let object = try SignedObject(parsing: approval.response)
+  let other = try SignedObject.sign(
+    header: SignedObjectHeader(
+      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .enrollmentResponse,
+      fleetID: Fleet.fleetID, uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: object.header.issuedAt,
+      expiresAt: object.header.expiresAt, epoch: 1, rosterVersion: 1, signer: .developmentKey,
+      audience: AuthorityPrekey.audience),
+    body: object.body, signers: [.identity(.developmentKey, routing.fleet.developmentKey)]
+  ).encoded
+  await expectRejection(.conflictingResubmission) {
+    try await routing.queue.storeEnrollmentResponse(other, requestID: pending.requestID)
+  }
+}
+
+/// The sweep drops a slot once it expires, a request with no response once its slot's expiry and the clock
+/// tolerance pass, and one with a response once the response's do.
+@Test(.timeLimit(.minutes(1))) func theSweepDropsWhatHasExpired() async throws {
+  let routing = try await Routing()
+  let (_, answered, _) = try await routing.announcedRequest(EnrollmentScene.nodeGrant(id: "mac-10"))
+  let (_, unanswered, _) = try await routing.announcedRequest(EnrollmentScene.nodeGrant(id: "mac-11"))
+  _ = try await routing.queue.submitEnrollmentRequest(answered.envelope.encoded)
+  _ = try await routing.queue.submitEnrollmentRequest(unanswered.envelope.encoded)
+  let approval = try await routing.approve(answered, grant: EnrollmentScene.nodeGrant(id: "mac-10"))
+  _ = try await routing.queue.storeEnrollmentResponse(approval.response, requestID: answered.requestID)
+
+  try await routing.harness.sweep(after: 601)
+  #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_tokens") == 0)
+  #expect(try await routing.queue.enrollmentResponse(unanswered.requestID) == .waiting)
+  try await routing.harness.sweep(after: 120)
+  await expectRejection(.notFound) { try await routing.queue.enrollmentResponse(unanswered.requestID) }
+  #expect(try await routing.queue.enrollmentResponse(answered.requestID) == .ready(approval.response))
+  try await routing.harness.sweep(after: 3600)
+  await expectRejection(.notFound) { try await routing.queue.enrollmentResponse(answered.requestID) }
+  #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_requests") == 0)
+}
+
+/// A request's envelope never changes, and its response is set once.
+@Test(.timeLimit(.minutes(1))) func aHeldRequestChangesOnlyToTakeItsResponse() async throws {
+  let routing = try await Routing()
+  let (_, pending, _) = try await routing.announcedRequest()
+  _ = try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
+  try routing.harness.database.withConnection { connection in
+    #expect(throws: (any Error).self) {
+      try connection.run("UPDATE enrollment_requests SET envelope = x'00'")
+    }
+    #expect(throws: (any Error).self) { try connection.run("UPDATE enrollment_requests SET expires_at = 0") }
+    try connection.run("UPDATE enrollment_requests SET response = x'01', response_expires_at = 1")
+    #expect(throws: (any Error).self) {
+      try connection.run("UPDATE enrollment_requests SET response = x'02'")
+    }
+  }
+}

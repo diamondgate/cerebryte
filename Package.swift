@@ -37,13 +37,14 @@ var targets: [Target] = [
   ),
   .target(
     name: "CerebryteQueue",
-    dependencies: ["CerebryteJobs", "CerebryteProtocol", "CerebryteStorage"],
+    dependencies: ["CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage"],
     swiftSettings: strict
   ),
   .target(
     name: "CerebryteCoordinator",
     dependencies: [
-      "CerebryteCore", "CerebryteProtocol", "CerebryteAPI", "CerebryteQueue", "CerebryteStorage",
+      "CerebryteCore", "CerebryteEnrollment", "CerebryteProtocol", "CerebryteAPI", "CerebryteQueue",
+      "CerebryteStorage",
       .product(name: "Hummingbird", package: "hummingbird"),
       .product(name: "OpenAPIHummingbird", package: "swift-openapi-hummingbird"),
       .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
@@ -56,7 +57,7 @@ var targets: [Target] = [
   .target(
     name: "CerebryteTestSupport",
     dependencies: [
-      "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage",
+      "CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage",
       .product(name: "Crypto", package: "swift-crypto"),
     ],
     swiftSettings: strict
@@ -98,14 +99,16 @@ var targets: [Target] = [
   .testTarget(
     name: "CerebryteQueueTests",
     dependencies: [
-      "CerebryteJobs", "CerebryteQueue", "CerebryteStorage", "CerebryteProtocol", "CerebryteTestSupport",
+      "CerebryteEnrollment", "CerebryteJobs", "CerebryteQueue", "CerebryteStorage", "CerebryteProtocol",
+      "CerebryteTestSupport",
     ],
     swiftSettings: strict
   ),
   .testTarget(
     name: "CerebryteCoordinatorTests",
     dependencies: [
-      "CerebryteCoordinator", "CerebryteAPI", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol",
+      "CerebryteCoordinator", "CerebryteAPI", "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs",
+      "CerebryteProtocol",
       "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
       .product(name: "HummingbirdTesting", package: "hummingbird"), .product(name: "Yams", package: "Yams"),
     ],

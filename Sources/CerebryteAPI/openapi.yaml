@@ -16,8 +16,17 @@ info:
     Authentication. Every state-changing request body is one signed object
     (docs/spec/signed-object.md), media type
     `application/vnd.cerebryte.signed-object`, so it authenticates itself on any
-    transport. Reads are answered only to a peer authenticated by an encrypted
-    session; until sessions exist they answer 401 `session_required`.
+    transport. The one exception is an enrollment request, which a device sends
+    before it holds any key the fleet knows: a sealed box only the enrollment
+    authority opens. Reads are answered only to a peer authenticated by an
+    encrypted session; until sessions exist they answer 401 `session_required`.
+    The enrollment reads are public: what they serve checks itself against the
+    device's bundle or reply key.
+
+    Transport. `any` operations may be reached through a relay; `vault-local`
+    ones only on the vault node; `direct` ones only by a direct connection to
+    the coordinator, never through a relay. Enrollment is `direct`
+    (docs/spec/enrollment.md, "Routing").
 
     The coordinator holds no authority. It checks signed requests as a courtesy
     against its current roster, and verifiers (workers, the vault) re-check the
@@ -31,8 +40,9 @@ info:
     them, including requests the requester's grants do not allow, whose
     `reason` is the evaluator's denial reason; 404 unknown jobs, including jobs
     of another submitter; 409 replays, conflicts and stale attempts; 413
-    bodies over the size limit (1 MiB for a job spec or a roster, 64 KiB
-    otherwise); 415 other media types; 429 per-identity limits; 503 with
+    bodies over the size limit (1 MiB for a job spec or a roster, 4 MiB for an
+    enrollment response, 64 KiB otherwise); 415 other media types; 429
+    per-identity limits; 503 with
     `Retry-After` when the coordinator has no roster, a stale roster or an
     unavailable store.
 
@@ -44,9 +54,11 @@ info:
     again, and they are checked under the roster held then
     (docs/spec/job-queue.md, "What the coordinator checks").
 # Registry of permissions operations may name. `public` is reserved for
-# unauthenticated liveness checks, `roster-signers` for publishing rosters
-# and roster checkpoints, whose authority is the object's own signature rule
-# (docs/spec/roster.md), not a grant, and `prekey-signers` for publishing a
+# unauthenticated liveness checks and the enrollment operations a device makes
+# before it holds a key the fleet knows, `roster-signers` for publishing rosters
+# and roster checkpoints and for the enrollment authority's operations, whose
+# authority is the object's own signature rule (docs/spec/roster.md,
+# docs/spec/enrollment.md), not a grant, and `prekey-signers` for publishing a
 # node's own prekey, which any active node may do on its own signature
 # (docs/spec/sealed-box.md). All three are restricted by a guard test.
 x-cerebryte-permissions:
@@ -600,6 +612,244 @@ paths:
                 $ref: "#/components/schemas/PrekeyState"
         default:
           $ref: "#/components/responses/Problem"
+  /enrollment/authority:
+    get:
+      operationId: getEnrollmentAuthority
+      summary: Read the enrollment authority's key and prekey
+      description: |
+        Answers the enrollment authority's identity public key and the newest
+        valid `enrollment-prekey` the coordinator holds, exact signed bytes
+        (docs/spec/enrollment.md, "Authority key"). The key is the prekey
+        signer's: a vault node's identity key from the current roster, or the
+        development key from `fleet-trust.json`. Both are unauthenticated: a
+        device checks the key against its bundle's key hash, and the prekey
+        against the key, before it seals anything to it. 404 `not_found` when
+        no prekey is held whose signer is still an authority.
+      x-cerebryte-authz:
+        permission: public
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: direct
+        audit: log
+        enforced: full
+      responses:
+        "200":
+          description: The authority's key and prekey.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentAuthority"
+        default:
+          $ref: "#/components/responses/Problem"
+    put:
+      operationId: publishEnrollmentPrekey
+      summary: Publish the enrollment authority's prekey
+      description: |
+        Takes a signed `enrollment-prekey` (docs/spec/enrollment.md, "Authority
+        key"), at most 64 KiB: signed by the enrollment authority's identity key
+        alone, a vault node of the current roster or, under development trust,
+        the development key; audience `enrollment`; at most 172 800 s. It must
+        pass every check a device applies under that key. The coordinator keeps
+        the newest valid one, by the order a submitter applies to node
+        prekeys, and serves it through `getEnrollmentAuthority`. The same
+        prekey published again is answered with what is held. A prekey checked
+        under a roster replaced before it was applied is refused unrecorded
+        with 409 `roster_changed`; send it again.
+      x-cerebryte-authz:
+        permission: roster-signers
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: direct
+        audit: log
+        enforced: full
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The prekey held.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentPrekeyState"
+        default:
+          $ref: "#/components/responses/Problem"
+  /enrollment/tokens/{tokenId}:
+    put:
+      operationId: openEnrollmentToken
+      summary: Open a token's request slot
+      description: |
+        Takes a signed `enrollment-token`, at most 64 KiB: signed by the
+        enrollment authority alone, as `publishEnrollmentPrekey` is; audience
+        `coordinator`; at most 600 s; body `{"token_id"}`, the token's public
+        id, which must be the path's (400 `path_body_mismatch`). It opens one
+        request slot for that token id until the object's expiry: the
+        coordinator takes one enrollment request under it, and the slot stays
+        closed to any other until it expires. The token itself never reaches
+        the coordinator. A slot already open is answered as it is.
+      x-cerebryte-authz:
+        permission: roster-signers
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: direct
+        audit: log
+        enforced: full
+      parameters:
+        - $ref: "#/components/parameters/TokenID"
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The slot is open.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentSlot"
+        default:
+          $ref: "#/components/responses/Problem"
+  /enrollment/requests:
+    post:
+      operationId: submitEnrollmentRequest
+      summary: Send an enrollment request
+      description: |
+        Takes a device's enrollment envelope (docs/spec/enrollment.md,
+        "Request"), at most 64 KiB, media type
+        `application/vnd.cerebryte.enrollment-request`: the token id, the
+        request id the device chose, and the request sealed to the authority's
+        prekey. It is the one state-changing request that is not a signed
+        object; the coordinator cannot open it. It is taken only under a token
+        id whose slot is open, once: 403 `token_not_open` when no slot is
+        open for its token id, which raises `enrollment_without_token` once
+        per token id; 409 `token_used` when the slot already took another
+        request. The same envelope again is answered as before; another
+        envelope under the same request id is 409 `conflicting_resubmission`.
+        The coordinator holds the request for the authority until its slot
+        expires.
+      x-cerebryte-authz:
+        permission: public
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: direct
+        audit: log
+        enforced: full
+      requestBody:
+        $ref: "#/components/requestBodies/EnrollmentRequest"
+      responses:
+        "201":
+          description: The request is held for the authority.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentReceipt"
+        "200":
+          description: The same request was held already.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentReceipt"
+        default:
+          $ref: "#/components/responses/Problem"
+  /enrollment/requests/pending:
+    post:
+      operationId: listPendingEnrollmentRequests
+      summary: Read the waiting enrollment requests
+      description: |
+        Takes a signed `enrollment-pending`, at most 64 KiB: signed by the
+        enrollment authority alone, as `publishEnrollmentPrekey` is; audience
+        `coordinator`; at most 120 s; body `{}`. It is recorded against
+        replay. The answer is every request held whose slot has not expired
+        and that has no response yet, oldest first, each envelope exact
+        bytes.
+      x-cerebryte-authz:
+        permission: roster-signers
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: direct
+        audit: log
+        enforced: full
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The waiting requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingEnrollmentRequests"
+        default:
+          $ref: "#/components/responses/Problem"
+  /enrollment/requests/{requestId}/response:
+    put:
+      operationId: storeEnrollmentResponse
+      summary: Store the response to an enrollment request
+      description: |
+        Takes a signed `enrollment-response` (docs/spec/enrollment.md,
+        "Response"), at most 4 MiB: signed by the enrollment authority alone,
+        as `publishEnrollmentPrekey` is; audience `enrollment`; at most
+        3600 s. Its body's `request_id` must be the path's (400
+        `path_body_mismatch`) and name a request the coordinator holds (404
+        `not_found`). The coordinator keeps it, exact bytes, until it
+        expires, for the device to fetch; it cannot open the box. The same
+        response again is answered as before; another for the same request is
+        409 `conflicting_resubmission`.
+      x-cerebryte-authz:
+        permission: roster-signers
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: direct
+        audit: log
+        enforced: full
+      parameters:
+        - $ref: "#/components/parameters/RequestID"
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The response is held.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentReceipt"
+        default:
+          $ref: "#/components/responses/Problem"
+    get:
+      operationId: getEnrollmentResponse
+      summary: Fetch the response to an enrollment request
+      description: |
+        Answers the signed `enrollment-response` for the request, exact bytes,
+        once the authority stored it, and 204 until then. The request id is
+        128 random bits only the device and the authority know, and the
+        response is sealed to the device's reply key and signed by the key its
+        bundle pins, so the device checks everything it is given. 404
+        `not_found` for a request the coordinator does not hold: never
+        received, or expired, which is what a denied request comes to.
+      x-cerebryte-authz:
+        permission: public
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: direct
+        audit: log
+        enforced: full
+      parameters:
+        - $ref: "#/components/parameters/RequestID"
+      responses:
+        "200":
+          description: The response.
+          content:
+            application/vnd.cerebryte.signed-object:
+              schema:
+                type: string
+                contentEncoding: binary
+        "204":
+          description: No response yet.
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   parameters:
     JobID:
@@ -618,12 +868,36 @@ components:
         type: integer
         format: int64
         minimum: 1
+    TokenID:
+      name: tokenId
+      in: path
+      required: true
+      description: An enrollment token's public id, lowercase.
+      schema:
+        type: string
+        pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    RequestID:
+      name: requestId
+      in: path
+      required: true
+      description: The id the device chose for its enrollment request, lowercase.
+      schema:
+        type: string
+        pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
   requestBodies:
     SignedObject:
       required: true
       description: One signed object (docs/spec/signed-object.md), exact bytes.
       content:
         application/vnd.cerebryte.signed-object:
+          schema:
+            type: string
+            contentEncoding: binary
+    EnrollmentRequest:
+      required: true
+      description: One enrollment envelope (docs/spec/enrollment.md, "Request"), exact bytes.
+      content:
+        application/vnd.cerebryte.enrollment-request:
           schema:
             type: string
             contentEncoding: binary
@@ -976,6 +1250,58 @@ components:
           type: integer
           format: int64
           description: Unix seconds.
+    EnrollmentAuthority:
+      type: object
+      required: [identity_key, prekey]
+      properties:
+        identity_key:
+          type: string
+          contentEncoding: base64
+          description: The authority's identity public key, RFC 10073 encoding.
+        prekey:
+          type: string
+          contentEncoding: base64
+          description: The signed `enrollment-prekey`, exact bytes.
+    EnrollmentPrekeyState:
+      type: object
+      required: [prekey_id, expires_at]
+      properties:
+        prekey_id:
+          type: string
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          description: The unique id of the prekey held, lowercase.
+        expires_at:
+          type: integer
+          format: int64
+          description: Unix seconds.
+    EnrollmentSlot:
+      type: object
+      required: [token_id, expires_at]
+      properties:
+        token_id:
+          type: string
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        expires_at:
+          type: integer
+          format: int64
+          description: Unix seconds, the last second a request is taken under it.
+    EnrollmentReceipt:
+      type: object
+      required: [request_id]
+      properties:
+        request_id:
+          type: string
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    PendingEnrollmentRequests:
+      type: object
+      required: [requests]
+      properties:
+        requests:
+          type: array
+          description: Each waiting request's envelope, exact bytes, oldest first.
+          items:
+            type: string
+            contentEncoding: base64
     TuningBound:
       type: object
       required: [min, max]

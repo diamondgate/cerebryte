@@ -82,6 +82,8 @@ From the release that added roster persistence, the coordinator needs `fleet-tru
 
 A copy carries nothing forward. The older coordinator forgets the rosters, and the replay records of every signed object accepted since the copy: until each such object expires (a day at most, for a job spec), the same bytes can be accepted again, so keep clients from resending them, or wait that long before serving again. Upgrading again starts from the copy, so publish the roster chain from version 1 again.
 
+From the release that added enrollment routing, the database holds the authority's enrollment prekey, the token slots and the requests, which an older coordinator refuses as written by a newer engine. To go back, stop the coordinator and restore the snapshot it took before the migration (`restore-snapshot`), then start the older binary. Enrollments under way are lost with the slots and requests: issue their tokens again after upgrading again, and publish the authority's prekey again.
+
 ## Worker state
 
 A worker keeps everything in the directory given to `cerebryte-worker` with `--state-dir`, under the same rules as the coordinator's state directory (above): an existing absolute path with no symbolic links in it, owned by the worker's user with mode 0700, and one worker per directory. It holds:
@@ -303,6 +305,20 @@ The worker logs:
 | `payload_unseal_failed` | `job_id`, `attempt` | a payload sealed to this node's prekey that did not open under its job spec's binding; every time. An honest submitter never causes it: suspect a lifted or altered box |
 
 Until the alert webhook exists, the coordinator logs its sealing alerts as warnings under their tokens, as its other queue alerts, with no `alert` key; the queue counts prekey publications by result, directory requests by result (`answered` or the refusal's reason), failed sealing checks by check and jobs without a recipient in memory. Reserved metric names: `prekey_age_seconds{node}`, `prekey_publications_total{result,reason}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}`, `seal_recipients`, `queue_jobs_without_recipient`, `directory_requests_total{result}` and `sealing_checks_failed_total{check}`.
+
+### Enrollment
+
+The coordinator logs, for the enrollment it routes ([enrollment.md](spec/enrollment.md#routing)), never a token, a bundle or a fingerprint word:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `enrollment_token_opened` | info | `token_id`, `expires_at`; a slot opened by an accepted `PUT /enrollment/tokens/{tokenId}` |
+| `enrollment_request_received` | info | `token_id`, `request_id`; a request taken under its slot |
+| `enrollment_request_refused` | info | `reason`; every refused `POST /enrollment/requests` |
+| `enrollment_response_stored` | info | `request_id`; a response stored for its device |
+| `enrollment_without_token` | warning (alert) | `token_id`; a request under a token id with no open slot. Once per token id until the coordinator restarts (it remembers the last 4096); every attempt is counted |
+
+The queue counts enrollment requests by result (`received`, `repeated`, or the refusal's reason) in memory. Reserved metric names: `enrollment_attempts_total{result}` and `enrollment_pending`, the requests held with no response whose slot has not expired.
 
 ## Environment hardening
 

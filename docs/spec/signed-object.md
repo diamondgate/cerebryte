@@ -199,10 +199,17 @@ A directory request is a signed object of type `directory-request`, audience `co
 
 ## Enrollment objects
 
-Enrollment uses two object types, both with audience `enrollment` and signed by the enrollment authority's identity key alone: a vault node's, or the development key. A device holds no roster when it checks them, so it checks them against the key its enrollment bundle pins, with every check above except replay, and records nothing.
+Enrollment uses four object types, all signed by the enrollment authority's identity key alone: a vault node's, or the development key. Two are for the device, with audience `enrollment`. A device holds no roster when it checks them, so it checks them against the key its enrollment bundle pins, with every check above except replay, and records nothing.
 
 - `enrollment-prekey`, at most 172 800 seconds long: the X-Wing public key enrollment requests are sealed to, and the approving console. It is never a `prekey`, so nothing seals a job to it.
 - `enrollment-response`, at most 3600 seconds long and 4 MiB in size: the authority's answer to an approved request.
+
+Two are for the coordinator that routes enrollment, with audience `coordinator` ([enrollment.md](enrollment.md#routing)):
+
+- `enrollment-token`, at most 600 seconds long, the body `{"token_id": "<uuid>"}`: opens one request slot for a token's public id until it expires.
+- `enrollment-pending`, at most 120 seconds long, the body `{}`: asks for the requests waiting. It is recorded against replay.
+
+The coordinator checks all four with every check above against its current roster, records each against replay, and refuses any not signed as a checkpoint is: one identity signature by a vault node of the roster, or the development key under development trust (`signers_not_authorized`).
 
 Their rules and rejection reasons are in [enrollment.md](enrollment.md). The proof of possession an enrollment request carries is a signature outside the signed-object space, with the context `cerebryte/v1/enrollment/proof` ([enrollment.md](enrollment.md#proof-of-possession)).
 

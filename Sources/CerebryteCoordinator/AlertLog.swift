@@ -48,6 +48,7 @@ extension QueueAlert {
     case .nodeWithoutPrekey: "node_without_prekey"
     case .jobWithoutRecipient: "job_without_recipient"
     case .sealingCheckFailed: "sealing_check_failed"
+    case .enrollmentWithoutToken: "enrollment_without_token"
     }
   }
 
@@ -79,6 +80,8 @@ extension QueueAlert {
       ["job_id": "\(jobID)"]
     case .sealingCheckFailed(let check, let reason):
       ["check": "\(check.rawValue)", "reason": "\(reason)"]
+    case .enrollmentWithoutToken(let tokenID):
+      ["token_id": "\(tokenID)"]
     }
   }
 }

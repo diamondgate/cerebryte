@@ -1,6 +1,6 @@
 # Enrollment
 
-Status: implemented as a library in `CerebryteEnrollment` (`EnrollmentAuthority` for the authority's side, `PendingEnrollment` for the device's), with test vectors in [`spec/vectors/enrollment-request.json`](../../spec/vectors/enrollment-request.json), [`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) and [`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json). Nothing calls it yet. The coordinator does not route enrollment messages. Workers do not enroll and do not hold their keys in secure hardware. The development tooling issues no tokens, and `cerebryte-worker init` and `cerebryte-dev fleet add-node` remain the stand-ins. The flow below is the decided design.
+Status: implemented as a library in `CerebryteEnrollment` (`EnrollmentAuthority` for the authority's side, `PendingEnrollment` for the device's), with test vectors in [`spec/vectors/enrollment-request.json`](../../spec/vectors/enrollment-request.json), [`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) and [`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json). The coordinator routes enrollment messages ([Routing](#routing)). Workers do not enroll and do not hold their keys in secure hardware. The development tooling issues no tokens, and `cerebryte-worker init` and `cerebryte-dev fleet add-node` remain the stand-ins. The flow below is the decided design.
 
 Enrollment is how a device joins a fleet: a new node, an operator's laptop, an agent. The only way an identity enters a roster is an approved enrollment request. The **authority** is whoever signs rosters: in production the vault with its console, and in a development fleet the development key. The **device** creates its own keys and asks to be added. The coordinator only stores and forwards the messages. It can read none of them and decides nothing.
 
@@ -338,6 +338,35 @@ Only then does the device write its trust file, pin its id and store the chain. 
 ## Replacement
 
 A key is never replaced in place, and an id is never reused. When a device's hardware is replaced, its state directory is lost, or a software key moves to hardware, it enrolls again under a **new id**. The token names the old id it supersedes. If the device still holds the old key, it adds a proof by that key (role 3). The approval sets the old identity `revoked` in the same roster version that adds the new one.
+
+## Routing
+
+The coordinator stores and forwards the enrollment messages, and decides nothing: it opens none of them, the device checks everything it is served against its bundle and reply key, and the authority checks every request against its own ledger. Its operations ([`openapi.yaml`](../../Sources/CerebryteAPI/openapi.yaml)) are all `direct`: answered on a direct connection to the coordinator, never through a relay.
+
+| Operation | Caller | What it does |
+|---|---|---|
+| `PUT /enrollment/authority` | the authority | Holds its signed `enrollment-prekey`, the newest by the order submitters apply to node prekeys, once it passes every check a device makes under the authority's key |
+| `GET /enrollment/authority` | anyone | The authority's identity key, from the roster for a vault node or from `fleet-trust.json` for the development key, and the newest `enrollment-prekey` held whose signer is still an authority; `not_found` otherwise |
+| `PUT /enrollment/tokens/{tokenId}` | the authority | A signed `enrollment-token` naming the path's token id (`path_body_mismatch`) opens one request slot until the object expires. The token never reaches the coordinator |
+| `POST /enrollment/requests` | a device | The envelope, at most 64 KiB, media type `application/vnd.cerebryte.enrollment-request`: the one state-changing request that is not a signed object. Taken under an open slot of its token id, once |
+| `POST /enrollment/requests/pending` | the authority | A signed `enrollment-pending`, recorded against replay, answered with every request held that has no response and whose slot has not expired, oldest first |
+| `PUT /enrollment/requests/{requestId}/response` | the authority | Holds its signed `enrollment-response` for a request held, the one its body and the path name (`path_body_mismatch`, `not_found`) |
+| `GET /enrollment/requests/{requestId}/response` | the device | The response, exact bytes; 204 while there is none; `not_found` for a request not held |
+
+The authority's objects are signed as a checkpoint is: one identity signature by a vault node of the coordinator's current roster, or the development key under development trust (`signers_not_authorized`); they are in [signed-object.md](signed-object.md#enrollment-objects). Because the response names a roster after the coordinator's, the authority publishes the roster and its checkpoint before the response.
+
+A request under a token id with no open slot, never announced or expired, is `token_not_open`: someone holds an unannounced or expired bundle, or is guessing token ids. The coordinator raises `enrollment_without_token` for it, once per token id, and counts every attempt. A slot takes one request: another under it is `token_used`. The same envelope again is answered as before, and another envelope under the same request id is `conflicting_resubmission`; so is another response for a request that holds one.
+
+What the coordinator keeps, and for how long:
+
+| Held | Until |
+|---|---|
+| The authority's newest `enrollment-prekey` | its expiry and the clock tolerance |
+| A slot | its `enrollment-token`'s expiry |
+| A request with no response | its slot's expiry and the clock tolerance, so a response signed at the slot's last second still arrives. A denied request is never answered, and this is how it ends |
+| A request with its response | the response's expiry and the clock tolerance, at most an hour |
+
+The sweep deletes each once its time has passed.
 
 ## Test vectors
 

@@ -92,8 +92,9 @@ public enum AuthorityPrekey {
   }
 
   /// Every check of ``check(_:authorityKey:bundle:clock:)`` after the key's hash: what an authority also applies to
-  /// its own prekey when it restores it.
-  static func verify(
+  /// its own prekey when it restores it, and a router to one it is to serve, under the key the roster or the fleet
+  /// trust gives its signer.
+  public static func verify(
     _ encoded: Data, key: CompositePublicKey, fleetID: UUID, clock: any WallClock
   ) throws(AuthorityRejection) -> VerifiedAuthority {
     let header: SignedObjectHeader
@@ -130,7 +131,7 @@ public enum AuthorityPrekey {
 
   /// The id a box sealed to the authority names it by: its roster id, or `development-key`. Nil for a signer that
   /// cannot be an authority.
-  static func recipientID(of signer: SignerReference) -> String? {
+  public static func recipientID(of signer: SignerReference) -> String? {
     switch signer {
     case .rosterKey(let id): id
     case .developmentKey: "development-key"

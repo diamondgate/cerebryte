@@ -42,6 +42,11 @@ public struct ObjectType: Hashable, Sendable {
   public static let enrollmentPrekey = ObjectType(unchecked: "enrollment-prekey")
   /// The authority's answer to an approved enrollment request (docs/spec/enrollment.md).
   public static let enrollmentResponse = ObjectType(unchecked: "enrollment-response")
+  /// The authority's announcement of a token's id, which opens one request slot at the coordinator
+  /// (docs/spec/enrollment.md, "Routing").
+  public static let enrollmentToken = ObjectType(unchecked: "enrollment-token")
+  /// The authority's request for the enrollment requests the coordinator holds (docs/spec/enrollment.md, "Routing").
+  public static let enrollmentPending = ObjectType(unchecked: "enrollment-pending")
   /// A job and its scheduling header (docs/spec/job-spec.md).
   public static let jobSpec = ObjectType(unchecked: "job-spec")
   public static let jobCancel = ObjectType(unchecked: "job-cancel")

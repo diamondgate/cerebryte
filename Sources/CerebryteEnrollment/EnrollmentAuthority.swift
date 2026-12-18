@@ -275,6 +275,28 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     return bundle
   }
 
+  /// Signs the `enrollment-token` that opens the request slot of an open token this authority issued, at the
+  /// coordinator, until the token expires. Only the token's public id is in it.
+  public func announce(_ tokenID: UUID, current: VerifiedRoster) throws(EnrollmentAuthorityError) -> Data {
+    let now = now
+    guard let token = ledger.tokens.first(where: { $0.id == tokenID }) else { throw .noOpenToken }
+    guard token.isOpen else { throw .tokenUsed }
+    // A slot opened at the token's last second would close before any request reached it.
+    guard now < token.expiresAt else { throw .tokenExpired }
+    return try sign(
+      .enrollmentToken, body: encode(EnrollmentTokenBody(tokenID: tokenID)), lifetime: token.expiresAt - now,
+      audience: EnrollmentRouting.audience, after: current
+    ).data
+  }
+
+  /// Signs an `enrollment-pending`, which asks the coordinator for the requests it holds.
+  public func pendingRequest(current: VerifiedRoster) throws(EnrollmentAuthorityError) -> Data {
+    try sign(
+      .enrollmentPending, body: encode(EnrollmentPendingBody()), lifetime: EnrollmentRouting.pendingLifetime,
+      audience: EnrollmentRouting.audience, after: current
+    ).data
+  }
+
   private static func fits(_ grant: EnrollmentGrant, _ roster: RosterDocument) -> Bool {
     let ids = Set(roster.identities.map(\.id))
     let roles = Set(roster.roles.map(\.name))
