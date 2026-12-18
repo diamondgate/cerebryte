@@ -5,7 +5,7 @@ import Testing
 
 @testable import CerebryteEnrollment
 
-/// An enrolment authority over a test fleet: the vault node `vault-1` with the console `console-1` (production), or
+/// An enrollment authority over a test fleet: the vault node `vault-1` with the console `console-1` (production), or
 /// the development key. Keys are the fleet's shared throwaway keys; the device's are shared per process too.
 struct AuthorityFixture {
   static let deviceID = "mac-9"

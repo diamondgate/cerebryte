@@ -211,7 +211,7 @@
       "name" : "other-major"
     }
   ],
-  "description" : "Enrolment bundles, the authority's enrollment-prekey as a device checks it against the bundle, and requests as the authority checks them (docs/spec/enrollment.md).",
+  "description" : "Enrollment bundles, the authority's enrollment-prekey as a device checks it against the bundle, and requests as the authority checks them (docs/spec/enrollment.md).",
   "grant" : {
     "id" : "mac-9",
     "kind" : "node",

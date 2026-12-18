@@ -2,7 +2,7 @@ import CerebryteProtocol
 import Crypto
 import Foundation
 
-/// A single-use enrolment token: 128 random bits from the system's cryptographically secure generator, valid for
+/// A single-use enrollment token: 128 random bits from the system's cryptographically secure generator, valid for
 /// ``lifetime`` seconds (docs/spec/enrollment.md, "Tokens"). It travels to the device only inside the bundle, and to
 /// the authority only inside a sealed request. The authority keeps its ``hash`` and nothing else.
 public struct EnrollmentToken: Sendable {

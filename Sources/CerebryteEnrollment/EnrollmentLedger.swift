@@ -74,7 +74,7 @@ public struct EnrollmentLedger: Codable, Equatable, Sendable {
     guard try container.decode(Int.self, forKey: .version) == Self.version else {
       throw DecodingError.dataCorruptedError(
         forKey: .version, in: container,
-        debugDescription: "not an enrolment ledger of version \(Self.version)")
+        debugDescription: "not an enrollment ledger of version \(Self.version)")
     }
     tokens = try container.decode([Token].self, forKey: .tokens)
     requests = try container.decode([Request].self, forKey: .requests)

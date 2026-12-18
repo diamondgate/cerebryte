@@ -122,7 +122,7 @@ public struct PendingApproval: Sendable {
   public let ceilingApplies: Bool
 }
 
-/// An approved enrolment: the roster that adds the identity, a checkpoint of it, and the response for the device.
+/// An approved enrollment: the roster that adds the identity, a checkpoint of it, and the response for the device.
 public struct EnrollmentApproval: Sendable {
   public let roster: VerifiedRoster
   public let checkpoint: Data
@@ -130,7 +130,7 @@ public struct EnrollmentApproval: Sendable {
   public let response: Data
 }
 
-/// The authority's side of enrolment (docs/spec/enrollment.md): it issues tokens, receives requests, and approves
+/// The authority's side of enrollment (docs/spec/enrollment.md): it issues tokens, receives requests, and approves
 /// one into the next roster. What it remembers is its ``ledger``, which the caller stores; copies of an authority
 /// share one ledger, and each operation on it is whole, so one token is spent once.
 public final class EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebugStringConvertible,

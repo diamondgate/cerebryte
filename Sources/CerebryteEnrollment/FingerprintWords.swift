@@ -24,7 +24,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-/// The 2048 words an enrolment fingerprint is spelt in: sorted, lowercase, unique in their first four letters.
+/// The 2048 words an enrollment fingerprint is spelled in: sorted, lowercase, unique in their first four letters.
 enum FingerprintWords {
   static let english: [String] = """
     abandon ability able about above absent absorb abstract absurd abuse access accident account accuse

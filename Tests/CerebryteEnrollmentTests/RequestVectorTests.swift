@@ -165,7 +165,7 @@ struct VectorAuthority: Codable {
   /// The vault node's roster id.
   var signer: String
   var identityKey: String
-  /// The authority's enrolment prekey: its id and 32-byte X-Wing seed.
+  /// The authority's enrollment prekey: its id and 32-byte X-Wing seed.
   var prekey: VectorPrekey
   var minimumSuite: UInt16
 
@@ -294,7 +294,7 @@ struct RequestVectorGenerator {
     let bundle = try fixture.bundle()
     return RequestVectorFile(
       description:
-        "Enrolment bundles, the authority's enrollment-prekey as a device checks it against the bundle, and requests as the authority checks them (docs/spec/enrollment.md).",
+        "Enrollment bundles, the authority's enrollment-prekey as a device checks it against the bundle, and requests as the authority checks them (docs/spec/enrollment.md).",
       authority: VectorAuthority(
         fleetID: Fleet.fleetID, now: fixture.now, signer: Fleet.vault,
         identityKey: fixture.key.publicKey.rawRepresentation.base64EncodedString(),

@@ -310,7 +310,7 @@ The bound is reached quickly. The response carries each roster base64-encoded tw
 
 Approval still checks the response's own size (`response_too_large`), for a chain that grew after the token was issued.
 
-The full roster chain in the response is temporary. A start from a signed checkpoint, so that the response no longer grows with the fleet's history, replaces it in the next enrolment pull request, before real fleets use enrolment.
+The full roster chain in the response is temporary. A start from a signed checkpoint, so that the response no longer grows with the fleet's history, replaces it in the next enrollment pull request, before real fleets use enrollment.
 
 ## Adoption
 

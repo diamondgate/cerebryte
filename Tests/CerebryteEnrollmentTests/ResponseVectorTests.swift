@@ -211,7 +211,7 @@ struct ResponseVectorGenerator {
     let hashes = [fixture.genesis.contentHash.hex, approval.roster.contentHash.hex]
     return ResponseVectorFile(
       description:
-        "Enrolment responses as the device checks them (docs/spec/enrollment.md, \"Adoption\"). Check the authority object and served key against the bundle at now, parse the claim, derive the reply key from its seed (named by the claim's request id), then check each response at now. Expect accepted, with the id and the content hash of each roster adopted, or a refusal reason. Keys are throwaway.",
+        "Enrollment responses as the device checks them (docs/spec/enrollment.md, \"Adoption\"). Check the authority object and served key against the bundle at now, parse the claim, derive the reply key from its seed (named by the claim's request id), then check each response at now. Expect accepted, with the id and the content hash of each roster adopted, or a refusal reason. Keys are throwaway.",
       now: fleet.clock.unixSeconds, bundle: fixture.bundle.line,
       served: fixture.harness.authorityKey.rawRepresentation.base64EncodedString(),
       authority: fixture.harness.prekeyObject.base64EncodedString(),

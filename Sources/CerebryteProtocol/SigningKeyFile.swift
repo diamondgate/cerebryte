@@ -51,7 +51,7 @@ public enum DevelopmentSigningKeyFile {
   }
 }
 
-/// A worker node's identity key, `node-key` in its state directory, until enrolment brings a key held in secure
+/// A worker node's identity key, `node-key` in its state directory, until enrollment brings a key held in secure
 /// hardware. A software composite key: the roster records its protection as software.
 ///
 /// Created once, when the node is initialised, and only loaded afterwards, so nothing ever replaces a node's key
