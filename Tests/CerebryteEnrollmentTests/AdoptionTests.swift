@@ -91,6 +91,17 @@ struct AdoptionFixture {
     return try SignedObject.sign(header: header, body: body, signers: signers).encoded
   }
 
+  /// A chain whose second roster lists the device and gives the vault node's id another identity key.
+  func chainRekeyingTheVaultNode() throws -> [Data] {
+    let listing = listing
+    let otherKey = try AuthorityFixture.otherKey.get().publicKey.rawRepresentation
+    return try chain { document in
+      document.identities.append(listing)
+      guard let index = document.identities.firstIndex(where: { $0.id == Fleet.vault }) else { return }
+      document.identities[index].identityKey.publicKey = otherKey
+    }
+  }
+
   /// A chain whose second roster adds a console `console-2`, and whose third adds the device under that console's
   /// presence signature rather than the fingerprinted console's.
   func chainUnderAnotherConsole() throws -> [Data] {
@@ -290,7 +301,7 @@ struct AdoptionFixture {
     document.vaultNodes.append(Fleet.mac)
     document.identities[0].status = .suspended
   }
-  for rosters in [moved, suspended] {
+  for rosters in [moved, suspended, try fixture.chainRekeyingTheVaultNode()] {
     #expect(try fixture.refusal(of: fixture.response(rosters: rosters)) == .authorityNotVaultNode)
   }
 }

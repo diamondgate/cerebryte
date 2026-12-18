@@ -189,6 +189,10 @@ struct ResponseVectorGenerator {
           }), "authority_not_vault_node"
       ),
       (
+        "responder-rekeyed", "The head lists the authority's id as a vault node with another identity key.",
+        try fixture.response(rosters: fixture.chainRekeyingTheVaultNode()), "authority_not_vault_node"
+      ),
+      (
         "another-console", "The device was added under another console's presence signature.",
         try fixture.response(rosters: fixture.chainUnderAnotherConsole()), "console_mismatch"
       ),
