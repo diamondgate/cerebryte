@@ -8,7 +8,8 @@ public struct SignatureSuite: RawRepresentable, Hashable, Comparable, Sendable {
 
   public init(rawValue: UInt16) { self.rawValue = rawValue }
 
-  /// Suite 1: RFC 10073 MLDSA65-ECDSA-P256-SHA512 composite signatures (``CompositePublicKey``).
+  /// Suite 1: RFC 10073 MLDSA65-ECDSA-P256-SHA512 composite signatures (``CompositePublicKey``), and sealed
+  /// boxes with HPKE, the X-Wing KEM, HKDF-SHA256 and AES-256-GCM (``SealedBox``).
   public static let compositeMLDSA65ECDSAP256 = SignatureSuite(rawValue: 1)
 
   /// Suites this build can verify.

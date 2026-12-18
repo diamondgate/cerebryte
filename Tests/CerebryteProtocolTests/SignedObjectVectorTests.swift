@@ -239,12 +239,15 @@ struct VectorCase: Codable {
   var trust: String? = nil
   /// Checkpoint vectors only: issued-at of the checkpoint a node holds after the steps.
   var heldIssuedAt: Int64? = nil
+  /// Sealed-box vectors only: who opens the case's boxes, and how.
+  var opening: VectorOpening? = nil
 
   enum CodingKeys: String, CodingKey {
     case name, description, steps
     case genesisAnchor = "genesis_anchor"
     case trust
     case heldIssuedAt = "held_issued_at"
+    case opening
   }
 }
 
@@ -257,11 +260,13 @@ struct VectorStep: Codable {
   var contentHash: String?
   /// Roster chain vectors only: the verifier's clock for this step, Unix seconds.
   var now: Int64? = nil
+  /// Sealed-box vectors only: what an `opened` step yields, base64.
+  var plaintext: String? = nil
 
   enum CodingKeys: String, CodingKey {
     case object, expect
     case contentHash = "content_hash"
-    case now
+    case now, plaintext
   }
 }
 
