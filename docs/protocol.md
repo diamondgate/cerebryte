@@ -93,7 +93,7 @@ The wire format, checks and reasons are in [spec/enrollment.md](spec/enrollment.
 - The operator carries a one-line bundle to the device (a QR code later): the fleet, the SHA-256 of the authority's identity key, the token and an address hint.
 - Device keys are created in the device's own secure hardware. Software keys are possible by explicit option only, and are recorded as such in the roster.
 - The coordinator stores and forwards enrollment messages. It reads none of them and decides nothing. The device checks the authority's key and signed enrollment prekey against the bundle, and seals its request to that prekey.
-- A 12-word fingerprint is shown on both screens. It covers the authority's key, the console's presence key, and the device's id, kind and keys. The operator compares all 12 words, types the last two groups shown on the device, then approves with Touch ID. The words are never logged.
+- A 12-word fingerprint covers the authority's key, the console's presence key, and the device's id, kind and keys. The device shows all 12 words and the authority only the first six. The operator compares those six on both screens, types the last six shown on the device, then approves with Touch ID. The words, shown or typed, are never logged.
 - v1: over the local network or the operator's VPN only. No enrollment completes over a relay, phones included.
 - A device that confirms remotely (over SSH, or with no console session), or that holds a software key, is capped at the lowest ceremony level, with no vault role. Anything higher needs the device's own console and hardware keys.
 - Approval adds the identity to the next roster, and revokes the identity it replaces in the same version.
@@ -114,9 +114,9 @@ sequenceDiagram
   D->>D: create keys in secure hardware
   D->>C: sealed enrollment request<br/>over LAN or VPN
   C->>VC: waiting request
-  VC-->>O: show 12-word fingerprint
-  D-->>O: show 12-word fingerprint
-  O->>VC: type last two groups and<br/>approve with Touch ID
+  VC-->>O: show the first six words
+  D-->>O: show all 12 words
+  O->>VC: type the last six from the<br/>device, approve with Touch ID
   VC->>VC: add identity to the next<br/>signed roster
   VC->>C: vault-signed response,<br/>sealed to the device
   D->>C: fetch the response

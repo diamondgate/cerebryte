@@ -184,8 +184,8 @@ struct AuthorityHarness {
     var harness = try AuthorityHarness(trust: trust)
     let (pending, waiting, _) = try harness.pending()
     #expect(waiting.requestID == pending.requestID && waiting.grant == AuthorityFixture.grant())
-    #expect(
-      waiting.fingerprint == pending.fingerprint && waiting.replacement == nil && !waiting.ceilingApplies)
+    #expect(waiting.fingerprint.words == Array(pending.fingerprint.words.prefix(6)))
+    #expect(waiting.replacement == nil && !waiting.ceilingApplies)
     let approval = try harness.approve(pending)
 
     let roster = approval.roster

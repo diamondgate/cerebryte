@@ -129,6 +129,20 @@ import Testing
   #expect("\(fingerprint)" == "EnrollmentFingerprint(redacted)")
   #expect(String(reflecting: fingerprint) == "EnrollmentFingerprint(redacted)")
   #expect(Mirror(reflecting: fingerprint).children.isEmpty)
+  let shown = fingerprint.shownByAuthority
+  #expect("\(shown)" == "AuthorityFingerprint(redacted)")
+  #expect(String(reflecting: shown) == "AuthorityFingerprint(redacted)")
+  #expect(Mirror(reflecting: shown).children.isEmpty)
+}
+
+/// The authority shows only the first two groups. The last two, which the operator types from the device, it never
+/// shows: they are not in what it returns.
+@Test(.timeLimit(.minutes(1))) func theAuthorityShowsOnlyTheFirstTwoGroups() throws {
+  let fingerprint = try AuthorityFixture().pending().fingerprint
+  let shown = fingerprint.shownByAuthority
+  #expect(AuthorityFingerprint.wordCount == 6)
+  #expect(shown.words == Array(fingerprint.words.prefix(6)))
+  #expect(shown.groups == Array(fingerprint.groups.prefix(2)))
 }
 
 // MARK: - The typed words

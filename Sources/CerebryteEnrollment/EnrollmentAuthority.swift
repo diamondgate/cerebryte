@@ -108,14 +108,16 @@ public struct EnrollmentSigner: Sendable {
 }
 
 /// A request that opened and passed its checks, as the operator approves it: what the token grants, what the device
-/// asks for and how its keys are held, and the fingerprint to compare.
+/// asks for and how its keys are held, and the half of the fingerprint the authority shows.
 public struct PendingApproval: Sendable {
   public let requestID: UUID
   /// The token's grant: the most approval may give.
   public let grant: EnrollmentGrant
   public let claim: EnrollmentClaim
   public let replacement: ReceivedEnrollment.Replacement?
-  public let fingerprint: EnrollmentFingerprint
+  /// The first two groups of the fingerprint, to show the operator; never the last two, which the operator types
+  /// from the device.
+  public let fingerprint: AuthorityFingerprint
   /// Whether the ceiling for a remote confirmation or a software key applies.
   public let ceilingApplies: Bool
 }
@@ -344,7 +346,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     }
     return PendingApproval(
       requestID: envelope.requestID, grant: grant, claim: received.claim,
-      replacement: received.replacement, fingerprint: fingerprint(of: received.claim),
+      replacement: received.replacement, fingerprint: fingerprint(of: received.claim).shownByAuthority,
       ceilingApplies: EnrollmentCeiling.applies(to: received.claim))
   }
   private static func supersededKey(
@@ -378,7 +380,8 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
 
   /// Approves a pending request as `grant`, the token's or a narrowing of it, once the operator has typed the last
   /// two groups the device shows: writes the roster after `chain`'s head with the identity added (and a superseded one
-  /// revoked), checks it as a node would, and signs a checkpoint and the response.
+  /// revoked), checks it as a node would, and signs a checkpoint and the response. `typedWords` is compared and
+  /// never kept, logged or returned, nor is any refusal's reason built from it.
   public func approve(
     _ requestID: UUID, typedWords: String, grant: EnrollmentGrant, chain: [VerifiedRoster]
   ) throws(EnrollmentAuthorityError) -> EnrollmentApproval {

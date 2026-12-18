@@ -20,9 +20,9 @@ sequenceDiagram
   D->>C: token id, request id<br/>and the sealed request
   C->>A: waiting requests
   A->>A: open and check it,<br/>spend the token
-  A-->>O: 12 words, the grant<br/>and each key's protection
-  D-->>O: 12 words
-  O->>A: type the last two groups<br/>and approve
+  A-->>O: the first two groups, the grant<br/>and each key's protection
+  D-->>O: all four groups
+  O->>A: type the last two groups<br/>from the device and approve
   A->>A: next roster and checkpoint
   A->>C: signed response,<br/>sealed to the reply key
   D->>C: fetch the response<br/>by request id
@@ -189,11 +189,11 @@ The authority checks a request in this order and stops at the first failure. A r
 | The identity and presence proofs verify | `invalid_proof` | yes |
 | A replaced identity's proof, if present, verifies under that identity's key in the roster | `invalid_proof` | yes |
 
-An accepted request spends the token and waits for approval. The authority shows the operator the 12 words, the grant, each key's protection, whether the ceiling applies, and for a replacement whether it was "proven by the old key" or "old key unavailable".
+An accepted request spends the token and waits for approval. The authority shows the operator the first two groups of the [fingerprint](#fingerprint), the grant, each key's protection, whether the ceiling applies, and for a replacement whether it was "proven by the old key" or "old key unavailable".
 
 ## Fingerprint
 
-Both sides compute 12 words. The device computes them from what it sent and the authority's keys it checked. The authority computes them from what it opened.
+Both sides compute 12 words. The device computes them from what it sent and the authority's keys it checked. The authority computes them from what it opened. The device shows all 12; the authority shows only the first two groups.
 
 ```
 FingerprintInput =
@@ -211,7 +211,7 @@ The words are the first 132 bits of SHA-256(FingerprintInput), taken 11 bits at 
 
 The reply key, the token and the request id are not in the input. The proofs and the box already bind them.
 
-The operator compares all 12 words on the two screens, then types the **last two groups as the device shows them**: six words, 66 bits. A stolen bundle lets an attacker send its own keys first. The authority then shows the attacker's words, and the real device shows other words. The attacker cannot predict the device's words, because the real request is sealed, and each try spends a token.
+The operator compares the first two groups on the two screens, then types the **last two groups as the device shows them**: six words, 66 bits. The authority never shows or returns the last two groups, so they can only be typed from the device's screen, and it never logs, stores or returns the typed words. A stolen bundle lets an attacker send its own keys first. The authority then shows the attacker's words, and the real device shows other words. The attacker cannot predict the device's words, because the real request is sealed, and each try spends a token.
 
 The words are secret until the request is answered, by approval, denial or refusal: they are shown on the two screens and nowhere else, and are never logged. A log line that a fingerprint is ready to compare, such as `enrollment_fingerprint_ready`, carries the request id, never the words. They are computed from public keys, so anyone who holds a pending claim, as the stored ledger does, can compute them too. That is harmless: the token was spent when the request was received, so knowing the words lets no one send another request under it, and they match only the keys already received. Keeping them off logs keeps the comparison on the two screens.
 
@@ -356,7 +356,7 @@ Its cases cover:
 - `enrollment-prekey` objects with a served key: valid from a vault node and from the development key; another key served or signing; another fleet or audience; a node's `prekey` type; expired; too long; a presence signature; each console rule; a key that is not X-Wing or that HPKE refuses; an unknown member;
 - envelopes: accepted with and without the old key's proof, with the claim hash; each reason of the checks after the box opens; and two opening reasons, a second recipient (`invalid_sealed_payload`) and a box sealed as another identity's request (`payload_unseal_failed`). Each refusal says whether it spends the token. The other opening reasons are covered by [`spec/vectors/sealed-box.json`](../../spec/vectors/sealed-box.json).
 
-[`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) holds fingerprint inputs field by field, with the input bytes in hex, the 12 words and the six the operator types. The cases are a vault node with its console, the development key, a presence key, another kind, and a 255-byte id. It also holds typed words that match the last two groups or do not: case, whitespace, order, one group only, too few or too many words, joins and punctuation, lookalike and fullwidth letters, and a combining accent. Fingerprints are deterministic, so compare them byte for byte.
+[`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) holds fingerprint inputs field by field, with the input bytes in hex, the 12 words, the six the authority shows (`shown_words`) and the six the operator types (`typed_words`). The cases are a vault node with its console, the development key, a presence key, another kind, and a 255-byte id. It also holds typed words that match the last two groups or do not: case, whitespace, order, one group only, too few or too many words, joins and punctuation, lookalike and fullwidth letters, and a combining accent. Fingerprints are deterministic, so compare them byte for byte.
 
 [`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json) holds:
 

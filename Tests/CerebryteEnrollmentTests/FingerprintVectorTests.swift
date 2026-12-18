@@ -33,6 +33,8 @@ struct FingerprintVectorFile: EnrollmentVectorDocument {
       copy.cases[index].presence = copy.cases[index].presence.map { _ in "" }
       copy.cases[index].input = ""
       copy.cases[index].words = []
+      copy.cases[index].shownWords = []
+      copy.cases[index].typedWords = []
     }
     return copy
   }
@@ -49,6 +51,9 @@ struct FingerprintVectorFile: EnrollmentVectorDocument {
       if input.hex != vectorCase.input { found.append("\(vectorCase.name): input differs") }
       let fingerprint = EnrollmentFingerprint(input: input)
       if fingerprint.words != vectorCase.words { found.append("\(vectorCase.name): words differ") }
+      if fingerprint.shownByAuthority.words != vectorCase.shownWords {
+        found.append("\(vectorCase.name): shown words differ")
+      }
       if fingerprint.typedWords != vectorCase.typedWords {
         found.append("\(vectorCase.name): typed words differ")
       }
@@ -76,13 +81,16 @@ struct FingerprintCase: Codable {
   /// The hashed bytes, hex.
   var input: String
   var words: [String]
-  /// What the operator types: the last two groups.
+  /// What the authority shows: the first two groups.
+  var shownWords: [String]
+  /// What the operator types from the device: the last two groups.
   var typedWords: [String]
 
   enum CodingKeys: String, CodingKey {
     case name, description
     case fleetID = "fleet_id"
     case signer, console, kind, id, identity, presence, input, words
+    case shownWords = "shown_words"
     case typedWords = "typed_words"
   }
 }
@@ -122,6 +130,7 @@ struct FingerprintVectorGenerator {
         identity: device.base64EncodedString(),
         presence: presence?.base64EncodedString(), input: input.hex,
         words: EnrollmentFingerprint(input: input).words,
+        shownWords: EnrollmentFingerprint(input: input).shownByAuthority.words,
         typedWords: EnrollmentFingerprint(input: input).typedWords)
     }
     let words = ["kit", "kite", "able", "zoo", "abandon", "wrist"]
@@ -130,7 +139,7 @@ struct FingerprintVectorGenerator {
     }
     return FingerprintVectorFile(
       description:
-        "Enrolment fingerprints (docs/spec/enrollment.md). For each case, build the input from the fields (keys are base64, absent optional keys are absent), check it against input (hex), and take SHA-256's first 132 bits, 11 at a time, most significant first, as indices into the BIP-39 English list; the operator types the last six. For each typed case, check whether the typed text matches the last two groups: six whole words in order, any whitespace between and around them, only A-Z folded to lowercase, then compared as UTF-8 bytes.",
+        "Enrolment fingerprints (docs/spec/enrollment.md). For each case, build the input from the fields (keys are base64, absent optional keys are absent), check it against input (hex), and take SHA-256's first 132 bits, 11 at a time, most significant first, as indices into the BIP-39 English list; the authority shows the first six (shown_words), and the operator types the last six from the device (typed_words). For each typed case, check whether the typed text matches the last two groups: six whole words in order, any whitespace between and around them, only A-Z folded to lowercase, then compared as UTF-8 bytes.",
       cases: [
         vectorCase("vault-node", "A vault node's authority, with its console."),
         vectorCase("development", "The development key, with no console.", signer: development, console: nil),
