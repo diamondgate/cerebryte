@@ -5,7 +5,10 @@ import Foundation
 /// in it is secret, and the authority's prekeys are not in it.
 ///
 /// Store it after every operation that changes it, before acting on the result, and give it to the next authority
-/// that runs. One stored ledger has one writer: two authorities each loading it could each spend one token.
+/// that runs. A refused operation can change it too: a request refused once it proved it holds its token spends the
+/// token, and wrong words count towards the request's refusal. So store it after every `receive` and `approve`,
+/// whether it returns or throws. One stored ledger has one writer: two authorities each loading it could each spend
+/// one token.
 public struct EnrollmentLedger: Codable, Equatable, Sendable {
   struct Token: Codable, Equatable, Sendable {
     /// The token's public id: the first 16 bytes of its hash.
@@ -51,12 +54,37 @@ public struct EnrollmentLedger: Codable, Equatable, Sendable {
     }
   }
 
+  /// The version of the stored form. A ledger of another version is not loaded.
+  static let version = 1
+
   var tokens: [Token]
   var requests: [Request]
 
   public init() {
     tokens = []
     requests = []
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case version, tokens, requests
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    guard try container.decode(Int.self, forKey: .version) == Self.version else {
+      throw DecodingError.dataCorruptedError(
+        forKey: .version, in: container,
+        debugDescription: "not an enrolment ledger of version \(Self.version)")
+    }
+    tokens = try container.decode([Token].self, forKey: .tokens)
+    requests = try container.decode([Request].self, forKey: .requests)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(Self.version, forKey: .version)
+    try container.encode(tokens, forKey: .tokens)
+    try container.encode(requests, forKey: .requests)
   }
 
   /// Removes every token whose lifetime has passed at `now`, and the requests received under it, which can no

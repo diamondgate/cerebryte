@@ -199,7 +199,8 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
 
   private var now: Int64 { wholeSeconds(clock.now()) }
 
-  /// The ledger as it stands, to store.
+  /// The ledger as it stands, to store after every operation that changes it, including a `receive` or `approve` that
+  /// throws: a refusal can spend a token or count wrong words.
   public var ledger: EnrollmentLedger { state.withLock { $0.ledger } }
 
   /// Removes every token whose lifetime has passed, and the requests received under it, and drops every prekey past

@@ -155,3 +155,33 @@ extension AuthorityHarness {
   let held = try harness.device(bundle, replyKey: PrekeyPrivateKey())
   #expect(try harness.receive(held).requestID == held.requestID)
 }
+
+/// A refused operation can change the ledger too: wrong words count, so the ledger stored after one carries the
+/// count on, and the third wrong attempt across processes still refuses the request.
+@Test(.timeLimit(.minutes(1))) func wrongAttemptsCarryOnThroughAStoredLedger() throws {
+  var harness = try AuthorityHarness()
+  let (pending, _, _) = try harness.pending()
+  let wrong = pending.fingerprint.groups[0].joined(separator: " ")
+  for _ in 0..<2 {
+    #expect(harness.approving(pending, typed: wrong).refusal == .fingerprintMismatch)
+    harness.authority = try harness.reloaded(
+      JSONDecoder().decode(EnrollmentLedger.self, from: JSONEncoder().encode(harness.authority.ledger)))
+  }
+  #expect(harness.approving(pending, typed: wrong).refusal == .fingerprintAttemptsExhausted)
+}
+
+/// The stored ledger names its format version, and a ledger of another version or none is not loaded.
+@Test(.timeLimit(.minutes(1))) func aStoredLedgerNamesItsVersion() throws {
+  var harness = try AuthorityHarness()
+  _ = try harness.issue()
+  let stored = try JSONEncoder().encode(harness.authority.ledger)
+  let object = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
+  #expect(object["version"] as? Int == 1)
+  #expect(try JSONDecoder().decode(EnrollmentLedger.self, from: stored) == harness.authority.ledger)
+  for version: Any? in [2, 0, "1", nil] {
+    var changed = object
+    changed["version"] = version
+    let data = try JSONSerialization.data(withJSONObject: changed)
+    #expect(throws: DecodingError.self) { try JSONDecoder().decode(EnrollmentLedger.self, from: data) }
+  }
+}
