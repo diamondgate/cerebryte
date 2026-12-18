@@ -1,10 +1,10 @@
 import CerebryteJobs
-import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Testing
 
+@testable import CerebryteProtocol
 @testable import CerebryteQueue
 
 // The coordinator reads only a payload's box header (docs/spec/job-queue.md, "Recipients"): a payload that is not
@@ -63,6 +63,32 @@ import Testing
   // Its spec expires, and it is no longer counted.
   try await harness.sweep(after: 3600 + 121)
   #expect(await harness.queue.jobsWithoutRecipient.isEmpty)
+}
+
+/// A box naming only identities that are not nodes, as a hostile submitter might seal one, is never offered: it is
+/// raised as `job_without_recipient` at submit. A roster cannot give such an identity capacity caps or
+/// `node.jobs.run`, and eligibility asks for the kind as well.
+@Test(.timeLimit(.minutes(1))) func aJobSealedOnlyToIdentitiesThatAreNotNodesIsRaised() async throws {
+  let harness = try Harness()
+  let fleet = harness.fleet
+  let key = try fleet.standingPrekey(for: Fleet.mac).recipient
+  let uniqueID = SignedObjectHeader.newUniqueID()
+  let box = try SealedBox.seal(
+    Data("echo hello".utf8),
+    to: [Fleet.agent, Fleet.laptop].map {
+      SealRecipient(id: $0, prekeyID: key.prekeyID, publicKey: key.publicKey)
+    },
+    binding: JobPayloadSeal.binding(
+      fleetID: Fleet.fleetID, signer: .rosterKey(Fleet.laptop), uniqueID: uniqueID))
+  let job = try await harness.submit(
+    try fleet.sign(
+      .jobSpec, body: fleet.encode(JobSpecBody(schedule: Fleet.defaultSchedule, payload: box)),
+      by: Fleet.laptop,
+      lifetime: 3600, uniqueID: uniqueID))
+  #expect(withoutRecipient(harness.alerts) == [job.jobID])
+  for identity in [Fleet.agent, Fleet.laptop] {
+    #expect(NodeEligibility(identity, under: fleet.roster, at: harness.clock.unixSeconds) == nil)
+  }
 }
 
 /// A job whose only recipient refused it, and so is excluded from it, is raised once the sweep finds it.
