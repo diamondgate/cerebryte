@@ -40,9 +40,9 @@ public struct VerifiedPrekey: Sendable {
   /// The object's unique id, which a box names the prekey by.
   public let prekeyID: UUID
   /// Unix seconds.
-  public let issuedAt: Int64
+  public var issuedAt: Int64 { header.issuedAt }
   /// Unix seconds.
-  public let expiresAt: Int64
+  public var expiresAt: Int64 { header.expiresAt }
   /// The signed object exactly as verified.
   public let encoded: Data
   /// The content hash of the roster it was checked against.
@@ -51,6 +51,24 @@ public struct VerifiedPrekey: Sendable {
   public let acceptedUnderDevelopmentKey: Bool
   /// What a box is sealed to.
   public let recipient: SealRecipient
+  private let header: SignedObjectHeader
+
+  init(
+    node: String, header: SignedObjectHeader, encoded: Data, rosterContentHash: Data,
+    acceptedUnderDevelopmentKey: Bool, recipient: SealRecipient
+  ) {
+    self.node = node
+    prekeyID = header.uniqueID
+    self.header = header
+    self.encoded = encoded
+    self.rosterContentHash = rosterContentHash
+    self.acceptedUnderDevelopmentKey = acceptedUnderDevelopmentKey
+    self.recipient = recipient
+  }
+
+  /// Whether a box may be sealed to it at `now`: within its validity, widened by the clock tolerance, as a check
+  /// at receipt would find it.
+  public func isValid(at now: Int64) -> Bool { header.validityRejection(at: now) == nil }
 }
 
 /// Checks the `prekey` objects a submitter reads before it seals to them (docs/spec/sealed-box.md, "Prekeys"),
@@ -101,8 +119,7 @@ public struct PrekeyVerifier: Sendable {
       publicKey.rawRepresentation == body.publicKey, SealedBox.canSeal(to: publicKey)
     else { throw .invalidPublicKey }
     return VerifiedPrekey(
-      node: node, prekeyID: header.uniqueID, issuedAt: header.issuedAt, expiresAt: header.expiresAt,
-      encoded: encoded, rosterContentHash: checked.rosterContentHash,
+      node: node, header: header, encoded: encoded, rosterContentHash: checked.rosterContentHash,
       acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey,
       recipient: SealRecipient(id: node, prekeyID: header.uniqueID, publicKey: publicKey))
   }
