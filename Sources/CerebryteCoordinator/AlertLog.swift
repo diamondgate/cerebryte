@@ -46,6 +46,7 @@ extension QueueAlert {
     case .rosterForkDetected: "roster_fork_detected"
     case .rosterStale: "roster_stale"
     case .nodeWithoutPrekey: "node_without_prekey"
+    case .jobWithoutRecipient: "job_without_recipient"
     }
   }
 
@@ -73,6 +74,8 @@ extension QueueAlert {
       ["age_seconds": "\(age.map(String.init) ?? "none")", "bound_seconds": "\(bound)"]
     case .nodeWithoutPrekey(let node, let missing):
       ["node_id": "\(node)", "missing_seconds": "\(missing)"]
+    case .jobWithoutRecipient(let jobID):
+      ["job_id": "\(jobID)"]
     }
   }
 }

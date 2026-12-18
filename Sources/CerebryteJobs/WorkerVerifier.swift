@@ -17,6 +17,8 @@ public enum WorkerRefusal: Error, Equatable, Sendable {
   case body(StrictJSONBodyError)
   /// The body decoded but breaks a rule of the job objects.
   case invalidBody(JobBodyError)
+  /// The payload is not a box this node opens; the reason is the box's.
+  case sealedPayload(PayloadSealRejection)
   case invalidPayload(InvalidPayload)
   /// This node's own `node.jobs.run` does not cover the job; the reason is the evaluator's, the detail the
   /// permission.
@@ -39,6 +41,7 @@ public enum WorkerRefusal: Error, Equatable, Sendable {
     case .wrongIdentityKind: "wrong_identity_kind"
     case .body(let error): error.rawValue
     case .invalidBody(let error): error.reason
+    case .sealedPayload(let rejection): rejection.reason
     case .invalidPayload(let error): error.reason
     case .nodeNotPermitted(let denial), .submitterNotPermitted(let denial): denial.rawValue
     case .labelsNotMatched: "labels_not_matched"
@@ -174,9 +177,12 @@ public struct WorkerVerifier: Sendable {
   /// Every check of an offered attempt, in order, recording nothing. Commit the result through this same verifier,
   /// while its roster is still the one held.
   ///
-  /// - Parameter history: what this worker recorded of the job, from its own state.
+  /// - Parameters:
+  ///   - history: what this worker recorded of the job, from its own state.
+  ///   - privateKey: the private prekey this node holds for a prekey id, or nil.
   public func admit(
-    jobID: String, attempt: Int64, spec encoded: Data, history: JobHistory
+    jobID: String, attempt: Int64, spec encoded: Data, history: JobHistory,
+    privateKey: (UUID) -> PrekeyPrivateKey?
   ) throws(WorkerRefusal) -> AdmittedJob {
     // 0. The offer names this spec.
     let contentHash: Data
@@ -216,9 +222,18 @@ public struct WorkerVerifier: Sendable {
     } catch {
       throw .invalidBody(error)
     }
+    // The payload is opened here, after the schedule and before its own rules; its plaintext is never stored.
+    let plaintext: Data
+    do {
+      plaintext = try body.openedPayload(
+        of: object.header, as: node, minimumSuite: SignatureSuite(rawValue: roster.document.minimumSuite),
+        privateKey: privateKey)
+    } catch {
+      throw .sealedPayload(error)
+    }
     let payload: ValidPayload
     do {
-      payload = try body.decodedPayload()
+      payload = try ValidPayload(decoding: plaintext)
     } catch {
       throw .invalidPayload(error)
     }

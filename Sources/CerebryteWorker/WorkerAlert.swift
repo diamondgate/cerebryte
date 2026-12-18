@@ -38,6 +38,10 @@ public enum WorkerAlert: Equatable, Sendable {
   /// The coordinator has held no valid prekey of this node for `unpublishedSeconds`, at least 15 minutes: no new
   /// job can be sealed to the node. Raised once per episode, unless the roster takes the node out of service.
   case prekeyUnpublished(unpublishedSeconds: Int64)
+  /// An offered job's sealed payload names this node, and the node holds the prekey it names, but it does not open
+  /// under the spec's binding: corruption or tampering, since an honest submitter never seals such a box. Raised
+  /// every time.
+  case payloadUnsealFailed(jobID: String, attempt: Int64)
 }
 
 /// Where the worker took a roster or checkpoint from.

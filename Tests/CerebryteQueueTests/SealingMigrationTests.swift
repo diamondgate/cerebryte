@@ -27,6 +27,26 @@ private func objects(of database: Database) throws -> [String] {
   }
 }
 
+/// Queues `spec` as a release before payload sealing did, which recorded no recipients: the job and its first event.
+/// Answers the job id.
+func queueAsBeforeSealing(_ spec: Data, in database: Database, at now: Int64) throws -> String {
+  let object = try SignedObject(parsing: spec)
+  let header = object.header
+  guard case .rosterKey(let submitter) = header.signer else { throw HarnessError.notCreated }
+  let job = JobRow(
+    id: object.contentHash, submitter: submitter,
+    uniqueID: withUnsafeBytes(of: header.uniqueID.uuid) { Data($0) },
+    spec: spec, schedule: try StrictJSONBody.decode(JobSpecBody.self, from: object.body).validated(),
+    issuedAt: header.issuedAt, expiresAt: header.expiresAt, submittedAt: now, notBefore: now, state: .queued,
+    stateReason: .submittedUnderDevelopmentKey, infrastructureRetries: 0, cancelObject: nil, rosterVersion: 1)
+  try database.withConnection { connection in
+    try connection.insertJob(job)
+    try connection.appendEvent(
+      job: job.id, at: now, from: nil, to: .queued, attempt: nil, node: nil, reason: job.stateReason)
+  }
+  return job.id.lowercaseHex
+}
+
 private let addedBySealing = [
   "index job_recipients_by_node", "index sqlite_autoindex_node_prekeys_1", "table job_recipients",
   "table node_prekeys", "trigger job_recipients_no_update", "queue 4",
@@ -44,10 +64,8 @@ private let addedBySealing = [
     #expect(try store.adopt(fleet.roster.encoded, onto: nil).adopted)
     let queue = JobQueue(
       database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
-    guard case .created(let job) = try await queue.submit(try fleet.jobSpec()) else {
-      throw HarnessError.notCreated
-    }
-    queued = job
+    let jobID = try queueAsBeforeSealing(try fleet.jobSpec(), in: database, at: Fleet.start)
+    queued = try await queue.job(jobID, for: Fleet.laptop)
   }
   let before = try objects(of: StateDatabase.open(fourthRelease, in: directory.path, at: Fleet.start + 5))
   let after: [String]
@@ -96,21 +114,24 @@ private let addedBySealing = [
   #expect(addedBySealing.allSatisfy(retried.contains))
 }
 
-/// A recipient row names its job's prekey by its 16-byte id and is never changed.
+/// A job's recipients are stored with it, as its box names them, each prekey by its 16-byte id, and are never
+/// changed.
 @Test(.timeLimit(.minutes(1))) func recipientsAreKeptAsTheJobWasSubmitted() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
+  let expected = try Fleet.workers.sorted().map {
+    JobRecipient(node: $0, prekeyID: try harness.fleet.standingPrekey(for: $0).prekeyID)
+  }
+  let jobID = try #require(Data(lowercaseHex: job.jobID, count: 32))
+  #expect(try harness.database.withConnection { try $0.recipients(of: jobID) } == expected)
   try harness.database.withConnection { connection in
-    try connection.run(
-      "INSERT INTO job_recipients (job_id, node_id, prekey_id) SELECT job_id, 'mac-1', zeroblob(16) FROM jobs"
-    )
-    #expect(throws: (any Error).self) { try connection.run("UPDATE job_recipients SET node_id = 'mac-2'") }
+    #expect(throws: (any Error).self) { try connection.run("UPDATE job_recipients SET node_id = 'mac-9'") }
     #expect(throws: (any Error).self) {
       try connection.run(
-        "INSERT INTO job_recipients (job_id, node_id, prekey_id) SELECT job_id, 'mac-2', zeroblob(15) FROM jobs"
+        "INSERT INTO job_recipients (job_id, node_id, prekey_id) SELECT job_id, 'mac-9', zeroblob(15) FROM jobs"
       )
     }
   }
-  #expect(try harness.scalar("SELECT count(*) FROM job_recipients") == 1)
+  #expect(try harness.scalar("SELECT count(*) FROM job_recipients") == 3)
   #expect(try await harness.job(job.jobID).jobID == job.jobID)
 }

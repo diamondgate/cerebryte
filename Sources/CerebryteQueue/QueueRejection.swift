@@ -68,6 +68,8 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case checkpoint(RosterCheckpointRejection)
   /// A published prekey was refused for a prekey's own rules; the prekey reason is used as is.
   case prekey(PrekeyRejection)
+  /// A job spec's payload is not a sealed box whose header the coordinator can read; the reason is the box's.
+  case sealedPayload(PayloadSealRejection)
 
   public var reason: String {
     switch self {
@@ -103,6 +105,7 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .rosterOutOfOrder: RosterRejection.notBasedOnCurrentRoster.reason
     case .checkpoint(let rejection): rejection.reason
     case .prekey(let rejection): rejection.reason
+    case .sealedPayload(let rejection): rejection.reason
     }
   }
 

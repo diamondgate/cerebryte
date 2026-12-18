@@ -31,6 +31,10 @@ public actor JobQueue {
   let notices: @Sendable (QueueNotice) -> Void
   /// Alive nodes that may run jobs and hold no valid prekey: since when, for `node_without_prekey`.
   var prekeyMissing: [String: PrekeyAbsence] = [:]
+  /// Queued jobs none of whose recipients could be offered them, as of the last check: `queue_jobs_without_recipient`.
+  var jobsWithoutRecipient: Set<Data> = []
+  /// Jobs `job_without_recipient` was raised for, each once, kept until the job ends.
+  var jobsWithoutRecipientRaised: Set<Data> = []
   private let rejectionCounts = Mutex<[RosterRejectionLabels: Int]>([:])
   private let rosterChangedCounts = Mutex<[ObjectType?: Int]>([:])
   /// Prekey publications and directory requests by their result (`held`, `answered` or the refusal reason),
@@ -92,15 +96,22 @@ public actor JobQueue {
     } catch {
       throw QueueRejection(error)
     }
+    // The coordinator reads the box's header only, for its recipients; it holds no key that opens it.
+    let box: SealedBox
+    do {
+      box = try request.body.sealedPayload()
+    } catch {
+      throw .sealedPayload(error)
+    }
     // Agents may only lower their priority below the class default (docs/scheduling.md).
     if request.signer.kind == .agent, ![.batch, .background].contains(schedule.band) {
       throw .bandNotAllowed
     }
-    return try await submit(request, schedule: schedule)
+    return try await submit(request, schedule: schedule, recipients: box.recipients.map(JobRecipient.init))
   }
 
   func submit(
-    _ request: CheckedRequest<JobSpecBody>, schedule: ValidSchedule
+    _ request: CheckedRequest<JobSpecBody>, schedule: ValidSchedule, recipients: [JobRecipient]
   ) throws(QueueRejection) -> SubmitOutcome {
     try requireCheckedUnderCurrentRoster(request)
     try refreshPolicy()
@@ -131,11 +142,13 @@ public actor JobQueue {
         stateReason: verified.acceptedUnderDevelopmentKey ? .submittedUnderDevelopmentKey : .submitted,
         infrastructureRetries: 0, cancelObject: nil, rosterVersion: request.trust.roster.rosterVersion)
       try connection.insertJob(job)
+      try connection.insertRecipients(recipients, of: job.id)
       try connection.appendEvent(
         job: job.id, at: now, from: nil, to: .queued, attempt: nil, node: nil, reason: job.stateReason)
       return .created(try record(job, in: connection))
     }
     guard let outcome else { return try existingJob(request) }
+    if case .created = outcome { try raiseJobsWithoutRecipient(under: request.trust.roster, at: now) }
     wakeWaiters()
     return outcome
   }
@@ -1129,6 +1142,7 @@ public actor JobQueue {
     if let roster = gate.roster.current?.roster {
       try dropPrekeys(under: roster, at: now)
       try raiseNodesWithoutPrekey(under: roster, at: now)
+      try raiseJobsWithoutRecipient(under: roster, at: now)
     }
     let requeued = try write { connection in
       try connection.pruneDevelopmentKeyAcceptances()
@@ -1514,7 +1528,7 @@ public actor JobQueue {
   }
 
   /// Running a job on a node: its class, and where it lands, which is the node's roster labels.
-  private static func runAttributes(of job: JobRow, labels: Set<String>) -> RequestAttributes {
+  static func runAttributes(of job: JobRow, labels: Set<String>) -> RequestAttributes {
     RequestAttributes(jobClass: job.schedule.jobClass, nodeLabels: labels)
   }
 

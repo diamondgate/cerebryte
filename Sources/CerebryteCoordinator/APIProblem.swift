@@ -39,7 +39,8 @@ enum APIProblem: Error {
     case .queue(.roster(let rejection)): Self.status(of: rejection)
     case .queue(.checkpoint(let rejection)): Self.status(of: rejection)
     case .queue(.prekey(let rejection)): Self.status(of: rejection)
-    case .queue(.body), .queue(.invalidBody), .queue(.pathBodyMismatch), .queue(.bandNotAllowed),
+    case .queue(.body), .queue(.invalidBody), .queue(.sealedPayload), .queue(.pathBodyMismatch),
+      .queue(.bandNotAllowed),
       .queue(.invalidQuery), .queue(.settingNotTunable), .queue(.tuningOutOfBounds), .queue(.invalidTuning),
       .bodyUnreadable:
       400

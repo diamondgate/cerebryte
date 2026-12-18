@@ -428,7 +428,8 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
     Fleet.scope("jobs.submit", of: "operator-submit", to: GrantScope(jobClasses: ["build"]), in: &document)
   }
   expectRefusal(.nodeNotPermitted(.outOfScope)) { try fleet.worker(roster).admit(try fleet.spec()) }
-  expectRefusal(.nodeNotPermitted(.unknownSubject)) {
+  // A node outside the roster is never sealed to, so its check stops at the payload.
+  expectRefusal(.sealedPayload(.box(.notARecipient))) {
     try fleet.worker(roster, node: "stranger").admit(try fleet.spec())
   }
 }

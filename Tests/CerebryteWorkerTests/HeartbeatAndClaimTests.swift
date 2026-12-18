@@ -234,9 +234,8 @@ struct EngineSetup {
   /// Holds the worker's prekey files.
   let stateDirectory: TemporaryDirectory
   let prekeyFiles: PrekeyFiles
-  /// The prekey the worker starts with, which the coordinator holds unless a test says otherwise: issued at the
-  /// fleet's start under the genesis roster, from the key ``Fleet/prekeyKey(for:)`` shares with submitters. One the
-  /// worker never held when it starts with none.
+  /// The prekey the worker starts with, which the coordinator holds unless a test says otherwise: the node's
+  /// standing prekey, which job specs are sealed to. One the worker never held when it starts with none.
   let prekeyID: UUID
 
   init(
@@ -258,7 +257,9 @@ struct EngineSetup {
       prekeyID = UUID()
     } else {
       prekeyID = try prekeyFiles.store(
-        key: try Fleet.prekeyKey(for: Fleet.mac), object: try self.fleet.publishedPrekey(), nodeID: Fleet.mac
+        key: try Fleet.prekeyKey(for: Fleet.mac),
+        object: try self.fleet.standingPrekey(for: Fleet.mac).encoded,
+        nodeID: Fleet.mac
       ).id
     }
   }

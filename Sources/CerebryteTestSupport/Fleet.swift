@@ -212,13 +212,16 @@ public struct Fleet: Sendable {
     jobClass: "build", resources: ResourceRequest(memoryBytes: 1 << 30), retrySafety: .idempotent,
     maxRuntimeSeconds: 600)
 
+  /// A job spec whose payload is sealed to the standing prekeys of `recipients`.
   public func jobSpec(
     by signer: String = Fleet.laptop, schedule: Schedule = Fleet.defaultSchedule,
-    payload: Data = Data("echo hello".utf8), lifetime: Int64 = 3600,
+    payload: Data = Data("echo hello".utf8), sealedTo recipients: [String] = Fleet.workers,
+    lifetime: Int64 = 3600,
     uniqueID: UUID = SignedObjectHeader.newUniqueID()
   ) throws -> Data {
-    try sign(
-      .jobSpec, body: encode(JobSpecBody(schedule: schedule, payload: payload)), by: signer,
+    let sealed = try sealed(payload, to: recipients, by: signer, uniqueID: uniqueID)
+    return try sign(
+      .jobSpec, body: encode(JobSpecBody(schedule: schedule, payload: sealed)), by: signer,
       lifetime: lifetime,
       uniqueID: uniqueID)
   }

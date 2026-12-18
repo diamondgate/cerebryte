@@ -35,7 +35,14 @@ public struct CoordinatorAPI: APIProtocol {
       let object = try await collect(input.body, upTo: Self.jobSpecBodyLimit)
       let outcome = try await loggingRosterChange(of: Operations.submitJob.id, objectType: .jobSpec) {
         () async throws(APIProblem) in
-        try await queued { try await queue.submit(object) }
+        do throws(APIProblem) {
+          return try await queued { try await queue.submit(object) }
+        } catch {
+          if case .queue(.sealedPayload(let rejection)) = error {
+            logger.info("submission_refused", metadata: ["reason": "\(rejection.reason)"])
+          }
+          throw error
+        }
       }
       switch outcome {
       case .created(let job): return .created(.init(body: .json(try Components.Schemas.Job(job))))

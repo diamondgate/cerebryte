@@ -146,6 +146,7 @@ extension WorkerAlert {
     case .attemptsFencedRepeatedly: "attempts_fenced_repeatedly"
     case .clockSkewSuspected: "clock_skew_suspected"
     case .prekeyUnpublished: "prekey_unpublished"
+    case .payloadUnsealFailed: "payload_unseal_failed"
     }
   }
 
@@ -175,6 +176,8 @@ extension WorkerAlert {
       ["reason": "\(reason)"]
     case .prekeyUnpublished(let unpublished):
       ["unpublished_seconds": "\(unpublished)"]
+    case .payloadUnsealFailed(let jobID, let attempt):
+      ["job_id": "\(jobID)", "attempt": "\(attempt)"]
     }
   }
 }

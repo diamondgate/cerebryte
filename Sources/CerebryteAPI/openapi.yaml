@@ -93,7 +93,11 @@ paths:
         signer and unique id with different content is refused with 409
         `conflicting_resubmission`. A submission checked under a roster replaced
         before it was applied is refused unrecorded with 409 `roster_changed`;
-        send it again.
+        send it again. The payload must be a sealed box (docs/spec/sealed-box.md):
+        one that is not is refused with 400 `payload_not_sealed`, and one whose
+        header does not parse with 400 `invalid_sealed_payload` (or
+        `unknown_suite`). The coordinator reads only the box's recipient list,
+        and keeps it with the job.
       x-cerebryte-authz:
         permission: jobs.submit
         scopes: [job_classes, tiers, node_labels, repos]

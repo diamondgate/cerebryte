@@ -221,10 +221,8 @@ private func schema(of database: Database) throws -> [String] {
     let database = try StateDatabase.open(thirdRelease, in: directory.path, at: Fleet.start)
     let queue = JobQueue(
       database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
-    guard case .created(let job) = try await queue.submit(try fleet.jobSpec()) else {
-      throw HarnessError.notCreated
-    }
-    queued = job
+    let jobID = try queueAsBeforeSealing(try fleet.jobSpec(), in: database, at: Fleet.start)
+    queued = try await queue.job(jobID, for: Fleet.laptop)
   }
   let before = try schema(of: StateDatabase.open(thirdRelease, in: directory.path, at: Fleet.start + 5))
   let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)

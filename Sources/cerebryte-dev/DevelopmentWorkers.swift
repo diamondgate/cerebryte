@@ -116,7 +116,7 @@ extension DevelopmentFleet {
       throw DevelopmentFleetError.invalidJob(error.detail ?? error.reason)
     }
     do {
-      _ = try body.decodedPayload()
+      _ = try ValidPayload(decoding: payload)
     } catch {
       throw DevelopmentFleetError.invalidJob(error.detail)
     }

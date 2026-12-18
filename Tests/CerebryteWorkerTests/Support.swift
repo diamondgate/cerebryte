@@ -144,16 +144,19 @@ extension Fleet {
   func diagnosticSpec(
     runSeconds: Int64 = 5, exitCode: Int64 = 0, memoryBytes: Int64 = 1 << 30,
     retrySafety: RetrySafety = .idempotent, maxRuntimeSeconds: Int64 = 60, task: JobTask? = nil,
-    jobClass: String = DiagnosticTask.jobClass, lifetime: Int64 = 3600, rosterVersion: UInt64 = 1
+    jobClass: String = DiagnosticTask.jobClass, lifetime: Int64 = 3600, rosterVersion: UInt64 = 1,
+    sealedTo recipients: [String] = Fleet.workers
   ) throws -> Data {
     let schedule = Schedule(
       jobClass: jobClass, resources: ResourceRequest(memoryBytes: memoryBytes), retrySafety: retrySafety,
       maxRuntimeSeconds: maxRuntimeSeconds)
     let payload = JobPayload(
       task: task ?? .diagnostic(DiagnosticTask(runSeconds: runSeconds, exitCode: exitCode)))
+    let uniqueID = SignedObjectHeader.newUniqueID()
+    let sealed = try sealed(try encode(payload), to: recipients, by: Fleet.laptop, uniqueID: uniqueID)
     return try sign(
-      .jobSpec, body: encode(JobSpecBody(schedule: schedule, payload: try encode(payload))), by: Fleet.laptop,
-      lifetime: lifetime, rosterVersion: rosterVersion)
+      .jobSpec, body: encode(JobSpecBody(schedule: schedule, payload: sealed)), by: Fleet.laptop,
+      lifetime: lifetime, uniqueID: uniqueID, rosterVersion: rosterVersion)
   }
 
   /// An offer of `spec` as `attempt`, under its own job id unless told otherwise.

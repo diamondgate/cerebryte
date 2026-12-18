@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteTestSupport
@@ -139,4 +140,38 @@ private struct DirectoryBody: Decodable {
 private struct ProblemWithRosters: Decodable {
   let reason: String
   let rosters: [String]?
+}
+
+/// A payload that is not a sealed box, or whose box header does not parse, is refused at submit with 400 and logged;
+/// a sealed one is queued.
+@Test(.timeLimit(.minutes(1))) func anUnsealedPayloadIsRefusedAtSubmit() async throws {
+  let coordinator = try Coordinator()
+  let fleet = coordinator.fleet
+  let log = CapturedLog()
+  let uniqueID = SignedObjectHeader.newUniqueID()
+  let box = try fleet.sealed(Data("echo hello".utf8), to: [Fleet.mac], by: Fleet.laptop, uniqueID: uniqueID)
+  let malformed = try fleet.sign(
+    .jobSpec, body: try fleet.encode(JobSpecBody(schedule: Fleet.defaultSchedule, payload: box + Data([0]))),
+    by: Fleet.laptop, lifetime: 3600)
+  try await coordinator.application(log: log).test(.router) { client in
+    let cleartext = try await client.post("/jobs", try fleet.cleartextJobSpec())
+    #expect(cleartext.status == .badRequest)
+    #expect(cleartext.problem?.reason == "payload_not_sealed")
+    let invalid = try await client.post("/jobs", malformed)
+    #expect(invalid.status == .badRequest)
+    #expect(invalid.problem?.reason == "invalid_sealed_payload")
+    #expect(try await client.post("/jobs", try fleet.jobSpec()).status == .created)
+  }
+  #expect(
+    log.all.filter { $0.1 == "submission_refused" }.map { "\($0.2["reason"] ?? "")" } == [
+      "payload_not_sealed", "invalid_sealed_payload",
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func aJobWithoutRecipientIsLogged() throws {
+  let log = CapturedLog()
+  CoordinatorServer.alertLogger(Logger(label: "test") { _ in log })(.jobWithoutRecipient(jobID: "ab"))
+  #expect(log.all.map(\.1) == ["job_without_recipient"])
+  #expect(log.all[0].0 == .warning)
+  #expect(log.all[0].2["job_id"] == "ab")
 }

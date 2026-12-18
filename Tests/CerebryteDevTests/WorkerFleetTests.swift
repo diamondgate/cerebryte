@@ -98,9 +98,11 @@ private struct WorkerFleet {
   #expect(document.roles.filter(\.builtin).map(\.name).sorted() == ["operator-submit", "worker"])
 }
 
-/// A job signed by the development submitter is admitted by the new node under the new roster, and the
-/// submitter's cancel of it verifies; jobs of any other class are outside its grant.
-@Test(.timeLimit(.minutes(1))) func theDevelopmentSubmittersJobsAndCancelsVerifyAtTheWorker() throws {
+/// A job signed by the development submitter passes the new node's checks up to its payload, which is not sealed,
+/// so the node refuses it as it refuses cleartext from any fleet; the submitter's cancel of it verifies.
+@Test(.timeLimit(.minutes(1))) func theDevelopmentSubmittersCleartextJobsAreRefusedAndItsCancelsVerify()
+  throws
+{
   let fleet = try WorkerFleet()
   _ = try fleet.addNode()
   _ = try fleet.sign(version: 2)
@@ -113,12 +115,10 @@ private struct WorkerFleet {
   let verifier = WorkerVerifier(
     roster: roster, highestEpochSeen: 1, node: Fleet.mac, clock: fleet.clock,
     replayStore: InMemoryReplayStore())
-  let admitted = try verifier.admit(jobID: job.jobID, attempt: 1, spec: job.signed, history: .none)
-  #expect(admitted.submitter == DevelopmentFleet.submitterID)
-  #expect(admitted.schedule.jobClass == DiagnosticTask.jobClass)
-  #expect(admitted.schedule.retrySafety == .sideEffects)
-  #expect(admitted.schedule.maxRuntimeSeconds == 30)
-  #expect(admitted.payload.task == .diagnostic(DiagnosticTask(runSeconds: 7, exitCode: 3)))
+  #expect(throws: WorkerRefusal.sealedPayload(.notSealed)) {
+    try verifier.admit(
+      jobID: job.jobID, attempt: 1, spec: job.signed, history: .none, privateKey: { _ in nil })
+  }
   let header = try SignedObject(parsing: job.signed).header
   #expect(header.rosterVersion == 2)
   #expect(header.expiresAt - header.issuedAt == 3600)

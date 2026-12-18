@@ -42,11 +42,14 @@ extension WorkerEngine {
         return
       }
       let ending: RunEnding
-      if let task = Self.task(of: attempt.spec) {
+      switch task(of: attempt.spec) {
+      case .success(let task):
         ending = await Self.run(
           task, executor: environment.executor, clock: environment.clock, limit: attempt.maxRuntimeSeconds)
-      } else {
-        ending = .failed
+      case .failure(let refusal):
+        // Admitted, so it opened then: the prekey or the roster changed since, or the store did.
+        try finish(reference, .infrastructureFailure, exitCode: nil, reason: refusal.reason)
+        return
       }
       switch ending {
       case .exited(let code):
@@ -71,12 +74,29 @@ extension WorkerEngine {
     }
   }
 
-  /// The task a stored, verified spec carries; nil if it no longer decodes.
-  private static func task(of spec: Data) -> JobTask? {
-    guard let object = try? SignedObject(parsing: spec),
-      let body = try? StrictJSONBody.decode(JobSpecBody.self, from: object.body)
-    else { return nil }
-    return try? body.decodedPayload().task
+  /// The task a stored, verified spec carries, its payload opened again: the plaintext is never stored.
+  private func task(of spec: Data) -> Result<JobTask, WorkerRefusal> {
+    let body: JobSpecBody
+    let object: SignedObject
+    do {
+      object = try SignedObject(parsing: spec)
+      body = try StrictJSONBody.decode(JobSpecBody.self, from: object.body)
+    } catch {
+      return .failure(.invalidPayload(InvalidPayload(detail: "the stored spec no longer decodes")))
+    }
+    let minimumSuite = SignatureSuite(rawValue: heldRoster?.head.document.minimumSuite ?? 0)
+    do throws(PayloadSealRejection) {
+      let plaintext = try body.openedPayload(
+        of: object.header, as: environment.identity.nodeID, minimumSuite: minimumSuite,
+        privateKey: prekeyKey)
+      do throws(InvalidPayload) {
+        return .success(try ValidPayload(decoding: plaintext).task)
+      } catch {
+        return .failure(.invalidPayload(error))
+      }
+    } catch {
+      return .failure(.sealedPayload(error))
+    }
   }
 
   /// Runs `task` until it ends or `limit` seconds pass on the worker's monotonic clock, whichever is first.

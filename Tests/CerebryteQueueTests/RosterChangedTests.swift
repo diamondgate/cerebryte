@@ -73,7 +73,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   let before = try harness.requestRows()
   try harness.landNextRoster()
   await expectRejection(.rosterChanged(checked: 1, current: 2)) {
-    try await harness.queue.submit(request, schedule: try request.body.validated())
+    try await harness.queue.submit(request, schedule: try request.body.validated(), recipients: [])
   }
   #expect(try harness.requestRows() == before)
   let job = try await harness.submit(spec)
@@ -83,7 +83,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   let rows = try harness.requestRows()
   try harness.landNextRoster()
   await expectRejection(.rosterChanged(checked: 2, current: 3)) {
-    try await harness.queue.submit(repeated, schedule: try repeated.body.validated())
+    try await harness.queue.submit(repeated, schedule: try repeated.body.validated(), recipients: [])
   }
   #expect(try harness.requestRows() == rows)
   #expect(harness.queue.rosterChangedRefusals == [.jobSpec: 2])
@@ -251,7 +251,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   let request = try submission(spec, in: harness)
   try harness.landNextRoster { $0.update(Fleet.laptop) { $0.status = .suspended } }
   await expectRejection(.rosterChanged(checked: 1, current: 2)) {
-    try await harness.queue.submit(request, schedule: try request.body.validated())
+    try await harness.queue.submit(request, schedule: try request.body.validated(), recipients: [])
   }
   await expectRejection(.object(.signerNotActive)) { try await harness.queue.submit(spec) }
   #expect(try harness.scalar("SELECT count(*) FROM jobs") == 0)

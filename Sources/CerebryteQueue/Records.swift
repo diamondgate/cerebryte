@@ -133,6 +133,10 @@ public enum QueueAlert: Equatable, Sendable {
   /// An alive node that may run jobs has held no valid prekey for `missingSeconds`, at least two heartbeat
   /// intervals: no job can be sealed to it. Raised once until it holds one again.
   case nodeWithoutPrekey(node: String, missingSeconds: Int64)
+  /// A queued job none of whose recipients could be offered it under the current roster: each is inactive, not in
+  /// the roster, without the grant or the labels, too small, or excluded from the job. It waits, since a roster can
+  /// change, until its spec expires. Raised once per job; `jobID` is lowercase hex.
+  case jobWithoutRecipient(jobID: String)
 }
 
 /// The coordinator's current roster and how current it is.

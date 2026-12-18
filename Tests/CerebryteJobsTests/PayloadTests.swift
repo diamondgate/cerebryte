@@ -2,21 +2,13 @@ import CerebryteJobs
 import Foundation
 import Testing
 
-// The job payload, v1 (docs/spec/job-spec.md, "Payload"). Only the worker reads it, so every refusal here is
-// `invalid_payload` with a detail, never a submit error.
+// The job payload, v1 (docs/spec/job-spec.md, "Payload"), as opened from its box. Only the worker reads it, so
+// every refusal here is `invalid_payload` with a detail, never a submit error.
 
 private let diagnostic = #"{"kind": "diagnostic", "run_seconds": 5, "exit_code": 0}"#
 
-private func spec(payload: Data) -> JobSpecBody {
-  JobSpecBody(
-    schedule: Schedule(
-      jobClass: "cerebryte.diagnostic", resources: ResourceRequest(memoryBytes: 1), retrySafety: .idempotent,
-      maxRuntimeSeconds: 60),
-    payload: payload)
-}
-
 private func payload(_ json: String) throws(InvalidPayload) -> ValidPayload {
-  try spec(payload: Data(json.utf8)).decodedPayload()
+  try ValidPayload(decoding: Data(json.utf8))
 }
 
 private func refusal(_ json: String) -> String? {
@@ -164,13 +156,7 @@ func invalidPayloadsAreRefused(json: String, detail: String) {
 
 @Test(.timeLimit(.minutes(1))) func aPayloadWithAByteOrderMarkIsRefused() {
   let bytes = Data([0xEF, 0xBB, 0xBF]) + Data(#"{"task": \#(diagnostic)}"#.utf8)
-  #expect(throws: InvalidPayload(detail: "malformed_body")) { try spec(payload: bytes).decodedPayload() }
-}
-
-@Test(.timeLimit(.minutes(1))) func aPayloadThatIsNotBase64IsInvalid() {
-  var body = spec(payload: Data())
-  body.payload = "not base64!"
-  #expect(throws: InvalidPayload(detail: "payload is not base64")) { try body.decodedPayload() }
+  #expect(throws: InvalidPayload(detail: "malformed_body")) { try ValidPayload(decoding: bytes) }
 }
 
 @Test(.timeLimit(.minutes(1))) func everyRefusalIsInvalidPayload() {

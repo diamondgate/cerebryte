@@ -191,7 +191,7 @@ enum SealedPayload {
   static func prekeyID(in spec: Data, for node: String) -> UUID? {
     guard let object = try? SignedObject(parsing: spec),
       let body = try? StrictJSONBody.decode(JobSpecBody.self, from: object.body),
-      let payload = Data(base64Encoded: body.payload), let box = try? SealedBox(parsing: payload)
+      let box = try? body.sealedPayload()
     else { return nil }
     return box.recipients.first { $0.id == node }?.prekeyID
   }

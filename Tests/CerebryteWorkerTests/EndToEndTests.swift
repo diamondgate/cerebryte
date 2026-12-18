@@ -207,6 +207,13 @@ private final class EndToEnd {
   func send(
     _ method: String, _ path: String, _ object: Data? = nil, timeout: TimeInterval = 60
   ) async throws -> Int {
+    try await exchange(method, path, object, timeout: timeout).status
+  }
+
+  /// Sends one signed object, or none, and answers the status and the body.
+  func exchange(
+    _ method: String, _ path: String, _ object: Data? = nil, timeout: TimeInterval = 60
+  ) async throws -> (status: Int, body: Data) {
     var request = URLRequest(url: address.url.appending(path: path))
     request.httpMethod = method
     request.timeoutInterval = timeout
@@ -214,8 +221,42 @@ private final class EndToEnd {
       request.setValue("application/vnd.cerebryte.signed-object", forHTTPHeaderField: "Content-Type")
       request.httpBody = object
     }
-    let (_, response) = try await URLSession.shared.data(for: request)
-    return try #require(response as? HTTPURLResponse).statusCode
+    let (body, response) = try await URLSession.shared.data(for: request)
+    return (try #require(response as? HTTPURLResponse).statusCode, body)
+  }
+
+  /// The prekeys a submitter reads from the directory, each checked against the current roster.
+  func directory(by submitter: String) async throws -> DirectoryPrekeys {
+    struct Reply: Decodable {
+      let prekeys: [Data]
+    }
+    let request = try fleet.directoryRequest(by: submitter, rosterVersion: rosterVersion)
+    let (status, body) = try await exchange("POST", "/directory", request)
+    #expect(status == 200)
+    let roster = rosters[rosters.count - 1]
+    return DirectoryPrekeys(
+      try JSONDecoder().decode(Reply.self, from: body).prekeys, under: roster,
+      highestEpochSeen: roster.document.epoch, clock: fleet.clock)
+  }
+
+  /// `payload` sealed, as a submitter seals it, to the recipients of `schedule` under the current roster, from the
+  /// directory once it holds the worker's prekey.
+  func seal(
+    _ payload: Data, for schedule: Schedule, by submitter: String, uniqueID: UUID
+  ) async throws -> Data {
+    let roster = rosters[rosters.count - 1]
+    var prekeys: [VerifiedPrekey] = []
+    try await until {
+      prekeys = try await directory(by: submitter).prekeys
+      return prekeys.contains { $0.node == Fleet.mac }
+    }
+    let selection = RecipientSelection(
+      for: try JobSpecBody(schedule: schedule, payload: Data()).validated(), in: roster, prekeys: prekeys,
+      at: fleet.clock.unixSeconds)
+    return try SealedBox.seal(
+      payload, to: selection.recipients,
+      binding: JobPayloadSeal.binding(
+        fleetID: Fleet.fleetID, signer: .rosterKey(submitter), uniqueID: uniqueID))
   }
 
   func publish(_ roster: VerifiedRoster) async throws {
@@ -237,16 +278,17 @@ private final class EndToEnd {
     runSeconds: Int64, exitCode: Int64 = 0, maxRuntimeSeconds: Int64 = 90_000, tiers: [String]? = nil,
     retrySafety: RetrySafety = .idempotent, by submitter: String = Fleet.laptop, touched: Bool = false
   ) async throws -> String {
+    let schedule = Schedule(
+      jobClass: DiagnosticTask.jobClass, resources: ResourceRequest(memoryBytes: 1 << 30),
+      retrySafety: retrySafety, maxRuntimeSeconds: maxRuntimeSeconds)
+    let payload = try fleet.encode(
+      JobPayload(tiers: tiers, task: .diagnostic(DiagnosticTask(runSeconds: runSeconds, exitCode: exitCode))))
+    let uniqueID = SignedObjectHeader.newUniqueID()
     let body = JobSpecBody(
-      schedule: Schedule(
-        jobClass: DiagnosticTask.jobClass, resources: ResourceRequest(memoryBytes: 1 << 30),
-        retrySafety: retrySafety, maxRuntimeSeconds: maxRuntimeSeconds),
-      payload: try fleet.encode(
-        JobPayload(
-          tiers: tiers, task: .diagnostic(DiagnosticTask(runSeconds: runSeconds, exitCode: exitCode)))))
+      schedule: schedule, payload: try await seal(payload, for: schedule, by: submitter, uniqueID: uniqueID))
     let spec = try fleet.sign(
-      .jobSpec, body: fleet.encode(body), by: submitter, lifetime: 3600, rosterVersion: rosterVersion,
-      presenceKey: touched ? fleet.laptopPresenceKey : nil)
+      .jobSpec, body: fleet.encode(body), by: submitter, lifetime: 3600, uniqueID: uniqueID,
+      rosterVersion: rosterVersion, presenceKey: touched ? fleet.laptopPresenceKey : nil)
     #expect(try await send("POST", "/jobs", spec) == 201)
     return try SignedObject(parsing: spec).contentHash.lowercaseHex
   }
