@@ -91,7 +91,8 @@ import Testing
   let labelled = Set(roster.document.identities.filter { $0.labels.contains("macos") }.map(\.id))
   for node in [Fleet.mac, Fleet.otherMac, Fleet.linux, Fleet.vault, Fleet.laptop, "stranger"] {
     #expect(
-      JobQueue.couldOffer(row, to: node, under: roster, at: now) == labelled.contains(node), "\(node)")
+      (NodeEligibility(node, under: roster, at: now)?.allows(row) ?? false) == labelled.contains(node),
+      "\(node)")
   }
 }
 

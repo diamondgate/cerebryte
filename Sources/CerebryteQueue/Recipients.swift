@@ -26,6 +26,7 @@ extension JobQueue {
     let (without, ended) = try read { connection in
       var without: Set<Data> = []
       var excluded: [String: Set<Data>] = [:]
+      var eligibility: [String: NodeEligibility?] = [:]
       // Every queued job, one waiting out a retry's back-off too.
       for job in try connection.dispatchableJobs(at: .max) where job.expiresAt >= now {
         var placeable = false
@@ -33,7 +34,9 @@ extension JobQueue {
           let excludedJobs =
             try excluded[node] ?? connection.jobsExcluded(for: node, abandonedThreshold: threshold)
           excluded[node] = excludedJobs
-          if !excludedJobs.contains(job.id), Self.couldOffer(job, to: node, under: roster, at: now) {
+          let rule = eligibility[node] ?? NodeEligibility(node, under: roster, at: now)
+          eligibility[node] = rule
+          if !excludedJobs.contains(job.id), rule?.allows(job) == true {
             placeable = true
             break
           }
@@ -49,22 +52,6 @@ extension JobQueue {
     where jobsWithoutRecipientRaised.insert(job).inserted {
       alerts(.jobWithoutRecipient(jobID: job.lowercaseHex))
     }
-  }
-
-  /// Whether placement could ever offer `job` to `node` under `roster`, whatever the node reports: an active node
-  /// whose roster caps can hold the job, whose roster labels include the job's, and whose `node.jobs.run` covers it.
-  static func couldOffer(_ job: JobRow, to node: String, under roster: VerifiedRoster, at now: Int64) -> Bool
-  {
-    guard isActive(node, in: roster, at: now),
-      let identity = roster.document.identities.first(where: { $0.id == node }), identity.kind == .node,
-      let caps = identity.capacityCaps, let ceiling = Capacity.ceiling(of: caps),
-      job.schedule.resources.fit(in: ceiling.resources)
-    else { return false }
-    let labels = Set(identity.labels)
-    guard Set(job.schedule.nodeLabels).isSubset(of: labels) else { return false }
-    return GrantEvaluator(roster: roster).evaluate(
-      .nodeJobsRun, by: node, attributes: runAttributes(of: job, labels: labels), evidence: .none, at: now)
-      == .allowed
   }
 }
 

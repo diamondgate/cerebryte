@@ -316,15 +316,12 @@ public actor JobQueue {
   }
 
   /// Placement against the roster current now, never the one a waiting claim arrived under: only jobs the
-  /// node's grants let it run, within its capacity as capped by the roster.
+  /// roster lets the node run, within its capacity as capped by the roster.
   private func offer(to node: String, claimID: Data) throws(QueueRejection) -> Offer? {
     let now = self.now
-    guard let roster = gate.roster.current?.roster, Self.isActive(node, in: roster, at: now),
-      let identity = roster.document.identities.first(where: { $0.id == node }),
-      let caps = identity.capacityCaps, let ceiling = Capacity.ceiling(of: caps)
+    guard let roster = gate.roster.current?.roster,
+      let eligibility = NodeEligibility(node, under: roster, at: now)
     else { return nil }
-    let grants = GrantEvaluator(roster: roster)
-    let labels = Set(identity.labels)
     return try write { connection in
       guard let nodeRow = try connection.node(node), nodeRow.liveness == .alive,
         try connection.unstartedOffers(on: node) < policy.unstartedOffersPerNode
@@ -332,10 +329,7 @@ public actor JobQueue {
       var candidates: [JobRow] = []
       for var job in try connection.dispatchableJobs(at: now) where job.expiresAt >= now {
         if Self.isActive(job.submitter, in: roster, at: now) {
-          let run = grants.evaluate(
-            .nodeJobsRun, by: node, attributes: Self.runAttributes(of: job, labels: labels), evidence: .none,
-            at: now)
-          if run == .allowed { candidates.append(job) }
+          if eligibility.allows(job) { candidates.append(job) }
         } else if roster.rosterVersion >= job.rosterVersion {
           // Suspension drops the submitter's queued jobs (docs/permissions.md); a roster older than the one
           // the job was accepted under never does.
@@ -344,9 +338,9 @@ public actor JobQueue {
       }
       let inUse = try connection.resourcesInUse(on: node)
       // What it reports, never more than its roster caps. A cap lowered below what is in use leaves nothing free.
-      let capacity = nodeRow.capacity.limited(to: ceiling)
+      let capacity = nodeRow.capacity.limited(to: eligibility.ceiling)
       let placementNode = PlacementNode(
-        labels: Set(identity.labels),
+        labels: eligibility.labels,
         free: Resources(
           memoryBytes: capacity.memoryBytes - inUse.memoryBytes,
           cpuMillis: capacity.cpuMillis - inUse.cpuMillis,
