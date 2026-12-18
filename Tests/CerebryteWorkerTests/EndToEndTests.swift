@@ -286,6 +286,12 @@ private final class EndToEnd {
     }?.phase
   }
 
+  /// Waits, without moving the worker's clock, for the worker to record the coordinator's answer to its result:
+  /// the coordinator holds the result before its answer reaches the worker, so the job's state comes first.
+  func answerRecorded(_ jobID: String) async throws {
+    try await eventually { try await phase(jobID) == .reported }
+  }
+
   /// Running at the coordinator, and executing at the worker.
   func isRunning(_ jobID: String, attempt: Int64 = 1) async throws -> Bool {
     let state = try await state(jobID)
@@ -375,7 +381,7 @@ private func listening(on port: Int) throws -> Int32 {
     try await pair.until { try await pair.state(job) == .succeeded }
     #expect(try await pair.result(job).outcome == .succeeded)
     #expect(try await pair.result(job).exitCode == 0)
-    #expect(try await pair.phase(job) == .reported)
+    try await pair.answerRecorded(job)
   }
 }
 
@@ -455,7 +461,7 @@ private func listening(on port: Int) throws -> Int32 {
     }
     try await pair.startCoordinator()
     try await pair.until { try await pair.state(job) == .succeeded }
-    #expect(try await pair.phase(job) == .reported)
+    try await pair.answerRecorded(job)
   }
 }
 
