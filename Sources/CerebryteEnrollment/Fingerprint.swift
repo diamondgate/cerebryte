@@ -34,21 +34,23 @@ public struct EnrollmentFingerprint: Equatable, Sendable {
   /// What the operator types at the authority: the last two groups.
   public var typedWords: [String] { Array(words.suffix(Self.typedWordCount)) }
 
-  /// Whether `typed` is the last two groups: exactly their six words, in order, separated by any whitespace, with
-  /// ASCII letters in either case.
+  /// Whether `typed` is the last two groups: exactly their six words, in order, separated by any run of scalars with
+  /// the Unicode White_Space property, with ASCII letters in either case.
   public func matchesTypedWords(_ typed: String) -> Bool {
     Self.matches(typed, typedWords)
   }
 
-  /// Words are compared as UTF-8 bytes: String equality is canonical equivalence, under which the Kelvin sign is
-  /// the letter `K`.
+  /// Split by scalar, since a character is whitespace by its first scalar alone, so a space carrying a combining
+  /// mark would vanish. Comparing UTF-8 bytes is hardening: the words are ASCII, and String equality is canonical
+  /// equivalence, under which the Kelvin sign is the letter `K`.
   static func matches(_ typed: String, _ group: [String]) -> Bool {
-    typed.split(whereSeparator: { $0.isWhitespace }).map(asciiLowercased) == group.map { Array($0.utf8) }
+    typed.unicodeScalars.split(whereSeparator: \.properties.isWhitespace).map(asciiLowercased)
+      == group.map { Array($0.utf8) }
   }
 
   /// Folds only `A`–`Z`: Unicode case mapping would let a character such as the Kelvin sign stand for a letter.
-  private static func asciiLowercased(_ word: Substring) -> [UInt8] {
-    word.utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }
+  private static func asciiLowercased(_ word: Substring.UnicodeScalarView) -> [UInt8] {
+    String(word).utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }
   }
 
   /// The hashed input, in the byte layout of docs/spec/enrollment.md: the authority's keys, then the device's

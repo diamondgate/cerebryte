@@ -154,6 +154,18 @@ import Testing
   }
 }
 
+/// Whitespace is the Unicode White_Space property of each scalar: a character that only starts with a space, such as
+/// a space with a combining accent, is not whitespace, and neither is a zero-width space.
+@Test(.timeLimit(.minutes(1))) func whitespaceIsEachScalarsWhiteSpaceProperty() {
+  let group = ["able", "about", "above"]
+  for separator in ["\u{3000}", "\u{0085}", "\u{2028}", "\u{000B}", "\u{1680}", "\r\n"] {
+    #expect(EnrollmentFingerprint.matches(["able", "about", "above"].joined(separator: separator), group))
+  }
+  for typed in ["able \u{0301}about above", "able\u{200B}about above", "able\u{180E}about above"] {
+    #expect(!EnrollmentFingerprint.matches(typed, group), "\(typed.debugDescription)")
+  }
+}
+
 /// Order counts: the same words in another order are another group.
 @Test(.timeLimit(.minutes(1))) func theTypedWordsAreMatchedInOrder() {
   #expect(EnrollmentFingerprint.matches("able about above", ["able", "about", "above"]))
@@ -169,7 +181,8 @@ import Testing
   #expect(!EnrollmentFingerprint.matches("\u{212A}it kite able", group))
   #expect(!EnrollmentFingerprint.matches("kit kite \u{0430}ble", group))
   #expect(!EnrollmentFingerprint.matches("kit kite a\u{0301}ble", group))
-  // Compared by bytes, not by Unicode canonical equivalence, under which the Kelvin sign is the letter K.
+  // Compared by bytes, as hardening: not by Unicode canonical equivalence, under which the Kelvin sign is the
+  // letter K.
   #expect("\u{212A}" == "K")
   #expect(!EnrollmentFingerprint.matches("\u{212A}", ["K"]))
 }
