@@ -181,7 +181,8 @@ enum ReplayExpectation {
   case notRecorded
   /// Recorded: a repeat.
   case recorded
-  /// Not asked: a stored object re-verified on load, which the store holds or has let lapse.
+  /// Not asked: a stored object re-verified on load, which the store holds or has let lapse, or a prekey, which a
+  /// submitter reads many times.
   case notConsulted
 }
 
@@ -258,7 +259,7 @@ public struct SignedObjectVerifier: Sendable {
   ///   presence signer to be a console itself.
   /// - Parameter replay: ``ReplayExpectation/recorded`` only for
   ///   ``checkRepeat(_:expecting:signers:highestEpochSeen:)``; ``ReplayExpectation/notConsulted`` only with
-  ///   ``TimeRule/stored``.
+  ///   ``TimeRule/stored``, or for a prekey.
   /// - Parameter time: anything but ``TimeRule/atReceipt`` only for rosters and stored objects of this module.
   func check(
     _ encoded: Data, expecting objectType: ObjectType, signers: some SignerDirectory,

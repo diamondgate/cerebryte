@@ -273,6 +273,12 @@ public struct SealedBox: Sendable {
     return header + long(content)
   }
 
+  /// Whether HPKE will encapsulate to `publicKey`. The library applies the KEM's own key checks there, not when
+  /// the key is parsed, so a prekey that fails them would make every box sealed to it fail.
+  static func canSeal(to publicKey: XWingMLKEM768X25519.PublicKey) -> Bool {
+    (try? HPKE.Sender(recipientKey: publicKey, ciphersuite: ciphersuite, info: Data())) != nil
+  }
+
   /// Opens the box as `recipient`, in this order: the suite floor, the opener among the recipients, its prekey
   /// held, the wrap and content under `binding`, then the padding. `privateKey` gives the private prekey held for
   /// a prekey id, or nil.
