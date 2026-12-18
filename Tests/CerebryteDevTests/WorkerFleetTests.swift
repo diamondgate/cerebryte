@@ -439,6 +439,85 @@ private final class OversizedReply: URLProtocol, @unchecked Sendable {
   override func stopLoading() {}
 }
 
+/// An answer is read as it arrives, in pieces: one of exactly the limit is read whole, and one byte more is refused.
+@Test(.timeLimit(.minutes(1))) func anAnswerIsReadInPiecesUpToTheLimit() async throws {
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [ChunkedReply.self]
+  let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
+  let answer = try await coordinator.send(Data(), to: "/at-limit")
+  #expect(answer.status == 200)
+  #expect(answer.body == ChunkedReply.body(count: LoopbackCoordinator.answerLimit))
+  await #expect(throws: DevelopmentFleetError.answerTooLarge("http://127.0.0.1:9/over-limit")) {
+    _ = try await coordinator.send(Data(), to: "/over-limit")
+  }
+}
+
+/// Answers with a body of the limit, or one byte over it for `/over-limit`, in four pieces.
+private final class ChunkedReply: URLProtocol, @unchecked Sendable {
+  static func body(count: Int) -> Data { Data((0..<count).map { UInt8($0 % 251) }) }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    guard let url = request.url,
+      let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])
+    else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+      return
+    }
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    let body = Self.body(count: LoopbackCoordinator.answerLimit + (url.path == "/over-limit" ? 1 : 0))
+    let piece = body.count / 4 + 1
+    for start in stride(from: 0, to: body.count, by: piece) {
+      client?.urlProtocol(self, didLoad: body.subdata(in: start..<min(start + piece, body.count)))
+    }
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
+
+/// A redirect is answered as it came, never followed: it could lead off this machine.
+@Test(.timeLimit(.minutes(1))) func aSendFollowsNoRedirect() async throws {
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [RedirectingReply.self]
+  let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
+  let answer = try await coordinator.send(Data(), to: "/directory")
+  #expect(answer.status == 307)
+  #expect(answer.body != Data("followed".utf8))
+}
+
+/// Redirects `/directory` to `/elsewhere`, which answers `followed`.
+private final class RedirectingReply: URLProtocol, @unchecked Sendable {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    guard let url = request.url,
+      let elsewhere = URL(string: "http://127.0.0.1:9/elsewhere"),
+      let redirect = HTTPURLResponse(
+        url: url, statusCode: 307, httpVersion: "HTTP/1.1",
+        headerFields: ["Location": elsewhere.absoluteString]),
+      let followed = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])
+    else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+      return
+    }
+    if url.path == "/directory" {
+      client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: elsewhere), redirectResponse: redirect)
+    } else {
+      client?.urlProtocol(self, didReceive: followed, cacheStoragePolicy: .notAllowed)
+      client?.urlProtocol(self, didLoad: Data("followed".utf8))
+    }
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
+
 /// `--send` takes a loopback coordinator, and a directory request sent needs somewhere to keep the answer.
 @Test(.timeLimit(.minutes(1))) func sendingIsCheckedBeforeAnythingIsSigned() throws {
   let request = ["--dir", "/fleet", "--output", "/request.cbo"]
