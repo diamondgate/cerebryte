@@ -107,6 +107,7 @@ Sealing refuses:
 | Two prekeys of one node | `duplicate_recipient` |
 | A payload too large for the box's `u32` content length | `payload_too_large` |
 | A binding whose signer cannot be encoded | `invalid_binding` |
+| A recipient id that is not a token, or a failure inside the cryptographic library | `sealing_failed` |
 
 A box can be sealed only to a prekey that passed the checks below, so a submitter never seals to a key no roster node signed. All reasons are stable strings, used as metric labels.
 
