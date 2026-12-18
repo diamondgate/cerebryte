@@ -301,6 +301,23 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
   #expect(skew().count == 2)
 }
 
+/// A publication refused for its time while a heartbeat's clock-skew episode lasts is the same skew: raised once.
+@Test(.timeLimit(.minutes(1))) func aPublicationRefusedForItsTimeDuringAHeartbeatsEpisodeRaisesNothingMore()
+  async throws
+{
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  await engine.coordinatorHolds(nil)
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.nextHeartbeat().answer(
+    .refused(CoordinatorProblem(status: 400, reason: "not_yet_valid")))
+  try await value(of: round)
+  try await setup.transport.nextPublication().answer(
+    .refused(CoordinatorProblem(status: 400, reason: "expired")))
+  try await eventually { setup.log.entries("prekey_publish_refused").count == 1 }
+  #expect(setup.alerts.all.filter { if case .clockSkewSuspected = $0 { true } else { false } }.count == 1)
+}
+
 /// A prekey issued beyond the clock tolerance ahead of the worker's clock, as by a clock that ran ahead, is not
 /// current: no submitter could seal to it yet, so a new one is made.
 @Test(.timeLimit(.minutes(1))) func aPrekeyIssuedAheadOfTheClockIsReplaced() async throws {
