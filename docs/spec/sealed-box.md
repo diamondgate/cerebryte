@@ -109,7 +109,7 @@ Sealing refuses:
 | A binding whose signer cannot be encoded | `invalid_binding` |
 | A recipient id that is not a token, or a failure inside the cryptographic library | `sealing_failed` |
 
-A box can be sealed only to a prekey that passed the checks below, so a submitter never seals to a key no roster node signed. All reasons are stable strings, used as metric labels.
+A job payload can be sealed only to a prekey that passed the checks below, so a submitter never seals to a key no roster node signed. Enrollment boxes are sealed to keys the enrollment checks vouch for instead, with the same key checks ([enrollment.md](enrollment.md#request)). All reasons are stable strings, used as metric labels.
 
 ## Prekeys
 
