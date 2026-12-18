@@ -51,7 +51,7 @@ public struct SealBinding: Hashable, Sendable {
 }
 
 /// A key a box can be sealed to: the recipient's roster id, the id naming the key, and its X-Wing public key. Only a
-/// checked key supplies one: a node's prekey, which a roster node signed, or in enrolment the authority's
+/// checked key supplies one: a node's prekey, which a roster node signed, or in enrollment the authority's
 /// `enrollment-prekey`, which the bundle pins, or a device's reply key, which its proofs cover.
 public struct SealRecipient: Sendable {
   public let id: String

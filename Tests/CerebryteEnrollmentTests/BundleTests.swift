@@ -77,7 +77,7 @@ private func dumped(_ value: some Any) -> String {
     return copy.joined(separator: ":")
   }
   let invalid = [
-    "", line + "\n", " " + line, line + " ", with(0, "cerebryte-enrol"), with(0, "CEREBRYTE-ENROLL"),
+    "", line + "\n", " " + line, line + " ", with(0, "cerebryte-enroll"), with(0, "CEREBRYTE-ENROLL"),
     with(1, "1"), with(1, "1.0.0"), with(1, "01.0"), with(1, "1.00"), with(1, "+1.0"), with(1, "1.-0"),
     with(2, fields[2].uppercased()), with(2, String(fields[2].dropLast())), with(2, "not-a-uuid"),
     with(3, String(fields[3].dropLast())), with(3, fields[3] + "A"), with(3, fields[3] + "="),

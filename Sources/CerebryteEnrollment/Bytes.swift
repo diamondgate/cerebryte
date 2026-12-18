@@ -14,7 +14,7 @@ extension UUID {
 }
 
 extension SealedBox {
-  /// An enrolment box: one with exactly one recipient. AES-GCM does not commit to its key, so a second recipient
+  /// An enrollment box: one with exactly one recipient. AES-GCM does not commit to its key, so a second recipient
   /// could open the same box to another plaintext.
   static func enrollmentBox(parsing data: Data) throws(SealedBoxRejection) -> SealedBox {
     let box = try SealedBox(parsing: data)

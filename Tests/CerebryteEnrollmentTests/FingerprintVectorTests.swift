@@ -139,7 +139,7 @@ struct FingerprintVectorGenerator {
     }
     return FingerprintVectorFile(
       description:
-        "Enrolment fingerprints (docs/spec/enrollment.md). For each case, build the input from the fields (keys are base64, absent optional keys are absent), check it against input (hex), and take SHA-256's first 132 bits, 11 at a time, most significant first, as indices into the BIP-39 English list; the authority shows the first six (shown_words), and the operator types the last six from the device (typed_words). For each typed case, check whether the typed text matches the last two groups: six whole words in order, any whitespace between and around them, only A-Z folded to lowercase, then compared as UTF-8 bytes.",
+        "Enrollment fingerprints (docs/spec/enrollment.md). For each case, build the input from the fields (keys are base64, absent optional keys are absent), check it against input (hex), and take SHA-256's first 132 bits, 11 at a time, most significant first, as indices into the BIP-39 English list; the authority shows the first six (shown_words), and the operator types the last six from the device (typed_words). For each typed case, check whether the typed text matches the last two groups: six whole words in order, any whitespace between and around them, only A-Z folded to lowercase, then compared as UTF-8 bytes.",
       cases: [
         vectorCase("vault-node", "A vault node's authority, with its console."),
         vectorCase("development", "The development key, with no console.", signer: development, console: nil),

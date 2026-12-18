@@ -15,7 +15,7 @@ var targets: [Target] = [
   ),
   // The job objects and their rules, shared by the coordinator and the worker.
   .target(name: "CerebryteJobs", dependencies: ["CerebryteProtocol"], swiftSettings: strict),
-  // Enrolment: tokens, bundles, requests, the fingerprint, and the authority's and the device's logic.
+  // Enrollment: tokens, bundles, requests, the fingerprint, and the authority's and the device's logic.
   .target(
     name: "CerebryteEnrollment",
     dependencies: ["CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto")],

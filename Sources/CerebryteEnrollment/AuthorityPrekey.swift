@@ -30,7 +30,7 @@ public enum AuthorityRejection: Error, Equatable, Sendable {
 }
 
 /// The body of an `enrollment-prekey`: the authority's X-Wing public key and, from a production authority, the
-/// console that approves enrolments and its presence key.
+/// console that approves enrollments and its presence key.
 public struct EnrollmentPrekeyBody: Codable, Equatable, Sendable {
   public var publicKey: Data
   public var console: String?
@@ -169,7 +169,7 @@ struct PinnedSigner: SignerDirectory {
     return DirectoryEntry(identityKey: key, presenceKey: nil, isActive: true, expiresAt: nil)
   }
 
-  /// Every signed-object check under this one key, against the enrolment audience, recording nothing: the device
+  /// Every signed-object check under this one key, against the enrollment audience, recording nothing: the device
   /// checks each object once, against what it already holds.
   func check(
     _ encoded: Data, expecting type: ObjectType, fleetID: UUID, maximumLifetime: Int64, clock: any WallClock

@@ -213,7 +213,7 @@ struct AuthorityHarness {
 
 /// The response box has one recipient, the request's reply key, and the request box one, the authority: AES-GCM
 /// does not commit to its key, so neither box may be shared.
-@Test(.timeLimit(.minutes(1))) func eachEnrolmentBoxHasOneRecipient() throws {
+@Test(.timeLimit(.minutes(1))) func eachEnrollmentBoxHasOneRecipient() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let request = try SealedBox(parsing: pending.envelope.box)

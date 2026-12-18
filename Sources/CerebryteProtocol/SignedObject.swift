@@ -37,10 +37,10 @@ public struct ObjectType: Hashable, Sendable {
   public static let roster = ObjectType(unchecked: "roster")
   /// The vault's statement that a roster is current (docs/spec/roster.md, "Checkpoints").
   public static let rosterCheckpoint = ObjectType(unchecked: "roster-checkpoint")
-  /// The enrolment authority's public key for enrolment requests (docs/spec/enrollment.md). Never a `prekey`, so
+  /// The enrollment authority's public key for enrollment requests (docs/spec/enrollment.md). Never a `prekey`, so
   /// nothing seals a job to it.
   public static let enrollmentPrekey = ObjectType(unchecked: "enrollment-prekey")
-  /// The authority's answer to an approved enrolment request (docs/spec/enrollment.md).
+  /// The authority's answer to an approved enrollment request (docs/spec/enrollment.md).
   public static let enrollmentResponse = ObjectType(unchecked: "enrollment-response")
   /// A job and its scheduling header (docs/spec/job-spec.md).
   public static let jobSpec = ObjectType(unchecked: "job-spec")
