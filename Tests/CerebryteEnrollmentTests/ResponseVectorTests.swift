@@ -192,6 +192,11 @@ struct ResponseVectorGenerator {
         "another-console", "The device was added under another console's presence signature.",
         try fixture.response(rosters: fixture.chainUnderAnotherConsole()), "console_mismatch"
       ),
+      (
+        "replaced-console-key",
+        "The device was added under the same console id holding another presence key.",
+        try fixture.response(rosters: fixture.chainUnderAReplacedConsoleKey()), "console_mismatch"
+      ),
     ]
     let hashes = [fleet.roster.contentHash.hex, approval.roster.contentHash.hex]
     return ResponseVectorFile(

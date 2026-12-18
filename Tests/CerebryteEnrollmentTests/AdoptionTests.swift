@@ -95,17 +95,36 @@ struct AdoptionFixture {
   /// presence signature rather than the fingerprinted console's.
   func chainUnderAnotherConsole() throws -> [Data] {
     let otherConsole = try AuthorityFixture.otherKey.get()
-    let consoleIdentity = try AuthorityFixture.devicePresenceKey.get()
-    let second = try fleet.successor(of: fleet.roster) { document in
+    let consoleIdentity = try AuthorityFixture.devicePresenceKey.get().publicKey.rawRepresentation
+    let otherPresence = otherConsole.publicKey.rawRepresentation
+    return try chain(addingDeviceUnder: "console-2", key: otherConsole) { document in
       document.identities.append(
         RosterIdentity(
           id: "console-2", kind: .console, owner: "operator",
-          identityKey: RosterPublicKey(
-            publicKey: consoleIdentity.publicKey.rawRepresentation, protection: AuthorityFixture.hardware),
-          presenceKey: RosterPublicKey(
-            publicKey: otherConsole.publicKey.rawRepresentation, protection: AuthorityFixture.hardware),
+          identityKey: RosterPublicKey(publicKey: consoleIdentity, protection: AuthorityFixture.hardware),
+          presenceKey: RosterPublicKey(publicKey: otherPresence, protection: AuthorityFixture.hardware),
           deviceClass: "mac", labels: [], bindings: [], status: .active, expires: nil))
     }
+  }
+
+  /// A chain whose second roster gives the fingerprinted console another presence key, and whose third adds the
+  /// device under that key: the console's id is the same, its key is not.
+  func chainUnderAReplacedConsoleKey() throws -> [Data] {
+    let replacement = try AuthorityFixture.otherKey.get()
+    let raw = replacement.publicKey.rawRepresentation
+    return try chain(addingDeviceUnder: Fleet.console, key: replacement) { document in
+      guard let index = document.identities.firstIndex(where: { $0.id == Fleet.console }) else { return }
+      document.identities[index].presenceKey?.publicKey = raw
+    }
+  }
+
+  /// The genesis; a second roster with `change`, signed as the fleet signs; and a third adding the device, signed by
+  /// the vault node and by `console` with `consoleKey`.
+  private func chain(
+    addingDeviceUnder console: String, key consoleKey: any CompositeSigningKey,
+    after change: (inout RosterDocument) -> Void
+  ) throws -> [Data] {
+    let second = try fleet.successor(of: fleet.roster, change)
     var third = second.document
     third.version = 3
     third.previousHash = second.contentHash
@@ -115,13 +134,13 @@ struct AdoptionFixture {
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .roster,
       fleetID: Fleet.fleetID,
       uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued, expiresAt: issued + 3600, epoch: 1,
-      rosterVersion: 2, signer: .rosterKey(Fleet.vault), presenceSigner: .rosterKey("console-2"),
+      rosterVersion: 2, signer: .rosterKey(Fleet.vault), presenceSigner: .rosterKey(console),
       audience: RosterVerifier.audience)
     let signed = try SignedObject.sign(
       header: header, body: JSONEncoder().encode(third),
       signers: [
         .identity(.rosterKey(Fleet.vault), fleet.key(Fleet.vault)),
-        .presence(.rosterKey("console-2"), otherConsole),
+        .presence(.rosterKey(console), consoleKey),
       ]
     ).encoded
     return [fleet.roster.encoded, second.encoded, signed]
@@ -267,8 +286,9 @@ struct AdoptionFixture {
 /// showed, not another console's.
 @Test(.timeLimit(.minutes(1))) func theDeviceMustBeAddedUnderTheFingerprintedConsole() throws {
   let fixture = try AdoptionFixture()
-  let response = try fixture.response(rosters: fixture.chainUnderAnotherConsole())
-  #expect(fixture.adopt(response).refusal == .consoleMismatch)
+  for rosters in [try fixture.chainUnderAnotherConsole(), try fixture.chainUnderAReplacedConsoleKey()] {
+    #expect(try fixture.refusal(of: fixture.response(rosters: rosters)) == .consoleMismatch)
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func responseReasonsAreStable() {

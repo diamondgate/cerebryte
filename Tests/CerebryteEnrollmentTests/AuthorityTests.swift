@@ -473,12 +473,16 @@ struct AuthorityHarness {
 }
 
 @Test(.timeLimit(.minutes(1))) func theCeilingRefusesTiersAboveTheLowestCeremonyLevel() {
-  func submitter(_ grantTiers: [String]?, binding bindingTiers: [String]?) -> Bool {
+  func submitter(
+    _ grantTiers: [String]?, binding bindingTiers: [String]?,
+    tiers: [RosterTier] = [
+      RosterTier(name: "routine", ceremony: .auto), RosterTier(name: "release", ceremony: .touch),
+    ]
+  ) -> Bool {
     var roster = RosterDocument(
       fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
-      minimumSuite: 1,
-      tiers: [RosterTier(name: "routine", ceremony: .auto), RosterTier(name: "release", ceremony: .touch)],
-      roles: [], identities: [], vaultNodes: [], releaseKeys: [], recoveryKey: nil)
+      minimumSuite: 1, tiers: tiers, roles: [], identities: [], vaultNodes: [], releaseKeys: [],
+      recoveryKey: nil)
     roster.roles = [
       RosterRole(
         name: "submit", builtin: false,
@@ -499,6 +503,11 @@ struct AuthorityHarness {
   #expect(!submitter(nil, binding: ["routine"]))
   #expect(!submitter(["r*"], binding: ["rou*"]))
   #expect(!submitter(["routine", "release"], binding: ["routine"]))
+  // Unrestricted tiers are refused even when every tier today is at the lowest level: a later roster may add one.
+  let lowest = [RosterTier(name: "routine", ceremony: .auto)]
+  #expect(submitter(nil, binding: nil, tiers: lowest))
+  #expect(submitter(nil, binding: nil, tiers: []))
+  #expect(!submitter(["routine"], binding: nil, tiers: lowest))
 }
 
 @Test(.timeLimit(.minutes(1))) func theCeilingRefusesAConsoleAndAVaultNode() {
