@@ -15,6 +15,12 @@ var targets: [Target] = [
   ),
   // The job objects and their rules, shared by the coordinator and the worker.
   .target(name: "CerebryteJobs", dependencies: ["CerebryteProtocol"], swiftSettings: strict),
+  // Enrolment: tokens, bundles, requests, the fingerprint, and the authority's and the device's logic.
+  .target(
+    name: "CerebryteEnrollment",
+    dependencies: ["CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto")],
+    swiftSettings: strict
+  ),
   // Generated code only: not held to warnings-as-errors, since generator output
   // can warn on some compiler versions. Hand-written code lives elsewhere.
   .target(
@@ -72,6 +78,14 @@ var targets: [Target] = [
   .testTarget(
     name: "CerebryteStorageTests",
     dependencies: ["CerebryteStorage", "CerebryteProtocol", "CerebryteTestSupport", "CSQLite"],
+    swiftSettings: strict
+  ),
+  .testTarget(
+    name: "CerebryteEnrollmentTests",
+    dependencies: [
+      "CerebryteEnrollment", "CerebryteProtocol", "CerebryteTestSupport",
+      .product(name: "Crypto", package: "swift-crypto"),
+    ],
     swiftSettings: strict
   ),
   .testTarget(

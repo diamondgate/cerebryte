@@ -2,7 +2,7 @@
 
 These documents describe the design of the Cerebryte engine: a dispatch front-end and orchestration engine for a small fleet of Apple silicon Macs.
 
-**Status: designed; implementation at M0.** Implemented so far: signed objects; roster verification, storage, catch-up and checkpoints; sealed boxes and prekeys, with every job payload sealed by its submitter to the nodes that may run it ([sealed-box.md](spec/sealed-box.md)); the coordinator's job queue and API, which stores published rosters and delivers them with heartbeats, serves the nodes' prekeys and offers each job only to its recipients (spec in `Sources/CerebryteAPI/openapi.yaml`); and the worker agent, which heartbeats, publishes its prekeys, claims, verifies, opens and runs diagnostic jobs, reaching a coordinator on its own Mac over loopback ([worker.md](spec/worker.md)). Each page's status line says what of it is implemented; the rest describes decided design, not shipped behaviour. Numeric defaults are starting values to be tuned with real runtime data, and items still undecided are listed in an "Open questions" section in the relevant document.
+**Status: designed; implementation at M0.** Implemented so far: signed objects; roster verification, storage, catch-up and checkpoints; sealed boxes and prekeys, with every job payload sealed by its submitter to the nodes that may run it ([sealed-box.md](spec/sealed-box.md)); enrollment, as a library nothing calls yet ([enrollment.md](spec/enrollment.md)); the coordinator's job queue and API, which stores published rosters and delivers them with heartbeats, serves the nodes' prekeys and offers each job only to its recipients (spec in `Sources/CerebryteAPI/openapi.yaml`); and the worker agent, which heartbeats, publishes its prekeys, claims, verifies, opens and runs diagnostic jobs, reaching a coordinator on its own Mac over loopback ([worker.md](spec/worker.md)). Each page's status line says what of it is implemented; the rest describes decided design, not shipped behaviour. Numeric defaults are starting values to be tuned with real runtime data, and items still undecided are listed in an "Open questions" section in the relevant document.
 
 ## Reading order
 
@@ -17,7 +17,7 @@ These documents describe the design of the Cerebryte engine: a dispatch front-en
 
 Setup guides: [Getting started](getting-started.md) and [Deployment](deployment.md).
 
-Wire-format specifications: [signed objects](spec/signed-object.md), the [roster document](spec/roster.md), the [job objects](spec/job-spec.md), and [sealed boxes and prekeys](spec/sealed-box.md). Behaviour specifications: the [job queue](spec/job-queue.md), [grant evaluation](spec/grants.md) and the [worker's checks](spec/worker.md).
+Wire-format specifications: [signed objects](spec/signed-object.md), the [roster document](spec/roster.md), the [job objects](spec/job-spec.md), [sealed boxes and prekeys](spec/sealed-box.md), and [enrollment](spec/enrollment.md). Behaviour specifications: the [job queue](spec/job-queue.md), [grant evaluation](spec/grants.md) and the [worker's checks](spec/worker.md).
 
 ## Glossary
 

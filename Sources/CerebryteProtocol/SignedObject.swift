@@ -37,6 +37,11 @@ public struct ObjectType: Hashable, Sendable {
   public static let roster = ObjectType(unchecked: "roster")
   /// The vault's statement that a roster is current (docs/spec/roster.md, "Checkpoints").
   public static let rosterCheckpoint = ObjectType(unchecked: "roster-checkpoint")
+  /// The enrolment authority's public key for enrolment requests (docs/spec/enrollment.md). Never a `prekey`, so
+  /// nothing seals a job to it.
+  public static let enrollmentPrekey = ObjectType(unchecked: "enrollment-prekey")
+  /// The authority's answer to an approved enrolment request (docs/spec/enrollment.md).
+  public static let enrollmentResponse = ObjectType(unchecked: "enrollment-response")
   /// A job and its scheduling header (docs/spec/job-spec.md).
   public static let jobSpec = ObjectType(unchecked: "job-spec")
   public static let jobCancel = ObjectType(unchecked: "job-cancel")
@@ -452,7 +457,7 @@ public enum Token {
 
 extension ByteReader {
   /// A `short` field holding a token; the bytes are checked before they become a string.
-  mutating func readToken() -> String? {
+  package mutating func readToken() -> String? {
     guard let bytes = readShort(), Token.isValid(bytes) else { return nil }
     return String(decoding: bytes, as: UTF8.self)
   }
@@ -472,7 +477,7 @@ extension UUID {
 }
 
 /// From the system's cryptographically secure generator (arc4random on Apple platforms, getrandom on Linux).
-func randomBytes(count: Int) -> Data {
+package func randomBytes(count: Int) -> Data {
   var generator = SystemRandomNumberGenerator()
   return Data((0..<count).map { _ in generator.next() })
 }

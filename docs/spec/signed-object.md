@@ -197,6 +197,15 @@ A prekey is a signed object of type `prekey`, audience `fleet`, at most 172 800 
 
 A directory request is a signed object of type `directory-request`, audience `coordinator`, at most 120 seconds long, with the body `{}`: an identity holding `roster.read` asking the coordinator for the rosters and the nodes' prekeys before it seals a job ([job-queue.md](job-queue.md#the-directory)). The coordinator checks it with every check above and records it against replay.
 
+## Enrollment objects
+
+Enrollment uses two object types, both with audience `enrollment` and signed by the enrollment authority's identity key alone: a vault node's, or the development key. A device holds no roster when it checks them, so it checks them against the key its enrollment bundle pins, with every check above except replay, and records nothing.
+
+- `enrollment-prekey`, at most 172 800 seconds long: the X-Wing public key enrollment requests are sealed to, and the approving console. It is never a `prekey`, so nothing seals a job to it.
+- `enrollment-response`, at most 3600 seconds long and 16 MiB in size: the authority's answer to an approved request.
+
+Their rules and rejection reasons are in [enrollment.md](enrollment.md). The proof of possession an enrollment request carries is a signature outside the signed-object space, with the context `cerebryte/v1/enrollment/proof` ([enrollment.md](enrollment.md#proof-of-possession)).
+
 ## Test vectors
 
 [`spec/vectors/signed-object.json`](../../spec/vectors/signed-object.json) holds a `verifier` block (fleet id, audiences, minimum suite, expected object type, maximum lifetime, `now`, highest epoch seen, roster version and signers with base64 public keys and status), an `objects` map from name to base64 object, holding each distinct object once, and a list of cases. Run each case with a fresh replay store, processing its steps in order. Each step names an entry in `objects` and has an `expect` value: `accepted` or a rejection reason from the tables above. Accepted steps also carry the hex `content_hash`.

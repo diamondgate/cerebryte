@@ -1,0 +1,370 @@
+# Enrollment
+
+Status: implemented as a library in `CerebryteEnrollment` (`EnrollmentAuthority` for the authority's side, `PendingEnrollment` for the device's), with test vectors in [`spec/vectors/enrollment-request.json`](../../spec/vectors/enrollment-request.json), [`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) and [`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json). Nothing calls it yet. The coordinator does not route enrollment messages. Workers do not enroll and do not hold their keys in secure hardware. The development tooling issues no tokens, and `cerebryte-worker init` and `cerebryte-dev fleet add-node` remain the stand-ins. The flow below is the decided design.
+
+Enrollment is how a device joins a fleet: a new node, an operator's laptop, an agent. The only way an identity enters a roster is an approved enrollment request. The **authority** is whoever signs rosters: in production the vault with its console, and in a development fleet the development key. The **device** creates its own keys and asks to be added. The coordinator only stores and forwards the messages. It can read none of them and decides nothing.
+
+```mermaid
+%%{init: {"sequence": {"diagramMarginX": 160}}}%%
+sequenceDiagram
+  participant O as Operator
+  participant A as Authority
+  participant C as Coordinator
+  participant D as Device
+  O->>A: issue a token for a grant
+  A-->>O: one-line bundle
+  A->>C: signed enrollment-prekey
+  O->>D: bundle
+  D->>C: read the authority key<br/>and enrollment-prekey
+  D->>D: check both against the bundle,<br/>make keys, sign proofs
+  D->>C: token id, request id<br/>and the sealed request
+  C->>A: waiting requests
+  A->>A: open and check it,<br/>spend the token
+  A-->>O: the first two groups, the grant<br/>and each key's protection
+  D-->>O: all four groups
+  O->>A: type the last two groups<br/>from the device and approve
+  A->>A: next roster and checkpoint
+  A->>C: signed response,<br/>sealed to the reply key
+  D->>C: fetch the response<br/>by request id
+  D->>D: verify the signer, the chain<br/>and the head, then adopt
+```
+
+Conventions (integers, `short`, `long`, tokens, `||`) are those of [signed-object.md](signed-object.md#conventions). No cryptography is first-party. Signatures are RFC 10073 composite signatures and boxes are [sealed boxes](sealed-box.md). Hashes are SHA-256, and tokens come from the system's secure random generator. All refusal reasons are stable strings, used as metric labels.
+
+## Token
+
+A token is 128 random bits, single use, open for 600 seconds from issue, through the 600th second. The authority keeps only its hash:
+
+```
+TokenHash = SHA-256(short("cerebryte/v1/enrollment/token") || Token)
+TokenID   = the first 16 bytes of TokenHash
+```
+
+The token id is public: the coordinator learns it, and the device names it. The token itself travels only in the bundle and inside the sealed request.
+
+A token is issued for a **grant**: everything the roster identity it adds will hold. That is the kind, a new id, the owner, the device class, labels, role bindings, capacity caps (on a node, and on no other kind), an optional expiry, whether the identity is a vault node, and optionally the id of the identity it replaces. The authority issues a token under the chain it holds: every roster from the first. It refuses a chain that is not [whole](#approval) (`chain_not_held`) or is [too long](#response) for the response to be sent (`chain_too_long`), so the ceremony never starts when its answer cannot be sent. It refuses an id that any roster of the chain lists (`id_reused`), as approval does. It records the version and content hash of the chain's head, the roster the token is issued under, and refuses a grant that does not fit that roster (`invalid_grant`), for any of these:
+
+- an id that is not a token;
+- an owner or device class that is not a token, or a label that is not a token or contains `*`;
+- a role the roster does not define;
+- caps missing their memory or CPU on a node, or present on another kind;
+- a vault-node grant on a kind other than `node`;
+- a superseded id that is not in the roster, or is the grant's own id.
+
+An address hint that is not a token is refused too (`invalid_bundle`).
+
+## Bundle
+
+The bundle is one line of text that the operator carries from the authority to the device. It holds the token, so it is a secret until it is used.
+
+```
+cerebryte-enroll:<major>.<minor>:<fleet id>:<key hash>:<token>:<address hint>
+```
+
+| Field | Value |
+|---|---|
+| Version | The protocol version in canonical decimal: digits only, no leading zeros |
+| Fleet id | The UUID in lowercase |
+| Key hash | Unpadded base64url (RFC 4648 §5) of the SHA-256 of the authority's identity public key in its RFC 10073 encoding, 43 characters |
+| Token | Unpadded base64url of the 16-byte token, 22 characters |
+| Address hint | Where the device sends its request, such as `127.0.0.1:7600`: a token. It is the rest of the line, so it may hold colons |
+
+A bundle parses only when it is exactly this layout: six fields, the scheme, nothing before or after (a reader trims what it reads first), lowercase fleet id, and base64url that decodes to exactly the right length and re-encodes to the same text, so unused low bits are zero. Anything else is `invalid_bundle`. A major version other than this engine's, or a minor version other than its own or the one before, is `unsupported_protocol_version`. A QR rendering of the same line comes with the first phone client.
+
+## Authority key
+
+Before it sends anything, the device reads the authority's identity public key and its `enrollment-prekey` from the coordinator. Both arrive unauthenticated, so the device checks them against the bundle. It holds no roster yet, so the bundle's key hash is its only trust.
+
+An `enrollment-prekey` is a signed object ([signed-object.md](signed-object.md#enrollment-objects)):
+
+| Field | Value |
+|---|---|
+| Signed by | The authority's identity key alone, as a vault node's roster id or as the development key |
+| Audience | `enrollment` |
+| Longest lifetime | 172 800 s |
+| Body | Strict I-JSON: `public_key`, a 1216-byte X-Wing public key; and, from a vault node, `console` and `console_presence_key`, the console that approves enrollments and its presence public key |
+| Prekey id | The object's unique id |
+
+It is its own object type, so it never passes as a job-sealing `prekey`, nor the reverse. The authority signs it with a lifetime of 1 to 172 800 seconds (`invalid_lifetime`) and keeps the private key to open the requests sealed to it, until the object expires. An expired prekey opens nothing (`prekey_not_held`). An authority is set up with signers that fit the fleet trust: the development key under development trust, or a vault node with its console under production trust with a genesis anchor (`signer_not_authority`).
+
+The device checks, in order:
+
+| Check | Reason |
+|---|---|
+| The served key hashes to the bundle's key hash and parses | `authority_key_mismatch` |
+| The object parses | the signed-object reason |
+| One identity signature, no presence signature, by a roster id or the development key | `signers_not_authorized` |
+| Every signed-object check except replay, under the served key, for the bundle's fleet. A signature that does not verify under that key is `authority_key_mismatch` | the signed-object reason |
+| The body is strict I-JSON of this shape | the body reasons of [roster.md](roster.md) |
+| From the development key, neither console field; from a vault node, both, with a console id that is a token and a presence key that parses and is not the authority's own key | `invalid_console` |
+| `public_key` passes the prekey key checks of [sealed-box.md](sealed-box.md#prekeys) | `invalid_public_key` |
+
+Nothing is recorded, and the development key is accepted here: the bundle names the exact key, so a development bundle can lead only to that development authority. The device's first roster is still checked under the trust the response carries ([Adoption](#adoption)).
+
+## Request
+
+The device creates its keys: an identity key, and optionally a presence key, each with the protection of each half recorded. It also creates a fresh X-Wing **reply key** and chooses a random 128-bit **request id**. Then it sends an envelope:
+
+```
+Envelope =
+  u16 Version                 1
+  TokenID                     16 bytes
+  RequestID                   16 bytes
+  long(Box)                   the request, sealed
+```
+
+An envelope is at most 65 536 bytes. The box has one recipient, the authority: its roster id, or `development-key`, with the `enrollment-prekey`'s id. It is bound ([sealed-box.md](sealed-box.md#binding)) to:
+
+- the purpose `enrollment-request`;
+- the bundle's fleet id;
+- `.rosterKey(<the id the device asks for>)` in place of a signer;
+- the request id in place of a unique id.
+
+There is no signed object around the box, so the identity the token grants stands in as the signer. A request for another id does not open under the token's grant.
+
+Inside the box:
+
+```
+Request =
+  long(Claim)
+  long(IdentityProof)
+  long(PresenceProof)         exactly when the claim has a presence key
+  u8 0 | u8 1 long(SupersededProof)
+                              1 only when the claim names an identity it replaces
+
+Claim =
+  u16 Version                 1
+  FleetID                     16 bytes
+  AuthorityKeyHash            32 bytes: the bundle's
+  RequestID                   16 bytes
+  Token                       16 bytes
+  short(Kind)                 an identity kind
+  short(ID)                   the id asked for
+  Key(IdentityKey)
+  u8 0 | u8 1 Key(PresenceKey)
+  long(ReplyKey)              1216-byte X-Wing public key
+  u8 Confirmation             1 at the device's own console, 2 remotely (SSH, or no console session)
+  u8 0 | u8 1 short(Supersedes)
+
+Key =
+  long(PublicKey)             RFC 10073 encoding
+  u8 MLDSAStorage             1 hardware, 2 software
+  u8 ECDSAStorage             1 hardware, 2 software
+```
+
+Each part parses exactly: no trailing bytes, and no value outside those listed.
+
+### Proof of possession
+
+Each new key signs the claim, and so does the key of an identity being replaced, if the device still holds it:
+
+```
+Proof = RFC 10073 Sign(key, u8 Role || SHA-256(Claim), "cerebryte/v1/enrollment/proof")
+Role  = 1 identity key, 2 presence key, 3 the replaced identity's key
+```
+
+The context is outside the `cerebryte/v<major>/object/` space of signed objects ([signed-object.md](signed-object.md#signatures)), so a proof never verifies as an object signature. The claim covers the reply key, the confirmation, the request id and the superseded id, so the proofs cover them too.
+
+### The authority's checks
+
+The authority checks a request in this order and stops at the first failure. A request is spent once it proves it holds the token. Anyone who has seen the token id could send the refusals before that, so they do not spend it.
+
+| Check | Reason | Spends the token |
+|---|---|---|
+| The chain given is [whole](#approval) | `chain_not_held` | no |
+| It is not [too long](#response) for the response | `chain_too_long` | no |
+| The envelope parses | `invalid_request` | no |
+| A token with that id was issued | `no_open_token` | no |
+| It is not spent | `token_used` | no |
+| It has not expired | `token_expired` | no |
+| No request with that id is held | `duplicate_request` | no |
+| The identity the token replaces is still in the chain's head | `stale_grant` | no |
+| The box parses and has exactly one recipient | `invalid_sealed_payload` | no |
+| The box opens for the authority under the binding above | the opening reasons of [sealed-box.md](sealed-box.md#opening) | no |
+| The request and claim parse | `invalid_request` | no |
+| The claim holds the token, and the envelope names that token's id | `token_mismatch` | no |
+| The claim names this fleet, the authority's key hash and the envelope's request id | `request_mismatch` | yes |
+| The claim's kind is the token's, and any superseded id is the token's | `grant_mismatch` | yes |
+| The keys parse, the presence key is not the identity key, and the reply key passes the prekey key checks | `invalid_key` | yes |
+| The identity and presence proofs verify | `invalid_proof` | yes |
+| A replaced identity's proof, if present, verifies under that identity's key in the roster | `invalid_proof` | yes |
+
+An accepted request spends the token and waits for approval. The authority shows the operator the first two groups of the [fingerprint](#fingerprint), the grant, each key's protection, whether the ceiling applies, and for a replacement whether it was "proven by the old key" or "old key unavailable".
+
+## Fingerprint
+
+Both sides compute 12 words. The device computes them from what it sent and the authority's keys it checked. The authority computes them from what it opened. The device shows all 12; the authority shows only the first two groups.
+
+```
+FingerprintInput =
+  short("cerebryte/v1/enrollment/fingerprint")
+  FleetID                     16 bytes
+  long(AuthorityIdentityKey)
+  u8 0 | u8 1 long(ConsolePresenceKey)      0 under the development key
+  short(Kind)
+  short(ID)
+  long(IdentityKey)
+  u8 0 | u8 1 long(PresenceKey)
+```
+
+The words are the first 132 bits of SHA-256(FingerprintInput), taken 11 bits at a time with the most significant first. Each 11-bit value is an index into the [BIP-39 English word list](https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt), used under the MIT License, so each word is unique in its first four letters. The words are shown as four groups of three.
+
+The reply key, the token and the request id are not in the input. The proofs and the box already bind them.
+
+The operator compares the first two groups on the two screens, then types the **last two groups as the device shows them**: six words, 66 bits. The authority never shows or returns the last two groups, so they can only be typed from the device's screen, and it never logs, stores or returns the typed words. A stolen bundle lets an attacker send its own keys first. The authority then shows the attacker's words, and the real device shows other words. The attacker cannot predict the device's words, because the real request is sealed, and each try spends a token.
+
+The words are secret until the request is answered, by approval, denial or refusal: they are shown on the two screens and nowhere else, and are never logged. A log line that a fingerprint is ready to compare, such as `enrollment_fingerprint_ready`, carries the request id, never the words. They are computed from public keys, so anyone who holds a pending claim, as the stored ledger does, can compute them too. That is harmless: the token was spent when the request was received, so knowing the words lets no one send another request under it, and they match only the keys already received. Keeping them off logs keeps the comparison on the two screens.
+
+The typed text matches when it is exactly the last two groups' six words, in order, separated and surrounded by any whitespace: any run of Unicode scalars with the White_Space property, judged scalar by scalar, so a space carrying a combining mark is not whitespace. Only the letters `A` to `Z` fold to lowercase, and words are then compared as UTF-8 bytes. As hardening, since the words are ASCII, neither Unicode case mapping nor canonical equivalence is applied, so a lookalike such as the Kelvin sign or a Cyrillic `а` never matches. Wrong words (`fingerprint_mismatch`) leave the request pending, so a typo can be retyped. The third wrong attempt refuses the request for good (`fingerprint_attempts_exhausted`); its token was spent when it was received.
+
+## Approval
+
+The operator approves a pending request with the typed words and a grant: the token's own grant, or a narrowing of it. The authority checks, in order:
+
+| Check | Reason |
+|---|---|
+| The request is held | `unknown_request` |
+| It is pending, not approved, denied or refused | `request_not_pending` |
+| The token's lifetime has not passed | `request_expired` |
+| The typed text is the last two groups | `fingerprint_mismatch`, or `fingerprint_attempts_exhausted` on the third wrong attempt |
+| The grant is the token's or narrows it | `widening_refused` |
+| The chain given is whole: it starts at the first roster, which has no `previous_hash`, and each roster's `previous_hash` is the content hash of the one before. Each roster was accepted by a node as its predecessor's successor ([roster.md](roster.md#persistence-and-catch-up)), so its version rises along the chain and may skip versions, as a node's may | `chain_not_held` |
+| The chain holds the roster the token was issued under, at its version and content hash, so it is that roster or a later one | `chain_not_held` |
+| No roster of the chain lists the id, so an id removed since is not used again | `id_reused` |
+| The [ceiling](#ceiling) allows the grant | `ceiling_exceeded` |
+| The identity being replaced is still present | `stale_grant` |
+| The next roster passes every check a node applies to it | the roster reasons of [signed-object.md](signed-object.md#rosters) |
+
+A failure to sign or seal is `signing_failed` or `sealing_failed`, and a response larger than the [maximum](#response) is `response_too_large`. In each case nothing is approved, and the request stays pending.
+
+**Narrowing.** The kind, id, owner, device class and superseded id are fixed. Labels and bindings may only be dropped; bindings are matched by role. A binding's expiry may be added or brought earlier. Each scope dimension of a binding may keep the token's list, keep a subset of its literal entries, or become restricted where the token's was unrestricted. Narrowing a pattern to a narrower pattern (from `github.com/*` to `github.com/acme/*`, say) is refused, since containment between patterns is not checked. `own` may be added, never removed, and `false` is never accepted. Caps may be lowered, and a dimension without a cap may gain one. The identity's expiry may be added or brought earlier. A vault-node grant may become an ordinary one, never the reverse.
+
+### Ceiling
+
+A request confirmed remotely, or with either half of either key held in software, is approved below a ceiling: nothing above the lowest ceremony level, and no vault role. The device's report can only lower what it gets. How its keys are held and how it was confirmed are the device's own word, which nothing proves: the ceiling protects against an honest device with a weak setup, and against a device that lies, the control is the operator's judgment at approval. Approval is refused (`ceiling_exceeded`) if any of these holds:
+
+- the identity would be named in `vault_nodes`;
+- it is a `console`;
+- it is bound to a role holding a permission whose [floor](grants.md#catalogue) needs a condition whatever the tier, or at the lowest ceremony level already: a touch on the device, the vault or the console, or a template. `schedule.tuning.write`, whose floor is a touch on the device, is one;
+- a binding gives a permission whose floor is set by tier, such as `jobs.submit`, that is not held to the lowest level. Which permissions these are comes from their floors, not from the scope dimensions they allow. It is held there only when the binding has its own tier list, and that list is literal (no `*`) and names only tiers of the current roster whose ceremony is `auto`. The binding narrows every tier list of its role, so the role's own lists may use patterns or name other tiers. A binding pattern is refused even when it matches only such tiers today, since a later roster may add one it matches, and so is a binding without a tier list.
+
+For a worker node, this changes nothing but the refusal of a vault role.
+
+### The next roster
+
+The authority writes the roster after the current head:
+
+- the version is one more than the head's;
+- `previous_hash` is the head's content hash;
+- the epoch is unchanged;
+- the identity is added, active, with the grant's fields and the claim's keys and protection;
+- an identity being replaced is set `revoked` in the same version, and its id is never reused;
+- a vault-node grant appends the id to `vault_nodes`.
+
+It is signed as every roster is: by the development key alone, or by the vault node's identity key with the console's presence signature. In production that presence signature is the approval at the console. The library is given its signers and never drives that approval itself. The authority checks the roster as a node would before it signs anything else. It then signs a [checkpoint](roster.md#checkpoints) of it, with a lifetime of 300 seconds, and the response.
+
+A **denial** marks the request denied. Nothing is sent: the device gives up when its token expires.
+
+## Ledger
+
+What the authority remembers between operations is its ledger: for each token, its id, hash, grant and expiry and whether it is spent; for each request received, its token id, its claim, how a replacement was shown, how many times wrong words were typed for it, and whether it is pending, approved, denied or refused. The claim keeps the SHA-256 of its bytes, not the token. Nothing in the ledger is secret, and the authority's prekey private keys are not in it.
+
+The ledger is stored after every operation that changes it, before the result is acted on, and the next authority starts from what was stored. A refusal can change it too: a request refused after it proved it holds the token spends the token, and wrong words count towards the third. So the ledger is stored after every request received and every approval, whether accepted or refused. Its stored form is a JSON object with `version` 1, `tokens` and `requests`; a ledger of another version, or none, is not loaded.
+
+The prekeys' private keys are not in the ledger. The authority's owner keeps each one with the `enrollment-prekey` it published, in storage only the owner can read, and gives both to the next authority, which restores the prekey only if the object is its own `enrollment-prekey` for that key, passing every check a device applies and not expired (`invalid_prekey` reasons are the device's: the signed-object reason, `signers_not_authorized`, `invalid_console` or `invalid_public_key`). Without its prekeys, a new authority opens no request (`prekey_not_held`), and spends no token. Copies of an authority share one ledger, and each operation on it runs whole, so a token is spent once however many requests arrive together. A stored ledger has one writer: two authorities that each load it could each spend a token.
+
+A sweep removes every token whose lifetime has passed, with the requests received under it, and drops every prekey past its expiry. A request swept is then `unknown_request`, and a token swept is `no_open_token`.
+
+## Response
+
+An `enrollment-response` is a signed object ([signed-object.md](signed-object.md#enrollment-objects)):
+
+| Field | Value |
+|---|---|
+| Signed by | The authority's identity key alone, under the signer reference of its `enrollment-prekey` |
+| Audience | `enrollment` |
+| Longest lifetime | 3600 s |
+| Largest size | 16 MiB (16 777 216 bytes) |
+| Body | Strict I-JSON: `request_id`, the request answered; `request_hash`, base64 SHA-256 of its claim; `sealed`, a base64 box |
+
+The box has one recipient: the id the device asked for, with the request id as the prekey id and the reply key as the prekey. It is bound to the purpose `enrollment-response` and to the response object's fleet, signer and unique id. AES-GCM does not commit to its key, so each enrollment box has exactly one recipient, and a box with more is refused when opened. The box holds strict I-JSON:
+
+```json
+{"trust": {"mode": "production",
+           "genesis_anchor": {"vault_node": "<id>", "vault_node_key": "<base64>",
+                              "console": "<id>", "console_presence_key": "<base64>"}},
+ "id": "<the identity's id>",
+ "rosters": ["<base64 roster object, version 1>", "...", "<the roster that adds the identity>"]}
+```
+
+Under the development key, `trust` is `{"mode": "development", "development_key": "<base64>"}`. These are the members of the [fleet trust file](roster.md#the-fleet-trust-file), without the fleet id, which the signed header carries.
+
+The response carries every roster from version 1, so its size grows with the fleet's history; the test vectors' accepted response, two rosters of a few identities, is about 80 KB. The authority sends no response larger than 16 MiB, and the device reads no larger one.
+
+The bound is reached quickly. The response carries each roster base64-encoded twice, once in the box and once for the box, which makes it about 1.8 times the size of its rosters. A roster is about 11 KB plus 3 KB for each identity in it, for identities without presence keys as the tests write them. So that the answer can always be sent, the authority refuses to issue a token or receive a request under a chain whose rosters, with the head's size again for the roster approval adds and 64 KiB for the new identity and the response's own fields, total more than 8 MiB, half the bound (`chain_too_long`). Measured with the library's own rosters, that allows:
+
+| Fleet history | Longest chain | Its response |
+|---|---|---|
+| One identity added per version, from a first roster of two | 67 versions | about 14.0 MiB |
+| Ten identities throughout, one replaced per version | 201 versions | about 14.4 MiB |
+
+Approval still checks the response's own size (`response_too_large`), for a chain that grew after the token was issued.
+
+The full roster chain in the response is temporary. A start from a signed checkpoint, so that the response no longer grows with the fleet's history, replaces it in the next enrolment pull request, before real fleets use enrolment.
+
+## Adoption
+
+The device checks the response in this order. Any failure leaves nothing written, and is an `enrollment_response_refused`.
+
+| Check | Reason |
+|---|---|
+| It is at most 16 MiB | `response_too_large` |
+| The object parses | the signed-object reason |
+| Its header signer is the authority of the checked `enrollment-prekey`, with no presence signer | `response_signer_mismatch` |
+| Every signed-object check except replay, under the key the bundle pinned. A signature that does not verify is `response_signer_mismatch` | the signed-object reason |
+| The body is strict I-JSON of this shape | the body reasons of [roster.md](roster.md) |
+| It names this request's id and the hash of the claim sent | `request_mismatch` |
+| The box parses and has exactly one recipient | `invalid_sealed_payload` |
+| The box opens with the reply key, as the id asked for, under the response's binding | the opening reasons of [sealed-box.md](sealed-box.md#opening) |
+| The plaintext is strict I-JSON of this shape | `invalid_response` |
+| It assigns the id asked for | `id_mismatch` |
+| The trust fits the authority: development trust whose key is the authority's own, from the development key; production trust with a genesis anchor and nothing else, from a vault node | `trust_mismatch` |
+| Every roster verifies in turn from that trust, as a node verifies its chain | the roster reasons of [signed-object.md](signed-object.md#rosters) |
+| There is at least one roster | `invalid_response` |
+| In production, the newest roster names the authority in `vault_nodes`, active, with the key the bundle pinned | `authority_not_vault_node` |
+| The newest roster lists the device, active, under exactly its kind, identity key, presence key (or none) and each half's protection | `device_not_listed` |
+| In production, the roster that first lists the device carries the presence signature of the console the device's words showed, holding that key in the roster before it (or in the genesis anchor) | `console_mismatch` |
+
+Only then does the device write its trust file, pin its id and store the chain. The trust it adopts was vouched for twice: by the key the bundle pinned, which signed the response, and by the chain, which verifies from it to a head naming that key.
+
+## Replacement
+
+A key is never replaced in place, and an id is never reused. When a device's hardware is replaced, its state directory is lost, or a software key moves to hardware, it enrolls again under a **new id**. The token names the old id it supersedes. If the device still holds the old key, it adds a proof by that key (role 3). The approval sets the old identity `revoked` in the same roster version that adds the new one.
+
+## Test vectors
+
+The three files share the shape of the other vector files ([signed-object.md](signed-object.md#test-vectors)): a description, fixed inputs, base64 objects, and cases that each expect `accepted` or a reason from the tables above. Keys are throwaway, and the X-Wing seeds included let the boxes be opened.
+
+[`spec/vectors/enrollment-request.json`](../../spec/vectors/enrollment-request.json) holds:
+
+- the authority (fleet id, `now`, roster id, identity key, the `enrollment-prekey`'s id and X-Wing seed, minimum suite);
+- the bundle every case uses;
+- the token, its hash and its id;
+- the grant that the request cases are checked against, and the replaced identity's key.
+
+Its cases cover:
+
+- bundles: valid; an address hint with colons; an uppercase fleet id; padding; unused bits set; a short token; a trailing newline; leading zeros; missing and empty fields; newer and other versions;
+- `enrollment-prekey` objects with a served key: valid from a vault node and from the development key; another key served or signing; another fleet or audience; a node's `prekey` type; expired; too long; a presence signature; each console rule; a key that is not X-Wing or that HPKE refuses; an unknown member;
+- envelopes: accepted with and without the old key's proof, with the claim hash; each reason of the checks after the box opens; and two opening reasons, a second recipient (`invalid_sealed_payload`) and a box sealed as another identity's request (`payload_unseal_failed`). Each refusal says whether it spends the token. The other opening reasons are covered by [`spec/vectors/sealed-box.json`](../../spec/vectors/sealed-box.json).
+
+[`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) holds fingerprint inputs field by field, with the input bytes in hex, the 12 words, the six the authority shows (`shown_words`) and the six the operator types (`typed_words`). The cases are a vault node with its console, the development key, a presence key, another kind, and a 255-byte id. It also holds typed words that match the last two groups or do not: case, whitespace, order, one group only, too few or too many words, joins and punctuation, lookalike and fullwidth letters, and a combining accent. Fingerprints are deterministic, so compare them byte for byte.
+
+[`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json) holds:
+
+- the device's state: `now`, the bundle, the served key and `enrollment-prekey`, the claim it sent, and its reply key's seed, named by the request id;
+- responses: one accepted, with the id and each roster's content hash; and each adoption reason of the table above except `response_too_large`. Of the signed-object, body, opening and roster reasons it passes on, each kind has at least one case.
+
+Its rosters list only the authority, its console and the device, to keep the file small. Responses refused before the box is opened hold an empty object in their box. The size bound has no vector, since one would be over 16 MiB.
+
+The Swift tests regenerate these files with new throwaway keys, as described in [signed-object.md](signed-object.md#test-vectors). A file is left untouched while its cases are unchanged and still pass.

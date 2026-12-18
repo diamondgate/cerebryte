@@ -50,8 +50,9 @@ public struct SealBinding: Hashable, Sendable {
   func contentContext(_ binding: Data, header: Data) -> Data { binding + Data(SHA256.hash(data: header)) }
 }
 
-/// A prekey a box can be sealed to: its node's roster id, the prekey object's unique id and its X-Wing public key.
-/// Only a checked prekey supplies one, so nothing is sealed to a key no roster node signed.
+/// A key a box can be sealed to: the recipient's roster id, the id naming the key, and its X-Wing public key. Only a
+/// checked key supplies one: a node's prekey, which a roster node signed, or in enrolment the authority's
+/// `enrollment-prekey`, which the bundle pins, or a device's reply key, which its proofs cover.
 public struct SealRecipient: Sendable {
   public let id: String
   public let prekeyID: UUID
