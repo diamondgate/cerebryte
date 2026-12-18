@@ -300,7 +300,7 @@ The worker logs:
 | `prekey_churn` | `coordinator_prekey_id`, `reason` (`rate_limited`, `too_many_prekeys`) | the coordinator names prekeys of this node the worker does not hold faster than one per 15 minutes, or while the worker holds eight; at most once per 15 minutes. Suspect the coordinator |
 | `payload_unseal_failed` | `job_id`, `attempt` | a payload sealed to this node's prekey that did not open under its job spec's binding; every time. An honest submitter never causes it: suspect a lifted or altered box |
 
-Until the alert webhook exists, the coordinator logs its sealing alerts as warnings under their tokens, as its other queue alerts, with no `alert` key; the queue counts prekey publications by result and jobs without a recipient in memory. Reserved metric names: `prekey_age_seconds{node}`, `prekey_publications_total{result,reason}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}`, `seal_recipients`, `queue_jobs_without_recipient` and `directory_requests_total{result}`.
+Until the alert webhook exists, the coordinator logs its sealing alerts as warnings under their tokens, as its other queue alerts, with no `alert` key; the queue counts prekey publications by result, directory requests by result (`answered` or the refusal's reason) and jobs without a recipient in memory. Reserved metric names: `prekey_age_seconds{node}`, `prekey_publications_total{result,reason}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}`, `seal_recipients`, `queue_jobs_without_recipient` and `directory_requests_total{result}`.
 
 ## Environment hardening
 
