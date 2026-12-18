@@ -13,10 +13,20 @@ extension WorkerEngine {
   static let prekeyRetentionAfterExpiry: Int64 = JobObjects.maximumLifetimes[.jobSpec, default: 86_400] + 240
   /// `prekey_unpublished` once the coordinator has held no valid prekey of this node for this long.
   static let prekeyUnpublishedAfter: Int64 = 900
+  /// A prekey id the coordinator names that the worker does not hold is answered with a new prekey at most this
+  /// often, and `prekey_churn` raised at most this often.
+  static let strangerReplacementInterval: Int64 = 900
+  /// No new prekey is made for an unknown id while the worker holds this many: rotation and epoch rises keep
+  /// about three.
+  static let maximumPrekeysForStrangers = 8
+  /// The unknown ids remembered, so each is answered once.
+  static let strangersRemembered = 64
 
-  /// The prekey a box should be sealed to now: the newest held.
+  /// The prekey a box should be sealed to now: the newest held, leaving out one issued beyond the clock tolerance
+  /// ahead of the worker's clock, as by a clock that ran ahead, which no submitter could seal to yet.
   var currentPrekey: WorkerPrekey? {
-    prekeys.values.max { $0.isOlder(than: $1) }
+    let latest = currentTime + SignedObjectVerifier.clockTolerance
+    return prekeys.values.filter { $0.issuedAt <= latest }.max { $0.isOlder(than: $1) }
   }
 
   /// The private key of the prekey `id`, while the worker holds it.
@@ -33,17 +43,46 @@ extension WorkerEngine {
     guard let held = heldRoster, !standing.isOutOfService else { return }
     let now = currentTime
     let current = currentPrekey
-    let stranger = coordinatorPrekeyID.map { prekeys[$0] == nil } ?? false
     if current == nil || now >= current?.expiresAt ?? 0
       || now - (current?.issuedAt ?? now) >= Self.prekeyRotationInterval
-      || (current?.epoch ?? 0) < held.highestEpochSeen || stranger
+      || (current?.epoch ?? 0) < held.highestEpochSeen || replacesStranger()
     {
       try makePrekey(under: held)
     }
-    guard let current = currentPrekey, coordinatorPrekeyID != current.id,
+    guard let current = currentPrekey, coordinatorPrekeyID != current.id, !publicationAwaitsClocks,
       refusedPublication != PrekeyRefusal(prekeyID: current.id, rosterHash: held.head.contentHash)
     else { return }
     schedulePublication()
+  }
+
+  /// Whether the prekey id the coordinator names, one the worker does not hold, is answered with a new prekey:
+  /// once per id, at most once per ``strangerReplacementInterval``, and while the worker holds fewer than
+  /// ``maximumPrekeysForStrangers``. A coordinator naming unknown ids faster, by fault or on purpose, gets the
+  /// current prekey published instead, and `prekey_churn` raised.
+  private func replacesStranger() -> Bool {
+    guard let id = coordinatorPrekeyID, prekeys[id] == nil, !strangersReplaced.contains(id) else {
+      return false
+    }
+    let now = uptime.seconds
+    if let last = strangerReplacedAt, now - last < Self.strangerReplacementInterval {
+      raisePrekeyChurn(id, reason: "rate_limited", at: now)
+      return false
+    }
+    guard prekeys.count < Self.maximumPrekeysForStrangers else {
+      raisePrekeyChurn(id, reason: "too_many_prekeys", at: now)
+      return false
+    }
+    strangersReplaced = Array((strangersReplaced + [id]).suffix(Self.strangersRemembered))
+    strangerReplacedAt = now
+    environment.logger.warning(
+      "unknown_prekey_named", metadata: ["coordinator_prekey_id": "\(id.lowercased)"])
+    return true
+  }
+
+  private func raisePrekeyChurn(_ id: UUID, reason: String, at now: Int64) {
+    if let raised = prekeyChurnRaisedAt, now - raised < Self.strangerReplacementInterval { return }
+    prekeyChurnRaisedAt = now
+    environment.alerts(.prekeyChurn(coordinatorPrekeyID: id, reason: reason))
   }
 
   private func makePrekey(under held: HeldRoster) throws {
@@ -120,8 +159,13 @@ extension WorkerEngine {
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: honouredRetryAfter(problem), random: environment.random))
       case .refused(let problem):
-        _ = suspectClockSkew(problem)
-        refusedPublication = PrekeyRefusal(prekeyID: prekey.id, rosterHash: held.head.contentHash)
+        // Refused for its time: sent again once the coordinator takes a request's time, rather than never under
+        // this roster.
+        if suspectClockSkew(problem) {
+          publicationAwaitsClocks = true
+        } else {
+          refusedPublication = PrekeyRefusal(prekeyID: prekey.id, rosterHash: held.head.contentHash)
+        }
         environment.logger.warning(
           "prekey_publish_refused",
           metadata: ["prekey_id": "\(prekey.id.lowercased)", "reason": "\(problem.reason)"])
@@ -163,7 +207,11 @@ extension WorkerEngine {
   /// per episode, unless the roster takes the node out of service.
   func watchPrekeyPublication() {
     let now = currentTime
-    let published = currentPrekey.map { coordinatorPrekeyID == $0.id && now < $0.expiresAt } ?? false
+    // Whatever the worker's current prekey, the coordinator holds one of this node's that is valid.
+    let published =
+      coordinatorPrekeyID.flatMap { prekeys[$0] }.map {
+        $0.issuedAt - SignedObjectVerifier.clockTolerance <= now && now < $0.expiresAt
+      } ?? false
     guard !published else {
       unpublishedSince = nil
       unpublishedRaised = false

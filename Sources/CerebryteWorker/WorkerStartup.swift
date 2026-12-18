@@ -147,6 +147,7 @@ extension WorkerAlert {
     case .clockSkewSuspected: "clock_skew_suspected"
     case .prekeyUnpublished: "prekey_unpublished"
     case .payloadUnsealFailed: "payload_unseal_failed"
+    case .prekeyChurn: "prekey_churn"
     }
   }
 
@@ -178,6 +179,8 @@ extension WorkerAlert {
       ["unpublished_seconds": "\(unpublished)"]
     case .payloadUnsealFailed(let jobID, let attempt):
       ["job_id": "\(jobID)", "attempt": "\(attempt)"]
+    case .prekeyChurn(let id, let reason):
+      ["coordinator_prekey_id": "\(id.lowercased)", "reason": "\(reason)"]
     }
   }
 }

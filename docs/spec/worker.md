@@ -106,15 +106,17 @@ A refusal is queued in the worker's outbox in the transaction that records it, s
 
 ## Prekeys
 
-A worker publishes a [prekey](sealed-box.md#prekeys) so submitters can seal jobs to it. Once it holds a roster that keeps it in service, it makes a new one when it holds none that is valid, every 24 hours, as soon as it adopts a roster that raises the epoch, and when a heartbeat reply names a prekey it does not hold (for example after its state directory was restored). It signs each with its identity key for 172 800 s, under the epoch and roster version it holds, and logs `prekey_created`.
+A worker publishes a [prekey](sealed-box.md#prekeys) so submitters can seal jobs to it. Once it holds a roster that keeps it in service, it makes a new one when it holds none that is valid, every 24 hours, as soon as it adopts a roster that raises the epoch, and when a heartbeat reply names a prekey it does not hold (for example after its state directory was restored). It signs each with its identity key for 172 800 s, under the epoch and roster version it holds, and logs `prekey_created`. Its current prekey is the newest it holds that was issued no more than 120 s ahead of its clock; one issued further ahead, by a clock that ran ahead, is passed over, and a new one is made.
 
-Each heartbeat reply names the prekey the coordinator holds for the node (`prekey_id`, [job-queue.md](job-queue.md#prekeys)). When that is not the worker's current prekey, the worker publishes it with `PUT /prekeys`, in the background and under its back-off, and logs `prekey_published` once the coordinator names it, with an event in its database. A definitive refusal is logged as `prekey_publish_refused` and not sent again under the same roster; `roster_changed` is sent again.
+An unknown prekey id is answered with a new prekey once per id, at most once every 15 minutes, and only while the worker holds fewer than eight prekeys; each such id is logged as `unknown_prekey_named`. A coordinator naming unknown ids faster, by fault or on purpose, gets the current prekey published again instead, and `prekey_churn` is raised, at most once every 15 minutes.
+
+Each heartbeat reply names the prekey the coordinator holds for the node (`prekey_id`, [job-queue.md](job-queue.md#prekeys)). When that is not the worker's current prekey, the worker publishes it with `PUT /prekeys`, in the background and under its back-off, and logs `prekey_published` once the coordinator names it, with an event in its database. A definitive refusal is logged as `prekey_publish_refused` and not sent again under the same roster; `roster_changed` is sent again. A refusal for its time window (`not_yet_valid`, `expired`) is logged the same way and sent again once the coordinator takes a request's time, such as the next heartbeat.
 
 Private prekeys never go in the database. Each is an owner-only file (mode 0600) in `prekeys/` in the state directory (mode 0700), named by the prekey's id: a type tag, the key's 64-byte integrity-checked representation, then its signed prekey. A file that is damaged, belongs to another node, or is open to others stops the worker from starting, naming the file; one left half written by a crash is removed at start ([Operations](../operations.md#worker-state)).
 
 A prekey is deleted, with its file, 86 640 s after it expires: the longest a job spec may live after it was sealed, plus the clock tolerances. A prekey that an attempt not yet ended was sealed to is kept until that attempt ends, so the attempt can still be opened. Each deletion is logged as `prekey_deleted`, with an event.
 
-When the coordinator has held no valid prekey of this node for 15 minutes of the worker's uptime, the worker raises `prekey_unpublished`, once until it is published again, unless the roster takes the node out of service.
+When the coordinator has held no valid prekey of this node, one the worker holds and inside its validity, for 15 minutes of the worker's uptime, the worker raises `prekey_unpublished`, once until it is published again, unless the roster takes the node out of service.
 
 ## Verifying a cancel
 

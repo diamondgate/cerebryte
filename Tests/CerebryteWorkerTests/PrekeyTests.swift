@@ -170,6 +170,102 @@ private func verified(_ object: Data, by fleet: Fleet, under roster: VerifiedRos
   publication.answer(.prekeyHeld(replacement.prekeyID))
 }
 
+/// The `prekey_churn` alerts raised so far.
+private func churn(in setup: EngineSetup) -> [WorkerAlert] {
+  setup.alerts.all.filter { if case .prekeyChurn = $0 { true } else { false } }
+}
+
+/// Answers the next publication, as the coordinator holding what was sent, and waits until it is logged.
+private func acceptNextPublication(in setup: EngineSetup, published: Int) async throws -> VerifiedPrekey {
+  let publication = try await setup.transport.nextPublication()
+  let prekey = try verified(publication.request.object, by: setup.fleet)
+  publication.answer(.prekeyHeld(prekey.prekeyID))
+  try await eventually { setup.log.entries("prekey_published").count == published }
+  return prekey
+}
+
+/// A coordinator naming prekey ids the worker does not hold gets a new prekey once per id and at most once per
+/// 15 minutes; naming them faster gets the current prekey published again, and the churn raised once per 15 minutes.
+@Test(.timeLimit(.minutes(1))) func unknownPrekeyIDsAreAnsweredAtMostOncePer15Minutes() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  setup.fleet.clock.advance(by: 1)
+  let first = UUID()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain(), prekeyID: first))
+  let replacement = try await acceptNextPublication(in: setup, published: 1)
+  #expect(replacement.prekeyID != setup.prekeyID)
+  #expect(setup.log.entries("unknown_prekey_named").count == 1)
+  var unknown: [UUID] = []
+  for round in 0..<10 {
+    unknown.append(UUID())
+    try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: unknown[round]))
+    #expect(try await acceptNextPublication(in: setup, published: round + 2).prekeyID == replacement.prekeyID)
+  }
+  #expect(await engine.prekeysHeld == 2)
+  #expect(churn(in: setup) == [.prekeyChurn(coordinatorPrekeyID: unknown[0], reason: "rate_limited")])
+  // 15 minutes on, one more: a new id gets a new prekey; one answered before never does again.
+  setup.clock.advance(by: .seconds(900))
+  try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: first))
+  _ = try await acceptNextPublication(in: setup, published: 12)
+  #expect(await engine.prekeysHeld == 2)
+  setup.fleet.clock.advance(by: 1)
+  try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: unknown[9]))
+  #expect(try await acceptNextPublication(in: setup, published: 13).prekeyID != replacement.prekeyID)
+  #expect(await engine.prekeysHeld == 3)
+}
+
+/// No new prekey is made for an unknown id once the worker holds eight.
+@Test(.timeLimit(.minutes(1))) func unknownPrekeyIDsMakeNoMoreThanEightPrekeys() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  for round in 1...8 {
+    setup.clock.advance(by: .seconds(900))
+    setup.fleet.clock.advance(by: 1)
+    try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: UUID()))
+    _ = try await acceptNextPublication(in: setup, published: round)
+  }
+  #expect(await engine.prekeysHeld == WorkerEngine.maximumPrekeysForStrangers)
+  let refused = try #require(
+    setup.log.entries("unknown_prekey_named").count == 7 ? churn(in: setup).first : nil)
+  guard case .prekeyChurn(_, let reason) = refused else { return }
+  #expect(reason == "too_many_prekeys")
+}
+
+/// A publication refused for its time window is sent again once the coordinator takes a request's time, not left
+/// unsent until the next roster.
+@Test(.timeLimit(.minutes(1))) func aPublicationRefusedForItsTimeIsSentAgainOnceClocksAgree() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(
+    engine, reply: try setup.reply(rosters: try setup.chain(), prekeyID: .some(nil)))
+  let first = try await setup.transport.nextPublication()
+  first.answer(.refused(CoordinatorProblem(status: 400, reason: "not_yet_valid")))
+  try await eventually { setup.log.entries("prekey_publish_refused").count == 1 }
+  #expect(!setup.transport.hasPendingPublication)
+  try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: .some(nil)))
+  let again = try await setup.transport.nextPublication()
+  #expect(again.request.object == first.request.object)
+  again.answer(.prekeyHeld(setup.prekeyID))
+  try await eventually { setup.log.entries("prekey_published").count == 1 }
+}
+
+/// A prekey issued beyond the clock tolerance ahead of the worker's clock, as by a clock that ran ahead, is not
+/// current: no submitter could seal to it yet, so a new one is made.
+@Test(.timeLimit(.minutes(1))) func aPrekeyIssuedAheadOfTheClockIsReplaced() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  setup.fleet.clock.advance(by: -120)
+  #expect(await engine.currentPrekey?.id == setup.prekeyID)
+  setup.fleet.clock.advance(by: -1)
+  #expect(await engine.currentPrekey == nil)
+  try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: .some(nil)))
+  let replacement = try await acceptNextPublication(in: setup, published: 1)
+  #expect(replacement.prekeyID != setup.prekeyID)
+  #expect(replacement.issuedAt == Fleet.start - 121)
+}
+
 // MARK: - Deletion
 
 @Test(.timeLimit(.minutes(1))) func aPrekeyIsDeleted86640SecondsAfterItsExpiry() async throws {
@@ -215,6 +311,27 @@ private func verified(_ object: Data, by fleet: Fleet, under roster: VerifiedRos
   setup.clock.advance(by: .seconds(900))
   await engine.watch()
   #expect(raised().count == 2)
+}
+
+/// What counts is whether the coordinator holds a valid prekey of this node, not whether it holds the newest.
+@Test(.timeLimit(.minutes(1))) func aCoordinatorHoldingAnOlderValidPrekeyRaisesNothing() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  setup.fleet.clock.advance(by: 86_400)
+  let fresh = DeliveredRosters(
+    rosters: [], rosterVersion: 1, checkpoint: try setup.fleet.checkpoint(of: setup.fleet.roster))
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: fresh))
+  #expect(await engine.currentPrekey?.id != setup.prekeyID)
+  await engine.coordinatorHolds(setup.prekeyID)
+  setup.clock.advance(by: .seconds(900))
+  await engine.watch()
+  #expect(!setup.alerts.all.contains { if case .prekeyUnpublished = $0 { true } else { false } })
+  await engine.coordinatorHolds(UUID())
+  await engine.watch()
+  setup.clock.advance(by: .seconds(900))
+  await engine.watch()
+  #expect(setup.alerts.all.contains { if case .prekeyUnpublished = $0 { true } else { false } })
 }
 
 // MARK: - Files

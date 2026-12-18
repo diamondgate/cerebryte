@@ -278,7 +278,8 @@ The worker logs:
 |---|---|---|
 | `prekey_created` | info | `prekey_id`, `expires_at` |
 | `prekey_published` | info | `prekey_id`, `expires_at`; once the coordinator names it as held. Also recorded as an event in `worker.sqlite` |
-| `prekey_publish_refused` | warning | `prekey_id`, `reason`; a definitive refusal, not sent again under the same roster. `newer_prekey_held`, with `held_prekey_id`, when the coordinator holds a newer prekey of this node than the worker's newest: the worker then makes a new one |
+| `prekey_publish_refused` | warning | `prekey_id`, `reason`; a definitive refusal, not sent again under the same roster, or one for its time window (`not_yet_valid`, `expired`), sent again once the coordinator takes a request's time. `newer_prekey_held`, with `held_prekey_id`, when the coordinator holds a newer prekey of this node than the worker's newest: the worker then makes a new one |
+| `unknown_prekey_named` | warning | `coordinator_prekey_id`; a heartbeat reply named a prekey of this node the worker does not hold, and the worker made a new one for it ([worker.md](spec/worker.md#prekeys)) |
 | `prekey_publication_failed` | error | `error`; publishing stopped on a local error, and resumes with the next heartbeat |
 | `prekey_deleted` | info | `prekey_id`, `expired_at`. Also recorded as an event |
 | `prekey_deletion_failed` | error | `error`; the worker tries again in its next pass |
@@ -287,7 +288,8 @@ The worker logs:
 
 | Alert | Metadata | When |
 |---|---|---|
-| `prekey_unpublished` | `unpublished_seconds` | the coordinator has held no valid prekey of this node for 15 minutes of the worker's uptime, while the roster keeps the node in service; once until it is published again |
+| `prekey_unpublished` | `unpublished_seconds` | the coordinator has held no valid prekey of this node, one the worker holds, for 15 minutes of the worker's uptime, while the roster keeps the node in service; once until it is published again |
+| `prekey_churn` | `coordinator_prekey_id`, `reason` (`rate_limited`, `too_many_prekeys`) | the coordinator names prekeys of this node the worker does not hold faster than one per 15 minutes, or while the worker holds eight; at most once per 15 minutes. Suspect the coordinator |
 | `payload_unseal_failed` | `job_id`, `attempt` | a payload sealed to this node's prekey that did not open under its job spec's binding; every time. An honest submitter never causes it: suspect a lifted or altered box |
 
 Until the alert webhook exists, the coordinator logs its sealing alerts as warnings under their tokens, as its other queue alerts, with no `alert` key; the queue counts prekey publications by result and jobs without a recipient in memory. Reserved metric names: `prekey_age_seconds{node}`, `prekey_publications_total{result,reason}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}`, `seal_recipients`, `queue_jobs_without_recipient` and `directory_requests_total{result}`.

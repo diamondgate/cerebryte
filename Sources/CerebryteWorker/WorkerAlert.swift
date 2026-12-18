@@ -1,3 +1,5 @@
+import Foundation
+
 /// Something the operator is to be alerted to, raised by the worker once per occurrence; logged as a warning
 /// until the alert webhook exists.
 public enum WorkerAlert: Equatable, Sendable {
@@ -42,6 +44,10 @@ public enum WorkerAlert: Equatable, Sendable {
   /// under the spec's binding: corruption or tampering, since an honest submitter never seals such a box. Raised
   /// every time.
   case payloadUnsealFailed(jobID: String, attempt: Int64)
+  /// The coordinator keeps naming prekeys of this node that the worker does not hold, faster than the worker
+  /// replaces its prekey for them (`rate_limited`) or once it holds as many as it may (`too_many_prekeys`). Raised
+  /// at most once per 15 minutes.
+  case prekeyChurn(coordinatorPrekeyID: UUID, reason: String)
 }
 
 /// Where the worker took a roster or checkpoint from.

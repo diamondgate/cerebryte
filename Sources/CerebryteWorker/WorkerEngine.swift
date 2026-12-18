@@ -97,6 +97,14 @@ public actor WorkerEngine {
   var publicationRequested = false
   /// The last prekey the coordinator refused definitively, not sent again under the same roster.
   var refusedPublication: PrekeyRefusal?
+  /// A publication refused for its time window waits until the coordinator takes a request's time again.
+  var publicationAwaitsClocks = false
+  /// The prekey ids, unknown to the worker, that the coordinator named and the worker made a new prekey for, oldest
+  /// first, and when in uptime it last did.
+  var strangersReplaced: [UUID] = []
+  var strangerReplacedAt: Int64?
+  /// When, in uptime, `prekey_churn` was last raised.
+  var prekeyChurnRaisedAt: Int64?
   /// Since when, in uptime, the coordinator has held no valid prekey of this node; nil while it holds one.
   var unpublishedSince: Int64? = 0
   var unpublishedRaised = false
@@ -382,7 +390,10 @@ public actor WorkerEngine {
   }
 
   /// Ends a clock-skew episode: the coordinator took a request's time.
-  func clocksAgree() { clockSkewRaised = false }
+  func clocksAgree() {
+    clockSkewRaised = false
+    publicationAwaitsClocks = false
+  }
 
   /// A failure of the worker's own state, not the coordinator's: logged, then the loop goes on after a heartbeat
   /// interval.
