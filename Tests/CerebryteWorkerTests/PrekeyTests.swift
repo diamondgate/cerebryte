@@ -268,11 +268,12 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 
 // MARK: - Deletion
 
-@Test(.timeLimit(.minutes(1))) func aPrekeyIsDeleted86640SecondsAfterItsExpiry() async throws {
+/// Kept until more than 86 640 s have passed since its expiry: a spec sealed to it is taken at that second still.
+@Test(.timeLimit(.minutes(1))) func aPrekeyIsDeletedMoreThan86640SecondsAfterItsExpiry() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   let path = setup.prekeyFiles.path(of: setup.prekeyID)
-  setup.fleet.clock.advance(by: TimeInterval(PrekeyVerifier.maximumLifetime + 86_639))
+  setup.fleet.clock.advance(by: TimeInterval(PrekeyVerifier.maximumLifetime + 86_640))
   await engine.watch()
   #expect(FileManager.default.fileExists(atPath: path))
   #expect(await engine.prekeysHeld == 1)

@@ -114,7 +114,7 @@ Each heartbeat reply names the prekey the coordinator holds for the node (`preke
 
 Private prekeys never go in the database. Each is an owner-only file (mode 0600) in `prekeys/` in the state directory (mode 0700), named by the prekey's id: a type tag, the key's 64-byte integrity-checked representation, then its signed prekey. A file that is damaged, belongs to another node, or is open to others stops the worker from starting, naming the file; one left half written by a crash is removed at start ([Operations](../operations.md#worker-state)).
 
-A prekey is deleted, with its file, 86 640 s after it expires: the longest a job spec may live after it was sealed, plus the clock tolerances. A prekey that an attempt not yet ended was sealed to is kept until that attempt ends, so the attempt can still be opened. Each deletion is logged as `prekey_deleted`, with an event.
+A prekey is deleted, with its file, once more than 86 640 s have passed since it expired: the longest a job spec may live after it was sealed, plus the clock tolerances. A prekey that an attempt not yet ended was sealed to is kept until that attempt ends, so the attempt can still be opened. Each deletion is logged as `prekey_deleted`, with an event.
 
 When the coordinator has held no valid prekey of this node, one the worker holds and inside its validity, for 15 minutes of the worker's uptime, the worker raises `prekey_unpublished`, once until it is published again, unless the roster takes the node out of service.
 

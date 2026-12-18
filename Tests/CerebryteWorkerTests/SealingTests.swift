@@ -54,7 +54,7 @@ extension Fleet {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   #expect(try await engine.admit(try setup.fleet.offer(try setup.fleet.diagnosticSpec())) == .admitted)
-  setup.fleet.clock.advance(by: TimeInterval(PrekeyVerifier.maximumLifetime + 86_640))
+  setup.fleet.clock.advance(by: TimeInterval(PrekeyVerifier.maximumLifetime + 86_641))
   await engine.watch()
   #expect(FileManager.default.fileExists(atPath: setup.prekeyFiles.path(of: setup.prekeyID)))
   #expect(await engine.prekeyKey(setup.prekeyID) != nil)

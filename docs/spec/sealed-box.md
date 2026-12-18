@@ -132,7 +132,7 @@ A node makes a new prekey:
 - as soon as it adopts a roster that raises the epoch;
 - when the coordinator holds a prekey of the node that the node does not hold.
 
-It publishes the current one to the coordinator, which serves the newest valid prekey of every node to submitters ([job-queue.md](job-queue.md#the-directory)). It keeps each private prekey for as long as a job spec sealed to it can live: 86 640 s past the prekey's expiry, and longer while an attempt sealed to it has not ended ([worker.md](worker.md#prekeys)).
+It publishes the current one to the coordinator, which serves the newest valid prekey of every node to submitters ([job-queue.md](job-queue.md#the-directory)). It keeps each private prekey for as long as a job spec sealed to it can live: more than 86 640 s past the prekey's expiry, and longer while an attempt sealed to it has not ended ([worker.md](worker.md#prekeys)).
 
 The 48-hour lifetime lets a node miss one rotation and still be sealed to. A prekey is a software key, because secure hardware holds no X25519 key. Its private half never leaves the node. The node stores it as its 64-byte integrity-checked representation: the 32-byte seed, then the SHA3-256 of the public key. A damaged file is therefore refused rather than read as another key. Elsewhere, such as in the test vectors, X-Wing private keys are given as their 32-byte seed. They are never derived with HPKE's DeriveKeyPair.
 

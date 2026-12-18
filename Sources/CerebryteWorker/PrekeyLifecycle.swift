@@ -8,8 +8,9 @@ import Foundation
 extension WorkerEngine {
   /// A new prekey is made once the current one is this old.
   static let prekeyRotationInterval: Int64 = 86_400
-  /// A private prekey is deleted this long after its expiry: the longest job-spec lifetime plus the clock
-  /// tolerance at each end, so every spec that could have been sealed to it has expired everywhere.
+  /// A private prekey is deleted once more than this has passed since its expiry: the longest job-spec lifetime
+  /// plus the clock tolerance at each end, so every spec that could have been sealed to it has expired everywhere,
+  /// a spec taken until the end of its last second included.
   static let prekeyRetentionAfterExpiry: Int64 = JobObjects.maximumLifetimes[.jobSpec, default: 86_400] + 240
   /// `prekey_unpublished` once the coordinator has held no valid prekey of this node for this long.
   static let prekeyUnpublishedAfter: Int64 = 900
@@ -177,11 +178,11 @@ extension WorkerEngine {
     }
   }
 
-  /// Deletes each private prekey 86 640 s past its expiry, unless an attempt not yet ended was sealed to it: a
+  /// Deletes each private prekey more than 86 640 s past its expiry, unless an attempt not yet ended was sealed to it: a
   /// restart must still be able to open that attempt's payload.
   func deleteLapsedPrekeys() throws {
     let now = currentTime
-    let lapsed = prekeys.values.filter { now - $0.expiresAt >= Self.prekeyRetentionAfterExpiry }
+    let lapsed = prekeys.values.filter { now - $0.expiresAt > Self.prekeyRetentionAfterExpiry }
     guard !lapsed.isEmpty else { return }
     let sealedTo = try prekeysOfUnfinishedAttempts()
     for prekey in lapsed.sorted(by: { $0.isOlder(than: $1) }) where !sealedTo.contains(prekey.id) {
