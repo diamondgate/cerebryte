@@ -44,9 +44,8 @@ import Testing
   #expect(fingerprint.words == indices.map { FingerprintWords.english[$0] })
   #expect(fingerprint.groups.count == 4 && fingerprint.groups.allSatisfy { $0.count == 3 })
   #expect(fingerprint.groups.flatMap { $0 } == fingerprint.words)
-  #expect(fingerprint.lastGroup == Array(fingerprint.words.suffix(3)))
-  #expect(
-    fingerprint.description == fingerprint.groups.map { $0.joined(separator: " ") }.joined(separator: "  "))
+  #expect(fingerprint.typedWords == Array(fingerprint.words.suffix(6)))
+  #expect(fingerprint.typedWords == Array(fingerprint.groups[2...].joined()))
 }
 
 /// The input of docs/spec/enrollment.md, "Fingerprint", byte for byte.
@@ -124,30 +123,39 @@ import Testing
   }
 }
 
-// MARK: - The last group
-
-@Test(.timeLimit(.minutes(1))) func theTypedLastGroupMatchesWholeWordsInAnyCaseAndSpacing() throws {
+/// The words are secret until approval: they stay out of logs, string interpolation and dump().
+@Test(.timeLimit(.minutes(1))) func theWordsAreKeptOutOfLogs() throws {
   let fingerprint = try AuthorityFixture().pending().fingerprint
-  let last = fingerprint.lastGroup
+  #expect("\(fingerprint)" == "EnrollmentFingerprint(redacted)")
+  #expect(String(reflecting: fingerprint) == "EnrollmentFingerprint(redacted)")
+  #expect(Mirror(reflecting: fingerprint).children.isEmpty)
+}
+
+// MARK: - The typed words
+
+@Test(.timeLimit(.minutes(1))) func theTypedWordsMatchWholeWordsInAnyCaseAndSpacing() throws {
+  let fingerprint = try AuthorityFixture().pending().fingerprint
+  let last = fingerprint.typedWords
   let joined = last.joined(separator: " ")
   for typed in [
     joined, joined.uppercased(), " \t" + last.joined(separator: "\n  ") + " ",
     last.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: "\u{00A0}"),
   ] {
-    #expect(fingerprint.matchesLastGroup(typed), "\(typed.debugDescription)")
+    #expect(fingerprint.matchesTypedWords(typed), "\(typed.debugDescription)")
   }
   let refused = [
-    "", fingerprint.groups[0].joined(separator: " "), String(joined.dropLast()), joined + " abandon",
+    "", fingerprint.groups[0].joined(separator: " "), fingerprint.groups[3].joined(separator: " "),
+    String(joined.dropLast()), joined + " abandon",
     last.dropLast().joined(separator: " "), last.map { String($0.dropLast()) }.joined(separator: " "),
     last.joined(separator: ""), last.joined(separator: "-"), last.joined(separator: ", "),
   ]
   for typed in refused {
-    #expect(!fingerprint.matchesLastGroup(typed), "\(typed.debugDescription)")
+    #expect(!fingerprint.matchesTypedWords(typed), "\(typed.debugDescription)")
   }
 }
 
 /// Order counts: the same words in another order are another group.
-@Test(.timeLimit(.minutes(1))) func theLastGroupIsMatchedInOrder() {
+@Test(.timeLimit(.minutes(1))) func theTypedWordsAreMatchedInOrder() {
   #expect(EnrollmentFingerprint.matches("able about above", ["able", "about", "above"]))
   #expect(!EnrollmentFingerprint.matches("above about able", ["able", "about", "above"]))
 }

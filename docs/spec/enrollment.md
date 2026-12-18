@@ -22,7 +22,7 @@ sequenceDiagram
   A->>A: open and check it,<br/>spend the token
   A-->>O: 12 words, the grant<br/>and each key's protection
   D-->>O: 12 words
-  O->>A: type the last group<br/>and approve
+  O->>A: type the last two groups<br/>and approve
   A->>A: next roster and checkpoint
   A->>C: signed response,<br/>sealed to the reply key
   D->>C: fetch the response<br/>by request id
@@ -209,20 +209,22 @@ The words are the first 132 bits of SHA-256(FingerprintInput), taken 11 bits at 
 
 The reply key, the token and the request id are not in the input. The proofs and the box already bind them.
 
-A stolen bundle lets an attacker send its own keys first. The authority then shows the attacker's words, and the real device shows other words. The operator types the **last group as the device shows it**. The attacker cannot predict that group, because the real request is sealed, and each try spends a token.
+The operator compares all 12 words on the two screens, then types the **last two groups as the device shows them**: six words, 66 bits. A stolen bundle lets an attacker send its own keys first. The authority then shows the attacker's words, and the real device shows other words. The attacker cannot predict the device's words, because the real request is sealed, and each try spends a token.
 
-The typed text matches when it is exactly the last group's three words, in order, separated and surrounded by any whitespace. Only the letters `A` to `Z` fold to lowercase, and words are then compared as UTF-8 bytes. Neither Unicode case mapping nor canonical equivalence is applied, so a lookalike such as the Kelvin sign or a Cyrillic `а` never matches. A wrong group (`fingerprint_mismatch`) leaves the request pending, so a typo can be retyped. The third wrong group refuses the request for good (`fingerprint_attempts_exhausted`); its token was spent when it was received.
+The words are secret until the request is approved or refused: they are shown on the two screens and nowhere else, and are never logged. A log line that a fingerprint is ready to compare, such as `enrollment_fingerprint_ready`, carries the request id, never the words.
+
+The typed text matches when it is exactly the last two groups' six words, in order, separated and surrounded by any whitespace. Only the letters `A` to `Z` fold to lowercase, and words are then compared as UTF-8 bytes. Neither Unicode case mapping nor canonical equivalence is applied, so a lookalike such as the Kelvin sign or a Cyrillic `а` never matches. Wrong words (`fingerprint_mismatch`) leave the request pending, so a typo can be retyped. The third wrong attempt refuses the request for good (`fingerprint_attempts_exhausted`); its token was spent when it was received.
 
 ## Approval
 
-The operator approves a pending request with the typed last group and a grant: the token's own grant, or a narrowing of it. The authority checks, in order:
+The operator approves a pending request with the typed words and a grant: the token's own grant, or a narrowing of it. The authority checks, in order:
 
 | Check | Reason |
 |---|---|
 | The request is held | `unknown_request` |
 | It is pending, not approved, denied or refused | `request_not_pending` |
 | The token's lifetime has not passed | `request_expired` |
-| The typed text is the last group | `fingerprint_mismatch`, or `fingerprint_attempts_exhausted` on the third wrong group |
+| The typed text is the last two groups | `fingerprint_mismatch`, or `fingerprint_attempts_exhausted` on the third wrong attempt |
 | The grant is the token's or narrows it | `widening_refused` |
 | The chain given runs from version 1, one version at a time, each roster's `previous_hash` the content hash of the one before | `chain_not_held` |
 | No roster of the chain lists the id, so an id removed since is not used again | `id_reused` |
@@ -262,7 +264,7 @@ A **denial** marks the request denied. Nothing is sent: the device gives up when
 
 ## Ledger
 
-What the authority remembers between operations is its ledger: for each token, its id, hash, grant and expiry and whether it is spent; for each request received, its token id, its claim, how a replacement was shown, how many wrong groups were typed for it, and whether it is pending, approved, denied or refused. The claim keeps the SHA-256 of its bytes, not the token. Nothing in the ledger is secret, and the authority's prekey private keys are not in it.
+What the authority remembers between operations is its ledger: for each token, its id, hash, grant and expiry and whether it is spent; for each request received, its token id, its claim, how a replacement was shown, how many times wrong words were typed for it, and whether it is pending, approved, denied or refused. The claim keeps the SHA-256 of its bytes, not the token. Nothing in the ledger is secret, and the authority's prekey private keys are not in it.
 
 The ledger is stored after every operation that changes it, before the result is acted on, and the next authority starts from what was stored. Copies of an authority share one ledger, and each operation on it runs whole, so a token is spent once however many requests arrive together. A stored ledger has one writer: two authorities that each load it could each spend a token.
 
@@ -340,7 +342,7 @@ Its cases cover:
 - `enrollment-prekey` objects with a served key: valid from a vault node and from the development key; another key served or signing; another fleet or audience; a node's `prekey` type; expired; too long; a presence signature; each console rule; a key that is not X-Wing or that HPKE refuses; an unknown member;
 - envelopes: accepted with and without the old key's proof, with the claim hash; each reason of the checks after the box opens; and two opening reasons, a second recipient (`invalid_sealed_payload`) and a box sealed as another identity's request (`payload_unseal_failed`). Each refusal says whether it spends the token. The other opening reasons are covered by [`spec/vectors/sealed-box.json`](../../spec/vectors/sealed-box.json).
 
-[`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) holds fingerprint inputs field by field, with the input bytes in hex and the 12 words. The cases are a vault node with its console, the development key, a presence key, another kind, and a 255-byte id. It also holds typed last groups that match or do not: case, whitespace, order, joins and punctuation, lookalike and fullwidth letters, and a combining accent. Fingerprints are deterministic, so compare them byte for byte.
+[`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) holds fingerprint inputs field by field, with the input bytes in hex and the 12 words. The cases are a vault node with its console, the development key, a presence key, another kind, and a 255-byte id. It also holds typed words that match the last two groups or do not: case, whitespace, order, one group only, too few or too many words, joins and punctuation, lookalike and fullwidth letters, and a combining accent. Fingerprints are deterministic, so compare them byte for byte.
 
 [`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json) holds:
 

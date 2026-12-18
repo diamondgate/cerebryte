@@ -27,7 +27,7 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
   case requestNotPending
   /// The token's lifetime, which bounds the request's, has passed.
   case requestExpired
-  /// The typed words are not the last group of the request's fingerprint.
+  /// The typed words are not the last two groups of the request's fingerprint.
   case fingerprintMismatch
   /// The typed words were wrong ``EnrollmentAuthority/fingerprintAttempts`` times: the request is refused.
   case fingerprintAttemptsExhausted
@@ -127,7 +127,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
 {
   static let rosterLifetime: Int64 = 3600
   static let checkpointLifetime: Int64 = 300
-  /// Wrong groups a request may be given, the last of them refusing it.
+  /// Wrong words a request may be given, the last of them refusing it.
   public static let fingerprintAttempts = 3
 
   private struct State: Sendable {
@@ -289,7 +289,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       state.ledger.requests.append(
         EnrollmentLedger.Request(
           id: envelope.requestID, tokenID: token.id, claim: received.claim, replacement: received.replacement,
-          state: .pending, wrongGroups: 0))
+          state: .pending, wrongAttempts: 0))
       return (received, token.grant)
     }
     return PendingApproval(
@@ -327,10 +327,10 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   // MARK: Approval
 
   /// Approves a pending request as `grant`, the token's or a narrowing of it, once the operator has typed the last
-  /// group the device shows: writes the roster after `chain`'s head with the identity added (and a superseded one
+  /// two groups the device shows: writes the roster after `chain`'s head with the identity added (and a superseded one
   /// revoked), checks it as a node would, and signs a checkpoint and the response.
   public func approve(
-    _ requestID: UUID, typedLastGroup: String, grant: EnrollmentGrant, chain: [VerifiedRoster]
+    _ requestID: UUID, typedWords: String, grant: EnrollmentGrant, chain: [VerifiedRoster]
   ) throws(EnrollmentAuthorityError) -> EnrollmentApproval {
     let now = now
     return try state.withLock { state throws(EnrollmentAuthorityError) -> EnrollmentApproval in
@@ -344,9 +344,9 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       guard request.state == .pending else { throw .requestNotPending }
       guard now <= token.expiresAt else { throw .requestExpired }
       let claim = request.claim
-      guard fingerprint(of: claim).matchesLastGroup(typedLastGroup) else {
-        state.ledger.requests[index].wrongGroups += 1
-        guard state.ledger.requests[index].wrongGroups < Self.fingerprintAttempts else {
+      guard fingerprint(of: claim).matchesTypedWords(typedWords) else {
+        state.ledger.requests[index].wrongAttempts += 1
+        guard state.ledger.requests[index].wrongAttempts < Self.fingerprintAttempts else {
           state.ledger.requests[index].state = .refused
           throw .fingerprintAttemptsExhausted
         }

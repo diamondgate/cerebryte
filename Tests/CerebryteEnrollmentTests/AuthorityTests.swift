@@ -101,7 +101,8 @@ struct AuthorityHarness {
     receiving(pending.envelope.encoded)
   }
 
-  /// Approves `pending` as `grant` (the default token grant), typing the device's last group unless told otherwise.
+  /// Approves `pending` as `grant` (the default token grant), typing the device's last two groups unless told
+  /// otherwise.
   mutating func approve(
     _ pending: PendingEnrollment, grant: EnrollmentGrant = AuthorityFixture.grant(), typed: String? = nil,
     chain: [VerifiedRoster]? = nil
@@ -116,7 +117,7 @@ struct AuthorityHarness {
     do {
       return .success(
         try authority.approve(
-          pending.requestID, typedLastGroup: typed ?? pending.fingerprint.lastGroup.joined(separator: " "),
+          pending.requestID, typedWords: typed ?? pending.fingerprint.typedWords.joined(separator: " "),
           grant: grant, chain: chain ?? [genesis]))
     } catch {
       return .failure(error)
@@ -354,20 +355,20 @@ struct AuthorityHarness {
 
 // MARK: - Approval refusals
 
-/// The operator must type the device's last group; a wrong one leaves the request pending.
-@Test(.timeLimit(.minutes(1))) func approvalNeedsTheDevicesLastGroup() throws {
+/// The operator must type the device's last two groups; wrong words leave the request pending.
+@Test(.timeLimit(.minutes(1))) func approvalNeedsTheDevicesLastTwoGroups() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let words = pending.fingerprint
-  for typed in [words.groups[0].joined(separator: " "), words.lastGroup.dropLast().joined(separator: " ")] {
+  for typed in [words.groups[3].joined(separator: " "), words.typedWords.dropLast().joined(separator: " ")] {
     let refusal = harness.approving(pending, typed: typed)
     #expect(refusal.refusal == .fingerprintMismatch)
   }
-  _ = try harness.approve(pending, typed: words.lastGroup.joined(separator: "  ").uppercased())
+  _ = try harness.approve(pending, typed: words.typedWords.joined(separator: "  ").uppercased())
 }
 
-/// The third wrong group refuses the request for good.
-@Test(.timeLimit(.minutes(1))) func threeWrongGroupsRefuseTheRequest() throws {
+/// The third wrong attempt refuses the request for good.
+@Test(.timeLimit(.minutes(1))) func threeWrongAttemptsRefuseTheRequest() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let wrong = pending.fingerprint.groups[0].joined(separator: " ")
@@ -381,7 +382,7 @@ struct AuthorityHarness {
   #expect(harness.authority.ledger.requests.map(\.state) == [.refused])
 }
 
-/// A stolen bundle: the attacker's request shows other words, so the last group the device shows does not match.
+/// A stolen bundle: the attacker's request shows other words, so the words the device shows do not match.
 @Test(.timeLimit(.minutes(1))) func anAttackersRequestDoesNotMatchTheDevicesWords() throws {
   var harness = try AuthorityHarness()
   let bundle = try harness.issue()
@@ -390,7 +391,7 @@ struct AuthorityHarness {
   let device = try harness.device(bundle, replyKey: PrekeyPrivateKey())
   _ = try harness.receive(attacker)
   #expect(attacker.fingerprint != device.fingerprint)
-  let refusal = harness.approving(attacker, typed: device.fingerprint.lastGroup.joined(separator: " "))
+  let refusal = harness.approving(attacker, typed: device.fingerprint.typedWords.joined(separator: " "))
   #expect(refusal.refusal == .fingerprintMismatch)
 }
 

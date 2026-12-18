@@ -6,7 +6,7 @@ import Testing
 @testable import CerebryteEnrollment
 
 // Fingerprint vectors (spec/vectors/enrollment-fingerprint.json): the hashed input byte for byte, the words, and
-// typed last groups the authority accepts or refuses.
+// typed words the authority accepts or refuses.
 
 @Test(.timeLimit(.minutes(1))) func fingerprintVectorsCheckAsSpecified() throws {
   let mismatches = try FingerprintVectorFile.load(FingerprintVectorFile.name).mismatches()
@@ -52,7 +52,7 @@ struct FingerprintVectorFile: EnrollmentVectorDocument {
       }
     }
     for typedCase in typed
-    where EnrollmentFingerprint.matches(typedCase.typed, typedCase.lastGroup) != typedCase.matches {
+    where EnrollmentFingerprint.matches(typedCase.typed, typedCase.typedWords) != typedCase.matches {
       found.append("typed \(typedCase.name): expected \(typedCase.matches)")
     }
     return found
@@ -84,13 +84,14 @@ struct FingerprintCase: Codable {
 
 struct TypedCase: Codable {
   var name: String
-  var lastGroup: [String]
+  /// The fingerprint's last two groups, which the text is checked against.
+  var typedWords: [String]
   var typed: String
   var matches: Bool
 
   enum CodingKeys: String, CodingKey {
     case name
-    case lastGroup = "last_group"
+    case typedWords = "typed_words"
     case typed, matches
   }
 }
@@ -117,13 +118,13 @@ struct FingerprintVectorGenerator {
         presence: presence?.base64EncodedString(), input: input.hex,
         words: EnrollmentFingerprint(input: input).words)
     }
-    let group = ["kit", "kite", "able"]
+    let words = ["kit", "kite", "able", "zoo", "abandon", "wrist"]
     func typedCase(_ name: String, _ typed: String, _ matches: Bool) -> TypedCase {
-      TypedCase(name: name, lastGroup: group, typed: typed, matches: matches)
+      TypedCase(name: name, typedWords: words, typed: typed, matches: matches)
     }
     return FingerprintVectorFile(
       description:
-        "Enrolment fingerprints (docs/spec/enrollment.md). For each case, build the input from the fields (keys are base64, absent optional keys are absent), check it against input (hex), and take SHA-256's first 132 bits, 11 at a time, most significant first, as indices into the BIP-39 English list. For each typed case, check whether the typed text matches the last group: three whole words in order, any whitespace between and around them, only A-Z folded to lowercase.",
+        "Enrolment fingerprints (docs/spec/enrollment.md). For each case, build the input from the fields (keys are base64, absent optional keys are absent), check it against input (hex), and take SHA-256's first 132 bits, 11 at a time, most significant first, as indices into the BIP-39 English list. For each typed case, check whether the typed text matches the last two groups: six whole words in order, any whitespace between and around them, only A-Z folded to lowercase, then compared as UTF-8 bytes.",
       cases: [
         vectorCase("vault-node", "A vault node's authority, with its console."),
         vectorCase("development", "The development key, with no console.", signer: development, console: nil),
@@ -132,22 +133,25 @@ struct FingerprintVectorGenerator {
         vectorCase("longest-id", "A 255-byte id.", id: String(repeating: "m", count: 255)),
       ],
       typed: [
-        typedCase("exact", "kit kite able", true),
-        typedCase("uppercase", "KIT KITE ABLE", true),
-        typedCase("mixed-case", "Kit kItE ablE", true),
-        typedCase("whitespace", " \tkit\n kite\u{00A0}able\r\n", true),
-        typedCase("reordered", "kite kit able", false),
-        typedCase("two-words", "kit kite", false),
-        typedCase("four-words", "kit kite able able", false),
-        typedCase("joined", "kitkiteable", false),
-        typedCase("hyphenated", "kit-kite-able", false),
-        typedCase("punctuated", "kit, kite, able", false),
-        typedCase("word-repeated", "kit kit able", false),
+        typedCase("exact", "kit kite able zoo abandon wrist", true),
+        typedCase("uppercase", "KIT KITE ABLE ZOO ABANDON WRIST", true),
+        typedCase("mixed-case", "Kit kItE ablE zoO Abandon wRist", true),
+        typedCase("whitespace", " \tkit\n kite\u{00A0}able  zoo abandon\twrist\r\n", true),
+        typedCase("last-group-only", "zoo abandon wrist", false),
+        typedCase("first-of-the-two-only", "kit kite able", false),
+        typedCase("groups-swapped", "zoo abandon wrist kit kite able", false),
+        typedCase("reordered", "kite kit able zoo abandon wrist", false),
+        typedCase("five-words", "kit kite able zoo abandon", false),
+        typedCase("seven-words", "kit kite able zoo abandon wrist wrist", false),
+        typedCase("joined", "kitkiteablezooabandonwrist", false),
+        typedCase("hyphenated", "kit-kite-able-zoo-abandon-wrist", false),
+        typedCase("punctuated", "kit, kite, able, zoo, abandon, wrist", false),
+        typedCase("word-repeated", "kit kit able zoo abandon wrist", false),
         typedCase("empty", "", false),
-        typedCase("kelvin-sign", "\u{212A}it kite able", false),
-        typedCase("cyrillic-a", "kit kite \u{0430}ble", false),
-        typedCase("combining-accent", "kit kite a\u{0301}ble", false),
-        typedCase("fullwidth", "\u{FF4B}it kite able", false),
+        typedCase("kelvin-sign", "\u{212A}it kite able zoo abandon wrist", false),
+        typedCase("cyrillic-a", "kit kite \u{0430}ble zoo abandon wrist", false),
+        typedCase("combining-accent", "kit kite a\u{0301}ble zoo abandon wrist", false),
+        typedCase("fullwidth", "\u{FF4B}it kite able zoo abandon wrist", false),
       ])
   }
 }

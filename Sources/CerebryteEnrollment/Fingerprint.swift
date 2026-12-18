@@ -4,11 +4,14 @@ import Foundation
 
 /// The words the device shows and the authority's operator compares (docs/spec/enrollment.md, "Fingerprint"): twelve
 /// BIP-39 English words, in four groups of three, from SHA-256 of the authority's keys and the device's identity and
-/// keys. The operator types the last group into the authority.
-public struct EnrollmentFingerprint: Equatable, Sendable, CustomStringConvertible {
+/// keys. The operator compares all twelve and types the last two groups into the authority. The words are secret
+/// until approval, so they are kept out of logs, string interpolation and dump().
+public struct EnrollmentFingerprint: Equatable, Sendable {
   static let context = "cerebryte/v1/enrollment/fingerprint"
   static let wordCount = 12
   static let bitsPerWord = 11
+  /// The words the operator types: the last two groups, 66 bits.
+  public static let typedWordCount = 6
 
   public let words: [String]
 
@@ -28,15 +31,13 @@ public struct EnrollmentFingerprint: Equatable, Sendable, CustomStringConvertibl
     stride(from: 0, to: words.count, by: 3).map { Array(words[$0..<$0 + 3]) }
   }
 
-  /// What the operator types at the authority.
-  public var lastGroup: [String] { Array(words.suffix(3)) }
+  /// What the operator types at the authority: the last two groups.
+  public var typedWords: [String] { Array(words.suffix(Self.typedWordCount)) }
 
-  public var description: String { groups.map { $0.joined(separator: " ") }.joined(separator: "  ") }
-
-  /// Whether `typed` is the last group: exactly its three words, in order, separated by any whitespace, with ASCII
-  /// letters in either case.
-  public func matchesLastGroup(_ typed: String) -> Bool {
-    Self.matches(typed, lastGroup)
+  /// Whether `typed` is the last two groups: exactly their six words, in order, separated by any whitespace, with
+  /// ASCII letters in either case.
+  public func matchesTypedWords(_ typed: String) -> Bool {
+    Self.matches(typed, typedWords)
   }
 
   /// Words are compared as UTF-8 bytes: String equality is canonical equivalence, under which the Kelvin sign is
@@ -101,4 +102,10 @@ extension PendingEnrollment {
   public var fingerprint: EnrollmentFingerprint {
     claim.fingerprint(authorityKey: authority.identityKey, consolePresenceKey: authority.consolePresenceKey)
   }
+}
+
+extension EnrollmentFingerprint: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+  public var description: String { "EnrollmentFingerprint(redacted)" }
+  public var debugDescription: String { description }
+  public var customMirror: Mirror { Mirror(self, children: [:]) }
 }
