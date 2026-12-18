@@ -145,18 +145,37 @@ extension AuthorityHarness {
   }
   #expect(restoring(harness.prekey, development.prekeyObject) != nil)
   #expect(restoring(try PrekeyPrivateKey(), harness.prekeyObject) == .invalidPrekey(.invalidPublicKey))
+  // Objects the authority's own key signed, but not as this authority: under another id, or another console.
+  let vaultKey = harness.fleet.key(Fleet.vault)
+  func signed(by signer: String, console: String) throws -> Data {
+    let body = EnrollmentPrekeyBody(
+      publicKey: harness.prekey.publicKeyRepresentation, console: console,
+      consolePresenceKey: harness.fleet.consolePresenceKey.publicKey.rawRepresentation)
+    return try harness.fleet.sign(
+      .enrollmentPrekey, body: JSONEncoder().encode(body), by: signer, audience: AuthorityPrekey.audience,
+      signingKey: vaultKey)
+  }
+  #expect(restoring(harness.prekey, try signed(by: Fleet.vault, console: Fleet.console)) == nil)
+  #expect(
+    restoring(harness.prekey, try signed(by: "vault-2", console: Fleet.console))
+      == .invalidPrekey(.signersNotAuthorized))
+  #expect(
+    restoring(harness.prekey, try signed(by: Fleet.vault, console: "console-2"))
+      == .invalidPrekey(.invalidConsole))
   #expect(restoring(harness.prekey, Data(harness.prekeyObject.dropLast())) != nil)
   harness.fleet.clock.advance(by: TimeInterval(AuthorityPrekey.maximumLifetime + 121))
   #expect(restoring(harness.prekey, harness.prekeyObject) == .invalidPrekey(.object(.expired)))
 }
 
-/// A prekey past its expiry opens nothing, and a sweep drops it.
+/// A prekey opens requests through its last second; past it, it opens nothing, and a sweep drops it.
 @Test(.timeLimit(.minutes(1))) func anExpiredPrekeyOpensNothing() throws {
   var harness = try AuthorityHarness()
   let shortLived = try harness.publishing(lifetime: 60).get()
   let bundle = try harness.issue()
+  let onTime = try harness.device(harness.issue(), prekey: shortLived, replyKey: PrekeyPrivateKey())
   let pending = try harness.device(bundle, prekey: shortLived, replyKey: PrekeyPrivateKey())
   harness.fleet.clock.advance(by: 60)
+  #expect(try harness.receive(onTime).requestID == onTime.requestID)
   #expect(harness.authority.sweep() == 0)
   harness.fleet.clock.advance(by: 1)
   #expect(harness.receiving(pending).refusal == .request(.box(.prekeyNotHeld)))
