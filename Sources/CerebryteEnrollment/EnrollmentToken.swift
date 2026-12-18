@@ -42,7 +42,7 @@ extension EnrollmentToken: CustomStringConvertible, CustomDebugStringConvertible
 
 /// What a token allows: the roster identity an approved request adds. The token binds all of it; approval may
 /// narrow it, never widen it (docs/spec/enrollment.md, "Approval").
-public struct EnrollmentGrant: Equatable, Sendable {
+public struct EnrollmentGrant: Codable, Equatable, Sendable {
   public var kind: IdentityKind
   /// A new id: an id is never reused, so a replacement takes a new one and names the old in ``supersedes``.
   public var id: String
@@ -74,5 +74,15 @@ public struct EnrollmentGrant: Equatable, Sendable {
     self.expires = expires
     self.vaultNode = vaultNode
     self.supersedes = supersedes
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case kind, id, owner
+    case deviceClass = "device_class"
+    case labels, bindings
+    case capacityCaps = "capacity_caps"
+    case expires
+    case vaultNode = "vault_node"
+    case supersedes
   }
 }

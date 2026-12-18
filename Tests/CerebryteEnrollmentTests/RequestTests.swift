@@ -21,7 +21,8 @@ import Testing
     #expect(received.claim.identityKey.protection == AuthorityFixture.hardware)
     #expect(received.claim.confirmation == .localConsole)
     #expect(received.replacement == nil)
-    #expect(received.reply.id == AuthorityFixture.deviceID && received.reply.prekeyID == pending.requestID)
+    let reply = try #require(received.claim.replyRecipient)
+    #expect(reply.id == AuthorityFixture.deviceID && reply.prekeyID == pending.requestID)
   }
 }
 

@@ -56,6 +56,10 @@ public struct EnrollmentClaim: Codable, Equatable, Sendable {
     case replyKey = "reply_key"
     case confirmation, supersedes, hash
   }
+
+  /// The reply key as the response is sealed to it: to the id asked for, named by the request id. Nil when no box
+  /// can be sealed to it.
+  var replyRecipient: SealRecipient? { SealRecipient(id: id, prekeyID: requestID, publicKey: replyKey) }
 }
 
 /// A claim with the bytes that carry it in a request, in the layout of docs/spec/enrollment.md, "Request", and the
@@ -392,7 +396,7 @@ public enum EnrollmentRequestRejection: Error, Equatable, Sendable {
 /// A request that opened and passed every check against its token: it waits for approval.
 public struct ReceivedEnrollment: Sendable {
   /// How a replacement was shown, if the token supersedes an identity.
-  public enum Replacement: String, Sendable {
+  public enum Replacement: String, Codable, Sendable {
     /// The superseded identity's key signed the request too.
     case provenByOldKey = "proven_by_old_key"
     case oldKeyUnavailable = "old_key_unavailable"
@@ -400,8 +404,6 @@ public struct ReceivedEnrollment: Sendable {
 
   public let claim: EnrollmentClaim
   public let replacement: Replacement?
-  /// The reply key, as the response is sealed to it.
-  let reply: SealRecipient
 
   /// The authority's checks of a request, in this order: the box opens under its binding, the request parses, it
   /// holds the token the envelope names, then (each spending the token) it names this fleet, authority and request, the token's
@@ -424,7 +426,7 @@ public struct ReceivedEnrollment: Sendable {
     else { throw .grantMismatch }
     guard let identityKey = try? CompositePublicKey(rawRepresentation: claim.identityKey.publicKey),
       claim.presenceKey?.publicKey != claim.identityKey.publicKey,
-      let reply = SealRecipient(id: grant.id, prekeyID: claim.requestID, publicKey: claim.replyKey)
+      claim.replyRecipient != nil
     else { throw .invalidKey }
     var presenceKey: CompositePublicKey?
     if let raw = claim.presenceKey?.publicKey {
@@ -445,8 +447,7 @@ public struct ReceivedEnrollment: Sendable {
       claim: claim,
       replacement: grant.supersedes.map { _ in
         request.supersededProof == nil ? .oldKeyUnavailable : .provenByOldKey
-      },
-      reply: reply)
+      })
   }
 
   private static func open(

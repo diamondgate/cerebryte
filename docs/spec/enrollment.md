@@ -258,6 +258,14 @@ It is signed as every roster is: by the development key alone, or by the vault n
 
 A **denial** marks the request denied. Nothing is sent: the device gives up when its token expires.
 
+## Ledger
+
+What the authority remembers between operations is its ledger: for each token, its id, hash, grant and expiry and whether it is spent; for each request received, its token id, its claim, how a replacement was shown, and whether it is pending, approved or denied. The claim keeps the SHA-256 of its bytes, not the token. Nothing in the ledger is secret, and the authority's prekey private keys are not in it.
+
+The ledger is stored after every operation that changes it, before the result is acted on, and the next authority starts from what was stored. Copies of an authority share one ledger, and each operation on it runs whole, so a token is spent once however many requests arrive together. A stored ledger has one writer: two authorities that each load it could each spend a token.
+
+A sweep removes every token whose lifetime has passed, with the requests received under it. A request swept is then `unknown_request`, and a token swept is `no_open_token`.
+
 ## Response
 
 An `enrollment-response` is a signed object ([signed-object.md](signed-object.md#enrollment-objects)):

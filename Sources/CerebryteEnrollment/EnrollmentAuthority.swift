@@ -1,5 +1,6 @@
 import CerebryteProtocol
 import Foundation
+import Synchronization
 
 /// Why the authority refused an operation. ``reason`` is a stable string suitable as a metric label.
 public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
@@ -110,40 +111,31 @@ public struct EnrollmentApproval: Sendable {
 }
 
 /// The authority's side of enrolment (docs/spec/enrollment.md): it issues tokens, receives requests, and approves
-/// one into the next roster. It keeps only each token's hash. The ledger lives in memory; where it is stored is the
-/// caller's.
-public struct EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebugStringConvertible,
+/// one into the next roster. What it remembers is its ``ledger``, which the caller stores; copies of an authority
+/// share one ledger, and each operation on it is whole, so one token is spent once.
+public final class EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebugStringConvertible,
   CustomReflectable
 {
   static let rosterLifetime: Int64 = 3600
   static let checkpointLifetime: Int64 = 300
 
-  private struct TokenRecord: Sendable {
-    let hash: Data
-    let grant: EnrollmentGrant
-    let expiresAt: Int64
-    var isOpen = true
-  }
-
-  private enum RequestState: Sendable { case pending, approved, denied }
-
-  private struct RequestRecord: Sendable {
-    let tokenID: UUID
-    let received: ReceivedEnrollment
-    var state = RequestState.pending
+  private struct State: Sendable {
+    var ledger: EnrollmentLedger
+    /// The private keys of the prekeys it published, which open requests sealed to them. Not in the ledger.
+    var prekeys: [UUID: PrekeyPrivateKey] = [:]
   }
 
   private let trust: FleetTrust
   private let responseTrust: ResponseTrust
   private let signer: EnrollmentSigner
   private let clock: any WallClock
-  private var prekeys: [UUID: PrekeyPrivateKey] = [:]
-  private var tokens: [UUID: TokenRecord] = [:]
-  private var requests: [UUID: RequestRecord] = [:]
+  private let state: Mutex<State>
 
-  public init(trust: FleetTrust, signer: EnrollmentSigner, clock: any WallClock)
-    throws(EnrollmentAuthorityError)
-  {
+  /// - Parameter ledger: what an earlier authority stored, or an empty one.
+  public init(
+    trust: FleetTrust, signer: EnrollmentSigner, clock: any WallClock,
+    ledger: EnrollmentLedger = EnrollmentLedger()
+  ) throws(EnrollmentAuthorityError) {
     guard let responseTrust = ResponseTrust(trust) else { throw .signerNotAuthority }
     switch (trust.rosters, signer.reference, signer.console) {
     case (.insecureDevelopment(let key), .developmentKey, nil)
@@ -158,6 +150,7 @@ public struct EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebu
     self.responseTrust = responseTrust
     self.signer = signer
     self.clock = clock
+    state = Mutex(State(ledger: ledger))
   }
 
   public var description: String { "EnrollmentAuthority(redacted)" }
@@ -166,10 +159,20 @@ public struct EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebu
 
   private var now: Int64 { wholeSeconds(clock.now()) }
 
+  /// The ledger as it stands, to store.
+  public var ledger: EnrollmentLedger { state.withLock { $0.ledger } }
+
+  /// Removes every token whose lifetime has passed, and the requests received under it. Returns how many entries
+  /// were removed.
+  public func sweep() -> Int {
+    let now = now
+    return state.withLock { $0.ledger.sweep(at: now) }
+  }
+
   // MARK: Prekey
 
   /// Signs an `enrollment-prekey` for `key` and keeps the key to open requests sealed to it.
-  public mutating func publishPrekey(
+  public func publishPrekey(
     _ key: PrekeyPrivateKey, lifetime: Int64 = AuthorityPrekey.maximumLifetime, current: VerifiedRoster
   ) throws(EnrollmentAuthorityError) -> Data {
     guard (1...AuthorityPrekey.maximumLifetime).contains(lifetime) else { throw .invalidLifetime }
@@ -179,14 +182,14 @@ public struct EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebu
     let encoded = try sign(
       .enrollmentPrekey, body: encode(body), lifetime: lifetime, audience: AuthorityPrekey.audience,
       after: current)
-    prekeys[encoded.uniqueID] = key
+    state.withLock { $0.prekeys[encoded.uniqueID] = key }
     return encoded.data
   }
 
   // MARK: Tokens
 
   /// Issues a token for `grant` and returns its bundle. The grant must fit `current`.
-  public mutating func issue(
+  public func issue(
     _ grant: EnrollmentGrant, addressHint: String, current: VerifiedRoster
   ) throws(EnrollmentAuthorityError) -> EnrollmentBundle {
     guard Self.fits(grant, current.document) else { throw .invalidGrant }
@@ -199,8 +202,9 @@ public struct EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebu
     } catch {
       throw .bundle(error)
     }
-    tokens[token.id] = TokenRecord(
-      hash: token.hash, grant: grant, expiresAt: now + EnrollmentToken.lifetime)
+    let entry = EnrollmentLedger.Token(
+      id: token.id, hash: token.hash, grant: grant, expiresAt: now + EnrollmentToken.lifetime, isOpen: true)
+    state.withLock { $0.ledger.tokens.append(entry) }
     return bundle
   }
 
@@ -222,7 +226,7 @@ public struct EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebu
 
   /// Checks a request against its token. Any refusal after the request proved it holds the token spends the token,
   /// as does acceptance.
-  public mutating func receive(
+  public func receive(
     _ encoded: Data, current: VerifiedRoster
   ) throws(EnrollmentAuthorityError) -> PendingApproval {
     let envelope: EnrollmentEnvelope
@@ -231,38 +235,55 @@ public struct EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebu
     } catch {
       throw .request(error)
     }
-    guard let token = tokens[envelope.tokenID] else { throw .noOpenToken }
-    guard token.isOpen else { throw .tokenUsed }
-    guard now <= token.expiresAt else { throw .tokenExpired }
-    guard requests[envelope.requestID] == nil else { throw .duplicateRequest }
-    let supersededKey = try token.grant.supersedes.map { id throws(EnrollmentAuthorityError) in
-      guard let identity = current.document.identities.first(where: { $0.id == id }),
-        let key = try? CompositePublicKey(rawRepresentation: identity.identityKey.publicKey)
-      else { throw .staleGrant }
-      return key
-    }
     guard
       let authority = AuthorityIdentity(
         fleetID: trust.fleetID, signer: signer.reference, identityKey: signer.identityKey.publicKey,
         minimumSuite: SignatureSuite(rawValue: current.document.minimumSuite))
     else { throw .signerNotAuthority }
-    let prekeys = prekeys
-    let received: ReceivedEnrollment
-    do {
-      received = try ReceivedEnrollment.check(
-        envelope, tokenHash: token.hash, grant: token.grant, authority: authority,
-        supersededKey: supersededKey,
-        privateKey: { prekeys[$0] })
-    } catch {
-      if error.spendsToken { tokens[envelope.tokenID]?.isOpen = false }
-      throw .request(error)
+    let now = now
+    let (received, grant) = try state.withLock {
+      state throws(EnrollmentAuthorityError) -> (ReceivedEnrollment, EnrollmentGrant) in
+      guard let index = state.ledger.tokens.firstIndex(where: { $0.id == envelope.tokenID }) else {
+        throw .noOpenToken
+      }
+      let token = state.ledger.tokens[index]
+      guard token.isOpen else { throw .tokenUsed }
+      guard now <= token.expiresAt else { throw .tokenExpired }
+      guard !state.ledger.requests.contains(where: { $0.id == envelope.requestID }) else {
+        throw .duplicateRequest
+      }
+      let supersededKey = try Self.supersededKey(of: token.grant, in: current)
+      let prekeys = state.prekeys
+      let checked = Result { () throws(EnrollmentRequestRejection) in
+        try ReceivedEnrollment.check(
+          envelope, tokenHash: token.hash, grant: token.grant, authority: authority,
+          supersededKey: supersededKey, privateKey: { prekeys[$0] })
+      }
+      switch checked {
+      case .success: state.ledger.tokens[index].isOpen = false
+      case .failure(let error): if error.spendsToken { state.ledger.tokens[index].isOpen = false }
+      }
+      let received = try checked.mapError(EnrollmentAuthorityError.request).get()
+      state.ledger.requests.append(
+        EnrollmentLedger.Request(
+          id: envelope.requestID, tokenID: token.id, claim: received.claim, replacement: received.replacement,
+          state: .pending))
+      return (received, token.grant)
     }
-    tokens[envelope.tokenID]?.isOpen = false
-    requests[envelope.requestID] = RequestRecord(tokenID: envelope.tokenID, received: received)
     return PendingApproval(
-      requestID: envelope.requestID, grant: token.grant, claim: received.claim,
+      requestID: envelope.requestID, grant: grant, claim: received.claim,
       replacement: received.replacement, fingerprint: fingerprint(of: received.claim),
       ceilingApplies: EnrollmentCeiling.applies(to: received.claim))
+  }
+  private static func supersededKey(
+    of grant: EnrollmentGrant, in current: VerifiedRoster
+  ) throws(EnrollmentAuthorityError) -> CompositePublicKey? {
+    try grant.supersedes.map { id throws(EnrollmentAuthorityError) in
+      guard let identity = current.document.identities.first(where: { $0.id == id }),
+        let key = try? CompositePublicKey(rawRepresentation: identity.identityKey.publicKey)
+      else { throw .staleGrant }
+      return key
+    }
   }
 
   private func fingerprint(of claim: EnrollmentClaim) -> EnrollmentFingerprint {
@@ -271,10 +292,14 @@ public struct EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebu
   }
 
   /// Refuses a pending request. Nothing is sent: the device gives up when its token expires.
-  public mutating func deny(_ requestID: UUID) throws(EnrollmentAuthorityError) {
-    guard let record = requests[requestID] else { throw .unknownRequest }
-    guard record.state == .pending else { throw .requestNotPending }
-    requests[requestID]?.state = .denied
+  public func deny(_ requestID: UUID) throws(EnrollmentAuthorityError) {
+    try state.withLock { state throws(EnrollmentAuthorityError) in
+      guard let index = state.ledger.requests.firstIndex(where: { $0.id == requestID }) else {
+        throw .unknownRequest
+      }
+      guard state.ledger.requests[index].state == .pending else { throw .requestNotPending }
+      state.ledger.requests[index].state = .denied
+    }
   }
 
   // MARK: Approval
@@ -282,30 +307,38 @@ public struct EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebu
   /// Approves a pending request as `grant`, the token's or a narrowing of it, once the operator has typed the last
   /// group the device shows: writes the roster after `chain`'s head with the identity added (and a superseded one
   /// revoked), checks it as a node would, and signs a checkpoint and the response.
-  public mutating func approve(
+  public func approve(
     _ requestID: UUID, typedLastGroup: String, grant: EnrollmentGrant, chain: [VerifiedRoster]
   ) throws(EnrollmentAuthorityError) -> EnrollmentApproval {
-    guard let record = requests[requestID], let token = tokens[record.tokenID] else { throw .unknownRequest }
-    guard record.state == .pending else { throw .requestNotPending }
-    guard now <= token.expiresAt else { throw .requestExpired }
-    let claim = record.received.claim
-    guard fingerprint(of: claim).matchesLastGroup(typedLastGroup) else { throw .fingerprintMismatch }
-    guard token.grant.admits(grant) else { throw .wideningRefused }
-    guard let head = chain.last,
-      chain.enumerated().allSatisfy({ $0.element.rosterVersion == UInt64($0.offset) + 1 })
-    else { throw .chainNotHeld }
-    guard
-      !(EnrollmentCeiling.applies(to: claim) && EnrollmentCeiling.isExceeded(by: grant, in: head.document))
-    else { throw .ceilingExceeded }
+    let now = now
+    return try state.withLock { state throws(EnrollmentAuthorityError) -> EnrollmentApproval in
+      guard let index = state.ledger.requests.firstIndex(where: { $0.id == requestID }) else {
+        throw .unknownRequest
+      }
+      let request = state.ledger.requests[index]
+      guard let token = state.ledger.tokens.first(where: { $0.id == request.tokenID }) else {
+        throw .unknownRequest
+      }
+      guard request.state == .pending else { throw .requestNotPending }
+      guard now <= token.expiresAt else { throw .requestExpired }
+      let claim = request.claim
+      guard fingerprint(of: claim).matchesLastGroup(typedLastGroup) else { throw .fingerprintMismatch }
+      guard token.grant.admits(grant) else { throw .wideningRefused }
+      guard let head = chain.last,
+        chain.enumerated().allSatisfy({ $0.element.rosterVersion == UInt64($0.offset) + 1 })
+      else { throw .chainNotHeld }
+      guard
+        !(EnrollmentCeiling.applies(to: claim) && EnrollmentCeiling.isExceeded(by: grant, in: head.document))
+      else { throw .ceilingExceeded }
 
-    let roster = try nextRoster(after: head, adding: grant, claim: claim)
-    let checkpoint = try sign(
-      .rosterCheckpoint, body: encode(CheckpointBody(rosterHash: roster.contentHash)),
-      lifetime: Self.checkpointLifetime, audience: RosterVerifier.audience, after: roster)
-    let response = try respond(
-      to: record.received, id: grant.id, chain: chain.map(\.encoded) + [roster.encoded], after: roster)
-    requests[requestID]?.state = .approved
-    return EnrollmentApproval(roster: roster, checkpoint: checkpoint.data, response: response)
+      let roster = try nextRoster(after: head, adding: grant, claim: claim)
+      let checkpoint = try sign(
+        .rosterCheckpoint, body: encode(CheckpointBody(rosterHash: roster.contentHash)),
+        lifetime: Self.checkpointLifetime, audience: RosterVerifier.audience, after: roster)
+      let response = try respond(to: claim, chain: chain.map(\.encoded) + [roster.encoded], after: roster)
+      state.ledger.requests[index].state = .approved
+      return EnrollmentApproval(roster: roster, checkpoint: checkpoint.data, response: response)
+    }
   }
 
   private func nextRoster(
@@ -337,21 +370,21 @@ public struct EnrollmentAuthority: Sendable, CustomStringConvertible, CustomDebu
   }
 
   private func respond(
-    to received: ReceivedEnrollment, id: String, chain: [Data], after roster: VerifiedRoster
+    to claim: EnrollmentClaim, chain: [Data], after roster: VerifiedRoster
   ) throws(EnrollmentAuthorityError) -> Data {
+    guard let reply = claim.replyRecipient else { throw .sealingFailed }
     let uniqueID = SignedObjectHeader.newUniqueID()
     let sealed: Data
     do {
       sealed = try SealedBox.seal(
-        encode(EnrollmentResponsePlaintext(trust: responseTrust, id: id, rosters: chain)),
-        to: [received.reply],
+        encode(EnrollmentResponsePlaintext(trust: responseTrust, id: claim.id, rosters: chain)),
+        to: [reply],
         binding: EnrollmentResponse.binding(
           fleetID: trust.fleetID, signer: signer.reference, uniqueID: uniqueID))
     } catch {
       throw .sealingFailed
     }
-    let body = EnrollmentResponseBody(
-      requestID: received.claim.requestID, requestHash: received.claim.hash, sealed: sealed)
+    let body = EnrollmentResponseBody(requestID: claim.requestID, requestHash: claim.hash, sealed: sealed)
     return try sign(
       .enrollmentResponse, body: encode(body), lifetime: EnrollmentResponse.maximumLifetime,
       audience: EnrollmentResponse.audience, after: roster, uniqueID: uniqueID
