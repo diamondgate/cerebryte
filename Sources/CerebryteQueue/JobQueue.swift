@@ -745,12 +745,13 @@ public actor JobQueue {
   }
 
   /// For a heartbeat or directory request refused after its signatures verified, the rosters its reply would have
-  /// carried, so a suspended or expired identity learns why from a roster it can verify, one refused for a roster
-  /// change can apply the new roster before it sends the request again, and one signed under an epoch the fleet
-  /// has left (an identity with no roster yet signs under 0) catches up. Nil for every other refusal, which may
-  /// answer anyone, and for a request outside its validity: the epoch is checked before the time, and a captured
-  /// old request must not fetch rosters for ever. A directory request refused for its grants gets none: reading
-  /// the rosters is what `roster.read` allows.
+  /// carried, so one refused for a roster change can apply the new roster before it sends the request again, and
+  /// one signed under an epoch the fleet has left (an identity with no roster yet signs under 0) catches up. Only
+  /// for a signer the current roster still lets read them (``mayCatchUp(_:under:at:)``): a suspended, revoked or
+  /// expired identity is told the reason alone, and catches up once a roster reinstates it. Nil for every other
+  /// refusal, which may answer anyone, and for a request outside its validity: the epoch is checked before the
+  /// time, and a captured old request must not fetch rosters for ever. A directory request refused for its grants
+  /// gets none: reading the rosters is what `roster.read` allows.
   public func delivery(forRefused request: Data, _ rejection: QueueRejection) -> RosterDelivery? {
     guard let header = verifiedRequest(request, refusedFor: rejection),
       header.validityRejection(at: now) == nil
@@ -771,11 +772,13 @@ public actor JobQueue {
   }
 
   /// The header of a heartbeat or directory request refused after its signatures verified, for a refusal that
-  /// carries rosters.
+  /// carries rosters, by a signer that may still read them.
   private func verifiedRequest(_ request: Data, refusedFor rejection: QueueRejection)
     -> SignedObjectHeader?
   {
-    guard let header = try? SignedObject(parsing: request).header else { return nil }
+    guard let header = try? SignedObject(parsing: request).header, let roster = gate.roster.current?.roster,
+      Self.mayCatchUp(header, under: roster, at: now)
+    else { return nil }
     switch (rejection, header.objectType) {
     case (.object(.signerNotActive), .heartbeat), (.object(.signerExpired), .heartbeat),
       (.object(.replayed), .heartbeat), (.object(.staleEpoch), .heartbeat), (.permissionDenied, .heartbeat),
@@ -786,6 +789,23 @@ public actor JobQueue {
       return header
     default:
       return nil
+    }
+  }
+
+  /// Whether the signer of a refused request may be sent the rosters: its entry in the coordinator's current
+  /// roster, whatever roster it signed under, is active and unexpired, and is a `node` for a heartbeat, or holds
+  /// `roster.read` for a directory request. The epoch is checked before the signer's standing, so this is checked
+  /// here, whatever the request was refused for.
+  static func mayCatchUp(_ header: SignedObjectHeader, under roster: VerifiedRoster, at now: Int64) -> Bool {
+    guard case .rosterKey(let id) = header.signer, isActive(id, in: roster, at: now) else { return false }
+    switch header.objectType {
+    case .heartbeat:
+      return roster.document.identities.first(where: { $0.id == id })?.kind == .node
+    case .directoryRequest:
+      return GrantEvaluator(roster: roster).evaluate(
+        .rosterRead, by: id, attributes: RequestAttributes(), evidence: .none, at: now) == .allowed
+    default:
+      return false
     }
   }
 

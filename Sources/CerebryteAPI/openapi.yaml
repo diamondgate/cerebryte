@@ -354,9 +354,10 @@ paths:
         1. A heartbeat refused after its signatures verified
         (`signer_not_active`, `signer_expired`, a denied permission,
         `stale_epoch`, `stale_heartbeat`, `replayed`, `roster_changed`) carries
-        the same in its `Problem`, so a suspended node learns of its suspension
-        and a node behind an epoch rise catches up, then signs again under the
-        new epoch; no other refusal carries them. A heartbeat outside its
+        the same in its `Problem` when the current roster lists its signer as
+        an active, unexpired `node`, so a node behind an epoch rise catches up,
+        then signs again under the new epoch; a suspended, revoked or expired
+        node is told the reason alone, and no other refusal carries them. A heartbeat outside its
         validity on the coordinator's clock (issued more than 120 s ahead, or
         expired more than 120 s ago) carries none, and is refused 400
         `not_yet_valid` or `expired` instead of the reason found first, so a
@@ -456,8 +457,10 @@ paths:
         each roster from its own, and each prekey against the verified roster,
         before sealing a job's payload to it (docs/spec/sealed-box.md). A
         request refused after its signatures verified, other than for its
-        grants, carries the rosters as a refused heartbeat does, so an identity
-        with no roster yet signs under version 0, catches up and asks again. A
+        grants, carries the rosters as a refused heartbeat does when the
+        current roster lists its signer as active, unexpired and holding
+        `roster.read`, so an identity with no roster yet signs under version 0,
+        catches up and asks again. A
         request checked under a roster replaced before it was answered is
         refused unrecorded with 409 `roster_changed`; send it again.
       x-cerebryte-authz:
