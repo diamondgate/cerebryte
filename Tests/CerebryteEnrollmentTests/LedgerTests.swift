@@ -19,27 +19,37 @@ extension AuthorityHarness {
   }
 }
 
-/// A stored ledger holds token hashes and claims, never a token or a private key, and an authority that loads it
-/// refuses a token spent before and approves a request received before.
+/// A stored ledger holds token hashes and claims, never a token or a private key, and an authority that loads it,
+/// with its prekey restored, refuses a token spent before, approves a request received before and receives a new one.
 @Test(.timeLimit(.minutes(1))) func aStoredLedgerCarriesTheAuthorityOnWithoutSecrets() throws {
   var harness = try AuthorityHarness()
   let bundle = try harness.issue()
   let pending = try harness.device(bundle, replyKey: PrekeyPrivateKey())
   _ = try harness.receive(pending)
   let stored = try JSONEncoder().encode(harness.authority.ledger)
-  let secrets = [bundle.token.bytes, harness.prekey.seed, harness.prekey.representation].flatMap { bytes in
-    [bytes.base64EncodedString(), Base64URL.encode(bytes), bytes.hex]
+  for bytes in [bundle.token.bytes, harness.prekey.seed, harness.prekey.representation] {
+    #expect(stored.range(of: bytes) == nil)
+    let base64 = bytes.base64EncodedString()
+    // JSONEncoder writes `/` as `\/`, so base64 is searched for in both forms.
+    for text in [
+      base64, base64.replacingOccurrences(of: "/", with: "\\/"), Base64URL.encode(bytes), bytes.hex,
+    ] {
+      #expect(stored.range(of: Data(text.utf8)) == nil)
+    }
   }
-  for secret in secrets { #expect(stored.range(of: Data(secret.utf8)) == nil) }
   #expect(stored.range(of: Data("prekey".utf8)) == nil)
 
   let ledger = try JSONDecoder().decode(EnrollmentLedger.self, from: stored)
   #expect(ledger == harness.authority.ledger)
   harness.authority = try harness.reloaded(ledger)
+  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
   #expect(harness.receiving(pending).refusal == .tokenUsed)
   let approval = try harness.approve(pending)
   #expect(approval.roster.document.identities.last?.id == AuthorityFixture.deviceID)
   #expect(harness.approving(pending).refusal == .requestNotPending)
+  let fresh = try harness.device(
+    harness.issue(AuthorityFixture.grant(id: "mac-10")), id: "mac-10", replyKey: PrekeyPrivateKey())
+  #expect(try harness.receive(fresh).requestID == fresh.requestID)
 }
 
 /// Copies of an authority are one authority: a token spent through one is spent through the other.
