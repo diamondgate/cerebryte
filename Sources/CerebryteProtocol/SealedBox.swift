@@ -264,21 +264,23 @@ public struct SealedBox: Sendable {
     guard let encodedBinding = binding.encoded else { throw .invalidBinding }
 
     let contentKey = SymmetricKey(size: .bits256)
-    let keyBytes = contentKey.withUnsafeBytes { Data($0) }
-    var entries: [Recipient] = []
-    for recipient in sorted {
-      let context = binding.wrapContext(encodedBinding, recipient: recipient.id, prekeyID: recipient.prekeyID)
-      do {
-        var sender = try HPKE.Sender(
-          recipientKey: recipient.publicKey, ciphersuite: ciphersuite, info: context)
-        let wrappedKey = try sender.seal(keyBytes, authenticating: context)
-        entries.append(
-          Recipient(
+    let entries: [Recipient]
+    do {
+      // Wrapped straight from the key's own buffer, so no copy of the key outlives this call.
+      entries = try contentKey.withUnsafeBytes { keyBytes in
+        try sorted.map { recipient in
+          let context = binding.wrapContext(
+            encodedBinding, recipient: recipient.id, prekeyID: recipient.prekeyID)
+          var sender = try HPKE.Sender(
+            recipientKey: recipient.publicKey, ciphersuite: ciphersuite, info: context)
+          let wrappedKey = try sender.seal(keyBytes, authenticating: context)
+          return Recipient(
             id: recipient.id, prekeyID: recipient.prekeyID, encapsulation: sender.encapsulatedKey,
-            wrappedKey: wrappedKey))
-      } catch {
-        throw .sealingFailed
+            wrappedKey: wrappedKey)
+        }
       }
+    } catch {
+      throw .sealingFailed
     }
     let header = encodeHeader(suite: .compositeMLDSA65ECDSAP256, recipients: entries)
     let sealed: AES.GCM.SealedBox
