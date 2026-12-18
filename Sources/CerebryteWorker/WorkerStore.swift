@@ -91,6 +91,8 @@ enum WorkerEventKind: String, Sendable {
   case prekeyPublished = "prekey_published"
   /// The private prekey named in the reason was deleted.
   case prekeyDeleted = "prekey_deleted"
+  /// The worker enrolled, answering the request named in the reason.
+  case enrollmentCompleted = "enrollment_completed"
 }
 
 /// A value read from the database that the schema should have made impossible.

@@ -1,5 +1,6 @@
 import ArgumentParser
 import CerebryteCore
+import CerebryteEnrollment
 import CerebryteProtocol
 import CerebryteWorker
 import Dispatch
@@ -12,7 +13,7 @@ struct WorkerCommand: AsyncParsableCommand {
     commandName: "cerebryte-worker",
     abstract: "Run a Cerebryte worker agent.",
     version: CerebryteVersion.current,
-    subcommands: [Initialize.self, Run.self]
+    subcommands: [Initialize.self, Enroll.self, Run.self]
   )
 }
 
@@ -20,9 +21,9 @@ struct WorkerCommand: AsyncParsableCommand {
 struct StateDirectoryOption: ParsableArguments {
   @Option(
     help: """
-      Directory holding the worker's node key (node-key), its database (worker.sqlite) and its fleet trust \
-      (fleet-trust.json). Must exist, be owned by this user with no group or other permissions, and have no \
-      symbolic links in its path.
+      Directory holding the worker's node key (node-hardware-key, or node-key), its database (worker.sqlite) \
+      and its fleet trust (fleet-trust.json). Must exist, be owned by this user with no group or other \
+      permissions, and have no symbolic links in its path.
       """)
   var stateDir: String
 
@@ -57,13 +58,109 @@ struct Initialize: ParsableCommand {
   }
 }
 
+struct Enroll: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    abstract: "Hand an enrollment bundle to the worker service and print the words to compare.",
+    discussion: """
+      `cerebryte-worker run` on the same state directory, not yet enrolled, takes the bundle up, creates the \
+      node key itself and sends the request. Once the coordinator holds it, this prints 12 words: check that the \
+      authority shows the same first six, then type the last six there to approve. The worker logs \
+      enrollment_completed once it adopts the answer, or enrollment_failed (docs/spec/worker.md, "Enrollment"). \
+      The bundle holds a single-use token: pass - to read it from standard input, since a value on the command \
+      line is visible to other users' process listings.
+      """)
+
+  @OptionGroup var state: StateDirectoryOption
+
+  @Option(help: "The enrollment bundle, or - to read it from standard input.")
+  var bundle: String
+
+  @Option(name: .customLong("node-id"), help: "The node id the bundle's token grants.")
+  var nodeID: String
+
+  @Flag(
+    help: """
+      Hold the node key in software rather than in this Mac's Secure Enclave. The roster records it, and \
+      approval stays below the ceiling.
+      """)
+  var softwareKey = false
+
+  @Flag(
+    help: """
+      Report that the words are compared at this device's own console. Without it the request reports a remote \
+      confirmation, and approval stays below the ceiling.
+      """)
+  var confirmedAtConsole = false
+
+  @Option(help: "How long to wait for the worker service to send the request.")
+  var waitSeconds: Int64 = 120
+
+  func validate() throws {
+    guard Token.isValid(nodeID) else { throw ValidationError("--node-id must be a roster name.") }
+    guard waitSeconds > 0 else { throw ValidationError("--wait-seconds must be positive.") }
+  }
+
+  func run() async throws {
+    let line = bundle == "-" ? readLine(strippingNewline: true) ?? "" : bundle
+    do {
+      _ = try EnrollmentBundle(parsing: line.trimmingCharacters(in: .whitespacesAndNewlines))
+    } catch {
+      throw ValidationError("the bundle is refused: \(error.rawValue)")
+    }
+    let files = EnrollmentFiles(stateDirectory: state.stateDir)
+    try files.handOff(
+      EnrollmentHandoff(
+        bundle: line.trimmingCharacters(in: .whitespacesAndNewlines), nodeID: nodeID,
+        keyStorage: softwareKey ? .software : .hardware, confirmedAtConsole: confirmedAtConsole))
+    switch await files.awaitRequest(
+      within: .seconds(waitSeconds), polling: .milliseconds(250), clock: ContinuousClock())
+    {
+    case .sent(let requestID, let fingerprint):
+      print(
+        """
+        Request \(requestID.uuidString.lowercased()) is waiting for approval. Compare these words with the \
+        authority's:
+
+          \(fingerprint.groups.map { $0.joined(separator: " ") }.joined(separator: "   "))
+
+        If the first six match, type the last six at the authority to approve.
+        """)
+    case .ended: throw EnrollError.ended
+    case .notTakenUp: throw EnrollError.notTakenUp
+    case .notSent: throw EnrollError.notSent
+    }
+  }
+}
+
+enum EnrollError: Error, CustomStringConvertible {
+  case ended
+  case notTakenUp
+  case notSent
+
+  var description: String {
+    switch self {
+    case .ended: "the worker ended the enrollment: see enrollment_failed in its log"
+    case .notTakenUp:
+      """
+      no worker took the bundle up: start `cerebryte-worker run` on this state directory; it takes the bundle \
+      up when it starts
+      """
+    case .notSent:
+      """
+      the worker made the request, but the coordinator has not taken it yet: see the worker's log; it keeps \
+      trying until the token closes
+      """
+    }
+  }
+}
+
 struct Run: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Heartbeat, claim and run jobs until stopped with SIGINT or SIGTERM.",
     discussion: """
-      The state directory must hold what `init` created and the fleet trust file. Each limit and alert \
-      threshold below is refused outside its range, and one set to other than its default is logged as \
-      worker_setting_changed at start (docs/operations.md).
+      A state directory that is not enrolled waits for `enroll` to hand it a bundle, then enrolls before it runs. \
+      Each limit and alert threshold below is refused outside its range, and one set to other than its default \
+      is logged as worker_setting_changed at start (docs/operations.md).
       """)
 
   @OptionGroup var state: StateDirectoryOption
@@ -144,12 +241,25 @@ struct Run: AsyncParsableCommand {
 
   func run() async throws {
     let logger = Logger(label: "cerebryte-worker")
-    let engine = try await WorkerStartup.open(
-      stateDirectory: state.stateDir, coordinator: try coordinatorAddress,
-      systemReserveBytes: systemReserveBytes,
-      alertThresholds: try alertThresholds, limits: try limits, detector: SystemCapacityDetector(),
-      memory: SystemMemoryWatch(), wallClock: SystemWallClock(), clock: ContinuousClock(), logger: logger)
-    let running = Task { try await engine.run() }
+    let coordinator = try coordinatorAddress
+    let alertThresholds = try alertThresholds
+    let limits = try limits
+    let stateDirectory = state.stateDir
+    let systemReserveBytes = systemReserveBytes
+    let running = Task {
+      let engine: WorkerEngine
+      do throws(WorkerStartupError) {
+        engine = try await WorkerStartup.open(
+          stateDirectory: stateDirectory, coordinator: coordinator, systemReserveBytes: systemReserveBytes,
+          alertThresholds: alertThresholds, limits: limits, detector: SystemCapacityDetector(),
+          memory: SystemMemoryWatch(), wallClock: SystemWallClock(), clock: ContinuousClock(), logger: logger)
+      } catch .stopped {
+        return
+      } catch {
+        throw error
+      }
+      try await engine.run()
+    }
     // Stopping leaves the worker as a crash would: whatever was running is recovered at the next start.
     let signals = [SIGINT, SIGTERM].map { number in
       signal(number, SIG_IGN)

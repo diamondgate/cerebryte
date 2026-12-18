@@ -348,9 +348,15 @@ public struct PendingEnrollment: Sendable {
     } catch {
       throw .sealingFailed
     }
+    self.init(
+      authority: authority, claim: claim,
+      envelope: EnrollmentEnvelope(tokenID: bundle.token.id, requestID: claim.requestID, box: box))
+  }
+
+  init(authority: VerifiedAuthority, claim: EnrollmentClaim, envelope: EnrollmentEnvelope) {
     self.authority = authority
     self.claim = claim
-    envelope = EnrollmentEnvelope(tokenID: bundle.token.id, requestID: claim.requestID, box: box)
+    self.envelope = envelope
   }
 }
 

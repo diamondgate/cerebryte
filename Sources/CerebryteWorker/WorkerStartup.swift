@@ -14,6 +14,12 @@ public enum WorkerStartupError: Error, Equatable, CustomStringConvertible {
   case rosterLoad(RosterLoadError)
   /// A private prekey file could not be read.
   case prekeys(PrekeyFileError)
+  /// An enrollment file could not be used.
+  case enrollment(EnrollmentFileError)
+  /// The chain an enrollment adopted could not be stored; the next start tries again.
+  case adoption(String)
+  /// Stopped before the worker was enrolled; the next start resumes the enrollment.
+  case stopped
 
   public var description: String {
     switch self {
@@ -31,6 +37,9 @@ public enum WorkerStartupError: Error, Equatable, CustomStringConvertible {
     case .prekeys(.malformed(let path)):
       "\(path) is not a prekey this node wrote; see docs/operations.md, \"Worker state\""
     case .prekeys(.storage(let error)): "prekeys: \(error)"
+    case .enrollment(let error): "\(error)"
+    case .adoption(let error): "the enrolled roster chain could not be stored: \(error)"
+    case .stopped: "stopped before the worker was enrolled"
     }
   }
 }
@@ -51,21 +60,42 @@ public enum WorkerStartup {
     }
   }
 
-  /// Opens the worker `init` set up in `stateDirectory`, with the fleet trust file there and the stored roster
-  /// chain re-verified against it, and detects its capacity net of the system reserve: `systemReserveBytes`, or
-  /// the computed one. Logs `worker_started`, or `roster_load_failed` when the chain fails.
+  /// Opens the worker in `stateDirectory`, with the fleet trust file there and the stored roster chain re-verified
+  /// against it, and detects its capacity net of the system reserve: `systemReserveBytes`, or the computed one. A
+  /// directory with no node id and no trust file enrolls first, from the bundle `enroll` hands over, which may take
+  /// as long as the operator does. Logs `worker_started`, or `roster_load_failed` when the chain fails.
   public static func open(
     stateDirectory: String, coordinator: CoordinatorAddress, systemReserveBytes: Int64?,
     alertThresholds: WorkerAlertThresholds, limits: WorkerLimits, detector: some CapacityDetector,
     memory: any MemoryWatch, wallClock: any WallClock, clock: any Clock<Duration>, logger: Logger
   ) async throws(WorkerStartupError) -> WorkerEngine {
+    try await open(
+      stateDirectory: stateDirectory, coordinator: coordinator,
+      transport: HTTPCoordinatorTransport(
+        address: coordinator, claimWaitMaximumSeconds: limits.claimWaitMaximumSeconds, logger: logger),
+      systemReserveBytes: systemReserveBytes, alertThresholds: alertThresholds, limits: limits,
+      detector: detector, memory: memory, wallClock: wallClock, clock: clock, logger: logger)
+  }
+
+  static func open(
+    stateDirectory: String, coordinator: CoordinatorAddress,
+    transport: some CoordinatorTransport & EnrollmentTransport, systemReserveBytes: Int64?,
+    alertThresholds: WorkerAlertThresholds, limits: WorkerLimits, detector: some CapacityDetector,
+    memory: any MemoryWatch, wallClock: any WallClock, clock: any Clock<Duration>, logger: Logger
+  ) async throws(WorkerStartupError) -> WorkerEngine {
+    let database = try openDatabase(in: stateDirectory, at: wholeSeconds(wallClock.now()))
+    if try WorkerEnrollment.isNeeded(stateDirectory: stateDirectory, database: database) {
+      var enrollment = WorkerEnrollment(
+        stateDirectory: stateDirectory, database: database, transport: transport, wallClock: wallClock,
+        alerts: alertLogger(logger), logger: logger)
+      try await enrollment.run(clock: clock)
+    }
     let trust: FleetTrust
     do {
       trust = try FleetTrustFile.load(from: stateDirectory)
     } catch {
       throw .trust(error)
     }
-    let database = try openDatabase(in: stateDirectory, at: wholeSeconds(wallClock.now()))
     let identity: NodeIdentity
     let capacity: Capacity
     do {
@@ -83,9 +113,7 @@ public enum WorkerStartup {
       engine = try WorkerEngine(
         WorkerEnvironment(
           identity: identity, trust: trust, database: database,
-          prekeyFiles: PrekeyFiles(stateDirectory: stateDirectory), capacity: capacity,
-          transport: HTTPCoordinatorTransport(
-            address: coordinator, claimWaitMaximumSeconds: limits.claimWaitMaximumSeconds, logger: logger),
+          prekeyFiles: PrekeyFiles(stateDirectory: stateDirectory), capacity: capacity, transport: transport,
           executor: DiagnosticExecutor(clock: clock), memory: memory, wallClock: wallClock, clock: clock,
           alertThresholds: alertThresholds, limits: limits, alerts: alertLogger(logger), logger: logger))
     } catch {
@@ -148,6 +176,7 @@ extension WorkerAlert {
     case .prekeyUnpublished: "prekey_unpublished"
     case .payloadUnsealFailed: "payload_unseal_failed"
     case .prekeyChurn: "prekey_churn"
+    case .enrollmentResponseRefused: "enrollment_response_refused"
     }
   }
 
@@ -181,6 +210,8 @@ extension WorkerAlert {
       ["job_id": "\(jobID)", "attempt": "\(attempt)"]
     case .prekeyChurn(let id, let reason):
       ["coordinator_prekey_id": "\(id.lowercased)", "reason": "\(reason)"]
+    case .enrollmentResponseRefused(let requestID, let reason):
+      ["request_id": "\(requestID.lowercased)", "reason": "\(reason)"]
     }
   }
 }

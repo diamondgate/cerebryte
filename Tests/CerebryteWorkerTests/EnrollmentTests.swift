@@ -1,0 +1,523 @@
+import CerebryteEnrollment
+import CerebryteJobs
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Synchronization
+import Testing
+
+@testable import CerebryteProtocol
+@testable import CerebryteWorker
+
+// A worker enrolling from a bundle: what it waits for, what it sends, what it writes and when, and how it resumes
+// after a restart at any step (docs/spec/worker.md, "Enrollment").
+
+/// A coordinator routing enrollment, in memory: the authority's key and prekey, the requests received, the responses
+/// the test stores, and the rosters published, `perReply` at a time.
+private final class EnrollmentCoordinator: EnrollmentTransport {
+  struct State {
+    var authority: (key: Data, prekey: Data)?
+    var requestRefusal: CoordinatorProblem?
+    var envelopes: [Data] = []
+    var responses: [UUID: Data] = [:]
+    var rosters: [Data] = []
+    var perReply = Int.max
+    var withholding = false
+    var unreachable = false
+    var directoryRequests: [Data] = []
+  }
+
+  let state = Mutex(State())
+
+  func send(_ call: EnrollmentCall) async -> EnrollmentAnswer {
+    state.withLock { state in
+      guard !state.unreachable else { return .unreachable }
+      switch call {
+      case .authority:
+        guard let authority = state.authority else {
+          return .refused(CoordinatorProblem(status: 404, reason: "not_found"))
+        }
+        return .authority(identityKey: authority.key, prekey: authority.prekey)
+      case .request(let envelope):
+        if let refusal = state.requestRefusal { return .refused(refusal) }
+        state.envelopes.append(envelope)
+        return .received
+      case .response(let requestID):
+        if let response = state.responses[requestID] { return .response(response) }
+        let held = state.envelopes.contains { (try? EnrollmentEnvelope(parsing: $0))?.requestID == requestID }
+        return held ? .waiting : .refused(CoordinatorProblem(status: 404, reason: "not_found"))
+      case .directory(let request):
+        state.directoryRequests.append(request)
+        let after = (try? SignedObject(parsing: request).header.rosterVersion) ?? 0
+        let newer = state.withholding ? [] : state.rosters.filter { version(of: $0) > after }
+        return .rosters(
+          DeliveredRosters(
+            rosters: Array(newer.prefix(state.perReply)), rosterVersion: state.rosters.last.map(version) ?? 0,
+            checkpoint: nil))
+      }
+    }
+  }
+}
+
+private func version(of roster: Data) -> UInt64 {
+  guard let object = try? SignedObject(parsing: roster) else { return 0 }
+  return (try? StrictJSONBody.decode(RosterDocument.self, from: object.body))?.version ?? 0
+}
+
+/// A state directory with nothing in it yet, the fleet's authority, and a coordinator serving its prekey and the
+/// genesis roster.
+private struct Enrolling {
+  let fleet: Fleet
+  let scene: EnrollmentScene
+  let directory: TemporaryDirectory
+  let database: Database
+  let coordinator = EnrollmentCoordinator()
+  let log = CapturedLog()
+  let alerts = CapturedAlerts()
+  let bundle: EnrollmentBundle
+
+  init(trust: Fleet.Trust = .development) throws {
+    fleet = try Fleet(trust: trust)
+    scene = try EnrollmentScene(fleet: fleet)
+    directory = try TemporaryDirectory()
+    database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
+    bundle = try scene.issue().bundle
+    let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
+    let genesis = fleet.roster.encoded
+    coordinator.state.withLock {
+      $0.authority = served
+      $0.rosters = [genesis]
+    }
+  }
+
+  var files: EnrollmentFiles { EnrollmentFiles(stateDirectory: directory.path) }
+
+  /// An enrollment as a fresh start of the worker makes it: it knows only what the state directory holds.
+  func enrollment() -> WorkerEnrollment {
+    WorkerEnrollment(
+      stateDirectory: directory.path, database: database, transport: coordinator, wallClock: fleet.clock,
+      alerts: alerts.sink, logger: log.logger)
+  }
+
+  func handOff(_ line: String? = nil, atConsole: Bool = false) throws {
+    try files.handOff(
+      EnrollmentHandoff(
+        bundle: line ?? bundle.line, nodeID: "mac-10", keyStorage: .software, confirmedAtConsole: atConsole))
+  }
+
+  /// The request the device made, as it keeps it.
+  func pending() throws -> PendingEnrollment {
+    try PendingEnrollment(restoring: try #require(try files.request()))
+  }
+
+  /// The operator approves the request with the words the device shows; the authority publishes the roster, then
+  /// the response.
+  @discardableResult
+  func approve() throws -> EnrollmentApproval {
+    let approval = try scene.approve(try pending())
+    let roster = approval.roster.encoded
+    let response = approval.response
+    let requestID = try pending().requestID
+    coordinator.state.withLock {
+      $0.rosters.append(roster)
+      $0.responses[requestID] = response
+    }
+    return approval
+  }
+
+  /// Steps `enrollment` until it waits or ends, at most `limit` steps.
+  @discardableResult
+  func settle(_ enrollment: inout WorkerEnrollment, limit: Int = 20) async throws -> EnrollmentProgress {
+    for _ in 0..<limit {
+      let progress = try await enrollment.advance()
+      if progress != .advanced { return progress }
+    }
+    return .advanced
+  }
+
+  var pinned: (nodeID: String, publicKey: Data)? { get throws { try NodeIdentity.pinnedNode(in: database) } }
+
+  /// The names in the state directory, without the database's own files.
+  var names: Set<String> {
+    get throws {
+      Set(
+        try FileManager.default.contentsOfDirectory(atPath: directory.path).filter {
+          !$0.hasPrefix("worker.sqlite") && $0 != "snapshots"
+        })
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aWorkerThatIsNotEnrolledWaitsForABundle() async throws {
+  let enrolling = try Enrolling()
+  #expect(
+    try WorkerEnrollment.isNeeded(stateDirectory: enrolling.directory.path, database: enrolling.database))
+  var enrollment = enrolling.enrollment()
+  #expect(try await enrollment.advance() == .wait)
+  #expect(try await enrollment.advance() == .wait)
+  #expect(enrolling.log.entries("awaiting_enrollment").count == 1)
+  #expect(try enrolling.names.isEmpty)
+}
+
+/// A directory `init` set up, or one holding a trust file without a pinned id, never enrolls.
+@Test(.timeLimit(.minutes(1))) func onlyAnEmptyStateDirectoryEnrolls() throws {
+  let initialized = try TemporaryDirectory()
+  let fleet = try Fleet()
+  _ = try WorkerStartup.initialize(stateDirectory: initialized.path, nodeID: Fleet.mac, at: Fleet.start)
+  let database = try StateDatabase.open(WorkerDatabase.kind, in: initialized.path, at: Fleet.start)
+  #expect(try !WorkerEnrollment.isNeeded(stateDirectory: initialized.path, database: database))
+  let trusted = try TemporaryDirectory()
+  try fleet.writeTrustFile(in: trusted.path)
+  let other = try StateDatabase.open(WorkerDatabase.kind, in: trusted.path, at: Fleet.start)
+  #expect(try !WorkerEnrollment.isNeeded(stateDirectory: trusted.path, database: other))
+}
+
+@Test(.timeLimit(.minutes(1))) func aWorkerEnrollsFromABundleAndWritesOnlyOnceEverythingVerifies()
+  async throws
+{
+  for trust in [Fleet.Trust.production, .development] {
+    let enrolling = try Enrolling(trust: trust)
+    try enrolling.handOff()
+    var enrollment = enrolling.enrollment()
+    #expect(try await enrolling.settle(&enrollment) == .wait)
+    // The request is made and held; the bundle, which holds the token, is gone.
+    let pending = try enrolling.pending()
+    #expect(try !enrolling.names.contains(EnrollmentFiles.handoffName))
+    #expect(try enrolling.directory.mode(of: enrolling.directory.file(EnrollmentFiles.requestName)) == 0o600)
+    #expect(try enrolling.directory.mode(of: enrolling.directory.file(EnrollmentFiles.replyKeyName)) == 0o600)
+    #expect(pending.claim.id == "mac-10")
+    #expect(pending.claim.identityKey.protection == KeyProtection(mldsa: .software, ecdsa: .software))
+    #expect(pending.claim.confirmation == .remote)
+    #expect(enrolling.coordinator.state.withLock { $0.envelopes } == [pending.envelope.encoded])
+    #expect(try enrolling.pinned == nil)
+    #expect(try !enrolling.names.contains(FleetTrustFile.name))
+
+    let approval = try enrolling.approve()
+    #expect(try await enrolling.settle(&enrollment) == .enrolled)
+    #expect(enrolling.log.entries("enrollment_failed").map(\.metadata).isEmpty)
+    let key = try NodeKeyFile.load(at: NodeKeyFile.path(in: enrolling.directory.path))
+    #expect(try enrolling.pinned?.nodeID == "mac-10")
+    #expect(try enrolling.pinned?.publicKey == key.publicKey.rawRepresentation)
+    #expect(key.publicKey.rawRepresentation == pending.claim.identityKey.publicKey)
+    #expect(
+      try FleetTrustFile.encode(try FleetTrustFile.load(from: enrolling.directory.path))
+        == FleetTrustFile.encode(enrolling.fleet.fleetTrust))
+    let stored = try RosterStore(
+      database: enrolling.database, trust: enrolling.fleet.fleetTrust, clock: enrolling.fleet.clock
+    ).load()
+    #expect(stored.chainLength == 2)
+    #expect(stored.held?.head.contentHash == approval.roster.contentHash)
+    #expect(try enrolling.names == [FleetTrustFile.name, NodeKeyFile.name])
+    let events = try enrolling.database.withConnection { try $0.events() }
+    #expect(events.map(\.event) == [.enrollmentCompleted])
+    #expect(events.first?.reason == pending.requestID.lowercased)
+
+    let messages = enrolling.log.messages.filter { $0.hasPrefix("enrollment_") || $0 == "roster_adopted" }
+    #expect(
+      messages == [
+        "enrollment_started", "enrollment_fingerprint_ready", "roster_adopted", "roster_adopted",
+        "enrollment_completed",
+      ])
+    #expect(
+      enrolling.log.entries("enrollment_fingerprint_ready").first?.metadata == [
+        "request_id": "\(pending.requestID.lowercased)"
+      ])
+    #expect(
+      enrolling.log.entries("enrollment_completed").first?.metadata == [
+        "node_id": "mac-10", "request_id": "\(pending.requestID.lowercased)", "roster_version": "2",
+      ])
+    #expect(
+      enrolling.log.entries("roster_adopted").map { $0.metadata["source"] } == ["enrollment", "enrollment"])
+    // The token and the words are never logged.
+    let logged = enrolling.log.all.map { "\($0.message) \($0.metadata)" }.joined()
+    #expect(!logged.contains(enrolling.bundle.line))
+    for word in pending.fingerprint.words {
+      #expect(!logged.contains(" \(word) ") && !logged.contains("\"\(word)\""))
+    }
+    #expect(enrolling.alerts.all.isEmpty)
+    // The enrolled worker loads as any other.
+    #expect(
+      try NodeIdentity.load(stateDirectory: enrolling.directory.path, database: enrolling.database).nodeID
+        == "mac-10")
+    #expect(
+      try !WorkerEnrollment.isNeeded(stateDirectory: enrolling.directory.path, database: enrolling.database))
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func theDeviceReportsAConsoleConfirmationOnlyWhenTold() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff(atConsole: true)
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  #expect(try enrolling.pending().claim.confirmation == .localConsole)
+  #expect(enrolling.log.entries("enrollment_started").first?.metadata["confirmation"] == "at_console")
+}
+
+/// The directory requests are signed by the new key: under version 0 first, then the newest version received.
+@Test(.timeLimit(.minutes(1))) func theWorkerCatchesUpTheChainSignedByItsNewKey() async throws {
+  let enrolling = try Enrolling()
+  enrolling.coordinator.state.withLock { $0.perReply = 1 }
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  #expect(try await enrolling.settle(&enrollment) == .enrolled)
+  let requests = try enrolling.coordinator.state.withLock { $0.directoryRequests }.map {
+    try SignedObject(parsing: $0)
+  }
+  #expect(requests.map(\.header.rosterVersion) == [0, 1])
+  let key = try NodeKeyFile.load(at: NodeKeyFile.path(in: enrolling.directory.path))
+  for request in requests {
+    #expect(request.header.objectType == .directoryRequest)
+    #expect(request.header.signer == .rosterKey("mac-10"))
+    try key.publicKey.verify(
+      try #require(request.signatures.first).signature, for: request.signatureInput,
+      context: request.header.objectType.signatureContext(major: request.header.protocolVersion.major))
+  }
+}
+
+/// A restart after any step resumes from what the state directory holds; the answer is fetched again.
+@Test(.timeLimit(.minutes(1))) func aRestartAtEachStepResumesTheEnrollment() async throws {
+  let enrolling = try Enrolling(trust: .production)
+  enrolling.coordinator.state.withLock { $0.perReply = 1 }
+  try enrolling.handOff()
+  var steps = 0
+  var approved = false
+  while steps < 40 {
+    // Every step on a fresh enrollment: what a restart knows.
+    var enrollment = enrolling.enrollment()
+    let progress = try await enrollment.advance()
+    steps += 1
+    if progress == .enrolled { break }
+    if progress == .wait, !approved {
+      try enrolling.approve()
+      approved = true
+    }
+  }
+  #expect(try enrolling.pinned?.nodeID == "mac-10")
+  #expect(try enrolling.names == [FleetTrustFile.name, NodeKeyFile.name])
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.count } == 1)
+  #expect(enrolling.log.entries("enrollment_completed").count == 1)
+}
+
+/// A key and reply key a step left behind before the request was kept are the ones the request carries.
+@Test(.timeLimit(.minutes(1))) func keysMadeBeforeARestartAreUsedAgain() async throws {
+  let enrolling = try Enrolling()
+  let key = try NodeKeyFile.create(at: NodeKeyFile.path(in: enrolling.directory.path))
+  let replyKey = try enrolling.files.replyKey()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  let pending = try enrolling.pending()
+  #expect(pending.claim.identityKey.publicKey == key.publicKey.rawRepresentation)
+  #expect(pending.claim.replyKey == replyKey.publicKeyRepresentation)
+}
+
+/// After the adoption is kept, each write a restart finds done is skipped: here the chain and id are stored and the
+/// trust file is not yet written.
+@Test(.timeLimit(.minutes(1))) func aRestartBetweenTheFinalWritesFinishesThem() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  // Steps until the chain and the id are stored.
+  for _ in 0..<10 where try enrolling.pinned == nil { #expect(try await enrollment.advance() == .advanced) }
+  #expect(try !enrolling.names.contains(FleetTrustFile.name))
+  #expect(try enrolling.names.contains(EnrollmentFiles.adoptedName))
+  #expect(
+    try WorkerEnrollment.isNeeded(stateDirectory: enrolling.directory.path, database: enrolling.database))
+  var restarted = enrolling.enrollment()
+  #expect(try await enrolling.settle(&restarted) == .enrolled)
+  #expect(try enrolling.names == [FleetTrustFile.name, NodeKeyFile.name])
+  #expect(enrolling.log.entries("enrollment_completed").count == 1)
+}
+
+/// What each refusal leaves: nothing of the enrollment, the node key included, and the worker waiting again.
+private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws {
+  #expect(enrolling.log.entries("enrollment_failed").last?.metadata["reason"].map { "\($0)" } == reason)
+  #expect(try enrolling.names.isEmpty)
+  #expect(try enrolling.pinned == nil)
+  #expect(
+    try WorkerEnrollment.isNeeded(stateDirectory: enrolling.directory.path, database: enrolling.database))
+}
+
+@Test(.timeLimit(.minutes(1))) func aBundleThatDoesNotPinTheServedKeyEndsTheEnrollment() async throws {
+  let enrolling = try Enrolling()
+  var fields = enrolling.bundle.line.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+  fields[3] = Data(repeating: 7, count: 32).base64EncodedString().replacingOccurrences(of: "+", with: "-")
+    .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+  try enrolling.handOff(fields.joined(separator: ":"))
+  var enrollment = enrolling.enrollment()
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  try expectNothingWritten(enrolling, reason: "authority_key_mismatch")
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
+  // Waiting again, for another bundle.
+  #expect(enrolling.log.messages.suffix(2) == ["enrollment_failed", "awaiting_enrollment"])
+}
+
+@Test(.timeLimit(.minutes(1))) func aRequestTheCoordinatorRefusesEndsTheEnrollment() async throws {
+  for reason in ["token_not_open", "token_used", "invalid_request"] {
+    let enrolling = try Enrolling()
+    enrolling.coordinator.state.withLock {
+      $0.requestRefusal = CoordinatorProblem(status: 403, reason: reason)
+    }
+    try enrolling.handOff()
+    var enrollment = enrolling.enrollment()
+    try await enrolling.settle(&enrollment)
+    try expectNothingWritten(enrolling, reason: reason)
+  }
+}
+
+/// A denied or expired request is one the coordinator no longer holds.
+@Test(.timeLimit(.minutes(1))) func aRequestNoLongerHeldEndsTheEnrollment() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  let requestID = try enrolling.pending().requestID
+  enrolling.coordinator.state.withLock { $0.envelopes = [] }
+  try await enrolling.settle(&enrollment)
+  try expectNothingWritten(enrolling, reason: "request_not_held")
+  #expect(
+    enrolling.log.entries("enrollment_failed").last?.metadata["request_id"].map { "\($0)" }
+      == requestID.lowercased)
+}
+
+/// The worker waits through outages, and gives up once the token's window has passed.
+@Test(.timeLimit(.minutes(1))) func anUnansweredRequestEndsWhenItsTokenHasClosed() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  enrolling.coordinator.state.withLock { $0.unreachable = true }
+  enrolling.fleet.clock.advance(by: TimeInterval(WorkerEnrollment.tokenWindow + 1))
+  #expect(try await enrollment.advance() == .wait)
+  #expect(try enrolling.names.contains(EnrollmentFiles.sentName))
+  enrolling.coordinator.state.withLock { $0.unreachable = false }
+  try await enrolling.settle(&enrollment)
+  try expectNothingWritten(enrolling, reason: "enrollment_expired")
+}
+
+@Test(.timeLimit(.minutes(1))) func anAuthorityNeverPublishedEndsTheEnrollmentOnceTheTokenHasClosed()
+  async throws
+{
+  let enrolling = try Enrolling()
+  enrolling.coordinator.state.withLock { $0.authority = nil }
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  #expect(try enrolling.names == [EnrollmentFiles.handoffName])
+  enrolling.fleet.clock.advance(by: TimeInterval(WorkerEnrollment.tokenWindow + 1))
+  try await enrolling.settle(&enrollment)
+  try expectNothingWritten(enrolling, reason: "enrollment_expired")
+}
+
+/// A response that fails its checks raises the alert, writes nothing and ends the enrollment.
+@Test(.timeLimit(.minutes(1))) func aResponseThatFailsItsChecksIsRefusedAndRaised() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  let pending = try enrolling.pending()
+  // The authority's answer to another device's request, stored under this one.
+  let (otherBundle, _) = try enrolling.scene.issue(EnrollmentScene.nodeGrant(id: "mac-11"))
+  let other = try enrolling.scene.device(otherBundle, id: "mac-11").pending
+  let foreign = try enrolling.scene.approve(other, grant: EnrollmentScene.nodeGrant(id: "mac-11")).response
+  enrolling.coordinator.state.withLock { $0.responses[pending.requestID] = foreign }
+  try await enrolling.settle(&enrollment)
+  try expectNothingWritten(enrolling, reason: "request_mismatch")
+  #expect(
+    enrolling.alerts.all == [
+      .enrollmentResponseRefused(requestID: pending.requestID, reason: "request_mismatch")
+    ])
+}
+
+/// A coordinator that withholds the rosters leaves the chain short of the response's roster, which is refused.
+@Test(.timeLimit(.minutes(1))) func aChainTheCoordinatorWithholdsIsRefused() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  enrolling.coordinator.state.withLock { $0.withholding = true }
+  try await enrolling.settle(&enrollment)
+  try expectNothingWritten(enrolling, reason: "chain_mismatch")
+  #expect(enrolling.alerts.all.count == 1)
+}
+
+/// A Secure Enclave that stopped the process while making the key is not asked again.
+@Test(.timeLimit(.minutes(1))) func aHardwareKeyAttemptThatStoppedTheWorkerIsNotRepeated() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.files.markHardwareKeyAttempt()
+  try enrolling.files.handOff(
+    EnrollmentHandoff(
+      bundle: enrolling.bundle.line, nodeID: "mac-10", keyStorage: .hardware, confirmedAtConsole: false))
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try expectNothingWritten(enrolling, reason: "hardware_key_unavailable")
+}
+
+/// A refusal never removes the key of an id already pinned.
+@Test(.timeLimit(.minutes(1))) func aDamagedAdoptionKeepsThePinnedKey() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  for _ in 0..<10 where try enrolling.pinned == nil { _ = try await enrollment.advance() }
+  try enrolling.files.remove(EnrollmentFiles.adoptedName)
+  try OwnerOnlyPath.writeNew(enrolling.directory.file(EnrollmentFiles.adoptedName), contents: Data("{".utf8))
+  var restarted = enrolling.enrollment()
+  try await enrolling.settle(&restarted)
+  #expect(try enrolling.names == [NodeKeyFile.name])
+  #expect(try enrolling.pinned?.nodeID == "mac-10")
+}
+
+// MARK: The handoff
+
+@Test(.timeLimit(.minutes(1))) func aBundleIsHandedOverOnceAndOnlyToADirectoryNotEnrolled() throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  #expect(try enrolling.directory.mode(of: enrolling.directory.file(EnrollmentFiles.handoffName)) == 0o600)
+  #expect(throws: EnrollmentFileError.underWay) { try enrolling.handOff() }
+  let enrolled = try TemporaryDirectory()
+  try enrolling.fleet.writeTrustFile(in: enrolled.path)
+  #expect(throws: EnrollmentFileError.enrolled) {
+    try EnrollmentFiles(stateDirectory: enrolled.path).handOff(
+      EnrollmentHandoff(
+        bundle: enrolling.bundle.line, nodeID: "mac-10", keyStorage: .software, confirmedAtConsole: false))
+  }
+}
+
+/// `enroll` prints the words the authority shows the first half of, computed from the request the worker kept.
+@Test(.timeLimit(.minutes(1))) func enrollLearnsTheWordsOnceTheCoordinatorHoldsTheRequest() async throws {
+  let enrolling = try Enrolling()
+  let clock = ManualSleepClock()
+  #expect(await isEnded(enrolling.files.awaitRequest(within: .zero, polling: .seconds(1), clock: clock)))
+  try enrolling.handOff()
+  #expect(await isNotTakenUp(enrolling.files.awaitRequest(within: .zero, polling: .seconds(1), clock: clock)))
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  guard
+    case .sent(let requestID, let fingerprint) = await enrolling.files.awaitRequest(
+      within: .zero, polling: .seconds(1), clock: clock)
+  else {
+    Issue.record("the request was not reported sent")
+    return
+  }
+  let pending = try enrolling.pending()
+  #expect(requestID == pending.requestID)
+  let shown = try enrolling.scene.authority.receive(pending.envelope.encoded, chain: [enrolling.fleet.roster])
+  #expect(fingerprint.words.prefix(6).elementsEqual(shown.fingerprint.words))
+}
+
+private func isEnded(_ outcome: HandoffOutcome) -> Bool {
+  if case .ended = outcome { return true }
+  return false
+}
+
+private func isNotTakenUp(_ outcome: HandoffOutcome) -> Bool {
+  if case .notTakenUp = outcome { return true }
+  return false
+}

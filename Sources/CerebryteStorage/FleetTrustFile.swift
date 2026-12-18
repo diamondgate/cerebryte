@@ -46,7 +46,7 @@ public enum FleetTrustFile {
     }
   }
 
-  static func encode(_ trust: FleetTrust) throws -> Data {
+  package static func encode(_ trust: FleetTrust) throws -> Data {
     var document = FleetTrustDocument(fleetID: trust.fleetID, mode: "development")
     switch trust.rosters {
     case .insecureDevelopment(let key):
@@ -64,7 +64,7 @@ public enum FleetTrustFile {
     return try encoder.encode(document)
   }
 
-  static func decode(_ contents: Data) throws(FleetTrustDecodingError) -> FleetTrust {
+  package static func decode(_ contents: Data) throws(FleetTrustDecodingError) -> FleetTrust {
     let document: FleetTrustDocument
     do {
       document = try StrictJSONBody.decode(FleetTrustDocument.self, from: contents)
@@ -116,14 +116,14 @@ public enum FleetTrustFileError: Error, Equatable, Sendable, CustomStringConvert
   }
 }
 
-enum FleetTrustDecodingError: Error, Equatable, CustomStringConvertible {
+package enum FleetTrustDecodingError: Error, Equatable, CustomStringConvertible {
   case body(StrictJSONBodyError)
   /// `mode` is neither `production` with `genesis_anchor` alone nor `development` with `development_key`
   /// alone.
   case modeMismatch
   case invalidKey(String)
 
-  var description: String {
+  package var description: String {
     switch self {
     case .body(let error): error.rawValue
     case .modeMismatch:

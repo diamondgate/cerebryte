@@ -48,6 +48,10 @@ public enum WorkerAlert: Equatable, Sendable {
   /// replaces its prekey for them (`rate_limited`) or once it holds as many as it may (`too_many_prekeys`). Raised
   /// at most once per 15 minutes.
   case prekeyChurn(coordinatorPrekeyID: UUID, reason: String)
+  /// The answer to this device's enrollment request failed its signature, request, trust or chain checks
+  /// (docs/spec/enrollment.md, "Adoption"): nothing was written, and the enrollment ended. Suspect the coordinator,
+  /// or a key that is not the bundle's. Raised every time.
+  case enrollmentResponseRefused(requestID: UUID, reason: String)
 }
 
 /// Where the worker took a roster or checkpoint from.

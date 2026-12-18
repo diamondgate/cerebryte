@@ -127,7 +127,8 @@ var targets: [Target] = [
     .target(
       name: "CerebryteWorker",
       dependencies: [
-        "CerebryteAPI", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
+        "CerebryteAPI", "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol",
+        "CerebryteSecureEnclave", "CerebryteStorage",
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
@@ -169,7 +170,7 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte-worker",
       dependencies: [
-        "CerebryteCore", "CerebryteProtocol", "CerebryteWorker",
+        "CerebryteCore", "CerebryteEnrollment", "CerebryteProtocol", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
       ],
@@ -178,8 +179,8 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteWorkerTests",
       dependencies: [
-        "CerebryteWorker", "CerebryteCoordinator", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol",
-        "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
+        "CerebryteWorker", "CerebryteCoordinator", "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs",
+        "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
         .product(name: "Logging", package: "swift-log"),
       ],
       swiftSettings: strict

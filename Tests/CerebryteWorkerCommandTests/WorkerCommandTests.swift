@@ -99,3 +99,24 @@ func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
   #expect(initialize.state.stateDir == "/private/tmp/worker")
   #expect(initialize.nodeID == "mac-1")
 }
+
+/// A hardware key and a remote confirmation unless each is asked for otherwise, explicitly; never inferred.
+@Test(.timeLimit(.minutes(1))) func enrollDefaultsToAHardwareKeyAndARemoteConfirmation() throws {
+  let base = ["--state-dir", "/private/tmp/worker", "--bundle", "-", "--node-id", "mac-10"]
+  let plain = try Enroll.parse(base)
+  #expect(!plain.softwareKey)
+  #expect(!plain.confirmedAtConsole)
+  #expect(plain.waitSeconds == 120)
+  let chosen = try Enroll.parse(base + ["--software-key", "--confirmed-at-console"])
+  #expect(chosen.softwareKey)
+  #expect(chosen.confirmedAtConsole)
+}
+
+@Test(.timeLimit(.minutes(1))) func enrollRefusesANodeIdThatIsNotARosterName() {
+  #expect(throws: (any Error).self) {
+    try Enroll.parse(["--state-dir", "/private/tmp/worker", "--bundle", "-", "--node-id", "mac 10"])
+  }
+  #expect(throws: (any Error).self) {
+    try Enroll.parse(["--state-dir", "worker", "--bundle", "-", "--node-id", "mac-10"])
+  }
+}
