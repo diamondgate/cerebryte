@@ -146,7 +146,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 }
 
 /// A lost reply may mean the coordinator took the heartbeat, so the same bytes would be refused as a replay: each
-/// retry is a fresh heartbeat, after a back-off that honours `Retry-After`.
+/// retry is a fresh heartbeat, after a back-off that honors `Retry-After`.
 @Test(.timeLimit(.minutes(1))) func aHeartbeatWithNoAnswerIsSignedAfreshAfterABackOff() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()

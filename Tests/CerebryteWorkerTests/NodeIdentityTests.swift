@@ -7,10 +7,10 @@ import Testing
 @testable import CerebryteWorker
 
 /// `init` creates the node's key in its state directory and pins its id with that key; `run` loads both.
-@Test(.timeLimit(.minutes(1))) func initialisingPinsTheNodeIDWithANewKey() throws {
+@Test(.timeLimit(.minutes(1))) func initializingPinsTheNodeIDWithANewKey() throws {
   let directory = try TemporaryDirectory()
   let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
-  #expect(throws: NodeIdentityError.notInitialised) {
+  #expect(throws: NodeIdentityError.notInitialized) {
     try NodeIdentity.load(stateDirectory: directory.path, database: database)
   }
   let created = try NodeIdentity.initialize(
@@ -23,7 +23,7 @@ import Testing
 
 /// Running `init` again with the same id changes nothing, also after one that stopped between creating the key
 /// and pinning the id; with another id it is refused.
-@Test(.timeLimit(.minutes(1))) func initialisingAgainKeepsThePinnedNode() throws {
+@Test(.timeLimit(.minutes(1))) func initializingAgainKeepsThePinnedNode() throws {
   let directory = try TemporaryDirectory()
   let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
   let key = try NodeKeyFile.create(at: NodeKeyFile.path(in: directory.path))

@@ -50,7 +50,7 @@ public struct NodeIdentity: Sendable {
   public static func load(stateDirectory: String, database: Database) throws(NodeIdentityError)
     -> NodeIdentity
   {
-    guard let pinned = try pinnedNode(in: database) else { throw .notInitialised }
+    guard let pinned = try pinnedNode(in: database) else { throw .notInitialized }
     let key: SoftwareCompositeSigningKey
     do {
       key = try NodeKeyFile.load(at: NodeKeyFile.path(in: stateDirectory))
@@ -91,7 +91,7 @@ public enum NodeIdentityError: Error, Equatable, Sendable {
   /// Not a roster name: 1–255 printable ASCII bytes without spaces.
   case invalidNodeID
   /// `init` has not been run in this state directory.
-  case notInitialised
+  case notInitialized
   /// The state directory is pinned to another node id; it is never re-pinned.
   case pinnedToAnotherNode(String)
   /// The key file's public key is not the one pinned with the node id.

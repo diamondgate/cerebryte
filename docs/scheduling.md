@@ -1,6 +1,6 @@
 # Scheduling
 
-Status: partly implemented. M0 has one queue with bands, placement by fit, per-identity limits and the fencing rules; the queue's exact behaviour is specified in [the job queue](spec/job-queue.md). Promotion after wait targets, reserves, pre-emption, reservations and deploys are M1 or later. Until job classes carry their bands, `urgent` is refused for every submitter.
+Status: partly implemented. M0 has one queue with bands, placement by fit, per-identity limits and the fencing rules; the queue's exact behavior is specified in [the job queue](spec/job-queue.md). Promotion after wait targets, reserves, pre-emption, reservations and deploys are M1 or later. Until job classes carry their bands, `urgent` is refused for every submitter.
 
 ## Bands
 

@@ -51,7 +51,7 @@ struct Initialize: ParsableCommand {
       stateDirectory: state.stateDir, nodeID: nodeID, at: wholeSeconds(SystemWallClock().now()))
     print(
       """
-      Node \(identity.nodeID) is initialised in \(state.stateDir).
+      Node \(identity.nodeID) is initialized in \(state.stateDir).
       Public key: \(identity.publicKey.rawRepresentation.base64EncodedString())
       """)
   }
@@ -90,7 +90,7 @@ struct Run: AsyncParsableCommand {
   @Option(help: "Keep a result in the outbox this long once the coordinator has answered it.")
   var answeredResultRetentionSeconds = WorkerLimits.standard.answeredResultRetentionSeconds
 
-  @Option(help: "The longest Retry-After honoured.")
+  @Option(help: "The longest Retry-After honored.")
   var retryAfterCeilingSeconds = WorkerLimits.standard.retryAfterCeilingSeconds
 
   @Option(help: "The least of the coordinator's maximum claim wait the worker takes.")

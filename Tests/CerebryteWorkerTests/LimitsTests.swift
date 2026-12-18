@@ -94,7 +94,7 @@ import Testing
   ) { try WorkerLimits(clockSkewBackoffFloorSeconds: 300, clockSkewBackoffCapSeconds: 120) }
 }
 
-/// A `Retry-After` is honoured up to the configured ceiling, however long the coordinator asks for.
+/// A `Retry-After` is honored up to the configured ceiling, however long the coordinator asks for.
 @Test(
   .timeLimit(.minutes(1)), arguments: [WorkerLimits.standard, try WorkerLimits(retryAfterCeilingSeconds: 30)])
 func aRetryAfterIsHonouredUpToItsCeiling(limits: WorkerLimits) async throws {

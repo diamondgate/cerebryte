@@ -521,7 +521,7 @@ public actor WorkerEngine {
         }
         if problem.isRetryable {
           try await environment.clock.sleep(
-            for: backoff.next(retryAfterSeconds: honouredRetryAfter(problem), random: environment.random))
+            for: backoff.next(retryAfterSeconds: honoredRetryAfter(problem), random: environment.random))
           continue
         }
         if refusesStanding(problem) {
@@ -561,7 +561,7 @@ public actor WorkerEngine {
       case .refused(let problem) where problem.isRetryable:
         if problem.isRosterChanged { countResend(of: .jobClaim) }
         try await environment.clock.sleep(
-          for: backoff.next(retryAfterSeconds: honouredRetryAfter(problem), random: environment.random))
+          for: backoff.next(retryAfterSeconds: honoredRetryAfter(problem), random: environment.random))
       case .refused(let problem):
         environment.logger.warning("claim_refused", metadata: ["reason": "\(problem.reason)"])
         return .refused(problem.reason)
@@ -603,7 +603,7 @@ public actor WorkerEngine {
   private var now: Int64 { wholeSeconds(environment.wallClock.now()) }
 
   /// The `Retry-After` a refusal gives, held to the configured ceiling: a coordinator cannot park the worker.
-  func honouredRetryAfter(_ problem: CoordinatorProblem) -> Int64? {
+  func honoredRetryAfter(_ problem: CoordinatorProblem) -> Int64? {
     problem.retryAfterSeconds.map { min($0, environment.limits.retryAfterCeilingSeconds) }
   }
 

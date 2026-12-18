@@ -45,7 +45,7 @@ Recommended repository settings: private visibility, a ruleset requiring pull re
 Build requirements, detailed in [Getting started](getting-started.md):
 
 - An Apple silicon Mac on macOS 26 or later.
-- Xcode 26 or later, from the App Store (recommended). After installing, open it once, then select it for command-line builds and accept its licence:
+- Xcode 26 or later, from the App Store (recommended). After installing, open it once, then select it for command-line builds and accept its license:
 
   ```sh
   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -63,7 +63,7 @@ A worker needs its own state directory, under the same rules, given to `cerebryt
 
 Every job is sealed by its submitter to the nodes that may run it, so a submitter needs `roster.read` and the nodes need published prekeys before anything can be submitted. A development fleet's built-in roles hold `roster.read`, and a worker publishes its prekey once it holds a roster that lists it. `cerebryte-dev`'s `--send` reaches only a coordinator on a loopback address ([Getting started](getting-started.md#run-a-worker)).
 
-## 5. Initialise the vault and enroll nodes
+## 5. Initialize the vault and enroll nodes
 
 *To be written (M0 enrollment, M2 vault).*
 

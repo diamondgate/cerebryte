@@ -493,8 +493,8 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
   async throws
 {
   let fleet = try Fleet()
-  var labelled = diagnosticSchedule
-  labelled.nodeLabels = ["macos"]
+  var labeled = diagnosticSchedule
+  labeled.nodeLabels = ["macos"]
   // The scope, the spec, and what the worker says once the grant is unrestricted: nil for admitted.
   let cases: [(GrantScope, Schedule, JobPayload, WorkerRefusal?)] = [
     (GrantScope(jobClasses: ["build"]), diagnosticSchedule, JobPayload(task: diagnosticTask), nil),
@@ -507,7 +507,7 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
       GrantScope(repos: ["github.com/acme/*"]), diagnosticSchedule,
       JobPayload(repos: ["github.com/evil/app"], task: diagnosticTask), nil
     ),
-    (GrantScope(nodeLabels: ["linux"]), labelled, JobPayload(task: diagnosticTask), nil),
+    (GrantScope(nodeLabels: ["linux"]), labeled, JobPayload(task: diagnosticTask), nil),
     // Labels confine where the submitter's work may land, by the labels the job requests, never by the node's.
     (GrantScope(nodeLabels: ["macos"]), diagnosticSchedule, JobPayload(task: diagnosticTask), nil),
   ]

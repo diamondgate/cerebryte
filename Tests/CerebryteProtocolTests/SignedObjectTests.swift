@@ -160,7 +160,7 @@ func newerProtocolVersionsAreUnsupported(major: Int, minor: Int) throws {
 
 // MARK: - Signer list (protected header field 11)
 
-@Test(.timeLimit(.minutes(1))) func strippingAddingOrRelabellingASlotIsASignerListMismatch() throws {
+@Test(.timeLimit(.minutes(1))) func strippingAddingOrRelabelingASlotIsASignerListMismatch() throws {
   let alice = try SoftwareCompositeSigningKey()
   let presenceKey = try SoftwareCompositeSigningKey()
   let cosigned = try SignedObject.sign(

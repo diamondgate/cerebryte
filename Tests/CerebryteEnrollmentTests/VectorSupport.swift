@@ -1,7 +1,7 @@
 import CerebryteProtocol
 import Foundation
 
-// Vectors live in spec/vectors/ for other implementations. Signing and sealing are randomised, so vectors are checked
+// Vectors live in spec/vectors/ for other implementations. Signing and sealing are randomized, so vectors are checked
 // by verifying and opening, never by producing them again. Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 // A file whose cases are unchanged and still pass is left as it is.

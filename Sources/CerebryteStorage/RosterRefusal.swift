@@ -114,7 +114,7 @@ extension RosterStore {
   /// nodes, or the development key under development trust), naming a stored roster at the version and epoch
   /// it claims and, when refused for being old, issued before the next roster was (a vault node signs a
   /// checkpoint with every roster). Only the newest checkpoint is stored, so its own content hash would not
-  /// recognise copies of older ones.
+  /// recognize copies of older ones.
   private func isCopy(
     _ rejection: RosterCheckpointRejection, checkpoint header: SignedObjectHeader, naming rosterHash: Data,
     head: VerifiedRoster
