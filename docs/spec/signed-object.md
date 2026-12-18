@@ -202,7 +202,7 @@ A directory request is a signed object of type `directory-request`, audience `co
 Enrollment uses two object types, both with audience `enrollment` and signed by the enrollment authority's identity key alone: a vault node's, or the development key. A device holds no roster when it checks them, so it checks them against the key its enrollment bundle pins, with every check above except replay, and records nothing.
 
 - `enrollment-prekey`, at most 172 800 seconds long: the X-Wing public key enrollment requests are sealed to, and the approving console. It is never a `prekey`, so nothing seals a job to it.
-- `enrollment-response`, at most 3600 seconds long and 16 MiB in size: the authority's answer to an approved request.
+- `enrollment-response`, at most 3600 seconds long and 4 MiB in size: the authority's answer to an approved request.
 
 Their rules and rejection reasons are in [enrollment.md](enrollment.md). The proof of possession an enrollment request carries is a signature outside the signed-object space, with the context `cerebryte/v1/enrollment/proof` ([enrollment.md](enrollment.md#proof-of-possession)).
 

@@ -542,27 +542,6 @@ struct AuthorityHarness {
   #expect(approval.roster.rosterVersion == 4)
 }
 
-/// A chain whose response could not be sent ends the ceremony before it starts, at issue and at receipt: its
-/// rosters, with the head's size again and the allowance, may total half the response bound.
-@Test(.timeLimit(.minutes(1))) func aChainTooLongForTheResponseIsRefused() throws {
-  var harness = try AuthorityHarness()
-  let second = try harness.fleet.successor(of: harness.genesis) { _ in }
-  let chain = [harness.genesis, second]
-  let needed =
-    harness.genesis.encoded.count + 2 * second.encoded.count + EnrollmentAuthority.responseAllowance
-  let bundle = try harness.issue()
-  let pending = try harness.device(bundle, replyKey: PrekeyPrivateKey())
-
-  harness.authority = try harness.reloaded(harness.authority.ledger, maximumResponseCount: 2 * needed - 1)
-  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
-  #expect(harness.issuing(AuthorityFixture.grant(id: "mac-10"), chain: chain).refusal == .chainTooLong)
-  #expect(harness.receiving(pending, chain: chain).refusal == .chainTooLong)
-  harness.authority = try harness.reloaded(harness.authority.ledger, maximumResponseCount: 2 * needed)
-  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
-  #expect(harness.issuing(AuthorityFixture.grant(id: "mac-10"), chain: chain).refusal == nil)
-  #expect(harness.receiving(pending, chain: chain).refusal == nil)
-}
-
 /// The identity a token supersedes left the roster before the request came.
 @Test(.timeLimit(.minutes(1))) func receivingRefusesAGrantWhoseSupersededIdentityIsGone() throws {
   var harness = try AuthorityHarness()

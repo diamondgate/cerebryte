@@ -21,7 +21,7 @@ import Testing
     .box(.invalidSealedPayload),
     .invalidResponse, .idMismatch, .trustMismatch, .roster(.object(.invalidSignature)),
     .authorityNotVaultNode,
-    .deviceNotListed, .consoleMismatch,
+    .deviceNotListed, .consoleMismatch, .checkpointMismatch, .chainMismatch,
   ]
   for reason in reasons { #expect(expected.contains(reason.reason), "no vector for \(reason.reason)") }
 }
@@ -44,6 +44,8 @@ struct ResponseVectorFile: EnrollmentVectorDocument {
   var claim: String
   /// The device's reply key: the request id it is named by, and its 32-byte X-Wing seed.
   var reply: VectorPrekey
+  /// Every roster a case's chain names, base64, by name.
+  var rosters: [String: String]
   var responses: [ResponseCase]
 
   var manifest: ResponseVectorFile {
@@ -53,6 +55,7 @@ struct ResponseVectorFile: EnrollmentVectorDocument {
     copy.authority = ""
     copy.claim = ""
     copy.reply = VectorPrekey(id: nullUUID, seed: "")
+    copy.rosters = copy.rosters.mapValues { _ in "" }
     for index in copy.responses.indices {
       copy.responses[index].response = ""
       copy.responses[index].rosterHashes = copy.responses[index].rosterHashes.map { _ in [] }
@@ -74,9 +77,16 @@ struct ResponseVectorFile: EnrollmentVectorDocument {
       var result = "accepted"
       var hashes: [String]?
       var id: String?
+      let chain = try vectorCase.chain.map { name in
+        guard let roster = rosters[name] else {
+          throw VectorError(description: "\(vectorCase.name): no roster \(name)")
+        }
+        return try decodeBase64(roster, name)
+      }
       do {
-        let adoption = try EnrollmentAdoption.check(
-          response, authority: authority, claim: claim, replyKey: replyKey, clock: clock)
+        let adoption = try OpenedEnrollmentResponse.open(
+          response, authority: authority, claim: claim, replyKey: replyKey, clock: clock
+        ).adopt(chain: chain, clock: clock)
         hashes = adoption.rosters.map { $0.contentHash.hex }
         id = adoption.id
       } catch {
@@ -94,13 +104,15 @@ struct ResponseCase: Codable {
   var name: String
   var description: String
   var response: String
+  /// The rosters the device catches up from version 1, in order, by their names in `rosters`.
+  var chain: [String]
   var expect: String
   /// For an accepted response: the id adopted, and each roster's content hash, hex, version 1 first.
   var id: String?
   var rosterHashes: [String]?
 
   enum CodingKeys: String, CodingKey {
-    case name, description, response, expect, id
+    case name, description, response, chain, expect, id
     case rosterHashes = "roster_hashes"
   }
 }
@@ -123,103 +135,143 @@ struct ResponseVectorGenerator {
     let expired = try fixture.response(plaintext: unopened)
     fleet.clock.advance(by: 3600 + 121)
 
-    let cases: [(String, String, Data, String)] = [
-      ("approved", "The authority's response to an approved request.", approval.response, "accepted"),
+    let caughtUp = [fixture.genesis.encoded, approval.roster.encoded]
+    let standard = fixture.defaultChain
+    let notListed = [fixture.genesis.encoded]
+    let softwareListed = try fixture.chain { $0.identities.append(software) }
+    let movedVaultNode = try fixture.chain { document in
+      document.identities.append(listing)
+      document.vaultNodes = [AuthorityFixture.deviceID]
+    }
+    let rekeyed = try fixture.chainRekeyingTheVaultNode()
+    let anotherConsole = try fixture.chainUnderAnotherConsole()
+    let replacedConsoleKey = try fixture.chainUnderAReplacedConsoleKey()
+    let named = try #require(standard.last)
+    let cases: [(String, String, Data, [Data], String)] = [
+      (
+        "approved", "The authority's response to an approved request.", approval.response, caughtUp,
+        "accepted"
+      ),
       (
         "another-key", "Signed under the authority's id by another key.",
-        try fixture.response(key: other, plaintext: unopened), "response_signer_mismatch"
+        try fixture.response(key: other, plaintext: unopened), standard, "response_signer_mismatch"
       ),
       (
         "another-signer", "Signed by another node, with its own key.",
         try fixture.response(signer: .rosterKey(Fleet.mac), key: fleet.key(Fleet.mac), plaintext: unopened),
-        "response_signer_mismatch"
+        standard, "response_signer_mismatch"
       ),
       (
         "presence-signed", "One identity signature only.",
-        try fixture.response(presence: fleet.consolePresenceKey, plaintext: unopened),
+        try fixture.response(presence: fleet.consolePresenceKey, plaintext: unopened), standard,
         "response_signer_mismatch"
       ),
-      ("expired", "Issued an hour and more than the tolerance before now.", expired, "expired"),
+      ("expired", "Issued an hour and more than the tolerance before now.", expired, standard, "expired"),
       (
         "unknown-body-field", "The body is strict.",
-        try unknownField(fixture), "unknown_field"
+        try unknownField(fixture), standard, "unknown_field"
       ),
       (
         "another-request", "Names another request id.",
-        try fixture.response(requestID: SignedObjectHeader.newUniqueID(), plaintext: unopened),
+        try fixture.response(requestID: SignedObjectHeader.newUniqueID(), plaintext: unopened), standard,
         "request_mismatch"
       ),
       (
         "another-claim", "Names this request but another claim hash.",
-        try fixture.response(requestHash: Data(repeating: 0, count: 32), plaintext: unopened),
+        try fixture.response(requestHash: Data(repeating: 0, count: 32), plaintext: unopened), standard,
         "request_mismatch"
       ),
       (
         "sealed-to-another-key", "The box is sealed to another reply key under this request's name.",
         try fixture.response(plaintext: unopened, sealedTo: PrekeyPrivateKey().publicKeyRepresentation),
-        "payload_unseal_failed"
+        standard, "payload_unseal_failed"
       ),
       (
         "two-recipients", "The box is sealed to a second recipient as well as the reply key.",
-        try fixture.response(plaintext: unopened, alsoTo: AuthorityFixture.strayRecipient()),
+        try fixture.response(plaintext: unopened, alsoTo: AuthorityFixture.strayRecipient()), standard,
         "invalid_sealed_payload"
       ),
       (
         "not-a-response", "The sealed plaintext is not a response.",
-        try fixture.response(plaintext: Data("{}".utf8)), "invalid_response"
+        try fixture.response(plaintext: Data("{}".utf8)), standard, "invalid_response"
       ),
-      ("no-rosters", "No chain.", try fixture.response(rosters: []), "invalid_response"),
-      ("another-id", "Assigns another id.", try fixture.response(id: "mac-10"), "id_mismatch"),
+      ("no-roster", "No roster.", try fixture.response(rosters: []), standard, "invalid_response"),
+      ("another-id", "Assigns another id.", try fixture.response(id: "mac-10"), standard, "id_mismatch"),
       (
         "development-trust", "Development trust from a vault node.", try fixture.response(trust: development),
-        "trust_mismatch"
+        standard, "trust_mismatch"
+      ),
+      (
+        "checkpoint-of-another-roster",
+        "The checkpoint names the genesis, not the roster the response carries.",
+        try fixture.response(checkpoint: fixture.checkpoint(naming: fixture.genesis.encoded)), standard,
+        "checkpoint_mismatch"
+      ),
+      (
+        "checkpoint-by-another-key", "The checkpoint is signed under the authority's id by another key.",
+        try fixture.response(checkpoint: fixture.checkpoint(naming: named, key: other)), standard,
+        "invalid_signature"
       ),
       (
         "unanchored-chain", "The trust's vault key did not sign the genesis roster.",
-        try fixture.response(trust: otherAnchor), "invalid_signature"
+        try fixture.response(trust: otherAnchor), standard, "invalid_signature"
       ),
       (
-        "software-listing", "The head lists the device's key as software-held.",
-        try fixture.response(rosters: fixture.chain { $0.identities.append(software) }), "device_not_listed"
+        "chain-stops-short", "The chain the device caught up ends before the roster the checkpoint names.",
+        try fixture.response(), notListed, "chain_mismatch"
       ),
       (
-        "not-listed", "The head does not list the device.",
-        try fixture.response(rosters: [fixture.genesis.encoded]), "device_not_listed"
+        "software-listing", "The roster lists the device's key as software-held.",
+        try fixture.response(rosters: softwareListed), softwareListed, "device_not_listed"
       ),
       (
-        "responder-not-vault-node", "The head names another vault node.",
-        try fixture.response(
-          rosters: fixture.chain { document in
-            document.identities.append(listing)
-            document.vaultNodes = [AuthorityFixture.deviceID]
-          }), "authority_not_vault_node"
+        "not-listed", "The roster does not list the device.",
+        try fixture.response(rosters: notListed), notListed, "device_not_listed"
       ),
       (
-        "responder-rekeyed", "The head lists the authority's id as a vault node with another identity key.",
-        try fixture.response(rosters: fixture.chainRekeyingTheVaultNode()), "authority_not_vault_node"
+        "responder-not-vault-node", "The roster names another vault node.",
+        try fixture.response(rosters: movedVaultNode), movedVaultNode, "authority_not_vault_node"
+      ),
+      (
+        "responder-rekeyed", "The roster lists the authority's id as a vault node with another identity key.",
+        try fixture.response(rosters: rekeyed), rekeyed, "authority_not_vault_node"
       ),
       (
         "another-console", "The device was added under another console's presence signature.",
-        try fixture.response(rosters: fixture.chainUnderAnotherConsole()), "console_mismatch"
+        try fixture.response(rosters: anotherConsole), anotherConsole, "console_mismatch"
       ),
       (
         "replaced-console-key",
         "The device was added under the same console id holding another presence key.",
-        try fixture.response(rosters: fixture.chainUnderAReplacedConsoleKey()), "console_mismatch"
+        try fixture.response(rosters: replacedConsoleKey), replacedConsoleKey, "console_mismatch"
       ),
     ]
     let hashes = [fixture.genesis.contentHash.hex, approval.roster.contentHash.hex]
+    var names: [Data: String] = [:]
+    var chains: [[String]] = []
+    for (_, _, _, chain, _) in cases {
+      chains.append(
+        chain.map { roster in
+          if let name = names[roster] { return name }
+          let name = "roster-\(names.count + 1)"
+          names[roster] = name
+          return name
+        })
+    }
     return ResponseVectorFile(
       description:
-        "Enrollment responses as the device checks them (docs/spec/enrollment.md, \"Adoption\"). Check the authority object and served key against the bundle at now, parse the claim, derive the reply key from its seed (named by the claim's request id), then check each response at now. Expect accepted, with the id and the content hash of each roster adopted, or a refusal reason. Keys are throwaway.",
+        "Enrollment responses as the device checks them (docs/spec/enrollment.md, \"Adoption\"). Check the authority object and served key against the bundle at now, parse the claim, derive the reply key from its seed (named by the claim's request id), then open each response at now and adopt it with the case's chain, the rosters the device caught up from version 1. Expect accepted, with the id and the content hash of each roster adopted, or a refusal reason. Keys are throwaway.",
       now: fleet.clock.unixSeconds, bundle: fixture.bundle.line,
       served: fixture.harness.authorityKey.rawRepresentation.base64EncodedString(),
       authority: fixture.harness.prekeyObject.base64EncodedString(),
       claim: try fixture.sentClaim().encoded.base64EncodedString(),
       reply: VectorPrekey(id: fixture.pending.requestID, seed: fixture.replyKey.seed.base64EncodedString()),
-      responses: cases.map { name, description, response, expect in
-        ResponseCase(
-          name: name, description: description, response: response.base64EncodedString(), expect: expect,
+      rosters: Dictionary(uniqueKeysWithValues: names.map { ($0.value, $0.key.base64EncodedString()) }),
+      responses: zip(cases, chains).map { vectorCase, chain in
+        let (name, description, response, _, expect) = vectorCase
+        return ResponseCase(
+          name: name, description: description, response: response.base64EncodedString(), chain: chain,
+          expect: expect,
           id: expect == "accepted" ? AuthorityFixture.deviceID : nil,
           rosterHashes: expect == "accepted" ? hashes : nil)
       })

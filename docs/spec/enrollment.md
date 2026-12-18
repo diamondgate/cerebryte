@@ -26,7 +26,9 @@ sequenceDiagram
   A->>A: next roster and checkpoint
   A->>C: signed response,<br/>sealed to the reply key
   D->>C: fetch the response<br/>by request id
-  D->>D: verify the signer, the chain<br/>and the head, then adopt
+  D->>D: open it: the signer, the request,<br/>the trust and the checkpoint
+  D->>C: signed directory requests<br/>until it holds the roster
+  D->>D: verify the chain from the trust,<br/>the roster and the checkpoint, then adopt
 ```
 
 Conventions (integers, `short`, `long`, tokens, `||`) are those of [signed-object.md](signed-object.md#conventions). No cryptography is first-party. Signatures are RFC 10073 composite signatures and boxes are [sealed boxes](sealed-box.md). Hashes are SHA-256, and tokens come from the system's secure random generator. All refusal reasons are stable strings, used as metric labels.
@@ -42,7 +44,7 @@ TokenID   = the first 16 bytes of TokenHash
 
 The token id is public: the coordinator learns it, and the device names it. The token itself travels only in the bundle and inside the sealed request.
 
-A token is issued for a **grant**: everything the roster identity it adds will hold. That is the kind, a new id, the owner, the device class, labels, role bindings, capacity caps (on a node, and on no other kind), an optional expiry, whether the identity is a vault node, and optionally the id of the identity it replaces. The authority issues a token under the chain it holds: every roster from the first. It refuses a chain that is not [whole](#approval) (`chain_not_held`) or is [too long](#response) for the response to be sent (`chain_too_long`), so the ceremony never starts when its answer cannot be sent. It refuses an id that any roster of the chain lists (`id_reused`), as approval does. It records the version and content hash of the chain's head, the roster the token is issued under, and refuses a grant that does not fit that roster (`invalid_grant`), for any of these:
+A token is issued for a **grant**: everything the roster identity it adds will hold. That is the kind, a new id, the owner, the device class, labels, role bindings, capacity caps (on a node, and on no other kind), an optional expiry, whether the identity is a vault node, and optionally the id of the identity it replaces. The authority issues a token under the chain it holds: every roster from the first. It refuses a chain that is not [whole](#approval) (`chain_not_held`). It refuses an id that any roster of the chain lists (`id_reused`), as approval does. It records the version and content hash of the chain's head, the roster the token is issued under, and refuses a grant that does not fit that roster (`invalid_grant`), for any of these:
 
 - an id that is not a token;
 - an owner or device class that is not a token, or a label that is not a token or contains `*`;
@@ -172,7 +174,6 @@ The authority checks a request in this order and stops at the first failure. A r
 | Check | Reason | Spends the token |
 |---|---|---|
 | The chain given is [whole](#approval) | `chain_not_held` | no |
-| It is not [too long](#response) for the response | `chain_too_long` | no |
 | The envelope parses | `invalid_request` | no |
 | A token with that id was issued | `no_open_token` | no |
 | It is not spent | `token_used` | no |
@@ -284,7 +285,7 @@ An `enrollment-response` is a signed object ([signed-object.md](signed-object.md
 | Signed by | The authority's identity key alone, under the signer reference of its `enrollment-prekey` |
 | Audience | `enrollment` |
 | Longest lifetime | 3600 s |
-| Largest size | 16 MiB (16 777 216 bytes) |
+| Largest size | 4 MiB (4 194 304 bytes) |
 | Body | Strict I-JSON: `request_id`, the request answered; `request_hash`, base64 SHA-256 of its claim; `sealed`, a base64 box |
 
 The box has one recipient: the id the device asked for, with the request id as the prekey id and the reply key as the prekey. It is bound to the purpose `enrollment-response` and to the response object's fleet, signer and unique id. AES-GCM does not commit to its key, so each enrollment box has exactly one recipient, and a box with more is refused when opened. The box holds strict I-JSON:
@@ -294,31 +295,21 @@ The box has one recipient: the id the device asked for, with the request id as t
            "genesis_anchor": {"vault_node": "<id>", "vault_node_key": "<base64>",
                               "console": "<id>", "console_presence_key": "<base64>"}},
  "id": "<the identity's id>",
- "rosters": ["<base64 roster object, version 1>", "...", "<the roster that adds the identity>"]}
+ "roster": "<base64 roster object: the roster that adds the identity>",
+ "checkpoint": "<base64 roster-checkpoint object naming that roster>"}
 ```
 
-Under the development key, `trust` is `{"mode": "development", "development_key": "<base64>"}`. These are the members of the [fleet trust file](roster.md#the-fleet-trust-file), without the fleet id, which the signed header carries.
+Under the development key, `trust` is `{"mode": "development", "development_key": "<base64>"}`. These are the members of the [fleet trust file](roster.md#the-fleet-trust-file), without the fleet id, which the signed header carries. The checkpoint is the one the authority signs with the roster at approval.
 
-The response carries every roster from version 1, so its size grows with the fleet's history; the test vectors' accepted response, two rosters of a few identities, is about 80 KB. The authority sends no response larger than 16 MiB, and the device reads no larger one.
-
-The bound is reached quickly. The response carries each roster base64-encoded twice, once in the box and once for the box, which makes it about 1.8 times the size of its rosters. A roster is about 11 KB plus 3 KB for each identity in it, for identities without presence keys as the tests write them. So that the answer can always be sent, the authority refuses to issue a token or receive a request under a chain whose rosters, with the head's size again for the roster approval adds and 64 KiB for the new identity and the response's own fields, total more than 8 MiB, half the bound (`chain_too_long`). Measured with the library's own rosters, that allows:
-
-| Fleet history | Longest chain | Its response |
-|---|---|---|
-| One identity added per version, from a first roster of two | 67 versions | about 14.0 MiB |
-| Ten identities throughout, one replaced per version | 201 versions | about 14.4 MiB |
-
-Approval still checks the response's own size (`response_too_large`), for a chain that grew after the token was issued.
-
-The full roster chain in the response is temporary. A start from a signed checkpoint, so that the response no longer grows with the fleet's history, replaces it in the next enrollment pull request, before real fleets use enrollment.
+The response carries one roster, whatever the fleet's history: the device catches up the rest itself, through the coordinator, before it adopts anything ([Adoption](#adoption)). A roster is at most 1 MiB, and the response carries it base64-encoded twice, once in the box and once for the box, so a response is under 2 MiB. The authority sends none larger than 4 MiB (4 194 304 bytes), and the device reads none larger; approval checks the response's size (`response_too_large`).
 
 ## Adoption
 
-The device checks the response in this order. Any failure leaves nothing written, and is an `enrollment_response_refused`.
+The device adopts a response in two parts. First it opens the response, with the checks below in order. Any failure leaves nothing written, and is an `enrollment_response_refused`.
 
 | Check | Reason |
 |---|---|
-| It is at most 16 MiB | `response_too_large` |
+| It is at most 4 MiB | `response_too_large` |
 | The object parses | the signed-object reason |
 | Its header signer is the authority of the checked `enrollment-prekey`, with no presence signer | `response_signer_mismatch` |
 | Every signed-object check except replay, under the key the bundle pinned. A signature that does not verify is `response_signer_mismatch` | the signed-object reason |
@@ -326,16 +317,23 @@ The device checks the response in this order. Any failure leaves nothing written
 | It names this request's id and the hash of the claim sent | `request_mismatch` |
 | The box parses and has exactly one recipient | `invalid_sealed_payload` |
 | The box opens with the reply key, as the id asked for, under the response's binding | the opening reasons of [sealed-box.md](sealed-box.md#opening) |
-| The plaintext is strict I-JSON of this shape | `invalid_response` |
+| The plaintext is strict I-JSON of this shape, and `roster` is a roster object | `invalid_response` |
 | It assigns the id asked for | `id_mismatch` |
 | The trust fits the authority: development trust whose key is the authority's own, from the development key; production trust with a genesis anchor and nothing else, from a vault node | `trust_mismatch` |
-| Every roster verifies in turn from that trust, as a node verifies its chain | the roster reasons of [signed-object.md](signed-object.md#rosters) |
-| There is at least one roster | `invalid_response` |
-| In production, the newest roster names the authority in `vault_nodes`, active, with the key the bundle pinned | `authority_not_vault_node` |
-| The newest roster lists the device, active, under exactly its kind, identity key, presence key (or none) and each half's protection | `device_not_listed` |
-| In production, the roster that first lists the device carries the presence signature of the console the device's words showed, holding that key in the roster before it (or in the genesis anchor) | `console_mismatch` |
+| `checkpoint` is a `roster-checkpoint` whose header signer is the authority, with no presence signer, naming `roster` by its content hash, version and epoch | `checkpoint_mismatch` |
 
-Only then does the device write its trust file, pin its id and store the chain. The trust it adopts was vouched for twice: by the key the bundle pinned, which signed the response, and by the chain, which verifies from it to a head naming that key.
+Then it catches up. The approval published the roster to the coordinator before the response, so the device, now listed under its new keys, asks for the chain with [signed directory requests](job-queue.md#the-directory): the first signed under roster version 0, each next one under the newest version it received, until it holds the version the checkpoint names. A request refused after its signature verified carries the rosters too, as for any new identity. The device keeps what it receives in memory only and then checks, in order:
+
+| Check | Reason |
+|---|---|
+| Every roster from version 1 verifies in turn from the response's trust, as a node verifies its chain, up to the version the checkpoint names; rosters after it are left to the node's own catch-up | the roster reasons of [signed-object.md](signed-object.md#rosters) |
+| The chain holds that version with the checkpoint's content hash: it does not stop before it, skip it, or hold another roster at it | `chain_mismatch` |
+| In production, that roster names the authority in `vault_nodes`, active, with the key the bundle pinned | `authority_not_vault_node` |
+| It lists the device, active, under exactly its kind, identity key, presence key (or none) and each half's protection | `device_not_listed` |
+| In production, the roster that first lists the device carries the presence signature of the console the device's words showed, holding that key in the roster before it (or in the genesis anchor) | `console_mismatch` |
+| The checkpoint verifies against that roster as a node verifies a stored checkpoint: signed by one of its vault nodes (or the development key), without the freshness checks, since the response's own lifetime bounds the answer | the checkpoint reasons of [roster.md](roster.md#checkpoints) |
+
+Only then does the device write its trust file, pin its id and store the chain. The trust it adopts was vouched for twice: by the key the bundle pinned, which signed the response and the checkpoint, and by the chain, which verifies from it to a roster naming that key. The coordinator only relays: a coordinator that withholds rosters stops the enrollment, and one that serves other rosters is refused.
 
 ## Replacement
 
@@ -363,8 +361,9 @@ Its cases cover:
 [`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json) holds:
 
 - the device's state: `now`, the bundle, the served key and `enrollment-prekey`, the claim it sent, and its reply key's seed, named by the request id;
-- responses: one accepted, with the id and each roster's content hash; and each adoption reason of the table above except `response_too_large`. Of the signed-object, body, opening and roster reasons it passes on, each kind has at least one case.
+- `rosters`, every roster a case's chain names, by name;
+- responses, each with the chain the device caught up, by roster names: one accepted, with the id and each roster's content hash; and each adoption reason of the tables above except `response_too_large`. Of the signed-object, body, opening, roster and checkpoint reasons it passes on, each kind has at least one case.
 
-Its rosters list only the authority, its console and the device, to keep the file small. Responses refused before the box is opened hold an empty object in their box. The size bound has no vector, since one would be over 16 MiB.
+Its rosters list only the authority, its console and the device, to keep the file small. Responses refused before the box is opened hold an empty object in their box. The size bound has no vector, since one would be over 4 MiB.
 
 The Swift tests regenerate these files with new throwaway keys, as described in [signed-object.md](signed-object.md#test-vectors). A file is left untouched while its cases are unchanged and still pass.

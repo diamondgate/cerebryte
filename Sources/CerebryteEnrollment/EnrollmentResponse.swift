@@ -15,12 +15,14 @@ struct EnrollmentResponseBody: Codable, Equatable, Sendable {
   }
 }
 
-/// What the response box holds: the fleet trust the authority vouches for, the identity's id, and every roster from
-/// version 1 to the one that adds the identity, each exactly as signed.
+/// What the response box holds: the fleet trust the authority vouches for, the identity's id, the roster that adds
+/// the identity, and a checkpoint naming it, each exactly as signed. The device catches up from version 1 to that
+/// roster through the directory, so the response does not grow with the fleet's history.
 struct EnrollmentResponsePlaintext: Codable, Equatable, Sendable {
   var trust: ResponseTrust
   var id: String
-  var rosters: [Data]
+  var roster: Data
+  var checkpoint: Data
 }
 
 /// A fleet trust as the response carries it: the members of `fleet-trust.json` except the fleet id, which the signed
@@ -72,9 +74,9 @@ public enum EnrollmentResponse {
   /// Expiry minus issued-at, at most: the device fetches the response within the hour the coordinator keeps it.
   static let maximumLifetime: Int64 = 3600
   /// The most an `enrollment-response` may be, in bytes: the authority sends none larger, and the device reads none
-  /// larger. It carries every roster from version 1, so a long-lived fleet's chain can outgrow it; a start from a
-  /// checkpoint replaces the full chain then.
-  public static let maximumCount = 16 * 1024 * 1024
+  /// larger. It carries one roster, at most 1 MiB, and a checkpoint, each base64-encoded twice (once in the box and
+  /// once for the box), so it stays under 2 MiB whatever the fleet's history.
+  public static let maximumCount = 4 * 1024 * 1024
 
   /// What the response box is bound to: the signed object that carries it.
   static func binding(fleetID: UUID, signer: SignerReference, uniqueID: UUID) -> SealBinding {
