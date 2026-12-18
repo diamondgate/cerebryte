@@ -59,10 +59,16 @@ import Testing
   let console = fixture.fleet.consolePresenceKey.publicKey.rawRepresentation
   func long(_ data: Data) -> Data { withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data }
   func short(_ text: String) -> Data { Data([UInt8(text.utf8.count)]) + Data(text.utf8) }
-  let expected =
-    short("cerebryte/v1/enrollment/fingerprint") + withUnsafeBytes(of: Fleet.fleetID.uuid) { Data($0) }
-    + long(authority) + [1] + long(console) + short("node") + short(AuthorityFixture.deviceID)
-    + long(claim.identityKey.publicKey) + [1] + long(presence)
+  var expected = short("cerebryte/v1/enrollment/fingerprint")
+  expected.append(withUnsafeBytes(of: Fleet.fleetID.uuid) { Data($0) })
+  expected.append(long(authority))
+  expected.append(1)
+  expected.append(long(console))
+  expected.append(short("node"))
+  expected.append(short(AuthorityFixture.deviceID))
+  expected.append(long(claim.identityKey.publicKey))
+  expected.append(1)
+  expected.append(long(presence))
   #expect(
     claim.fingerprintInput(
       authorityKey: fixture.key.publicKey, consolePresenceKey: fixture.fleet.consolePresenceKey.publicKey)
@@ -151,18 +157,24 @@ import Testing
   let fingerprint = try AuthorityFixture().pending().fingerprint
   let last = fingerprint.typedWords
   let joined = last.joined(separator: " ")
-  for typed in [
-    joined, joined.uppercased(), " \t" + last.joined(separator: "\n  ") + " ",
-    last.map { $0.prefix(1).uppercased() + String($0.dropFirst()) }.joined(separator: "\u{00A0}"),
-  ] {
+  let spaced: String = " \t" + last.joined(separator: "\n  ") + " "
+  let capitalised: [String] = last.map { (word: String) -> String in
+    let first: String = word.prefix(1).uppercased()
+    let rest = String(word.dropFirst())
+    return first + rest
+  }
+  let accepted: [String] = [joined, joined.uppercased(), spaced, capitalised.joined(separator: "\u{00A0}")]
+  for typed in accepted {
     #expect(fingerprint.matchesTypedWords(typed), "\(typed.debugDescription)")
   }
-  let refused = [
-    "", fingerprint.groups[0].joined(separator: " "), fingerprint.groups[3].joined(separator: " "),
-    String(joined.dropLast()), joined + " abandon",
-    last.dropLast().joined(separator: " "), last.map { String($0.dropLast()) }.joined(separator: " "),
-    last.joined(separator: ""), last.joined(separator: "-"), last.joined(separator: ", "),
-  ]
+  let shortened: [String] = last.map { (word: String) -> String in String(word.dropLast()) }
+  var refused: [String] = ["", fingerprint.groups[0].joined(separator: " ")]
+  refused.append(fingerprint.groups[3].joined(separator: " "))
+  refused.append(String(joined.dropLast()))
+  refused.append(joined + " abandon")
+  refused.append(Array(last.dropLast()).joined(separator: " "))
+  refused.append(shortened.joined(separator: " "))
+  refused.append(contentsOf: ["", "-", ", "].map { last.joined(separator: $0) })
   for typed in refused {
     #expect(!fingerprint.matchesTypedWords(typed), "\(typed.debugDescription)")
   }
