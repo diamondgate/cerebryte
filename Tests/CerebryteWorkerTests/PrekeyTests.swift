@@ -335,6 +335,20 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
   #expect(setup.alerts.all.contains { if case .prekeyUnpublished = $0 { true } else { false } })
 }
 
+/// A prekey of this node the coordinator holds counts only inside its validity: past its expiry, or issued beyond
+/// the clock tolerance ahead of the worker's clock, it is as good as none.
+@Test(.timeLimit(.minutes(1)), arguments: [TimeInterval(PrekeyVerifier.maximumLifetime), -121])
+func aCoordinatorHoldingAnInvalidPrekeyIsRaised(wallClockMovedBy seconds: TimeInterval) async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  await engine.coordinatorHolds(setup.prekeyID)
+  setup.fleet.clock.advance(by: seconds)
+  await engine.watch()
+  setup.clock.advance(by: .seconds(900))
+  await engine.watch()
+  #expect(setup.alerts.all.contains { if case .prekeyUnpublished = $0 { true } else { false } })
+}
+
 // MARK: - Files
 
 @Test(.timeLimit(.minutes(1))) func aRestartedWorkerHoldsItsPrekeysAgain() async throws {
