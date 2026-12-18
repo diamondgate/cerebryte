@@ -409,12 +409,15 @@ struct AuthorityHarness {
   #expect(refusal.refusal == .wideningRefused)
 }
 
+/// A request is approved through the token's 600th second, and refused from the 601st.
 @Test(.timeLimit(.minutes(1))) func approvalAfterTheTokensLifetimeIsRefused() throws {
   var harness = try AuthorityHarness()
-  let (pending, _, _) = try harness.pending()
-  harness.fleet.clock.advance(by: 601)
-  let refusal = harness.approving(pending)
-  #expect(refusal.refusal == .requestExpired)
+  let (onTime, _, _) = try harness.pending()
+  let (late, _, _) = try harness.pending(AuthorityFixture.grant(id: "mac-10"))
+  harness.fleet.clock.advance(by: 600)
+  #expect(harness.approving(onTime).refusal == nil)
+  harness.fleet.clock.advance(by: 1)
+  #expect(harness.approving(late, grant: AuthorityFixture.grant(id: "mac-10")).refusal == .requestExpired)
 }
 
 @Test(.timeLimit(.minutes(1))) func aRequestIsApprovedOrDeniedOnce() throws {

@@ -93,6 +93,16 @@ extension AuthorityHarness {
   #expect(harness.approving(spent).refusal == .unknownRequest)
 }
 
+/// A sweep keeps a token through its last second, and removes it the second after.
+@Test(.timeLimit(.minutes(1))) func sweepingKeepsATokenThroughItsLastSecond() throws {
+  var harness = try AuthorityHarness()
+  _ = try harness.issue()
+  harness.fleet.clock.advance(by: TimeInterval(EnrollmentToken.lifetime))
+  #expect(harness.authority.sweep() == 0)
+  harness.fleet.clock.advance(by: 1)
+  #expect(harness.authority.sweep() == 1)
+}
+
 /// A new process holds only what was stored: the ledger, and the prekey its owner kept apart. Given both, it opens a
 /// request sealed before; given the ledger alone, it opens none, and spends nothing.
 @Test(.timeLimit(.minutes(1))) func aReloadedAuthorityOpensRequestsWithItsRestoredPrekey() throws {
