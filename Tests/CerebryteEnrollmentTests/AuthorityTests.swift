@@ -649,26 +649,27 @@ struct AuthorityHarness {
     )
     return EnrollmentCeiling.isExceeded(by: grant, in: roster)
   }
+  // The binding's own tier list is what is judged: it must be present, and name only current tiers at the lowest
+  // level, literally.
   #expect(submitter(nil, binding: nil))
+  #expect(submitter(["routine"], binding: nil))
   #expect(submitter(["release"], binding: nil))
-  #expect(submitter(["r*"], binding: nil))
   #expect(submitter(nil, binding: ["re*"]))
-  #expect(submitter(["r*"], binding: ["rel*"]))
-  #expect(!submitter(["routine"], binding: nil))
+  #expect(submitter(nil, binding: ["rou*"]))
+  #expect(submitter(["routine"], binding: ["routine", "release"]))
+  #expect(submitter(["routine"], binding: ["routine", "staging"]))
   #expect(!submitter(nil, binding: ["routine"]))
   #expect(!submitter(["routine"], binding: ["routine"]))
-  // Every list that limits the tiers is literal and names only current tiers at the lowest level.
+  // The role's own tier lists may use patterns or name other tiers: the binding narrows them.
+  #expect(!submitter(["r*"], binding: ["routine"]))
+  #expect(!submitter(["routine", "release"], binding: ["routine"]))
   #expect(submitter(["r*"], binding: ["rou*"]))
-  #expect(submitter(["r*"], binding: ["routine"]))
-  #expect(submitter(["routine"], binding: ["rou*"]))
-  #expect(submitter(["routine", "release"], binding: ["routine"]))
-  #expect(submitter(["routine"], binding: ["routine", "release"]))
-  #expect(submitter(["routine", "staging"], binding: nil))
   // Unrestricted tiers are refused even when every tier today is at the lowest level: a later roster may add one.
   let lowest = [RosterTier(name: "routine", ceremony: .auto)]
   #expect(submitter(nil, binding: nil, tiers: lowest))
+  #expect(submitter(["routine"], binding: nil, tiers: lowest))
   #expect(submitter(nil, binding: nil, tiers: []))
-  #expect(!submitter(["routine"], binding: nil, tiers: lowest))
+  #expect(!submitter(nil, binding: ["routine"], tiers: lowest))
 }
 
 @Test(.timeLimit(.minutes(1))) func theCeilingRefusesAConsoleAndAVaultNode() {
@@ -721,21 +722,21 @@ struct AuthorityHarness {
       ),
     ],
     identities: [], vaultNodes: [], releaseKeys: [], recoveryKey: nil)
-  func exceeded(_ role: String, _ floor: PermissionFloor) -> Bool {
+  func exceeded(_ role: String, _ floor: PermissionFloor, binding tiers: [String]? = ["routine"]) -> Bool {
     let grant = EnrollmentGrant(
       kind: .operatorDevice, id: "laptop-2", owner: "operator", deviceClass: "mac",
-      bindings: [RoleBinding(role: role, scope: nil, expires: nil)])
+      bindings: [RoleBinding(role: role, scope: tiers.map { GrantScope(tiers: $0) }, expires: nil)])
     return EnrollmentCeiling.isExceeded(by: grant, in: document, floors: ["held": floor])
   }
   func tiered(auto: FloorRequirement) -> PermissionFloor {
     .byTier(TierFloor(auto: auto, touch: .condition(.device), template: .template, deploy: .template))
   }
-  #expect(!exceeded("holder", tiered(auto: .condition(.none))))
-  #expect(exceeded("anywhere", tiered(auto: .condition(.none))))
-  #expect(exceeded("holder", tiered(auto: .condition(.device))))
-  #expect(exceeded("holder", tiered(auto: .template)))
-  #expect(!exceeded("anywhere", .condition(.none)))
-  #expect(exceeded("anywhere", .condition(.device)))
+  #expect(!exceeded("anywhere", tiered(auto: .condition(.none))))
+  #expect(exceeded("holder", tiered(auto: .condition(.none)), binding: nil))
+  #expect(exceeded("anywhere", tiered(auto: .condition(.device))))
+  #expect(exceeded("anywhere", tiered(auto: .template)))
+  #expect(!exceeded("anywhere", .condition(.none), binding: nil))
+  #expect(exceeded("anywhere", .condition(.device), binding: nil))
 }
 
 // MARK: - Narrowing

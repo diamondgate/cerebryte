@@ -246,7 +246,7 @@ A request confirmed remotely, or with either half of either key held in software
 - the identity would be named in `vault_nodes`;
 - it is a `console`;
 - it is bound to a role holding a permission whose [floor](grants.md#catalogue) needs a condition whatever the tier, or at the lowest ceremony level already: a touch on the device, the vault or the console, or a template. `schedule.tuning.write`, whose floor is a touch on the device, is one;
-- a binding gives a permission whose floor is set by tier, such as `jobs.submit`, that is not held to the lowest level. Which permissions these are comes from their floors, not from the scope dimensions they allow. It is held there only when the role grant's tier list, the binding's, or both, are present, and every list present is literal (no `*`) and names only tiers of the current roster whose ceremony is `auto`. A pattern is refused even when it matches only such tiers today, since a later roster may add one it matches.
+- a binding gives a permission whose floor is set by tier, such as `jobs.submit`, that is not held to the lowest level. Which permissions these are comes from their floors, not from the scope dimensions they allow. It is held there only when the binding has its own tier list, and that list is literal (no `*`) and names only tiers of the current roster whose ceremony is `auto`. The binding narrows every tier list of its role, so the role's own lists may use patterns or name other tiers. A binding pattern is refused even when it matches only such tiers today, since a later roster may add one it matches, and so is a binding without a tier list.
 
 For a worker node, this changes nothing but the refusal of a vault role.
 
