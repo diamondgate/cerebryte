@@ -10,9 +10,12 @@ import Testing
 
 extension AuthorityHarness {
   /// An authority over the same fleet and signer, given `ledger`: as the next process would start from storage.
-  func reloaded(_ ledger: EnrollmentLedger) throws -> EnrollmentAuthority {
+  func reloaded(
+    _ ledger: EnrollmentLedger, maximumResponseCount: Int = EnrollmentResponse.maximumCount
+  ) throws -> EnrollmentAuthority {
     try EnrollmentAuthority(
-      trust: fleet.fleetTrust, signer: Self.signer(fleet), clock: fleet.clock, ledger: ledger)
+      trust: fleet.fleetTrust, signer: Self.signer(fleet), clock: fleet.clock, ledger: ledger,
+      maximumResponseCount: maximumResponseCount)
   }
 }
 
@@ -46,7 +49,7 @@ extension AuthorityHarness {
   let first = try harness.device(bundle, replyKey: PrekeyPrivateKey())
   let second = try harness.device(bundle, replyKey: PrekeyPrivateKey())
   let copy = harness.authority
-  _ = try copy.receive(first.envelope.encoded, current: harness.fleet.roster)
+  _ = try copy.receive(first.envelope.encoded, chain: [harness.genesis])
   #expect(harness.receiving(second).refusal == .tokenUsed)
   #expect(harness.authority.ledger == copy.ledger)
 }
@@ -63,7 +66,7 @@ extension AuthorityHarness {
     for envelope in envelopes {
       group.addTask {
         do throws(EnrollmentAuthorityError) {
-          _ = try authority.receive(envelope, current: roster)
+          _ = try authority.receive(envelope, chain: [roster])
           return nil
         } catch {
           return error

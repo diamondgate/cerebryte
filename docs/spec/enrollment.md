@@ -42,9 +42,9 @@ TokenID   = the first 16 bytes of TokenHash
 
 The token id is public: the coordinator learns it, and the device names it. The token itself travels only in the bundle and inside the sealed request.
 
-A token is issued for a **grant**: everything the roster identity it adds will hold. That is the kind, a new id, the owner, the device class, labels, role bindings, capacity caps (on a node, and on no other kind), an optional expiry, whether the identity is a vault node, and optionally the id of the identity it replaces. Issuing refuses a grant that does not fit the current roster (`invalid_grant`), for any of these:
+A token is issued for a **grant**: everything the roster identity it adds will hold. That is the kind, a new id, the owner, the device class, labels, role bindings, capacity caps (on a node, and on no other kind), an optional expiry, whether the identity is a vault node, and optionally the id of the identity it replaces. The authority issues a token under the chain it holds: every roster from the first. It refuses a chain that is not [whole](#approval) (`chain_not_held`) or is [too long](#response) for the response to be sent (`chain_too_long`), so the ceremony never starts when its answer cannot be sent. It refuses an id that any roster of the chain lists (`id_reused`), as approval does. It records the version and content hash of the chain's head, the roster the token is issued under, and refuses a grant that does not fit that roster (`invalid_grant`), for any of these:
 
-- an id in use, or one that is not a token;
+- an id that is not a token;
 - an owner or device class that is not a token, or a label that is not a token or contains `*`;
 - a role the roster does not define;
 - caps missing their memory or CPU on a node, or present on another kind;
@@ -171,12 +171,14 @@ The authority checks a request in this order and stops at the first failure. A r
 
 | Check | Reason | Spends the token |
 |---|---|---|
+| The chain given is [whole](#approval) | `chain_not_held` | no |
+| It is not [too long](#response) for the response | `chain_too_long` | no |
 | The envelope parses | `invalid_request` | no |
 | A token with that id was issued | `no_open_token` | no |
 | It is not spent | `token_used` | no |
 | It has not expired | `token_expired` | no |
 | No request with that id is held | `duplicate_request` | no |
-| The identity the token replaces is still in the roster | `stale_grant` | no |
+| The identity the token replaces is still in the chain's head | `stale_grant` | no |
 | The box parses and has exactly one recipient | `invalid_sealed_payload` | no |
 | The box opens for the authority under the binding above | the opening reasons of [sealed-box.md](sealed-box.md#opening) | no |
 | The request and claim parse | `invalid_request` | no |
@@ -226,7 +228,8 @@ The operator approves a pending request with the typed words and a grant: the to
 | The token's lifetime has not passed | `request_expired` |
 | The typed text is the last two groups | `fingerprint_mismatch`, or `fingerprint_attempts_exhausted` on the third wrong attempt |
 | The grant is the token's or narrows it | `widening_refused` |
-| The chain given runs from version 1, one version at a time, each roster's `previous_hash` the content hash of the one before | `chain_not_held` |
+| The chain given is whole: it starts at the first roster, which has no `previous_hash`, and each roster's `previous_hash` is the content hash of the one before. Each roster was accepted by a node as its predecessor's successor ([roster.md](roster.md#persistence-and-catch-up)), so its version rises along the chain and may skip versions, as a node's may | `chain_not_held` |
+| The chain holds the roster the token was issued under, at its version and content hash, so it is that roster or a later one | `chain_not_held` |
 | No roster of the chain lists the id, so an id removed since is not used again | `id_reused` |
 | The [ceiling](#ceiling) allows the grant | `ceiling_exceeded` |
 | The identity being replaced is still present | `stale_grant` |
@@ -296,7 +299,16 @@ The box has one recipient: the id the device asked for, with the request id as t
 
 Under the development key, `trust` is `{"mode": "development", "development_key": "<base64>"}`. These are the members of the [fleet trust file](roster.md#the-fleet-trust-file), without the fleet id, which the signed header carries.
 
-The response carries every roster from version 1, so its size grows with the fleet's history; the test vectors' accepted response, two rosters of a few identities, is about 80 KB. The 16 MiB bound leaves room for a long chain while keeping what a device reads bounded. The authority sends no larger response, and the device reads no larger one. A later protocol version replaces the full chain with a start from a signed checkpoint, so the response no longer grows with history.
+The response carries every roster from version 1, so its size grows with the fleet's history; the test vectors' accepted response, two rosters of a few identities, is about 80 KB. The authority sends no response larger than 16 MiB, and the device reads no larger one.
+
+The bound is reached quickly. The response carries each roster base64-encoded twice, once in the box and once for the box, which makes it about 1.8 times the size of its rosters. A roster is about 11 KB plus 3 KB for each identity in it, for identities without presence keys as the tests write them. So that the answer can always be sent, the authority refuses to issue a token or receive a request under a chain whose rosters, with the head's size again for the roster approval adds and 64 KiB for the new identity and the response's own fields, total more than 8 MiB, half the bound (`chain_too_long`). Measured with the library's own rosters, that allows:
+
+| Fleet history | Longest chain | Its response |
+|---|---|---|
+| One identity added per version, from a first roster of two | 67 versions | about 14.0 MiB |
+| Ten identities throughout, one replaced per version | 201 versions | about 14.4 MiB |
+
+Approval still checks the response's own size (`response_too_large`), for a chain that grew after the token was issued. A start from a signed checkpoint, so that the response no longer grows with history, replaces the full chain before this protocol is used for real fleets.
 
 ## Adoption
 

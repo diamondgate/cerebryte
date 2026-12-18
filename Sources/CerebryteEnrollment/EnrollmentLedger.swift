@@ -12,12 +12,17 @@ public struct EnrollmentLedger: Codable, Equatable, Sendable {
     let id: UUID
     let hash: Data
     let grant: EnrollmentGrant
+    /// The version and content hash of the roster it was issued under, which the chain approval extends must hold.
+    let rosterVersion: UInt64
+    let rosterHash: Data
     /// Unix seconds: the last second the token may be used.
     let expiresAt: Int64
     var isOpen: Bool
 
     enum CodingKeys: String, CodingKey {
       case id, hash, grant
+      case rosterVersion = "roster_version"
+      case rosterHash = "roster_hash"
       case expiresAt = "expires_at"
       case isOpen = "open"
     }

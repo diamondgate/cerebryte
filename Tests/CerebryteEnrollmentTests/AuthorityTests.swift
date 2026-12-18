@@ -69,8 +69,10 @@ struct AuthorityHarness {
     fleet.trust == .production ? fleet.key(Fleet.vault).publicKey : fleet.developmentKey.publicKey
   }
 
-  mutating func issue(_ grant: EnrollmentGrant = AuthorityFixture.grant()) throws -> EnrollmentBundle {
-    try issuing(grant).get()
+  mutating func issue(
+    _ grant: EnrollmentGrant = AuthorityFixture.grant(), chain: [VerifiedRoster]? = nil
+  ) throws -> EnrollmentBundle {
+    try issuing(grant, chain: chain).get()
   }
 
   /// The device's request under `bundle`, as a device prepares it after checking the served prekey.
@@ -94,16 +96,20 @@ struct AuthorityHarness {
     try receiving(pending.envelope.encoded).get()
   }
 
-  mutating func receiving(_ encoded: Data) -> Result<PendingApproval, EnrollmentAuthorityError> {
+  mutating func receiving(
+    _ encoded: Data, chain: [VerifiedRoster]? = nil
+  ) -> Result<PendingApproval, EnrollmentAuthorityError> {
     do {
-      return .success(try authority.receive(encoded, current: genesis))
+      return .success(try authority.receive(encoded, chain: chain ?? [genesis]))
     } catch {
       return .failure(error)
     }
   }
 
-  mutating func receiving(_ pending: PendingEnrollment) -> Result<PendingApproval, EnrollmentAuthorityError> {
-    receiving(pending.envelope.encoded)
+  mutating func receiving(
+    _ pending: PendingEnrollment, chain: [VerifiedRoster]? = nil
+  ) -> Result<PendingApproval, EnrollmentAuthorityError> {
+    receiving(pending.envelope.encoded, chain: chain)
   }
 
   /// Approves `pending` as `grant` (the default token grant), typing the device's last two groups unless told
@@ -130,10 +136,10 @@ struct AuthorityHarness {
   }
 
   mutating func issuing(
-    _ grant: EnrollmentGrant, addressHint: String = "127.0.0.1:7600"
+    _ grant: EnrollmentGrant, addressHint: String = "127.0.0.1:7600", chain: [VerifiedRoster]? = nil
   ) -> Result<EnrollmentBundle, EnrollmentAuthorityError> {
     do {
-      return .success(try authority.issue(grant, addressHint: addressHint, current: genesis))
+      return .success(try authority.issue(grant, addressHint: addressHint, chain: chain ?? [genesis]))
     } catch {
       return .failure(error)
     }
@@ -338,7 +344,7 @@ struct AuthorityHarness {
     return grant
   }
   let refused = [
-    with { $0.id = Fleet.mac }, with { $0.id = "with space" }, with { $0.owner = "" },
+    with { $0.id = "with space" }, with { $0.owner = "" },
     with { $0.labels = ["mac*"] },
     with { $0.bindings = [RoleBinding(role: "admin", scope: nil, expires: nil)] },
     with { $0.capacityCaps = nil }, with { $0.capacityCaps = CapacityCaps(memoryBytes: 1, cpuMillis: nil) },
@@ -488,6 +494,65 @@ struct AuthorityHarness {
   #expect(refusal.refusal == .idReused)
 }
 
+/// Issue refuses a reused id too: one in the head, or in an earlier roster of the chain and gone since.
+@Test(.timeLimit(.minutes(1))) func issuingRefusesAnIDAnyRosterOfTheChainHeld() throws {
+  var harness = try AuthorityHarness()
+  let removed = try harness.fleet.successor(of: harness.genesis) { document in
+    document.identities.removeAll { $0.id == Fleet.phone }
+  }
+  for (id, chain) in [(Fleet.mac, [harness.genesis]), (Fleet.phone, [harness.genesis, removed])] {
+    #expect(harness.issuing(AuthorityFixture.grant(id: id), chain: chain).refusal == .idReused)
+  }
+  #expect(harness.issuing(AuthorityFixture.grant(), chain: [harness.genesis, removed]).refusal == nil)
+}
+
+/// Approval extends a chain holding the roster the token was issued under: one at or after it, not one before it
+/// or from another branch.
+@Test(.timeLimit(.minutes(1))) func approvalNeedsTheRosterTheTokenWasIssuedUnder() throws {
+  var harness = try AuthorityHarness()
+  let second = try harness.fleet.successor(of: harness.genesis) { _ in }
+  let otherSecond = try harness.fleet.successor(of: harness.genesis) { $0.minimumEngineVersion = "0.1.1" }
+  let third = try harness.fleet.successor(of: second) { _ in }
+  let pending = try harness.device(
+    harness.issue(chain: [harness.genesis, second]), replyKey: PrekeyPrivateKey())
+  _ = try harness.receive(pending)
+  for chain in [[harness.genesis], [harness.genesis, otherSecond]] {
+    #expect(harness.approving(pending, chain: chain).refusal == .chainNotHeld)
+  }
+  #expect(harness.approving(pending, chain: [harness.genesis, second, third]).refusal == nil)
+}
+
+/// A chain is whole when each roster names the one before by its content hash, as nodes require; a node may skip
+/// versions, and so may the chain.
+@Test(.timeLimit(.minutes(1))) func aChainMaySkipVersions() throws {
+  var harness = try AuthorityHarness()
+  let skipped = try harness.fleet.successor(of: harness.genesis) { $0.version += 1 }
+  let (pending, _, _) = try harness.pending()
+  let approval = try harness.approve(pending, chain: [harness.genesis, skipped])
+  #expect(approval.roster.rosterVersion == 4)
+}
+
+/// A chain whose response could not be sent ends the ceremony before it starts, at issue and at receipt: its
+/// rosters, with the head's size again and the allowance, may total half the response bound.
+@Test(.timeLimit(.minutes(1))) func aChainTooLongForTheResponseIsRefused() throws {
+  var harness = try AuthorityHarness()
+  let second = try harness.fleet.successor(of: harness.genesis) { _ in }
+  let chain = [harness.genesis, second]
+  let needed =
+    harness.genesis.encoded.count + 2 * second.encoded.count + EnrollmentAuthority.responseAllowance
+  let bundle = try harness.issue()
+  let pending = try harness.device(bundle, replyKey: PrekeyPrivateKey())
+
+  harness.authority = try harness.reloaded(harness.authority.ledger, maximumResponseCount: 2 * needed - 1)
+  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
+  #expect(harness.issuing(AuthorityFixture.grant(id: "mac-10"), chain: chain).refusal == .chainTooLong)
+  #expect(harness.receiving(pending, chain: chain).refusal == .chainTooLong)
+  harness.authority = try harness.reloaded(harness.authority.ledger, maximumResponseCount: 2 * needed)
+  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
+  #expect(harness.issuing(AuthorityFixture.grant(id: "mac-10"), chain: chain).refusal == nil)
+  #expect(harness.receiving(pending, chain: chain).refusal == nil)
+}
+
 /// The identity a token supersedes left the roster before the request came.
 @Test(.timeLimit(.minutes(1))) func receivingRefusesAGrantWhoseSupersededIdentityIsGone() throws {
   var harness = try AuthorityHarness()
@@ -498,7 +563,7 @@ struct AuthorityHarness {
   }
   var refusal: EnrollmentAuthorityError?
   do {
-    _ = try harness.authority.receive(pending.envelope.encoded, current: without)
+    _ = try harness.authority.receive(pending.envelope.encoded, chain: [harness.genesis, without])
   } catch {
     refusal = error
   }
