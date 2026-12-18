@@ -399,7 +399,13 @@ struct AuthorityHarness {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let second = try harness.fleet.successor(of: harness.fleet.roster) { _ in }
-  for chain in [[], [second], [harness.fleet.roster, harness.fleet.roster]] {
+  let otherSecond = try harness.fleet.successor(of: harness.fleet.roster) {
+    $0.minimumEngineVersion = "0.1.1"
+  }
+  let otherThird = try harness.fleet.successor(of: otherSecond) { _ in }
+  for chain in [
+    [], [second], [harness.fleet.roster, harness.fleet.roster], [harness.fleet.roster, second, otherThird],
+  ] {
     let refusal = harness.approving(pending, chain: chain)
     #expect(refusal.refusal == .chainNotHeld)
   }
@@ -418,7 +424,26 @@ struct AuthorityHarness {
     document.identities.append(identity)
   }
   let refusal = harness.approving(pending, chain: [harness.fleet.roster, taken])
-  #expect(refusal.refusal == .staleGrant)
+  #expect(refusal.refusal == .idReused)
+}
+
+/// An id is never used twice: one held in any roster of the chain, and gone from the head, is refused too.
+@Test(.timeLimit(.minutes(1))) func approvalRefusesAnIDAnyRosterOfTheChainHeld() throws {
+  var harness = try AuthorityHarness()
+  let (pending, _, _) = try harness.pending()
+  let phoneKey = harness.fleet.key(Fleet.phone).publicKey.rawRepresentation
+  let held = try harness.fleet.successor(of: harness.fleet.roster) { document in
+    var identity = document.identities[2]
+    identity.id = AuthorityFixture.deviceID
+    identity.identityKey.publicKey = phoneKey
+    document.identities.removeAll { $0.id == Fleet.phone }
+    document.identities.append(identity)
+  }
+  let removed = try harness.fleet.successor(of: held) { document in
+    document.identities.removeAll { $0.id == AuthorityFixture.deviceID }
+  }
+  let refusal = harness.approving(pending, chain: [harness.fleet.roster, held, removed])
+  #expect(refusal.refusal == .idReused)
 }
 
 /// The identity a token supersedes left the roster before the request came.
@@ -637,7 +662,7 @@ struct AuthorityHarness {
     (.requestExpired, "request_expired"), (.fingerprintMismatch, "fingerprint_mismatch"),
     (.fingerprintAttemptsExhausted, "fingerprint_attempts_exhausted"),
     (.wideningRefused, "widening_refused"), (.ceilingExceeded, "ceiling_exceeded"),
-    (.staleGrant, "stale_grant"), (.chainNotHeld, "chain_not_held"),
+    (.staleGrant, "stale_grant"), (.idReused, "id_reused"), (.chainNotHeld, "chain_not_held"),
     (.roster(.duplicateKey), "duplicate_key"),
     (.signingFailed, "signing_failed"), (.sealingFailed, "sealing_failed"),
   ]

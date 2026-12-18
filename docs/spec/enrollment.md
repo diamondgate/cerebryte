@@ -223,9 +223,10 @@ The operator approves a pending request with the typed last group and a grant: t
 | The token's lifetime has not passed | `request_expired` |
 | The typed text is the last group | `fingerprint_mismatch`, or `fingerprint_attempts_exhausted` on the third wrong group |
 | The grant is the token's or narrows it | `widening_refused` |
-| The chain given runs from version 1, one version at a time | `chain_not_held` |
+| The chain given runs from version 1, one version at a time, each roster's `previous_hash` the content hash of the one before | `chain_not_held` |
+| No roster of the chain lists the id, so an id removed since is not used again | `id_reused` |
 | The [ceiling](#ceiling) allows the grant | `ceiling_exceeded` |
-| The id is still unused, and the identity being replaced is still present | `stale_grant` |
+| The identity being replaced is still present | `stale_grant` |
 | The next roster passes every check a node applies to it | the roster reasons of [signed-object.md](signed-object.md#rosters) |
 
 A failure to sign or seal is `signing_failed` or `sealing_failed`, and nothing is approved.

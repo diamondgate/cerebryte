@@ -35,9 +35,11 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
   case wideningRefused
   /// The request was confirmed remotely or holds a software key, and the grant goes above what that allows.
   case ceilingExceeded
-  /// The roster changed since the token was issued: the id is now in use, or the superseded identity is gone.
+  /// The roster changed since the token was issued: the superseded identity is gone.
   case staleGrant
-  /// The chain does not run from version 1, one version at a time.
+  /// An identity in some roster of the chain held the id: an id is never used twice.
+  case idReused
+  /// The chain does not run from version 1, one version at a time, each roster naming the one before by its hash.
   case chainNotHeld
   /// The next roster failed the checks every node applies.
   case roster(RosterRejection)
@@ -63,6 +65,7 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
     case .wideningRefused: "widening_refused"
     case .ceilingExceeded: "ceiling_exceeded"
     case .staleGrant: "stale_grant"
+    case .idReused: "id_reused"
     case .chainNotHeld: "chain_not_held"
     case .roster(let rejection): rejection.reason
     case .signingFailed: "signing_failed"
@@ -337,8 +340,12 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       }
       guard token.grant.admits(grant) else { throw .wideningRefused }
       guard let head = chain.last,
-        chain.enumerated().allSatisfy({ $0.element.rosterVersion == UInt64($0.offset) + 1 })
+        chain.enumerated().allSatisfy({ $0.element.rosterVersion == UInt64($0.offset) + 1 }),
+        zip(chain, chain.dropFirst()).allSatisfy({ $1.document.previousHash == $0.contentHash })
       else { throw .chainNotHeld }
+      guard !chain.contains(where: { $0.document.identities.contains { $0.id == grant.id } }) else {
+        throw .idReused
+      }
       guard
         !(EnrollmentCeiling.applies(to: claim) && EnrollmentCeiling.isExceeded(by: grant, in: head.document))
       else { throw .ceilingExceeded }
@@ -357,7 +364,6 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     after head: VerifiedRoster, adding grant: EnrollmentGrant, claim: EnrollmentClaim
   ) throws(EnrollmentAuthorityError) -> VerifiedRoster {
     var next = head.document
-    guard !next.identities.contains(where: { $0.id == grant.id }) else { throw .staleGrant }
     if let superseded = grant.supersedes {
       guard let index = next.identities.firstIndex(where: { $0.id == superseded }) else { throw .staleGrant }
       next.identities[index].status = .revoked
