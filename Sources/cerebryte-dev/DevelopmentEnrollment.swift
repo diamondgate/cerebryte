@@ -54,9 +54,23 @@ extension DevelopmentFleet {
   static func withAuthority<T>(
     fleetDirectory: String, clock: any WallClock, _ body: (DevelopmentAuthority) throws -> T
   ) throws -> T {
+    try withEnrollmentLock(fleetDirectory: fleetDirectory) {
+      try withAuthorityLocked(fleetDirectory: fleetDirectory, clock: clock, body)
+    }
+  }
+
+  /// Runs `body` holding the fleet directory's enrollment lock, which every command that writes the ledger or the
+  /// next roster takes, or refuses if another run holds it.
+  static func withEnrollmentLock<T>(fleetDirectory: String, _ body: () throws -> T) throws -> T {
     try OwnerOnlyPath.checkDirectory(fleetDirectory)
     let lock = try lockExclusively("\(fleetDirectory)/\(lockFileName)")
     defer { close(lock) }
+    return try body()
+  }
+
+  private static func withAuthorityLocked<T>(
+    fleetDirectory: String, clock: any WallClock, _ body: (DevelopmentAuthority) throws -> T
+  ) throws -> T {
     let key = try loadKey(fleetDirectory: fleetDirectory)
     let chain = try verifiedChain(in: fleetDirectory, key: key)
     let trust = FleetTrust(
@@ -193,7 +207,7 @@ extension DevelopmentFleet {
         "token_issued",
         [
           "token_id": tokenID, "id": grant.id, "kind": grant.kind.rawValue,
-          "roster_version": "\(restored.head.rosterVersion)",
+          "supersedes": grant.supersedes ?? "none", "roster_version": "\(restored.head.rosterVersion)",
         ])
       return IssuedToken(bundle: bundle, announced: announced, announcement: announcement, prekey: prekey)
     }

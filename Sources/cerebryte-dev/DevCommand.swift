@@ -61,8 +61,51 @@ struct FleetDirectoryOption: ParsableArguments {
 
 struct FleetCommand: ParsableCommand {
   static let configuration = CommandConfiguration(
-    commandName: "fleet", abstract: "Create a development fleet and add worker nodes to it.",
-    subcommands: [Init.self, AddNode.self])
+    commandName: "fleet",
+    abstract: "Create a development fleet, add worker nodes and set identities' status.",
+    subcommands: [Init.self, AddNode.self, SetStatus.self])
+
+  struct SetStatus: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Suspend, revoke or reactivate an identity in the next roster, signed and checkpointed.",
+      discussion: """
+        Writes roster-<version>.json, roster-<version>.cbo and checkpoint-<version>.cbo after the newest signed \
+        roster. Publish them in that order (PUT /roster, then PUT /roster/checkpoint), or use --send. Revocation \
+        is final: a revoked identity is never changed again, and a new key comes with a new id. Writes nothing if \
+        any file it would write exists.
+        """)
+
+    @OptionGroup var fleet: FleetDirectoryOption
+
+    @Option(help: "The identity's id in the roster.")
+    var id: String
+
+    @Option(help: "active, suspended or revoked.")
+    var status: IdentityStatus
+
+    @OptionGroup var sending: SendOptions
+
+    func run() async throws {
+      let change = try DevelopmentFleet.setStatus(
+        fleetDirectory: fleet.dir, id: id, status: status, at: wholeSeconds(SystemWallClock().now()))
+      print(
+        """
+        Roster document: \(change.document)
+        Roster:          \(change.roster) (version \(change.rosterVersion), \(id) \(status.rawValue))
+        Checkpoint:      \(change.checkpoint)
+        """)
+      guard let coordinator = try sending.target() else { return }
+      for (path, endpoint) in [(change.roster, "/roster"), (change.checkpoint, "/roster/checkpoint")] {
+        let answer = try await coordinator.send(
+          try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, method: "PUT")
+        print("Sent to \(coordinator.url.absoluteString)\(endpoint): \(answer.status)")
+        guard (200..<300).contains(answer.status) else {
+          print(String(decoding: answer.body, as: UTF8.self))
+          throw ExitCode.failure
+        }
+      }
+    }
+  }
 
   struct Init: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -347,3 +390,5 @@ struct JobCommand: ParsableCommand {
 }
 
 extension RetrySafety: ExpressibleByArgument {}
+
+extension IdentityStatus: ExpressibleByArgument {}

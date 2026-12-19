@@ -65,13 +65,17 @@ struct EnrollmentCommand: ParsableCommand {
     @Option(help: "The most CPU the coordinator assumes the node has, in thousandths of a core.")
     var cpuCapMillis: Int64 = 16_000
 
+    @Option(help: "The id this node replaces: approval revokes it in the same roster version.")
+    var supersedes: String?
+
     @OptionGroup var sending: SendOptions
 
     func run() async throws {
       let grant = EnrollmentGrant(
         kind: .node, id: id, owner: owner, deviceClass: deviceClass, labels: label,
         bindings: role.map { RoleBinding(role: $0, scope: nil, expires: nil) },
-        capacityCaps: CapacityCaps(memoryBytes: memoryCapBytes, cpuMillis: cpuCapMillis))
+        capacityCaps: CapacityCaps(memoryBytes: memoryCapBytes, cpuMillis: cpuCapMillis),
+        supersedes: supersedes)
       let issued = try DevelopmentFleet.issueToken(
         fleetDirectory: fleet.dir, grant: grant, addressHint: sending.coordinator, clock: SystemWallClock())
       let tokenID = issued.bundle.token.id.uuidString.lowercased()
@@ -143,7 +147,7 @@ struct EnrollmentCommand: ParsableCommand {
       lines.append(
         "  Confirmed:    \(claim.confirmation == .localConsole ? "at the device's console" : "remotely")")
       if let replacement = pending.replacement {
-        lines.append("  Replaces:     \(claim.supersedes ?? "none") (\(replacement.rawValue))")
+        lines.append("  Replaces:     \(pending.grant.supersedes ?? "none") (\(replacement.rawValue))")
       }
       if pending.ceilingApplies {
         lines.append("  Ceiling:      applies (a remote confirmation or a software key)")

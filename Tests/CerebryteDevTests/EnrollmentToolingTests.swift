@@ -329,3 +329,59 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 
   override func stopLoading() {}
 }
+
+/// A token that supersedes an identity enrolls the new one and revokes the old in the same roster; the request is
+/// shown as a replacement whose old key did not sign.
+@Test(.timeLimit(.minutes(1))) func aReplacementRevokesTheIdentityItSupersedes() throws {
+  let fleet = try Authority()
+  var grant = Authority.grant("mac-0b")
+  grant.supersedes = "mac-0"
+  let issued = try DevelopmentFleet.issueToken(
+    fleetDirectory: fleet.fleetDirectory, grant: grant, addressHint: "http://127.0.0.1:23732",
+    clock: fleet.clock)
+  let device = try fleet.device(issued, id: "mac-0b")
+  let shown = try #require(fleet.receive([device.pending.envelope.encoded]).pending.first)
+  #expect(shown.replacement == .oldKeyUnavailable)
+  #expect(EnrollmentCommand.Pending.describe(shown).contains("Replaces:     mac-0 (old_key_unavailable)"))
+  let approved = try fleet.approve(device.pending)
+  let roster = try StrictJSONBody.decode(
+    RosterDocument.self, from: SignedObject(parsing: fleet.read(approved.roster)).body)
+  #expect(roster.identities.first { $0.id == "mac-0" }?.status == .revoked)
+  #expect(roster.identities.first { $0.id == "mac-0b" }?.status == .active)
+  #expect(try fleet.recordLines().first { $0["event"] == "token_issued" }?["supersedes"] == "mac-0")
+}
+
+/// A status change is the next roster, signed and checkpointed as a node verifies them; revocation is final, and an
+/// id the roster does not list, or a status it has already, writes nothing.
+@Test(.timeLimit(.minutes(1))) func statusChangesAreSignedRosters() throws {
+  let fleet = try Authority()
+  let suspended = try DevelopmentFleet.setStatus(
+    fleetDirectory: fleet.fleetDirectory, id: "mac-0", status: .suspended, at: Fleet.start)
+  #expect(suspended.rosterVersion == 3 && suspended.roster == fleet.file("roster-3.cbo"))
+  let key = try DevelopmentFleet.loadKey(fleetDirectory: fleet.fleetDirectory)
+  let chain = try DevelopmentFleet.verifiedChain(in: fleet.fleetDirectory, key: key)
+  #expect(chain.last?.document.identities.first { $0.id == "mac-0" }?.status == .suspended)
+  let trust = FleetTrust(
+    fleetID: try #require(chain.last).document.fleetID,
+    rosters: .insecureDevelopment(developmentKey: key.publicKey))
+  let named = try trust.checkpointVerifier(clock: fleet.clock, replayStore: InMemoryReplayStore()).verify(
+    fleet.read(suspended.checkpoint), current: try #require(chain.last), highestEpochSeen: 1)
+  #expect(named.rosterVersion == 3)
+
+  #expect(throws: DevelopmentFleetError.statusUnchanged("mac-0", "suspended")) {
+    try DevelopmentFleet.setStatus(
+      fleetDirectory: fleet.fleetDirectory, id: "mac-0", status: .suspended, at: Fleet.start)
+  }
+  #expect(throws: DevelopmentFleetError.identityNotListed("mac-9")) {
+    try DevelopmentFleet.setStatus(
+      fleetDirectory: fleet.fleetDirectory, id: "mac-9", status: .revoked, at: Fleet.start)
+  }
+  let revoked = try DevelopmentFleet.setStatus(
+    fleetDirectory: fleet.fleetDirectory, id: "mac-0", status: .revoked, at: Fleet.start)
+  #expect(revoked.rosterVersion == 4)
+  #expect(throws: DevelopmentFleetError.identityRevoked("mac-0")) {
+    try DevelopmentFleet.setStatus(
+      fleetDirectory: fleet.fleetDirectory, id: "mac-0", status: .active, at: Fleet.start)
+  }
+  #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-5.json")))
+}

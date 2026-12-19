@@ -181,6 +181,9 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case enrollmentBusy(String)
   case notOwnerOnly(String)
   case invalidRequestID(String)
+  case identityNotListed(String)
+  case identityRevoked(String)
+  case statusUnchanged(String, String)
 
   var description: String {
     switch self {
@@ -226,6 +229,10 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
     case .notOwnerOnly(let path):
       "\(path) is not a regular file of ours closed to others; nothing was written"
     case .invalidRequestID(let id): "\(id) is not a request id: a UUID"
+    case .identityNotListed(let id): "the newest signed roster does not list \(id); nothing was written"
+    case .identityRevoked(let id):
+      "\(id) is revoked, which is final: enroll a new id instead; nothing was written"
+    case .statusUnchanged(let id, let status): "\(id) is \(status) already; nothing was written"
     }
   }
 }
