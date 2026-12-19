@@ -24,7 +24,7 @@ The worker takes these steps. Each writes its result before the next begins, so 
 
 | Step | What the worker does | What it keeps |
 |---|---|---|
-| Take up | Logs `enrollment_started` (`node_id`, `key_storage`, `confirmation`). Reads the authority's key and newest prekey (`GET /enrollment/authority`) and checks both against the bundle ([enrollment.md](enrollment.md#authority-key)). While the authority has published none, or the coordinator fails, it waits | |
+| Take up | Logs `enrollment_started` (`node_id`, `key_storage`, `confirmation`). Reads the authority's key and newest prekey (`GET /enrollment/authority`) and checks both against the bundle ([enrollment.md](enrollment.md#authority-key)). While the authority has published none, or the coordinator fails, it waits | `enrollment-taken-up.json`: when, the first time |
 | Prepare | Makes the node key and a reply key, then signs the request and seals it to the authority | `node-key` or `node-hardware-key`, `enrollment-reply-key`, `enrollment-request.json`; the bundle is removed |
 | Send | `POST /enrollment/requests` until the coordinator holds it, then logs `enrollment_fingerprint_ready` (`request_id`) | `enrollment-sent.json` |
 | Wait | `GET /enrollment/requests/{requestId}/response` every 2 s | |
@@ -33,7 +33,7 @@ The worker takes these steps. Each writes its result before the next begins, so 
 
 The first heartbeat brings the roster's checkpoint, so a worker that has just enrolled may raise `roster_stale` with no age once at start.
 
-A restart at any step uses the same keys again. A request sent again is the same bytes, which the coordinator answers as before. An adoption kept but not finished is finished at the next start, before anything else. The worker gives up 840 s after it took up the bundle while no authority prekey is published, or after it sent the request while no response comes: the token's 600 s and twice the 120 s clock tolerance.
+A restart at any step uses the same keys again. A request sent again is the same bytes, which the coordinator answers as before. An adoption kept but not finished is finished at the next start, before anything else. The worker gives up 840 s, the token's 600 s and twice the 120 s clock tolerance, after it first took up the bundle, across restarts, while it has not made the request or the coordinator has not taken it. Once the request is sent, it gives up 840 s after that when the coordinator answers that no response has come. While the coordinator cannot be reached it keeps waiting, however long, since a response the authority stored meanwhile would still be there; once the coordinator answers, the request it no longer holds ends the enrollment as `request_not_held`.
 
 Any other refusal ends the enrollment. The worker removes every enrollment file, and the node key unless a node id is pinned, and logs `enrollment_failed` at error with `reason` and `request_id` (or `none`). The directory is then as before, waiting for a new bundle. The reasons are:
 
@@ -41,6 +41,7 @@ Any other refusal ends the enrollment. The worker removes every enrollment file,
 - the coordinator's refusals, such as `token_not_open` for a token never announced, or `token_used`;
 - `request_not_held`: the coordinator no longer holds the request, because it was denied, refused or has expired;
 - `enrollment_expired`, past the window above;
+- `adoption_too_large`: the rosters to adopt are larger than `enrollment-adopted.json` may be, 256 MiB, about 192 rosters at their largest;
 - `hardware_key_unavailable`: this Mac has no Secure Enclave, or one that cannot make the key;
 - `enrollment_state_malformed`: an enrollment file that does not parse, or a reply key file that is not one by its tag or length;
 - `invalid_answer`: an answer the API does not define;

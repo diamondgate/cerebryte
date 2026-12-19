@@ -60,6 +60,8 @@ public enum EnrollmentFileError: Error, Equatable, Sendable, CustomStringConvert
   case enrolled
   /// A bundle was handed over already, and its enrollment has not ended.
   case underWay
+  /// What was adopted is larger than the adoption file may be.
+  case tooLarge(path: String)
 
   public var description: String {
     switch self {
@@ -67,6 +69,7 @@ public enum EnrollmentFileError: Error, Equatable, Sendable, CustomStringConvert
     case .malformed(let path): "\(path) is not a file this worker's enrollment wrote"
     case .enrolled: "this state directory is enrolled already"
     case .underWay: "an enrollment is under way in this state directory; see the worker's log"
+    case .tooLarge(let path): "what was adopted is larger than \(path) may be"
     }
   }
 }
@@ -78,6 +81,8 @@ public enum EnrollmentFileError: Error, Equatable, Sendable, CustomStringConvert
 public struct EnrollmentFiles: Sendable {
   /// The handoff from `enroll`, holding the token: removed once the request is made.
   public static let handoffName = "enrollment-bundle.json"
+  /// When the worker first took the bundle up, which the token's window runs from.
+  static let takenUpName = "enrollment-taken-up.json"
   /// The X-Wing reply key the response is sealed to.
   static let replyKeyName = "enrollment-reply-key"
   /// Written before the Secure Enclave is asked for a key, so a process the attempt stopped does not try again.
@@ -92,12 +97,22 @@ public struct EnrollmentFiles: Sendable {
     tag: Data("cerebryte-enrollment-reply-key-v1\n".utf8))
   private static let smallLimit = 64 << 10
   private static let requestLimit = 1 << 20
-  /// A chain of 256 rosters at their largest; real rosters are a few kilobytes.
-  private static let adoptedLimit = 256 << 20
+  /// The largest the adoption file may be: about 192 rosters at their largest, which it holds base64-encoded; real
+  /// rosters are a few kilobytes.
+  static let adoptionLimit = 256 << 20
 
   let stateDirectory: String
+  /// The largest the adoption file may be, written or read.
+  let adoptionLimit: Int
 
-  public init(stateDirectory: String) { self.stateDirectory = stateDirectory }
+  public init(stateDirectory: String) {
+    self.init(stateDirectory: stateDirectory, adoptionLimit: Self.adoptionLimit)
+  }
+
+  init(stateDirectory: String, adoptionLimit: Int) {
+    self.stateDirectory = stateDirectory
+    self.adoptionLimit = adoptionLimit
+  }
 
   func path(_ name: String) -> String { "\(stateDirectory)/\(name)" }
 
@@ -140,12 +155,23 @@ public struct EnrollmentFiles: Sendable {
     try write(try Self.encoded(SentRequest(sentAt: time), name: path(Self.sentName)), Self.sentName)
   }
 
-  func adopted() throws(EnrollmentFileError) -> AdoptedEnrollment? {
-    try decoded(AdoptedEnrollment.self, Self.adoptedName, limit: Self.adoptedLimit)
+  func takenUpAt() throws(EnrollmentFileError) -> Int64? {
+    try decoded(TakenUp.self, Self.takenUpName, limit: Self.smallLimit)?.takenUpAt
   }
 
+  func markTakenUp(at time: Int64) throws(EnrollmentFileError) {
+    try write(try Self.encoded(TakenUp(takenUpAt: time), name: path(Self.takenUpName)), Self.takenUpName)
+  }
+
+  func adopted() throws(EnrollmentFileError) -> AdoptedEnrollment? {
+    try decoded(AdoptedEnrollment.self, Self.adoptedName, limit: adoptionLimit)
+  }
+
+  /// Keeps what was adopted; refused, writing nothing, when it is larger than the file may be.
   func storeAdopted(_ adopted: AdoptedEnrollment) throws(EnrollmentFileError) {
-    try write(try Self.encoded(adopted, name: path(Self.adoptedName)), Self.adoptedName)
+    let encoded = try Self.encoded(adopted, name: path(Self.adoptedName))
+    guard encoded.count <= adoptionLimit else { throw .tooLarge(path: path(Self.adoptedName)) }
+    try write(encoded, Self.adoptedName)
   }
 
   func hardwareKeyAttempted() throws(EnrollmentFileError) -> Bool { try exists(Self.hardwareAttemptName) }
@@ -180,9 +206,10 @@ public struct EnrollmentFiles: Sendable {
 
   /// Removes every enrollment file; `nodeKeys` too when the enrollment that made them failed.
   func removeAll(nodeKeys: Bool) throws(EnrollmentFileError) {
+    // The time first, so a stop partway never leaves it to start the window of the next bundle.
     var names = [
-      Self.handoffName, Self.replyKeyName, Self.hardwareAttemptName, Self.requestName, Self.sentName,
-      Self.adoptedName,
+      Self.takenUpName, Self.handoffName, Self.replyKeyName, Self.hardwareAttemptName, Self.requestName,
+      Self.sentName, Self.adoptedName,
     ]
     if nodeKeys { names += [NodeKeyFile.name, HardwareNodeKey.name] }
     for name in names { try remove(name) }
@@ -200,6 +227,12 @@ public struct EnrollmentFiles: Sendable {
     var sentAt: Int64
 
     enum CodingKeys: String, CodingKey { case sentAt = "sent_at" }
+  }
+
+  private struct TakenUp: Codable {
+    var takenUpAt: Int64
+
+    enum CodingKeys: String, CodingKey { case takenUpAt = "taken_up_at" }
   }
 
   func exists(_ name: String) throws(EnrollmentFileError) -> Bool {

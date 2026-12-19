@@ -46,14 +46,17 @@ struct WorkerEnrollment {
 
   /// Whether `awaiting_enrollment` was logged since the last enrollment ended.
   private var awaitingLogged = false
-  /// When this process took up the bundle, which bounds how long it tries to make the request.
-  private var takenUpAt: Int64?
+  /// Whether this process logged `enrollment_started` for the bundle it holds.
+  private var startLogged = false
+  /// Rosters caught up are refused past this many bytes, which the adoption file holds base64-encoded.
+  private let catchUpLimit: Int
   /// A response that opened, with the rosters caught up so far; kept in memory only, so a restart fetches it again.
   private var catchUp: (response: OpenedEnrollmentResponse, rosters: [Data])?
 
   init(
     stateDirectory: String, database: Database, transport: any EnrollmentTransport, wallClock: any WallClock,
-    alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger
+    alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
+    adoptionLimit: Int = EnrollmentFiles.adoptionLimit
   ) {
     self.stateDirectory = stateDirectory
     self.database = database
@@ -61,7 +64,8 @@ struct WorkerEnrollment {
     self.wallClock = wallClock
     self.alerts = alerts
     self.logger = logger
-    files = EnrollmentFiles(stateDirectory: stateDirectory)
+    files = EnrollmentFiles(stateDirectory: stateDirectory, adoptionLimit: adoptionLimit)
+    catchUpLimit = adoptionLimit / 4 * 3
   }
 
   /// Whether the worker in `stateDirectory` enrolls before it runs: an adoption is still being written, or neither a
@@ -131,8 +135,9 @@ struct WorkerEnrollment {
     -> EnrollmentProgress
   {
     let now = wholeSeconds(wallClock.now())
-    if takenUpAt == nil {
-      takenUpAt = now
+    let takenUpAt = try takenUp(at: now)
+    if !startLogged {
+      startLogged = true
       logger.info(
         "enrollment_started",
         metadata: [
@@ -156,9 +161,9 @@ struct WorkerEnrollment {
       }
     case .refused(let problem) where problem.isRetryable || problem.reason == "not_found":
       // The authority has not published its prekey yet, or the coordinator is failing: wait for it.
-      return try waitWithin(Self.tokenWindow, of: takenUpAt ?? now)
+      return try waitWithin(Self.tokenWindow, of: takenUpAt)
     case .unreachable:
-      return try waitWithin(Self.tokenWindow, of: takenUpAt ?? now)
+      return try waitWithin(Self.tokenWindow, of: takenUpAt)
     case .refused(let problem):
       throw .refused(reason: problem.reason)
     default:
@@ -241,7 +246,7 @@ struct WorkerEnrollment {
     try fileStep(files.remove(EnrollmentFiles.handoffName))
     let now = wholeSeconds(wallClock.now())
     guard let sentAt = try fileStep(files.sentAt()) else {
-      if takenUpAt == nil { takenUpAt = now }
+      let takenUpAt = try takenUp(at: now)
       switch await transport.send(.request(pending.envelope.encoded)) {
       case .received:
         try fileStep(files.markSent(at: now))
@@ -249,9 +254,9 @@ struct WorkerEnrollment {
           "enrollment_fingerprint_ready", metadata: ["request_id": "\(pending.requestID.lowercased)"])
         return .advanced
       case .refused(let problem) where problem.isRetryable:
-        return try waitWithin(Self.tokenWindow, of: takenUpAt ?? now)
+        return try waitWithin(Self.tokenWindow, of: takenUpAt)
       case .unreachable:
-        return try waitWithin(Self.tokenWindow, of: takenUpAt ?? now)
+        return try waitWithin(Self.tokenWindow, of: takenUpAt)
       case .refused(let problem):
         throw .refused(reason: problem.reason)
       default:
@@ -315,7 +320,11 @@ struct WorkerEnrollment {
         }
         let newer = (delivered?.rosters ?? []).filter { (Self.document($0)?.version ?? 0) > newest }
         if !newer.isEmpty {
-          catchUp = (held.response, held.rosters + newer)
+          let rosters = held.rosters + newer
+          guard rosters.reduce(0, { $0 + $1.count }) <= catchUpLimit else {
+            throw .refused(reason: "adoption_too_large")
+          }
+          catchUp = (held.response, rosters)
           continue
         }
       }
@@ -493,7 +502,7 @@ struct WorkerEnrollment {
       "enrollment_failed",
       metadata: ["reason": "\(reason)", "request_id": "\(requestID?.lowercased ?? "none")"])
     awaitingLogged = false
-    takenUpAt = nil
+    startLogged = false
     catchUp = nil
   }
 
@@ -505,6 +514,13 @@ struct WorkerEnrollment {
     return .wait
   }
 
+  /// When the bundle was first taken up: `now`, kept, the first time.
+  private func takenUp(at now: Int64) throws(EnrollmentStop) -> Int64 {
+    if let takenUpAt = try fileStep(files.takenUpAt()) { return takenUpAt }
+    try fileStep(files.markTakenUp(at: now))
+    return now
+  }
+
   private func fileStep<T>(_ body: @autoclosure () throws(EnrollmentFileError) -> T) throws(EnrollmentStop)
     -> T
   {
@@ -512,6 +528,8 @@ struct WorkerEnrollment {
       return try body()
     } catch .malformed {
       throw .refused(reason: "enrollment_state_malformed")
+    } catch .tooLarge {
+      throw .refused(reason: "adoption_too_large")
     } catch {
       throw .local(.enrollment(error))
     }

@@ -93,10 +93,10 @@ private struct Enrolling {
   var files: EnrollmentFiles { EnrollmentFiles(stateDirectory: directory.path) }
 
   /// An enrollment as a fresh start of the worker makes it: it knows only what the state directory holds.
-  func enrollment() -> WorkerEnrollment {
+  func enrollment(adoptionLimit: Int = EnrollmentFiles.adoptionLimit) -> WorkerEnrollment {
     WorkerEnrollment(
       stateDirectory: directory.path, database: database, transport: coordinator, wallClock: fleet.clock,
-      alerts: alerts.sink, logger: log.logger)
+      alerts: alerts.sink, logger: log.logger, adoptionLimit: adoptionLimit)
   }
 
   func handOff(_ line: String? = nil, atConsole: Bool = false) throws {
@@ -399,6 +399,23 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   try expectNothingWritten(enrolling, reason: "enrollment_expired")
 }
 
+/// The window runs from when the bundle was first taken up, across restarts: a worker restarting while it waits does
+/// not wait longer.
+@Test(.timeLimit(.minutes(1))) func theTokenWindowRunsFromTheFirstTakeUpAcrossRestarts() async throws {
+  let enrolling = try Enrolling()
+  enrolling.coordinator.state.withLock { $0.authority = nil }
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  enrolling.fleet.clock.advance(by: TimeInterval(WorkerEnrollment.tokenWindow - 10))
+  var restarted = enrolling.enrollment()
+  #expect(try await enrolling.settle(&restarted) == .wait)
+  enrolling.fleet.clock.advance(by: 11)
+  var again = enrolling.enrollment()
+  try await enrolling.settle(&again)
+  try expectNothingWritten(enrolling, reason: "enrollment_expired")
+}
+
 @Test(.timeLimit(.minutes(1))) func anAuthorityNeverPublishedEndsTheEnrollmentOnceTheTokenHasClosed()
   async throws
 {
@@ -407,7 +424,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
   #expect(try await enrolling.settle(&enrollment) == .wait)
-  #expect(try enrolling.names == [EnrollmentFiles.handoffName])
+  #expect(try enrolling.names == [EnrollmentFiles.handoffName, EnrollmentFiles.takenUpName])
   enrolling.fleet.clock.advance(by: TimeInterval(WorkerEnrollment.tokenWindow + 1))
   try await enrolling.settle(&enrollment)
   try expectNothingWritten(enrolling, reason: "enrollment_expired")
@@ -444,6 +461,26 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   try await enrolling.settle(&enrollment)
   try expectNothingWritten(enrolling, reason: "chain_mismatch")
   #expect(enrolling.alerts.all.count == 1)
+}
+
+/// What is adopted is bounded as it is caught up and again as it is kept: a chain whose rosters would not fit the
+/// adoption file ends the enrollment before the file is written.
+@Test(.timeLimit(.minutes(1))) func anAdoptionLargerThanItsFileMayBeIsRefused() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment(adoptionLimit: 4 * enrolling.fleet.roster.encoded.count / 3)
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  try await enrolling.settle(&enrollment)
+  try expectNothingWritten(enrolling, reason: "adoption_too_large")
+
+  let files = EnrollmentFiles(stateDirectory: enrolling.directory.path, adoptionLimit: 100)
+  #expect(throws: EnrollmentFileError.tooLarge(path: files.path(EnrollmentFiles.adoptedName))) {
+    try files.storeAdopted(
+      AdoptedEnrollment(
+        trust: Data(count: 10), nodeID: "mac-10", requestID: UUID(), rosters: [Data(count: 60)]))
+  }
+  #expect(try enrolling.names.isEmpty)
 }
 
 /// A Secure Enclave that stopped the process while making the key is not asked again.
