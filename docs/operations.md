@@ -54,6 +54,15 @@ The queue's limits and timings can be tuned within the scheduling bounds in the 
 
 The coordinator keeps every tuning it applied and a policy event for every change to the values in force, both append-only. When a new roster changes the bounds, the coordinator keeps the tuning, clamps each value into the new bounds and logs a warning for each setting it moves, naming the cause: `bounds_clamped` when narrower bounds pulled it, `bounds_widened` when wider bounds let it move back toward its tuned value or default, and `tuning_pinned_by_roster` for a setting the roster no longer bounds. After an upgrade, a setting moved by a changed engine default is logged as `engine_default_changed`. Each warning carries the setting, the old and new values and the roster version. The first time a coordinator computes the policy on a database, it records the values in force as a `baseline` policy event, without a warning. A new roster whose bounds move nothing is recorded as a `bounds_recorded` policy event, also without a warning. Values stay within the bounds when each bound overlaps its safety range; where one does not, the safety range wins. If the bounds leave the node liveness thresholds without a valid pair, the coordinator moves them: with both bounded, to a valid pair within the bounds (or the safety ranges, where those win), logged like any other moved setting; with only one bounded, to the engine defaults, with a warning of its own. To control both thresholds, bound both.
 
+### Coordinator settings
+
+`serve` takes these settings, each with an option of the same name in dashes (`--node-without-prekey-after-seconds` for `node_without_prekey_after_seconds`). A value outside its range is refused before anything starts, naming the setting and the range. Each setting other than its default is logged at start as `coordinator_setting_changed`, a warning, so a changed setting is seen in the log.
+
+| Setting | Default | Range | What it does |
+|---|---|---|---|
+| `enrollment_alert_window_seconds` | 900 | 60 to 86 400 | Raise `enrollment_without_token`, and log `enrollment_request_refused` for each reason, at most once within this long ([Enrollment](#enrollment)). |
+| `node_without_prekey_after_seconds` | 30 | 30 to 3 600 | Raise `node_without_prekey` once an alive node holding `node.jobs.run` has held no valid prekey for this long. The default is two heartbeat intervals. |
+
 ### Snapshots
 
 Before applying schema migrations to an existing database, the coordinator saves a snapshot in `snapshots/` inside the state directory, named `coordinator-<time>-pre-migration.sqlite`. Snapshots are complete, self-contained database files. Nothing deletes them; remove old ones yourself when you no longer need them.
@@ -138,10 +147,13 @@ The worker's alert thresholds and safety limits can be set when it starts, each 
 | `cancel_refused_alert_interval_seconds` | 3 600 | 60 to 86 400 | Raise `cancel_refused` at most once per attempt within this long; every refusal is still logged and counted. |
 | `answered_result_retention_seconds` | 86 400 | 3 600 to 2 592 000 | Keep a result in the outbox this long after the coordinator answered it. |
 | `retry_after_ceiling_seconds` | 300 | 30 to 3 600 | The longest `Retry-After` honored, so a coordinator cannot park the worker. |
+| `prekey_unpublished_after_seconds` | 900 | 60 to 86 400 | Raise `prekey_unpublished` once the coordinator has held no valid prekey of this node for this long of the worker's uptime. |
+| `prekey_churn_alert_interval_seconds` | 900 | 60 to 86 400 | Raise `prekey_churn` at most once within this long. |
 | `claim_wait_minimum_seconds` | 1 | 1 to 10 | The shortest wait for work the worker takes from the coordinator's `maximum_claim_wait_seconds`. |
 | `claim_wait_maximum_seconds` | 25 | 10 to 55 | The longest wait for work in one claim. A request to the coordinator may go unanswered for this plus 35 s before the worker gives up on it. It stays under the coordinator's 60 s idle timeout, so a waiting claim is never dropped. |
 | `clock_skew_backoff_floor_seconds` | 60 | 10 to 300, and at most the cap | The first wait after the coordinator refuses a request for its time window (`expired`, `not_yet_valid`). |
 | `clock_skew_backoff_cap_seconds` | 900 | 60 to 3 600 | The longest such wait; the waits double from the floor. |
+| `unknown_prekey_replacement_interval_seconds` | 900 | 60 to 86 400 | Answer a prekey id the coordinator names that the worker does not hold with a new prekey at most once within this long. Ids named faster raise `prekey_churn` instead. The caps of eight prekeys held and 64 ids remembered are fixed. |
 
 `--system-reserve-bytes` replaces the computed system reserve ([scheduling.md](scheduling.md#reserves)); it must not be negative, and must be below physical memory. `--coordinator` names the coordinator's address: plain HTTP to a loopback address of this Mac only, by default `http://127.0.0.1:23732`. The host must be an IPv4 address in 127.0.0.0/8 written out in full, such as `127.0.0.1`, or `[::1]`. A name such as `localhost`, a shortened or numeric form, an IPv4-mapped address or a zone id is refused. The port must be 1 to 65535. The address is only a scheme, a host and a port. The worker follows no redirects and uses no proxy. The roster staleness bounds are compiled in, not settings ([permissions.md](permissions.md#roster-staleness)).
 
@@ -198,6 +210,8 @@ Core alerts decided so far:
 The coordinator's decision log is the history of each job: every state change, and every attempt the coordinator fenced, with its time, node, attempt and a stable reason ([job queue](spec/job-queue.md#transitions)). The reasons are the planned labels for queue metrics.
 
 Until the alert webhook exists, the coordinator logs every queue alert as a warning, with its details as metadata: a node reporting a result for an attempt it was never told to start, a moved scheduling setting and liveness thresholds at the engine defaults alike.
+
+The coordinator also logs `coordinator_setting_changed` (warning) at start, with `setting`, `value` and `default`, for each `serve` setting not at its default ([Coordinator settings](#coordinator-settings)).
 
 Roster log lines carry a stable token as their message:
 
@@ -284,7 +298,7 @@ The coordinator logs:
 | `directory_request_refused` | info | `reason`; every refused `POST /directory` |
 | `sealing_check_failed` | warning (alert) | `check` (`drop_prekeys`, `nodes_without_prekey`, `jobs_without_recipient`), `reason`; a sealing check that failed, after the sweep's own work, a roster's adoption or a submit, none of which it holds up. Served prekeys never depend on it, and the next sweep runs it again. Once per check until that check next succeeds; every failure is counted |
 | `submission_refused` | info | `reason`: `payload_not_sealed`, `invalid_sealed_payload` or `unknown_suite`; a job whose payload is not a sealed box with a header that parses |
-| `node_without_prekey` | warning (alert) | `node_id`, `missing_seconds`; an alive node holding `node.jobs.run` has had no valid prekey for two heartbeat intervals, so nothing can be sealed to it. Once until it holds one again |
+| `node_without_prekey` | warning (alert) | `node_id`, `missing_seconds`; an alive node holding `node.jobs.run` has had no valid prekey for `node_without_prekey_after_seconds` (two heartbeat intervals by default), so nothing can be sealed to it. Once until it holds one again |
 | `job_without_recipient` | warning (alert) | `job_id`; a queued job none of whose recipients could be offered it ([job queue](spec/job-queue.md#recipients)). Once per job, checked at submit and every sweep |
 
 The worker logs:
@@ -303,8 +317,8 @@ The worker logs:
 
 | Alert | Metadata | When |
 |---|---|---|
-| `prekey_unpublished` | `unpublished_seconds` | the coordinator has held no valid prekey of this node, one the worker holds, for 15 minutes of the worker's uptime, while the roster keeps the node in service and the coordinator does not refuse its heartbeats for its standing; once until it is published again |
-| `prekey_churn` | `coordinator_prekey_id`, `reason` (`rate_limited`, `too_many_prekeys`) | the coordinator names prekeys of this node the worker does not hold faster than one per 15 minutes, or while the worker holds eight; at most once per 15 minutes. Suspect the coordinator |
+| `prekey_unpublished` | `unpublished_seconds` | the coordinator has held no valid prekey of this node, one the worker holds, for `prekey_unpublished_after_seconds` (15 minutes by default) of the worker's uptime, while the roster keeps the node in service and the coordinator does not refuse its heartbeats for its standing; once until it is published again |
+| `prekey_churn` | `coordinator_prekey_id`, `reason` (`rate_limited`, `too_many_prekeys`) | the coordinator names prekeys of this node the worker does not hold faster than one per `unknown_prekey_replacement_interval_seconds` (15 minutes by default), or while the worker holds eight; at most once per `prekey_churn_alert_interval_seconds` (15 minutes by default). Suspect the coordinator |
 | `payload_unseal_failed` | `job_id`, `attempt` | a payload sealed to this node's prekey that did not open under its job spec's binding; every time. An honest submitter never causes it: suspect a lifted or altered box |
 
 Until the alert webhook exists, the coordinator logs its sealing alerts as warnings under their tokens, as its other queue alerts, with no `alert` key; the queue counts prekey publications by result, directory requests by result (`answered` or the refusal's reason), failed sealing checks by check and jobs without a recipient in memory. Reserved metric names: `prekey_age_seconds{node}`, `prekey_publications_total{result,reason}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}`, `seal_recipients`, `queue_jobs_without_recipient`, `directory_requests_total{result}` and `sealing_checks_failed_total{check}`.
@@ -321,7 +335,7 @@ The coordinator logs, for the enrollment it routes ([enrollment.md](spec/enrollm
 | `enrollment_response_stored` | info | `request_id`; a response stored for its device |
 | `enrollment_without_token` | warning (alert) | `token_id`, `suppressed`; a request under a token id with no open slot, at most once per window (below), whatever token id it names. `suppressed` counts those not raised since the last; every attempt is counted |
 
-The window for both is 900 seconds unless set with `serve --enrollment-alert-window-seconds`, from 60 to 86,400. A value outside that range is refused before anything starts, naming the setting and the range.
+The window for both is 900 seconds unless set with `serve --enrollment-alert-window-seconds`, from 60 to 86,400 ([Coordinator settings](#coordinator-settings)).
 
 The queue counts enrollment requests by result (`received`, `repeated`, or the refusal's reason) in memory. Reserved metric names: `enrollment_attempts_total{result}` and `enrollment_pending`, the requests held with no response whose slot has not expired.
 
