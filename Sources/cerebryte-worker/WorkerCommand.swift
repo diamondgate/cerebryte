@@ -13,7 +13,7 @@ struct WorkerCommand: AsyncParsableCommand {
     commandName: "cerebryte-worker",
     abstract: "Run a Cerebryte worker agent.",
     version: CerebryteVersion.current,
-    subcommands: [Initialize.self, Enroll.self, Run.self]
+    subcommands: [Enroll.self, Run.self]
   )
 }
 
@@ -30,31 +30,6 @@ struct StateDirectoryOption: ParsableArguments {
   func validate() throws {
     // The working directory of a service is not something to rely on.
     guard stateDir.hasPrefix("/") else { throw ValidationError("--state-dir must be an absolute path.") }
-  }
-}
-
-struct Initialize: ParsableCommand {
-  static let configuration = CommandConfiguration(
-    commandName: "init",
-    abstract: "Create the node key and pin the node id; prints the public key to list in the roster.",
-    discussion: """
-      Running it again with the same node id changes nothing and prints the same key. A state directory is \
-      never moved to another node id.
-      """)
-
-  @OptionGroup var state: StateDirectoryOption
-
-  @Option(name: .customLong("node-id"), help: "The node's id in the roster.")
-  var nodeID: String
-
-  func run() throws {
-    let identity = try WorkerStartup.initialize(
-      stateDirectory: state.stateDir, nodeID: nodeID, at: wholeSeconds(SystemWallClock().now()))
-    print(
-      """
-      Node \(identity.nodeID) is initialized in \(state.stateDir).
-      Public key: \(identity.publicKey.rawRepresentation.base64EncodedString())
-      """)
   }
 }
 

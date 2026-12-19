@@ -25,10 +25,9 @@ public enum WorkerStartupError: Error, Equatable, CustomStringConvertible {
     switch self {
     case .trust(let error): "\(error)"
     case .storage(let error): "worker database: \(error)"
-    case .identity(.notInitialized):
-      "this state directory has no node id: run `cerebryte-worker init` first"
-    case .identity(.pinnedToAnotherNode(let pinned)):
-      "this state directory belongs to node \(pinned); a node id is never changed"
+    case .identity(.notEnrolled):
+      "this state directory has a trust file but no node id: it was never enrolled; enroll into a new, empty "
+        + "state directory"
     case .identity(let error): "node identity: \(error)"
     case .capacity(.negativeReserve): "the system reserve must not be negative"
     case .capacity(.reserveNotBelowPhysicalMemory(let reserve, let physical)):
@@ -44,22 +43,8 @@ public enum WorkerStartupError: Error, Equatable, CustomStringConvertible {
   }
 }
 
-/// Sets up a worker's state directory and opens what `run` needs from it.
+/// Opens what `run` needs from a worker's state directory, enrolling it first if it is new.
 public enum WorkerStartup {
-  /// Creates the node key in `stateDirectory` and pins `nodeID` with it in `worker.sqlite`. Running it again with
-  /// the same id returns the same identity.
-  public static func initialize(
-    stateDirectory: String, nodeID: String, at now: Int64
-  ) throws(WorkerStartupError) -> NodeIdentity {
-    let database = try openDatabase(in: stateDirectory, at: now)
-    do {
-      return try NodeIdentity.initialize(
-        nodeID: nodeID, stateDirectory: stateDirectory, database: database, at: now)
-    } catch {
-      throw .identity(error)
-    }
-  }
-
   /// Opens the worker in `stateDirectory`, with the fleet trust file there and the stored roster chain re-verified
   /// against it, and detects its capacity net of the system reserve: `systemReserveBytes`, or the computed one. A
   /// directory with no node id and no trust file enrolls first, from the bundle `enroll` hands over, which may take

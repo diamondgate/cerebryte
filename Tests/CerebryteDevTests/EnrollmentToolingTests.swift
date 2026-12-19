@@ -10,30 +10,19 @@ import Testing
 
 private let gib: Int64 = 1 << 30
 
-/// A development fleet whose newest roster holds the built-in roles, and a device enrolling into it.
+/// A development fleet from `fleet init`, whose first roster holds the built-in roles, and devices enrolling into it.
 private struct Authority {
   let root: TemporaryDirectory
   let coordinator: TemporaryDirectory
-  let worker: TemporaryDirectory
   let fleetDirectory: String
   let clock = ManualClock(Fleet.start)
 
   init() throws {
     root = try TemporaryDirectory()
     coordinator = try TemporaryDirectory()
-    worker = try TemporaryDirectory()
     fleetDirectory = root.file("fleet")
     _ = try DevelopmentFleet.initialize(
       fleetDirectory: fleetDirectory, coordinatorStateDirectory: coordinator.path, at: Fleet.start)
-    // Roster 2 brings in the built-in worker role, which a token's grant binds.
-    _ = try DevelopmentFleet.addNode(
-      fleetDirectory: fleetDirectory, nodeID: "mac-0",
-      publicKey: try SoftwareCompositeSigningKey().publicKey.rawRepresentation, labels: [],
-      caps: CapacityCaps(memoryBytes: gib, cpuMillis: 1_000), workerStateDirectory: worker.path)
-    let signed = try DevelopmentFleet.signRoster(
-      try read(file("roster-2.json")), previous: try read(file("roster-1.cbo")),
-      key: try DevelopmentFleet.loadKey(fleetDirectory: fleetDirectory), at: Fleet.start)
-    try DevelopmentFleet.writeNew(signed, to: file("roster-2.cbo"))
   }
 
   func read(_ path: String) throws -> Data { try Data(contentsOf: URL(fileURLWithPath: path)) }
@@ -53,21 +42,12 @@ private struct Authority {
       clock: clock)
   }
 
-  /// A device's request under `issued`, prepared as a worker prepares it, with the key and reply key it holds.
+  /// A device's request under `issued`, prepared as a worker prepares it, with the reply key it holds.
   func device(
     _ issued: DevelopmentFleet.IssuedToken, id: String = Fleet.mac
-  ) throws -> (pending: PendingEnrollment, key: SoftwareCompositeSigningKey, replyKey: PrekeyPrivateKey) {
-    let key = try SoftwareCompositeSigningKey()
-    let replyKey = try PrekeyPrivateKey()
-    let authority = try AuthorityPrekey.check(
-      issued.prekey.object,
-      authorityKey: try DevelopmentFleet.loadKey(fleetDirectory: fleetDirectory).publicKey.rawRepresentation,
-      bundle: issued.bundle, clock: clock)
-    let pending = try PendingEnrollment(
-      bundle: issued.bundle, authority: authority, kind: .node, id: id,
-      identityKey: EnrollmentKey(signer: key, protection: KeyProtection(mldsa: .software, ecdsa: .software)),
-      replyKey: replyKey, confirmation: .remote)
-    return (pending, key, replyKey)
+  ) throws -> (pending: PendingEnrollment, replyKey: PrekeyPrivateKey) {
+    try deviceRequest(
+      issued, id: id, key: try SoftwareCompositeSigningKey(), fleetDirectory: fleetDirectory, clock: clock)
   }
 
   /// The answer a coordinator gives `POST /enrollment/requests/pending` holding `envelopes`.
@@ -182,21 +162,21 @@ private struct Authority {
   #expect(throws: EnrollmentAuthorityError.fingerprintMismatch) {
     try fleet.approve(device.pending, typing: wrong)
   }
-  #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-3.cbo")))
+  #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-2.cbo")))
   #expect(
     try DevelopmentFleet.pendingApprovals(fleetDirectory: fleet.fleetDirectory, clock: fleet.clock).count == 1
   )
 
   let approved = try fleet.approve(device.pending)
-  #expect(approved.rosterVersion == 3 && approved.roster == fleet.file("roster-3.cbo"))
+  #expect(approved.rosterVersion == 2 && approved.roster == fleet.file("roster-2.cbo"))
   let opened = try device.pending.open(
     try fleet.read(approved.response), replyKey: device.replyKey, clock: fleet.clock)
-  #expect(opened.rosterVersion == 3)
-  let chain = try (1...3).map { try fleet.read(fleet.file("roster-\($0).cbo")) }
+  #expect(opened.rosterVersion == 2)
+  let chain = try (1...2).map { try fleet.read(fleet.file("roster-\($0).cbo")) }
   let adoption = try opened.adopt(chain: chain, clock: fleet.clock)
   #expect(adoption.rosters.last?.document.identities.last?.id == Fleet.mac)
   let checkpoint = try SignedObject(parsing: fleet.read(approved.checkpoint))
-  #expect(checkpoint.header.objectType == .rosterCheckpoint && checkpoint.header.rosterVersion == 3)
+  #expect(checkpoint.header.objectType == .rosterCheckpoint && checkpoint.header.rosterVersion == 2)
   #expect(
     try DevelopmentFleet.pendingApprovals(fleetDirectory: fleet.fleetDirectory, clock: fleet.clock).isEmpty)
 
@@ -262,9 +242,9 @@ private struct Authority {
   let response = fleet.file("enrollment-response-\(device.pending.requestID.uuidString.lowercased()).cbo")
   try Data().write(to: URL(fileURLWithPath: response))
   #expect(throws: DevelopmentFleetError.exists(response)) { try fleet.approve(device.pending) }
-  #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-3.cbo")))
+  #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-2.cbo")))
   try FileManager.default.removeItem(atPath: response)
-  #expect(try fleet.approve(device.pending).rosterVersion == 3)
+  #expect(try fleet.approve(device.pending).rosterVersion == 2)
 }
 
 /// One ledger has one writer: a second command waits for none and changes nothing. A ledger another version wrote,
@@ -334,6 +314,8 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 /// shown as a replacement whose old key did not sign.
 @Test(.timeLimit(.minutes(1))) func aReplacementRevokesTheIdentityItSupersedes() throws {
   let fleet = try Authority()
+  try enrollNode(
+    "mac-0", key: try SoftwareCompositeSigningKey(), fleetDirectory: fleet.fleetDirectory, clock: fleet.clock)
   var grant = Authority.grant("mac-0b")
   grant.supersedes = "mac-0"
   let issued = try DevelopmentFleet.issueToken(
@@ -348,13 +330,15 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
     RosterDocument.self, from: SignedObject(parsing: fleet.read(approved.roster)).body)
   #expect(roster.identities.first { $0.id == "mac-0" }?.status == .revoked)
   #expect(roster.identities.first { $0.id == "mac-0b" }?.status == .active)
-  #expect(try fleet.recordLines().first { $0["event"] == "token_issued" }?["supersedes"] == "mac-0")
+  #expect(try fleet.recordLines().last { $0["event"] == "token_issued" }?["supersedes"] == "mac-0")
 }
 
 /// A status change is the next roster, signed and checkpointed as a node verifies them; revocation is final, and an
 /// id the roster does not list, or a status it has already, writes nothing.
 @Test(.timeLimit(.minutes(1))) func statusChangesAreSignedRosters() throws {
   let fleet = try Authority()
+  try enrollNode(
+    "mac-0", key: try SoftwareCompositeSigningKey(), fleetDirectory: fleet.fleetDirectory, clock: fleet.clock)
   let suspended = try DevelopmentFleet.setStatus(
     fleetDirectory: fleet.fleetDirectory, id: "mac-0", status: .suspended, at: Fleet.start)
   #expect(suspended.rosterVersion == 3 && suspended.roster == fleet.file("roster-3.cbo"))

@@ -13,7 +13,7 @@ import Foundation
   import Musl
 #endif
 
-/// Who this worker is: the node id pinned in its database, by enrollment or `init`, and the key it signs with, from
+/// Who this worker is: the node id pinned in its database by enrollment, and the key it signs with, from
 /// its state directory: `node-hardware-key` when enrollment made the key in the Secure Enclave, `node-key` otherwise.
 /// Both are fixed once pinned; the key file is taken as the node's key only while its public key is the one pinned
 /// with the id.
@@ -22,39 +22,6 @@ public struct NodeIdentity: Sendable {
   public let signingKey: any CompositeSigningKey
 
   public var publicKey: CompositePublicKey { signingKey.publicKey }
-
-  /// Pins `nodeID` with the node's key, creating the key if there is none yet. Running it again with the same id
-  /// changes nothing, including after a run that stopped between creating the key and pinning the id.
-  public static func initialize(
-    nodeID: String, stateDirectory: String, database: Database, at now: Int64
-  ) throws(NodeIdentityError) -> NodeIdentity {
-    guard Token.isValid(nodeID) else { throw .invalidNodeID }
-    let pinned = try pinnedNode(in: database)
-    if let pinned, pinned.nodeID != nodeID { throw .pinnedToAnotherNode(pinned.nodeID) }
-    let path = NodeKeyFile.path(in: stateDirectory)
-    let key: SoftwareCompositeSigningKey
-    do throws(SigningKeyFileError) {
-      if pinned == nil {
-        key = try loadOrCreate(at: path)
-      } else {
-        key = try NodeKeyFile.load(at: path)
-      }
-    } catch {
-      throw .keyFile(error)
-    }
-    if let pinned {
-      guard pinned.publicKey == key.publicKey.rawRepresentation else { throw .keyNotPinned }
-      return NodeIdentity(nodeID: nodeID, signingKey: key)
-    }
-    do {
-      try database.withConnection { connection in
-        try pin(nodeID, publicKey: key.publicKey, in: connection, at: now)
-      }
-    } catch {
-      throw .storage(String(describing: error))
-    }
-    return NodeIdentity(nodeID: nodeID, signingKey: key)
-  }
 
   /// Pins `nodeID` with `publicKey`, inside the caller's transaction; fails if an id is pinned already.
   static func pin(_ nodeID: String, publicKey: CompositePublicKey, in connection: Connection, at now: Int64)
@@ -65,11 +32,11 @@ public struct NodeIdentity: Sendable {
       .blob(publicKey.rawRepresentation), .integer(now))
   }
 
-  /// The identity `init` pinned; refused when there is none, or the key file is not the pinned key.
+  /// The identity enrollment pinned; refused when there is none, or the key file is not the pinned key.
   public static func load(stateDirectory: String, database: Database) throws(NodeIdentityError)
     -> NodeIdentity
   {
-    guard let pinned = try pinnedNode(in: database) else { throw .notInitialized }
+    guard let pinned = try pinnedNode(in: database) else { throw .notEnrolled }
     let key = try loadKey(in: stateDirectory)
     guard pinned.publicKey == key.publicKey.rawRepresentation else { throw .keyNotPinned }
     return NodeIdentity(nodeID: pinned.nodeID, signingKey: key)
@@ -84,16 +51,6 @@ public struct NodeIdentity: Sendable {
       return try NodeKeyFile.load(at: NodeKeyFile.path(in: stateDirectory))
     } catch {
       throw .keyFile(error)
-    }
-  }
-
-  /// A key left by an earlier `init` that stopped before pinning is kept, never replaced.
-  private static func loadOrCreate(at path: String) throws(SigningKeyFileError) -> SoftwareCompositeSigningKey
-  {
-    do {
-      return try NodeKeyFile.create(at: path)
-    } catch .alreadyExists {
-      return try NodeKeyFile.load(at: path)
     }
   }
 
@@ -112,14 +69,10 @@ public struct NodeIdentity: Sendable {
   }
 }
 
-/// Why the worker's identity could not be set up or loaded.
+/// Why the worker's identity could not be loaded.
 public enum NodeIdentityError: Error, Equatable, Sendable {
-  /// Not a roster name: 1–255 printable ASCII bytes without spaces.
-  case invalidNodeID
-  /// `init` has not been run in this state directory.
-  case notInitialized
-  /// The state directory is pinned to another node id; it is never re-pinned.
-  case pinnedToAnotherNode(String)
+  /// No node id is pinned in this state directory: it was never enrolled.
+  case notEnrolled
   /// The key file's public key is not the one pinned with the node id.
   case keyNotPinned
   case keyFile(SigningKeyFileError)

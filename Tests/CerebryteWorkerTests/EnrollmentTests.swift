@@ -159,11 +159,11 @@ private struct Enrolling {
   #expect(try enrolling.names.isEmpty)
 }
 
-/// A directory `init` set up, or one holding a trust file without a pinned id, never enrolls.
+/// A directory with a pinned id, or one holding a trust file without a pinned id, never enrolls.
 @Test(.timeLimit(.minutes(1))) func onlyAnEmptyStateDirectoryEnrolls() throws {
   let initialized = try TemporaryDirectory()
   let fleet = try Fleet()
-  _ = try WorkerStartup.initialize(stateDirectory: initialized.path, nodeID: Fleet.mac, at: Fleet.start)
+  try pinNode(in: initialized.path)
   let database = try StateDatabase.open(WorkerDatabase.kind, in: initialized.path, at: Fleet.start)
   #expect(try !WorkerEnrollment.isNeeded(stateDirectory: initialized.path, database: database))
   let trusted = try TemporaryDirectory()

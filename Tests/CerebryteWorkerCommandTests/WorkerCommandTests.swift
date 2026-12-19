@@ -91,13 +91,9 @@ func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
 
 @Test(.timeLimit(.minutes(1))) func theStateDirectoryMustBeAbsolute() {
   #expect(throws: (any Error).self) { try Run.parse(["--state-dir", "worker"]) }
-  #expect(throws: (any Error).self) { try Initialize.parse(["--state-dir", "worker", "--node-id", "mac-1"]) }
-}
-
-@Test(.timeLimit(.minutes(1))) func initializingNamesTheStateDirectoryAndNodeID() throws {
-  let initialize = try Initialize.parse(["--state-dir", "/private/tmp/worker", "--node-id", "mac-1"])
-  #expect(initialize.state.stateDir == "/private/tmp/worker")
-  #expect(initialize.nodeID == "mac-1")
+  #expect(throws: (any Error).self) {
+    try Enroll.parse(["--state-dir", "worker", "--bundle", "-", "--node-id", "mac-1"])
+  }
 }
 
 /// A hardware key and a remote confirmation unless each is asked for otherwise, explicitly; never inferred.

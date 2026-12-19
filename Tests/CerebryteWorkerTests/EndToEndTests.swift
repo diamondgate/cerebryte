@@ -12,7 +12,7 @@ import Testing
 @testable import CerebryteWorker
 
 /// The coordinator as `serve` runs it, from its state directory on a loopback port, and a worker as `run` starts
-/// it, from the state directory `init` set up, reaching the coordinator through the HTTP transport. Both share
+/// it, from a state directory as enrollment leaves it, reaching the coordinator through the HTTP transport. Both share
 /// the fleet's wall clock. The worker's heartbeat cadence, back-off and task runs go by a manual clock that
 /// ``until(_:)`` moves on, so a scenario takes as many heartbeats and claims as it needs; the coordinator waits
 /// for claims in real time, at most the 1 s its roster allows, so stopping it never waits long.
@@ -41,8 +41,7 @@ private final class EndToEnd {
     workerDirectory = try TemporaryDirectory()
     try fleet.writeTrustFile(in: coordinatorDirectory.path)
     try fleet.writeTrustFile(in: workerDirectory.path)
-    let identity = try WorkerStartup.initialize(
-      stateDirectory: workerDirectory.path, nodeID: Fleet.mac, at: fleet.clock.unixSeconds)
+    let identity = try pinNode(in: workerDirectory.path, at: fleet.clock.unixSeconds)
     let enrolled = try fleet.successor(of: fleet.roster) { document in
       for index in document.identities.indices {
         switch document.identities[index].id {

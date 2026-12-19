@@ -64,8 +64,8 @@ struct WorkerEnrollment {
     files = EnrollmentFiles(stateDirectory: stateDirectory)
   }
 
-  /// Whether the worker in `stateDirectory` enrolls before it runs: no node id is pinned, and either no trust file is
-  /// there or an adoption is still being written. A directory `init` set up never enrolls.
+  /// Whether the worker in `stateDirectory` enrolls before it runs: an adoption is still being written, or neither a
+  /// node id is pinned nor a trust file is there. A directory holding only one of the two never enrolls.
   static func isNeeded(stateDirectory: String, database: Database) throws(WorkerStartupError) -> Bool {
     let files = EnrollmentFiles(stateDirectory: stateDirectory)
     let adopting: Bool
