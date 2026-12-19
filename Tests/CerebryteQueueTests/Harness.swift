@@ -22,14 +22,14 @@ struct Harness {
   ///   on a coordinator before the first roster is published.
   init(
     trust: Fleet.Trust = .development, policy: QueuePolicy = QueuePolicy(), roster: RosterHolder? = nil,
-    published: Bool = true
+    published: Bool = true, nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
   ) throws {
     fleet = try Fleet(trust: trust)
     database = try inMemoryCoordinatorDatabase()
     self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
     queue = JobQueue(
       database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, policy: policy,
-      alerts: alerts.record, notices: notices.record)
+      alerts: alerts.record, notices: notices.record, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter)
   }
 
   var clock: ManualClock { fleet.clock }

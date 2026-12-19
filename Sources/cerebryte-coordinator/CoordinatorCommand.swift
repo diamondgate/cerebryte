@@ -33,7 +33,12 @@ struct StateDirectoryOption: ParsableArguments {
 }
 
 struct Serve: AsyncParsableCommand {
-  static let configuration = CommandConfiguration(abstract: "Serve the control API (the default).")
+  static let configuration = CommandConfiguration(
+    abstract: "Serve the control API (the default).",
+    discussion: """
+      A setting other than its default is logged as coordinator_setting_changed at start \
+      (docs/operations.md).
+      """)
 
   @OptionGroup var state: StateDirectoryOption
 
@@ -50,14 +55,25 @@ struct Serve: AsyncParsableCommand {
       """)
   var enrollmentAlertWindowSeconds = JobQueue.defaultEnrollmentLogWindow
 
+  @Option(
+    help: """
+      Raise node_without_prekey once an alive node that may run jobs has held no valid prekey for this long.
+      """)
+  var nodeWithoutPrekeyAfterSeconds = JobQueue.defaultNodeWithoutPrekeyAfter
+
   func validate() throws {
-    let allowed = JobQueue.enrollmentLogWindowRange
-    let seconds = enrollmentAlertWindowSeconds
+    try Self.check(
+      "enrollment_alert_window_seconds", enrollmentAlertWindowSeconds, JobQueue.enrollmentLogWindowRange)
+    try Self.check(
+      "node_without_prekey_after_seconds", nodeWithoutPrekeyAfterSeconds, JobQueue.nodeWithoutPrekeyAfterRange
+    )
+  }
+
+  private static func check(_ name: String, _ seconds: Int64, _ allowed: ClosedRange<Int64>) throws {
     guard allowed.contains(seconds) else {
       throw ValidationError(
         """
-        enrollment_alert_window_seconds is \(seconds); it must be from \(allowed.lowerBound) to \
-        \(allowed.upperBound)
+        \(name) is \(seconds); it must be from \(allowed.lowerBound) to \(allowed.upperBound)
         """)
     }
   }
@@ -67,7 +83,8 @@ struct Serve: AsyncParsableCommand {
     // version 1, and a chain that fails stops the start.
     let queue = try await CoordinatorServer.openQueue(
       stateDirectory: state.stateDir, clock: SystemWallClock(), sleeper: ContinuousClock(),
-      alerts: CoordinatorServer.alertLogger(), enrollmentLogWindow: enrollmentAlertWindowSeconds)
+      alerts: CoordinatorServer.alertLogger(), enrollmentLogWindow: enrollmentAlertWindowSeconds,
+      nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds)
     try await CoordinatorServer.makeApplication(
       queue: queue, configuration: .init(host: host, port: port)
     ).runService()
