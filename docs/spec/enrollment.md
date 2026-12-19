@@ -1,6 +1,6 @@
 # Enrollment
 
-Status: implemented as a library in `CerebryteEnrollment` (`EnrollmentAuthority` for the authority's side, `PendingEnrollment` for the device's), with test vectors in [`spec/vectors/enrollment-request.json`](../../spec/vectors/enrollment-request.json), [`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) and [`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json). The coordinator routes enrollment messages ([Routing](#routing)). Workers do not enroll and do not hold their keys in secure hardware. The development tooling issues no tokens, and `cerebryte-worker init` and `cerebryte-dev fleet add-node` remain the stand-ins. The flow below is the decided design.
+Status: implemented as a library in `CerebryteEnrollment` (`EnrollmentAuthority` for the authority's side, `PendingEnrollment` for the device's), with test vectors in [`spec/vectors/enrollment-request.json`](../../spec/vectors/enrollment-request.json), [`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) and [`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json). The coordinator routes enrollment messages ([Routing](#routing)). A worker enrolls from a bundle, holding its node key in the Secure Enclave unless told otherwise ([worker.md](worker.md#enrollment)). The development tooling is a development authority: `cerebryte-dev enrollment` issues tokens and approves requests with the development key ([Getting started](../getting-started.md#run-a-worker)). No tool yet approves as a vault node at the console: that path is built and tested in the library only, and its presence signature is not yet a Touch ID approval. Operator devices and agents do not enroll yet.
 
 Enrollment is how a device joins a fleet: a new node, an operator's laptop, an agent. The only way an identity enters a roster is an approved enrollment request. The **authority** is whoever signs rosters: in production the vault with its console, and in a development fleet the development key. The **device** creates its own keys and asks to be added. The coordinator only stores and forwards the messages. It can read none of them and decides nothing.
 
@@ -338,6 +338,8 @@ Only then does the device write its trust file, pin its id and store the chain. 
 ## Replacement
 
 A key is never replaced in place, and an id is never reused. When a device's hardware is replaced, its state directory is lost, or a software key moves to hardware, it enrolls again under a **new id**. The token names the old id it supersedes. If the device still holds the old key, it adds a proof by that key (role 3). The approval sets the old identity `revoked` in the same roster version that adds the new one.
+
+A worker never adds that proof: it enrolls into a new state directory, so its request shows as `old_key_unavailable`. Revoking or suspending an identity without replacing it is a roster change by the authority; in a development fleet, `cerebryte-dev fleet set-status` makes it.
 
 ## Routing
 

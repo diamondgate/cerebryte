@@ -2,7 +2,7 @@
 
 Status: implemented in `CerebryteQueue` and served by the coordinator ([`openapi.yaml`](../../Sources/CerebryteAPI/openapi.yaml)). M0 scope: one queue, bands, placement by fit, per-identity limits, retries and fencing. Promotion after wait targets, reserves, pre-emption and reservations are M1 ([scheduling.md](../scheduling.md)).
 
-The coordinator's job state machine, written so another implementation can reproduce its decisions. The objects it acts on are specified in [job-spec.md](job-spec.md). Times are Unix seconds from the coordinator's clock.
+The coordinator's job state machine, written so another implementation can reproduce its decisions. The coordinator also routes enrollment messages, which it stores and forwards and never acts on ([enrollment.md](enrollment.md#routing)). The objects it acts on are specified in [job-spec.md](job-spec.md). Times are Unix seconds from the coordinator's clock.
 
 ## What the coordinator checks
 
@@ -400,7 +400,7 @@ A submitter reads the rosters and every node's prekey with `POST /directory` (`r
 | `roster_checkpoint` | The newest checkpoint for the current roster, when one is held |
 | `prekeys` | The newest valid prekey of every active node, exact signed bytes, in ascending byte order of node id. A node without one is absent |
 
-A request refused after its signature verified carries the three roster fields in its problem body, as a refused heartbeat does, but only when the coordinator's current roster lists its signer as active and unexpired and holding `roster.read`, whatever the request was refused for. One refused for its grants carries none, nor does a suspended, revoked or expired signer's, under any epoch: reading the rosters is what `roster.read` allows. An identity with no roster signs under version 0, catches up from what the refusal carries, and asks again. Refusals are logged as `directory_request_refused`.
+A request refused after its signature verified carries the three roster fields in its problem body, as a refused heartbeat does, but only when the coordinator's current roster lists its signer as active and unexpired and holding `roster.read`, whatever the request was refused for. One refused for its grants carries none, nor does a suspended, revoked or expired signer's, under any epoch: reading the rosters is what `roster.read` allows. An identity with no roster signs under version 0, catches up from what the refusal carries, and asks again: a node that has just enrolled reads the rosters it lacks this way, signed by its new key ([worker.md](worker.md#enrollment)). Refusals are logged as `directory_request_refused`.
 
 The coordinator adds no authority. A submitter verifies each roster from its own, and checks each prekey against its verified roster before it seals to it ([sealed-box.md](sealed-box.md#prekeys)). It bounds what it reads first, since the reply comes from a party it does not trust: each prekey at most 64 KiB (`prekey_too_large`), copies by content hash or by unique id dropped, and at most two prekeys per node checked (`too_many_prekeys`), each of which costs a signature check and a trial encapsulation.
 

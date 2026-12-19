@@ -110,7 +110,7 @@ A node keeps its trust in `fleet-trust.json` in its state directory: the fleet i
 {"fleet_id": "<uuid>", "mode": "development", "development_key": "<base64 public key>"}
 ```
 
-Enrollment will write it, from an adopted response ([enrollment.md](enrollment.md#response)); until then `cerebryte-dev fleet init` writes a development one ([getting-started.md](../getting-started.md#run-the-coordinator)). A node never replaces it itself. The coordinator refuses to start without it.
+A worker's enrollment writes it, from the adopted response ([worker.md](worker.md#enrollment)). The coordinator's is written by whoever sets the fleet up: for a development fleet, `cerebryte-dev fleet init` ([getting-started.md](../getting-started.md#run-the-coordinator)). A node never replaces it itself. The coordinator refuses to start without it.
 
 ## Acceptance and catch-up
 
