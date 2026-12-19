@@ -230,6 +230,45 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
   #expect(await engine.prekeysHeld == 3)
 }
 
+/// Churn is raised on its own interval and unknown ids answered on theirs: with the churn interval longer, a second
+/// alert waits for it while a new id is answered at the replacement interval.
+@Test(.timeLimit(.minutes(1))) func churnAlertsAndReplacementsFollowTheirOwnIntervals() async throws {
+  let setup = try EngineSetup(
+    alertThresholds: try WorkerAlertThresholds(prekeyChurnAlertIntervalSeconds: 3_600),
+    limits: try WorkerLimits(unknownPrekeyReplacementIntervalSeconds: 600))
+  let engine = try setup.engine()
+  setup.fleet.clock.advance(by: 1)
+  try await setup.heartbeatRound(
+    engine, reply: try setup.reply(rosters: try setup.chain(), prekeyID: UUID()))
+  _ = try await acceptNextPublication(in: setup, published: 1)
+  // Named again within the replacement interval: refused, and the churn raised.
+  let early = UUID()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: early))
+  _ = try await acceptNextPublication(in: setup, published: 2)
+  #expect(churn(in: setup) == [.prekeyChurn(coordinatorPrekeyID: early, reason: "rate_limited")])
+  // 600 s on: replaced again, as the replacement interval says, though the churn interval is not over.
+  setup.clock.advance(by: .seconds(600))
+  setup.fleet.clock.advance(by: 1)
+  let later = UUID()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: later))
+  _ = try await acceptNextPublication(in: setup, published: 3)
+  #expect(await engine.prekeysHeld == 3)
+  #expect(setup.log.entries("unknown_prekey_named").count == 2)
+  // Refused again, and the churn is not raised before its own 3600 s, which began with the first alert.
+  try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: UUID()))
+  _ = try await acceptNextPublication(in: setup, published: 4)
+  #expect(churn(in: setup).count == 1)
+  setup.clock.advance(by: .seconds(3_000))
+  try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: UUID()))
+  _ = try await acceptNextPublication(in: setup, published: 5)
+  #expect(churn(in: setup).count == 1)
+  setup.clock.advance(by: .seconds(1))
+  setup.fleet.clock.advance(by: 1)
+  try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: UUID()))
+  _ = try await acceptNextPublication(in: setup, published: 6)
+  #expect(churn(in: setup).count == 2)
+}
+
 /// No new prekey is made for an unknown id once the worker holds eight.
 @Test(.timeLimit(.minutes(1))) func unknownPrekeyIDsMakeNoMoreThanEightPrekeys() async throws {
   let setup = try EngineSetup()
@@ -380,6 +419,22 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
   setup.clock.advance(by: .seconds(900))
   await engine.watch()
   #expect(raised().count == 2)
+}
+
+/// `prekey_unpublished` is raised once the coordinator has held no valid prekey for the configured time, not for 900 s.
+@Test(.timeLimit(.minutes(1)), arguments: [60, 3_600] as [Int64])
+func anUnpublishedPrekeyIsRaisedAfterTheConfiguredTime(seconds: Int64) async throws {
+  let setup = try EngineSetup(
+    alertThresholds: try WorkerAlertThresholds(prekeyUnpublishedAfterSeconds: seconds))
+  let engine = try setup.engine()
+  setup.clock.advance(by: .seconds(seconds - 1))
+  await engine.watch()
+  #expect(!setup.alerts.all.contains { if case .prekeyUnpublished = $0 { true } else { false } })
+  setup.clock.advance(by: .seconds(1))
+  await engine.watch()
+  #expect(
+    setup.alerts.all.filter { if case .prekeyUnpublished = $0 { true } else { false } }
+      == [.prekeyUnpublished(unpublishedSeconds: seconds)])
 }
 
 /// What counts is whether the coordinator holds a valid prekey of this node, not whether it holds the newest.

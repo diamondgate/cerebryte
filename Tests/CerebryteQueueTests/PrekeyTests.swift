@@ -249,6 +249,24 @@ extension Harness {
   #expect(prekeyAlerts(in: harness).count == 2)
 }
 
+/// The time before `node_without_prekey` is the one the queue was opened with: neither the default's 30 s nor a
+/// shorter wait raises it early, and it is raised at exactly the configured wait.
+@Test(.timeLimit(.minutes(1))) func aNodeWithoutAPrekeyIsRaisedAfterTheConfiguredWait() async throws {
+  let harness = try Harness(nodeWithoutPrekeyAfter: 90)
+  try await harness.staysAlive(sweepingEvery: 0)
+  try await harness.staysAlive(sweepingEvery: 60)
+  try await harness.staysAlive(sweepingEvery: 29)
+  #expect(prekeyAlerts(in: harness).isEmpty)
+  try await harness.staysAlive(sweepingEvery: 1)
+  #expect(prekeyAlerts(in: harness) == [.nodeWithoutPrekey(node: Fleet.mac, missingSeconds: 90)])
+}
+
+@Test(.timeLimit(.minutes(1))) func theNodeWithoutPrekeyWaitDefaultsToTwoHeartbeatIntervals() {
+  #expect(JobQueue.defaultNodeWithoutPrekeyAfter == 30)
+  #expect(JobQueue.defaultNodeWithoutPrekeyAfter == 2 * JobObjects.heartbeatInterval)
+  #expect(JobQueue.nodeWithoutPrekeyAfterRange == 30...3_600)
+}
+
 /// A node that is not alive, or may not run jobs, is never raised.
 @Test(.timeLimit(.minutes(1))) func onlyAliveNodesThatMayRunJobsAreRaisedForAMissingPrekey() async throws {
   let harness = try await publishedHarness()

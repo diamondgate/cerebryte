@@ -387,7 +387,7 @@ The coordinator keeps the newest valid prekey of each node (issued later; on a t
 
 Each drop is logged as `prekey_dropped` with its reason. The coordinator checks every sweep, and whenever it adopts a roster. Each heartbeat reply names the prekey held (`prekey_id`), so a node that sees another id, or none, publishes its own again. That includes a coordinator restored from a snapshot, or one whose database was replaced.
 
-An alive node holding `node.jobs.run` with no valid prekey for two heartbeat intervals raises `node_without_prekey`, once until it holds one again: no job can be sealed to it.
+An alive node holding `node.jobs.run` with no valid prekey for two heartbeat intervals by default (`serve --node-without-prekey-after-seconds`, 30 to 3,600 seconds) raises `node_without_prekey`, once until it holds one again: no job can be sealed to it.
 
 ## The directory
 

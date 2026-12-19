@@ -134,6 +134,8 @@ func customFencing() throws -> WorkerAlertThresholds {
   #expect(standard.fencedAttemptsCount == 3)
   #expect(standard.fencedAttemptsWindowSeconds == 3_600)
   #expect(standard.cancelRefusedAlertIntervalSeconds == 3_600)
+  #expect(standard.prekeyUnpublishedAfterSeconds == 900)
+  #expect(standard.prekeyChurnAlertIntervalSeconds == 900)
   #expect(try WorkerAlertThresholds() == standard)
   let unreachable = WorkerAlertThresholds.coordinatorUnreachableAfterRange
   let count = WorkerAlertThresholds.fencedAttemptsCountRange
@@ -179,6 +181,35 @@ func customFencing() throws -> WorkerAlertThresholds {
     ) {
       try WorkerAlertThresholds(fencedAttemptsWindowSeconds: value)
     }
+  }
+}
+
+/// The prekey thresholds take 60 s to a day, both ends included, and a value just outside is refused by name.
+@Test(.timeLimit(.minutes(1))) func prekeyAlertThresholdsAreValidated() throws {
+  let unpublished = WorkerAlertThresholds.prekeyUnpublishedAfterRange
+  let churn = WorkerAlertThresholds.prekeyChurnAlertIntervalRange
+  #expect(unpublished == 60...86_400)
+  #expect(churn == 60...86_400)
+  for value in [unpublished.lowerBound, unpublished.upperBound] {
+    #expect(
+      try WorkerAlertThresholds(prekeyUnpublishedAfterSeconds: value).prekeyUnpublishedAfterSeconds == value)
+  }
+  for value in [churn.lowerBound, churn.upperBound] {
+    #expect(
+      try WorkerAlertThresholds(prekeyChurnAlertIntervalSeconds: value).prekeyChurnAlertIntervalSeconds
+        == value)
+  }
+  for value in [0, -1, unpublished.lowerBound - 1, unpublished.upperBound + 1] {
+    #expect(
+      throws: WorkerAlertThresholdError(
+        name: "prekey_unpublished_after_seconds", value: value, allowed: unpublished)
+    ) { try WorkerAlertThresholds(prekeyUnpublishedAfterSeconds: value) }
+  }
+  for value in [0, -1, churn.lowerBound - 1, churn.upperBound + 1] {
+    #expect(
+      throws: WorkerAlertThresholdError(
+        name: "prekey_churn_alert_interval_seconds", value: value, allowed: churn)
+    ) { try WorkerAlertThresholds(prekeyChurnAlertIntervalSeconds: value) }
   }
 }
 

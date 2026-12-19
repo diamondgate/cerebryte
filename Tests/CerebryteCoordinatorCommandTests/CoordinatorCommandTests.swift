@@ -34,3 +34,30 @@ func anEnrollmentAlertWindowOutOfRangeIsRefused(seconds: Int64) {
       == "enrollment_alert_window_seconds is \(seconds); it must be from 60 to 86400"
   }
 }
+
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionTheNodeWithoutPrekeyWaitIsTheDefault() throws {
+  let serve = try Serve.parse(stateDir)
+  #expect(serve.nodeWithoutPrekeyAfterSeconds == JobQueue.defaultNodeWithoutPrekeyAfter)
+  #expect(serve.nodeWithoutPrekeyAfterSeconds == 30)
+}
+
+/// Each end of the range is allowed, and a value between.
+@Test(.timeLimit(.minutes(1)), arguments: [30, 60, 3_600] as [Int64])
+func aNodeWithoutPrekeyWaitInRangeIsTaken(seconds: Int64) throws {
+  let serve = try Serve.parse(stateDir + ["--node-without-prekey-after-seconds", "\(seconds)"])
+  #expect(serve.nodeWithoutPrekeyAfterSeconds == seconds)
+}
+
+@Test(.timeLimit(.minutes(1))) func theNodeWithoutPrekeyWaitIsInTheHelp() {
+  #expect(Serve.helpMessage(columns: 400).contains("--node-without-prekey-after-seconds"))
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [0, 29, 3_601, -1] as [Int64])
+func aNodeWithoutPrekeyWaitOutOfRangeIsRefused(seconds: Int64) {
+  #expect {
+    try Serve.parse(stateDir + ["--node-without-prekey-after-seconds=\(seconds)"])
+  } throws: { error in
+    Serve.message(for: error)
+      == "node_without_prekey_after_seconds is \(seconds); it must be from 30 to 3600"
+  }
+}

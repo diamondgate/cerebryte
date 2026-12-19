@@ -4,6 +4,7 @@ import CerebryteQueue
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
+import Logging
 import Testing
 
 /// A coordinator state directory with the fleet's trust file, and `rosters` stored as if published.
@@ -24,11 +25,55 @@ private func stateDirectory(
 
 private func open(
   _ directory: TemporaryDirectory, _ fleet: Fleet,
-  enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow
+  logger: Logger = Logger(label: "test") { _ in SwiftLogNoOpLogHandler() },
+  enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
+  nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
 ) async throws(CoordinatorStartupError) -> JobQueue {
   try await CoordinatorServer.openQueue(
     stateDirectory: directory.path, clock: fleet.clock, sleeper: ManualSleepClock(), alerts: { _ in },
-    enrollmentLogWindow: enrollmentLogWindow)
+    logger: logger, enrollmentLogWindow: enrollmentLogWindow, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter)
+}
+
+/// The settings logged as changed at start.
+private func changedSettings(
+  enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
+  nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
+) async throws -> [(Logger.Level, [String: String])] {
+  let fleet = try Fleet()
+  let directory = try stateDirectory(fleet, storing: [fleet.roster])
+  let log = CapturedLog()
+  _ = try await open(
+    directory, fleet, logger: Logger(label: "test") { _ in log }, enrollmentLogWindow: enrollmentLogWindow,
+    nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter)
+  return log.all.filter { $0.1 == "coordinator_setting_changed" }.map { entry in
+    (entry.0, entry.2.mapValues { "\($0)" })
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func theNodeWithoutPrekeyWaitReachesTheQueue() async throws {
+  let fleet = try Fleet()
+  let directory = try stateDirectory(fleet, storing: [fleet.roster])
+  let queue = try await open(directory, fleet, nodeWithoutPrekeyAfter: 120)
+  #expect(queue.nodeWithoutPrekeyAfter == 120)
+}
+
+/// Settings at their defaults, given explicitly or not, log nothing; each other one is a warning naming it.
+@Test(.timeLimit(.minutes(1))) func onlySettingsNotAtTheirDefaultAreLoggedAtStart() async throws {
+  #expect(try await changedSettings().isEmpty)
+  #expect(try await changedSettings(enrollmentLogWindow: 900, nodeWithoutPrekeyAfter: 30).isEmpty)
+
+  let window = try await changedSettings(enrollmentLogWindow: 120)
+  #expect(window.map(\.0) == [.warning])
+  #expect(
+    window.map(\.1) == [["setting": "enrollment_alert_window_seconds", "value": "120", "default": "900"]])
+
+  let wait = try await changedSettings(nodeWithoutPrekeyAfter: 60)
+  #expect(
+    wait.map(\.1) == [["setting": "node_without_prekey_after_seconds", "value": "60", "default": "30"]])
+
+  let both = try await changedSettings(enrollmentLogWindow: 3_600, nodeWithoutPrekeyAfter: 300)
+  #expect(
+    both.map { $0.1["setting"] } == ["enrollment_alert_window_seconds", "node_without_prekey_after_seconds"])
 }
 
 @Test(.timeLimit(.minutes(1))) func theEnrollmentLogWindowReachesTheQueue() async throws {

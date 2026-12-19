@@ -10,6 +10,7 @@ public struct WorkerLimits: Equatable, Sendable {
   public static let claimWaitMaximumRange: ClosedRange<Int64> = 10...55
   public static let clockSkewBackoffFloorRange: ClosedRange<Int64> = 10...300
   public static let clockSkewBackoffCapRange: ClosedRange<Int64> = 60...3_600
+  public static let unknownPrekeyReplacementIntervalRange: ClosedRange<Int64> = 60...86_400
 
   /// How long a result is kept in the outbox once the coordinator has answered it.
   public let answeredResultRetentionSeconds: Int64
@@ -23,11 +24,15 @@ public struct WorkerLimits: Equatable, Sendable {
   /// step is not put right in seconds.
   public let clockSkewBackoffFloorSeconds: Int64
   public let clockSkewBackoffCapSeconds: Int64
+  /// A prekey id the coordinator names that the worker does not hold is answered with a new prekey at most this
+  /// often, so a coordinator naming ids faster cannot make the worker fill its disk with prekeys.
+  public let unknownPrekeyReplacementIntervalSeconds: Int64
 
   public static let standard = WorkerLimits(
     unchecked: 86_400, retryAfterCeilingSeconds: 300, claimWaitMinimumSeconds: 1,
     claimWaitMaximumSeconds: 25,
-    clockSkewBackoffFloorSeconds: 60, clockSkewBackoffCapSeconds: 900)
+    clockSkewBackoffFloorSeconds: 60, clockSkewBackoffCapSeconds: 900,
+    unknownPrekeyReplacementIntervalSeconds: 900)
 
   public init(
     answeredResultRetentionSeconds: Int64 = standard.answeredResultRetentionSeconds,
@@ -35,7 +40,8 @@ public struct WorkerLimits: Equatable, Sendable {
     claimWaitMinimumSeconds: Int64 = standard.claimWaitMinimumSeconds,
     claimWaitMaximumSeconds: Int64 = standard.claimWaitMaximumSeconds,
     clockSkewBackoffFloorSeconds: Int64 = standard.clockSkewBackoffFloorSeconds,
-    clockSkewBackoffCapSeconds: Int64 = standard.clockSkewBackoffCapSeconds
+    clockSkewBackoffCapSeconds: Int64 = standard.clockSkewBackoffCapSeconds,
+    unknownPrekeyReplacementIntervalSeconds: Int64 = standard.unknownPrekeyReplacementIntervalSeconds
   ) throws(WorkerLimitError) {
     try Self.check(
       "answered_result_retention_seconds", answeredResultRetentionSeconds, Self.answeredResultRetentionRange)
@@ -49,16 +55,21 @@ public struct WorkerLimits: Equatable, Sendable {
     try Self.check(
       "clock_skew_backoff_floor_seconds", clockSkewBackoffFloorSeconds,
       floorRange.lowerBound...min(floorRange.upperBound, clockSkewBackoffCapSeconds))
+    try Self.check(
+      "unknown_prekey_replacement_interval_seconds", unknownPrekeyReplacementIntervalSeconds,
+      Self.unknownPrekeyReplacementIntervalRange)
     self.init(
       unchecked: answeredResultRetentionSeconds, retryAfterCeilingSeconds: retryAfterCeilingSeconds,
       claimWaitMinimumSeconds: claimWaitMinimumSeconds, claimWaitMaximumSeconds: claimWaitMaximumSeconds,
       clockSkewBackoffFloorSeconds: clockSkewBackoffFloorSeconds,
-      clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds)
+      clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds,
+      unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds)
   }
 
   private init(
     unchecked retention: Int64, retryAfterCeilingSeconds: Int64, claimWaitMinimumSeconds: Int64,
-    claimWaitMaximumSeconds: Int64, clockSkewBackoffFloorSeconds: Int64, clockSkewBackoffCapSeconds: Int64
+    claimWaitMaximumSeconds: Int64, clockSkewBackoffFloorSeconds: Int64, clockSkewBackoffCapSeconds: Int64,
+    unknownPrekeyReplacementIntervalSeconds: Int64
   ) {
     answeredResultRetentionSeconds = retention
     self.retryAfterCeilingSeconds = retryAfterCeilingSeconds
@@ -66,6 +77,7 @@ public struct WorkerLimits: Equatable, Sendable {
     self.claimWaitMaximumSeconds = claimWaitMaximumSeconds
     self.clockSkewBackoffFloorSeconds = clockSkewBackoffFloorSeconds
     self.clockSkewBackoffCapSeconds = clockSkewBackoffCapSeconds
+    self.unknownPrekeyReplacementIntervalSeconds = unknownPrekeyReplacementIntervalSeconds
   }
 
   private static func check(
@@ -83,6 +95,7 @@ public struct WorkerLimits: Equatable, Sendable {
       ("claim_wait_maximum_seconds", claimWaitMaximumSeconds),
       ("clock_skew_backoff_floor_seconds", clockSkewBackoffFloorSeconds),
       ("clock_skew_backoff_cap_seconds", clockSkewBackoffCapSeconds),
+      ("unknown_prekey_replacement_interval_seconds", unknownPrekeyReplacementIntervalSeconds),
     ]
   }
 
