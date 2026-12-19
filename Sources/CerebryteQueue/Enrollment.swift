@@ -155,6 +155,9 @@ extension JobQueue {
   /// Seconds between two `enrollment_without_token` alerts, and between two `enrollment_request_refused` lines for
   /// one reason.
   public static let defaultEnrollmentLogWindow: Int64 = 900
+  /// From a minute, so a flood still costs a count rather than a line each, to a day, so a probe is still seen
+  /// daily.
+  public static let enrollmentLogWindowRange: ClosedRange<Int64> = 60...86_400
 
   // MARK: Authority prekey
 

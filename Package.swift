@@ -193,6 +193,14 @@ var targets: [Target] = [
       ],
       swiftSettings: strict
     ),
+    .testTarget(
+      name: "CerebryteCoordinatorCommandTests",
+      dependencies: [
+        "cerebryte-coordinator", "CerebryteQueue",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+      ],
+      swiftSettings: strict
+    ),
     // Insecure development tooling: built and tested, never a product, so never part of a release.
     .executableTarget(
       name: "cerebryte-dev",
