@@ -99,23 +99,23 @@ private final class EndToEnd {
   // MARK: Processes
 
   /// Serves the coordinator on its port. Until the worker has been given the port, one taken since it was picked
-  /// is replaced with a fresh one.
+  /// is replaced with a fresh one, served from the same queue.
   func startCoordinator() async throws {
+    let queue = try await openQueue()
     for _ in 1...3 {
-      let queue = try await openQueue()
+      let running = Flag()
       let application = try CoordinatorServer.makeApplication(
-        queue: queue, configuration: .init(port: port), logger: Self.quiet)
+        queue: queue, configuration: .init(port: port), logger: Self.quiet,
+        onServerRunning: { running.set() })
       let ended = Flag()
       let run = Task {
         defer { ended.set() }
         try await application.run()
       }
-      // Something else listening on the port may accept a request and never answer it.
-      try await eventually {
-        if ended.isSet { return true }
-        return (try? await send("GET", "/health", timeout: 1)) == 200
-      }
-      guard ended.isSet else {
+      // The server says when it listens, and its run ends when the port is taken. Nothing is sent to the port to
+      // learn which, since what holds it may accept a connection and never answer.
+      try await eventually { running.isSet || ended.isSet }
+      if running.isSet {
         coordinatorRun = run
         self.queue = queue
         return
