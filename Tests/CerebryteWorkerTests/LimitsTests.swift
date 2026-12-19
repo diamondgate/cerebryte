@@ -16,7 +16,24 @@ import Testing
   #expect(standard.claimWaitMaximumSeconds == 25)
   #expect(standard.clockSkewBackoffFloorSeconds == 60)
   #expect(standard.clockSkewBackoffCapSeconds == 900)
+  #expect(standard.unknownPrekeyReplacementIntervalSeconds == 900)
   #expect(try WorkerLimits() == standard)
+}
+
+@Test(.timeLimit(.minutes(1))) func theUnknownPrekeyReplacementIntervalIsHeldToItsRange() {
+  let range = WorkerLimits.unknownPrekeyReplacementIntervalRange
+  #expect(range == 60...86_400)
+  for value in [range.lowerBound, range.upperBound] {
+    #expect(
+      (try? WorkerLimits(unknownPrekeyReplacementIntervalSeconds: value))?
+        .unknownPrekeyReplacementIntervalSeconds == value)
+  }
+  for value in [0, -1, range.lowerBound - 1, range.upperBound + 1] {
+    #expect(
+      throws: WorkerLimitError(
+        name: "unknown_prekey_replacement_interval_seconds", value: value, allowed: range)
+    ) { try WorkerLimits(unknownPrekeyReplacementIntervalSeconds: value) }
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func safetyLimitsAcceptBothEdgesOfTheirRanges() throws {
@@ -185,18 +202,21 @@ func aRetryAfterIsHonouredUpToItsCeiling(limits: WorkerLimits) async throws {
   let changed = try EngineSetup(
     alertThresholds: try WorkerAlertThresholds(
       coordinatorUnreachableAfterSeconds: 120, fencedAttemptsCount: 4, fencedAttemptsWindowSeconds: 600,
-      cancelRefusedAlertIntervalSeconds: 600),
+      cancelRefusedAlertIntervalSeconds: 600, prekeyUnpublishedAfterSeconds: 600,
+      prekeyChurnAlertIntervalSeconds: 1_200),
     limits: try WorkerLimits(
       answeredResultRetentionSeconds: 3_600, retryAfterCeilingSeconds: 30, claimWaitMinimumSeconds: 2,
-      claimWaitMaximumSeconds: 40, clockSkewBackoffFloorSeconds: 30, clockSkewBackoffCapSeconds: 600))
+      claimWaitMaximumSeconds: 40, clockSkewBackoffFloorSeconds: 30, clockSkewBackoffCapSeconds: 600,
+      unknownPrekeyReplacementIntervalSeconds: 1_800))
   let warned = try await startupLog(of: changed).filter { $0.message == "worker_setting_changed" }
   #expect(
     warned.map { $0.metadata["setting"] } == [
       "coordinator_unreachable_after_seconds", "fenced_attempts_count", "fenced_attempts_window_seconds",
-      "cancel_refused_alert_interval_seconds", "answered_result_retention_seconds",
+      "cancel_refused_alert_interval_seconds", "prekey_unpublished_after_seconds",
+      "prekey_churn_alert_interval_seconds", "answered_result_retention_seconds",
       "retry_after_ceiling_seconds",
       "claim_wait_minimum_seconds", "claim_wait_maximum_seconds", "clock_skew_backoff_floor_seconds",
-      "clock_skew_backoff_cap_seconds",
+      "clock_skew_backoff_cap_seconds", "unknown_prekey_replacement_interval_seconds",
     ])
 }
 

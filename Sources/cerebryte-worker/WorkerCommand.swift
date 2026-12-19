@@ -159,6 +159,14 @@ struct Run: AsyncParsableCommand {
   @Option(help: "Raise cancel_refused at most once per attempt within this long.")
   var cancelRefusedAlertIntervalSeconds = WorkerAlertThresholds.standard.cancelRefusedAlertIntervalSeconds
 
+  @Option(
+    help: "Raise prekey_unpublished once the coordinator has held no valid prekey of this node for this long."
+  )
+  var prekeyUnpublishedAfterSeconds = WorkerAlertThresholds.standard.prekeyUnpublishedAfterSeconds
+
+  @Option(help: "Raise prekey_churn at most once within this long.")
+  var prekeyChurnAlertIntervalSeconds = WorkerAlertThresholds.standard.prekeyChurnAlertIntervalSeconds
+
   @Option(help: "Keep a result in the outbox this long once the coordinator has answered it.")
   var answeredResultRetentionSeconds = WorkerLimits.standard.answeredResultRetentionSeconds
 
@@ -177,6 +185,11 @@ struct Run: AsyncParsableCommand {
   @Option(help: "The longest wait after refusals for a request's time window.")
   var clockSkewBackoffCapSeconds = WorkerLimits.standard.clockSkewBackoffCapSeconds
 
+  @Option(
+    help:
+      "Answer a prekey id the coordinator names that this node does not hold at most once within this long.")
+  var unknownPrekeyReplacementIntervalSeconds = WorkerLimits.standard.unknownPrekeyReplacementIntervalSeconds
+
   var coordinatorAddress: CoordinatorAddress {
     get throws { try CoordinatorAddress(coordinator) }
   }
@@ -186,7 +199,9 @@ struct Run: AsyncParsableCommand {
       try WorkerAlertThresholds(
         coordinatorUnreachableAfterSeconds: coordinatorUnreachableAfterSeconds,
         fencedAttemptsCount: fencedAttemptsCount, fencedAttemptsWindowSeconds: fencedAttemptsWindowSeconds,
-        cancelRefusedAlertIntervalSeconds: cancelRefusedAlertIntervalSeconds)
+        cancelRefusedAlertIntervalSeconds: cancelRefusedAlertIntervalSeconds,
+        prekeyUnpublishedAfterSeconds: prekeyUnpublishedAfterSeconds,
+        prekeyChurnAlertIntervalSeconds: prekeyChurnAlertIntervalSeconds)
     }
   }
 
@@ -197,7 +212,8 @@ struct Run: AsyncParsableCommand {
         retryAfterCeilingSeconds: retryAfterCeilingSeconds, claimWaitMinimumSeconds: claimWaitMinimumSeconds,
         claimWaitMaximumSeconds: claimWaitMaximumSeconds,
         clockSkewBackoffFloorSeconds: clockSkewBackoffFloorSeconds,
-        clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds)
+        clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds,
+        unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds)
     }
   }
 
