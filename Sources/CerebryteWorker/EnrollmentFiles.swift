@@ -152,7 +152,8 @@ public struct EnrollmentFiles: Sendable {
 
   func markHardwareKeyAttempt() throws(EnrollmentFileError) { try write(Data(), Self.hardwareAttemptName) }
 
-  /// The reply key, created on first use and the same key after a restart.
+  /// The reply key, created on first use and the same key after a restart. Only a file that is not a reply key, by
+  /// its tag or length, is malformed; one this process cannot read or write is a storage failure.
   func replyKey() throws(EnrollmentFileError) -> PrekeyPrivateKey {
     let path = path(Self.replyKeyName)
     do {
@@ -166,7 +167,14 @@ public struct EnrollmentFiles: Sendable {
         }
       }
     } catch {
-      throw .malformed(path: path)
+      switch error {
+      case .malformed: throw .malformed(path: path)
+      case .insecurePermissions: throw .storage(.insecurePermissions(path: path))
+      case .wrongOwner: throw .storage(.wrongOwner(path: path))
+      case .notARegularFile: throw .storage(.notARegularFile(path: path))
+      case .alreadyExists: throw .storage(.io(path: path, errno: EEXIST))
+      case .io(let code): throw .storage(.io(path: path, errno: code))
+      }
     }
   }
 

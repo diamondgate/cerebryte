@@ -42,9 +42,11 @@ Any other refusal ends the enrollment. The worker removes every enrollment file,
 - `request_not_held`: the coordinator no longer holds the request, because it was denied, refused or has expired;
 - `enrollment_expired`, past the window above;
 - `hardware_key_unavailable`: this Mac has no Secure Enclave, or one that cannot make the key;
-- `enrollment_state_malformed`: an enrollment file that does not parse;
+- `enrollment_state_malformed`: an enrollment file that does not parse, or a reply key file that is not one by its tag or length;
 - `invalid_answer`: an answer the API does not define;
 - the response's refusal reasons ([enrollment.md](enrollment.md#adoption)), which also raise the alert `enrollment_response_refused` (`request_id`, `reason`).
+
+A file the worker cannot read or write, for its permissions, its owner or the file system, ends nothing: the worker stops, naming it, and keeps every file, so it resumes once started again. So does a Secure Enclave key it made but could not write, after which it may ask the Secure Enclave again. Once the node id is pinned the enrollment cannot end at all, so a damaged `enrollment-adopted.json` stops the worker too, and the file is kept for the operator.
 
 ### Hardware keys
 

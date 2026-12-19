@@ -104,7 +104,7 @@ struct WorkerEnrollment {
   /// Takes the next step from what the state directory holds.
   mutating func advance() async throws(WorkerStartupError) -> EnrollmentProgress {
     do throws(EnrollmentStop) {
-      if let adopted = try fileStep(files.adopted()) { return try finish(adopted) }
+      if let adopted = try adoptedEnrollment() { return try finish(adopted) }
       if let request = try fileStep(files.request()) { return try await pursue(request) }
       if let handoff = try fileStep(files.handoff()) { return try await prepare(handoff) }
     } catch {
@@ -211,6 +211,10 @@ struct WorkerEnrollment {
         try fileStep(files.markHardwareKeyAttempt())
         do {
           return try HardwareNodeKey.loadOrCreate(at: path)
+        } catch .hardwareKeyStorage(let error) {
+          // The Secure Enclave made the key and did not stop the process: a restart may ask it again.
+          try fileStep(files.remove(EnrollmentFiles.hardwareAttemptName))
+          throw .local(.identity(.hardwareKeyStorage(error)))
         } catch {
           throw .refused(reason: "hardware_key_unavailable")
         }
@@ -364,6 +368,24 @@ struct WorkerEnrollment {
 
   /// Writes what the checks passed, in order: the chain with the pinned id in one transaction, then the trust file,
   /// then removes the enrollment's files. Each write is skipped when a restart finds it done.
+  /// What was adopted, if kept. Once an id is pinned the enrollment cannot end, so a damaged file stops the worker.
+  private func adoptedEnrollment() throws(EnrollmentStop) -> AdoptedEnrollment? {
+    do {
+      return try files.adopted()
+    } catch {
+      if case .malformed = error, try !isPinned() { throw .refused(reason: "enrollment_state_malformed") }
+      throw .local(.enrollment(error))
+    }
+  }
+
+  private func isPinned() throws(EnrollmentStop) -> Bool {
+    do {
+      return try NodeIdentity.pinnedNode(in: database) != nil
+    } catch {
+      throw .local(.identity(error))
+    }
+  }
+
   private func finish(_ adopted: AdoptedEnrollment) throws(EnrollmentStop) -> EnrollmentProgress {
     let trust: FleetTrust
     do {
@@ -371,13 +393,7 @@ struct WorkerEnrollment {
     } catch {
       throw .local(.enrollment(.malformed(path: files.path(EnrollmentFiles.adoptedName))))
     }
-    let pinned: Bool
-    do {
-      pinned = try NodeIdentity.pinnedNode(in: database) != nil
-    } catch {
-      throw .local(.identity(error))
-    }
-    if !pinned {
+    if try !isPinned() {
       try store(adopted, under: trust)
       return .advanced
     }

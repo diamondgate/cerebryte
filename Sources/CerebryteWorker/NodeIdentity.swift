@@ -78,6 +78,8 @@ public enum NodeIdentityError: Error, Equatable, Sendable {
   case keyFile(SigningKeyFileError)
   /// The node key file made in the Secure Enclave could not be used: the detail says why.
   case hardwareKeyFile(String)
+  /// The Secure Enclave made a node key, and its file could not be written or read back.
+  case hardwareKeyStorage(StorageError)
   case storage(String)
 }
 
@@ -120,6 +122,7 @@ enum HardwareNodeKey {
           return try SecureEnclaveKeyFile.load(at: path)
         }
       } catch {
+        if case .storage(let storage) = error { throw .hardwareKeyStorage(storage) }
         throw .hardwareKeyFile("\(error)")
       }
     #else

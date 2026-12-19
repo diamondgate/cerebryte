@@ -458,8 +458,9 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   try expectNothingWritten(enrolling, reason: "hardware_key_unavailable")
 }
 
-/// A refusal never removes the key of an id already pinned.
-@Test(.timeLimit(.minutes(1))) func aDamagedAdoptionKeepsThePinnedKey() async throws {
+/// Once an id is pinned the enrollment cannot end: a damaged adoption stops the worker, naming the file, and keeps
+/// it and the key for the operator.
+@Test(.timeLimit(.minutes(1))) func aDamagedAdoptionOfAPinnedIdStopsTheWorker() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
@@ -467,12 +468,77 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   try enrolling.approve()
   for _ in 0..<10 where try enrolling.pinned == nil { _ = try await enrollment.advance() }
   try enrolling.files.remove(EnrollmentFiles.adoptedName)
-  try OwnerOnlyPath.writeNew(enrolling.directory.file(EnrollmentFiles.adoptedName), contents: Data("{".utf8))
+  let adopted = enrolling.directory.file(EnrollmentFiles.adoptedName)
+  try OwnerOnlyPath.writeNew(adopted, contents: Data("{".utf8))
+  let kept = try enrolling.names
+  #expect(kept.isSuperset(of: [NodeKeyFile.name, EnrollmentFiles.adoptedName]))
   var restarted = enrolling.enrollment()
-  try await enrolling.settle(&restarted)
-  #expect(try enrolling.names == [NodeKeyFile.name])
+  await #expect(throws: WorkerStartupError.enrollment(.malformed(path: adopted))) {
+    try await restarted.advance()
+  }
+  #expect(try enrolling.names == kept)
   #expect(try enrolling.pinned?.nodeID == "mac-10")
+  #expect(enrolling.log.entries("enrollment_failed").isEmpty)
 }
+
+/// A reply key the worker cannot read, for its permissions or the file system, stops the worker and keeps every
+/// file, even after approval: only a reply key that is not one, by its tag or length, ends the enrollment.
+@Test(.timeLimit(.minutes(1))) func aReplyKeyThatCannotBeReadStopsTheWorkerAndKeepsTheEnrollment()
+  async throws
+{
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  let replyKey = enrolling.directory.file(EnrollmentFiles.replyKeyName)
+  let kept = try enrolling.names
+  for (mode, refusal) in [
+    (mode_t(0o000), StorageError.io(path: replyKey, errno: EACCES)),
+    (0o640, .insecurePermissions(path: replyKey)),
+  ] {
+    #expect(chmod(replyKey, mode) == 0)
+    var restarted = enrolling.enrollment()
+    await #expect(throws: WorkerStartupError.enrollment(.storage(refusal))) { try await restarted.advance() }
+    #expect(try enrolling.names == kept)
+  }
+  #expect(chmod(replyKey, 0o600) == 0)
+  var restarted = enrolling.enrollment()
+  #expect(try await enrolling.settle(&restarted) == .enrolled)
+  #expect(enrolling.log.entries("enrollment_failed").isEmpty)
+
+  let damaged = try Enrolling()
+  try damaged.handOff()
+  var other = damaged.enrollment()
+  try await damaged.settle(&other)
+  let otherKey = damaged.directory.file(EnrollmentFiles.replyKeyName)
+  try damaged.files.remove(EnrollmentFiles.replyKeyName)
+  try OwnerOnlyPath.writeNew(otherKey, contents: Data("not a reply key".utf8))
+  try damaged.approve()
+  try await damaged.settle(&other)
+  try expectNothingWritten(damaged, reason: "enrollment_state_malformed")
+}
+
+/// A Secure Enclave key whose file cannot be written is a storage failure of this host, not a Secure Enclave
+/// without the key: it is told apart, so the worker stops rather than ending the enrollment.
+@Test(
+  .timeLimit(.minutes(1)),
+  .enabled(if: hardwareTestsEnabled, "needs CEREBRYTE_HARDWARE_TESTS=1 and a Secure Enclave"))
+func aHardwareKeyFileThatCannotBeWrittenIsAStorageFailure() throws {
+  let directory = try TemporaryDirectory()
+  do {
+    _ = try HardwareNodeKey.loadOrCreate(at: directory.file("missing/\(HardwareNodeKey.name)"))
+    Issue.record("a key file was written into a missing directory")
+  } catch {
+    guard case .hardwareKeyStorage(.io(_, errno: ENOENT)) = error else {
+      Issue.record("expected a storage failure, got \(error)")
+      return
+    }
+  }
+}
+
+private let hardwareTestsEnabled =
+  ProcessInfo.processInfo.environment["CEREBRYTE_HARDWARE_TESTS"] == "1" && HardwareNodeKey.isAvailable
 
 // MARK: The handoff
 
