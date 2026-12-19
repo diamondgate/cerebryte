@@ -29,7 +29,7 @@ The worker takes these steps. Each writes its result before the next begins, so 
 | Send | `POST /enrollment/requests` until the coordinator holds it, then logs `enrollment_fingerprint_ready` (`request_id`) | `enrollment-sent.json` |
 | Wait | `GET /enrollment/requests/{requestId}/response` every 2 s | |
 | Adopt | Opens the response with the reply key ([enrollment.md](enrollment.md#response)). It reads the rosters it lacks with directory requests signed by the new key; the coordinator answers the first, under no roster yet, as `stale_epoch` with the chain attached. It verifies the whole chain from the response's trust in memory and checks that the newest roster lists the node under exactly its keys, kind and protection ([enrollment.md](enrollment.md#adoption)) | `enrollment-adopted.json` |
-| Finish | In one transaction: stores the chain, pins the node id with its key, and records the event `enrollment_completed`. Then it writes `fleet-trust.json`, removes the enrollment files, and logs `roster_adopted` (`source` `enrollment`) for each roster and `enrollment_completed` (`node_id`, `request_id`, `roster_version`). The worker then starts as usual | `worker.sqlite`, `fleet-trust.json` |
+| Finish | Checks that the node key is the one the newest roster lists for the node. In one transaction: stores the chain, pins the node id with its key, and records the event `enrollment_completed`. It then logs `roster_adopted` (`source` `enrollment`) for each roster and `enrollment_completed` (`node_id`, `request_id`, `roster_version`), writes `fleet-trust.json`, and removes the enrollment files. The worker then starts as usual | `worker.sqlite`, `fleet-trust.json` |
 
 The first heartbeat brings the roster's checkpoint, so a worker that has just enrolled may raise `roster_stale` with no age once at start.
 
@@ -43,6 +43,7 @@ Any other refusal ends the enrollment. The worker removes every enrollment file,
 - `enrollment_expired`, past the window above;
 - `adoption_too_large`: the rosters to adopt are larger than `enrollment-adopted.json` may be, 256 MiB, about 192 rosters at their largest;
 - `hardware_key_unavailable`: this Mac has no Secure Enclave, or one that cannot make the key;
+- `key_storage_conflict`: a software key was asked for, and a Secure Enclave key file is in the directory;
 - `enrollment_state_malformed`: an enrollment file that does not parse, or a reply key file that is not one by its tag or length;
 - `invalid_answer`: an answer the API does not define;
 - the response's refusal reasons ([enrollment.md](enrollment.md#adoption)), which also raise the alert `enrollment_response_refused` (`request_id`, `reason`).

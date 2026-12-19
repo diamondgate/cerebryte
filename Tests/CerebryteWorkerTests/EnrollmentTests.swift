@@ -530,6 +530,38 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   #expect(enrolling.log.entries("enrollment_completed").count == 1)
 }
 
+/// The id is pinned only with the key the roster lists for it: a node key file replaced since the request was made
+/// stops the worker before anything is stored.
+@Test(.timeLimit(.minutes(1))) func aNodeKeyReplacedSinceTheRequestIsNotPinned() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  let keyFile = NodeKeyFile.path(in: enrolling.directory.path)
+  try enrolling.files.remove(NodeKeyFile.name)
+  _ = try NodeKeyFile.create(at: keyFile)
+  await #expect(
+    throws: WorkerStartupError.adoption("the node key is not the key the roster lists for mac-10")
+  ) {
+    try await enrolling.settle(&enrollment)
+  }
+  #expect(try enrolling.pinned == nil)
+  #expect(try !enrolling.names.contains(FleetTrustFile.name))
+}
+
+/// A software key is never made beside a Secure Enclave key file, which the worker would take as its key once
+/// enrolled: the enrollment ends.
+@Test(.timeLimit(.minutes(1))) func aSoftwareKeyIsNotMadeBesideAHardwareKeyFile() async throws {
+  let enrolling = try Enrolling()
+  try OwnerOnlyPath.writeNew(enrolling.directory.file(HardwareNodeKey.name), contents: Data("blobs".utf8))
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try expectNothingWritten(enrolling, reason: "key_storage_conflict")
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
+}
+
 /// A Secure Enclave that stopped the process while making the key is not asked again.
 @Test(.timeLimit(.minutes(1))) func aHardwareKeyAttemptThatStoppedTheWorkerIsNotRepeated() async throws {
   let enrolling = try Enrolling()

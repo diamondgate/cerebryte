@@ -198,6 +198,10 @@ struct WorkerEnrollment {
   private func nodeKey(_ storage: KeyStorage) throws(EnrollmentStop) -> any CompositeSigningKey {
     switch storage {
     case .software:
+      // Once enrolled the worker takes a Secure Enclave key file as its key, whatever else is there.
+      guard try !fileStep(files.exists(HardwareNodeKey.name)) else {
+        throw .refused(reason: "key_storage_conflict")
+      }
       do {
         do {
           return try NodeKeyFile.create(at: NodeKeyFile.path(in: stateDirectory))
@@ -375,8 +379,6 @@ struct WorkerEnrollment {
 
   // MARK: Adopting
 
-  /// Writes what the checks passed, in order: the chain with the pinned id in one transaction, then the trust file,
-  /// then removes the enrollment's files. Each write is skipped when a restart finds it done.
   /// What was adopted, if kept. Once an id is pinned the enrollment cannot end, so a damaged file stops the worker.
   private func adoptedEnrollment() throws(EnrollmentStop) -> AdoptedEnrollment? {
     do {
@@ -395,6 +397,8 @@ struct WorkerEnrollment {
     }
   }
 
+  /// Writes what the checks passed, in order: the chain with the pinned id in one transaction, then the trust file,
+  /// then removes the enrollment's files. Each write is skipped when a restart finds it done.
   private func finish(_ adopted: AdoptedEnrollment) throws(EnrollmentStop) -> EnrollmentProgress {
     let trust: FleetTrust
     do {
@@ -449,6 +453,10 @@ struct WorkerEnrollment {
     } catch {
       throw .local(.adoption("\(error)"))
     }
+    guard
+      head?.entry(for: .rosterKey(adopted.nodeID))?.identityKey?.rawRepresentation
+        == key.publicKey.rawRepresentation
+    else { throw .local(.adoption("the node key is not the key the roster lists for \(adopted.nodeID)")) }
     let rosters: [VerifiedRoster]
     do {
       rosters = try database.withConnection { connection in
