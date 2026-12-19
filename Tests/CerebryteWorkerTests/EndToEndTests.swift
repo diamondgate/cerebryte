@@ -705,8 +705,8 @@ private func listening(on port: Int) throws -> Int32 {
 
 /// The operator's side of an enrollment, as the authority does it over HTTP: waits for the device's request, takes it
 /// in, compares the words the device shows, and publishes the roster that adds the node, its checkpoint and the
-/// response. Meanwhile it moves the worker's clock on, so the worker polls, until `enrolled` is set. Answers the new
-/// roster.
+/// response. Meanwhile, each time the worker sleeps, it moves the worker's clock on by one poll, so the worker takes
+/// one step, until `enrolled` is set. Answers the new roster.
 private func approveEnrollment(
   _ authority: EnrollmentAuthority, chain: [VerifiedRoster], base: URL, workerDirectory: String,
   workerClock: ManualSleepClock, enrolled: Flag
@@ -714,21 +714,31 @@ private func approveEnrollment(
   struct Pending: Decodable {
     let requests: [Data]
   }
+  func stepping(until condition: () async throws -> Bool) async throws {
+    try await eventually {
+      if try await condition() { return true }
+      if workerClock.sleeperCount > 0 { workerClock.advance(by: WorkerEnrollment.pollInterval) }
+      return false
+    }
+  }
   var envelopes: [Data] = []
-  try await eventually {
+  try await stepping {
     let request = try authority.pendingRequest(current: chain[chain.count - 1])
     let (status, body) = try await httpExchange(base, "POST", "/enrollment/requests/pending", request)
     #expect(status == 200)
     envelopes = try JSONDecoder().decode(Pending.self, from: body).requests
-    if !envelopes.isEmpty { return true }
-    workerClock.advance(by: .seconds(3))
-    try await Task.sleep(for: .milliseconds(10))
-    return false
+    return !envelopes.isEmpty
   }
   let pending = try authority.receive(try #require(envelopes.first), chain: chain)
-  // The words the device shows, as `cerebryte-worker enroll` prints them.
-  let shown = await EnrollmentFiles(stateDirectory: workerDirectory).awaitRequest(
-    within: .seconds(10), polling: .milliseconds(10), clock: ContinuousClock())
+  // The words the device shows, as `cerebryte-worker enroll` prints them, once the worker has noted that the
+  // coordinator holds the request. Each look is made at once, never waiting on a clock.
+  var shown: HandoffOutcome?
+  try await stepping {
+    shown = await EnrollmentFiles(stateDirectory: workerDirectory).awaitRequest(
+      within: .zero, polling: .zero, clock: ManualSleepClock())
+    if case .sent = shown { return true }
+    return false
+  }
   guard case .sent(let requestID, let fingerprint) = shown else { throw NoWordsShown() }
   #expect(requestID == pending.requestID)
   #expect(pending.fingerprint.words == Array(fingerprint.words.prefix(6)))
@@ -741,11 +751,7 @@ private func approveEnrollment(
   #expect(
     try await httpExchange(base, "PUT", "/enrollment/requests/\(id)/response", approval.response).status
       == 200)
-  try await eventually {
-    workerClock.advance(by: .seconds(3))
-    try await Task.sleep(for: .milliseconds(10))
-    return enrolled.isSet
-  }
+  try await stepping { enrolled.isSet }
   return approval.roster
 }
 
