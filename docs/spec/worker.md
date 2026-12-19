@@ -1,6 +1,6 @@
 # Worker
 
-Status: implemented. The checks on this page are in `CerebryteJobs` (`WorkerVerifier`), tested on macOS and Linux. The worker agent that runs them, `cerebryte-worker` (`CerebryteWorker`), is macOS only and runs one task, the built-in `cerebryte.diagnostic` ([job-spec.md](job-spec.md#payload)); containers, macOS VMs and leases are later work. How to run one is in [Getting started](../getting-started.md#run-a-worker); its state directory, logs, alerts and settings are in [Operations](../operations.md#worker-state).
+Status: implemented. The checks on this page are in `CerebryteJobs` (`WorkerVerifier`), tested on macOS and Linux. The worker agent that runs them, `cerebryte-worker` (`CerebryteWorker`), is macOS only and runs one task, the built-in `cerebryte.diagnostic` ([job-spec.md](job-spec.md#payload)); containers, macOS VMs and leases are later work. A worker joins its fleet by enrollment alone ([Enrollment](#enrollment)). How to run one is in [Getting started](../getting-started.md#run-a-worker); its state directory, logs, alerts and settings are in [Operations](../operations.md#worker-state).
 
 The coordinator holds no authority ([architecture.md](../architecture.md)). It passes job specs and cancels on to the worker as the exact signed bytes it received. The worker that acts on them verifies those bytes itself, against its own verified roster, before it runs anything or stops anything. Nothing the coordinator says is taken on trust: a hostile or mistaken coordinator can offer the worker anything, and the checks below decide.
 
@@ -11,6 +11,53 @@ A worker checks against:
 - its clock, in whole seconds;
 - its replay store ([signed-object.md](signed-object.md#identity-replay-and-hashing));
 - for a job spec, its own record of the job: the highest attempt of it this worker recorded, and whether an earlier attempt of it began executing here, or has not ended and still may.
+
+## Enrollment
+
+A worker joins a fleet only by enrollment ([enrollment.md](enrollment.md)): the authority issues a single-use token, the worker sends a request through the coordinator, and once the operator has compared the words on both sides the authority answers with the roster that lists the node. `cerebryte-worker run` on a state directory with neither a pinned node id nor `fleet-trust.json` enrolls before it starts. A directory holding only one of the two never enrolls: it is refused at start, with `identity` (`not_enrolled`) or `trust`.
+
+Until it has a bundle, the worker logs `awaiting_enrollment` once and looks for one every 2 s. `cerebryte-worker enroll` hands it over: it writes the bundle, the node id the token grants, how the key is held and how the request was confirmed into `enrollment-bundle.json` (mode 0600), refusing a directory that is enrolled or already enrolling. It then waits, by default up to 120 s (`--wait-seconds`), until the coordinator holds the request, and prints the fingerprint's 12 words in four groups. It computes them from the request the worker kept, which holds public keys only; no word is written or logged anywhere. The operator compares the first six with the authority's and types the last six there.
+
+Two choices are explicit and recorded in the request, never inferred from the environment. The node key is made in this Mac's Secure Enclave unless `--software-key` is given. The confirmation is `remote` unless `--confirmed-at-console` is given. Either a software key or a remote confirmation puts the request under the ceiling ([enrollment.md](enrollment.md#ceiling)).
+
+The worker takes these steps. Each writes its result before the next begins, so a restart resumes at the newest result:
+
+| Step | What the worker does | What it keeps |
+|---|---|---|
+| Take up | Logs `enrollment_started` (`node_id`, `key_storage`, `confirmation`). Reads the authority's key and newest prekey (`GET /enrollment/authority`) and checks both against the bundle ([enrollment.md](enrollment.md#authority-key)). While the authority has published none, or the coordinator fails, it waits | `enrollment-taken-up.json`: when, the first time |
+| Prepare | Makes the node key and a reply key, then signs the request and seals it to the authority | `node-key` or `node-hardware-key`, `enrollment-reply-key`, `enrollment-request.json`; the bundle is removed |
+| Send | `POST /enrollment/requests` until the coordinator holds it, then logs `enrollment_fingerprint_ready` (`request_id`) | `enrollment-sent.json` |
+| Wait | `GET /enrollment/requests/{requestId}/response` every 2 s | |
+| Adopt | Opens the response with the reply key ([enrollment.md](enrollment.md#response)). It reads the rosters it lacks with directory requests signed by the new key; the coordinator answers the first, under no roster yet, as `stale_epoch` with the chain attached. It verifies the whole chain from the response's trust in memory and checks that the newest roster lists the node under exactly its keys, kind and protection ([enrollment.md](enrollment.md#adoption)) | `enrollment-adopted.json` |
+| Finish | Checks that the node key is the one the newest roster lists for the node. In one transaction: stores the chain, pins the node id with its key, and records the event `enrollment_completed`. It then logs `roster_adopted` (`source` `enrollment`) for each roster and `enrollment_completed` (`node_id`, `request_id`, `roster_version`), writes `fleet-trust.json`, and removes the enrollment files. The worker then starts as usual | `worker.sqlite`, `fleet-trust.json` |
+
+The first heartbeat brings the roster's checkpoint, so a worker that has just enrolled may raise `roster_stale` with no age once at start.
+
+A restart at any step uses the same keys again. A request sent again is the same bytes, which the coordinator answers as before. An adoption kept but not finished is finished at the next start, before anything else. The worker gives up 840 s, the token's 600 s and twice the 120 s clock tolerance, after it first took up the bundle, across restarts, while it has not made the request or the coordinator has not taken it. Once the request is sent, it gives up 840 s after that when the coordinator answers that no response has come. While the coordinator cannot be reached it keeps waiting, however long, since a response the authority stored meanwhile would still be there; once the coordinator answers, the request it no longer holds ends the enrollment as `request_not_held`.
+
+Any other refusal ends the enrollment. The worker removes every enrollment file, and the node key unless a node id is pinned, and logs `enrollment_failed` at error with `reason` and `request_id` (or `none`). The directory is then as before, waiting for a new bundle. The reasons are:
+
+- the bundle's own, such as `invalid_bundle`, and the authority checks', such as `authority_key_mismatch` for a bundle whose key hash names another key;
+- the coordinator's refusals, such as `token_not_open` for a token never announced, or `token_used`;
+- `request_not_held`: the coordinator no longer holds the request, because it was denied, refused or has expired;
+- `enrollment_expired`, past the window above;
+- `adoption_too_large`: the rosters to adopt are larger than `enrollment-adopted.json` may be, 256 MiB, about 192 rosters at their largest;
+- `hardware_key_unavailable`: this Mac has no Secure Enclave, or one that cannot make the key;
+- `key_storage_conflict`: a software key was asked for, and a Secure Enclave key file is in the directory;
+- `enrollment_state_malformed`: an enrollment file that does not parse, or a reply key file that is not one by its tag or length;
+- `invalid_answer`: an answer the API does not define;
+- the response's refusal reasons ([enrollment.md](enrollment.md#adoption)), which also raise the alert `enrollment_response_refused` (`request_id`, `reason`).
+
+A file the worker cannot read or write, for its permissions, its owner or the file system, ends nothing: the worker stops, naming it, and keeps every file, so it resumes once started again. So does a Secure Enclave key it made but could not write, after which it may ask the Secure Enclave again. Once the node id is pinned the enrollment cannot end at all, so a damaged `enrollment-adopted.json` stops the worker too, and the file is kept for the operator.
+
+### Hardware keys
+
+A node key in the Secure Enclave is two private keys, ML-DSA-65 and P-256, that never leave it. `node-hardware-key` (mode 0600) holds blobs that only this Mac's Secure Enclave can use, and the public key. The roster records both halves as `hardware`. A key works only for the kind of process that created it, so the worker service creates its own while it enrolls, and `enroll` never does. No access condition is set, so signing needs no one present, once the Mac has been unlocked after boot.
+
+The Secure Enclave framework has two behaviors that shape this code:
+
+- Given a damaged key blob, it stops the process rather than reporting an error. So the worker checks the whole file before any blob reaches it: the type tag, the lengths, a SHA-256 digest of the contents, and that the key it gets back has the public key recorded with it.
+- Asked for an ML-DSA key on a Secure Enclave that has none, it may stop the process. So the worker writes `enrollment-hardware-key-attempt` before asking. A start that finds that marker without a key does not ask again, and ends the enrollment as `hardware_key_unavailable`. Enroll again with `--software-key`.
 
 ## Verifying a job spec
 

@@ -43,12 +43,31 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "Port to listen on.")
   var port = CoordinatorServer.defaultPort
 
+  @Option(
+    help: """
+      Raise enrollment_without_token, and log enrollment_request_refused for each reason, at most once \
+      within this long.
+      """)
+  var enrollmentAlertWindowSeconds = JobQueue.defaultEnrollmentLogWindow
+
+  func validate() throws {
+    let allowed = JobQueue.enrollmentLogWindowRange
+    let seconds = enrollmentAlertWindowSeconds
+    guard allowed.contains(seconds) else {
+      throw ValidationError(
+        """
+        enrollment_alert_window_seconds is \(seconds); it must be from \(allowed.lowerBound) to \
+        \(allowed.upperBound)
+        """)
+    }
+  }
+
   func run() async throws {
     // fleet-trust.json in the state directory is required; the stored roster chain is re-verified from
     // version 1, and a chain that fails stops the start.
     let queue = try await CoordinatorServer.openQueue(
       stateDirectory: state.stateDir, clock: SystemWallClock(), sleeper: ContinuousClock(),
-      alerts: CoordinatorServer.alertLogger())
+      alerts: CoordinatorServer.alertLogger(), enrollmentLogWindow: enrollmentAlertWindowSeconds)
     try await CoordinatorServer.makeApplication(
       queue: queue, configuration: .init(host: host, port: port)
     ).runService()

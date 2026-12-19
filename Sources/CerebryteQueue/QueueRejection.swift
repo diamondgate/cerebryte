@@ -1,3 +1,4 @@
+import CerebryteEnrollment
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
@@ -70,6 +71,17 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case prekey(PrekeyRejection)
   /// A job spec's payload is not a sealed box whose header the coordinator can read; the reason is the box's.
   case sealedPayload(PayloadSealRejection)
+  /// An object only the enrollment authority signs is not signed by one identity key alone, of a vault node of the
+  /// current roster or, under development trust, the development key.
+  case signersNotAuthorized
+  /// A published `enrollment-prekey` fails a check a device applies; the device's reason is used as is.
+  case enrollmentPrekey(AuthorityRejection)
+  /// An enrollment envelope does not parse; the request reason is used as is.
+  case enrollmentRequest(EnrollmentRequestRejection)
+  /// No request slot is open for the enrollment envelope's token id: never announced, or expired.
+  case tokenNotOpen
+  /// The token's slot already took another request.
+  case tokenUsed
 
   public var reason: String {
     switch self {
@@ -106,6 +118,11 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .checkpoint(let rejection): rejection.reason
     case .prekey(let rejection): rejection.reason
     case .sealedPayload(let rejection): rejection.reason
+    case .signersNotAuthorized: "signers_not_authorized"
+    case .enrollmentPrekey(let rejection): rejection.reason
+    case .enrollmentRequest(let rejection): rejection.reason
+    case .tokenNotOpen: "token_not_open"
+    case .tokenUsed: "token_used"
     }
   }
 

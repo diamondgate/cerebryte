@@ -140,6 +140,10 @@ public enum QueueAlert: Equatable, Sendable {
   /// A sealing check failed, after the work it follows, which went on. Tried again at the next sweep, and raised
   /// once until it next succeeds; `reason` is the queue's.
   case sealingCheckFailed(check: SealingCheck, reason: String)
+  /// An enrollment request named a token id no slot is open for: never announced, or expired. Someone holds an
+  /// expired or unannounced bundle, or is guessing. Raised at most once per window, for the token id of the request
+  /// that raised it, lowercase; `suppressed` counts those not raised since the last.
+  case enrollmentWithoutToken(tokenID: String, suppressed: Int)
 }
 
 /// The coordinator's current roster and how current it is.

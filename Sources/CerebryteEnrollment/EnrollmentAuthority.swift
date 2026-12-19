@@ -45,9 +45,6 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
   /// The chain does not run from the first roster, each roster naming the one before by its content hash, or, when
   /// approving, does not hold the roster the token was issued under.
   case chainNotHeld
-  /// The chain is too long for the response to be sent: its rosters, with the head's size again for the roster
-  /// approval adds and ``EnrollmentAuthority/responseAllowance``, total more than half the response bound.
-  case chainTooLong
   /// The next roster failed the checks every node applies.
   case roster(RosterRejection)
   case signingFailed
@@ -77,7 +74,6 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
     case .staleGrant: "stale_grant"
     case .idReused: "id_reused"
     case .chainNotHeld: "chain_not_held"
-    case .chainTooLong: "chain_too_long"
     case .roster(let rejection): rejection.reason
     case .signingFailed: "signing_failed"
     case .sealingFailed: "sealing_failed"
@@ -140,8 +136,6 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   static let checkpointLifetime: Int64 = 300
   /// Wrong words a request may be given, the last of them refusing it.
   public static let fingerprintAttempts = 3
-  /// Bytes allowed, when judging a chain's length, for the identity approval adds and the response's own fields.
-  public static let responseAllowance = 64 * 1024
 
   private struct HeldPrekey: Sendable {
     let key: PrekeyPrivateKey
@@ -257,11 +251,11 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   // MARK: Tokens
 
   /// Issues a token for `grant` and returns its bundle. `chain` is every roster from the first: the grant must fit
-  /// its head, use an id none of them held, and the chain be short enough that the response can be sent.
+  /// its head and use an id none of them held.
   public func issue(
     _ grant: EnrollmentGrant, addressHint: String, chain: [VerifiedRoster]
   ) throws(EnrollmentAuthorityError) -> EnrollmentBundle {
-    let head = try answerableHead(of: chain)
+    let head = try Self.head(of: chain)
     guard Self.fits(grant, head.document) else { throw .invalidGrant }
     guard !Self.anyRoster(of: chain, holds: grant.id) else { throw .idReused }
     let token = EnrollmentToken()
@@ -281,6 +275,28 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     return bundle
   }
 
+  /// Signs the `enrollment-token` that opens the request slot of an open token this authority issued, at the
+  /// coordinator, until the token expires. Only the token's public id is in it.
+  public func announce(_ tokenID: UUID, current: VerifiedRoster) throws(EnrollmentAuthorityError) -> Data {
+    let now = now
+    guard let token = ledger.tokens.first(where: { $0.id == tokenID }) else { throw .noOpenToken }
+    guard token.isOpen else { throw .tokenUsed }
+    // A slot opened at the token's last second would close before any request reached it.
+    guard now < token.expiresAt else { throw .tokenExpired }
+    return try sign(
+      .enrollmentToken, body: encode(EnrollmentTokenBody(tokenID: tokenID)), lifetime: token.expiresAt - now,
+      audience: EnrollmentRouting.audience, after: current
+    ).data
+  }
+
+  /// Signs an `enrollment-pending`, which asks the coordinator for the requests it holds.
+  public func pendingRequest(current: VerifiedRoster) throws(EnrollmentAuthorityError) -> Data {
+    try sign(
+      .enrollmentPending, body: encode(EnrollmentPendingBody()), lifetime: EnrollmentRouting.pendingLifetime,
+      audience: EnrollmentRouting.audience, after: current
+    ).data
+  }
+
   private static func fits(_ grant: EnrollmentGrant, _ roster: RosterDocument) -> Bool {
     let ids = Set(roster.identities.map(\.id))
     let roles = Set(roster.roles.map(\.name))
@@ -296,13 +312,12 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
 
   // MARK: Requests
 
-  /// Checks a request against its token, under `chain`, every roster from the first, which must still be short enough
-  /// that the response can be sent. Any refusal after the request proved it holds the token spends the token, as does
-  /// acceptance.
+  /// Checks a request against its token, under `chain`, every roster from the first. Any refusal after the request
+  /// proved it holds the token spends the token, as does acceptance.
   public func receive(
     _ encoded: Data, chain: [VerifiedRoster]
   ) throws(EnrollmentAuthorityError) -> PendingApproval {
-    let current = try answerableHead(of: chain)
+    let current = try Self.head(of: chain)
     let envelope: EnrollmentEnvelope
     do {
       envelope = try EnrollmentEnvelope(parsing: encoded)
@@ -365,6 +380,26 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       authorityKey: signer.identityKey.publicKey, consolePresenceKey: signer.console?.presenceKey.publicKey)
   }
 
+  /// The requests received and still pending, oldest first, each as ``receive(_:chain:)`` answered it: what an
+  /// operator approves or denies, in a later run that restored the ledger. A request whose token was swept is gone.
+  public var pendingApprovals: [PendingApproval] {
+    state.withLock { state in
+      state.ledger.requests.filter { $0.state == .pending }.compactMap { request in
+        guard let token = state.ledger.tokens.first(where: { $0.id == request.tokenID }) else { return nil }
+        return PendingApproval(
+          requestID: request.id, grant: token.grant, claim: request.claim, replacement: request.replacement,
+          fingerprint: fingerprint(of: request.claim).shownByAuthority,
+          ceilingApplies: EnrollmentCeiling.applies(to: request.claim))
+      }
+    }
+  }
+
+  /// Whether the ledger holds request `requestID`, in any state. A router offers a request until its response is
+  /// stored or its slot closes, so a later run sees it again; taking it in again would answer `token_used`.
+  public func holds(_ requestID: UUID) -> Bool {
+    state.withLock { state in state.ledger.requests.contains { $0.id == requestID } }
+  }
+
   /// Refuses a pending request. Nothing is sent: the device gives up when its token expires.
   public func deny(_ requestID: UUID) throws(EnrollmentAuthorityError) {
     try state.withLock { state throws(EnrollmentAuthorityError) in
@@ -420,7 +455,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       let checkpoint = try sign(
         .rosterCheckpoint, body: encode(CheckpointBody(rosterHash: roster.contentHash)),
         lifetime: Self.checkpointLifetime, audience: RosterVerifier.audience, after: roster)
-      let response = try respond(to: claim, chain: chain.map(\.encoded) + [roster.encoded], after: roster)
+      let response = try respond(to: claim, roster: roster, checkpoint: checkpoint.data)
       state.ledger.requests[index].state = .approved
       return EnrollmentApproval(roster: roster, checkpoint: checkpoint.data, response: response)
     }
@@ -432,16 +467,6 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     guard let head = chain.last, chain.first?.document.previousHash == nil,
       zip(chain, chain.dropFirst()).allSatisfy({ $1.document.previousHash == $0.contentHash })
     else { throw .chainNotHeld }
-    return head
-  }
-
-  /// ``head(of:)`` of a chain short enough that the response can be sent. The response carries each roster
-  /// base64-encoded twice, about 1.8 times its size, so the chain, with the head's size again for the roster
-  /// approval adds and ``responseAllowance``, may total half the response bound.
-  private func answerableHead(of chain: [VerifiedRoster]) throws(EnrollmentAuthorityError) -> VerifiedRoster {
-    let head = try Self.head(of: chain)
-    let count = chain.reduce(head.encoded.count + Self.responseAllowance) { $0 + $1.encoded.count }
-    guard count <= maximumResponseCount / 2 else { throw .chainTooLong }
     return head
   }
 
@@ -476,15 +501,19 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     }
   }
 
+  /// The response: the trust, the id, and the roster that adds the identity with its checkpoint, which the device
+  /// catches up to. Its size does not grow with the fleet's history.
   private func respond(
-    to claim: EnrollmentClaim, chain: [Data], after roster: VerifiedRoster
+    to claim: EnrollmentClaim, roster: VerifiedRoster, checkpoint: Data
   ) throws(EnrollmentAuthorityError) -> Data {
     guard let reply = claim.replyRecipient else { throw .sealingFailed }
     let uniqueID = SignedObjectHeader.newUniqueID()
     let sealed: Data
     do {
       sealed = try SealedBox.seal(
-        encode(EnrollmentResponsePlaintext(trust: responseTrust, id: claim.id, rosters: chain)),
+        encode(
+          EnrollmentResponsePlaintext(
+            trust: responseTrust, id: claim.id, roster: roster.encoded, checkpoint: checkpoint)),
         to: [reply],
         binding: EnrollmentResponse.binding(
           fleetID: trust.fleetID, signer: signer.reference, uniqueID: uniqueID))

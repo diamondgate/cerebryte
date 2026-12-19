@@ -22,11 +22,24 @@ private func stateDirectory(
   return directory
 }
 
-private func open(_ directory: TemporaryDirectory, _ fleet: Fleet) async throws(CoordinatorStartupError)
-  -> JobQueue
-{
+private func open(
+  _ directory: TemporaryDirectory, _ fleet: Fleet,
+  enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow
+) async throws(CoordinatorStartupError) -> JobQueue {
   try await CoordinatorServer.openQueue(
-    stateDirectory: directory.path, clock: fleet.clock, sleeper: ManualSleepClock(), alerts: { _ in })
+    stateDirectory: directory.path, clock: fleet.clock, sleeper: ManualSleepClock(), alerts: { _ in },
+    enrollmentLogWindow: enrollmentLogWindow)
+}
+
+@Test(.timeLimit(.minutes(1))) func theEnrollmentLogWindowReachesTheQueue() async throws {
+  let fleet = try Fleet()
+  let directory = try stateDirectory(fleet, storing: [fleet.roster])
+  let queue = try await open(directory, fleet, enrollmentLogWindow: 120)
+  #expect(queue.enrollmentRefusalToLog("malformed") == 0)
+  #expect(queue.enrollmentRefusalToLog("malformed") == nil)
+  // Well within the default window, so only the window opened with lets the next one through.
+  fleet.clock.advance(by: 120)
+  #expect(queue.enrollmentRefusalToLog("malformed") == 1)
 }
 
 @Test(.timeLimit(.minutes(1))) func theCoordinatorStartsOnItsStoredChainsHead() async throws {

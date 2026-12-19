@@ -3,7 +3,7 @@ import CerebryteProtocol
 import CerebryteStorage
 import Foundation
 
-/// **Insecure, development only.** Worker nodes in a development fleet, and a development submitter whose key
+/// **Insecure, development only.** The built-in roles of a development fleet, and a development submitter whose key
 /// lives in the fleet directory to sign diagnostic jobs and their cancels by hand.
 extension DevelopmentFleet {
   static let submitterID = "operator-1"
@@ -12,78 +12,6 @@ extension DevelopmentFleet {
     tag: Data("cerebryte-development-submitter-key-v1\n".utf8))
   static let jobLifetime: Int64 = 3600
   static let cancelLifetime: Int64 = 300
-
-  /// What `fleet add-node` wrote, by path; `submitterKey` only when this run created it.
-  struct AddedNode: Equatable {
-    let document: String
-    let submitterKey: String?
-    let trust: String
-  }
-
-  /// Writes the next roster document after the newest signed roster in `fleetDirectory`, adding `nodeID` with
-  /// `publicKey` as a node bound to the built-in worker role, with `labels` and `caps`; adds the development
-  /// submitter, bound to the built-in submit role for diagnostic jobs only, if the roster does not list it yet,
-  /// creating its key; and writes the fleet's trust file into the worker's state directory. Refuses, before
-  /// writing anything, if any of those files exists, either directory is not owner-only, or the roster already
-  /// lists the id or the key; takes back what it wrote if a later step fails.
-  static func addNode(
-    fleetDirectory: String, nodeID: String, publicKey: Data, labels: [String], caps: CapacityCaps,
-    workerStateDirectory: String
-  ) throws -> AddedNode {
-    try OwnerOnlyPath.checkDirectory(fleetDirectory)
-    try OwnerOnlyPath.checkDirectory(workerStateDirectory)
-    guard Token.isValid(nodeID) else { throw DevelopmentFleetError.invalidNodeID(nodeID) }
-    guard (try? CompositePublicKey(rawRepresentation: publicKey)) != nil else {
-      throw DevelopmentFleetError.invalidPublicKey
-    }
-    let developmentKey = try loadKey(fleetDirectory: fleetDirectory)
-    let latest = try latestRoster(in: fleetDirectory)
-    // The checks read `current`, never the `next` being built: Swift 6.3's mandatory optimizer crashes on
-    // closures that capture a local var which is mutated around them.
-    let current = latest.document
-    guard !current.identities.contains(where: { $0.id == nodeID }) else {
-      throw DevelopmentFleetError.identityExists(nodeID)
-    }
-    guard !current.identities.contains(where: { $0.identityKey.publicKey == publicKey }) else {
-      throw DevelopmentFleetError.keyListed
-    }
-    let document = "\(fleetDirectory)/roster-\(current.version + 1).json"
-    let submitterKey = "\(fleetDirectory)/\(submitterKeyFileName)"
-    let trust = FleetTrustFile.path(in: workerStateDirectory)
-    let submitter = current.identities.first { $0.id == submitterID }
-    for path in [document, trust] + (submitter == nil ? [submitterKey] : []) where try exists(path) {
-      throw DevelopmentFleetError.exists(path)
-    }
-    let roleNames = Set(current.roles.map(\.name))
-    var next = current
-    next.version += 1
-    next.previousHash = latest.contentHash
-    next.roles += Self.builtinRoles.filter { !roleNames.contains($0.name) }
-    next.identities.append(
-      RosterIdentity(
-        id: nodeID, kind: .node, owner: "operator", identityKey: softwareKey(publicKey), presenceKey: nil,
-        deviceClass: "mac", labels: labels, bindings: [RoleBinding(role: "worker", scope: nil, expires: nil)],
-        status: .active, expires: nil, capacityCaps: caps))
-    // Everything this run writes, taken back if a later step fails, so the run can simply be repeated.
-    var written: [String] = []
-    do {
-      if submitter == nil {
-        let key = try submitterKeyFile.create(at: submitterKey)
-        written.append(submitterKey)
-        next.identities.append(developmentSubmitter(key.publicKey))
-      }
-      try writeNew(try encoded(next), to: document)
-      written.append(document)
-      try FleetTrustFile.create(
-        FleetTrust(
-          fleetID: next.fleetID, rosters: .insecureDevelopment(developmentKey: developmentKey.publicKey)),
-        in: workerStateDirectory)
-    } catch {
-      for path in written.reversed() { unlink(path) }
-      throw error
-    }
-    return AddedNode(document: document, submitterKey: submitter == nil ? submitterKey : nil, trust: trust)
-  }
 
   /// A diagnostic job: it waits `runSeconds`, then reports `exitCode`.
   struct DiagnosticJob {
@@ -158,7 +86,7 @@ extension DevelopmentFleet {
   }
 
   /// The built-in roles a worker node and the development submitter are bound to, written out in full.
-  private static let builtinRoles: [RosterRole] = {
+  static let builtinRoles: [RosterRole] = {
     func grant(_ permission: String, _ scope: GrantScope = GrantScope()) -> Grant {
       Grant(permission: permission, scope: scope, condition: .none)
     }
@@ -178,7 +106,7 @@ extension DevelopmentFleet {
   }()
 
   /// The development submitter: an operator device that may submit, read and cancel its own diagnostic jobs.
-  private static func developmentSubmitter(_ key: CompositePublicKey) -> RosterIdentity {
+  static func developmentSubmitter(_ key: CompositePublicKey) -> RosterIdentity {
     RosterIdentity(
       id: submitterID, kind: .operatorDevice, owner: "operator",
       identityKey: softwareKey(key.rawRepresentation),

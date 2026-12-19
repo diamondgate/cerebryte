@@ -94,7 +94,7 @@ A production node accepts its first roster against an anchor it learns at enroll
 
 The first roster must be signed by exactly those keys (vault node identity signature, console presence signature), must list both identities with those keys, the vault node as a `node` and the console as a `console`, and must name the vault node in `vault_nodes`. Both must be active (`anchor_not_active`). After that, signers come only from the current roster.
 
-The 12-word enrollment fingerprint covers both the vault key and the console presence key. The console presence key reaches the node in the vault-signed enrollment prekey before approval, and the anchor in an enrollment response signed by the vault key. The node adopts the anchor only after the roster chain in that response verifies from it ([enrollment.md](enrollment.md#adoption)). Enrollment is implemented as a library that nothing calls yet.
+The 12-word enrollment fingerprint covers both the vault key and the console presence key. The console presence key reaches the node in the vault-signed enrollment prekey before approval, and the anchor in an enrollment response signed by the vault key. The node adopts the anchor only after it has caught up the roster chain from version 1 to the roster that response names, and the chain verifies from the anchor ([enrollment.md](enrollment.md#adoption)). Enrollment is implemented as a library that nothing calls yet.
 
 ### The fleet trust file
 
@@ -110,7 +110,7 @@ A node keeps its trust in `fleet-trust.json` in its state directory: the fleet i
 {"fleet_id": "<uuid>", "mode": "development", "development_key": "<base64 public key>"}
 ```
 
-Enrollment will write it, from an adopted response ([enrollment.md](enrollment.md#response)); until then `cerebryte-dev fleet init` writes a development one ([getting-started.md](../getting-started.md#run-the-coordinator)). A node never replaces it itself. The coordinator refuses to start without it.
+A worker's enrollment writes it, from the adopted response ([worker.md](worker.md#enrollment)). The coordinator's is written by whoever sets the fleet up: for a development fleet, `cerebryte-dev fleet init` ([getting-started.md](../getting-started.md#run-the-coordinator)). A node never replaces it itself. The coordinator refuses to start without it.
 
 ## Acceptance and catch-up
 

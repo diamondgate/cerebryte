@@ -1,4 +1,5 @@
 import CerebryteCoordinator
+import CerebryteEnrollment
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteTestSupport
@@ -12,7 +13,7 @@ import Testing
 @testable import CerebryteWorker
 
 /// The coordinator as `serve` runs it, from its state directory on a loopback port, and a worker as `run` starts
-/// it, from the state directory `init` set up, reaching the coordinator through the HTTP transport. Both share
+/// it, from a state directory as enrollment leaves it, reaching the coordinator through the HTTP transport. Both share
 /// the fleet's wall clock. The worker's heartbeat cadence, back-off and task runs go by a manual clock that
 /// ``until(_:)`` moves on, so a scenario takes as many heartbeats and claims as it needs; the coordinator waits
 /// for claims in real time, at most the 1 s its roster allows, so stopping it never waits long.
@@ -22,6 +23,8 @@ private final class EndToEnd {
   let workerDirectory: TemporaryDirectory
   let workerClock = ManualSleepClock()
   let workerLog = CapturedLog()
+  /// The node the worker is, or is enrolled as.
+  let node: String
   private(set) var address: CoordinatorAddress
   private(set) var port: Int
   /// Once the worker has the coordinator's address, the coordinator keeps its port.
@@ -34,21 +37,23 @@ private final class EndToEnd {
   private var workerRun: Task<Void, Never>?
 
   /// A coordinator holding the genesis roster and its successor, which lists the worker's key, and a worker that
-  /// has adopted it.
-  fileprivate init() async throws {
+  /// has adopted it; or, `enrolling`, a worker with an empty state directory that enrolls as `node`, a node no
+  /// roster lists yet.
+  fileprivate init(enrolling: Bool = false, node: String = "mac-10") async throws {
     fleet = try Fleet()
     coordinatorDirectory = try TemporaryDirectory()
     workerDirectory = try TemporaryDirectory()
+    self.node = enrolling ? node : Fleet.mac
     try fleet.writeTrustFile(in: coordinatorDirectory.path)
-    try fleet.writeTrustFile(in: workerDirectory.path)
-    let identity = try WorkerStartup.initialize(
-      stateDirectory: workerDirectory.path, nodeID: Fleet.mac, at: fleet.clock.unixSeconds)
+    let identity: NodeIdentity? =
+      enrolling ? nil : try pinNode(in: workerDirectory.path, at: fleet.clock.unixSeconds)
+    if !enrolling { try fleet.writeTrustFile(in: workerDirectory.path) }
     let enrolled = try fleet.successor(of: fleet.roster) { document in
       for index in document.identities.indices {
         switch document.identities[index].id {
-        case Fleet.mac:
+        case Fleet.mac where identity != nil:
           document.identities[index].identityKey = RosterPublicKey(
-            publicKey: identity.publicKey.rawRepresentation,
+            publicKey: identity?.publicKey.rawRepresentation ?? Data(),
             protection: KeyProtection(mldsa: .software, ecdsa: .software))
         case Fleet.agent:
           document.identities[index].bindings = [
@@ -94,23 +99,23 @@ private final class EndToEnd {
   // MARK: Processes
 
   /// Serves the coordinator on its port. Until the worker has been given the port, one taken since it was picked
-  /// is replaced with a fresh one.
+  /// is replaced with a fresh one, served from the same queue.
   func startCoordinator() async throws {
+    let queue = try await openQueue()
     for _ in 1...3 {
-      let queue = try await openQueue()
+      let running = Flag()
       let application = try CoordinatorServer.makeApplication(
-        queue: queue, configuration: .init(port: port), logger: Self.quiet)
+        queue: queue, configuration: .init(port: port), logger: Self.quiet,
+        onServerRunning: { running.set() })
       let ended = Flag()
       let run = Task {
         defer { ended.set() }
         try await application.run()
       }
-      // Something else listening on the port may accept a request and never answer it.
-      try await eventually {
-        if ended.isSet { return true }
-        return (try? await send("GET", "/health", timeout: 1)) == 200
-      }
-      guard ended.isSet else {
+      // The server says when it listens, and its run ends when the port is taken. Nothing is sent to the port to
+      // learn which, since what holds it may accept a connection and never answer.
+      try await eventually { running.isSet || ended.isSet }
+      if running.isSet {
         coordinatorRun = run
         self.queue = queue
         return
@@ -186,6 +191,7 @@ private final class EndToEnd {
 
   /// Opens the worker as `run` does, once a worker stopped before has let go of the database.
   func startWorker() async throws {
+    portGiven = true
     var opened: WorkerEngine?
     try await eventually {
       do throws(WorkerStartupError) {
@@ -200,7 +206,6 @@ private final class EndToEnd {
       }
     }
     let engine = try #require(opened)
-    portGiven = true
     workerRun = Task { try? await engine.run() }
     self.engine = engine
   }
@@ -249,15 +254,7 @@ private final class EndToEnd {
   func exchange(
     _ method: String, _ path: String, _ object: Data? = nil, timeout: TimeInterval = 60
   ) async throws -> (status: Int, body: Data) {
-    var request = URLRequest(url: address.url.appending(path: path))
-    request.httpMethod = method
-    request.timeoutInterval = timeout
-    if let object {
-      request.setValue("application/vnd.cerebryte.signed-object", forHTTPHeaderField: "Content-Type")
-      request.httpBody = object
-    }
-    let (body, response) = try await URLSession.shared.data(for: request)
-    return (try #require(response as? HTTPURLResponse).statusCode, body)
+    try await httpExchange(address.url, method, path, object, timeout: timeout)
   }
 
   /// The prekeys a submitter reads from the directory, each checked against the current roster.
@@ -284,7 +281,7 @@ private final class EndToEnd {
     var prekeys: [VerifiedPrekey] = []
     try await until {
       prekeys = try await directory(by: submitter).prekeys
-      return prekeys.contains { $0.node == Fleet.mac }
+      return prekeys.contains { $0.node == node }
     }
     let selection = RecipientSelection(
       for: try JobSpecBody(schedule: schedule, payload: Data()).validated(), in: roster, prekeys: prekeys,
@@ -294,6 +291,9 @@ private final class EndToEnd {
       binding: JobPayloadSeal.binding(
         fleetID: Fleet.fleetID, signer: .rosterKey(submitter), uniqueID: uniqueID))
   }
+
+  /// Appends `roster`, published by someone else, as the current one.
+  func adopt(_ roster: VerifiedRoster) { rosters.append(roster) }
 
   func publish(_ roster: VerifiedRoster) async throws {
     #expect(try await send("PUT", "/roster", roster.encoded) == 200)
@@ -382,6 +382,21 @@ private final class EndToEnd {
   func events() async throws -> [WorkerEvent] { try await database.withConnection { try $0.events() } }
 }
 
+/// Sends one signed object, or none, to `path` under `base`, and answers the status and the body.
+private func httpExchange(
+  _ base: URL, _ method: String, _ path: String, _ object: Data? = nil, timeout: TimeInterval = 60
+) async throws -> (status: Int, body: Data) {
+  var request = URLRequest(url: base.appending(path: path))
+  request.httpMethod = method
+  request.timeoutInterval = timeout
+  if let object {
+    request.setValue("application/vnd.cerebryte.signed-object", forHTTPHeaderField: "Content-Type")
+    request.httpBody = object
+  }
+  let (body, response) = try await URLSession.shared.data(for: request)
+  return (try #require(response as? HTTPURLResponse).statusCode, body)
+}
+
 /// A free TCP port on 127.0.0.1, found by binding to port 0 and closing again.
 private func freeLoopbackPort() throws -> Int {
   let descriptor = socket(AF_INET, SOCK_STREAM, 0)
@@ -409,6 +424,9 @@ private final class Flag: Sendable {
 
   func set() { value.withLock { $0 = true } }
 }
+
+/// The device showed no words to compare.
+private struct NoWordsShown: Error {}
 
 /// The coordinator stopped without serving.
 private struct CoordinatorNotServing: Error {}
@@ -678,6 +696,114 @@ private func listening(on port: Int) throws -> Int32 {
     #expect(try await pair.directory(by: Fleet.laptop).prekeys.map(\.prekeyID) == published)
     let job = try await pair.submit(runSeconds: 5)
     try await pair.until { try await pair.state(job) == .succeeded }
+  } catch {
+    await pair.stop()
+    throw error
+  }
+  await pair.stop()
+}
+
+/// The operator's side of an enrollment, as the authority does it over HTTP: waits for the device's request, takes it
+/// in, compares the words the device shows, and publishes the roster that adds the node, its checkpoint and the
+/// response. Meanwhile, each time the worker sleeps, it moves the worker's clock on by one poll, so the worker takes
+/// one step, until `enrolled` is set. Answers the new roster.
+private func approveEnrollment(
+  _ authority: EnrollmentAuthority, chain: [VerifiedRoster], base: URL, workerDirectory: String,
+  workerClock: ManualSleepClock, enrolled: Flag
+) async throws -> VerifiedRoster {
+  struct Pending: Decodable {
+    let requests: [Data]
+  }
+  func stepping(until condition: () async throws -> Bool) async throws {
+    try await eventually {
+      if try await condition() { return true }
+      if workerClock.sleeperCount > 0 { workerClock.advance(by: WorkerEnrollment.pollInterval) }
+      return false
+    }
+  }
+  var envelopes: [Data] = []
+  try await stepping {
+    let request = try authority.pendingRequest(current: chain[chain.count - 1])
+    let (status, body) = try await httpExchange(base, "POST", "/enrollment/requests/pending", request)
+    #expect(status == 200)
+    envelopes = try JSONDecoder().decode(Pending.self, from: body).requests
+    return !envelopes.isEmpty
+  }
+  let pending = try authority.receive(try #require(envelopes.first), chain: chain)
+  // The words the device shows, as `cerebryte-worker enroll` prints them, once the worker has noted that the
+  // coordinator holds the request. Each look is made at once, never waiting on a clock.
+  var shown: HandoffOutcome?
+  try await stepping {
+    shown = await EnrollmentFiles(stateDirectory: workerDirectory).awaitRequest(
+      within: .zero, polling: .zero, clock: ManualSleepClock())
+    if case .sent = shown { return true }
+    return false
+  }
+  guard case .sent(let requestID, let fingerprint) = shown else { throw NoWordsShown() }
+  #expect(requestID == pending.requestID)
+  #expect(pending.fingerprint.words == Array(fingerprint.words.prefix(6)))
+  let approval = try authority.approve(
+    pending.requestID, typedWords: fingerprint.typedWords.joined(separator: " "), grant: pending.grant,
+    chain: chain)
+  let id = pending.requestID.uuidString.lowercased()
+  #expect(try await httpExchange(base, "PUT", "/roster", approval.roster.encoded).status == 200)
+  #expect(try await httpExchange(base, "PUT", "/roster/checkpoint", approval.checkpoint).status == 200)
+  #expect(
+    try await httpExchange(base, "PUT", "/enrollment/requests/\(id)/response", approval.response).status
+      == 200)
+  try await stepping { enrolled.isSet }
+  return approval.roster
+}
+
+/// A worker started on an empty state directory waits for a bundle, enrolls through the coordinator over HTTP once
+/// the operator approves, adopts the roster that lists it, publishes its prekey, and runs a job sealed to it.
+@Test(.timeLimit(.minutes(1))) func aWorkerEnrollsAndRunsASealedJobOverHTTP() async throws {
+  let pair = try await EndToEnd(enrolling: true)
+  do {
+    try await pair.startCoordinator()
+    for roster in pair.rosters { try await pair.publish(roster) }
+    let authority = try EnrollmentAuthority(
+      trust: pair.fleet.fleetTrust, signer: pair.fleet.enrollmentSigner, clock: pair.fleet.clock)
+    let prekey = try authority.publishPrekey(
+      try PrekeyPrivateKey(), current: pair.rosters[pair.rosters.count - 1])
+    #expect(try await pair.send("PUT", "/enrollment/authority", prekey) == 200)
+    let bundle = try authority.issue(
+      EnrollmentScene.nodeGrant(id: pair.node), addressHint: pair.address.url.absoluteString,
+      chain: pair.rosters)
+    let tokenID = bundle.token.id.uuidString.lowercased()
+    #expect(
+      try await pair.send(
+        "PUT", "/enrollment/tokens/\(tokenID)",
+        authority.announce(bundle.token.id, current: pair.rosters[pair.rosters.count - 1])) == 200)
+    try EnrollmentFiles(stateDirectory: pair.workerDirectory.path).handOff(
+      EnrollmentHandoff(
+        bundle: bundle.line, nodeID: pair.node, keyStorage: .software, confirmedAtConsole: false))
+
+    let enrolled = Flag()
+    let operatorSide = Task {
+      [
+        chain = pair.rosters, base = pair.address.url, directory = pair.workerDirectory.path,
+        clock = pair.workerClock
+      ] in
+      try await approveEnrollment(
+        authority, chain: chain, base: base, workerDirectory: directory, workerClock: clock,
+        enrolled: enrolled)
+    }
+    try await pair.startWorker()
+    enrolled.set()
+    pair.adopt(try await operatorSide.value)
+    #expect(pair.workerLog.entries("enrollment_completed").first?.metadata["node_id"] == "\(pair.node)")
+    #expect(!pair.workerLog.entries("roster_adopted").isEmpty)
+    #expect(
+      try Data(contentsOf: URL(fileURLWithPath: FleetTrustFile.path(in: pair.workerDirectory.path)))
+        == Data(contentsOf: URL(fileURLWithPath: FleetTrustFile.path(in: pair.coordinatorDirectory.path))))
+    try await pair.until { await pair.engine?.heldRosterVersion == 3 }
+
+    let job = try await pair.submit(runSeconds: 5)
+    try await pair.until { try await pair.state(job) == .succeeded }
+    #expect(try await pair.job(job).attempts.map(\.nodeID) == [pair.node])
+    #expect(!pair.workerLog.entries("prekey_published").isEmpty)
+    try await pair.answerRecorded(job)
   } catch {
     await pair.stop()
     throw error

@@ -154,7 +154,7 @@ public struct RosterCheckpointVerifier: Sendable {
       if let follows = reason.followsSignatures { return follows }
       guard let object = try? SignedObject(parsing: encoded) else { return false }
       return SignedObjectVerifier.resolvesEverySigner(
-        of: object, in: CheckpointSigners(roster: current, developmentKey: developmentKey))
+        of: object, in: AuthoritySigners(roster: current, developmentKey: developmentKey))
     default:
       return true
     }
@@ -180,7 +180,7 @@ public struct RosterCheckpointVerifier: Sendable {
     do {
       checked = try verifier.check(
         encoded, expecting: .rosterCheckpoint,
-        signers: CheckpointSigners(roster: current, developmentKey: developmentKey),
+        signers: AuthoritySigners(roster: current, developmentKey: developmentKey),
         highestEpochSeen: highestEpochSeen, presenceMayBeAnotherSigner: false, replay: replay, time: time)
     } catch {
       throw .object(error)
@@ -223,16 +223,22 @@ public struct CheckpointBody: Codable, Equatable, Sendable {
   }
 }
 
-/// The current roster's identities, and the development key under development trust.
-private struct CheckpointSigners: SignerDirectory {
+/// The current roster's identities, and the development key under development trust: whom the objects a vault node
+/// or the development key signs alone are checked against, checkpoints and the enrollment authority's objects.
+package struct AuthoritySigners: SignerDirectory {
   let roster: VerifiedRoster
   let developmentKey: CompositePublicKey?
 
-  var rosterVersion: UInt64 { roster.rosterVersion }
-  var rosterContentHash: Data { roster.contentHash }
-  var acceptedUnderDevelopmentKey: Bool { roster.acceptedUnderDevelopmentKey }
+  package init(roster: VerifiedRoster, developmentKey: CompositePublicKey?) {
+    self.roster = roster
+    self.developmentKey = developmentKey
+  }
 
-  func entry(for reference: SignerReference) -> DirectoryEntry? {
+  package var rosterVersion: UInt64 { roster.rosterVersion }
+  package var rosterContentHash: Data { roster.contentHash }
+  package var acceptedUnderDevelopmentKey: Bool { roster.acceptedUnderDevelopmentKey }
+
+  package func entry(for reference: SignerReference) -> DirectoryEntry? {
     guard case .developmentKey = reference else { return roster.entry(for: reference) }
     return developmentKey.map {
       DirectoryEntry(identityKey: $0, presenceKey: nil, isActive: true, expiresAt: nil)

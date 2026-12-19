@@ -9,6 +9,19 @@ import Testing
 
 @testable import CerebryteWorker
 
+/// What enrollment leaves of a node's identity, set up directly for tests that start from an enrolled worker: a
+/// software node key in `stateDirectory`, pinned with `nodeID` in its database, `database` if it is open already.
+@discardableResult
+func pinNode(
+  _ nodeID: String = Fleet.mac, in stateDirectory: String, database: Database? = nil,
+  at now: Int64 = Fleet.start
+) throws -> NodeIdentity {
+  let database = try database ?? StateDatabase.open(WorkerDatabase.kind, in: stateDirectory, at: now)
+  let key = try NodeKeyFile.create(at: NodeKeyFile.path(in: stateDirectory))
+  try database.withConnection { try NodeIdentity.pin(nodeID, publicKey: key.publicKey, in: $0, at: now) }
+  return NodeIdentity(nodeID: nodeID, signingKey: key)
+}
+
 /// What a test logger was given.
 final class CapturedLog: LogHandler, @unchecked Sendable {
   private let entries = Mutex<[(level: Logger.Level, message: String, metadata: Logger.Metadata)]>([])

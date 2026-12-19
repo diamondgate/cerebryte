@@ -9,35 +9,18 @@ import Testing
 
 private let gib: Int64 = 1 << 30
 
-/// `init` creates the node key in the state directory and pins the node id with it; running it again with the
-/// same id gives the same key, and with another id is refused.
-@Test(.timeLimit(.minutes(1))) func initializingAWorkerPinsItsIDWithANewKey() throws {
-  let directory = try TemporaryDirectory()
-  let identity = try WorkerStartup.initialize(
-    stateDirectory: directory.path, nodeID: Fleet.mac, at: Fleet.start)
-  #expect(identity.nodeID == Fleet.mac)
-  #expect(try directory.mode(of: NodeKeyFile.path(in: directory.path)) == 0o600)
-  let again = try WorkerStartup.initialize(stateDirectory: directory.path, nodeID: Fleet.mac, at: Fleet.start)
-  #expect(again.publicKey.rawRepresentation == identity.publicKey.rawRepresentation)
-  #expect(throws: WorkerStartupError.identity(.pinnedToAnotherNode(Fleet.mac))) {
-    try WorkerStartup.initialize(stateDirectory: directory.path, nodeID: Fleet.otherMac, at: Fleet.start)
-  }
-}
-
-/// A worker state directory `init` set up, with the fleet's trust file.
+/// A worker state directory as enrollment leaves it, with the fleet's trust file.
 private struct WorkerState {
   let directory: TemporaryDirectory
   let fleet: Fleet
   let coordinator: CoordinatorAddress
   let log = CapturedLog()
 
-  init(trust: Bool = true, initialized: Bool = true) throws {
+  init(trust: Bool = true, enrolled: Bool = true) throws {
     directory = try TemporaryDirectory()
     fleet = try Fleet()
     coordinator = try CoordinatorAddress(CoordinatorAddress.standard)
-    if initialized {
-      _ = try WorkerStartup.initialize(stateDirectory: directory.path, nodeID: Fleet.mac, at: Fleet.start)
-    }
+    if enrolled { try pinNode(in: directory.path) }
     if trust { try fleet.writeTrustFile(in: directory.path) }
   }
 
@@ -53,7 +36,7 @@ private struct WorkerState {
   }
 }
 
-/// `run` starts from what `init` and the trust file left, reports its capacity net of the system reserve, and
+/// `run` starts from what enrollment left, reports its capacity net of the system reserve, and
 /// logs what it started with.
 @Test(.timeLimit(.minutes(1))) func aWorkerStartsWithItsCapacityNetOfTheReserve() async throws {
   let state = try WorkerState()
@@ -80,7 +63,7 @@ private struct WorkerState {
   #expect(state.log.entries("worker_started").first?.metadata["system_reserve_bytes"] == "\(60 * gib)")
 }
 
-@Test(.timeLimit(.minutes(1))) func aWorkerDoesNotStartWithoutWhatInitAndTheTrustFileLeave() async throws {
+@Test(.timeLimit(.minutes(1))) func aWorkerDoesNotStartWithoutWhatEnrollmentLeaves() async throws {
   let untrusted = try WorkerState(trust: false)
   await #expect {
     try await untrusted.open()
@@ -88,8 +71,8 @@ private struct WorkerState {
     guard case .trust(.missing) = error as? WorkerStartupError else { return false }
     return true
   }
-  await #expect(throws: WorkerStartupError.identity(.notInitialized)) {
-    try await WorkerState(initialized: false).open()
+  await #expect(throws: WorkerStartupError.identity(.notEnrolled)) {
+    try await WorkerState(enrolled: false).open()
   }
   let small = try WorkerState()
   await #expect(

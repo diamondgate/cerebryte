@@ -1,6 +1,6 @@
 # Architecture
 
-Status: designed; partly implemented at M0: signed objects, rosters (verification, storage, catch-up and checkpoints), sealed job payloads, the coordinator's job queue and API, and the worker agent, which runs diagnostic jobs for a coordinator on its own Mac. See each page's status line.
+Status: designed; partly implemented at M0: signed objects, rosters (verification, storage, catch-up and checkpoints), sealed job payloads, the coordinator's job queue and API, worker enrollment with node keys in the Secure Enclave, and the worker agent, which runs diagnostic jobs for a coordinator on its own Mac. See each page's status line.
 
 ## Goals
 

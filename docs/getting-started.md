@@ -53,14 +53,14 @@ The first build downloads Swift package dependencies (pinned in `Package.resolve
 
 ## Run the coordinator
 
-The coordinator keeps its queue in a state directory you create, owned by you and closed to everyone else. It also needs the fleet's trust file there before it starts. Until enrollment exists, create an **insecure development fleet**, whose rosters are signed by a development key alone, with `cerebryte-dev` (macOS only, never part of a release):
+The coordinator keeps its queue in a state directory you create, owned by you and closed to everyone else. It also needs the fleet's trust file there before it starts. Until the vault and its console exist, create an **insecure development fleet**, whose rosters are signed by a development key alone, with `cerebryte-dev` (macOS only, never part of a release):
 
 ```sh
 mkdir -m 700 "$HOME/cerebryte-state"
 swift run cerebryte-dev fleet init --dir "$HOME/cerebryte-dev-fleet" --coordinator-state-dir "$HOME/cerebryte-state"
 ```
 
-This writes, in `$HOME/cerebryte-dev-fleet`, the development key (mode 0600), roster version 1 as an editable document (`roster-1.json`) and signed (`roster-1.cbo`), and a checkpoint for it (`checkpoint-1.cbo`, valid 10 minutes), and writes `fleet-trust.json` into the state directory. If any of them exists already, or either directory exists but is open to anyone else, it writes nothing; if a later step fails, it removes what it wrote, so it can simply be run again. Then start the coordinator and publish the roster and its checkpoint:
+This writes, in `$HOME/cerebryte-dev-fleet`, the development key (mode 0600), roster version 1 as an editable document (`roster-1.json`) and signed (`roster-1.cbo`), and a checkpoint for it (`checkpoint-1.cbo`, valid 10 minutes), and writes `fleet-trust.json` into the state directory. Roster 1 holds the built-in `worker` and `operator-submit` roles and a development submitter, `operator-1`, which may submit and cancel only `cerebryte.diagnostic` jobs; its key is created beside the development key (`operator-1-key`, mode 0600). If any of them exists already, or either directory exists but is open to anyone else, it writes nothing; if a later step fails, it removes what it wrote, so it can simply be run again. Then start the coordinator and publish the roster and its checkpoint:
 
 ```sh
 swift run cerebryte-coordinator --state-dir "$HOME/cerebryte-state"   # listens on 127.0.0.1:23732 (CEREB on a phone keypad)
@@ -88,28 +88,42 @@ The job API is described by `Sources/CerebryteAPI/openapi.yaml` and specified in
 
 ## Run a worker
 
-A worker keeps its node key, its database and the fleet's trust file in a state directory of its own, under the same rules as the coordinator's ([Operations](operations.md#worker-state)). With the coordinator above running, set one up on the same Mac. `init` creates the node key, pins the node's roster id to it and prints its public key:
-
-```sh
-mkdir -m 700 "$HOME/cerebryte-worker"
-swift run cerebryte-worker init --state-dir "$HOME/cerebryte-worker" --node-id mac-1
-```
-
-Add the node to the development fleet with that key. This writes the next roster document after the newest signed roster in the fleet directory (`roster-2.json` after the genesis roster): it adds the node, bound to the built-in `worker` role, with its labels and capacity caps (by default 64 GiB and 16 cores). The first node added also adds a development submitter, `operator-1`, which may submit and cancel only `cerebryte.diagnostic` jobs, and creates its key in the fleet directory (`operator-1-key`, mode 0600). It writes `fleet-trust.json` into the worker's state directory. Like `fleet init`, it writes nothing if any of these files exists, and takes back what it wrote if a later step fails.
+A worker keeps its node key, its database and the fleet's trust file in a state directory of its own, under the same rules as the coordinator's ([Operations](operations.md#worker-state)). It joins the fleet by enrollment ([worker.md](spec/worker.md#enrollment)): the development fleet's authority issues a single-use token, the worker sends a request through the coordinator, and you approve it once the words on both sides match. With the coordinator above running, publish the authority's prekey once; it is renewed by the commands below when it has less than a day left:
 
 ```sh
 F="$HOME/cerebryte-dev-fleet"
-swift run cerebryte-dev fleet add-node --dir "$F" --id mac-1 --public-key <printed key> \
-  --worker-state-dir "$HOME/cerebryte-worker" --label macos
+swift run cerebryte-dev enrollment prekey --dir "$F" --send
 ```
 
-Sign the new roster and a checkpoint for it, and publish both, as for any roster change above. Then start the worker:
+Start the worker on a new, empty state directory. Not yet enrolled, it logs `awaiting_enrollment` and waits:
 
 ```sh
+mkdir -m 700 "$HOME/cerebryte-worker"
 swift run cerebryte-worker run --state-dir "$HOME/cerebryte-worker"
 ```
 
-It logs `worker_started` with its capacity net of the [system reserve](scheduling.md#reserves), then `roster_adopted` with `source` `heartbeat` for each roster it takes from the coordinator, then `prekey_created` and `prekey_published`: its first prekey, which submitters seal jobs to ([worker.md](spec/worker.md#prekeys)). It keeps the private prekey in `prekeys/` in its state directory. It claims work only while it holds a checkpoint for its roster, and adopts a checkpoint only while it is valid: if the worker starts more than 10 minutes after you published the checkpoint, sign and publish a new one. The worker reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes only a loopback address on this Mac. It stops on Ctrl-C or SIGTERM; what it was running is settled when it starts again ([worker.md](spec/worker.md#restarts)).
+In another terminal, issue a token for the node and hand its bundle to the worker. `enrollment token` binds the node to the built-in `worker` role, with its labels and capacity caps (by default 64 GiB and 16 cores), announces the token to the coordinator with `--send`, and prints the bundle as the only line on standard output. The bundle is a secret until used and valid for 10 minutes. The authority never writes it to a file, so pipe it straight to `enroll`, which keeps it in the worker's state directory (`enrollment-bundle.json`, mode 0600) only until the worker has made its request:
+
+```sh
+swift run cerebryte-dev enrollment token --dir "$F" --id mac-1 --label macos --send \
+  | swift run cerebryte-worker enroll --state-dir "$HOME/cerebryte-worker" --bundle - --node-id mac-1
+```
+
+The worker makes its node key in the Mac's Secure Enclave, unless `enroll` is given `--software-key` (needed on a Mac without one, such as a virtual machine), and reports the request as confirmed remotely, unless given `--confirmed-at-console`. `enroll` prints 12 words in four groups once the coordinator holds the request. Show the request at the authority:
+
+```sh
+swift run cerebryte-dev enrollment pending --dir "$F" --send
+```
+
+It lists each request with what it asks for and the first six words. If they are the first six `enroll` printed, approve it, typing the last six when asked; a request is refused after three wrong attempts:
+
+```sh
+swift run cerebryte-dev enrollment approve --dir "$F" --request <request id> --send
+```
+
+Approval writes the next roster, which lists the node, its checkpoint and the response, and publishes them in that order. The worker adopts the response: it logs `roster_adopted` with `source` `enrollment` and `enrollment_completed`, writes `fleet-trust.json` and starts. `enrollment deny --request <request id>` refuses a request instead. No answer is sent: the worker ends its enrollment (`request_not_held` or `enrollment_expired`) once the coordinator no longer holds the request or its window has passed. Without `--send`, these commands write the files and you publish them with `curl` (`PUT /enrollment/authority`, `PUT /enrollment/tokens/<token id>`, `PUT /roster`, `PUT /roster/checkpoint`, `PUT /enrollment/requests/<request id>/response`); `pending` then lists only the requests already taken in. The authority's ledger and record live in the fleet directory ([Operations](operations.md#enrollment)).
+
+It then logs `worker_started` with its capacity net of the [system reserve](scheduling.md#reserves), `roster_adopted` with `source` `heartbeat` for each later roster it takes from the coordinator, and `prekey_created` and `prekey_published`: its first prekey, which submitters seal jobs to ([worker.md](spec/worker.md#prekeys)). It keeps the private prekey in `prekeys/` in its state directory. It claims work only while it holds a checkpoint for its roster, and adopts a checkpoint only while it is valid: if the worker starts more than 10 minutes after the checkpoint was published, sign and publish a new one. The worker reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes only a loopback address on this Mac. It stops on Ctrl-C or SIGTERM; what it was running is settled when it starts again ([worker.md](spec/worker.md#restarts)).
 
 Every job's payload is sealed to the nodes that may run it ([sealed boxes](spec/sealed-box.md)), so submitting takes two exchanges: read the prekey directory, then sign and submit the job. `--send` makes each exchange with the coordinator on this Mac, printing the answer, and still writes the files; it reaches only a loopback address literal, as the worker does (by default `http://127.0.0.1:23732`, otherwise give `--coordinator`), through no proxy, follows no redirect and keeps nothing between requests. Without it, send the files with `curl` to `POST /directory` and `POST /jobs`.
 
@@ -153,7 +167,7 @@ The coordinator relays the cancel with the worker's next heartbeat reply; the wo
 | `Sources/CerebryteTestSupport` | Throwaway test fleets, clocks and fixtures, for tests only. |
 | `Sources/CerebryteWorker`, `Sources/cerebryte-worker` | Worker agent library and executable. macOS only. |
 | `Sources/cerebryte` | The `cerebryte` CLI. macOS only. |
-| `Sources/cerebryte-dev` | Insecure development tooling: create a development fleet, add worker nodes, sign rosters and checkpoints with its development key, read the prekey directory, and sign sealed diagnostic jobs and cancels as a development submitter, sending them to a loopback coordinator on request. macOS only; never a release product. |
+| `Sources/cerebryte-dev` | Insecure development tooling: create a development fleet, issue enrollment tokens and approve enrollments as its authority, set identities' status, sign rosters and checkpoints with its development key, read the prekey directory, and sign sealed diagnostic jobs and cancels as a development submitter, sending them to a loopback coordinator on request. macOS only; never a release product. |
 | `Tests/` | Swift Testing suites, one per target. |
 | `docs/` | Design reference, this guide and the deployment guide. `docs/spec/` holds the wire-format specifications. |
 | `spec/vectors/` | Language-neutral JSON test vectors for the wire formats, loaded by the Swift tests. |

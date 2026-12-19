@@ -1,5 +1,6 @@
 import CerebryteAPI
 import CerebryteCore
+import CerebryteEnrollment
 import CerebryteProtocol
 import CerebryteQueue
 import Foundation
@@ -14,6 +15,9 @@ public struct CoordinatorAPI: APIProtocol {
   static let jobSpecBodyLimit = 1 << 20
   static let rosterBodyLimit = 1 << 20
   static let requestBodyLimit = 64 << 10
+  /// An enrollment response carries a roster, which is up to 1 MiB, twice encoded.
+  static let enrollmentResponseBodyLimit = EnrollmentResponse.maximumCount
+  static let enrollmentRequestBodyLimit = EnrollmentEnvelope.maximumCount
   static let defaultPageSize: Int64 = 50
 
   let queue: JobQueue
@@ -301,11 +305,156 @@ extension CoordinatorAPI {
 extension UUID {
   /// The UUID as the API writes it: lowercase, with hyphens.
   var lowercased: String { uuidString.lowercased() }
+
+  /// The UUID a path names, written as the API writes it; nil for any other spelling.
+  init?(path: String) {
+    guard let uuid = UUID(uuidString: path), uuid.lowercased == path else { return nil }
+    self = uuid
+  }
+}
+
+extension CoordinatorAPI {
+  public func getEnrollmentAuthority(
+    _ input: Operations.getEnrollmentAuthority.Input
+  ) async throws -> Operations.getEnrollmentAuthority.Output {
+    await respond(or: Operations.getEnrollmentAuthority.Output.default) { () async throws(APIProblem) in
+      guard let authority = try await queued({ try await queue.enrollmentAuthority() }) else {
+        throw .queue(.notFound)
+      }
+      return .ok(
+        .init(
+          body: .json(
+            .init(
+              identity_key: Base64EncodedData(authority.identityKey),
+              prekey: Base64EncodedData(authority.prekey)))))
+    }
+  }
+
+  public func publishEnrollmentPrekey(
+    _ input: Operations.publishEnrollmentPrekey.Input
+  ) async throws -> Operations.publishEnrollmentPrekey.Output {
+    await respond(or: Operations.publishEnrollmentPrekey.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      let held = try await loggingRosterChange(
+        of: Operations.publishEnrollmentPrekey.id, objectType: .enrollmentPrekey
+      ) { () async throws(APIProblem) in
+        try await queued { try await queue.publishEnrollmentPrekey(object) }
+      }
+      return .ok(.init(body: .json(.init(prekey_id: held.prekeyID.lowercased, expires_at: held.expiresAt))))
+    }
+  }
+
+  public func openEnrollmentToken(
+    _ input: Operations.openEnrollmentToken.Input
+  ) async throws -> Operations.openEnrollmentToken.Output {
+    await respond(or: Operations.openEnrollmentToken.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      guard let tokenID = UUID(path: input.path.tokenId) else { throw .queue(.pathBodyMismatch) }
+      let slot = try await loggingRosterChange(
+        of: Operations.openEnrollmentToken.id, objectType: .enrollmentToken
+      ) {
+        () async throws(APIProblem) in
+        try await queued { try await queue.openEnrollmentToken(object, tokenID: tokenID) }
+      }
+      if slot.opened {
+        logger.info(
+          "enrollment_token_opened",
+          metadata: ["token_id": "\(slot.tokenID.lowercased)", "expires_at": "\(slot.expiresAt)"])
+      }
+      return .ok(.init(body: .json(.init(token_id: slot.tokenID.lowercased, expires_at: slot.expiresAt))))
+    }
+  }
+
+  public func submitEnrollmentRequest(
+    _ input: Operations.submitEnrollmentRequest.Input
+  ) async throws -> Operations.submitEnrollmentRequest.Output {
+    await respond(or: Operations.submitEnrollmentRequest.Output.default) { () async throws(APIProblem) in
+      let receipt = try await loggedEnrollmentRefusal { () async throws(APIProblem) in
+        guard case .application_vnd_period_cerebryte_period_enrollment_hyphen_request(let stream) = input.body
+        else { throw .unsupportedMediaType }
+        let envelope = try await collect(stream, upTo: Self.enrollmentRequestBodyLimit)
+        return try await queued { try await queue.submitEnrollmentRequest(envelope) }
+      }
+      let body = Components.Schemas.EnrollmentReceipt(request_id: receipt.requestID.lowercased)
+      guard receipt.received else { return .ok(.init(body: .json(body))) }
+      logger.info(
+        "enrollment_request_received",
+        metadata: [
+          "token_id": "\(receipt.tokenID.lowercased)", "request_id": "\(receipt.requestID.lowercased)",
+        ])
+      return .created(.init(body: .json(body)))
+    }
+  }
+
+  public func listPendingEnrollmentRequests(
+    _ input: Operations.listPendingEnrollmentRequests.Input
+  ) async throws -> Operations.listPendingEnrollmentRequests.Output {
+    await respond(or: Operations.listPendingEnrollmentRequests.Output.default) {
+      () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      let pending = try await loggingRosterChange(
+        of: Operations.listPendingEnrollmentRequests.id, objectType: .enrollmentPending
+      ) { () async throws(APIProblem) in
+        try await queued { try await queue.pendingEnrollmentRequests(object) }
+      }
+      return .ok(.init(body: .json(.init(requests: pending.map { Base64EncodedData($0.envelope) }))))
+    }
+  }
+
+  public func storeEnrollmentResponse(
+    _ input: Operations.storeEnrollmentResponse.Input
+  ) async throws -> Operations.storeEnrollmentResponse.Output {
+    await respond(or: Operations.storeEnrollmentResponse.Output.default) { () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.enrollmentResponseBodyLimit)
+      guard let requestID = UUID(path: input.path.requestId) else { throw .queue(.notFound) }
+      let storage = try await loggingRosterChange(
+        of: Operations.storeEnrollmentResponse.id, objectType: .enrollmentResponse
+      ) { () async throws(APIProblem) in
+        try await queued { try await queue.storeEnrollmentResponse(object, requestID: requestID) }
+      }
+      if storage.stored {
+        logger.info("enrollment_response_stored", metadata: ["request_id": "\(requestID.lowercased)"])
+      }
+      return .ok(.init(body: .json(.init(request_id: requestID.lowercased))))
+    }
+  }
+
+  public func getEnrollmentResponse(
+    _ input: Operations.getEnrollmentResponse.Input
+  ) async throws -> Operations.getEnrollmentResponse.Output {
+    await respond(or: Operations.getEnrollmentResponse.Output.default) { () async throws(APIProblem) in
+      guard let requestID = UUID(path: input.path.requestId) else { throw .queue(.notFound) }
+      switch try await queued({ try await queue.enrollmentResponse(requestID) }) {
+      case .waiting:
+        return .noContent(.init())
+      case .ready(let response):
+        return .ok(
+          .init(body: .application_vnd_period_cerebryte_period_signed_hyphen_object(HTTPBody(response))))
+      }
+    }
+  }
 }
 
 extension CoordinatorAPI {
   /// Logs a refused publication as `message` with its reason. The queue raises only those refused after their
   /// signatures verified; this line is the trace of the rest (docs/operations.md, "Observability").
+  /// Logs a refused enrollment request as `enrollment_request_refused`, once per reason per window, with the count
+  /// not logged since: anyone may send one, as often as they like.
+  fileprivate func loggedEnrollmentRefusal<T>(
+    _ body: () async throws(APIProblem) -> T
+  ) async throws(APIProblem) -> T {
+    do {
+      return try await body()
+    } catch {
+      if let suppressed = queue.enrollmentRefusalToLog(error.reason) {
+        logger.info(
+          "enrollment_request_refused",
+          metadata: ["reason": "\(error.reason)", "suppressed": "\(suppressed)"])
+      }
+      throw error
+    }
+  }
+
   fileprivate func logged<T>(
     _ message: Logger.Message, _ body: () async throws(APIProblem) -> T
   ) async throws(APIProblem) -> T {
@@ -374,6 +523,11 @@ private func collect(_ body: Components.RequestBodies.SignedObject, upTo limit: 
   guard case .application_vnd_period_cerebryte_period_signed_hyphen_object(let stream) = body else {
     throw .unsupportedMediaType
   }
+  return try await collect(stream, upTo: limit)
+}
+
+/// The exact bytes of a body, refused once they exceed `limit`.
+private func collect(_ stream: HTTPBody, upTo limit: Int) async throws(APIProblem) -> Data {
   var bytes = Data()
   do {
     for try await chunk in stream {

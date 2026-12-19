@@ -19,6 +19,16 @@ struct RequestSigner: Sendable {
       audience: JobObjects.audience(for: type))
   }
 
+  /// Signs under `rosterVersion` and `epoch` rather than a roster held: an enrolling node's directory requests,
+  /// before it has verified the rosters it is catching up.
+  func sign(
+    _ type: ObjectType, body: some Encodable, rosterVersion: UInt64, epoch: UInt64
+  ) throws -> SignedRequest {
+    try sign(
+      type, body: body, rosterVersion: rosterVersion, epoch: epoch, lifetime: Self.lifetime(of: type),
+      audience: JobObjects.audience(for: type))
+  }
+
   /// The node's signed `prekey` for `key`: for every member of the fleet, valid as long as a prekey may be.
   func signPrekey(for key: PrekeyPrivateKey, under held: HeldRoster) throws -> SignedRequest {
     try sign(
@@ -29,12 +39,20 @@ struct RequestSigner: Sendable {
   private func sign(
     _ type: ObjectType, body: some Encodable, under held: HeldRoster?, lifetime: Int64, audience: String
   ) throws -> SignedRequest {
+    try sign(
+      type, body: body, rosterVersion: held?.head.rosterVersion ?? 0, epoch: held?.highestEpochSeen ?? 0,
+      lifetime: lifetime, audience: audience)
+  }
+
+  private func sign(
+    _ type: ObjectType, body: some Encodable, rosterVersion: UInt64, epoch: UInt64, lifetime: Int64,
+    audience: String
+  ) throws -> SignedRequest {
     let issuedAt = wholeSeconds(clock.now())
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: fleetID,
       uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issuedAt, expiresAt: issuedAt + lifetime,
-      epoch: held?.highestEpochSeen ?? 0, rosterVersion: held?.head.rosterVersion ?? 0,
-      signer: .rosterKey(identity.nodeID), audience: audience)
+      epoch: epoch, rosterVersion: rosterVersion, signer: .rosterKey(identity.nodeID), audience: audience)
     let object = try SignedObject.sign(
       header: header, body: try JSONEncoder().encode(body),
       signers: [.identity(.rosterKey(identity.nodeID), identity.signingKey)])

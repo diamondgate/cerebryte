@@ -1,4 +1,5 @@
 import CerebryteAPI
+import CerebryteEnrollment
 import CerebryteProtocol
 import CerebryteQueue
 import OpenAPIRuntime
@@ -39,19 +40,23 @@ enum APIProblem: Error {
     case .queue(.roster(let rejection)): Self.status(of: rejection)
     case .queue(.checkpoint(let rejection)): Self.status(of: rejection)
     case .queue(.prekey(let rejection)): Self.status(of: rejection)
+    case .queue(.enrollmentPrekey(let rejection)): Self.status(of: rejection)
     case .queue(.body), .queue(.invalidBody), .queue(.sealedPayload), .queue(.pathBodyMismatch),
       .queue(.bandNotAllowed),
       .queue(.invalidQuery), .queue(.settingNotTunable), .queue(.tuningOutOfBounds), .queue(.invalidTuning),
-      .bodyUnreadable:
+      .queue(.enrollmentRequest), .bodyUnreadable:
       400
     case .sessionRequired: 401
-    case .queue(.wrongIdentityKind), .queue(.notOwn), .queue(.permissionDenied): 403
+    case .queue(.wrongIdentityKind), .queue(.notOwn), .queue(.permissionDenied),
+      .queue(.signersNotAuthorized),
+      .queue(.tokenNotOpen):
+      403
     case .queue(.notFound): 404
     case .queue(.conflictingResubmission), .queue(.alreadyTerminal), .queue(.staleAttempt),
       .queue(.offerExpired),
       .queue(.jobExpired), .queue(.outcomeNotAllowed), .queue(.heartbeatRequired), .queue(.staleHeartbeat),
       .queue(.overCapacity), .queue(.rosterCapExceeded), .queue(.tuningChainBroken), .queue(.rosterChanged),
-      .queue(.rosterOutOfOrder):
+      .queue(.rosterOutOfOrder), .queue(.tokenUsed):
       409
     case .bodyTooLarge: 413
     case .unsupportedMediaType: 415
@@ -78,6 +83,16 @@ enum APIProblem: Error {
       .consoleOnlyPermissionBoundRemotely, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps,
       .invalidCapacityCaps, .invalidSchedulingBounds, .noActiveVaultNode, .noActiveConsole:
       400
+    }
+  }
+
+  /// As a device's check of the same prekey would refuse it: the key 401, the signers 403, the body 400.
+  private static func status(of rejection: AuthorityRejection) -> Int {
+    switch rejection {
+    case .object(let rejection): status(of: rejection)
+    case .authorityKeyMismatch: 401
+    case .signersNotAuthorized: 403
+    case .body, .invalidPublicKey, .invalidConsole: 400
     }
   }
 

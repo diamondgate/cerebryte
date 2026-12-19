@@ -254,5 +254,45 @@ public enum CoordinatorDatabase {
           object     BLOB    NOT NULL
         ) STRICT;
         """),
+    // Enrollment routing (docs/spec/enrollment.md, "Routing"): the authority's newest enrollment prekey, the request
+    // slots its token announcements opened, and each request a device sent with the authority's response once
+    // stored. The coordinator opens none of them; each is swept once it expires.
+    Migration(
+      component: "queue", version: 5,
+      sql: """
+        CREATE TABLE enrollment_prekey (
+          slot       INTEGER PRIMARY KEY CHECK (slot = 1),
+          authority  TEXT    NOT NULL,
+          prekey_id  BLOB    NOT NULL CHECK (length(prekey_id) = 16),
+          issued_at  INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL CHECK (expires_at > issued_at),
+          epoch      INTEGER NOT NULL CHECK (epoch >= 0),
+          object     BLOB    NOT NULL
+        ) STRICT;
+
+        CREATE TABLE enrollment_tokens (
+          token_id   BLOB    PRIMARY KEY CHECK (length(token_id) = 16),
+          opened_at  INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE TABLE enrollment_requests (
+          request_id          BLOB    PRIMARY KEY CHECK (length(request_id) = 16),
+          token_id            BLOB    NOT NULL UNIQUE CHECK (length(token_id) = 16),
+          envelope            BLOB    NOT NULL CHECK (length(envelope) <= 65536),
+          received_at         INTEGER NOT NULL,
+          expires_at          INTEGER NOT NULL,
+          response            BLOB,
+          response_expires_at INTEGER,
+          CHECK ((response IS NULL) = (response_expires_at IS NULL))
+        ) STRICT;
+        CREATE INDEX enrollment_requests_by_receipt ON enrollment_requests (received_at, request_id);
+
+        CREATE TRIGGER enrollment_requests_keep_their_envelope BEFORE UPDATE ON enrollment_requests
+        WHEN NEW.request_id IS NOT OLD.request_id OR NEW.token_id IS NOT OLD.token_id
+          OR NEW.envelope IS NOT OLD.envelope OR NEW.received_at IS NOT OLD.received_at
+          OR NEW.expires_at IS NOT OLD.expires_at OR OLD.response IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'an enrollment request changes only to take its response'); END;
+        """),
   ]
 }

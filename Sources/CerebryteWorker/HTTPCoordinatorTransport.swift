@@ -110,6 +110,74 @@ public struct HTTPCoordinatorTransport: CoordinatorTransport {
   }
 }
 
+extension HTTPCoordinatorTransport: EnrollmentTransport {
+  /// The largest `enrollment-response` read: the most the authority sends.
+  static let enrollmentResponseLimit = 4 << 20
+
+  public func send(_ call: EnrollmentCall) async -> EnrollmentAnswer {
+    do {
+      let answer = try await answer(call)
+      outage.end()
+      return answer
+    } catch {
+      logger.log(
+        level: outage.begin() ? .warning : .debug, "coordinator_request_failed",
+        metadata: ["error": "\(error)"])
+      return .unreachable
+    }
+  }
+
+  private func answer(_ call: EnrollmentCall) async throws -> EnrollmentAnswer {
+    switch call {
+    case .authority:
+      switch try await client.getEnrollmentAuthority() {
+      case .ok(let ok):
+        let authority = try ok.body.json
+        return .authority(identityKey: Data(authority.identity_key.data), prekey: Data(authority.prekey.data))
+      case .default(let status, let problem): return try Self.enrollmentRefused(status, problem)
+      }
+    case .request(let envelope):
+      let body = Components.RequestBodies.EnrollmentRequest
+        .application_vnd_period_cerebryte_period_enrollment_hyphen_request(HTTPBody(envelope))
+      switch try await client.submitEnrollmentRequest(body: body) {
+      case .created, .ok: return .received
+      case .default(let status, let problem): return try Self.enrollmentRefused(status, problem)
+      }
+    case .response(let requestID):
+      switch try await client.getEnrollmentResponse(path: .init(requestId: requestID.uuidString.lowercased()))
+      {
+      case .ok(let ok):
+        let body = try ok.body.application_vnd_period_cerebryte_period_signed_hyphen_object
+        return .response(try await Data(collecting: body, upTo: Self.enrollmentResponseLimit))
+      case .noContent: return .waiting
+      case .default(let status, let problem): return try Self.enrollmentRefused(status, problem)
+      }
+    case .directory(let request):
+      let body = Components.RequestBodies.SignedObject
+        .application_vnd_period_cerebryte_period_signed_hyphen_object(HTTPBody(request))
+      switch try await client.readDirectory(body: body) {
+      case .ok(let ok):
+        let directory = try ok.body.json
+        return .rosters(
+          DeliveredRosters(
+            rosters: directory.rosters.map { Data($0.data) },
+            rosterVersion: try Self.rosterVersion(directory.roster_version),
+            checkpoint: directory.roster_checkpoint.map { Data($0.data) }))
+      case .default(let status, let problem): return try Self.enrollmentRefused(status, problem)
+      }
+    }
+  }
+
+  private static func enrollmentRefused(_ status: Int, _ response: Components.Responses.Problem) throws
+    -> EnrollmentAnswer
+  {
+    guard case .refused(let problem) = try refused(status, response) else {
+      throw MalformedReply.undefinedStatus(status)
+    }
+    return .refused(problem)
+  }
+}
+
 /// A reply the API defines in shape that says nothing the worker can act on.
 enum MalformedReply: Error {
   case undefinedStatus(Int)

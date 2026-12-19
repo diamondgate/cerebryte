@@ -29,9 +29,12 @@ public enum CoordinatorServer {
     }
   }
 
+  /// The coordinator's HTTP application over `queue`. `onServerRunning` is called once the server has bound its
+  /// address and listens; a run that cannot bind it throws instead.
   public static func makeApplication(
     queue: JobQueue, configuration: Configuration = Configuration(),
-    logger: Logger = Logger(label: "cerebryte-coordinator")
+    logger: Logger = Logger(label: "cerebryte-coordinator"),
+    onServerRunning: @escaping @Sendable () async -> Void = {}
   ) throws -> some ApplicationProtocol {
     let router = Router()
     // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
@@ -44,6 +47,7 @@ public enum CoordinatorServer {
       configuration: .init(
         address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator"),
       services: [SweepService(queue: queue, sleeper: ContinuousClock(), logger: logger)],
+      onServerRunning: { _ in await onServerRunning() },
       logger: logger
     )
   }

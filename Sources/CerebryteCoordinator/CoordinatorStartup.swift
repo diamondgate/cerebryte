@@ -27,11 +27,12 @@ public enum CoordinatorStartupError: Error, Equatable, CustomStringConvertible {
 extension CoordinatorServer {
   /// Opens the coordinator's state for `serve`: the fleet trust file, the database, then the stored roster
   /// chain, re-verified from version 1. An empty store starts with no roster, answering `roster_unavailable`
-  /// until the first roster is published.
+  /// until the first roster is published. `enrollmentLogWindow` is passed to `JobQueue.init`.
   public static func openQueue(
     stateDirectory: String, clock: any WallClock, sleeper: any Clock<Duration>,
     alerts: @escaping @Sendable (QueueAlert) -> Void,
-    logger: Logger = Logger(label: "cerebryte-coordinator")
+    logger: Logger = Logger(label: "cerebryte-coordinator"),
+    enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow
   ) async throws(CoordinatorStartupError) -> JobQueue {
     let trust: FleetTrust
     let database: Database
@@ -48,7 +49,7 @@ extension CoordinatorServer {
     }
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: trust), clock: clock, sleeper: sleeper, alerts: alerts,
-      notices: noticeLogger(logger))
+      notices: noticeLogger(logger), enrollmentLogWindow: enrollmentLogWindow)
     let started = ContinuousClock.now
     let loaded: RosterLoad
     do {

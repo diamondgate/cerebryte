@@ -542,27 +542,6 @@ struct AuthorityHarness {
   #expect(approval.roster.rosterVersion == 4)
 }
 
-/// A chain whose response could not be sent ends the ceremony before it starts, at issue and at receipt: its
-/// rosters, with the head's size again and the allowance, may total half the response bound.
-@Test(.timeLimit(.minutes(1))) func aChainTooLongForTheResponseIsRefused() throws {
-  var harness = try AuthorityHarness()
-  let second = try harness.fleet.successor(of: harness.genesis) { _ in }
-  let chain = [harness.genesis, second]
-  let needed =
-    harness.genesis.encoded.count + 2 * second.encoded.count + EnrollmentAuthority.responseAllowance
-  let bundle = try harness.issue()
-  let pending = try harness.device(bundle, replyKey: PrekeyPrivateKey())
-
-  harness.authority = try harness.reloaded(harness.authority.ledger, maximumResponseCount: 2 * needed - 1)
-  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
-  #expect(harness.issuing(AuthorityFixture.grant(id: "mac-10"), chain: chain).refusal == .chainTooLong)
-  #expect(harness.receiving(pending, chain: chain).refusal == .chainTooLong)
-  harness.authority = try harness.reloaded(harness.authority.ledger, maximumResponseCount: 2 * needed)
-  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
-  #expect(harness.issuing(AuthorityFixture.grant(id: "mac-10"), chain: chain).refusal == nil)
-  #expect(harness.receiving(pending, chain: chain).refusal == nil)
-}
-
 /// The identity a token supersedes left the roster before the request came.
 @Test(.timeLimit(.minutes(1))) func receivingRefusesAGrantWhoseSupersededIdentityIsGone() throws {
   var harness = try AuthorityHarness()
@@ -857,4 +836,32 @@ extension Result {
     guard case .failure(let error) = self else { return nil }
     return error
   }
+}
+
+/// What is pending, as `receive` answered it, for a later run to approve or deny: never what was answered, nor a
+/// request whose token was swept. What was answered is still held, so a later run does not take it in again.
+@Test(.timeLimit(.minutes(1))) func theAuthorityListsTheRequestsPending() throws {
+  var harness = try AuthorityHarness()
+  let (first, shown, _) = try harness.pending()
+  let (second, _, _) = try harness.pending(
+    AuthorityFixture.grant(id: "mac-10"), key: AuthorityFixture.otherKey.get())
+  #expect(
+    harness.authority.holds(first.requestID) && !harness.authority.holds(SignedObjectHeader.newUniqueID()))
+  let listed = harness.authority.pendingApprovals
+  #expect(listed.map(\.requestID) == [first.requestID, second.requestID])
+  #expect(listed.first?.grant == shown.grant)
+  #expect(listed.first?.claim == shown.claim)
+  #expect(listed.first?.fingerprint == shown.fingerprint)
+  #expect(listed.first?.ceilingApplies == shown.ceilingApplies)
+  _ = try harness.approve(first)
+  #expect(harness.authority.pendingApprovals.map(\.requestID) == [second.requestID])
+  try harness.authority.deny(second.requestID)
+  #expect(harness.authority.pendingApprovals.isEmpty)
+  #expect(harness.authority.holds(first.requestID) && harness.authority.holds(second.requestID))
+  let (late, _, _) = try harness.pending(
+    AuthorityFixture.grant(id: "mac-11"), key: AuthorityFixture.otherKey.get())
+  #expect(harness.authority.pendingApprovals.map(\.requestID) == [late.requestID])
+  harness.fleet.clock.advance(by: TimeInterval(EnrollmentToken.lifetime + 1))
+  _ = harness.authority.sweep()
+  #expect(harness.authority.pendingApprovals.isEmpty)
 }

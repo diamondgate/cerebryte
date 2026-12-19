@@ -37,13 +37,14 @@ var targets: [Target] = [
   ),
   .target(
     name: "CerebryteQueue",
-    dependencies: ["CerebryteJobs", "CerebryteProtocol", "CerebryteStorage"],
+    dependencies: ["CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage"],
     swiftSettings: strict
   ),
   .target(
     name: "CerebryteCoordinator",
     dependencies: [
-      "CerebryteCore", "CerebryteProtocol", "CerebryteAPI", "CerebryteQueue", "CerebryteStorage",
+      "CerebryteCore", "CerebryteEnrollment", "CerebryteProtocol", "CerebryteAPI", "CerebryteQueue",
+      "CerebryteStorage",
       .product(name: "Hummingbird", package: "hummingbird"),
       .product(name: "OpenAPIHummingbird", package: "swift-openapi-hummingbird"),
       .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
@@ -56,7 +57,7 @@ var targets: [Target] = [
   .target(
     name: "CerebryteTestSupport",
     dependencies: [
-      "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage",
+      "CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage",
       .product(name: "Crypto", package: "swift-crypto"),
     ],
     swiftSettings: strict
@@ -98,14 +99,16 @@ var targets: [Target] = [
   .testTarget(
     name: "CerebryteQueueTests",
     dependencies: [
-      "CerebryteJobs", "CerebryteQueue", "CerebryteStorage", "CerebryteProtocol", "CerebryteTestSupport",
+      "CerebryteEnrollment", "CerebryteJobs", "CerebryteQueue", "CerebryteStorage", "CerebryteProtocol",
+      "CerebryteTestSupport",
     ],
     swiftSettings: strict
   ),
   .testTarget(
     name: "CerebryteCoordinatorTests",
     dependencies: [
-      "CerebryteCoordinator", "CerebryteAPI", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol",
+      "CerebryteCoordinator", "CerebryteAPI", "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs",
+      "CerebryteProtocol",
       "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
       .product(name: "HummingbirdTesting", package: "hummingbird"), .product(name: "Yams", package: "Yams"),
     ],
@@ -124,10 +127,27 @@ var targets: [Target] = [
     .target(
       name: "CerebryteWorker",
       dependencies: [
-        "CerebryteAPI", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
+        "CerebryteAPI", "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol",
+        "CerebryteSecureEnclave", "CerebryteStorage",
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
+      ],
+      swiftSettings: strict
+    ),
+    // The node's identity key held in the Secure Enclave.
+    .target(
+      name: "CerebryteSecureEnclave",
+      dependencies: [
+        "CerebryteProtocol", "CerebryteStorage", .product(name: "Crypto", package: "swift-crypto"),
+      ],
+      swiftSettings: strict
+    ),
+    .testTarget(
+      name: "CerebryteSecureEnclaveTests",
+      dependencies: [
+        "CerebryteSecureEnclave", "CerebryteProtocol", "CerebryteTestSupport",
+        .product(name: "Crypto", package: "swift-crypto"),
       ],
       swiftSettings: strict
     ),
@@ -150,7 +170,7 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte-worker",
       dependencies: [
-        "CerebryteCore", "CerebryteProtocol", "CerebryteWorker",
+        "CerebryteCore", "CerebryteEnrollment", "CerebryteProtocol", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
       ],
@@ -159,8 +179,8 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteWorkerTests",
       dependencies: [
-        "CerebryteWorker", "CerebryteCoordinator", "CerebryteCore", "CerebryteJobs", "CerebryteProtocol",
-        "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
+        "CerebryteWorker", "CerebryteCoordinator", "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs",
+        "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
         .product(name: "Logging", package: "swift-log"),
       ],
       swiftSettings: strict
@@ -173,19 +193,28 @@ var targets: [Target] = [
       ],
       swiftSettings: strict
     ),
+    .testTarget(
+      name: "CerebryteCoordinatorCommandTests",
+      dependencies: [
+        "cerebryte-coordinator", "CerebryteQueue",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+      ],
+      swiftSettings: strict
+    ),
     // Insecure development tooling: built and tested, never a product, so never part of a release.
     .executableTarget(
       name: "cerebryte-dev",
       dependencies: [
-        "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage", "CerebryteWorker",
-        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+        "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
+        "CerebryteWorker", .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ],
       swiftSettings: strict
     ),
     .testTarget(
       name: "CerebryteDevTests",
       dependencies: [
-        "cerebryte-dev", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage", "CerebryteTestSupport",
+        "cerebryte-dev", "CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
+        "CerebryteTestSupport",
       ],
       swiftSettings: strict
     ),

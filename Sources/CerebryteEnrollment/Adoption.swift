@@ -30,6 +30,14 @@ public enum EnrollmentResponseRejection: Error, Equatable, Sendable {
   case deviceNotListed
   /// The roster that added the device was not presence-signed by the console the device's fingerprint showed.
   case consoleMismatch
+  /// The response's checkpoint is not the authority's, or does not name the response's roster by its version, content
+  /// hash and epoch.
+  case checkpointMismatch
+  /// The chain the device caught up does not reach the roster the checkpoint names: it stops before it, skips it,
+  /// or holds another roster at its version.
+  case chainMismatch
+  /// The checkpoint does not verify against the roster it names.
+  case checkpoint(RosterCheckpointRejection)
 
   public var reason: String {
     switch self {
@@ -46,38 +54,54 @@ public enum EnrollmentResponseRejection: Error, Equatable, Sendable {
     case .authorityNotVaultNode: "authority_not_vault_node"
     case .deviceNotListed: "device_not_listed"
     case .consoleMismatch: "console_mismatch"
+    case .checkpointMismatch: "checkpoint_mismatch"
+    case .chainMismatch: "chain_mismatch"
+    case .checkpoint(let rejection): rejection.reason
     }
   }
 }
 
-/// What the device adopts from a response that passed every check: the fleet trust, its id, and the verified roster
-/// chain. Nothing is written here; the caller writes the trust file, pins the id and stores the chain, and only with
-/// this value in hand.
+/// What the device adopts from a response that passed every check, after catching up: the fleet trust, its id, and
+/// the verified roster chain from version 1 to the roster that adds it. Nothing is written here; the caller writes the
+/// trust file, pins the id and stores the chain, and only with this value in hand.
 public struct EnrollmentAdoption: Sendable {
   public let trust: FleetTrust
   public let id: String
   public let rosters: [VerifiedRoster]
 }
 
+/// A response that passed every check the device can make before it holds the chain: signed by the pinned authority,
+/// answering this request, opened with the reply key, assigning the id asked for, with a trust that fits the
+/// authority and a checkpoint of the authority's naming the roster that adds the device. The device then catches up
+/// from version 1 to that roster (``rosterVersion``) and calls ``adopt(chain:clock:)``.
+public struct OpenedEnrollmentResponse: Sendable {
+  public let trust: FleetTrust
+  public let id: String
+  /// The version of the roster that adds the device, which the chain must reach.
+  public let rosterVersion: UInt64
+  let rosterHash: Data
+  let checkpoint: Data
+  let authority: VerifiedAuthority
+  let claim: EnrollmentClaim
+}
+
 extension PendingEnrollment {
-  /// Checks the authority's response to this request (docs/spec/enrollment.md, "Adoption").
-  public func adopt(
+  /// Checks the authority's response to this request (docs/spec/enrollment.md, "Adoption"), up to the catch-up.
+  public func open(
     _ response: Data, replyKey: PrekeyPrivateKey, clock: any WallClock
-  ) throws(EnrollmentResponseRejection) -> EnrollmentAdoption {
-    try EnrollmentAdoption.check(
+  ) throws(EnrollmentResponseRejection) -> OpenedEnrollmentResponse {
+    try OpenedEnrollmentResponse.open(
       response, authority: authority, claim: claim, replyKey: replyKey, clock: clock)
   }
 }
 
-extension EnrollmentAdoption {
-  /// The checks in order: the size; the signature by the pinned authority; the request id and claim hash; the box under the
-  /// reply key; the id; the trust against the authority; the chain from that trust; then the newest roster names
-  /// the authority (production) and the device, and the roster that added the device carries the fingerprinted
-  /// console's presence signature (production).
-  static func check(
+extension OpenedEnrollmentResponse {
+  /// The checks in order: the size; the signature by the pinned authority; the request id and claim hash; the box
+  /// under the reply key; the id; the trust against the authority; then the checkpoint names the response's roster.
+  static func open(
     _ response: Data, authority: VerifiedAuthority, claim: EnrollmentClaim, replyKey: PrekeyPrivateKey,
     clock: any WallClock, maximumCount: Int = EnrollmentResponse.maximumCount
-  ) throws(EnrollmentResponseRejection) -> EnrollmentAdoption {
+  ) throws(EnrollmentResponseRejection) -> OpenedEnrollmentResponse {
     guard response.count <= maximumCount else { throw .tooLarge }
     let object = try verifiedObject(response, authority: authority, clock: clock)
     let body: EnrollmentResponseBody
@@ -87,30 +111,61 @@ extension EnrollmentAdoption {
       throw .body(error)
     }
     guard body.requestID == claim.requestID, body.requestHash == claim.hash else { throw .requestMismatch }
-    let plaintext = try open(body.sealed, of: object.header, claim: claim, replyKey: replyKey)
+    let plaintext = try openBox(body.sealed, of: object.header, claim: claim, replyKey: replyKey)
     guard plaintext.id == claim.id else { throw .idMismatch }
     let trust = try fleetTrust(plaintext.trust, authority: authority)
-    let rosters = try verifiedChain(plaintext.rosters, trust: trust, clock: clock)
-    guard let head = rosters.last?.document else { throw .invalidResponse }
+    guard let roster = try? SignedObject(parsing: plaintext.roster), roster.header.objectType == .roster,
+      let document = try? StrictJSONBody.decode(RosterDocument.self, from: roster.body)
+    else { throw .invalidResponse }
+    guard let checkpoint = try? SignedObject(parsing: plaintext.checkpoint),
+      checkpoint.header.objectType == .rosterCheckpoint, checkpoint.header.signer == authority.signer,
+      checkpoint.header.presenceSigner == nil,
+      let named = try? StrictJSONBody.decode(CheckpointBody.self, from: checkpoint.body),
+      named.rosterHash == roster.contentHash, checkpoint.header.rosterVersion == document.version,
+      checkpoint.header.epoch == document.epoch
+    else { throw .checkpointMismatch }
+    return OpenedEnrollmentResponse(
+      trust: trust, id: plaintext.id, rosterVersion: document.version, rosterHash: roster.contentHash,
+      checkpoint: plaintext.checkpoint, authority: authority, claim: claim)
+  }
+
+  /// Verifies `chain`, the rosters the device caught up from version 1 in order, from the trust, as a node verifies
+  /// its chain, up to the roster the checkpoint names; rosters after it are left for the node's own catch-up. Then
+  /// the roster that adds the device must name the authority (production) and the device, carry the fingerprinted
+  /// console's presence signature (production), and the checkpoint must verify against it.
+  public func adopt(chain: [Data], clock: any WallClock) throws(EnrollmentResponseRejection)
+    -> EnrollmentAdoption
+  {
+    let rosters = try Self.verifiedChain(chain, through: rosterVersion, trust: trust, clock: clock)
+    guard let head = rosters.last, head.rosterVersion == rosterVersion, head.contentHash == rosterHash else {
+      throw .chainMismatch
+    }
+    let document = head.document
     let now = wholeSeconds(clock.now())
     if case .rosterKey(let vaultNode) = authority.signer {
-      guard head.vaultNodes.contains(vaultNode),
-        head.identities.contains(where: {
+      guard document.vaultNodes.contains(vaultNode),
+        document.identities.contains(where: {
           $0.id == vaultNode && $0.isActive(at: now)
             && $0.identityKey.publicKey == authority.identityKey.rawRepresentation
         })
       else { throw .authorityNotVaultNode }
     }
     guard
-      head.identities.contains(where: {
+      document.identities.contains(where: {
         $0.id == claim.id && $0.kind == claim.kind && $0.identityKey == claim.identityKey
           && $0.presenceKey == claim.presenceKey && $0.isActive(at: now)
       })
     else { throw .deviceNotListed }
     if let console = authority.console, let presenceKey = authority.consolePresenceKey {
-      try checkConsole(console, presenceKey, added: claim.id, in: rosters, trust: trust)
+      try Self.checkConsole(console, presenceKey, added: claim.id, in: rosters, trust: trust)
     }
-    return EnrollmentAdoption(trust: trust, id: plaintext.id, rosters: rosters)
+    do {
+      _ = try trust.checkpointVerifier(clock: clock, replayStore: InMemoryReplayStore()).reverify(
+        checkpoint, current: head)
+    } catch {
+      throw .checkpoint(error)
+    }
+    return EnrollmentAdoption(trust: trust, id: id, rosters: rosters)
   }
 
   private static func verifiedObject(
@@ -132,7 +187,7 @@ extension EnrollmentAdoption {
     }
   }
 
-  private static func open(
+  private static func openBox(
     _ sealed: Data, of header: SignedObjectHeader, claim: EnrollmentClaim, replyKey: PrekeyPrivateKey
   ) throws(EnrollmentResponseRejection) -> EnrollmentResponsePlaintext {
     let plaintext: Data
@@ -174,13 +229,14 @@ extension EnrollmentAdoption {
     }
   }
 
-  /// Every roster in turn from the trust, as a node verifies its chain, recording only in a store of its own.
+  /// Every roster in turn from the trust, as a node verifies its chain, recording only in a store of its own, until
+  /// one reaches `version`.
   private static func verifiedChain(
-    _ encoded: [Data], trust: FleetTrust, clock: any WallClock
+    _ encoded: [Data], through version: UInt64, trust: FleetTrust, clock: any WallClock
   ) throws(EnrollmentResponseRejection) -> [VerifiedRoster] {
     let verifier = trust.rosterVerifier(clock: clock, replayStore: InMemoryReplayStore())
     var rosters: [VerifiedRoster] = []
-    for roster in encoded {
+    for roster in encoded where (rosters.last?.rosterVersion ?? 0) < version {
       do {
         rosters.append(
           try verifier.verify(

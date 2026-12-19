@@ -46,6 +46,7 @@ One cache per trust level. A job writes only its own level's cache and reads cac
 | Coordinator log of queue tunings and scheduling policy changes | indefinite ([job queue](spec/job-queue.md#storage)) | no |
 | Roster chain on the coordinator (every roster from version 1) | the life of the state database ([roster.md](spec/roster.md#persistence-and-catch-up)) | no |
 | Roster checkpoints | only the newest | no |
+| Enrollment messages on the coordinator (the authority's prekey, token slots, requests and responses, none of which it can open) | until each expires: a slot 600 s at most, a request until its slot's expiry plus 120 s, a response an hour at most ([enrollment.md](spec/enrollment.md#routing)) | no |
 | Worker attempts (the worker's job history, each with its signed job spec) | kept; nothing prunes them yet, as for the coordinator's jobs ([worker.md](spec/worker.md)). One row per attempt offered to the worker: its job spec's size (about 4 KB for a small spec, more for a larger payload) plus about 200 bytes | no |
 | Worker event log | kept; nothing prunes it yet. About 5 rows per attempt run (admitted, told started, executing, finished, reported), each about 100 bytes; fewer for an attempt refused or dropped | no |
 | Worker results the coordinator has answered (the worker's outbox) | 24 hours after the answer by default (configurable from 1 hour to 30 days), then pruned by the worker; a result still waiting is kept until answered ([worker.md](spec/worker.md)) | no |

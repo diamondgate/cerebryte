@@ -82,22 +82,27 @@ From the release that added roster persistence, the coordinator needs `fleet-tru
 
 A copy carries nothing forward. The older coordinator forgets the rosters, and the replay records of every signed object accepted since the copy: until each such object expires (a day at most, for a job spec), the same bytes can be accepted again, so keep clients from resending them, or wait that long before serving again. Upgrading again starts from the copy, so publish the roster chain from version 1 again.
 
+From the release that added enrollment routing, the database holds the authority's enrollment prekey, the token slots and the requests, which an older coordinator refuses as written by a newer engine. To go back, stop the coordinator and restore the snapshot it took before the migration (`restore-snapshot`), then start the older binary. Enrollments under way are lost with the slots and requests: issue their tokens again after upgrading again, and publish the authority's prekey again.
+
+From the release that added worker enrollment, a worker joins only by enrollment, and `cerebryte-worker init` and `cerebryte-dev fleet add-node` are gone. A worker set up before it, with `init`, starts as before: its database and files are unchanged. An enrolled worker's directory is read by an older worker only if its key is `node-key`: an older engine does not read `node-hardware-key`, and refuses to start without `node-key`. An older development fleet works with `cerebryte-dev enrollment` once its newest signed roster holds the built-in `worker` role, which `add-node` added with `operator-1`; otherwise make a new one with `fleet init`.
+
 ## Worker state
 
 A worker keeps everything in the directory given to `cerebryte-worker` with `--state-dir`, under the same rules as the coordinator's state directory (above): an existing absolute path with no symbolic links in it, owned by the worker's user with mode 0700, and one worker per directory. It holds:
 
-- `node-key`: the node's identity key, created by `cerebryte-worker init`, mode 0600. It is a software key, readable by the worker's user; never copy it to another node.
-- `worker.sqlite`: the node id pinned at `init`, the roster chain and newest checkpoint the worker adopted, the replay records of the job specs and cancels it acted on, its attempts, its event log and its result outbox.
-- `fleet-trust.json`: the fleet's trust file, as for the coordinator ([Fleet trust and the roster](#fleet-trust-and-the-roster)). Enrollment will write it; for a development fleet, `cerebryte-dev fleet add-node` does ([Getting started](getting-started.md#run-a-worker)).
+- `node-hardware-key` or `node-key`: the node's identity key, created when the worker enrolls, mode 0600 ([worker.md](spec/worker.md#enrollment)). `node-hardware-key` holds blobs only this Mac's Secure Enclave can use, which keeps the private keys; it is useless anywhere else. `node-key`, made with `enroll --software-key`, is a software key, readable by the worker's user; never copy it to another node.
+- `worker.sqlite`: the node id pinned at enrollment, the roster chain and newest checkpoint the worker adopted, the replay records of the job specs and cancels it acted on, its attempts, its event log and its result outbox.
+- `fleet-trust.json`: the fleet's trust file, as for the coordinator ([Fleet trust and the roster](#fleet-trust-and-the-roster)), written by enrollment from the authority's response.
+- While it enrolls: `enrollment-bundle.json` (the bundle `enroll` handed over, a secret until used), `enrollment-taken-up.json`, `enrollment-reply-key`, `enrollment-request.json`, `enrollment-sent.json`, `enrollment-adopted.json` and, for a hardware key, `enrollment-hardware-key-attempt`, each mode 0600. Enrollment removes them when it completes or ends ([worker.md](spec/worker.md#enrollment)). Never edit them.
 - `prekeys/`: the node's private prekeys, which open the job payloads sealed to it ([worker.md](spec/worker.md#prekeys)). One file per prekey, named by its id, mode 0600, in a directory of mode 0700; never in the database. The worker creates and deletes them itself: each is deleted once more than 86 640 s have passed since its prekey expired, or later while an attempt sealed to it has not ended. A file left half written by a crash (`.tmp`) is removed at start. A file that is damaged, belongs to another node, or is open to others stops the worker from starting with `prekeys`, naming the file. Never edit these files or copy them to another node. A prekey removed makes every job sealed to it unrunnable here, so remove one only to recover from a damaged file (below), and leave `prekeys/` out of backups (below).
 
-`init` pins the node id to the key: run again with the same id it prints the same public key, and with another id it refuses. The roster must list the node under that key; while the roster it holds lists another key for the node, the worker claims nothing and raises `identity_key_mismatch`.
+Enrollment pins the node id to the key, once: a node id is never changed, and the key behind it never replaced. The roster must list the node under that key; while the roster it holds lists another key for the node, the worker claims nothing and raises `identity_key_mismatch`.
 
-`run` refuses to start, naming the problem, when the directory or a file in it breaks these rules, `init` was never run, the system reserve is not below physical memory, or the database cannot be settled after the last run ([worker.md](spec/worker.md#restarts)). It re-verifies its stored roster chain against the trust file at every start. If that fails, it logs `roster_load_failed` with the version and reason and refuses to start: a stored roster, the trust file or the database has changed since the rosters were accepted. Never edit the trust file to make it start. To recover, put back a copy of the state directory taken while the worker was stopped. Without one, set up a new state directory with `init` and list the node's new key in the next roster. The new directory knows nothing of the old one's attempts: results it had not delivered are lost, and the coordinator settles those attempts as it does for a lost node.
+`run` refuses to start, naming the problem, when the directory or a file in it breaks these rules, it holds a trust file but was never enrolled, the system reserve is not below physical memory, or the database cannot be settled after the last run ([worker.md](spec/worker.md#restarts)). It re-verifies its stored roster chain against the trust file at every start. If that fails, it logs `roster_load_failed` with the version and reason and refuses to start: a stored roster, the trust file or the database has changed since the rosters were accepted. Never edit the trust file to make it start. To recover, put back a copy of the state directory taken while the worker was stopped. Without one, enroll a new, empty state directory under a new node id, with a token that supersedes the old id. The new directory knows nothing of the old one's attempts: results it had not delivered are lost, and the coordinator settles those attempts as it does for a lost node.
 
 Restoring or replacing the state directory also takes back the worker's replay records. A worker started on a copy taken earlier, or on a new directory, has no record of the job specs it admitted since. It would admit such a spec again if it were offered again, and run it a second time, side effects included. So before starting it, wait until every job spec the old directory admitted can no longer verify: 1 day, 4 minutes and 1 second after the last one it admitted. That is the longest job-spec lifetime, 1 day, plus the 120 s clock tolerance twice, plus 1 s, since a spec may be issued up to 120 s ahead of the worker's clock and is taken until the end of the second 120 s past its expiry. If you cannot wait, start it only once you have explicitly accepted that risk.
 
-In a development fleet, `cerebryte-dev fleet add-node` refuses an id or a key the roster already lists. To give a node a new key, either set up a new state directory with `init` under a new id and add that id with `add-node`, or put the new key into the node's entry in the next roster document by hand and sign it as any roster change ([Getting started](getting-started.md)). With a new id, set the old one's `status` to `revoked` in a later roster, so its key can no longer sign.
+To give a node a new key, for new hardware, a lost state directory, or a move from a software key to the Secure Enclave, enroll a new, empty state directory under a new id, with a token that names the old id it supersedes ([enrollment.md](spec/enrollment.md#replacement)). The approval revokes the old id in the roster that adds the new one, so the old key can no longer sign; the old worker logs `standing_refused` (`signer_not_active`) and claims nothing more, and the coordinator drops its prekey (`node_not_active`). Stop it and keep its directory only as long as you need its log. In a development fleet, `cerebryte-dev enrollment token --supersedes <old id>` issues such a token, and `cerebryte-dev fleet set-status` suspends, reactivates or revokes an identity without a replacement; revocation is final.
 
 Restoring a copy also takes back the `prekeys/` in it, or none if it was left out. Jobs sealed to a prekey the copy does not hold cannot be opened: the worker refuses them as `prekey_not_held`, or ends an attempt it already admitted as `infrastructure_failure` with that reason, and they go to another recipient. The coordinator then names a prekey the worker does not hold, so the worker makes and publishes a new one. A restored coordinator is given each node's prekey again the same way, with the next heartbeat.
 
@@ -117,7 +122,7 @@ Every job payload is sealed to the nodes that may run it ([sealed-box.md](spec/s
 
 A worker deletes a prekey by removing its file. That is not a secure erase, and the removal is not synced to disk: until the blocks are reused, the key may be recovered from the disk, and a crash right after a deletion may leave the file in place, to be deleted again after the next start. FileVault keeps what is left unreadable on a powered-off machine.
 
-To cut a node off, set its `status` to `revoked` (or `suspended`) in the next roster. Once the roster is published, the coordinator drops its prekey (`node_not_active`) and serves it to no one, offers it nothing, and submitters whose rosters are current stop sealing to it. Jobs sealed to it before then can be opened with the prekeys it still holds, if it obtains them. Giving the machine a new key means a new node id, added in a later roster ([Worker state](#worker-state)).
+To cut a node off, set its `status` to `revoked` (or `suspended`) in the next roster (in a development fleet, `cerebryte-dev fleet set-status`). Once the roster is published, the coordinator drops its prekey (`node_not_active`) and serves it to no one, offers it nothing, and submitters whose rosters are current stop sealing to it. Jobs sealed to it before then can be opened with the prekeys it still holds, if it obtains them. Giving the machine a new key means a new node id, added in a later roster ([Worker state](#worker-state)).
 
 When a worker runs on the same machine as the coordinator, root there reads that worker's prekey files. On a single-machine fleet, sealing protects the network path and the queue database, not the host. It pays off once the coordinator runs elsewhere.
 
@@ -260,7 +265,7 @@ Until the alert webhook exists, the worker logs each alert as a warning under it
 | `roster_stale` | `age_seconds` (`none` with no checkpoint), `bound_seconds` | the worker's checkpoint crosses 15 minutes or 24 hours; once per crossing |
 | `cancel_refused` | `job_id`, `attempt`, `reason` | a cancel relayed for a running attempt failed its checks; at most once per attempt within `cancel_refused_alert_interval_seconds` |
 | `result_delivery_unconfirmed` | `job_id`, `attempt`, `reason` | the coordinator answered a result `stale_attempt` or `outcome_not_allowed`, so the worker cannot tell whether it landed |
-| `identity_key_mismatch` | `roster_version` | the roster lists this node under another key than the one in `node-key` |
+| `identity_key_mismatch` | `roster_version` | the roster lists this node under another key than its node key |
 | `roster_refused` | `reason`, `source`, `claimed_version` | a roster from a reply refused once its signatures verified, and not a copy |
 | `roster_checkpoint_refused` | `reason`, `source` | likewise for a checkpoint, or the stored one dropped at start (`source` `load`) |
 | `roster_fork_detected` | `version`, `held_hash`, `published_hash` | two rosters with valid signatures at one version; every time |
@@ -303,6 +308,45 @@ The worker logs:
 | `payload_unseal_failed` | `job_id`, `attempt` | a payload sealed to this node's prekey that did not open under its job spec's binding; every time. An honest submitter never causes it: suspect a lifted or altered box |
 
 Until the alert webhook exists, the coordinator logs its sealing alerts as warnings under their tokens, as its other queue alerts, with no `alert` key; the queue counts prekey publications by result, directory requests by result (`answered` or the refusal's reason), failed sealing checks by check and jobs without a recipient in memory. Reserved metric names: `prekey_age_seconds{node}`, `prekey_publications_total{result,reason}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}`, `seal_recipients`, `queue_jobs_without_recipient`, `directory_requests_total{result}` and `sealing_checks_failed_total{check}`.
+
+### Enrollment
+
+The coordinator logs, for the enrollment it routes ([enrollment.md](spec/enrollment.md#routing)), never a token, a bundle or a fingerprint word:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `enrollment_token_opened` | info | `token_id`, `expires_at`; a slot opened by an accepted `PUT /enrollment/tokens/{tokenId}` |
+| `enrollment_request_received` | info | `token_id`, `request_id`; a request taken under its slot |
+| `enrollment_request_refused` | info | `reason`, `suppressed`; a refused `POST /enrollment/requests`, at most once per reason per window (below), with the count of those refused for that reason and not logged since. Every attempt is counted |
+| `enrollment_response_stored` | info | `request_id`; a response stored for its device |
+| `enrollment_without_token` | warning (alert) | `token_id`, `suppressed`; a request under a token id with no open slot, at most once per window (below), whatever token id it names. `suppressed` counts those not raised since the last; every attempt is counted |
+
+The window for both is 900 seconds unless set with `serve --enrollment-alert-window-seconds`, from 60 to 86,400. A value outside that range is refused before anything starts, naming the setting and the range.
+
+The queue counts enrollment requests by result (`received`, `repeated`, or the refusal's reason) in memory. Reserved metric names: `enrollment_attempts_total{result}` and `enrollment_pending`, the requests held with no response whose slot has not expired.
+
+A device's first directory request, signed while it holds no roster yet, is answered `stale_epoch` with the roster chain attached, so each enrollment logs one `directory_request_refused` with that reason ([worker.md](spec/worker.md#enrollment)).
+
+The worker logs, while it enrolls, never a bundle, a token or a fingerprint word:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `awaiting_enrollment` | info | `state_dir`; a state directory with no node id and no trust file, waiting for `enroll`. Once until a bundle is taken up |
+| `enrollment_started` | info | `node_id`, `key_storage` (`hardware` or `software`), `confirmation` (`remote` or `at_console`); a bundle taken up |
+| `enrollment_fingerprint_ready` | info | `request_id`; the coordinator holds the request, and `enroll` can show the words |
+| `roster_adopted` | info | as in the [worker log](#worker-log), with `source` `enrollment`, for each roster of the adopted chain |
+| `enrollment_completed` | info | `node_id`, `request_id`, `roster_version`. Also recorded as an event in `worker.sqlite` |
+| `enrollment_failed` | error | `reason`, `request_id` (`none` before a request was made); the enrollment ended and its files were removed ([worker.md](spec/worker.md#enrollment)) |
+
+And raises, logged with `alert` `true` as its other alerts:
+
+| Alert | Metadata | When |
+|---|---|---|
+| `enrollment_response_refused` | `request_id`, `reason` | a response that fails its signature, trust, request or chain checks; every time. The enrollment ends: suspect the coordinator, or an authority other than the bundle's |
+
+The development authority (`cerebryte-dev enrollment`) keeps, in the fleet directory, `enrollment-ledger.json`, the authority's prekeys in `enrollment-prekeys/` (each private key in `<name>.key` beside its signed object in `<name>.cbo`, all mode 0600 in a directory of mode 0700), and `enrollment-record.jsonl`, an append-only record of each token issued, request taken in or refused, approval refused, approval and denial, with ids and reasons and never a token or a word. One command uses them at a time (`enrollment.lock`), and `roster sign` and `fleet set-status` take the same lock. Never edit the ledger: a token it no longer records as spent can be used again.
+
+`enrollment approve` keeps the whole approval, the roster, its checkpoint, the response and the ledger it leaves, in `enrollment-approval.json` (mode 0600) before it writes any of them, and removes it once all are written. If a run stops in between, every enrollment command, `roster sign` and `fleet set-status` refuse, naming the request; run `enrollment approve --request <request id>` again. It finishes the approval as decided, without asking for the words, and keeps what was already written; the record marks the line it then writes `resumed`. Never remove that file by hand: the roster it holds may already have been published.
 
 ## Environment hardening
 

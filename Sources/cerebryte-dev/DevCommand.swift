@@ -9,8 +9,9 @@ struct DevCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "cerebryte-dev",
     abstract:
-      "Insecure development tooling: sign rosters and checkpoints with the development key, add worker nodes, "
-      + "read the prekey directory, and sign sealed diagnostic jobs and their cancels as a development submitter.",
+      "Insecure development tooling: sign rosters and checkpoints with the development key, set identities' "
+      + "status, read the prekey directory, sign sealed diagnostic jobs and their cancels as a development submitter, "
+      + "and issue enrollment tokens and approve enrollments as the development authority.",
     discussion: """
       Everything this signs is accepted only by a node whose fleet-trust.json is in development mode. It \
       writes files; publish them with curl, or with --send where offered, to a loopback coordinator only. Never \
@@ -19,6 +20,7 @@ struct DevCommand: AsyncParsableCommand {
     version: CerebryteVersion.current,
     subcommands: [
       FleetCommand.self, RosterCommand.self, CheckpointCommand.self, DirectoryCommand.self, JobCommand.self,
+      EnrollmentCommand.self,
     ]
   )
 }
@@ -59,13 +61,61 @@ struct FleetDirectoryOption: ParsableArguments {
 
 struct FleetCommand: ParsableCommand {
   static let configuration = CommandConfiguration(
-    commandName: "fleet", abstract: "Create a development fleet and add worker nodes to it.",
-    subcommands: [Init.self, AddNode.self])
+    commandName: "fleet",
+    abstract: "Create a development fleet and set its identities' status.",
+    subcommands: [Init.self, SetStatus.self])
+
+  struct SetStatus: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Suspend, revoke or reactivate an identity in the next roster, signed and checkpointed.",
+      discussion: """
+        Writes roster-<version>.json, roster-<version>.cbo and checkpoint-<version>.cbo after the newest signed \
+        roster. Publish them in that order (PUT /roster, then PUT /roster/checkpoint), or use --send. Revocation \
+        is final: a revoked identity is never changed again, and a new key comes with a new id. Writes nothing if \
+        any file it would write exists.
+        """)
+
+    @OptionGroup var fleet: FleetDirectoryOption
+
+    @Option(help: "The identity's id in the roster.")
+    var id: String
+
+    @Option(help: "active, suspended or revoked.")
+    var status: IdentityStatus
+
+    @OptionGroup var sending: SendOptions
+
+    func run() async throws {
+      let change = try DevelopmentFleet.setStatus(
+        fleetDirectory: fleet.dir, id: id, status: status, at: wholeSeconds(SystemWallClock().now()))
+      print(
+        """
+        Roster document: \(change.document)
+        Roster:          \(change.roster) (version \(change.rosterVersion), \(id) \(status.rawValue))
+        Checkpoint:      \(change.checkpoint)
+        """)
+      guard let coordinator = try sending.target() else { return }
+      for (path, endpoint) in [(change.roster, "/roster"), (change.checkpoint, "/roster/checkpoint")] {
+        let answer = try await coordinator.send(
+          try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, method: "PUT")
+        print("Sent to \(coordinator.url.absoluteString)\(endpoint): \(answer.status)")
+        guard (200..<300).contains(answer.status) else {
+          print(String(decoding: answer.body, as: UTF8.self))
+          throw ExitCode.failure
+        }
+      }
+    }
+  }
 
   struct Init: ParsableCommand {
     static let configuration = CommandConfiguration(
       abstract:
-        "Create the development key, roster version 1, its checkpoint and the coordinator's trust file.")
+        "Create the development key, roster version 1, its checkpoint and the coordinator's trust file.",
+      discussion: """
+        Roster 1 holds the built-in worker and operator-submit roles and the development submitter \
+        \(DevelopmentFleet.submitterID), which may submit and cancel only cerebryte.diagnostic jobs; its key is \
+        created in the fleet directory. Worker nodes join by enrollment (`enrollment token`).
+        """)
 
     @OptionGroup var fleet: FleetDirectoryOption
 
@@ -88,65 +138,9 @@ struct FleetCommand: ParsableCommand {
         Roster document: \(made.document)
         Signed roster:   \(made.roster)
         Checkpoint:      \(made.checkpoint) (valid \(DevelopmentFleet.checkpointLifetime) s)
+        Submitter key:   \(made.submitterKey) (\(DevelopmentFleet.submitterID), development only)
         Trust file:      \(made.trust)
         """)
-    }
-  }
-}
-
-extension FleetCommand {
-  struct AddNode: ParsableCommand {
-    static let configuration = CommandConfiguration(
-      abstract:
-        "Write the next roster document with a worker node, and the trust file into its state directory.",
-      discussion: """
-        The document follows the newest signed roster in the fleet directory (roster-<version>.cbo) and adds \
-        the node, bound to the built-in worker role. The first node added also adds the development submitter \
-        operator-1, which may submit and cancel only cerebryte.diagnostic jobs, and creates its key in the \
-        fleet directory. Sign the document with `roster sign` and publish it. Writes nothing if any file it \
-        would write exists.
-        """)
-
-    @OptionGroup var fleet: FleetDirectoryOption
-
-    @Option(help: "The node's id in the roster, as given to `cerebryte-worker init`.")
-    var id: String
-
-    @Option(help: "The node's public key, as `cerebryte-worker init` printed it (base64).")
-    var publicKey: String
-
-    @Option(help: "The worker's state directory, which must exist and be owner-only. Absolute path.")
-    var workerStateDir: String
-
-    @Option(help: "A label of the node; repeat for more.")
-    var label: [String] = []
-
-    @Option(help: "The most memory the coordinator assumes the node has, in bytes.")
-    var memoryCapBytes: Int64 = 64 << 30
-
-    @Option(help: "The most CPU the coordinator assumes the node has, in thousandths of a core.")
-    var cpuCapMillis: Int64 = 16_000
-
-    func validate() throws {
-      guard workerStateDir.hasPrefix("/") else {
-        throw ValidationError("--worker-state-dir must be an absolute path.")
-      }
-      guard Data(base64Encoded: publicKey) != nil else {
-        throw ValidationError("--public-key must be base64.")
-      }
-    }
-
-    func run() throws {
-      let added = try DevelopmentFleet.addNode(
-        fleetDirectory: fleet.dir, nodeID: id, publicKey: Data(base64Encoded: publicKey) ?? Data(),
-        labels: label, caps: CapacityCaps(memoryBytes: memoryCapBytes, cpuMillis: cpuCapMillis),
-        workerStateDirectory: workerStateDir)
-      var lines = ["Roster document: \(added.document)"]
-      if let key = added.submitterKey {
-        lines.append("Submitter key:   \(key) (\(DevelopmentFleet.submitterID), development only)")
-      }
-      lines.append("Trust file:      \(added.trust)")
-      print(lines.joined(separator: "\n"))
     }
   }
 }
@@ -171,12 +165,9 @@ struct RosterCommand: ParsableCommand {
     var output: String
 
     func run() throws {
-      let signed = try DevelopmentFleet.signRoster(
-        try Data(contentsOf: URL(fileURLWithPath: document)),
-        previous: try previous.map { try Data(contentsOf: URL(fileURLWithPath: $0)) },
-        key: try DevelopmentFleet.loadKey(fleetDirectory: fleet.dir),
+      try DevelopmentFleet.signRosterFile(
+        fleetDirectory: fleet.dir, document: document, previous: previous, output: output,
         at: wholeSeconds(SystemWallClock().now()))
-      try DevelopmentFleet.writeNew(signed, to: output)
       print("Signed roster: \(output)")
     }
   }
@@ -345,3 +336,5 @@ struct JobCommand: ParsableCommand {
 }
 
 extension RetrySafety: ExpressibleByArgument {}
+
+extension IdentityStatus: ExpressibleByArgument {}

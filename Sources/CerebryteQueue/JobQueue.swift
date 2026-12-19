@@ -41,6 +41,12 @@ public actor JobQueue {
   /// counted until the metrics endpoint exports them.
   let prekeyPublicationCounts = Mutex<[String: Int]>([:])
   let directoryRequestCounts = Mutex<[String: Int]>([:])
+  /// Enrollment requests by their result (`received`, `repeated` or the refusal reason), counted until the metrics
+  /// endpoint exports them as `enrollment_attempts_total{result}`.
+  let enrollmentAttemptCounts = Mutex<[String: Int]>([:])
+  /// `enrollment_without_token` and each reason `enrollment_request_refused` is logged with, let through once per
+  /// window.
+  let enrollmentReports: Mutex<EventWindow>
   /// Sealing checks that failed, by check, counted until the metrics endpoint exports them as
   /// `sealing_checks_failed_total{check}`.
   let sealingCheckFailureCounts = Mutex<[SealingCheck: Int]>([:])
@@ -69,11 +75,14 @@ public actor JobQueue {
   ///   - sleeper: times claim waits.
   ///   - policy: the defaults, which the roster's bounds and the tuning adjust.
   ///   - notices: what the queue did on its own that the operator's log shows, such as a prekey dropped.
+  ///   - enrollmentLogWindow: seconds between two `enrollment_without_token` alerts, and between two
+  ///     `enrollment_request_refused` lines for one reason; what falls between is counted.
   public init(
     database: Database, roster: RosterHolder, clock: any WallClock, sleeper: any Clock<Duration>,
     policy: QueuePolicy = QueuePolicy(),
     alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
-    notices: @escaping @Sendable (QueueNotice) -> Void = { _ in }
+    notices: @escaping @Sendable (QueueNotice) -> Void = { _ in },
+    enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -84,6 +93,7 @@ public actor JobQueue {
     self.notices = notices
     self.defaults = policy
     self.inForce = Mutex(policy)
+    self.enrollmentReports = Mutex(EventWindow(seconds: enrollmentLogWindow))
     self.startedAt = wholeSeconds(clock.now())
   }
 
@@ -1168,6 +1178,7 @@ public actor JobQueue {
     raiseStaleness(at: now)
     let requeued = try write { connection in
       try connection.pruneDevelopmentKeyAcceptances()
+      try connection.sweepEnrollment(at: now)
       var requeued = false
       for var node in try connection.nodes() {
         let silence = now - max(node.lastHeartbeatReceivedAt, startedAt)
@@ -1503,10 +1514,14 @@ public actor JobQueue {
   func requireCheckedUnderCurrentRoster<Body>(
     _ request: CheckedRequest<Body>
   ) throws(QueueRejection) {
+    try requireUnchanged(request.trust.roster, objectType: request.object.header.objectType)
+  }
+
+  /// ``requireCheckedUnderCurrentRoster(_:)`` for a request of `objectType` checked under `checked`.
+  func requireUnchanged(_ checked: VerifiedRoster, objectType: ObjectType) throws(QueueRejection) {
     guard let current = gate.roster.current?.roster else { throw .rosterUnavailable }
-    let checked = request.trust.roster
     guard checked.contentHash != current.contentHash else { return }
-    throw rosterChanged(request.object.header.objectType, checked: checked, current: current)
+    throw rosterChanged(objectType, checked: checked, current: current)
   }
 
   /// Counts a `roster_changed` refusal of a request of `objectType`, nil for an unsigned read.

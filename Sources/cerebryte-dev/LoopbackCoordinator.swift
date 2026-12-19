@@ -41,11 +41,13 @@ struct LoopbackCoordinator {
     return configuration
   }
 
-  /// POSTs `object` to `path`, answering the status and body.
-  func send(_ object: Data, to path: String) async throws -> (status: Int, body: Data) {
+  /// Sends `object` to `path` with `method`, POST or PUT, answering the status and body.
+  func send(_ object: Data, to path: String, method: String = "POST") async throws -> (
+    status: Int, body: Data
+  ) {
     let target = url.appending(path: path)
     var request = URLRequest(url: target)
-    request.httpMethod = "POST"
+    request.httpMethod = method
     request.setValue(Self.signedObjectMediaType, forHTTPHeaderField: "Content-Type")
     request.httpBody = object
     let answer = BoundedAnswer(

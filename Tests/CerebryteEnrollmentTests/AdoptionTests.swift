@@ -13,6 +13,9 @@ struct AdoptionFixture {
   let bundle: EnrollmentBundle
   let pending: PendingEnrollment
   let replyKey: PrekeyPrivateKey
+  /// The genesis and a successor listing the device: the chain a response answers by default, and the device catches
+  /// up.
+  let defaultChain: [Data]
 
   init(trust: Fleet.Trust = .production, minimal: Bool = false) throws {
     harness = try AuthorityHarness(trust: trust, minimal: minimal)
@@ -20,27 +23,43 @@ struct AdoptionFixture {
     replyKey = try PrekeyPrivateKey()
     pending = try harness.device(bundle, replyKey: replyKey)
     _ = try harness.receive(pending)
+    let genesis = harness.genesis
+    let listing = Self.listing(of: pending)
+    defaultChain = [
+      genesis.encoded, try harness.fleet.successor(of: genesis) { $0.identities.append(listing) }.encoded,
+    ]
   }
 
   var fleet: Fleet { harness.fleet }
   var genesis: VerifiedRoster { harness.genesis }
 
-  func adopt(_ response: Data, replyKey: PrekeyPrivateKey? = nil) -> Result<
+  /// Opens `response`, then adopts it after catching up `chain` (``defaultChain`` unless given).
+  func adopt(_ response: Data, chain: [Data]? = nil, replyKey: PrekeyPrivateKey? = nil) -> Result<
     EnrollmentAdoption, EnrollmentResponseRejection
   > {
     do {
-      return .success(try pending.adopt(response, replyKey: replyKey ?? self.replyKey, clock: fleet.clock))
+      let opened = try pending.open(response, replyKey: replyKey ?? self.replyKey, clock: fleet.clock)
+      return .success(try opened.adopt(chain: chain ?? defaultChain, clock: fleet.clock))
     } catch {
       return .failure(error)
     }
   }
 
-  func refusal(of response: Data, replyKey: PrekeyPrivateKey? = nil) -> EnrollmentResponseRejection? {
-    adopt(response, replyKey: replyKey).refusal
+  func refusal(
+    of response: Data, chain: [Data]? = nil, replyKey: PrekeyPrivateKey? = nil
+  ) -> EnrollmentResponseRejection? {
+    adopt(response, chain: chain, replyKey: replyKey).refusal
+  }
+
+  /// A response naming the last roster of `chain` and the refusal of it when the device catches up `chain`.
+  func refusal(answering chain: [Data]) throws -> EnrollmentResponseRejection? {
+    refusal(of: try response(rosters: chain), chain: chain)
   }
 
   /// The device as the head of a chain lists it by default.
-  var listing: RosterIdentity {
+  var listing: RosterIdentity { Self.listing(of: pending) }
+
+  private static func listing(of pending: PendingEnrollment) -> RosterIdentity {
     RosterIdentity(
       id: AuthorityFixture.deviceID, kind: .node, owner: "operator", identityKey: pending.claim.identityKey,
       presenceKey: nil, deviceClass: "mac", labels: [],
@@ -53,10 +72,31 @@ struct AdoptionFixture {
     [genesis.encoded, try fleet.successor(of: genesis, change).encoded]
   }
 
-  /// A response answering this request, each part overridable, signed and sealed as the authority would.
+  /// A checkpoint naming `roster`, signed by `signer` with `key` (the authority's by default), at `issuedAt`.
+  func checkpoint(
+    naming roster: Data, signer: SignerReference? = nil, key: (any CompositeSigningKey)? = nil,
+    issuedAt: Int64? = nil
+  ) throws -> Data {
+    let object = try SignedObject(parsing: roster)
+    let document = try StrictJSONBody.decode(RosterDocument.self, from: object.body)
+    let signer = signer ?? AuthorityHarness.signer(fleet).reference
+    let issued = issuedAt ?? fleet.clock.unixSeconds
+    let header = SignedObjectHeader(
+      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .rosterCheckpoint,
+      fleetID: Fleet.fleetID, uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued,
+      expiresAt: issued + 300, epoch: document.epoch, rosterVersion: document.version, signer: signer,
+      audience: RosterVerifier.audience)
+    return try SignedObject.sign(
+      header: header, body: JSONEncoder().encode(CheckpointBody(rosterHash: object.contentHash)),
+      signers: [.identity(signer, key ?? AuthorityHarness.signer(fleet).identityKey)]
+    ).encoded
+  }
+
+  /// A response answering this request, each part overridable, signed and sealed as the authority would: it names
+  /// the last roster of `rosters` (``defaultChain`` unless given), with a checkpoint of it unless one is given.
   func response(
     trust: ResponseTrust? = nil, id: String = AuthorityFixture.deviceID, rosters: [Data]? = nil,
-    requestID: UUID? = nil, requestHash: Data? = nil, signer: SignerReference? = nil,
+    checkpoint: Data? = nil, requestID: UUID? = nil, requestHash: Data? = nil, signer: SignerReference? = nil,
     key: (any CompositeSigningKey)? = nil, presence: (any CompositeSigningKey)? = nil, plaintext: Data? = nil,
     sealedTo replyKey: Data? = nil, alsoTo stray: SealRecipient? = nil
   ) throws -> Data {
@@ -66,9 +106,11 @@ struct AdoptionFixture {
     if let plaintext {
       encoded = plaintext
     } else {
-      let rosters = try rosters ?? chain { $0.identities.append(listing) }
+      let roster = (rosters ?? defaultChain).last ?? Data()
       encoded = try JSONEncoder().encode(
-        EnrollmentResponsePlaintext(trust: trust ?? defaultTrust(), id: id, rosters: rosters))
+        EnrollmentResponsePlaintext(
+          trust: trust ?? defaultTrust(), id: id, roster: roster,
+          checkpoint: try checkpoint ?? (roster.isEmpty ? Data() : self.checkpoint(naming: roster))))
     }
     let uniqueID = SignedObjectHeader.newUniqueID()
     let reply = try #require(
@@ -174,18 +216,82 @@ struct AdoptionFixture {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func theDeviceAdoptsAnApprovedResponse() throws {
+@Test(.timeLimit(.minutes(1))) func theDeviceAdoptsAnApprovedResponseOnceCaughtUp() throws {
   for trust in [Fleet.Trust.production, .development] {
     var fixture = try AdoptionFixture(trust: trust)
     let approval = try fixture.harness.approve(fixture.pending)
-    let adoption = try fixture.adopt(approval.response).get()
+    let chain = [fixture.genesis.encoded, approval.roster.encoded]
+    let opened = try fixture.pending.open(
+      approval.response, replyKey: fixture.replyKey, clock: fixture.fleet.clock)
+    #expect(opened.id == AuthorityFixture.deviceID)
+    #expect(opened.rosterVersion == approval.roster.rosterVersion)
+    let adoption = try fixture.adopt(approval.response, chain: chain).get()
     #expect(adoption.id == AuthorityFixture.deviceID)
     #expect(
-      adoption.rosters.map(\.contentHash) == [fixture.fleet.roster.contentHash, approval.roster.contentHash])
+      adoption.rosters.map(\.contentHash) == [fixture.genesis.contentHash, approval.roster.contentHash])
     #expect(ResponseTrust(adoption.trust) == ResponseTrust(fixture.fleet.fleetTrust))
     #expect(adoption.trust.fleetID == Fleet.fleetID)
     #expect(adoption.rosters.allSatisfy { $0.acceptedUnderDevelopmentKey == (trust == .development) })
   }
+}
+
+/// The response carries one roster and its checkpoint, however long the fleet's history: its size does not grow with
+/// the chain.
+@Test(.timeLimit(.minutes(1))) func theResponseDoesNotGrowWithTheChain() throws {
+  var short = try AdoptionFixture()
+  let shortResponse = try short.harness.approve(short.pending).response
+  var long = try AdoptionFixture()
+  var chain = [long.genesis]
+  for _ in 0..<5 {
+    let last = try #require(chain.last)
+    chain.append(try long.fleet.successor(of: last) { _ in })
+  }
+  let approval = try long.harness.approve(long.pending, chain: chain)
+  let caughtUp = chain.map(\.encoded) + [approval.roster.encoded]
+  #expect(try long.adopt(approval.response, chain: caughtUp).get().rosters.count == 7)
+  #expect(abs(approval.response.count - shortResponse.count) < 4096)
+}
+
+/// The chain the device catches up must reach exactly the roster the checkpoint names; rosters after it are left for
+/// the node's own catch-up.
+@Test(.timeLimit(.minutes(1))) func theCaughtUpChainMustReachTheCheckpointedRoster() throws {
+  let fixture = try AdoptionFixture()
+  let response = try fixture.response()
+  let named = try #require(fixture.defaultChain.last)
+  let rival = try fixture.chain { $0.identities.append(fixture.listing) }
+  #expect(fixture.refusal(of: response, chain: [fixture.genesis.encoded]) == .chainMismatch)
+  #expect(fixture.refusal(of: response, chain: []) == .chainMismatch)
+  #expect(fixture.refusal(of: response, chain: rival) == .chainMismatch)
+  let skipping = [
+    fixture.genesis.encoded, try fixture.fleet.successor(of: fixture.genesis) { $0.version += 1 }.encoded,
+  ]
+  #expect(fixture.refusal(of: response, chain: skipping) == .chainMismatch)
+
+  let verifiedNamed = try fixture.fleet.fleetTrust.rosterVerifier(
+    clock: fixture.fleet.clock, replayStore: InMemoryReplayStore()
+  ).verify(named, current: fixture.genesis, highestEpochSeen: 1)
+  let after = try fixture.fleet.successor(of: verifiedNamed) { _ in }
+  let longer = fixture.defaultChain + [after.encoded]
+  #expect(try fixture.adopt(response, chain: longer).get().rosters.map(\.rosterVersion) == [1, 2])
+}
+
+/// The checkpoint must be the authority's and name the response's roster; once caught up it must verify against
+/// that roster. It may have expired: the response's own lifetime bounds the answer.
+@Test(.timeLimit(.minutes(1))) func theCheckpointMustBeTheAuthoritysAndNameTheRoster() throws {
+  let fixture = try AdoptionFixture()
+  let named = try #require(fixture.defaultChain.last)
+  let genesisCheckpoint = try fixture.checkpoint(naming: fixture.genesis.encoded)
+  let byNode = try fixture.checkpoint(
+    naming: named, signer: .rosterKey(Fleet.mac), key: fixture.fleet.key(Fleet.mac))
+  let otherKey = try fixture.checkpoint(naming: named, key: AuthorityFixture.otherKey.get())
+  #expect(try fixture.refusal(of: fixture.response(checkpoint: genesisCheckpoint)) == .checkpointMismatch)
+  #expect(try fixture.refusal(of: fixture.response(checkpoint: byNode)) == .checkpointMismatch)
+  #expect(try fixture.refusal(of: fixture.response(checkpoint: Data("x".utf8))) == .checkpointMismatch)
+  #expect(
+    try fixture.refusal(of: fixture.response(checkpoint: otherKey))
+      == .checkpoint(.object(.invalidSignature)))
+  let old = try fixture.checkpoint(naming: named, issuedAt: fixture.fleet.clock.unixSeconds - 1800)
+  #expect(try fixture.refusal(of: fixture.response(checkpoint: old)) == nil)
 }
 
 /// A response the authority the bundle pinned did not sign, alone, is refused.
@@ -251,23 +357,24 @@ struct AdoptionFixture {
   }
 }
 
-/// The trust the response vouches for must lead to its head: a chain it does not anchor is refused, and so is a
-/// response with no chain.
+/// The trust the response vouches for must lead to the roster it names: a chain it does not anchor is refused, and
+/// so is a response with no roster.
 @Test(.timeLimit(.minutes(1))) func theChainMustVerifyFromTheTrust() throws {
   let fixture = try AdoptionFixture()
   var otherAnchor = try fixture.defaultTrust()
   otherAnchor.genesisAnchor?.vaultNodeKey = try AuthorityFixture.otherKey.get().publicKey.rawRepresentation
   #expect(
     try fixture.refusal(of: fixture.response(trust: otherAnchor)) == .roster(.object(.invalidSignature)))
-  let chain = try fixture.chain { $0.identities.append(fixture.listing) }
-  #expect(try fixture.refusal(of: fixture.response(rosters: [chain[1]])) == .roster(.object(.rosterStale)))
-  #expect(try fixture.refusal(of: fixture.response(rosters: [chain[1], chain[0]])) != nil)
+  let chain = fixture.defaultChain
+  #expect(try fixture.refusal(of: fixture.response(), chain: [chain[1]]) == .roster(.object(.rosterStale)))
+  #expect(try fixture.refusal(of: fixture.response(), chain: [chain[1], chain[0]]) != nil)
   #expect(try fixture.refusal(of: fixture.response(rosters: [])) == .invalidResponse)
   #expect(try fixture.refusal(of: fixture.response(plaintext: Data("{}".utf8))) == .invalidResponse)
 }
 
-/// The head must list the device exactly as it asked: its kind, its keys and their protection, active.
-@Test(.timeLimit(.minutes(1))) func theHeadMustListTheDeviceExactly() throws {
+/// The roster that adds the device must list it exactly as it asked: its kind, its keys and their protection,
+/// active.
+@Test(.timeLimit(.minutes(1))) func theRosterMustListTheDeviceExactly() throws {
   let fixture = try AdoptionFixture()
   let listing = fixture.listing
   func listed(_ change: (inout RosterIdentity) -> Void) -> RosterIdentity {
@@ -291,13 +398,14 @@ struct AdoptionFixture {
     listed { $0.id = "mac-10" },
   ]
   for identity in wrong {
-    let response = try fixture.response(rosters: fixture.chain { $0.identities.append(identity) })
-    #expect(fixture.adopt(response).refusal == .deviceNotListed, "\(identity)")
+    #expect(
+      try fixture.refusal(answering: fixture.chain { $0.identities.append(identity) }) == .deviceNotListed)
   }
+  #expect(try fixture.refusal(answering: [fixture.genesis.encoded]) == .deviceNotListed)
 }
 
-/// In production the head must still name the responding key as an active vault node.
-@Test(.timeLimit(.minutes(1))) func theResponderMustBeAVaultNodeOfTheHead() throws {
+/// In production the roster that adds the device must still name the responding key as an active vault node.
+@Test(.timeLimit(.minutes(1))) func theResponderMustBeAVaultNodeOfTheRoster() throws {
   let fixture = try AdoptionFixture()
   let listing = fixture.listing
   let moved = try fixture.chain { document in
@@ -310,7 +418,7 @@ struct AdoptionFixture {
     document.identities[0].status = .suspended
   }
   for rosters in [moved, suspended, try fixture.chainRekeyingTheVaultNode()] {
-    #expect(try fixture.refusal(of: fixture.response(rosters: rosters)) == .authorityNotVaultNode)
+    #expect(try fixture.refusal(answering: rosters) == .authorityNotVaultNode)
   }
 }
 
@@ -319,13 +427,13 @@ struct AdoptionFixture {
 @Test(.timeLimit(.minutes(1))) func theDeviceMustBeAddedUnderTheFingerprintedConsole() throws {
   let fixture = try AdoptionFixture()
   for rosters in [try fixture.chainUnderAnotherConsole(), try fixture.chainUnderAReplacedConsoleKey()] {
-    #expect(try fixture.refusal(of: fixture.response(rosters: rosters)) == .consoleMismatch)
+    #expect(try fixture.refusal(answering: rosters) == .consoleMismatch)
   }
 }
 
-/// A response is at most 16 MiB: the authority sends none larger and the device reads none larger.
+/// A response is at most 4 MiB: the authority sends none larger and the device reads none larger.
 @Test(.timeLimit(.minutes(1))) func aResponseIsBoundedInSize() throws {
-  #expect(EnrollmentResponse.maximumCount == 16_777_216)
+  #expect(EnrollmentResponse.maximumCount == 4_194_304)
   var fixture = try AdoptionFixture()
   let harness = fixture.harness
   fixture.harness.authority = try EnrollmentAuthority(
@@ -337,19 +445,18 @@ struct AdoptionFixture {
 
   fixture.harness.authority = harness.authority
   let response = try fixture.harness.approve(fixture.pending).response
-  func adopt(within maximum: Int) -> EnrollmentResponseRejection? {
+  func open(within maximum: Int) -> EnrollmentResponseRejection? {
     do {
-      _ = try EnrollmentAdoption.check(
+      _ = try OpenedEnrollmentResponse.open(
         response, authority: fixture.pending.authority, claim: fixture.pending.claim,
-        replyKey: fixture.replyKey,
-        clock: fixture.fleet.clock, maximumCount: maximum)
+        replyKey: fixture.replyKey, clock: fixture.fleet.clock, maximumCount: maximum)
       return nil
     } catch {
       return error
     }
   }
-  #expect(adopt(within: response.count - 1) == .tooLarge)
-  #expect(adopt(within: response.count) == nil)
+  #expect(open(within: response.count - 1) == .tooLarge)
+  #expect(open(within: response.count) == nil)
 }
 
 @Test(.timeLimit(.minutes(1))) func responseReasonsAreStable() {
@@ -360,7 +467,8 @@ struct AdoptionFixture {
     (.box(.unsealFailed), "payload_unseal_failed"), (.invalidResponse, "invalid_response"),
     (.idMismatch, "id_mismatch"), (.trustMismatch, "trust_mismatch"), (.roster(.chainBroken), "chain_broken"),
     (.authorityNotVaultNode, "authority_not_vault_node"), (.deviceNotListed, "device_not_listed"),
-    (.consoleMismatch, "console_mismatch"),
+    (.consoleMismatch, "console_mismatch"), (.checkpointMismatch, "checkpoint_mismatch"),
+    (.chainMismatch, "chain_mismatch"), (.checkpoint(.rosterMismatch), "roster_mismatch"),
   ]
   for (rejection, reason) in reasons { #expect(rejection.reason == reason) }
 }
