@@ -469,16 +469,18 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   #expect(enrolling.alerts.all.count == 1)
 }
 
-/// What is adopted is bounded as it is caught up and again as it is kept: a chain whose rosters would not fit the
-/// adoption file ends the enrollment before the file is written.
+/// What is adopted is bounded as it is caught up and again as it is kept: rosters past what the adoption file can
+/// hold end the enrollment at once, before the worker asks for more or writes the file.
 @Test(.timeLimit(.minutes(1))) func anAdoptionLargerThanItsFileMayBeIsRefused() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
-  var enrollment = enrolling.enrollment(adoptionLimit: 4 * enrolling.fleet.roster.encoded.count / 3)
+  var enrollment = enrolling.enrollment(adoptionLimit: enrolling.fleet.roster.encoded.count)
   try await enrolling.settle(&enrollment)
   try enrolling.approve()
+  enrolling.coordinator.state.withLock { $0.perReply = 1 }
   try await enrolling.settle(&enrollment)
   try expectNothingWritten(enrolling, reason: "adoption_too_large")
+  #expect(enrolling.coordinator.state.withLock { $0.directoryRequests.count } == 1)
 
   let files = EnrollmentFiles(stateDirectory: enrolling.directory.path, adoptionLimit: 100)
   #expect(throws: EnrollmentFileError.tooLarge(path: files.path(EnrollmentFiles.adoptedName))) {
