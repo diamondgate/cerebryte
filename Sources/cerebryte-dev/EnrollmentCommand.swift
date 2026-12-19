@@ -171,7 +171,8 @@ struct EnrollmentCommand: ParsableCommand {
         writes the next roster, roster-<version>.cbo, its checkpoint, checkpoint-<version>.cbo, and the response, \
         enrollment-response-<request id>.cbo. Publish them in that order (PUT /roster, PUT /roster/checkpoint, \
         PUT /enrollment/requests/<request id>/response), or use --send. \
-        \(EnrollmentAuthority.fingerprintAttempts) wrong attempts refuse the request.
+        \(EnrollmentAuthority.fingerprintAttempts) wrong attempts refuse the request. If a run stops after the \
+        approval was decided, run this again for the same request to finish it; it asks for no words then.
         """)
 
     @OptionGroup var fleet: FleetDirectoryOption
@@ -183,12 +184,16 @@ struct EnrollmentCommand: ParsableCommand {
 
     func run() async throws {
       let requestID = try parsedRequestID(request)
-      printNote("Type the last six words the device shows:")
-      guard let typed = readLine(strippingNewline: true) else {
-        throw ValidationError("no words were given on standard input.")
-      }
       let approved = try DevelopmentFleet.approve(
-        fleetDirectory: fleet.dir, requestID: requestID, typedWords: typed, clock: SystemWallClock())
+        fleetDirectory: fleet.dir, requestID: requestID,
+        typedWords: {
+          printNote("Type the last six words the device shows:")
+          guard let typed = readLine(strippingNewline: true) else {
+            throw ValidationError("no words were given on standard input.")
+          }
+          return typed
+        }, clock: SystemWallClock())
+      if approved.resumed { printNote("Finished the approval an earlier run decided.") }
       print(
         """
         Roster:     \(approved.roster) (version \(approved.rosterVersion))

@@ -45,5 +45,5 @@ func enrollNode(
     ]), clock: clock)
   return try DevelopmentFleet.approve(
     fleetDirectory: fleetDirectory, requestID: device.pending.requestID,
-    typedWords: device.pending.fingerprint.typedWords.joined(separator: " "), clock: clock)
+    typedWords: { device.pending.fingerprint.typedWords.joined(separator: " ") }, clock: clock)
 }

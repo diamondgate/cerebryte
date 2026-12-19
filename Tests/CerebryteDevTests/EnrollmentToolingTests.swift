@@ -66,7 +66,7 @@ private struct Authority {
   {
     try DevelopmentFleet.approve(
       fleetDirectory: fleetDirectory, requestID: pending.requestID,
-      typedWords: typed ?? pending.fingerprint.typedWords.joined(separator: " "), clock: clock)
+      typedWords: { typed ?? pending.fingerprint.typedWords.joined(separator: " ") }, clock: clock)
   }
 
   /// Every file under the fleet directory, by path.
@@ -245,6 +245,80 @@ private struct Authority {
   #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-2.cbo")))
   try FileManager.default.removeItem(atPath: response)
   #expect(try fleet.approve(device.pending).rosterVersion == 2)
+}
+
+/// An approval stopped at any point after it was decided is finished, as decided, by running `approve` for the same
+/// request again, without the words; every other command refuses until then, naming it. What it wrote before the stop
+/// is kept, never written twice, and the device adopts the response.
+@Test(.timeLimit(.minutes(1))) func anInterruptedApprovalIsFinishedByApprovingAgain() throws {
+  let stepCount = 6
+  for stop in 0..<stepCount {
+    let fleet = try Authority()
+    let device = try fleet.device(try fleet.issue())
+    _ = try fleet.receive([device.pending.envelope.encoded])
+    let id = device.pending.requestID.uuidString.lowercased()
+    let decided = try DevelopmentFleet.withAuthority(fleetDirectory: fleet.fleetDirectory, clock: fleet.clock)
+    {
+      try DevelopmentFleet.recordApproval(
+        $0, requestID: device.pending.requestID,
+        typedWords: device.pending.fingerprint.typedWords.joined(separator: " "))
+    }
+    let steps = DevelopmentFleet.approvalSteps(decided, in: fleet.fleetDirectory, resumed: false)
+    #expect(steps.count == stepCount)
+    for step in steps.prefix(stop) { try step() }
+
+    #expect(throws: DevelopmentFleetError.approvalUnfinished(id)) { try fleet.issue("mac-2") }
+    #expect(throws: DevelopmentFleetError.approvalUnfinished(id)) {
+      try DevelopmentFleet.setStatus(
+        fleetDirectory: fleet.fleetDirectory, id: DevelopmentFleet.submitterID, status: .suspended,
+        at: Fleet.start)
+    }
+    #expect(throws: DevelopmentFleetError.approvalUnfinished(id)) {
+      try DevelopmentFleet.approve(
+        fleetDirectory: fleet.fleetDirectory, requestID: UUID(), typedWords: { "" }, clock: fleet.clock)
+    }
+
+    let finished = try DevelopmentFleet.approve(
+      fleetDirectory: fleet.fleetDirectory, requestID: device.pending.requestID,
+      typedWords: { throw WordsAsked() }, clock: fleet.clock)
+    #expect(finished.rosterVersion == 2 && finished.resumed)
+    #expect(try fleet.read(finished.roster) == decided.roster)
+    #expect(try fleet.read(finished.response) == decided.response)
+    #expect(!FileManager.default.fileExists(atPath: fleet.file(DevelopmentFleet.approvalFileName)))
+    let opened = try device.pending.open(
+      try fleet.read(finished.response), replyKey: device.replyKey, clock: fleet.clock)
+    _ = try opened.adopt(
+      chain: [try fleet.read(fleet.file("roster-1.cbo")), try fleet.read(finished.roster)], clock: fleet.clock
+    )
+    #expect(
+      try DevelopmentFleet.pendingApprovals(fleetDirectory: fleet.fleetDirectory, clock: fleet.clock).isEmpty)
+    #expect(throws: DevelopmentFleetError.notPending(id)) { try fleet.approve(device.pending) }
+    let approvals = try fleet.recordLines().filter { $0["event"] == "request_approved" }
+    #expect(approvals.count == (stop == stepCount - 1 ? 2 : 1))
+    #expect(approvals.last?["resumed"] == "true")
+    _ = try fleet.issue("mac-3")
+  }
+}
+
+private struct WordsAsked: Error {}
+
+/// `roster sign` writes the next roster as approval and `fleet set-status` do, so it takes their lock.
+@Test(.timeLimit(.minutes(1))) func rosterSigningTakesTheEnrollmentLock() throws {
+  let fleet = try Authority()
+  let document = fleet.file("roster-1.json")
+  let output = fleet.root.file("signed.cbo")
+  let lockPath = fleet.file(DevelopmentFleet.lockFileName)
+  let held = open(lockPath, O_RDWR | O_CREAT, 0o600)
+  #expect(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0)
+  #expect(throws: DevelopmentFleetError.enrollmentBusy(lockPath)) {
+    try DevelopmentFleet.signRosterFile(
+      fleetDirectory: fleet.fleetDirectory, document: document, previous: nil, output: output, at: Fleet.start
+    )
+  }
+  close(held)
+  try DevelopmentFleet.signRosterFile(
+    fleetDirectory: fleet.fleetDirectory, document: document, previous: nil, output: output, at: Fleet.start)
+  #expect(FileManager.default.fileExists(atPath: output))
 }
 
 /// One ledger has one writer: a second command waits for none and changes nothing. A ledger another version wrote,

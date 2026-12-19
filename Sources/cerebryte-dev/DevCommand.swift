@@ -165,12 +165,9 @@ struct RosterCommand: ParsableCommand {
     var output: String
 
     func run() throws {
-      let signed = try DevelopmentFleet.signRoster(
-        try Data(contentsOf: URL(fileURLWithPath: document)),
-        previous: try previous.map { try Data(contentsOf: URL(fileURLWithPath: $0)) },
-        key: try DevelopmentFleet.loadKey(fleetDirectory: fleet.dir),
+      try DevelopmentFleet.signRosterFile(
+        fleetDirectory: fleet.dir, document: document, previous: previous, output: output,
         at: wholeSeconds(SystemWallClock().now()))
-      try DevelopmentFleet.writeNew(signed, to: output)
       print("Signed roster: \(output)")
     }
   }

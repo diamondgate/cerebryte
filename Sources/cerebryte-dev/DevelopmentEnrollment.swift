@@ -12,11 +12,14 @@ extension DevelopmentFleet {
   static let lockFileName = "enrollment.lock"
   static let prekeyDirectoryName = "enrollment-prekeys"
   static let recordFileName = "enrollment-record.jsonl"
+  static let approvalFileName = "enrollment-approval.json"
   static let prekeyKeyFile = TaggedKeyFile<PrekeyPrivateKey>(
     tag: Data("cerebryte-development-enrollment-prekey-v1\n".utf8))
   /// A new prekey is published once the newest has less than this left, so a token issued now outlives it by far.
   static let prekeyRenewal: Int64 = 86_400
   static let ledgerLimit = 16 << 20
+  /// The ledger, a roster, its checkpoint and a response, base64-encoded.
+  private static let approvalLimit = 2 * ledgerLimit + 8 << 20
   private static let prekeyObjectLimit = 64 << 10
 
   /// The fleet's authority as one command uses it: restored from the fleet directory, with the chain of signed
@@ -32,20 +35,32 @@ extension DevelopmentFleet {
 
     /// Stores the ledger as it stands, whole or not at all.
     func storeLedger() throws {
+      try replaceOwnerOnly("\(fleetDirectory)/\(ledgerFileName)", with: try encodedLedger())
+    }
+
+    func encodedLedger() throws -> Data {
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys]
-      try replaceOwnerOnly("\(fleetDirectory)/\(ledgerFileName)", with: try encoder.encode(authority.ledger))
+      return try encoder.encode(authority.ledger)
     }
 
     /// Appends `event`, with `details` and the time, to the record.
     func record(_ event: String, _ details: [String: String]) throws {
+      try appendRecord(recordLine(event, details), in: fleetDirectory)
+    }
+
+    func recordLine(_ event: String, _ details: [String: String]) -> [String: String] {
       var line = details
       line["event"] = event
       line["at"] = "\(now)"
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-      try appendOwnerOnly("\(fleetDirectory)/\(recordFileName)", line: try encoder.encode(line))
+      return line
     }
+  }
+
+  private static func appendRecord(_ line: [String: String], in fleetDirectory: String) throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    try appendOwnerOnly("\(fleetDirectory)/\(recordFileName)", line: try encoder.encode(line))
   }
 
   /// Runs `body` with the authority restored from `fleetDirectory`, holding the directory's enrollment lock: one
@@ -61,8 +76,18 @@ extension DevelopmentFleet {
   }
 
   /// Runs `body` holding the fleet directory's enrollment lock, which every command that writes the ledger or the
-  /// next roster takes, or refuses if another run holds it.
+  /// next roster takes, or refuses if another run holds it, or while an approval is unfinished: the next roster is
+  /// that approval's.
   static func withEnrollmentLock<T>(fleetDirectory: String, _ body: () throws -> T) throws -> T {
+    try withLock(fleetDirectory: fleetDirectory) {
+      if let unfinished = try unfinishedApproval(in: fleetDirectory) {
+        throw DevelopmentFleetError.approvalUnfinished(unfinished.requestID.uuidString.lowercased())
+      }
+      return try body()
+    }
+  }
+
+  private static func withLock<T>(fleetDirectory: String, _ body: () throws -> T) throws -> T {
     try OwnerOnlyPath.checkDirectory(fleetDirectory)
     let lock = try lockExclusively("\(fleetDirectory)/\(lockFileName)")
     defer { close(lock) }
@@ -301,66 +326,147 @@ extension DevelopmentFleet {
     let checkpoint: String
     let response: String
     let rosterVersion: UInt64
+    /// Whether this run finished an approval an earlier run decided.
+    let resumed: Bool
+  }
+
+  /// An approval decided and not yet wholly written: everything it writes, kept whole in `enrollment-approval.json`
+  /// before any of it, so a run that stops partway is finished as decided, never decided again.
+  struct UnfinishedApproval: Codable, Equatable {
+    let requestID: UUID
+    let rosterVersion: UInt64
+    let roster: Data
+    let checkpoint: Data
+    let response: Data
+    /// The ledger as the approval left it, encoded.
+    let ledger: Data
+    /// The record's `request_approved` line.
+    let record: [String: String]
+
+    func paths(in fleetDirectory: String, resumed: Bool) -> Approved {
+      approvedPaths(requestID: requestID, rosterVersion: rosterVersion, in: fleetDirectory, resumed: resumed)
+    }
+  }
+
+  private static func approvedPaths(
+    requestID: UUID, rosterVersion: UInt64, in fleetDirectory: String, resumed: Bool
+  ) -> Approved {
+    Approved(
+      roster: "\(fleetDirectory)/roster-\(rosterVersion).cbo",
+      checkpoint: "\(fleetDirectory)/checkpoint-\(rosterVersion).cbo",
+      response: "\(fleetDirectory)/enrollment-response-\(requestID.uuidString.lowercased()).cbo",
+      rosterVersion: rosterVersion, resumed: resumed)
   }
 
   /// Approves the pending request `requestID` as its token granted, once `typedWords` are the last two groups the
   /// device shows, and writes the next roster, `roster-<version>.cbo`, its checkpoint, `checkpoint-<version>.cbo`,
   /// and the response, `enrollment-response-<request id>.cbo`. The words are compared and never kept. A refusal
-  /// writes nothing but the ledger, which counts wrong words; a failure to store the ledger takes the files back.
+  /// writes nothing but the ledger, which counts wrong words.
+  ///
+  /// The approval is kept whole before any of it is written. If a run stops after that, running this again for the
+  /// same request finishes it without asking for the words; every other command refuses until then.
   static func approve(
-    fleetDirectory: String, requestID: UUID, typedWords: String, clock: any WallClock
+    fleetDirectory: String, requestID: UUID, typedWords: () throws -> String, clock: any WallClock
   ) throws -> Approved {
-    try withAuthority(fleetDirectory: fleetDirectory, clock: clock) { restored in
-      let id = requestID.uuidString.lowercased()
-      guard let pending = restored.authority.pendingApprovals.first(where: { $0.requestID == requestID })
-      else {
-        throw DevelopmentFleetError.notPending(id)
+    try withLock(fleetDirectory: fleetDirectory) {
+      let decided: UnfinishedApproval
+      let resumed: Bool
+      if let unfinished = try unfinishedApproval(in: fleetDirectory) {
+        guard unfinished.requestID == requestID else {
+          throw DevelopmentFleetError.approvalUnfinished(unfinished.requestID.uuidString.lowercased())
+        }
+        (decided, resumed) = (unfinished, true)
+      } else {
+        decided = try withAuthorityLocked(fleetDirectory: fleetDirectory, clock: clock) { restored in
+          try recordApproval(restored, requestID: requestID, typedWords: try typedWords())
+        }
+        resumed = false
       }
-      let version = restored.head.rosterVersion + 1
-      let approved = Approved(
-        roster: "\(fleetDirectory)/roster-\(version).cbo",
-        checkpoint: "\(fleetDirectory)/checkpoint-\(version).cbo",
-        response: "\(fleetDirectory)/enrollment-response-\(id).cbo", rosterVersion: version)
-      for path in [approved.roster, approved.checkpoint, approved.response] where try exists(path) {
-        throw DevelopmentFleetError.exists(path)
-      }
-      let result = Result { () throws(EnrollmentAuthorityError) in
-        try restored.authority.approve(
-          requestID, typedWords: typedWords, grant: pending.grant, chain: restored.chain)
-      }
-      switch result {
-      case .success(let approval):
-        try keep(approval, at: approved, storing: restored)
-      case .failure(let error):
-        try restored.storeLedger()
-        try restored.record("approval_refused", ["request_id": id, "reason": error.reason])
-        throw error
-      }
-      try restored.record(
-        "request_approved", ["request_id": id, "id": pending.claim.id, "roster_version": "\(version)"])
-      return approved
+      for step in approvalSteps(decided, in: fleetDirectory, resumed: resumed) { try step() }
+      return decided.paths(in: fleetDirectory, resumed: resumed)
     }
   }
 
-  /// Writes what `approval` made, then the ledger; takes the files back if a step fails, so the request stays
-  /// pending and the run can be repeated.
-  private static func keep(
-    _ approval: EnrollmentApproval, at approved: Approved, storing restored: DevelopmentAuthority
-  ) throws {
-    var written: [String] = []
-    do {
-      for (contents, path) in [
-        (approval.roster.encoded, approved.roster), (approval.checkpoint, approved.checkpoint),
-        (approval.response, approved.response),
-      ] {
-        try writeNew(contents, to: path)
-        written.append(path)
-      }
+  /// Decides the approval of `requestID` and keeps it whole, as ``UnfinishedApproval``, writing nothing else; or
+  /// stores the ledger, which counts wrong words, and records the refusal.
+  static func recordApproval(
+    _ restored: DevelopmentAuthority, requestID: UUID, typedWords: String
+  ) throws -> UnfinishedApproval {
+    let fleetDirectory = restored.fleetDirectory
+    let id = requestID.uuidString.lowercased()
+    guard let pending = restored.authority.pendingApprovals.first(where: { $0.requestID == requestID }) else {
+      throw DevelopmentFleetError.notPending(id)
+    }
+    let version = restored.head.rosterVersion + 1
+    let paths = approvedPaths(
+      requestID: requestID, rosterVersion: version, in: fleetDirectory, resumed: false)
+    for path in [paths.roster, paths.checkpoint, paths.response] where try exists(path) {
+      throw DevelopmentFleetError.exists(path)
+    }
+    let result = Result { () throws(EnrollmentAuthorityError) in
+      try restored.authority.approve(
+        requestID, typedWords: typedWords, grant: pending.grant, chain: restored.chain)
+    }
+    switch result {
+    case .success(let approval):
+      let decided = UnfinishedApproval(
+        requestID: requestID, rosterVersion: version, roster: approval.roster.encoded,
+        checkpoint: approval.checkpoint, response: approval.response, ledger: try restored.encodedLedger(),
+        record: restored.recordLine(
+          "request_approved", ["request_id": id, "id": pending.claim.id, "roster_version": "\(version)"]))
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys]
+      try replaceOwnerOnly("\(fleetDirectory)/\(approvalFileName)", with: try encoder.encode(decided))
+      return decided
+    case .failure(let error):
       try restored.storeLedger()
-    } catch {
-      for path in written.reversed() { unlink(path) }
+      try restored.record("approval_refused", ["request_id": id, "reason": error.reason])
       throw error
     }
+  }
+
+  /// Each step of writing out `decided`, in order: the roster, the checkpoint, the response, the ledger, the record,
+  /// then the end of the unfinished approval. Each may be run again after a stop: a file already written as decided
+  /// is kept, one written otherwise refused. The record line is marked `resumed` when a later run writes it.
+  static func approvalSteps(
+    _ decided: UnfinishedApproval, in fleetDirectory: String, resumed: Bool
+  ) -> [() throws -> Void] {
+    let paths = decided.paths(in: fleetDirectory, resumed: resumed)
+    var line = decided.record
+    if resumed { line["resumed"] = "true" }
+    let record = line
+    let approvalPath = "\(fleetDirectory)/\(approvalFileName)"
+    return [
+      { try writeOnce(decided.roster, to: paths.roster) },
+      { try writeOnce(decided.checkpoint, to: paths.checkpoint) },
+      { try writeOnce(decided.response, to: paths.response) },
+      { try replaceOwnerOnly("\(fleetDirectory)/\(ledgerFileName)", with: decided.ledger) },
+      { try appendRecord(record, in: fleetDirectory) },
+      {
+        try removeIfPresent(approvalPath)
+        try syncDirectory(containing: approvalPath)
+      },
+    ]
+  }
+
+  private static func unfinishedApproval(in fleetDirectory: String) throws -> UnfinishedApproval? {
+    let path = "\(fleetDirectory)/\(approvalFileName)"
+    guard try exists(path) else { return nil }
+    guard let contents = try OwnerOnlyPath.contents(of: path, limit: approvalLimit),
+      let decided = try? JSONDecoder().decode(UnfinishedApproval.self, from: contents)
+    else { throw DevelopmentFleetError.malformedApproval(path) }
+    return decided
+  }
+
+  /// Writes `contents` to `path` unless it holds them already; refuses a file there that holds anything else.
+  private static func writeOnce(_ contents: Data, to path: String) throws {
+    if try exists(path) {
+      guard (try? Data(contentsOf: URL(fileURLWithPath: path))) == contents else {
+        throw DevelopmentFleetError.exists(path)
+      }
+      return
+    }
+    try writeNew(contents, to: path)
   }
 
   /// Denies the pending request `requestID`. Nothing is sent: the device gives up once its token has closed.

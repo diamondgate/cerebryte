@@ -71,6 +71,20 @@ enum DevelopmentFleet {
 
   /// Signs `body`, a roster document, as the successor of the signed roster `previous` (none for version 1).
   /// The body is signed exactly as given, once it is strict I-JSON for a roster.
+  /// Signs the roster document at `document` as the successor of the signed roster at `previous`, none for version
+  /// 1, into `output`, holding the enrollment lock: approval and status changes write the next roster too.
+  static func signRosterFile(
+    fleetDirectory: String, document: String, previous: String?, output: String, at now: Int64
+  ) throws {
+    try withEnrollmentLock(fleetDirectory: fleetDirectory) {
+      let signed = try signRoster(
+        try Data(contentsOf: URL(fileURLWithPath: document)),
+        previous: try previous.map { try Data(contentsOf: URL(fileURLWithPath: $0)) },
+        key: try loadKey(fleetDirectory: fleetDirectory), at: now)
+      try writeNew(signed, to: output)
+    }
+  }
+
   static func signRoster(
     _ body: Data, previous: Data?, key: SoftwareCompositeSigningKey, at now: Int64
   ) throws -> Data {
@@ -187,6 +201,8 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case identityRevoked(String)
   case statusUnchanged(String, String)
   case authorityRefused(String)
+  case approvalUnfinished(String)
+  case malformedApproval(String)
 
   var description: String {
     switch self {
@@ -232,6 +248,11 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
     case .statusUnchanged(let id, let status): "\(id) is \(status) already; nothing was written"
     case .authorityRefused(let reason):
       "the authority refused it (\(reason)); nothing was written but the ledger"
+    case .approvalUnfinished(let id):
+      "the approval of request \(id) stopped before it was wholly written; run "
+        + "`cerebryte-dev enrollment approve --request \(id)` again to finish it; nothing was changed"
+    case .malformedApproval(let path):
+      "\(path) is not an unfinished approval this version reads; nothing was changed"
     }
   }
 }
