@@ -439,6 +439,22 @@ private struct Routing {
   #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_requests") == 0)
 }
 
+/// A response past its expiry and the clock tolerance is not served, whether or not the sweep has dropped it yet.
+@Test(.timeLimit(.minutes(1))) func anExpiredResponseIsNotServedBeforeTheSweep() async throws {
+  let routing = try await Routing()
+  let (_, pending, _) = try await routing.announcedRequest()
+  _ = try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
+  let approval = try await routing.approve(pending)
+  _ = try await routing.queue.storeEnrollmentResponse(approval.response, requestID: pending.requestID)
+  let expiresAt = try SignedObject(parsing: approval.response).header.expiresAt
+  let lastServed = SignedObjectHeader.lastFreshSecond(expiringAt: expiresAt)
+  routing.fleet.clock.advance(by: TimeInterval(lastServed - routing.fleet.clock.unixSeconds))
+  #expect(try await routing.queue.enrollmentResponse(pending.requestID) == .ready(approval.response))
+  routing.fleet.clock.advance(by: 1)
+  await expectRejection(.notFound) { try await routing.queue.enrollmentResponse(pending.requestID) }
+  #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_requests") == 1)
+}
+
 /// A request's envelope never changes, and its response is set once.
 @Test(.timeLimit(.minutes(1))) func aHeldRequestChangesOnlyToTakeItsResponse() async throws {
   let routing = try await Routing()

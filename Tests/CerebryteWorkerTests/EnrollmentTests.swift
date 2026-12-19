@@ -23,6 +23,8 @@ private final class EnrollmentCoordinator: EnrollmentTransport {
     var rosters: [Data] = []
     var perReply = Int.max
     var withholding = false
+    /// Answers every directory request with the genesis roster alone, whatever it asks after.
+    var redelivering = false
     var unreachable = false
     var directoryRequests: [Data] = []
   }
@@ -49,7 +51,11 @@ private final class EnrollmentCoordinator: EnrollmentTransport {
       case .directory(let request):
         state.directoryRequests.append(request)
         let after = (try? SignedObject(parsing: request).header.rosterVersion) ?? 0
-        let newer = state.withholding ? [] : state.rosters.filter { version(of: $0) > after }
+        let newer =
+          state.withholding
+          ? []
+          : state.redelivering
+            ? Array(state.rosters.prefix(1)) : state.rosters.filter { version(of: $0) > after }
         return .rosters(
           DeliveredRosters(
             rosters: Array(newer.prefix(state.perReply)), rosterVersion: state.rosters.last.map(version) ?? 0,
@@ -481,6 +487,47 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
         trust: Data(count: 10), nodeID: "mac-10", requestID: UUID(), rosters: [Data(count: 60)]))
   }
   #expect(try enrolling.names.isEmpty)
+}
+
+/// A coordinator that answers with rosters the worker holds already, again and again, leaves the chain short, which
+/// is refused: the worker never asks forever.
+@Test(.timeLimit(.minutes(1))) func aCoordinatorRedeliveringOldRostersEndsTheEnrollment() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  // The first reply brings the genesis roster; every later one, only that roster again.
+  enrolling.coordinator.state.withLock { $0.redelivering = true }
+  try await enrolling.settle(&enrollment)
+  try expectNothingWritten(enrolling, reason: "chain_mismatch")
+  #expect(enrolling.coordinator.state.withLock { $0.directoryRequests.count } <= 3)
+}
+
+/// A trust file that is not the one the enrollment adopted is refused once the id is pinned: the worker stops,
+/// keeping it and the adoption, rather than run under trust it never verified.
+@Test(.timeLimit(.minutes(1))) func aTrustFileOtherThanTheAdoptedOneStopsTheWorker() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  for _ in 0..<10 where try enrolling.pinned == nil { _ = try await enrollment.advance() }
+  try FleetTrustFile.create(
+    FleetTrust(
+      fleetID: UUID(),
+      rosters: .insecureDevelopment(developmentKey: try SoftwareCompositeSigningKey().publicKey)),
+    in: enrolling.directory.path)
+  let trustFile = FleetTrustFile.path(in: enrolling.directory.path)
+  let held = try Data(contentsOf: URL(fileURLWithPath: trustFile))
+  var restarted = enrolling.enrollment()
+  await #expect(
+    throws: WorkerStartupError.trust(
+      .malformed(path: trustFile, reason: "it is not the trust this enrollment adopted"))
+  ) { try await restarted.advance() }
+  #expect(try Data(contentsOf: URL(fileURLWithPath: trustFile)) == held)
+  #expect(try enrolling.names.contains(EnrollmentFiles.adoptedName))
+  #expect(enrolling.log.entries("enrollment_completed").count == 1)
 }
 
 /// A Secure Enclave that stopped the process while making the key is not asked again.
