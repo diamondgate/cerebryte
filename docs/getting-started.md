@@ -102,7 +102,7 @@ mkdir -m 700 "$HOME/cerebryte-worker"
 swift run cerebryte-worker run --state-dir "$HOME/cerebryte-worker"
 ```
 
-In another terminal, issue a token for the node and hand its bundle to the worker. `enrollment token` binds the node to the built-in `worker` role, with its labels and capacity caps (by default 64 GiB and 16 cores), announces the token to the coordinator with `--send`, and prints the bundle as the only line on standard output. The bundle is a secret until used and valid for 10 minutes; it is never written to a file, so pipe it straight to `enroll`:
+In another terminal, issue a token for the node and hand its bundle to the worker. `enrollment token` binds the node to the built-in `worker` role, with its labels and capacity caps (by default 64 GiB and 16 cores), announces the token to the coordinator with `--send`, and prints the bundle as the only line on standard output. The bundle is a secret until used and valid for 10 minutes. The authority never writes it to a file, so pipe it straight to `enroll`, which keeps it in the worker's state directory (`enrollment-bundle.json`, mode 0600) only until the worker has made its request:
 
 ```sh
 swift run cerebryte-dev enrollment token --dir "$F" --id mac-1 --label macos --send \

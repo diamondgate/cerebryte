@@ -824,11 +824,13 @@ paths:
       description: |
         Answers the signed `enrollment-response` for the request, exact bytes,
         once the authority stored it, and 204 until then. The request id is
-        128 random bits only the device and the authority know, and the
+        128 random bits the device chose; the coordinator sees and logs it,
+        as does the authority, so it is no secret and grants nothing. The
         response is sealed to the device's reply key and signed by the key its
-        bundle pins, so the device checks everything it is given. 404
-        `not_found` for a request the coordinator does not hold: never
-        received, or expired, which is what a denied request comes to.
+        bundle pins, so whoever fetches it can open none of it, and the device
+        checks everything it is given. 404 `not_found` for a request the
+        coordinator does not hold: never received, or expired, which is what a
+        denied request comes to, or one whose response has expired.
       x-cerebryte-authz:
         permission: public
         scopes: []

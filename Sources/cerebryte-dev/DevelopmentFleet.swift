@@ -21,9 +21,9 @@ enum DevelopmentFleet {
 
   /// Creates the development key in `fleetDirectory` (mode 0600), the development submitter's key beside it, a
   /// version 1 roster document with the built-in roles, throwaway vault-node and console public keys and the
-  /// submitter, the roster signed, its checkpoint, and `fleet-trust.json` in the coordinator's state directory. Refuses, before writing anything, if any of them exists or the state
-  /// directory, or the fleet directory if it exists, is not owner-only; takes back what it wrote if a later
-  /// step fails.
+  /// submitter, the roster signed, its checkpoint, and `fleet-trust.json` in the coordinator's state directory.
+  /// Refuses, before writing anything, if any of them exists or the state directory, or the fleet directory if it
+  /// exists, is not owner-only; takes back what it wrote if a later step fails.
   static func initialize(
     fleetDirectory: String, coordinatorStateDirectory: String, at now: Int64
   ) throws -> Initialized {

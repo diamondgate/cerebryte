@@ -213,7 +213,7 @@ struct EnrollmentCommand: ParsableCommand {
   struct Deny: ParsableCommand {
     static let configuration = CommandConfiguration(
       abstract: "Deny a pending request.",
-      discussion: "Nothing is sent: the device gives up once its token has closed.")
+      discussion: "Nothing is sent: the device gives up once the coordinator no longer holds the request.")
 
     @OptionGroup var fleet: FleetDirectoryOption
 

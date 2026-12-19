@@ -469,7 +469,8 @@ extension DevelopmentFleet {
     try writeNew(contents, to: path)
   }
 
-  /// Denies the pending request `requestID`. Nothing is sent: the device gives up once its token has closed.
+  /// Denies the pending request `requestID`. Nothing is sent: the device gives up once the coordinator no longer
+  /// holds the request.
   static func deny(fleetDirectory: String, requestID: UUID, clock: any WallClock) throws {
     try withAuthority(fleetDirectory: fleetDirectory, clock: clock) { restored in
       try restored.authority.deny(requestID)
