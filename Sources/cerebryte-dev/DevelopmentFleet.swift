@@ -174,6 +174,13 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case notSealed(SealingError)
   case coordinatorNotLoopback(String)
   case answerTooLarge(String)
+  case malformedLedger(String)
+  case malformedPrekey(String)
+  case malformedPendingReply
+  case notPending(String)
+  case enrollmentBusy(String)
+  case notOwnerOnly(String)
+  case invalidRequestID(String)
 
   var description: String {
     switch self {
@@ -208,6 +215,17 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
         + "http://127.0.0.1 or http://[::1], with a port"
     case .answerTooLarge(let source):
       "the answer from \(source) is larger than any a coordinator sends (\(LoopbackCoordinator.answerLimit) bytes)"
+    case .malformedLedger(let path):
+      "\(path) is not an enrollment ledger this version reads; nothing was changed"
+    case .malformedPrekey(let path): "\(path) is not a signed enrollment-prekey; nothing was changed"
+    case .malformedPendingReply:
+      "the answer is not the JSON `POST /enrollment/requests/pending` answers; nothing was taken in"
+    case .notPending(let id):
+      "request \(id) is not pending: take it in first with `enrollment pending --send`"
+    case .enrollmentBusy(let path): "another enrollment command holds \(path); nothing was changed"
+    case .notOwnerOnly(let path):
+      "\(path) is not a regular file of ours closed to others; nothing was written"
+    case .invalidRequestID(let id): "\(id) is not a request id: a UUID"
     }
   }
 }

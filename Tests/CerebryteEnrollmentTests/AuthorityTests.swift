@@ -837,3 +837,31 @@ extension Result {
     return error
   }
 }
+
+/// What is pending, as `receive` answered it, for a later run to approve or deny: never what was answered, nor a
+/// request whose token was swept. What was answered is still held, so a later run does not take it in again.
+@Test(.timeLimit(.minutes(1))) func theAuthorityListsTheRequestsPending() throws {
+  var harness = try AuthorityHarness()
+  let (first, shown, _) = try harness.pending()
+  let (second, _, _) = try harness.pending(
+    AuthorityFixture.grant(id: "mac-10"), key: AuthorityFixture.otherKey.get())
+  #expect(
+    harness.authority.holds(first.requestID) && !harness.authority.holds(SignedObjectHeader.newUniqueID()))
+  let listed = harness.authority.pendingApprovals
+  #expect(listed.map(\.requestID) == [first.requestID, second.requestID])
+  #expect(listed.first?.grant == shown.grant)
+  #expect(listed.first?.claim == shown.claim)
+  #expect(listed.first?.fingerprint == shown.fingerprint)
+  #expect(listed.first?.ceilingApplies == shown.ceilingApplies)
+  _ = try harness.approve(first)
+  #expect(harness.authority.pendingApprovals.map(\.requestID) == [second.requestID])
+  try harness.authority.deny(second.requestID)
+  #expect(harness.authority.pendingApprovals.isEmpty)
+  #expect(harness.authority.holds(first.requestID) && harness.authority.holds(second.requestID))
+  let (late, _, _) = try harness.pending(
+    AuthorityFixture.grant(id: "mac-11"), key: AuthorityFixture.otherKey.get())
+  #expect(harness.authority.pendingApprovals.map(\.requestID) == [late.requestID])
+  harness.fleet.clock.advance(by: TimeInterval(EnrollmentToken.lifetime + 1))
+  _ = harness.authority.sweep()
+  #expect(harness.authority.pendingApprovals.isEmpty)
+}

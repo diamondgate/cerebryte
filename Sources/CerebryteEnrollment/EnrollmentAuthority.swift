@@ -380,6 +380,26 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       authorityKey: signer.identityKey.publicKey, consolePresenceKey: signer.console?.presenceKey.publicKey)
   }
 
+  /// The requests received and still pending, oldest first, each as ``receive(_:chain:)`` answered it: what an
+  /// operator approves or denies, in a later run that restored the ledger. A request whose token was swept is gone.
+  public var pendingApprovals: [PendingApproval] {
+    state.withLock { state in
+      state.ledger.requests.filter { $0.state == .pending }.compactMap { request in
+        guard let token = state.ledger.tokens.first(where: { $0.id == request.tokenID }) else { return nil }
+        return PendingApproval(
+          requestID: request.id, grant: token.grant, claim: request.claim, replacement: request.replacement,
+          fingerprint: fingerprint(of: request.claim).shownByAuthority,
+          ceilingApplies: EnrollmentCeiling.applies(to: request.claim))
+      }
+    }
+  }
+
+  /// Whether the ledger holds request `requestID`, in any state. A router offers a request until its response is
+  /// stored or its slot closes, so a later run sees it again; taking it in again would answer `token_used`.
+  public func holds(_ requestID: UUID) -> Bool {
+    state.withLock { state in state.ledger.requests.contains { $0.id == requestID } }
+  }
+
   /// Refuses a pending request. Nothing is sent: the device gives up when its token expires.
   public func deny(_ requestID: UUID) throws(EnrollmentAuthorityError) {
     try state.withLock { state throws(EnrollmentAuthorityError) in

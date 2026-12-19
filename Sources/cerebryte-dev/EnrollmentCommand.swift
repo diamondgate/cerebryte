@@ -1,0 +1,245 @@
+import ArgumentParser
+import CerebryteCore
+import CerebryteEnrollment
+import CerebryteProtocol
+import Foundation
+
+struct EnrollmentCommand: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "enrollment",
+    abstract: "Issue enrollment tokens and approve enrollments as the development authority.",
+    discussion: """
+      The development key is the authority. Its ledger, prekeys and a record of what it did, with no token and \
+      no word, live in the fleet directory; one command uses them at a time.
+      """,
+    subcommands: [Prekey.self, Token.self, Pending.self, Approve.self, Deny.self])
+
+  struct Prekey: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Publish the authority's prekey, a new one when the newest has less than a day left.",
+      discussion:
+        "Send it with PUT /enrollment/authority, or with --send. Sending the same one again is harmless.")
+
+    @OptionGroup var fleet: FleetDirectoryOption
+    @OptionGroup var sending: SendOptions
+
+    func run() async throws {
+      let prekey = try DevelopmentFleet.ensurePrekey(fleetDirectory: fleet.dir, clock: SystemWallClock())
+      print("Authority prekey: \(prekey.path)\(prekey.isNew ? " (new)" : "")")
+      guard let coordinator = try sending.target() else { return }
+      try await publish(prekey.object, to: "/enrollment/authority", at: coordinator)
+    }
+  }
+
+  struct Token: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Issue a single-use token for a worker node and print its bundle.",
+      discussion: """
+        Writes the token's announcement, enrollment-token-<token id>.cbo, and publishes a new authority prekey \
+        first if one is needed. Publish both (PUT /enrollment/authority, then PUT /enrollment/tokens/<token id>), \
+        or use --send, before the device uses the bundle. The bundle is the only line on standard output, for \
+        `cerebryte-worker enroll --bundle -`: it is a secret until used, and is never written. A token is valid \
+        for \(EnrollmentToken.lifetime) s.
+        """)
+
+    @OptionGroup var fleet: FleetDirectoryOption
+
+    @Option(help: "The node's id in the roster: a new id, never one a roster held.")
+    var id: String
+
+    @Option(help: "Who owns the node.")
+    var owner = "operator"
+
+    @Option(help: "The node's device class.")
+    var deviceClass = "mac"
+
+    @Option(help: "A label of the node; repeat for more.")
+    var label: [String] = []
+
+    @Option(help: "A role the node is bound to; repeat for more.")
+    var role: [String] = ["worker"]
+
+    @Option(help: "The most memory the coordinator assumes the node has, in bytes.")
+    var memoryCapBytes: Int64 = 64 << 30
+
+    @Option(help: "The most CPU the coordinator assumes the node has, in thousandths of a core.")
+    var cpuCapMillis: Int64 = 16_000
+
+    @OptionGroup var sending: SendOptions
+
+    func run() async throws {
+      let grant = EnrollmentGrant(
+        kind: .node, id: id, owner: owner, deviceClass: deviceClass, labels: label,
+        bindings: role.map { RoleBinding(role: $0, scope: nil, expires: nil) },
+        capacityCaps: CapacityCaps(memoryBytes: memoryCapBytes, cpuMillis: cpuCapMillis))
+      let issued = try DevelopmentFleet.issueToken(
+        fleetDirectory: fleet.dir, grant: grant, addressHint: sending.coordinator, clock: SystemWallClock())
+      let tokenID = issued.bundle.token.id.uuidString.lowercased()
+      printNote("Token \(tokenID) for \(id), valid \(EnrollmentToken.lifetime) s")
+      printNote("Announcement:     \(issued.announcement)")
+      printNote("Authority prekey: \(issued.prekey.path)\(issued.prekey.isNew ? " (new)" : "")")
+      if let coordinator = try sending.target() {
+        try await publish(issued.prekey.object, to: "/enrollment/authority", at: coordinator)
+        try await publish(issued.announced, to: "/enrollment/tokens/\(tokenID)", at: coordinator)
+      }
+      print(issued.bundle.line)
+    }
+  }
+
+  struct Pending: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "List the enrollment requests pending, with the words to compare.",
+      discussion: """
+        With --send, first asks the coordinator for the requests it holds (POST /enrollment/requests/pending) and \
+        takes them in. Each request shows the first six of its twelve words; the device shows all twelve. \
+        Approve only when they match, typing the last six the device shows.
+        """)
+
+    @OptionGroup var fleet: FleetDirectoryOption
+    @OptionGroup var sending: SendOptions
+
+    func run() async throws {
+      let clock = SystemWallClock()
+      var pending: [PendingApproval]
+      if let coordinator = try sending.target() {
+        let request = try DevelopmentFleet.signPendingRequest(fleetDirectory: fleet.dir, clock: clock)
+        let answer = try await publish(
+          request, to: "/enrollment/requests/pending", at: coordinator, method: "POST")
+        let received = try DevelopmentFleet.receiveRequests(
+          fleetDirectory: fleet.dir, answer: answer, clock: clock)
+        for refused in received.refused {
+          printNote(
+            "Refused:  \(refused.requestID?.uuidString.lowercased() ?? "an unreadable request") (\(refused.reason))"
+          )
+        }
+        pending = received.pending
+      } else {
+        pending = try DevelopmentFleet.pendingApprovals(fleetDirectory: fleet.dir, clock: clock)
+      }
+      guard !pending.isEmpty else {
+        print("No request is pending.")
+        return
+      }
+      print(pending.map(Self.describe).joined(separator: "\n\n"))
+    }
+
+    static func describe(_ pending: PendingApproval) -> String {
+      let claim = pending.claim
+      let caps =
+        pending.grant.capacityCaps.map {
+          "memory \($0.memoryBytes.map(String.init) ?? "none") bytes, "
+            + "CPU \($0.cpuMillis.map(String.init) ?? "none") millis"
+        } ?? "none"
+      var lines = [
+        "Request \(pending.requestID.uuidString.lowercased())",
+        "  Identity:     \(claim.id) (\(claim.kind.rawValue)), owner \(pending.grant.owner), "
+          + "device class \(pending.grant.deviceClass)",
+        "  Labels:       \(pending.grant.labels.isEmpty ? "none" : pending.grant.labels.joined(separator: ", "))",
+        "  Roles:        \(pending.grant.bindings.map(\.role).joined(separator: ", "))",
+        "  Caps:         \(caps)",
+        "  Identity key: \(protection(claim.identityKey))",
+      ]
+      if let presence = claim.presenceKey { lines.append("  Presence key: \(protection(presence))") }
+      lines.append(
+        "  Confirmed:    \(claim.confirmation == .localConsole ? "at the device's console" : "remotely")")
+      if let replacement = pending.replacement {
+        lines.append("  Replaces:     \(claim.supersedes ?? "none") (\(replacement.rawValue))")
+      }
+      if pending.ceilingApplies {
+        lines.append("  Ceiling:      applies (a remote confirmation or a software key)")
+      }
+      lines.append(
+        "  Words:        \(pending.fingerprint.groups.map { $0.joined(separator: " ") }.joined(separator: "  "))  "
+          + "then the last six the device shows")
+      return lines.joined(separator: "\n")
+    }
+
+    private static func protection(_ key: RosterPublicKey) -> String {
+      "ML-DSA \(key.protection.mldsa.rawValue), ECDSA \(key.protection.ecdsa.rawValue)"
+    }
+  }
+
+  struct Approve: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Approve a pending request, once its words match.",
+      discussion: """
+        Reads the last six words the device shows from standard input, never from the command line. On a match, \
+        writes the next roster, roster-<version>.cbo, its checkpoint, checkpoint-<version>.cbo, and the response, \
+        enrollment-response-<request id>.cbo. Publish them in that order (PUT /roster, PUT /roster/checkpoint, \
+        PUT /enrollment/requests/<request id>/response), or use --send. \
+        \(EnrollmentAuthority.fingerprintAttempts) wrong attempts refuse the request.
+        """)
+
+    @OptionGroup var fleet: FleetDirectoryOption
+
+    @Option(help: "The request id, as `enrollment pending` shows it.")
+    var request: String
+
+    @OptionGroup var sending: SendOptions
+
+    func run() async throws {
+      let requestID = try parsedRequestID(request)
+      printNote("Type the last six words the device shows:")
+      guard let typed = readLine(strippingNewline: true) else {
+        throw ValidationError("no words were given on standard input.")
+      }
+      let approved = try DevelopmentFleet.approve(
+        fleetDirectory: fleet.dir, requestID: requestID, typedWords: typed, clock: SystemWallClock())
+      print(
+        """
+        Roster:     \(approved.roster) (version \(approved.rosterVersion))
+        Checkpoint: \(approved.checkpoint)
+        Response:   \(approved.response)
+        """)
+      guard let coordinator = try sending.target() else { return }
+      for (path, endpoint) in [
+        (approved.roster, "/roster"), (approved.checkpoint, "/roster/checkpoint"),
+        (approved.response, "/enrollment/requests/\(requestID.uuidString.lowercased())/response"),
+      ] {
+        try await publish(try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, at: coordinator)
+      }
+    }
+  }
+
+  struct Deny: ParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Deny a pending request.",
+      discussion: "Nothing is sent: the device gives up once its token has closed.")
+
+    @OptionGroup var fleet: FleetDirectoryOption
+
+    @Option(help: "The request id, as `enrollment pending` shows it.")
+    var request: String
+
+    func run() throws {
+      let requestID = try parsedRequestID(request)
+      try DevelopmentFleet.deny(fleetDirectory: fleet.dir, requestID: requestID, clock: SystemWallClock())
+      print("Denied \(requestID.uuidString.lowercased()).")
+    }
+  }
+}
+
+private func parsedRequestID(_ text: String) throws -> UUID {
+  guard let id = UUID(uuidString: text) else { throw DevelopmentFleetError.invalidRequestID(text) }
+  return id
+}
+
+/// Sends `object` to `path`, notes the status on standard error, and answers the body of a success; anything else
+/// is printed and fails the command.
+@discardableResult
+private func publish(
+  _ object: Data, to path: String, at coordinator: LoopbackCoordinator, method: String = "PUT"
+) async throws -> Data {
+  let answer = try await coordinator.send(object, to: path, method: method)
+  printNote("Sent to \(coordinator.url.absoluteString)\(path): \(answer.status)")
+  guard (200..<300).contains(answer.status) else {
+    printNote(String(decoding: answer.body, as: UTF8.self))
+    throw ExitCode.failure
+  }
+  return answer.body
+}
+
+/// Writes `line` to standard error, keeping standard output for what a later command reads.
+private func printNote(_ line: String) {
+  FileHandle.standardError.write(Data("\(line)\n".utf8))
+}

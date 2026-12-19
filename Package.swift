@@ -197,15 +197,16 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte-dev",
       dependencies: [
-        "CerebryteCore", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage", "CerebryteWorker",
-        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+        "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
+        "CerebryteWorker", .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ],
       swiftSettings: strict
     ),
     .testTarget(
       name: "CerebryteDevTests",
       dependencies: [
-        "cerebryte-dev", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage", "CerebryteTestSupport",
+        "cerebryte-dev", "CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
+        "CerebryteTestSupport",
       ],
       swiftSettings: strict
     ),

@@ -10,7 +10,8 @@ struct DevCommand: AsyncParsableCommand {
     commandName: "cerebryte-dev",
     abstract:
       "Insecure development tooling: sign rosters and checkpoints with the development key, add worker nodes, "
-      + "read the prekey directory, and sign sealed diagnostic jobs and their cancels as a development submitter.",
+      + "read the prekey directory, sign sealed diagnostic jobs and their cancels as a development submitter, "
+      + "and issue enrollment tokens and approve enrollments as the development authority.",
     discussion: """
       Everything this signs is accepted only by a node whose fleet-trust.json is in development mode. It \
       writes files; publish them with curl, or with --send where offered, to a loopback coordinator only. Never \
@@ -19,6 +20,7 @@ struct DevCommand: AsyncParsableCommand {
     version: CerebryteVersion.current,
     subcommands: [
       FleetCommand.self, RosterCommand.self, CheckpointCommand.self, DirectoryCommand.self, JobCommand.self,
+      EnrollmentCommand.self,
     ]
   )
 }

@@ -1,0 +1,331 @@
+import CerebryteEnrollment
+import CerebryteProtocol
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Synchronization
+import Testing
+
+@testable import cerebryte_dev
+
+private let gib: Int64 = 1 << 30
+
+/// A development fleet whose newest roster holds the built-in roles, and a device enrolling into it.
+private struct Authority {
+  let root: TemporaryDirectory
+  let coordinator: TemporaryDirectory
+  let worker: TemporaryDirectory
+  let fleetDirectory: String
+  let clock = ManualClock(Fleet.start)
+
+  init() throws {
+    root = try TemporaryDirectory()
+    coordinator = try TemporaryDirectory()
+    worker = try TemporaryDirectory()
+    fleetDirectory = root.file("fleet")
+    _ = try DevelopmentFleet.initialize(
+      fleetDirectory: fleetDirectory, coordinatorStateDirectory: coordinator.path, at: Fleet.start)
+    // Roster 2 brings in the built-in worker role, which a token's grant binds.
+    _ = try DevelopmentFleet.addNode(
+      fleetDirectory: fleetDirectory, nodeID: "mac-0",
+      publicKey: try SoftwareCompositeSigningKey().publicKey.rawRepresentation, labels: [],
+      caps: CapacityCaps(memoryBytes: gib, cpuMillis: 1_000), workerStateDirectory: worker.path)
+    let signed = try DevelopmentFleet.signRoster(
+      try read(file("roster-2.json")), previous: try read(file("roster-1.cbo")),
+      key: try DevelopmentFleet.loadKey(fleetDirectory: fleetDirectory), at: Fleet.start)
+    try DevelopmentFleet.writeNew(signed, to: file("roster-2.cbo"))
+  }
+
+  func read(_ path: String) throws -> Data { try Data(contentsOf: URL(fileURLWithPath: path)) }
+
+  func file(_ name: String) -> String { "\(fleetDirectory)/\(name)" }
+
+  static func grant(_ id: String = Fleet.mac) -> EnrollmentGrant {
+    EnrollmentGrant(
+      kind: .node, id: id, owner: "operator", deviceClass: "mac", labels: ["macos"],
+      bindings: [RoleBinding(role: "worker", scope: nil, expires: nil)],
+      capacityCaps: CapacityCaps(memoryBytes: 32 * gib, cpuMillis: 8_000))
+  }
+
+  func issue(_ id: String = Fleet.mac) throws -> DevelopmentFleet.IssuedToken {
+    try DevelopmentFleet.issueToken(
+      fleetDirectory: fleetDirectory, grant: Self.grant(id), addressHint: "http://127.0.0.1:23732",
+      clock: clock)
+  }
+
+  /// A device's request under `issued`, prepared as a worker prepares it, with the key and reply key it holds.
+  func device(
+    _ issued: DevelopmentFleet.IssuedToken, id: String = Fleet.mac
+  ) throws -> (pending: PendingEnrollment, key: SoftwareCompositeSigningKey, replyKey: PrekeyPrivateKey) {
+    let key = try SoftwareCompositeSigningKey()
+    let replyKey = try PrekeyPrivateKey()
+    let authority = try AuthorityPrekey.check(
+      issued.prekey.object,
+      authorityKey: try DevelopmentFleet.loadKey(fleetDirectory: fleetDirectory).publicKey.rawRepresentation,
+      bundle: issued.bundle, clock: clock)
+    let pending = try PendingEnrollment(
+      bundle: issued.bundle, authority: authority, kind: .node, id: id,
+      identityKey: EnrollmentKey(signer: key, protection: KeyProtection(mldsa: .software, ecdsa: .software)),
+      replyKey: replyKey, confirmation: .remote)
+    return (pending, key, replyKey)
+  }
+
+  /// The answer a coordinator gives `POST /enrollment/requests/pending` holding `envelopes`.
+  static func answer(_ envelopes: [Data]) throws -> Data {
+    try JSONSerialization.data(withJSONObject: ["requests": envelopes.map { $0.base64EncodedString() }])
+  }
+
+  func receive(_ envelopes: [Data]) throws -> (
+    refused: [DevelopmentFleet.RefusedRequest], pending: [PendingApproval]
+  ) {
+    try DevelopmentFleet.receiveRequests(
+      fleetDirectory: fleetDirectory, answer: try Self.answer(envelopes), clock: clock)
+  }
+
+  func approve(_ pending: PendingEnrollment, typing typed: String? = nil) throws -> DevelopmentFleet.Approved
+  {
+    try DevelopmentFleet.approve(
+      fleetDirectory: fleetDirectory, requestID: pending.requestID,
+      typedWords: typed ?? pending.fingerprint.typedWords.joined(separator: " "), clock: clock)
+  }
+
+  /// Every file under the fleet directory, by path.
+  func everyFile() throws -> [(path: String, contents: Data)] {
+    let names = try FileManager.default.subpathsOfDirectory(atPath: fleetDirectory)
+    return try names.compactMap { name in
+      let path = file(name)
+      var isDirectory: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue
+      else { return nil }
+      return (path, try read(path))
+    }
+  }
+
+  func mode(_ path: String) throws -> Int {
+    try #require(FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int)
+  }
+
+  func recordLines() throws -> [[String: String]] {
+    try String(decoding: read(file(DevelopmentFleet.recordFileName)), as: UTF8.self)
+      .split(separator: "\n").map { try JSONDecoder().decode([String: String].self, from: Data($0.utf8)) }
+  }
+}
+
+/// A token's bundle is shown and never written; its announcement and the prekey it is sealed to are, and what the
+/// authority keeps is owner-only.
+@Test(.timeLimit(.minutes(1))) func aTokenIsIssuedWithItsAnnouncementAndAPrekey() throws {
+  let fleet = try Authority()
+  let issued = try fleet.issue()
+  let announced = try SignedObject(parsing: fleet.read(issued.announcement))
+  #expect(announced.header.objectType == .enrollmentToken && announced.header.signer == .developmentKey)
+  #expect(
+    issued.announcement
+      == fleet.file("enrollment-token-\(issued.bundle.token.id.uuidString.lowercased()).cbo"))
+  #expect(issued.prekey.isNew)
+  #expect(try fleet.read(issued.prekey.path) == issued.prekey.object)
+  #expect(try SignedObject(parsing: issued.prekey.object).header.objectType == .enrollmentPrekey)
+  #expect(try EnrollmentBundle(parsing: issued.bundle.line).token.id == issued.bundle.token.id)
+
+  for (path, contents) in try fleet.everyFile() {
+    #expect(contents.range(of: Data(issued.bundle.line.utf8)) == nil, "\(path) holds the bundle")
+  }
+  #expect(try fleet.mode(fleet.file(DevelopmentFleet.ledgerFileName)) == 0o600)
+  #expect(try fleet.mode(fleet.file(DevelopmentFleet.recordFileName)) == 0o600)
+  #expect(try fleet.mode(fleet.file(DevelopmentFleet.prekeyDirectoryName)) == 0o700)
+  #expect(try fleet.mode(issued.prekey.path.replacingOccurrences(of: ".cbo", with: ".key")) == 0o600)
+  #expect(try fleet.recordLines().map { $0["event"] } == ["prekey_published", "token_issued"])
+}
+
+/// One prekey serves every token until it has less than a day left; then a new one is published, and one past its
+/// expiry is deleted with its private half.
+@Test(.timeLimit(.minutes(1))) func thePrekeyIsRenewedBeforeItRunsOut() throws {
+  let fleet = try Authority()
+  let first = try fleet.issue()
+  let second = try fleet.issue("mac-2")
+  #expect(
+    !second.prekey.isNew
+      && second.prekey
+        == DevelopmentFleet.AuthorityPrekeyFile(
+          path: first.prekey.path, object: first.prekey.object, isNew: false)
+  )
+  fleet.clock.advance(by: TimeInterval(AuthorityPrekey.maximumLifetime - DevelopmentFleet.prekeyRenewal))
+  let renewed = try fleet.issue("mac-3")
+  #expect(renewed.prekey.isNew && renewed.prekey.path != first.prekey.path)
+  #expect(FileManager.default.fileExists(atPath: first.prekey.path))
+  fleet.clock.advance(by: TimeInterval(DevelopmentFleet.prekeyRenewal + 1))
+  let held = try DevelopmentFleet.ensurePrekey(fleetDirectory: fleet.fleetDirectory, clock: fleet.clock)
+  #expect(held.path != first.prekey.path)
+  #expect(FileManager.default.fileExists(atPath: renewed.prekey.path))
+  #expect(!FileManager.default.fileExists(atPath: first.prekey.path))
+  #expect(
+    !FileManager.default.fileExists(atPath: first.prekey.path.replacingOccurrences(of: ".cbo", with: ".key")))
+}
+
+/// A request is taken in, shown with the first six words the device shows, refused on wrong words with nothing
+/// written but the count, and approved on the right ones into a roster, a checkpoint and a response the device
+/// adopts. No word reaches any file.
+@Test(.timeLimit(.minutes(1))) func aRequestIsTakenInAndApproved() throws {
+  let fleet = try Authority()
+  let issued = try fleet.issue()
+  let device = try fleet.device(issued)
+  let received = try fleet.receive([device.pending.envelope.encoded])
+  #expect(received.refused.isEmpty)
+  let shown = try #require(received.pending.first)
+  #expect(received.pending.count == 1 && shown.requestID == device.pending.requestID)
+  #expect(shown.fingerprint.words == Array(device.pending.fingerprint.words.prefix(6)))
+  #expect(shown.ceilingApplies)
+  #expect(
+    EnrollmentCommand.Pending.describe(shown).contains(
+      shown.fingerprint.groups.map { $0.joined(separator: " ") }.joined(separator: "  ")))
+
+  let wrong = device.pending.fingerprint.words.prefix(6).joined(separator: " ")
+  #expect(throws: EnrollmentAuthorityError.fingerprintMismatch) {
+    try fleet.approve(device.pending, typing: wrong)
+  }
+  #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-3.cbo")))
+  #expect(
+    try DevelopmentFleet.pendingApprovals(fleetDirectory: fleet.fleetDirectory, clock: fleet.clock).count == 1
+  )
+
+  let approved = try fleet.approve(device.pending)
+  #expect(approved.rosterVersion == 3 && approved.roster == fleet.file("roster-3.cbo"))
+  let opened = try device.pending.open(
+    try fleet.read(approved.response), replyKey: device.replyKey, clock: fleet.clock)
+  #expect(opened.rosterVersion == 3)
+  let chain = try (1...3).map { try fleet.read(fleet.file("roster-\($0).cbo")) }
+  let adoption = try opened.adopt(chain: chain, clock: fleet.clock)
+  #expect(adoption.rosters.last?.document.identities.last?.id == Fleet.mac)
+  let checkpoint = try SignedObject(parsing: fleet.read(approved.checkpoint))
+  #expect(checkpoint.header.objectType == .rosterCheckpoint && checkpoint.header.rosterVersion == 3)
+  #expect(
+    try DevelopmentFleet.pendingApprovals(fleetDirectory: fleet.fleetDirectory, clock: fleet.clock).isEmpty)
+
+  let words = device.pending.fingerprint.words
+  for (path, contents) in try fleet.everyFile() {
+    for phrase in [words.prefix(6), words.suffix(6), words.prefix(3), words.suffix(3)] {
+      #expect(contents.range(of: Data(phrase.joined(separator: " ").utf8)) == nil, "\(path) holds words")
+    }
+  }
+  #expect(
+    try fleet.recordLines().map { $0["event"] } == [
+      "prekey_published", "token_issued", "request_received", "approval_refused", "request_approved",
+    ])
+  #expect(try fleet.recordLines()[3]["reason"] == "fingerprint_mismatch")
+}
+
+/// A request the ledger holds is not taken in again, as the coordinator keeps offering it until its response is
+/// stored; what cannot be taken in is refused and recorded, and an answer of another shape is refused whole.
+@Test(.timeLimit(.minutes(1))) func requestsAreTakenInOnce() throws {
+  let fleet = try Authority()
+  let device = try fleet.device(try fleet.issue())
+  let envelope = device.pending.envelope.encoded
+  _ = try fleet.receive([envelope])
+  let again = try fleet.receive([envelope])
+  #expect(again.refused.isEmpty && again.pending.map(\.requestID) == [device.pending.requestID])
+
+  let stranger = try fleet.device(try fleet.issue("mac-2"))
+  var tampered = stranger.pending.envelope.encoded
+  tampered[tampered.count - 1] ^= 1
+  let refused = try fleet.receive([tampered, Data("garbage".utf8)])
+  #expect(refused.refused.map(\.requestID) == [stranger.pending.requestID, nil])
+  #expect(refused.pending.map(\.requestID) == [device.pending.requestID])
+  #expect(try fleet.recordLines().filter { $0["event"] == "request_refused" }.count == 2)
+  #expect(throws: DevelopmentFleetError.malformedPendingReply) {
+    try DevelopmentFleet.receiveRequests(
+      fleetDirectory: fleet.fleetDirectory, answer: Data(#"{"requests":[1]}"#.utf8), clock: fleet.clock)
+  }
+}
+
+/// A denied request leaves the list and cannot be approved; nor can a request never taken in.
+@Test(.timeLimit(.minutes(1))) func aDeniedRequestIsNotApproved() throws {
+  let fleet = try Authority()
+  let device = try fleet.device(try fleet.issue())
+  _ = try fleet.receive([device.pending.envelope.encoded])
+  try DevelopmentFleet.deny(
+    fleetDirectory: fleet.fleetDirectory, requestID: device.pending.requestID, clock: fleet.clock)
+  #expect(
+    try DevelopmentFleet.pendingApprovals(fleetDirectory: fleet.fleetDirectory, clock: fleet.clock).isEmpty)
+  let id = device.pending.requestID.uuidString.lowercased()
+  #expect(throws: DevelopmentFleetError.notPending(id)) { try fleet.approve(device.pending) }
+  #expect(throws: EnrollmentAuthorityError.requestNotPending) {
+    try DevelopmentFleet.deny(
+      fleetDirectory: fleet.fleetDirectory, requestID: device.pending.requestID, clock: fleet.clock)
+  }
+  #expect(try fleet.recordLines().last?["event"] == "request_denied")
+}
+
+/// Approval refuses to replace any file it would write, before it approves: the request stays pending.
+@Test(.timeLimit(.minutes(1))) func approvalReplacesNoFile() throws {
+  let fleet = try Authority()
+  let device = try fleet.device(try fleet.issue())
+  _ = try fleet.receive([device.pending.envelope.encoded])
+  let response = fleet.file("enrollment-response-\(device.pending.requestID.uuidString.lowercased()).cbo")
+  try Data().write(to: URL(fileURLWithPath: response))
+  #expect(throws: DevelopmentFleetError.exists(response)) { try fleet.approve(device.pending) }
+  #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-3.cbo")))
+  try FileManager.default.removeItem(atPath: response)
+  #expect(try fleet.approve(device.pending).rosterVersion == 3)
+}
+
+/// One ledger has one writer: a second command waits for none and changes nothing. A ledger another version wrote,
+/// or one others may read, is refused.
+@Test(.timeLimit(.minutes(1))) func theLedgerHasOneWriterAndIsOwnerOnly() throws {
+  let fleet = try Authority()
+  _ = try fleet.issue()
+  let lockPath = fleet.file(DevelopmentFleet.lockFileName)
+  let held = open(lockPath, O_RDWR)
+  #expect(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0)
+  #expect(throws: DevelopmentFleetError.enrollmentBusy(lockPath)) { try fleet.issue("mac-2") }
+  close(held)
+  _ = try fleet.issue("mac-2")
+
+  let ledger = fleet.file(DevelopmentFleet.ledgerFileName)
+  let stored = try fleet.read(ledger)
+  #expect(chmod(ledger, 0o640) == 0)
+  #expect(throws: StorageError.self) { try fleet.issue("mac-3") }
+  #expect(chmod(ledger, 0o600) == 0)
+  let otherVersion = String(decoding: stored, as: UTF8.self).replacingOccurrences(
+    of: #""version":1"#, with: #""version":2"#)
+  try Data(otherVersion.utf8).write(to: URL(fileURLWithPath: ledger))
+  #expect(throws: DevelopmentFleetError.malformedLedger(ledger)) { try fleet.issue("mac-3") }
+}
+
+/// `--send` publishes with PUT where the operation is a PUT, a signed object either way.
+@Test(.timeLimit(.minutes(1))) func objectsArePutWhereTheOperationIsAPut() async throws {
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [RecordingReply.self]
+  let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
+  let answer = try await coordinator.send(Data("object".utf8), to: "/enrollment/authority", method: "PUT")
+  _ = try await coordinator.send(Data("object".utf8), to: "/enrollment/requests/pending")
+  #expect(answer.status == 200)
+  #expect(
+    RecordingReply.seen.withLock { $0 } == [
+      "PUT /enrollment/authority application/vnd.cerebryte.signed-object",
+      "POST /enrollment/requests/pending application/vnd.cerebryte.signed-object",
+    ])
+}
+
+/// Answers 200 with an empty body, noting each request's method, path and media type.
+private final class RecordingReply: URLProtocol, @unchecked Sendable {
+  static let seen = Mutex<[String]>([])
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    guard let url = request.url,
+      let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])
+    else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+      return
+    }
+    let line =
+      "\(request.httpMethod ?? "none") \(url.path) \(request.value(forHTTPHeaderField: "Content-Type") ?? "none")"
+    Self.seen.withLock { $0.append(line) }
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
