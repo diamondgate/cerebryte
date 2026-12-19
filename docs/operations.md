@@ -317,9 +317,9 @@ The coordinator logs, for the enrollment it routes ([enrollment.md](spec/enrollm
 |---|---|---|
 | `enrollment_token_opened` | info | `token_id`, `expires_at`; a slot opened by an accepted `PUT /enrollment/tokens/{tokenId}` |
 | `enrollment_request_received` | info | `token_id`, `request_id`; a request taken under its slot |
-| `enrollment_request_refused` | info | `reason`; every refused `POST /enrollment/requests` |
+| `enrollment_request_refused` | info | `reason`, `suppressed`; a refused `POST /enrollment/requests`, at most once per reason per window (900 s), with the count of those refused for that reason and not logged since. Every attempt is counted |
 | `enrollment_response_stored` | info | `request_id`; a response stored for its device |
-| `enrollment_without_token` | warning (alert) | `token_id`; a request under a token id with no open slot. Once per token id until the coordinator restarts (it remembers the last 4096); every attempt is counted |
+| `enrollment_without_token` | warning (alert) | `token_id`, `suppressed`; a request under a token id with no open slot, at most once per window (900 s), whatever token id it names. `suppressed` counts those not raised since the last; every attempt is counted |
 
 The queue counts enrollment requests by result (`received`, `repeated`, or the refusal's reason) in memory. Reserved metric names: `enrollment_attempts_total{result}` and `enrollment_pending`, the requests held with no response whose slot has not expired.
 

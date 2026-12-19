@@ -259,9 +259,10 @@ private struct Routing {
   #expect(routing.harness.alerts.everything.isEmpty)
 }
 
-/// A request under a token id with no open slot, never announced or expired, is refused and counted every time, and
-/// raises `enrollment_without_token` once per token id.
-@Test(.timeLimit(.minutes(1))) func aRequestWithNoOpenTokenIsRefusedAndRaisedOncePerToken() async throws {
+/// A request under a token id with no open slot, never announced or expired, is refused and counted every time. It
+/// raises `enrollment_without_token` at most once per window, whatever token id it names, with the count of those
+/// not raised since the last.
+@Test(.timeLimit(.minutes(1))) func aRequestWithNoOpenTokenIsRefusedAndRaisedOncePerWindow() async throws {
   let routing = try await Routing()
   let (unannounced, _) = try routing.scene.issue()
   let (pending, _) = try routing.scene.device(unannounced)
@@ -270,18 +271,66 @@ private struct Routing {
       try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
     }
   }
-  let (expiring, late, _) = try await routing.announcedRequest()
+  let (_, late, _) = try await routing.announcedRequest()
   routing.fleet.clock.advance(by: 601)
   await expectRejection(.tokenNotOpen) {
     try await routing.queue.submitEnrollmentRequest(late.envelope.encoded)
   }
-  #expect(routing.queue.enrollmentAttempts == ["token_not_open": 4])
   #expect(
     routing.harness.alerts.everything == [
-      .enrollmentWithoutToken(tokenID: unannounced.token.id.uuidString.lowercased()),
-      .enrollmentWithoutToken(tokenID: expiring.token.id.uuidString.lowercased()),
+      .enrollmentWithoutToken(tokenID: unannounced.token.id.uuidString.lowercased(), suppressed: 0)
     ])
+  routing.fleet.clock.advance(by: TimeInterval(JobQueue.defaultEnrollmentLogWindow - 601 - 1))
+  for _ in 0..<2 {
+    let (guessed, _) = try routing.scene.device(routing.scene.issue().bundle)
+    await expectRejection(.tokenNotOpen) {
+      try await routing.queue.submitEnrollmentRequest(guessed.envelope.encoded)
+    }
+  }
+  #expect(routing.harness.alerts.everything.count == 1)
+  routing.fleet.clock.advance(by: 1)
+  let (guessed, _) = try routing.scene.device(routing.scene.issue().bundle)
+  await expectRejection(.tokenNotOpen) {
+    try await routing.queue.submitEnrollmentRequest(guessed.envelope.encoded)
+  }
+  #expect(
+    routing.harness.alerts.everything.last
+      == .enrollmentWithoutToken(tokenID: guessed.envelope.tokenID.uuidString.lowercased(), suppressed: 5))
+  #expect(routing.queue.enrollmentAttempts == ["token_not_open": 7])
   #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_requests") == 0)
+}
+
+/// A request the stored state already answers, a refusal or the same envelope again, takes no write transaction, so
+/// requests under token ids no one announced cost the coordinator a read each.
+@Test(.timeLimit(.minutes(1))) func aRequestAnsweredFromWhatIsHeldTakesNoWrite() async throws {
+  let routing = try await Routing()
+  let (_, pending, _) = try await routing.announcedRequest()
+  _ = try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
+  let (orphan, _) = try routing.scene.device(routing.scene.issue().bundle)
+  // A transaction held open makes every write fail as the store being unavailable.
+  try routing.harness.database.withConnection { try $0.execute("BEGIN") }
+  await expectRejection(.tokenNotOpen) {
+    try await routing.queue.submitEnrollmentRequest(orphan.envelope.encoded)
+  }
+  #expect(try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded).received == false)
+  try routing.harness.database.withConnection { try $0.execute("ROLLBACK") }
+}
+
+/// The same envelope again is answered as before even once its slot has closed, while the request is still held, so
+/// a device that resends after the slot is swept is not taken for one without a token.
+@Test(.timeLimit(.minutes(1))) func aHeldRequestIsAnsweredAfterItsSlotCloses() async throws {
+  let routing = try await Routing()
+  let (_, pending, _) = try await routing.announcedRequest()
+  _ = try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
+  routing.fleet.clock.advance(by: 601)
+  try await routing.queue.sweep()
+  #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_tokens") == 0)
+  #expect(try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded).received == false)
+  #expect(routing.queue.enrollmentAttempts == ["received": 1, "repeated": 1])
+  routing.fleet.clock.advance(by: TimeInterval(SignedObjectVerifier.clockTolerance))
+  await expectRejection(.tokenNotOpen) {
+    try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
+  }
 }
 
 /// The authority reads every request waiting, oldest first, each envelope exact; its request is recorded, so a

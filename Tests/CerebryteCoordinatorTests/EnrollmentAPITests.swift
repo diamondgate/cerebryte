@@ -129,30 +129,45 @@ private func enrollment(
       return (Int(response.status.code), response.problem?.reason)
     }
     #expect(try await send(orphan.envelope.encoded) == (403, "token_not_open"))
+    #expect(try await send(orphan.envelope.encoded) == (403, "token_not_open"))
     #expect(try await send(first.envelope.encoded).0 == 201)
     #expect(try await send(second.envelope.encoded) == (409, "token_used"))
     #expect(try await send(Data("x".utf8)) == (400, "invalid_request"))
     #expect(try await send(Data(count: EnrollmentEnvelope.maximumCount + 1)) == (413, "body_too_large"))
     #expect(try await send(first.envelope.encoded, mediaType: signedObjectMediaType).0 == 415)
   }
-  let refused = log.all.filter { $0.1 == "enrollment_request_refused" }.compactMap { $0.2["reason"] }
+  // Each reason is logged once per window, with the count not logged since.
+  let refused = log.all.filter { $0.1 == "enrollment_request_refused" }
   #expect(
-    refused.map(\.description) == ["token_not_open", "token_used", "invalid_request", "body_too_large"])
+    refused.compactMap { $0.2["reason"]?.description } == [
+      "token_not_open", "token_used", "invalid_request", "body_too_large",
+    ])
+  #expect(refused.allSatisfy { $0.2["suppressed"] == "0" })
   #expect(
     coordinator.queue.enrollmentAttempts == [
-      "token_not_open": 1, "received": 1, "token_used": 1, "invalid_request": 1,
+      "token_not_open": 2, "received": 1, "token_used": 1, "invalid_request": 1,
     ])
+  coordinator.fleet.clock.advance(by: TimeInterval(JobQueue.defaultEnrollmentLogWindow))
+  try await coordinator.application(log: log).test(.router) { client in
+    let response = try await client.post(
+      "/enrollment/requests", orphan.envelope.encoded, mediaType: enrollmentRequestMediaType)
+    #expect(response.problem?.reason == "token_not_open")
+  }
+  let later = try #require(log.all.last { $0.1 == "enrollment_request_refused" })
+  #expect(later.2["reason"] == "token_not_open")
+  #expect(later.2["suppressed"] == "1")
 }
 
 @Test(.timeLimit(.minutes(1))) func anEnrollmentWithoutTokenIsLoggedAsAnAlert() {
   let captured = CapturedLog()
   let logger = Logger(label: "test") { _ in captured }
   CoordinatorServer.alertLogger(logger)(
-    .enrollmentWithoutToken(tokenID: "00000000-0000-0000-0000-000000000001"))
+    .enrollmentWithoutToken(tokenID: "00000000-0000-0000-0000-000000000001", suppressed: 3))
   let entry = captured.all.first
   #expect(entry?.0 == .warning)
   #expect(entry?.1 == "enrollment_without_token")
   #expect(entry?.2["token_id"] == "00000000-0000-0000-0000-000000000001")
+  #expect(entry?.2["suppressed"] == "3")
 }
 
 /// The authority's operations answer the status of each refusal; ids in a path are lowercase UUIDs.

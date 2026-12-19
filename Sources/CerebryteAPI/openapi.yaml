@@ -721,10 +721,11 @@ paths:
         prekey. It is the one state-changing request that is not a signed
         object; the coordinator cannot open it. It is taken only under a token
         id whose slot is open, once: 403 `token_not_open` when no slot is
-        open for its token id, which raises `enrollment_without_token` once
-        per token id; 409 `token_used` when the slot already took another
-        request. The same envelope again is answered as before; another
-        envelope under the same request id is 409 `conflicting_resubmission`.
+        open for its token id, which raises `enrollment_without_token` at
+        most once per window; 409 `token_used` when the slot already took
+        another request. The same envelope again is answered as before while
+        the request is held, even after its slot has closed; another envelope
+        under the same request id is 409 `conflicting_resubmission`.
         The coordinator holds the request for the authority until its slot
         expires.
       x-cerebryte-authz:

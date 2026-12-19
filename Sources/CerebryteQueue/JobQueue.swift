@@ -44,8 +44,9 @@ public actor JobQueue {
   /// Enrollment requests by their result (`received`, `repeated` or the refusal reason), counted until the metrics
   /// endpoint exports them as `enrollment_attempts_total{result}`.
   let enrollmentAttemptCounts = Mutex<[String: Int]>([:])
-  /// Token ids `enrollment_without_token` was raised for in this run, each once.
-  var enrollmentWithoutTokenRaised = RecentContentHashes(capacity: JobQueue.enrollmentWithoutTokenMemory)
+  /// `enrollment_without_token` and each reason `enrollment_request_refused` is logged with, let through once per
+  /// window.
+  let enrollmentReports: Mutex<EventWindow>
   /// Sealing checks that failed, by check, counted until the metrics endpoint exports them as
   /// `sealing_checks_failed_total{check}`.
   let sealingCheckFailureCounts = Mutex<[SealingCheck: Int]>([:])
@@ -74,11 +75,14 @@ public actor JobQueue {
   ///   - sleeper: times claim waits.
   ///   - policy: the defaults, which the roster's bounds and the tuning adjust.
   ///   - notices: what the queue did on its own that the operator's log shows, such as a prekey dropped.
+  ///   - enrollmentLogWindow: seconds between two `enrollment_without_token` alerts, and between two
+  ///     `enrollment_request_refused` lines for one reason; what falls between is counted.
   public init(
     database: Database, roster: RosterHolder, clock: any WallClock, sleeper: any Clock<Duration>,
     policy: QueuePolicy = QueuePolicy(),
     alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
-    notices: @escaping @Sendable (QueueNotice) -> Void = { _ in }
+    notices: @escaping @Sendable (QueueNotice) -> Void = { _ in },
+    enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -89,6 +93,7 @@ public actor JobQueue {
     self.notices = notices
     self.defaults = policy
     self.inForce = Mutex(policy)
+    self.enrollmentReports = Mutex(EventWindow(seconds: enrollmentLogWindow))
     self.startedAt = wholeSeconds(clock.now())
   }
 

@@ -80,8 +80,8 @@ extension QueueAlert {
       ["job_id": "\(jobID)"]
     case .sealingCheckFailed(let check, let reason):
       ["check": "\(check.rawValue)", "reason": "\(reason)"]
-    case .enrollmentWithoutToken(let tokenID):
-      ["token_id": "\(tokenID)"]
+    case .enrollmentWithoutToken(let tokenID, let suppressed):
+      ["token_id": "\(tokenID)", "suppressed": "\(suppressed)"]
     }
   }
 }

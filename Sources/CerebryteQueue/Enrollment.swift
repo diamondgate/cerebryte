@@ -152,8 +152,9 @@ extension RequestGate {
 }
 
 extension JobQueue {
-  /// How many distinct token ids `enrollment_without_token` remembers raising, the oldest forgotten first.
-  static let enrollmentWithoutTokenMemory = 4096
+  /// Seconds between two `enrollment_without_token` alerts, and between two `enrollment_request_refused` lines for
+  /// one reason.
+  public static let defaultEnrollmentLogWindow: Int64 = 900
 
   // MARK: Authority prekey
 
@@ -277,8 +278,9 @@ extension JobQueue {
   // MARK: Requests
 
   /// Holds a device's enrollment envelope for the authority, under its token id's open slot, once per slot. The
-  /// same envelope again is answered as before. Every attempt is counted, and one under a token id with no open
-  /// slot raises `enrollment_without_token`, once per token id.
+  /// same envelope again is answered as before while the request is held, even once its slot has closed. Every
+  /// attempt is counted, and one under a token id with no open slot raises `enrollment_without_token`, at most once
+  /// per window. Only a request to be held takes a write transaction.
   public func submitEnrollmentRequest(_ encoded: Data) throws(QueueRejection) -> EnrollmentReceipt {
     do throws(QueueRejection) {
       let receipt = try receiveEnrollmentRequest(encoded)
@@ -293,6 +295,19 @@ extension JobQueue {
   /// Enrollment requests since the queue started, by result: `received`, `repeated`, or the reason refused.
   public nonisolated var enrollmentAttempts: [String: Int] { enrollmentAttemptCounts.withLock { $0 } }
 
+  /// Whether a request refused for `reason` is to be logged now: the count of those refused for it and not logged
+  /// since the last, or nil when this one is not logged.
+  public nonisolated func enrollmentRefusalToLog(_ reason: String) -> Int? {
+    let now = wholeSeconds(gate.clock.now())
+    return enrollmentReports.withLock { $0.admit("refused \(reason)", at: now) }
+  }
+
+  /// What the stored state answers for a request, or that it is to be held under a slot open until `slotExpiresAt`.
+  private enum RequestDisposition {
+    case answered(Result<EnrollmentReceipt, QueueRejection>)
+    case hold(slotExpiresAt: Int64)
+  }
+
   private func receiveEnrollmentRequest(_ encoded: Data) throws(QueueRejection) -> EnrollmentReceipt {
     let envelope: EnrollmentEnvelope
     do {
@@ -302,26 +317,49 @@ extension JobQueue {
     }
     let now = self.now
     let receipt = EnrollmentReceipt(tokenID: envelope.tokenID, requestID: envelope.requestID, received: true)
-    let outcome = try write { connection -> Result<EnrollmentReceipt, QueueRejection> in
-      guard let open = try connection.enrollmentSlot(envelope.tokenID), now <= open else {
-        return .failure(.tokenNotOpen)
+    let outcome: Result<EnrollmentReceipt, QueueRejection>
+    switch try read({ connection in try Self.disposition(of: envelope, encoded, at: now, in: connection) }) {
+    case .answered(let answer):
+      outcome = answer
+    case .hold:
+      outcome = try write { connection -> Result<EnrollmentReceipt, QueueRejection> in
+        switch try Self.disposition(of: envelope, encoded, at: now, in: connection) {
+        case .answered(let answer):
+          return answer
+        case .hold(let slotExpiresAt):
+          try connection.insertEnrollmentRequest(
+            envelope.requestID, tokenID: envelope.tokenID, envelope: encoded, at: now,
+            expiresAt: slotExpiresAt)
+          return .success(receipt)
+        }
       }
-      if let held = try connection.enrollmentRequest(envelope.requestID) {
-        guard held.envelope == encoded else { return .failure(.conflictingResubmission) }
-        return .success(
-          EnrollmentReceipt(tokenID: envelope.tokenID, requestID: envelope.requestID, received: false))
-      }
-      guard try !connection.enrollmentSlotIsUsed(envelope.tokenID) else { return .failure(.tokenUsed) }
-      try connection.insertEnrollmentRequest(
-        envelope.requestID, tokenID: envelope.tokenID, envelope: encoded, at: now, expiresAt: open)
-      return .success(receipt)
     }
     if case .failure(.tokenNotOpen) = outcome,
-      enrollmentWithoutTokenRaised.insert(envelope.tokenID.bytes)
+      let suppressed = enrollmentReports.withLock({ $0.admit("enrollment_without_token", at: now) })
     {
-      alerts(.enrollmentWithoutToken(tokenID: envelope.tokenID.uuidString.lowercased()))
+      alerts(
+        .enrollmentWithoutToken(tokenID: envelope.tokenID.uuidString.lowercased(), suppressed: suppressed))
     }
     return try outcome.get()
+  }
+
+  /// A request held first, so a device resending after its slot closed gets its answer; then the slot.
+  private static func disposition(
+    of envelope: EnrollmentEnvelope, _ encoded: Data, at now: Int64, in connection: Connection
+  ) throws -> RequestDisposition {
+    if let held = try connection.enrollmentRequest(envelope.requestID), isHeld(held, at: now) {
+      guard held.envelope == encoded else { return .answered(.failure(.conflictingResubmission)) }
+      return .answered(
+        .success(EnrollmentReceipt(tokenID: envelope.tokenID, requestID: envelope.requestID, received: false))
+      )
+    }
+    guard let open = try connection.enrollmentSlot(envelope.tokenID), now <= open else {
+      return .answered(.failure(.tokenNotOpen))
+    }
+    guard try !connection.enrollmentSlotIsUsed(envelope.tokenID) else {
+      return .answered(.failure(.tokenUsed))
+    }
+    return .hold(slotExpiresAt: open)
   }
 
   /// Answers an `enrollment-pending` with every request held whose slot has not expired and that has no response

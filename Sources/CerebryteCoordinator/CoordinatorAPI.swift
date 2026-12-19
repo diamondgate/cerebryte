@@ -369,7 +369,7 @@ extension CoordinatorAPI {
     _ input: Operations.submitEnrollmentRequest.Input
   ) async throws -> Operations.submitEnrollmentRequest.Output {
     await respond(or: Operations.submitEnrollmentRequest.Output.default) { () async throws(APIProblem) in
-      let receipt = try await logged("enrollment_request_refused") { () async throws(APIProblem) in
+      let receipt = try await loggedEnrollmentRefusal { () async throws(APIProblem) in
         guard case .application_vnd_period_cerebryte_period_enrollment_hyphen_request(let stream) = input.body
         else { throw .unsupportedMediaType }
         let envelope = try await collect(stream, upTo: Self.enrollmentRequestBodyLimit)
@@ -438,6 +438,23 @@ extension CoordinatorAPI {
 extension CoordinatorAPI {
   /// Logs a refused publication as `message` with its reason. The queue raises only those refused after their
   /// signatures verified; this line is the trace of the rest (docs/operations.md, "Observability").
+  /// Logs a refused enrollment request as `enrollment_request_refused`, once per reason per window, with the count
+  /// not logged since: anyone may send one, as often as they like.
+  fileprivate func loggedEnrollmentRefusal<T>(
+    _ body: () async throws(APIProblem) -> T
+  ) async throws(APIProblem) -> T {
+    do {
+      return try await body()
+    } catch {
+      if let suppressed = queue.enrollmentRefusalToLog(error.reason) {
+        logger.info(
+          "enrollment_request_refused",
+          metadata: ["reason": "\(error.reason)", "suppressed": "\(suppressed)"])
+      }
+      throw error
+    }
+  }
+
   fileprivate func logged<T>(
     _ message: Logger.Message, _ body: () async throws(APIProblem) -> T
   ) async throws(APIProblem) -> T {
