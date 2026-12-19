@@ -159,7 +159,7 @@ private struct Authority {
       shown.fingerprint.groups.map { $0.joined(separator: " ") }.joined(separator: "  ")))
 
   let wrong = device.pending.fingerprint.words.prefix(6).joined(separator: " ")
-  #expect(throws: EnrollmentAuthorityError.fingerprintMismatch) {
+  #expect(throws: DevelopmentFleetError.authorityRefused("fingerprint_mismatch")) {
     try fleet.approve(device.pending, typing: wrong)
   }
   #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-2.cbo")))
@@ -227,7 +227,7 @@ private struct Authority {
     try DevelopmentFleet.pendingApprovals(fleetDirectory: fleet.fleetDirectory, clock: fleet.clock).isEmpty)
   let id = device.pending.requestID.uuidString.lowercased()
   #expect(throws: DevelopmentFleetError.notPending(id)) { try fleet.approve(device.pending) }
-  #expect(throws: EnrollmentAuthorityError.requestNotPending) {
+  #expect(throws: DevelopmentFleetError.authorityRefused("request_not_pending")) {
     try DevelopmentFleet.deny(
       fleetDirectory: fleet.fleetDirectory, requestID: device.pending.requestID, clock: fleet.clock)
   }

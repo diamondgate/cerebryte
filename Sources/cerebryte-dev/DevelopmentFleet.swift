@@ -186,6 +186,7 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case identityNotListed(String)
   case identityRevoked(String)
   case statusUnchanged(String, String)
+  case authorityRefused(String)
 
   var description: String {
     switch self {
@@ -229,6 +230,8 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
     case .identityRevoked(let id):
       "\(id) is revoked, which is final: enroll a new id instead; nothing was written"
     case .statusUnchanged(let id, let status): "\(id) is \(status) already; nothing was written"
+    case .authorityRefused(let reason):
+      "the authority refused it (\(reason)); nothing was written but the ledger"
     }
   }
 }

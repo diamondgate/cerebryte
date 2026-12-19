@@ -50,7 +50,8 @@ extension DevelopmentFleet {
 
   /// Runs `body` with the authority restored from `fleetDirectory`, holding the directory's enrollment lock: one
   /// ledger has one writer, or two runs could each spend one token. Prekeys past their expiry are deleted, since
-  /// they open nothing, and tokens past theirs are swept with the requests under them.
+  /// they open nothing, and tokens past theirs are swept with the requests under them. A refusal by the authority
+  /// is answered as ``DevelopmentFleetError/authorityRefused(_:)`` with its reason.
   static func withAuthority<T>(
     fleetDirectory: String, clock: any WallClock, _ body: (DevelopmentAuthority) throws -> T
   ) throws -> T {
@@ -83,7 +84,11 @@ extension DevelopmentFleet {
       try authority.restorePrekey(held.key, published: held.object)
     }
     _ = authority.sweep()
-    return try body(restored)
+    do {
+      return try body(restored)
+    } catch let refusal as EnrollmentAuthorityError {
+      throw DevelopmentFleetError.authorityRefused(refusal.reason)
+    }
   }
 
   /// Every signed roster in `fleetDirectory` from version 1, each verified as the successor of the one before from
