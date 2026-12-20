@@ -374,7 +374,7 @@ extension SessionVectorFile {
       throw VectorError(description: "signer")
     }
     return PendingSession(
-      accept: accept.encoded, sessionID: hello.header.uniqueID, initiator: initiator,
+      accept: accept.encoded, sessionID: Transcript.sessionID(of: hello), initiator: initiator,
       state: PendingSession.State(
         ephemeral: key, sender: sender, helloHash: hello.contentHash, acceptHash: accept.contentHash,
         verifier: HandshakeVerifier(roster: roster, highestEpochSeen: roster.document.epoch, clock: clock)))
@@ -446,7 +446,7 @@ extension SessionVectorFile {
     expect(i2rInfo.hex == handshake.i2rInfo, "i2r info")
     expect(transcript.hex == handshake.transcriptHash, "transcript hash")
 
-    let sessionID = withUnsafeBytes(of: hello.header.uniqueID.uuid) { Data($0) }
+    let sessionID = Data(helloHash.prefix(16))
     let suite = HPKE.Ciphersuite.XWingMLKEM768X25519_SHA256_AES_GCM_256
     guard let finish = RawFrame(try object(handshake.finish)), let encapsulation = finish.encapsulation else {
       return found + ["finish: does not parse"]

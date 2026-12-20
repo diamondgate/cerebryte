@@ -71,7 +71,7 @@ public struct SessionResponder: Sendable {
         helloHash: helloHash, publicKey: responderKey, encapsulation: sender.encapsulatedKey),
       audience: initiator, roster: verifier.roster, clock: verifier.clock)
     return PendingSession(
-      accept: accept.encoded, sessionID: hello.header.uniqueID, initiator: initiator,
+      accept: accept.encoded, sessionID: Transcript.sessionID(of: hello), initiator: initiator,
       state: PendingSession.State(
         ephemeral: ephemeral, sender: sender, helloHash: helloHash, acceptHash: accept.contentHash,
         verifier: verifier))
@@ -91,7 +91,7 @@ public final class PendingSession: Sendable {
 
   /// The signed `session-accept`, to send as it is.
   public let accept: Data
-  /// The hello's unique id.
+  /// The first 16 bytes of the hello's content hash.
   public let sessionID: UUID
   /// The hello's signer.
   public let initiator: String

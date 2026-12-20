@@ -30,7 +30,7 @@ extension SessionVectorDocument {
   func write(to name: String) throws {
     if let existing = try? Self.load(name),
       try vectorEncoder.encode(existing.manifest) == vectorEncoder.encode(manifest),
-      try existing.mismatches().isEmpty
+      (try? existing.mismatches().isEmpty) == true
     {
       return
     }

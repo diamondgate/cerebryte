@@ -43,7 +43,7 @@ import Testing
   #expect(hello.header.presenceSigner == nil)
   #expect(hello.header.expiresAt - hello.header.issuedAt == 120)
   #expect(hello.header.rosterVersion == 2)
-  #expect(hello.header.uniqueID == initiator.sessionID)
+  #expect(initiator.sessionID.sessionBytes == hello.contentHash.prefix(16))
   let helloBody = try StrictJSONBody.decode(SessionHelloBody.self, from: hello.body)
   #expect(helloBody.responder == SessionFleet.responder)
   #expect(helloBody.publicKey.count == 1216)
@@ -58,6 +58,25 @@ import Testing
   #expect(acceptBody.helloHash == hello.contentHash)
   #expect(acceptBody.publicKey.count == 1216)
   #expect(acceptBody.encapsulation.count == 1120)
+}
+
+/// Replay is kept per (signer, unique id), so a session id taken from the unique id alone could be claimed by
+/// another signer. It is taken from the hello's content hash, which covers the signer.
+@Test(.timeLimit(.minutes(1))) func twoSignersOfOneUniqueIDOpenSessionsOfDifferentIDs() throws {
+  let fleet = try SessionFleet()
+  let uniqueID = SignedObjectHeader.newUniqueID()
+  let responder = fleet.responder()
+  var sessionIDs: Set<UUID> = []
+  for signer in [SessionFleet.initiator, Fleet.agent] {
+    let initiator = try fleet.initiator(as: signer, uniqueID: uniqueID)
+    let pending = try responder.accept(initiator.hello)
+    #expect(pending.sessionID == initiator.sessionID)
+    #expect(pending.sessionID != uniqueID)
+    let (session, finish) = try initiator.accept(pending.accept)
+    #expect(try pending.finish(finish).sessionID == session.sessionID)
+    sessionIDs.insert(session.sessionID)
+  }
+  #expect(sessionIDs.count == 2)
 }
 
 @Test(.timeLimit(.minutes(1))) func theInitiatorLearnsTheResponderClockOffset() throws {

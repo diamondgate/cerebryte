@@ -47,6 +47,18 @@ struct SessionFleet {
       identity: identity(id), responder: responder, roster: roster, highestEpochSeen: 1, clock: clock)
   }
 
+  /// An initiator whose hello carries `uniqueID`, as a signer reusing another's unique id would sign it.
+  func initiator(as id: String, uniqueID: UUID) throws -> SessionInitiator {
+    let key = try XWingMLKEM768X25519.PrivateKey.generate()
+    let hello = try identity(id).sign(
+      .sessionHello,
+      body: SessionHelloBody(responder: SessionFleet.responder, publicKey: key.publicKey.rawRepresentation),
+      audience: SessionHandshake.audience, roster: roster, clock: clock, uniqueID: uniqueID)
+    return SessionInitiator(
+      hello: hello, responder: SessionFleet.responder, identity: identity(id),
+      verifier: HandshakeVerifier(roster: roster, highestEpochSeen: 1, clock: clock), ephemeral: key)
+  }
+
   func responder(
     as id: String = SessionFleet.responder, replayStore: any ReplayStore = InMemoryReplayStore()
   ) -> SessionResponder {

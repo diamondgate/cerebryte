@@ -32,7 +32,7 @@ The three messages are signed objects ([signed-object.md](signed-object.md)), so
 | `session-accept` | in the clear | the responder | the initiator's roster id | `{"hello_hash": "<base64>", "public_key": "<base64>", "encapsulation": "<base64>"}`: the hello's content hash, the responder's fresh X-Wing public key, Kr, and the HPKE encapsulation to Ki |
 | `session-finish` | in the `finish` frame, sealed to Kr | the initiator | `coordinator` | `{"transcript_hash": "<base64>"}` ([Transcript](#transcript)) |
 
-The session id is the hello's unique id. Ki and Kr are 1216-byte X-Wing public keys and the encapsulation is 1120 bytes. Hashes of handshake messages are their **content hashes** ([signed-object.md](signed-object.md#identity-replay-and-hashing)), which never cover signature bytes: a mirrored or recombined signature changes no hash.
+The session id is the first 16 bytes of the hello's content hash. Replay is kept per signer and unique id, so another identity could sign a hello with the same unique id; the content hash covers the signer, so it cannot take the same session id. Ki and Kr are 1216-byte X-Wing public keys and the encapsulation is 1120 bytes. Hashes of handshake messages are their **content hashes** ([signed-object.md](signed-object.md#identity-replay-and-hashing)), which never cover signature bytes: a mirrored or recombined signature changes no hash.
 
 Ki and Kr are software keys, made fresh for one session and held in memory only. The responder drops Kr when its pending session takes a frame; the initiator drops Ki with its handshake state once the accept is checked. Each context keeps only the keys HPKE derived. Identity keys only sign, so they can stay in secure hardware.
 
@@ -48,7 +48,7 @@ Any active identity of any kind may open a session. The responder checks a hello
 | `responder` is the responder's own roster id | `responder_mismatch` |
 | `public_key` is an X-Wing public key HPKE will encapsulate to: the check a prekey's key passes ([sealed-box.md](sealed-box.md#prekeys)) | `invalid_public_key` |
 
-Then the hello is recorded against replay under (signer, unique id), so each session id is used once; a concurrent copy is `replayed`. A hello refused at any check is not recorded. Only after recording does the responder make Kr, open its sending context and sign the accept: a sender that is not an active identity of the roster costs the responder one signature check.
+Then the hello is recorded against replay under (signer, unique id), so each hello opens one pending session at most; a concurrent copy is `replayed`. A session id names one hello, of one signer. A hello refused at any check is not recorded. Only after recording does the responder make Kr, open its sending context and sign the accept: a sender that is not an active identity of the roster costs the responder one signature check.
 
 The accepted hello becomes a **pending** session. It takes one frame, the finish: the first frame it is given, whether that opens the session or is refused. Any later frame is `pending_ended`. How long a pending session waits for its finish is the responder's setting.
 
@@ -123,7 +123,7 @@ Frame =
 Header =
   u16 Version                1
   u8  Type                   1 finish, 2 request, 3 response, 4 close
-  SessionID                  16 bytes: the hello's unique id
+  SessionID                  16 bytes: the first 16 of the hello's content hash
   u32 Counter                the frame's number in its direction, from 0
 ```
 
