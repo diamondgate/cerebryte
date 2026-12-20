@@ -321,6 +321,7 @@ func aForwardStepIsAdoptedOnlyAfterSettling(settle: Int64) throws {
     node.step(5)
     #expect(node.state == .unconfirmed)
     #expect(node.now == Fleet.start + 10)
+    #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started, .steppedForward, .stateChanged])
     node.pass(120)
     #expect(node.state == .ok)
     _ = try node.clockGuard.flush()
@@ -931,4 +932,14 @@ func clockSettings(limit: Int64, settle: Int64, drain: Int64 = 500) -> ClockGuar
   #expect(guarded.timeIntervalSince(before) > -0.001)
   #expect(after.timeIntervalSince(guarded) > -0.001)
   #expect(clockGuard.status.state == .ok)
+}
+
+/// The machine says which boot it is in and how long since, so a restart within the boot can be told from a reboot.
+@Test(.timeLimit(.minutes(1))) func theMachineReportsItsBootAndTimeSinceIt() throws {
+  let first = try #require(SystemBootClock().now())
+  let second = try #require(SystemBootClock().now())
+  #expect(!first.bootID.isEmpty)
+  #expect(second.bootID == first.bootID)
+  #expect(first.elapsed > .zero)
+  #expect(second.elapsed >= first.elapsed)
 }
