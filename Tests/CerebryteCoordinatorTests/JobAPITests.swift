@@ -461,3 +461,31 @@ enum CoordinatorTestError: Error {
   #expect(try await waiting.1.value.head.status == .noContent)
   try await waiting.0.shutdown()
 }
+
+/// A claim whose connection has closed is withdrawn at once and is never given an offer. The sleeper never
+/// moves, so only the disconnect can end the wait.
+@Test(.timeLimit(.minutes(1))) func aClaimWhoseConnectionClosedIsWithdrawnAndNeverOffered() async throws {
+  let coordinator = try Coordinator()
+  let fleet = coordinator.fleet
+  try await coordinator.application(.init(port: 0)).test(.live) { client in
+    _ = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
+    let claimant = TestClient(
+      host: "localhost", port: try #require(client.port), configuration: .init(timeout: .seconds(50)))
+    claimant.connect()
+    let answer = Task {
+      try await claimant.post(
+        "/attempts/claim", headers: [.contentType: signedObjectMediaType],
+        body: ByteBuffer(bytes: try fleet.claim(waitSeconds: 20)))
+    }
+    try await eventually { await coordinator.queue.waitingClaims == 1 }
+
+    try await claimant.shutdown()
+    answer.cancel()
+    try await eventually { await coordinator.queue.waitingClaims == 0 }
+
+    guard case .created(let job) = try await coordinator.queue.submit(try fleet.jobSpec()) else {
+      throw CoordinatorTestError.notCreated
+    }
+    #expect(try await coordinator.queue.job(job.jobID, for: Fleet.laptop).state == .queued)
+  }
+}

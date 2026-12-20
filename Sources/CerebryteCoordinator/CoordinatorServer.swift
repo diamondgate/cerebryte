@@ -29,6 +29,9 @@ public enum CoordinatorServer {
     }
   }
 
+  /// The long-poll claim's path, from the API description.
+  private static let claimPath = "/attempts/claim"
+
   /// The coordinator's HTTP application over `queue`. `onServerRunning` is called once the server has bound its
   /// address and listens; a run that cannot bind it throws instead.
   public static func makeApplication(
@@ -37,6 +40,7 @@ public enum CoordinatorServer {
     onServerRunning: @escaping @Sendable () async -> Void = {}
   ) throws -> some ApplicationProtocol {
     let router = Router()
+    router.add(middleware: WithdrawOnDisconnectMiddleware(path: claimPath))
     // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
     // their 4xx status instead of a 500.
     try CoordinatorAPI(queue: queue, logger: logger).registerHandlers(
@@ -50,5 +54,28 @@ public enum CoordinatorServer {
       onServerRunning: { _ in await onServerRunning() },
       logger: logger
     )
+  }
+}
+
+/// The server does not cancel a handler when its client disconnects. For the long-poll `path`, this cancels the
+/// handler as soon as the connection's inbound side closes, so a claim that can no longer be answered is
+/// withdrawn instead of being offered a job.
+struct WithdrawOnDisconnectMiddleware<Context: RequestContext>: RouterMiddleware {
+  let path: String
+
+  func handle(
+    _ request: Request, context: Context, next: (Request, Context) async throws -> Response
+  ) async throws -> Response {
+    guard request.uri.path == path else { return try await next(request, context) }
+    do {
+      return try await request.body.consumeWithCancellationOnInboundClose { body in
+        var request = request
+        request.body = body
+        return try await next(request, context)
+      }
+    } catch is CancellationError {
+      // The peer has gone: nothing reads this answer, and the server need not log the cancellation as a failure.
+      return Response(status: .noContent)
+    }
   }
 }
