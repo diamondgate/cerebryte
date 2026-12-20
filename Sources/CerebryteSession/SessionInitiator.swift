@@ -92,7 +92,7 @@ public final class SessionInitiator: Sendable {
         recipientKey: responderKey, ciphersuite: SealedBox.ciphersuite,
         info: Transcript.i2rInfo(helloHash: helloHash, acceptHash: acceptHash))
     } catch {
-      throw .invalidPublicKey
+      throw .sealingFailed
     }
     let finish = try identity.sign(
       .sessionFinish,

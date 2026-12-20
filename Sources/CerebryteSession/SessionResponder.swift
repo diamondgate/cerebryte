@@ -65,7 +65,7 @@ public struct SessionResponder: Sendable {
         recipientKey: initiatorKey, ciphersuite: SealedBox.ciphersuite,
         info: Transcript.r2iInfo(helloHash: helloHash, responderKey: responderKey))
     } catch {
-      throw .invalidPublicKey
+      throw .sealingFailed
     }
     let accept = try identity.sign(
       .sessionAccept,

@@ -93,7 +93,7 @@ The responder opens the `finish` frame and checks the finish it holds, in this o
 
 A finish is not recorded: it opens only under Kr, which exists for one hello alone. Once it passes, the session is **open** on the responder's side.
 
-A party that cannot make a key, sign or seal refuses with `key_generation_failed`, `signing_failed` or `sealing_failed`.
+A party that cannot make a key, sign, or set up its sending context or seal in it refuses with `key_generation_failed`, `signing_failed` or `sealing_failed`. The peer's key has already passed the key check by then, so a sending context that cannot be set up is the cryptographic library's failure, not the peer's.
 
 ## Contexts
 
