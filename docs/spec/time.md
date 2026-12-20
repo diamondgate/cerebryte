@@ -80,6 +80,11 @@ Applying a reset records the object's exact bytes and its content hash in `clock
 | `stepped_forward` | `seconds`, the size of the step |
 | `reset_applied` | `from_state` (`behind`), `to_state` (`quarantined`), `replaced_high_water`, `reset_object`, `reset_hash` |
 | `quarantine_completed` | `from_state` (`quarantined`), `to_state` |
+| `start_unconfirmed` | `seconds`, how far the system clock is ahead of the stored mark at a start that cannot tell a step from time that passed ([Forward steps](#forward-steps)) |
+| `restored` | `seconds`, how far the restore raised the mark above the snapshot's ([The mark](#the-mark)) |
+| `step_vetoed`, `drift_detected` | Reserved for checks not yet built; nothing writes them |
+
+The kinds are a closed list, checked by the database, so a mistaken write is refused. It already holds the kinds the planned clock-offset checks may need, because widening it later would mean rebuilding an append-only table.
 
 ## Settings
 

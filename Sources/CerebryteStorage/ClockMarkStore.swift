@@ -21,7 +21,8 @@ public struct ClockMarkStore: Sendable {
           sequence            INTEGER PRIMARY KEY CHECK (sequence > 0),
           at                  INTEGER NOT NULL,
           event               TEXT    NOT NULL CHECK (event IN ('started', 'state_changed', 'stepped_forward',
-                                'reset_applied', 'quarantine_completed')),
+                                'start_unconfirmed', 'reset_applied', 'quarantine_completed', 'restored',
+                                'step_vetoed', 'drift_detected')),
           high_water          INTEGER NOT NULL,
           from_state          TEXT    CHECK (from_state IN ('ok', 'holding', 'behind', 'unconfirmed', 'quarantined')),
           to_state            TEXT    CHECK (to_state IN ('ok', 'holding', 'behind', 'unconfirmed', 'quarantined')),
@@ -29,9 +30,12 @@ public struct ClockMarkStore: Sendable {
           replaced_high_water INTEGER,
           reset_object        BLOB,
           reset_hash          BLOB    CHECK (reset_hash IS NULL OR length(reset_hash) = 32),
-          CHECK ((event IN ('state_changed', 'reset_applied', 'quarantine_completed')) = (from_state IS NOT NULL)),
-          CHECK ((event <> 'stepped_forward') = (to_state IS NOT NULL)),
-          CHECK (event <> 'stepped_forward' OR seconds IS NOT NULL),
+          CHECK (event NOT IN ('started', 'state_changed', 'reset_applied', 'quarantine_completed')
+            OR to_state IS NOT NULL),
+          CHECK (event NOT IN ('state_changed', 'reset_applied', 'quarantine_completed') OR from_state IS NOT NULL),
+          CHECK (event NOT IN ('started', 'stepped_forward', 'start_unconfirmed', 'restored') OR from_state IS NULL),
+          CHECK (event NOT IN ('stepped_forward', 'start_unconfirmed', 'restored')
+            OR (to_state IS NULL AND seconds IS NOT NULL)),
           CHECK ((event = 'reset_applied') = (reset_object IS NOT NULL)),
           CHECK ((reset_object IS NULL) = (reset_hash IS NULL)),
           CHECK ((reset_object IS NULL) = (replaced_high_water IS NULL))

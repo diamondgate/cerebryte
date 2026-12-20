@@ -13,7 +13,7 @@ import Testing
       try $0.text(0)
     }
   }
-  #expect(checksum == "cde0042b074c26ceb82b1f6f02617fad2386a5ae77488cfd3985478b17870233")
+  #expect(checksum == "f101056abaf252ceccc64d1eba1c301a33fd131195ff5ff0a09f4c121c210f73")
 }
 
 /// A database from before the clock component gains its tables after a snapshot, with its other state untouched,
@@ -124,4 +124,36 @@ import Testing
   try ClockMarkStore(database: node.database).record(
     [], raisingMarkTo: Fleet.start + 50, at: Fleet.start + 50)
   #expect(try node.storedMark()?.highWater == Fleet.start + 100)
+}
+
+/// The event log takes the kinds docs/spec/time.md lists, those reserved for later included, and no other.
+@Test(.timeLimit(.minutes(1))) func theClockEventLogTakesExactlyItsDocumentedKinds() throws {
+  let connection = try Connection.openInMemory()
+  try Migrator.apply(ClockMarkStore.migrations, to: connection, at: Fleet.start)
+  let kinds: [(StaticString, Bool)] = [
+    ("INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'started', 0, 'ok')", true),
+    (
+      "INSERT INTO clock_events (at, event, high_water, from_state, to_state, seconds) VALUES (0, 'state_changed', 0, 'ok', 'holding', 1)",
+      true
+    ),
+    ("INSERT INTO clock_events (at, event, high_water, seconds) VALUES (0, 'stepped_forward', 0, 9)", true),
+    ("INSERT INTO clock_events (at, event, high_water, seconds) VALUES (0, 'start_unconfirmed', 0, 9)", true),
+    (
+      "INSERT INTO clock_events (at, event, high_water, from_state, to_state) VALUES (0, 'quarantine_completed', 0, 'quarantined', 'ok')",
+      true
+    ),
+    ("INSERT INTO clock_events (at, event, high_water, seconds) VALUES (0, 'restored', 0, 0)", true),
+    ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'step_vetoed', 0)", true),
+    ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'drift_detected', 0)", true),
+    ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'clock_moved', 0)", false),
+    ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'started', 0)", false),
+    ("INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'restored', 0, 'ok')", false),
+  ]
+  for (sql, accepted) in kinds {
+    if accepted {
+      try connection.execute(sql)
+    } else {
+      #expect(throws: (any Error).self) { try connection.execute(sql) }
+    }
+  }
 }
