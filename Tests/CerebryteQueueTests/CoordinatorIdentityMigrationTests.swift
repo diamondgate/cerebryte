@@ -18,7 +18,7 @@ private let sixthRelease = DatabaseKind(
 /// What queue migration 6 adds, as `objects(of:)` lists it.
 let addedByCoordinatorIdentity = [
   "table coordinator_identity", "trigger coordinator_identity_no_delete",
-  "trigger coordinator_identity_no_update", "queue 6",
+  "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update", "queue 6",
 ]
 
 private func objects(of database: Database) throws -> [String] {
@@ -92,7 +92,7 @@ private let requestID = UUID(
   _ = try await sixthReleaseDatabase(in: directory.path, fleet: try Fleet())
   do {
     let database = try StateDatabase.open(sixthRelease, in: directory.path, at: Fleet.start + 1)
-    // Its last trigger cannot be created, so the migration stops after the table and the first trigger.
+    // Its second trigger cannot be created, so the migration stops after the table and the first trigger.
     try database.withConnection {
       try $0.execute(
         "CREATE TRIGGER coordinator_identity_no_delete BEFORE DELETE ON jobs BEGIN SELECT 1; END")
@@ -105,6 +105,7 @@ private let requestID = UUID(
     of: StateDatabase.open(sixthRelease, in: directory.path, at: Fleet.start + 20))
   #expect(!interrupted.contains("table coordinator_identity"))
   #expect(!interrupted.contains("trigger coordinator_identity_no_update"))
+  #expect(!interrupted.contains("trigger coordinator_identity_no_replace"))
   #expect(!interrupted.contains("queue 6"))
   do {
     let database = try StateDatabase.open(sixthRelease, in: directory.path, at: Fleet.start + 30)

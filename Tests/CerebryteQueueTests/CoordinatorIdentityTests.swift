@@ -107,19 +107,31 @@ private let listed = Fleet.mac
   let harness = try Harness()
   _ = try await harness.queue.pinCoordinatorIdentity(
     nodeID: listed, publicKey: harness.fleet.key(listed).publicKey, requestID: requestID)
+  let pinned = try await harness.queue.coordinatorIdentity()
   let refused: [(Connection) throws -> Void] = [
     { try $0.run("UPDATE coordinator_identity SET node_id = 'coordinator-2'") },
     { try $0.run("DELETE FROM coordinator_identity") },
     {
       try $0.run(
-        "INSERT INTO coordinator_identity (slot, node_id, public_key, request_id, pinned_at) VALUES (2, 'x', x'00', ?1, 0)",
-        [.blob(Data(count: 16))])
+        """
+        INSERT INTO coordinator_identity (slot, node_id, public_key, request_id, pinned_at)
+        VALUES (2, 'x', x'00', ?1, 0)
+        """, [.blob(Data(count: 16))])
+    },
+    // A replace deletes the row it conflicts with without firing a delete trigger: refused before it starts.
+    {
+      try $0.run(
+        """
+        INSERT OR REPLACE INTO coordinator_identity (slot, node_id, public_key, request_id, pinned_at)
+        VALUES (1, 'coordinator-2', x'00', ?1, 0)
+        """, [.blob(Data(count: 16))])
     },
   ]
   for change in refused {
     #expect(throws: (any Error).self) { try harness.database.withConnection(change) }
   }
   #expect(try harness.scalar("SELECT count(*) FROM coordinator_identity") == 1)
+  #expect(try await harness.queue.coordinatorIdentity() == pinned)
 }
 
 /// A restart finds the identity pinned.

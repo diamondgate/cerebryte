@@ -28,7 +28,8 @@ import Testing
       "table rosters", "table scheduling_policy_events", "table scheduling_tunings",
       "table schema_migrations",
       "trigger attempts_ended_are_final", "trigger coordinator_identity_no_delete",
-      "trigger coordinator_identity_no_update", "trigger development_key_acceptances_kept_14_days",
+      "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update",
+      "trigger development_key_acceptances_kept_14_days",
       "trigger development_key_acceptances_no_update", "trigger enrollment_requests_keep_their_envelope",
       "trigger job_events_no_delete",
       "trigger job_events_no_update", "trigger job_recipients_no_update",
@@ -56,7 +57,7 @@ import Testing
       "3 c9e1d4318eccd38daff1577580cc1d9f32ae6d30240ef0121e5d0a5ca6a698fb",
       "4 e584f497d6d0f6434c8f4521244e75a8484a9a2ff05121bb122b97f4e9405d27",
       "5 1a6543515377d9e9257cf3c660a383ce434412eafa8e44475d79c80eeae8f74e",
-      "6 35092ac46a0eeb80463c1aff3252287750acf01d6a3cfb924156c9d9a0786580",
+      "6 3a963a67a2320b4f599c730855d2b4a0cbdf78ecc3807ba13a522ad0d6dbb9af",
     ])
 }
 
@@ -246,7 +247,8 @@ private func schema(of database: Database) throws -> [String] {
         "index sqlite_autoindex_rosters_1", "table coordinator_identity", "table enrollment_prekey",
         "table enrollment_requests", "table enrollment_tokens", "table job_recipients", "table node_prekeys",
         "table roster_checkpoint", "table rosters", "trigger coordinator_identity_no_delete",
-        "trigger coordinator_identity_no_update", "trigger enrollment_requests_keep_their_envelope",
+        "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update",
+        "trigger enrollment_requests_keep_their_envelope",
         "trigger job_recipients_no_update",
         "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_update", "queue 4",
         "queue 5", "queue 6",

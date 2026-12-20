@@ -295,7 +295,8 @@ public enum CoordinatorDatabase {
         BEGIN SELECT RAISE(ABORT, 'an enrollment request changes only to take its response'); END;
         """),
     // The coordinator's own identity (docs/spec/enrollment.md, "The coordinator"): the node id its enrollment pinned,
-    // with the public key it made and the request that enrolled it. Pinned once; nothing replaces it.
+    // with the public key it made and the request that enrolled it. Pinned once; nothing replaces it. An insert that
+    // would replace it is refused before it starts: a replace deletes the row without firing a delete trigger.
     Migration(
       component: "queue", version: 6,
       sql: """
@@ -311,6 +312,10 @@ public enum CoordinatorDatabase {
         BEGIN SELECT RAISE(ABORT, 'the coordinator identity is pinned'); END;
 
         CREATE TRIGGER coordinator_identity_no_delete BEFORE DELETE ON coordinator_identity
+        BEGIN SELECT RAISE(ABORT, 'the coordinator identity is pinned'); END;
+
+        CREATE TRIGGER coordinator_identity_no_replace BEFORE INSERT ON coordinator_identity
+        WHEN EXISTS (SELECT 1 FROM coordinator_identity)
         BEGIN SELECT RAISE(ABORT, 'the coordinator identity is pinned'); END;
         """),
   ]
