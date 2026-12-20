@@ -18,14 +18,20 @@ import Foundation
 public enum NodeKey {
   /// The node key in `stateDirectory`: the Secure Enclave key when its file is there, `node-key` otherwise.
   public static func load(in stateDirectory: String) throws(NodeIdentityError) -> any CompositeSigningKey {
-    let hardware = HardwareNodeKey.path(in: stateDirectory)
-    var info = stat()
-    guard lstat(hardware, &info) != 0 else { return try HardwareNodeKey.load(at: hardware) }
+    guard storage(in: stateDirectory) == .software else {
+      return try HardwareNodeKey.load(at: HardwareNodeKey.path(in: stateDirectory))
+    }
     do {
       return try NodeKeyFile.load(at: NodeKeyFile.path(in: stateDirectory))
     } catch {
       throw .keyFile(error)
     }
+  }
+
+  /// Where `load` takes the node key from: the Secure Enclave when anything is at its file's path, a link included.
+  package static func storage(in stateDirectory: String) -> KeyStorage {
+    var info = stat()
+    return lstat(HardwareNodeKey.path(in: stateDirectory), &info) == 0 ? .hardware : .software
   }
 }
 

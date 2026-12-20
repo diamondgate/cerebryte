@@ -495,6 +495,17 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
   #expect(check.entries("coordinator_identity").count == 1)
 }
 
+/// The storage reported is the one the node key is loaded from: a hardware key file is there even as a link that
+/// leads nowhere, which the key's load refuses rather than taking `node-key`.
+@Test(.timeLimit(.minutes(1))) func theKeyStorageIsTheOneTheNodeKeyIsLoadedFrom() async throws {
+  let enrolling = try await CoordinatorEnrolling()
+  #expect(NodeKey.storage(in: enrolling.directory.path) == .software)
+  try FileManager.default.createSymbolicLink(
+    atPath: enrolling.directory.file(HardwareNodeKey.name),
+    withDestinationPath: enrolling.directory.file("gone"))
+  #expect(NodeKey.storage(in: enrolling.directory.path) == .hardware)
+}
+
 /// A key file that is not the key pinned, or none, is reported; the coordinator still serves.
 @Test(.timeLimit(.minutes(1))) func aKeyOtherThanThePinnedOneIsReportedUnusable() async throws {
   let enrolling = try await CoordinatorEnrolling()

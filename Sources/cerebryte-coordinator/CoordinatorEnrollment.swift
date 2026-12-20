@@ -160,10 +160,11 @@ enum CoordinatorIdentityCheck {
         metadata: ["node_id": "\(pinned.nodeID)", "reason": "\(standing.rawValue)"])
       return
     }
-    let hardware = FileManager.default.fileExists(atPath: HardwareNodeKey.path(in: stateDirectory))
     logger.info(
       "coordinator_identity",
-      metadata: ["node_id": "\(pinned.nodeID)", "key_storage": "\(hardware ? "hardware" : "software")"])
+      metadata: [
+        "node_id": "\(pinned.nodeID)", "key_storage": "\(NodeKey.storage(in: stateDirectory).rawValue)",
+      ])
   }
 
   private static func pinnedIdentity(_ queue: JobQueue, logger: Logger) async -> CoordinatorIdentity? {
