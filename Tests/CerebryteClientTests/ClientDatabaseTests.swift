@@ -87,6 +87,11 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
     name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1)))
+  // Roster migration 2 runs before the client's and commits on its own, so the earlier engine refuses the
+  // database left, which is read here as one with every roster migration.
+  let beforeClient = DatabaseKind(
+    name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
     migrations: SQLiteReplayStore.migrations + RosterStore.migrations)
   do {
     let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
@@ -99,8 +104,11 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
     try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 1)
   }
   #expect(try Snapshots.list(ClientDatabase.kind, in: directory.path).count == 1)
+  #expect(throws: StorageError.self) {
+    try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
+  }
   do {
-    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
+    let database = try StateDatabase.open(beforeClient, in: directory.path, at: Fleet.start + 2)
     #expect(try tableCount("identity", in: database) == 0)
     #expect(try ledgerRows(in: database) == 3)
     try database.withConnection { try $0.execute("DROP TRIGGER identity_no_delete") }

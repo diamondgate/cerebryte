@@ -79,6 +79,11 @@ import Testing
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
     name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1)))
+  // Roster migration 2 runs before the worker's and commits on its own, so the earlier engine refuses the
+  // database left, which is read here as one with every roster migration.
+  let beforeWorker = DatabaseKind(
+    name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
     migrations: SQLiteReplayStore.migrations + RosterStore.migrations)
   do {
     let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
@@ -88,8 +93,11 @@ import Testing
   #expect(throws: (any Error).self) {
     try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 1)
   }
+  #expect(throws: StorageError.self) {
+    try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
+  }
   do {
-    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
+    let database = try StateDatabase.open(beforeWorker, in: directory.path, at: Fleet.start + 2)
     #expect(try tableCount("attempts", in: database) == 0)
     #expect(try ledgerRows(in: database) == 3)
     try database.withConnection { try $0.execute("DROP TABLE worker_events") }
