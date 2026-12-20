@@ -119,3 +119,27 @@ func aRefusedSubmissionNamesTheJobNotSubmitted() async throws {
     #expect(await scene.run(["jobs"], at: coordinator).output == "no jobs\n")
   }
 }
+
+/// A coordinator repeating `job_id` after the genuine one passes a decoder, which keeps the first, but would show a
+/// jq reader, which keeps the last, another job: such an answer is refused with --json, however the key is escaped.
+@Test(.timeLimit(.minutes(1)))
+func anAnswerRepeatingTheJobIDIsRefusedWithJSON() async throws {
+  let scene = try await CommandScene()
+  let (served, asked) = try await twoJobs(scene)
+  for key in ["job_id", #"job\u005fid"#] {
+    try await serving(scene, making: .appendsKeys(#","\#(key)":"\#(served)","state":"succeeded""#)) {
+      coordinator in
+      for arguments in [["status", asked, "--json"], ["cancel", asked, "--json"], ["submit", "--json"]] {
+        let ran = await scene.run(arguments, at: coordinator)
+        #expect(ran.status == 5, "\(key) \(arguments)")
+        #expect(ran.output.isEmpty, "\(key) \(arguments)")
+        #expect(ran.error.contains("invalid_response"), "\(key) \(arguments)")
+      }
+      // Text is drawn from the decoded answer, the job checked.
+      let text = await scene.run(["status", asked], at: coordinator)
+      #expect(text.status == 0)
+      #expect(text.output.contains("job_id: \(asked)"))
+      #expect(!text.output.contains(served))
+    }
+  }
+}

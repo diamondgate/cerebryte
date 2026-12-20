@@ -22,6 +22,9 @@ enum Substitution: Sendable {
   case readsWithUnknownKey(value: String)
   /// A submission reaches the queue with its last byte changed, which breaks its signature.
   case corruptsSubmissions
+  /// An answer about a job, to a read, a submission or a cancel, ends with `keys` added to its JSON, as raw text:
+  /// repeated keys among them.
+  case appendsKeys(String)
 }
 
 extension CommandScene {
@@ -92,6 +95,16 @@ private struct SubstitutingTransport: ServerTransport {
         var bytes = try await Data(collecting: body, upTo: 1 << 24)
         if let last = bytes.indices.last { bytes[last] ^= 0x01 }
         return try await handler(request, HTTPBody(bytes), metadata)
+      }
+    case (.appendsKeys(let keys), .get, "/jobs/{jobId}"), (.appendsKeys(let keys), .post, "/jobs"),
+      (.appendsKeys(let keys), .post, "/jobs/{jobId}/cancel"):
+      return { request, body, metadata in
+        let (response, answer) = try await handler(request, body, metadata)
+        guard let answer else { return (response, nil) }
+        var bytes = try await Data(collecting: answer, upTo: 1 << 24)
+        guard let end = bytes.lastIndex(of: UInt8(ascii: "}")) else { return (response, HTTPBody(bytes)) }
+        bytes.insert(contentsOf: Data(keys.utf8), at: end)
+        return (response, HTTPBody(bytes))
       }
     case (.readsWithUnknownKey(let value), .get, "/jobs/{jobId}"):
       return { request, body, metadata in

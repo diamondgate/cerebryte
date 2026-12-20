@@ -190,7 +190,7 @@ Text output is for people; scripts should use `--json`, which prints the API's J
 
 `submit --json --wait` prints only the job's final JSON on standard output.
 
-Everything the coordinator sends is printed with every character a terminal would act on replaced: control and format characters, the line and paragraph separators, and code points not yet assigned. They become `?` in text, and `\u` escapes inside JSON strings, keys the schema does not define included, so no answer can move the cursor, rewrite earlier output, forge a line or hide text. An answer that is not JSON in UTF-8, such as one with a raw line break inside a string, is not printed: it is refused as `invalid_response` (exit code 5).
+Everything the coordinator sends is printed with every character a terminal would act on replaced: control and format characters, the line and paragraph separators, and code points not yet assigned. They become `?` in text, and `\u` escapes inside JSON strings, keys the schema does not define included, so no answer can move the cursor, rewrite earlier output, forge a line or hide text. An answer that is not JSON in UTF-8, such as one with a raw line break inside a string, is not printed: it is refused as `invalid_response` (exit code 5). So is one that repeats a key in any object, however the key is escaped: the client checks the first of a repeated key, as decoders keep it, while a tool such as `jq` keeps the last, which could show another job than the one checked.
 
 ## Sessions
 

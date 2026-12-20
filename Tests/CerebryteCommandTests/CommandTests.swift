@@ -689,6 +689,30 @@ func helpIsDoneAndAnythingElseUnparsedIsAUsageError() async {
   #expect(await Cerebryte.run(["submit", "--nope"], in: environment) == 2)
 }
 
+/// Decoders keep the first of a repeated key and jq the last, so a repeated key could show a --json reader another
+/// job than the one checked. An answer repeating a key in any object, however the key is escaped, is not printed.
+@Test(.timeLimit(.minutes(1)))
+func anAnswerRepeatingAKeyIsNotPrinted() throws {
+  let refused = [
+    #"{"job_id":"a","state":"queued","job_id":"b"}"#,
+    #"{"job_id":"a","job\u005fid":"b"}"#,
+    #"{"jo\u0062_id":"a","job_id":"b"}"#,
+    #"{"a":{"k":1,"k":2}}"#,
+    #"[{"k":1},{"x":[{"k":1,"k":2}]}]"#,
+    #"{"\u00e9":1,"é":2}"#,
+  ]
+  for json in refused {
+    #expect(Text.terminalSafe(json: Data(json.utf8)) == nil, "\(json)")
+  }
+  let kept = [
+    #"{"a":{"k":1},"b":{"k":2}}"#, #"[{"k":1},{"k":2}]"#, #"{"k":"k","v":["k","k"]}"#,
+    #"{"a\"b":1,"a\\b":2,"ab":3}"#, #"{"":1,"x":{"":2}}"#,
+  ]
+  for json in kept {
+    #expect(Text.terminalSafe(json: Data(json.utf8)) == json + "\n", "\(json)")
+  }
+}
+
 @Test(.timeLimit(.minutes(1)))
 func whatTheCoordinatorSaysCannotDriveTheTerminal() throws {
   let hostile = "a\u{1B}[2Jb\u{7}c\u{202E}d\n\u{E0041}e\u{2028}f\u{2029}g\u{0378}h"
