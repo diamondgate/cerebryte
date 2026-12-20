@@ -355,7 +355,7 @@ The coordinator holds its sessions in memory only, so a restart ends them all; t
 | Token | Level | Metadata |
 |---|---|---|
 | `session_opened` | info | `session_id`, `peer`, `kind`, `roster_version`, `handshake_ms` (from the hello to the finish) |
-| `session_refused` | notice | `reason`: a hello's or finish's own reason, `capacity`, `roster_unavailable`, or why the coordinator cannot answer sessions (`not_enrolled`, `key_unusable`, `store_unavailable`, or the standing of its identity, as in `coordinator_identity_not_current`); `peer` once the hello verified |
+| `session_refused` | notice | `reason`: a hello's or finish's own reason, `capacity`, `roster_unavailable`, or why the coordinator cannot answer sessions (`not_enrolled`, `key_unusable`, `store_unavailable`, or the standing of its identity, as in `coordinator_identity_not_current`); `peer` once the hello verified. A refusal made after a signature verified is logged every time. One anyone can cause, before any signature verified (a malformed hello, a finish frame that does not open, a coordinator that cannot answer), is logged once per reason per `session_refusal_alert_window_seconds`, with `suppressed`, the number not logged since; every one is counted |
 | `session_closed` | info | `session_id`, `peer`, `reason` (`peer_closed`, `idle`, `max_age`, `pending_expired`, `roster_entry_changed`, `epoch_changed`, `frame_rejected`, `frame_limit`, `sealing_failed`, `evicted`, `shutdown`), `frames_in`, `frames_out`, `age_seconds` |
 | `session_read` | info | `session_id`, `peer`, `operation`, `status`, and `reason` when refused; each read answered inside a session |
 

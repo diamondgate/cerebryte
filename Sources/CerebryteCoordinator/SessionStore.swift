@@ -179,7 +179,7 @@ final class SessionStore: Sendable {
   func open(_ hello: Data, as identity: SessionIdentity) throws(SessionRefusal) -> Data {
     let started = ContinuousClock.now
     guard let trust = roster() else {
-      refused("roster_unavailable")
+      refused("roster_unavailable", afterSignature: false)
       watch.withLock { $0.counters.handshakes["refused", default: 0] += 1 }
       throw .rosterUnavailable
     }
@@ -513,7 +513,7 @@ final class SessionStore: Sendable {
 
   /// A hello or a finish that failed its checks: refused, counted, and raised as its alerts say.
   private func rejected(_ rejection: SessionRejection, peer: String?) {
-    refused(rejection.reason, peer: peer)
+    refused(rejection.reason, peer: peer, afterSignature: rejection.followsSignatures)
     let now = self.now
     let (refusalsRaised, suiteFloorRaised) = watch.withLock { watch -> (Bool, Int?) in
       watch.counters.handshakes["refused", default: 0] += 1
@@ -536,7 +536,7 @@ final class SessionStore: Sendable {
   }
 
   private func refusedForCapacity(_ limit: SessionSettings.Setting, peer: String) {
-    refused("capacity", peer: peer)
+    refused("capacity", peer: peer, afterSignature: true)
     let raised = watch.withLock { watch in
       watch.counters.handshakes["refused", default: 0] += 1
       return watch.alarms.capacityReached()
@@ -548,9 +548,17 @@ final class SessionStore: Sendable {
     }
   }
 
-  private func refused(_ reason: String, peer: String? = nil) {
+  /// Logs `session_refused`: every refusal made after a signature verified, as a key the roster names caused it;
+  /// one anyone can cause, before any signature verified, once per reason per refusal window, with `suppressed`
+  /// counting those not logged since.
+  func refused(_ reason: String, peer: String? = nil, afterSignature: Bool) {
     var metadata: Logger.Metadata = ["reason": "\(reason)"]
     if let peer { metadata["peer"] = "\(peer)" }
+    if !afterSignature {
+      let now = self.now
+      guard let suppressed = watch.withLock({ $0.alarms.refusalLogged(reason, at: now) }) else { return }
+      metadata["suppressed"] = "\(suppressed)"
+    }
     logger.notice("session_refused", metadata: metadata)
   }
 
@@ -570,4 +578,19 @@ final class SessionStore: Sendable {
 
 private func milliseconds(_ duration: Duration) -> Int64 {
   duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000
+}
+
+extension SessionRejection {
+  /// Whether the responder refuses a hello or a finish for this reason only once its signatures verified
+  /// (docs/spec/session.md, "The hello", "The finish"). A frame that does not open, or a pending session ended, is
+  /// a refusal anyone who saw the session id can cause.
+  fileprivate var followsSignatures: Bool {
+    switch self {
+    case .object(let rejection): rejection.followsSignatures ?? false
+    case .signersNotAuthorized, .body, .responderMismatch, .invalidPublicKey, .initiatorMismatch,
+      .transcriptMismatch, .keyGenerationFailed, .signingFailed, .sealingFailed:
+      true
+    case .frame, .pendingEnded, .invalidEncapsulation, .suiteMismatch, .responderNotRouting: false
+    }
+  }
 }

@@ -470,3 +470,18 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
   await #expect(throws: SessionUnavailable(reason: "key_unusable")) { try await responder.current() }
   #expect(loads.withLock { $0 } == 1)
 }
+
+/// Hellos to a coordinator that cannot answer sessions are logged once per window, not once each.
+@Test(.timeLimit(.minutes(1))) func hellosToACoordinatorNotEnrolledAreLoggedOncePerWindow() async throws {
+  let coordinator = try Coordinator()
+  let log = CapturedLog()
+  let key = coordinator.fleet.key(SessionScene.coordinatorID)
+  try await coordinator.application(log: log, responderKey: { _ in key }).test(.router) { client in
+    for _ in 0..<5 {
+      let response = try await client.post("/sessions", Data("hello".utf8))
+      #expect(response.status == .serviceUnavailable)
+    }
+  }
+  #expect(log.lines("session_refused").map { $0["reason"]?.description } == ["not_enrolled"])
+  #expect(log.lines("session_refused").first?["suppressed"]?.description == "0")
+}

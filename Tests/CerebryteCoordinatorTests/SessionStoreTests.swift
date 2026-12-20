@@ -553,7 +553,7 @@ extension CapturedLog {
   let fields: [String: Set<String>] = [
     "session_opened": ["session_id", "peer", "kind", "roster_version", "handshake_ms"],
     "session_closed": ["session_id", "peer", "reason", "frames_in", "frames_out", "age_seconds"],
-    "session_refused": ["reason", "peer"],
+    "session_refused": ["reason", "peer", "suppressed"],
   ]
   #expect(Set(log.all.map(\.1)) == Set(fields.keys))
   for (level, message, metadata) in log.all {
@@ -679,4 +679,46 @@ private final class ForgetfulReplayStore: ReplayStore {
   // A frame of a session held passes.
   let held = try openSession(sessions, scene)
   try sessions.screen(try held.seal(SessionRequest(method: "GET", path: "/jobs")))
+}
+
+/// Refusals anyone can cause, before a signature verifies, are logged once per reason per refusal window, with the
+/// number not logged since; each is still counted. Refusals after a signature verified are logged each time.
+@Test(.timeLimit(.minutes(1))) func refusalsBeforeASignatureVerifiesAreLoggedOncePerWindow() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  for _ in 0..<5 {
+    #expect(throws: SessionRefusal.self) { try sessions.open(Data("hello".utf8), as: scene.identity) }
+  }
+  #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0"])
+  scene.clock.advance(by: 60)
+  #expect(throws: SessionRefusal.self) { try sessions.open(Data("hello".utf8), as: scene.identity) }
+  #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0", "4"])
+  #expect(sessions.counters.envelopeRejects["malformed"] == 6)
+
+  // A replayed hello verified its signature first: each is logged, with its signer.
+  let handshake = try scene.initiator()
+  _ = try sessions.open(handshake.hello, as: scene.identity)
+  for _ in 0..<3 {
+    #expect(throws: SessionRefusal.self) { try sessions.open(handshake.hello, as: scene.identity) }
+  }
+  let replayed = log.lines("session_refused").filter { $0["reason"]?.description == "replayed" }
+  #expect(replayed.count == 3)
+  #expect(replayed.allSatisfy { $0["peer"] == nil && $0["suppressed"] == nil })
+}
+
+/// A finish that does not open is a frame anyone holding the session id can send: logged once per window.
+@Test(.timeLimit(.minutes(1))) func refusedFinishesAreLoggedOncePerWindow() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  for _ in 0..<3 {
+    let handshake = try scene.initiator()
+    var (_, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+    finish[finish.count - 1] ^= 1
+    #expect(throws: SessionRefusal.self) { try sessions.receive(finish) }
+  }
+  let refused = log.lines("session_refused").filter { $0["reason"]?.description == "frame_unseal_failed" }
+  #expect(refused.count == 1)
+  #expect(refused.first?["peer"]?.description == Fleet.laptop)
 }

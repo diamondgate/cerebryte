@@ -25,11 +25,13 @@ struct SessionAlarms: Sendable {
   private var refusalsRaisedAt: Int64?
   private var capacityRaised = false
   private var suiteFloor: EventWindow
+  private var refusalLog: EventWindow
 
   init(_ settings: SessionSettings) {
     threshold = Int(settings.refusalAlertThreshold)
     window = settings.refusalAlertWindowSeconds
     suiteFloor = EventWindow(seconds: settings.refusalAlertWindowSeconds)
+    refusalLog = EventWindow(seconds: settings.refusalAlertWindowSeconds)
   }
 
   /// Whether a handshake refused at `now` raises `session_handshake_refusals`: more than the threshold within the
@@ -51,6 +53,10 @@ struct SessionAlarms: Sendable {
   }
 
   mutating func held() { capacityRaised = false }
+
+  /// The number of `session_refused` lines for `reason` suppressed since the last one logged, when this one at `now`
+  /// is logged. For refusals before any signature verified; the reasons are a fixed set.
+  mutating func refusalLogged(_ reason: String, at now: Int64) -> Int? { refusalLog.admit(reason, at: now) }
 
   /// The number of `session_suite_below_floor` suppressed since the last one raised, when this one at `now` is raised.
   mutating func suiteBelowFloor(at now: Int64) -> Int? { suiteFloor.admit("suite_below_floor", at: now) }

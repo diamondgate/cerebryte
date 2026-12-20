@@ -12,13 +12,11 @@ final class SessionService: Sendable {
   let store: SessionStore
   private let responder: ResponderIdentity
   private let dispatcher: SessionDispatcher
-  private let logger: Logger
 
   init(store: SessionStore, responder: ResponderIdentity, handlers: RecordedHandlers, logger: Logger) {
     self.store = store
     self.responder = responder
     dispatcher = SessionDispatcher(handlers: handlers, logger: logger)
-    self.logger = logger
   }
 
   /// The identity sessions are answered as; `session_unavailable` while there is none. A frame is taken only while
@@ -37,7 +35,7 @@ final class SessionService: Sendable {
     do {
       identity = try await responder.current()
     } catch {
-      logger.notice("session_refused", metadata: ["reason": "\(error.reason)"])
+      store.refused(error.reason, afterSignature: false)
       throw .sessionUnavailable
     }
     do {
