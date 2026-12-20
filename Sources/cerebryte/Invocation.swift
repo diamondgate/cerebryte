@@ -241,9 +241,45 @@ struct Invocation {
     }
   }
 
-  /// Writes the API's last answer, unchanged but for characters a terminal would act on.
-  func printAnswer() throws(Failure) {
+  /// Reads the prekey directory with a signed request, and adopts the rosters and checkpoint it delivers that verify
+  /// from the trust file.
+  func readDirectory() async throws(Failure) -> Components.Schemas.Directory {
+    let requests = JobRequests(identity: identity, clock: environment.wallClock)
+    let directory = try await sendingAgainOnRosterChange { () async throws(Failure) in
+      let request = try signed { () throws(JobRequestError) in
+        try requests.directoryRequest(under: roster.held)
+      }
+      let answer = try await call { try await api.readDirectory(body: .signed(request)) }
+      switch answer {
+      case .ok(let ok): return try decoded { try ok.body.json }
+      case .default(let status, let problem): throw Self.refusal(status, problem)
+      }
+    }
+    let delivered = try decoded {
+      DeliveredRosters(
+        rosters: directory.rosters.map { Data($0.data) },
+        rosterVersion: try DeliveredRosters.version(directory.roster_version),
+        checkpoint: directory.roster_checkpoint.map { Data($0.data) })
+    }
+    do {
+      try roster.receive(delivered)
+    } catch {
+      throw Failure(error)
+    }
+    return directory
+  }
+
+  /// The body of the API's last answer, as it came.
+  func lastAnswerBody() throws(Failure) -> Data {
     guard let body = lastAnswer.body else { throw .outcomeUnknown("invalid_response") }
+    return body
+  }
+
+  /// Writes the API's last answer, unchanged but for characters a terminal would act on.
+  func printAnswer() throws(Failure) { printAnswer(try lastAnswerBody()) }
+
+  /// Writes `body`, an answer of the API, unchanged but for characters a terminal would act on.
+  func printAnswer(_ body: Data) {
     environment.terminal.write(Text.terminalSafe(json: body), to: .output)
   }
 

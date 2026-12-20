@@ -160,6 +160,62 @@ func statusMarksAResultThatDoesNotVerifyUnverified() async throws {
   }
 }
 
+/// Carries every call to the coordinator, and runs `hook` once the coordinator answered exchange `after`, before
+/// the client reads the answer.
+private final class HookedCarrier: SessionCarrier, EnrollmentTransport {
+  private let inner: APICarrier<Client>
+  private let after: Int
+  private let hook: @Sendable () async throws -> Void
+  private let exchanges = Mutex(0)
+
+  init(_ address: CoordinatorAddress, after: Int, hook: @escaping @Sendable () async throws -> Void) {
+    inner = APICarrier(address: address, logger: Logger(label: "test"))
+    self.after = after
+    self.hook = hook
+  }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try await inner.directory(request)
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> { try await inner.responder() }
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { try await inner.open(hello) }
+
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
+    let answer = try await inner.exchange(frame)
+    let number = exchanges.withLock { count in
+      count += 1
+      return count
+    }
+    if number == after { try await hook() }
+    return answer
+  }
+
+  func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await inner.send(call) }
+}
+
+/// A node revoked since it signed is not believed, even within one session opened before the roster that revokes it:
+/// the client reads the directory before it judges a result.
+@Test(.timeLimit(.minutes(1)))
+func aResultByANodeRevokedSinceIsUnverifiedOnceTheDirectorySaysSo() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    // The finish, the directory request, then the submission: once it is answered, mac-1 runs the job and is
+    // revoked, all before the client's first poll.
+    let waited = await scene.run(
+      ["submit", "--wait"], at: coordinator,
+      carrier: { address, _ in
+        HookedCarrier(address, after: 3) {
+          try await scene.work()
+          try await scene.set(Fleet.mac, to: .revoked)
+        }
+      })
+    #expect(waited.status == 0)
+    #expect(waited.output.contains("state: succeeded"))
+    #expect(waited.output.contains("result: unverified (signer_not_active)"))
+  }
+}
+
 @Test(.timeLimit(.minutes(1)))
 func jobsListsYourJobsAPageAtATime() async throws {
   let scene = try await CommandScene()

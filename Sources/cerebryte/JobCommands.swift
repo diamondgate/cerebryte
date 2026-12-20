@@ -60,23 +60,7 @@ struct Submit: Command {
   /// The job, sealed to the nodes the directory read now shows.
   private func sealedJob(_ invocation: Invocation) async throws(Failure) -> SealedJob {
     let requests = JobRequests(identity: invocation.identity, clock: invocation.environment.wallClock)
-    let directory = try await invocation.sendingAgainOnRosterChange { () async throws(Failure) in
-      let request = try signed { () throws(JobRequestError) in
-        try requests.directoryRequest(under: invocation.roster.held)
-      }
-      return try await read(request, invocation)
-    }
-    let delivered = try invocation.decoded {
-      DeliveredRosters(
-        rosters: directory.rosters.map { Data($0.data) },
-        rosterVersion: try DeliveredRosters.version(directory.roster_version),
-        checkpoint: directory.roster_checkpoint.map { Data($0.data) })
-    }
-    do {
-      try invocation.roster.receive(delivered)
-    } catch {
-      throw Failure(error)
-    }
+    let directory = try await invocation.readDirectory()
     let schedule = Schedule(
       jobClass: DiagnosticTask.jobClass, band: band, resources: ResourceRequest(memoryBytes: memoryBytes),
       retrySafety: retrySafety, maxRuntimeSeconds: maxRuntimeSeconds)
@@ -85,18 +69,6 @@ struct Submit: Command {
       try requests.job(
         schedule, payload: payload, prekeys: directory.prekeys.map { Data($0.data) },
         under: invocation.roster.held)
-    }
-  }
-
-  private func read(_ request: Data, _ invocation: Invocation) async throws(Failure)
-    -> Components.Schemas.Directory
-  {
-    let answer = try await invocation.call {
-      try await invocation.api.readDirectory(body: .signed(request))
-    }
-    switch answer {
-    case .ok(let ok): return try invocation.decoded { try ok.body.json }
-    case .default(let status, let problem): throw Invocation.refusal(status, problem)
     }
   }
 
@@ -288,9 +260,11 @@ enum JobView {
   static func show(_ job: Components.Schemas.Job, of jobID: String, _ invocation: Invocation)
     async throws(Failure)
   {
-    let verdict = await verdict(on: job, of: jobID, invocation)
-    guard !invocation.printsJSON else {
-      try invocation.printAnswer()
+    // The job's JSON, kept before the directory read the verdict makes answers.
+    let answer = invocation.printsJSON ? try invocation.lastAnswerBody() : nil
+    let verdict = try await verdict(on: job, of: jobID, invocation)
+    if let answer {
+      invocation.printAnswer(answer)
       if let verdict { invocation.environment.terminal.write("result: \(verdict.text)\n", to: .error) }
       return
     }
@@ -312,20 +286,14 @@ enum JobView {
     invocation.print(lines: lines)
   }
 
-  /// The verdict on the job's result object, if it has one. One that does not verify under the roster held is
-  /// checked again once the directory brought a newer roster, as for a worker enrolled since.
+  /// The verdict on the job's result object, if it has one, under the roster the directory serves now: a roster
+  /// still within its freshness bound may predate the signer's revocation, or its enrollment.
   private static func verdict(on job: Components.Schemas.Job, of jobID: String, _ invocation: Invocation)
-    async
-    -> ResultVerdict?
+    async throws(Failure) -> ResultVerdict?
   {
     guard let result = job.result_object.map({ Data($0.data) }) else { return nil }
+    _ = try await invocation.readDirectory()
     let attempts = job.attempts.map { (number: $0.number, node: $0.node_id) }
-    let first = ResultCheck.verdict(
-      on: result, of: jobID, attempts: attempts, under: invocation.roster.held)
-    guard case .unverified = first else { return first }
-    let before = invocation.roster.held.head.contentHash
-    try? await invocation.roster.refresh(through: invocation.carrier)
-    guard invocation.roster.held.head.contentHash != before else { return first }
     return ResultCheck.verdict(on: result, of: jobID, attempts: attempts, under: invocation.roster.held)
   }
 }
