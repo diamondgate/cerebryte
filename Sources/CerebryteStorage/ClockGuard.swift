@@ -1,0 +1,273 @@
+import CerebryteProtocol
+import Foundation
+import Synchronization
+
+/// The guard's limits (docs/spec/time.md, "Settings"), each with a range under the compiled 120 s clock tolerance.
+public struct ClockGuardSettings: Equatable, Sendable {
+  /// A setting's name, as the processes and the log write it, and its range.
+  public struct Setting: Sendable {
+    public let name: String
+    public let range: ClosedRange<Int64>
+    public let keyPath: WritableKeyPath<ClockGuardSettings, Int64> & Sendable
+  }
+
+  /// Seconds the system clock may be behind the mark before work is refused, and the largest forward step adopted
+  /// at once.
+  public var backwardsLimitSeconds: Int64 = 5
+  /// Seconds a forward step beyond the backwards limit must hold before its time is adopted.
+  public var stepSettleSeconds: Int64 = 120
+
+  public init() {}
+
+  public static let defaults = ClockGuardSettings()
+
+  public static let settings: [Setting] = [
+    Setting(name: "clock_backwards_limit_seconds", range: 1...60, keyPath: \.backwardsLimitSeconds),
+    Setting(name: "clock_step_settle_seconds", range: 30...3_600, keyPath: \.stepSettleSeconds),
+  ]
+
+  /// A setting outside its range.
+  public struct OutOfRange: Error, Equatable, CustomStringConvertible {
+    public let name: String
+    public let value: Int64
+    public let range: ClosedRange<Int64>
+
+    public var description: String {
+      "\(name) is \(value); it must be from \(range.lowerBound) to \(range.upperBound)"
+    }
+  }
+
+  /// Refuses the first setting outside its range.
+  public func validate() throws(OutOfRange) {
+    for setting in Self.settings where !setting.range.contains(self[keyPath: setting.keyPath]) {
+      throw OutOfRange(name: setting.name, value: self[keyPath: setting.keyPath], range: setting.range)
+    }
+  }
+}
+
+/// A `clock-reset` whose signature and signers have been verified against the roster: an authority's statement
+/// that `nodeID`'s mark `replacesHighWater` is wrong (docs/spec/time.md, "Reset"). Only the reset's verifier makes
+/// one.
+public struct ClockReset: Sendable {
+  public let object: SignedObject
+  public let nodeID: String
+  public let replacesHighWater: Int64
+
+  package init(object: SignedObject, nodeID: String, replacesHighWater: Int64) {
+    self.object = object
+    self.nodeID = nodeID
+    self.replacesHighWater = replacesHighWater
+  }
+}
+
+/// Why a reset was not applied. Raw values are stable and suitable as metric labels.
+public enum ClockResetRefusal: String, Error, Equatable, Sendable, CaseIterable {
+  /// It names another node.
+  case otherNode = "other_node"
+  /// It replaces a mark this node does not hold: another, or one a reset already replaced.
+  case markMismatch = "mark_mismatch"
+  /// Its `issued_at` and this node's system clock are further apart than the agreement limit.
+  case clockDisagrees = "clock_disagrees"
+  /// The node is not `behind`.
+  case notBehind = "not_behind"
+  /// It could not be recorded; nothing changed.
+  case storeUnavailable = "store_unavailable"
+}
+
+/// The clock every verifier, the replay store and all time-driven work judge time by: the system clock, never
+/// earlier than this node's mark. Signing and measuring use the system clock itself.
+public struct GuardedClock: WallClock {
+  private let clockGuard: ClockGuard
+
+  init(_ clockGuard: ClockGuard) { self.clockGuard = clockGuard }
+
+  public func now() -> Date { clockGuard.now() }
+}
+
+/// Keeps a node's time from running backwards (docs/spec/time.md): guarded time is `max(system clock, mark)`, the
+/// mark is persisted in the node's state database, and the guard's state says whether the node takes new work.
+///
+/// Reading guarded time never touches the database, so it is safe inside a database call. The mark and the event
+/// log are written by ``checkpoint()``, which the node calls with its periodic work, and by ``flush()`` at shutdown.
+public final class ClockGuard: Sendable {
+  /// How often the coordinator writes an advancing mark: with its sweep.
+  public static let coordinatorMarkWriteInterval: Duration = .seconds(5)
+  /// How often a worker writes an advancing mark: with its heartbeat.
+  public static let workerMarkWriteInterval: Duration = .seconds(15)
+
+  private struct Held {
+    var reckoning: ClockReckoning
+    /// The mark as last written, nil before the first write.
+    var writtenHighWater: Int64?
+    /// When the mark was last written, on the monotonic clock.
+    var writtenAt: Duration?
+  }
+
+  /// What one write stores.
+  private struct Write: Sendable {
+    let events: [ClockEvent]
+    let highWater: Int64
+    let at: Int64
+    let monotonic: Duration
+  }
+
+  private let store: ClockMarkStore
+  private let system: any WallClock
+  /// Time on the monotonic clock since the guard was made.
+  private let monotonic: @Sendable () -> Duration
+  private let markWriteInterval: Duration
+  private let held: Mutex<Held>
+  /// Serializes writes, so each event is written once and in order. Readings never take it.
+  private let writing = Mutex(())
+
+  /// Loads the stored mark. A node whose system clock is behind it starts all the same, in `holding` or `behind`.
+  ///
+  /// - Parameter monotonic: a clock that never steps and counts time asleep, for detecting forward steps.
+  /// - Parameter markWriteInterval: ``coordinatorMarkWriteInterval`` or ``workerMarkWriteInterval``.
+  public init<Monotonic: Clock<Duration>>(
+    store: ClockMarkStore, system: any WallClock, monotonic: Monotonic,
+    settings: ClockGuardSettings = .defaults,
+    markWriteInterval: Duration
+  ) throws {
+    try settings.validate()
+    let start = monotonic.now
+    let elapsed: @Sendable () -> Duration = { start.duration(to: monotonic.now) }
+    let stored = try store.load()
+    self.store = store
+    self.system = system
+    self.monotonic = elapsed
+    self.markWriteInterval = markWriteInterval
+    held = Mutex(
+      Held(
+        reckoning: ClockReckoning(
+          stored: stored, system: system.now().timeIntervalSince1970, monotonic: elapsed(), settings: settings
+        ),
+        writtenHighWater: stored?.highWater, writtenAt: nil))
+  }
+
+  /// Guarded time, for every verifier and all time-driven work.
+  public var clock: GuardedClock { GuardedClock(self) }
+
+  public var status: ClockStatus {
+    held.withLock { held in
+      _ = observe(&held)
+      return held.reckoning.status
+    }
+  }
+
+  func now() -> Date { Date(timeIntervalSince1970: held.withLock { observe(&$0) }) }
+
+  /// Writes the pending events, and the mark if it has advanced and the write interval has passed since the last
+  /// write. Returns the events written.
+  @discardableResult
+  public func checkpoint() throws -> [ClockEvent] { try write(ignoringInterval: false) }
+
+  /// ``checkpoint()`` whatever the interval, for shutdown.
+  @discardableResult
+  public func flush() throws -> [ClockEvent] { try write(ignoringInterval: true) }
+
+  /// Applies a verified reset (docs/spec/time.md, "Reset"): only for this node, replacing the mark it holds, when
+  /// its system clock agrees with the reset's `issued_at` within `agreementLimit`, and only while `behind`. The mark
+  /// is lowered to the system clock and the node is quarantined until ``completeQuarantine()``.
+  public func applyReset(
+    _ reset: ClockReset, nodeID: String, agreementLimit: Duration
+  ) throws(ClockResetRefusal) {
+    try writing.withLock { _ throws(ClockResetRefusal) in
+      let (applied, events) = try held.withLock { held throws(ClockResetRefusal) in
+        _ = observe(&held)
+        let reckoning = held.reckoning
+        guard reset.nodeID == nodeID else { throw .otherNode }
+        guard reset.replacesHighWater == reckoning.mark else { throw .markMismatch }
+        guard Self.agree(reset.object.header.issuedAt, reckoning.system, within: agreementLimit) else {
+          throw .clockDisagrees
+        }
+        guard reckoning.state == .behind else { throw .notBehind }
+        let events = reckoning.pending
+        held.reckoning.pending = []
+        let applied = AppliedReset(
+          event: reckoning.resetEvent, replacedHighWater: reckoning.mark, object: reset.object.encoded,
+          hash: reset.object.contentHash)
+        return (applied, events)
+      }
+      do {
+        try store.applyReset(applied, after: events)
+      } catch {
+        held.withLock { $0.reckoning.pending.insert(contentsOf: events, at: 0) }
+        throw .storeUnavailable
+      }
+      let now = monotonic()
+      held.withLock { held in
+        held.reckoning.reset(to: applied.event.highWater)
+        held.writtenHighWater = applied.event.highWater
+        held.writtenAt = now
+      }
+    }
+  }
+
+  /// Ends the quarantine a reset began, once the node has carried it out. Does nothing when there is none, so an
+  /// interrupted quarantine can be carried out and completed again.
+  public func completeQuarantine() throws {
+    try writing.withLock { _ in
+      let write = held.withLock { held -> Write? in
+        let now = monotonic()
+        _ = held.reckoning.observe(system: system.now().timeIntervalSince1970, monotonic: now)
+        guard held.reckoning.quarantined else { return nil }
+        let events = held.reckoning.pending
+        held.reckoning.pending = []
+        return Write(
+          events: events + [held.reckoning.quarantineCompletion], highWater: held.reckoning.mark,
+          at: held.reckoning.system, monotonic: now)
+      }
+      guard let write else { return }
+      do {
+        try store.completeQuarantine(write.events, raisingMarkTo: write.highWater, at: write.at)
+      } catch {
+        held.withLock { $0.reckoning.pending.insert(contentsOf: write.events.dropLast(), at: 0) }
+        throw error
+      }
+      held.withLock { held in
+        held.reckoning.endQuarantine()
+        held.writtenHighWater = max(held.writtenHighWater ?? write.highWater, write.highWater)
+        held.writtenAt = write.monotonic
+      }
+    }
+  }
+
+  private func write(ignoringInterval: Bool) throws -> [ClockEvent] {
+    try writing.withLock { _ in
+      let due = held.withLock { held -> Write? in
+        let now = monotonic()
+        _ = held.reckoning.observe(system: system.now().timeIntervalSince1970, monotonic: now)
+        let mark = held.reckoning.mark
+        let advanced = held.writtenHighWater.map { mark > $0 } ?? true
+        let intervalPassed = ignoringInterval || held.writtenAt.map { now - $0 >= markWriteInterval } ?? true
+        guard !held.reckoning.pending.isEmpty || (advanced && intervalPassed) else { return nil }
+        let events = held.reckoning.pending
+        held.reckoning.pending = []
+        return Write(events: events, highWater: mark, at: held.reckoning.system, monotonic: now)
+      }
+      guard let due else { return [] }
+      do {
+        try store.record(due.events, raisingMarkTo: due.highWater, at: due.at)
+      } catch {
+        held.withLock { $0.reckoning.pending.insert(contentsOf: due.events, at: 0) }
+        throw error
+      }
+      held.withLock { held in
+        held.writtenHighWater = max(held.writtenHighWater ?? due.highWater, due.highWater)
+        held.writtenAt = due.monotonic
+      }
+      return due.events
+    }
+  }
+
+  private func observe(_ held: inout Held) -> TimeInterval {
+    held.reckoning.observe(system: system.now().timeIntervalSince1970, monotonic: monotonic())
+  }
+
+  /// Whether `issuedAt` and the system clock `system` are at most `limit` apart, in whole seconds.
+  private static func agree(_ issuedAt: Int64, _ system: Int64, within limit: Duration) -> Bool {
+    let (apart, overflow) = system.subtractingReportingOverflow(issuedAt)
+    return !overflow && apart.magnitude <= UInt64(max(0, limit.components.seconds))
+  }
+}

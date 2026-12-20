@@ -1,0 +1,158 @@
+import Foundation
+
+/// The clock mark a ``ClockGuard`` keeps, in a node's state database with the `clock` component
+/// (docs/spec/time.md, "The mark"): one row with the latest second the node's clock has shown, and the append-only
+/// `clock_events` log beside it. The triggers guard against mistakes, not against a tamperer: the mark is lowered
+/// only by a reset recorded in the same transaction, and a quarantine starts and ends only with its event.
+public struct ClockMarkStore: Sendable {
+  public static let migrations = [
+    Migration(
+      component: "clock", version: 1,
+      sql: """
+        CREATE TABLE clock_mark (
+          slot        INTEGER PRIMARY KEY CHECK (slot = 1),
+          high_water  INTEGER NOT NULL,
+          quarantined INTEGER NOT NULL CHECK (quarantined IN (0, 1)),
+          written_at  INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE TABLE clock_events (
+          sequence            INTEGER PRIMARY KEY CHECK (sequence > 0),
+          at                  INTEGER NOT NULL,
+          event               TEXT    NOT NULL CHECK (event IN ('started', 'state_changed', 'stepped_forward',
+                                'reset_applied', 'quarantine_completed')),
+          high_water          INTEGER NOT NULL,
+          from_state          TEXT    CHECK (from_state IN ('ok', 'holding', 'behind', 'unconfirmed', 'quarantined')),
+          to_state            TEXT    CHECK (to_state IN ('ok', 'holding', 'behind', 'unconfirmed', 'quarantined')),
+          seconds             INTEGER,
+          replaced_high_water INTEGER,
+          reset_object        BLOB,
+          reset_hash          BLOB    CHECK (reset_hash IS NULL OR length(reset_hash) = 32),
+          CHECK ((event IN ('state_changed', 'reset_applied', 'quarantine_completed')) = (from_state IS NOT NULL)),
+          CHECK ((event <> 'stepped_forward') = (to_state IS NOT NULL)),
+          CHECK (event <> 'stepped_forward' OR seconds IS NOT NULL),
+          CHECK ((event = 'reset_applied') = (reset_object IS NOT NULL)),
+          CHECK ((reset_object IS NULL) = (reset_hash IS NULL)),
+          CHECK ((reset_object IS NULL) = (replaced_high_water IS NULL))
+        ) STRICT;
+
+        CREATE TRIGGER clock_events_no_update BEFORE UPDATE ON clock_events
+        BEGIN SELECT RAISE(ABORT, 'clock_events is append-only'); END;
+
+        CREATE TRIGGER clock_events_no_delete BEFORE DELETE ON clock_events
+        BEGIN SELECT RAISE(ABORT, 'clock_events is append-only'); END;
+
+        CREATE TRIGGER clock_mark_no_delete BEFORE DELETE ON clock_mark
+        BEGIN SELECT RAISE(ABORT, 'the clock mark is never deleted'); END;
+
+        CREATE TRIGGER clock_mark_lowered_only_by_a_reset BEFORE UPDATE OF high_water ON clock_mark
+        WHEN NEW.high_water < OLD.high_water AND NOT EXISTS (
+          SELECT 1 FROM clock_events
+          WHERE sequence = (SELECT max(sequence) FROM clock_events) AND event = 'reset_applied'
+            AND replaced_high_water = OLD.high_water AND high_water = NEW.high_water)
+        BEGIN SELECT RAISE(ABORT, 'the clock mark is lowered only by a reset'); END;
+
+        CREATE TRIGGER clock_mark_quarantined_only_by_its_events BEFORE UPDATE OF quarantined ON clock_mark
+        WHEN NEW.quarantined <> OLD.quarantined AND NOT EXISTS (
+          SELECT 1 FROM clock_events
+          WHERE sequence = (SELECT max(sequence) FROM clock_events)
+            AND event = CASE NEW.quarantined WHEN 1 THEN 'reset_applied' ELSE 'quarantine_completed' END)
+        BEGIN SELECT RAISE(ABORT, 'a quarantine starts with a reset and ends with its completion'); END;
+        """)
+  ]
+
+  private let database: Database
+
+  public init(database: Database) { self.database = database }
+
+  /// The stored mark; nil before the first write.
+  func load() throws -> StoredMark? {
+    try database.withConnection { connection in
+      try connection.row("SELECT high_water, quarantined FROM clock_mark WHERE slot = 1") { row in
+        StoredMark(highWater: try row.integer(0), quarantined: try row.integer(1) == 1)
+      }
+    }
+  }
+
+  /// Records `events` and raises the mark to `highWater`, never lowering it, in one transaction.
+  func record(_ events: [ClockEvent], raisingMarkTo highWater: Int64, at now: Int64) throws {
+    try database.withConnection { connection in
+      try connection.transaction {
+        try Self.raise(to: highWater, at: now, in: connection)
+        try Self.insert(events, in: connection)
+      }
+    }
+  }
+
+  /// Records `events`, then the reset, and lowers the mark to the reset's new high water with a quarantine pending,
+  /// in one transaction. The mark is raised to `reset.replacedHighWater` first, since the latest write may lag it.
+  func applyReset(_ reset: AppliedReset, after events: [ClockEvent]) throws {
+    try database.withConnection { connection in
+      try connection.transaction {
+        try Self.raise(to: reset.replacedHighWater, at: reset.event.at, in: connection)
+        try Self.insert(events, in: connection)
+        try Self.insert(reset.event, object: reset.object, hash: reset.hash, in: connection)
+        try connection.run(
+          "UPDATE clock_mark SET high_water = ?1, quarantined = 1, written_at = ?2 WHERE slot = 1",
+          .integer(reset.event.highWater), .integer(reset.event.at))
+      }
+    }
+  }
+
+  /// Records `events`, the last of them the quarantine's completion, and ends the quarantine, in one transaction.
+  func completeQuarantine(_ events: [ClockEvent], raisingMarkTo highWater: Int64, at now: Int64) throws {
+    try database.withConnection { connection in
+      try connection.transaction {
+        try Self.raise(to: highWater, at: now, in: connection)
+        try Self.insert(events, in: connection)
+        try connection.run(
+          "UPDATE clock_mark SET quarantined = 0, written_at = ?1 WHERE slot = 1", .integer(now))
+      }
+    }
+  }
+
+  private static func raise(to highWater: Int64, at now: Int64, in connection: Connection) throws {
+    try connection.run(
+      """
+      INSERT INTO clock_mark (slot, high_water, quarantined, written_at) VALUES (1, ?1, 0, ?2)
+      ON CONFLICT (slot) DO UPDATE SET high_water = max(high_water, excluded.high_water),
+        written_at = excluded.written_at
+      """, .integer(highWater), .integer(now))
+  }
+
+  private static func insert(_ events: [ClockEvent], in connection: Connection) throws {
+    for event in events { try insert(event, object: nil, hash: nil, in: connection) }
+  }
+
+  private static func insert(
+    _ event: ClockEvent, object: Data?, hash: Data?, in connection: Connection
+  ) throws {
+    try connection.run(
+      """
+      INSERT INTO clock_events (at, event, high_water, from_state, to_state, seconds, replaced_high_water,
+        reset_object, reset_hash)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+      """, .integer(event.at), .text(event.kind.rawValue), .integer(event.highWater),
+      optional(event.from?.rawValue, SQLiteValue.text), optional(event.to?.rawValue, SQLiteValue.text),
+      optional(event.seconds, SQLiteValue.integer), optional(event.replacedHighWater, SQLiteValue.integer),
+      optional(object, SQLiteValue.blob), optional(hash, SQLiteValue.blob))
+  }
+
+  private static func optional<T>(_ value: T?, _ wrap: (T) -> SQLiteValue) -> SQLiteValue {
+    value.map(wrap) ?? .null
+  }
+}
+
+/// The mark as stored.
+struct StoredMark: Equatable {
+  let highWater: Int64
+  let quarantined: Bool
+}
+
+/// A reset as the store records it: its event, the mark it replaces, and the object's exact bytes and content hash.
+struct AppliedReset {
+  let event: ClockEvent
+  let replacedHighWater: Int64
+  let object: Data
+  let hash: Data
+}
