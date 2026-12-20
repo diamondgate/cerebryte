@@ -172,12 +172,13 @@ public struct SealedBox: Sendable {
   public static let bucketCount = 1024
   static let lengthPrefixCount = 4
   static let prekeyIDCount = 16
-  static let encapsulationCount = 1120
+  package static let encapsulationCount = 1120
   static let contentKeyCount = 32
-  static let tagCount = 16
+  package static let tagCount = 16
   static let nonceCount = 12
   static let wrappedKeyCount = contentKeyCount + tagCount
-  static let ciphersuite = HPKE.Ciphersuite.XWingMLKEM768X25519_SHA256_AES_GCM_256
+  /// Also the suite of a session's two contexts (docs/spec/session.md).
+  package static let ciphersuite = HPKE.Ciphersuite.XWingMLKEM768X25519_SHA256_AES_GCM_256
 
   /// One recipient's entry, in the box's order.
   public struct Recipient: Sendable {
@@ -243,11 +244,7 @@ public struct SealedBox: Sendable {
   public static func seal(
     _ payload: Data, to recipients: [SealRecipient], binding: SealBinding
   ) throws(SealingError) -> Data {
-    guard let padded = paddedCount(forPayloadCount: payload.count) else { throw .payloadTooLarge }
-    var plaintext = Data(capacity: padded)
-    plaintext.append(contentsOf: withUnsafeBytes(of: UInt32(payload.count).bigEndian) { Data($0) })
-    plaintext.append(payload)
-    plaintext.append(Data(count: padded - plaintext.count))
+    guard let plaintext = padded(payload) else { throw .payloadTooLarge }
     return try seal(plaintext: plaintext, to: recipients, binding: binding)
   }
 
@@ -334,8 +331,18 @@ public struct SealedBox: Sendable {
   // MARK: Layout
 
   /// `u32 length || payload || zero bytes`, the zeros up to the next multiple of ``bucketCount``; nil when the
-  /// content would not fit its `u32` length.
-  static func paddedCount(forPayloadCount count: Int) -> Int? {
+  /// content would not fit its `u32` length. Session frames are padded the same way (docs/spec/session.md).
+  package static func padded(_ payload: Data) -> Data? {
+    guard let padded = paddedCount(forPayloadCount: payload.count) else { return nil }
+    var plaintext = Data(capacity: padded)
+    plaintext.append(contentsOf: withUnsafeBytes(of: UInt32(payload.count).bigEndian) { Data($0) })
+    plaintext.append(payload)
+    plaintext.append(Data(count: padded - plaintext.count))
+    return plaintext
+  }
+
+  /// The length of ``padded(_:)``'s result for a payload of `count` bytes.
+  package static func paddedCount(forPayloadCount count: Int) -> Int? {
     let (unpadded, overflow) = count.addingReportingOverflow(lengthPrefixCount)
     guard count >= 0, !overflow else { return nil }
     let padded = (unpadded / bucketCount + (unpadded % bucketCount == 0 ? 0 : 1)) * bucketCount
@@ -348,7 +355,7 @@ public struct SealedBox: Sendable {
 
   /// The payload, once its length and padding check out: the padding is the shortest that reaches a multiple of
   /// ``bucketCount``, and all zeros.
-  static func unpadded(_ plaintext: Data) throws(SealedBoxRejection) -> Data {
+  package static func unpadded(_ plaintext: Data) throws(SealedBoxRejection) -> Data {
     var reader = ByteReader(plaintext)
     guard let length = reader.read(UInt32.self), let payload = reader.read(count: Int(length)),
       paddedCount(forPayloadCount: payload.count) == plaintext.count,

@@ -1,0 +1,135 @@
+import CerebryteProtocol
+import Crypto
+import Foundation
+
+/// Why a frame was refused, in the order the checks run (docs/spec/session.md, "Frames"). Every refusal ends the
+/// session. Raw values are stable and suitable as metric labels.
+public enum FrameRejection: String, Error, Equatable, Sendable, CaseIterable {
+  /// The frame does not parse exactly: version, type, lengths, a ciphertext of whole buckets, no trailing bytes.
+  case malformed = "malformed_frame"
+  /// The frame names another session.
+  case wrongSession = "wrong_session"
+  /// A frame of a type this side does not take now.
+  case unexpectedType = "unexpected_frame_type"
+  /// The counter is not the next one in its direction.
+  case counterOutOfOrder = "counter_out_of_order"
+  /// The ciphertext did not open under the direction's context and the header.
+  case unsealFailed = "frame_unseal_failed"
+  /// The plaintext's length or padding is wrong.
+  case invalidPadding = "invalid_padding"
+  /// The plaintext is not a message of the frame's type.
+  case invalidMessage = "invalid_message"
+}
+
+enum FrameType: UInt8, Sendable {
+  case finish = 1
+  case request = 2
+  case response = 3
+  case close = 4
+}
+
+/// The bytes bound as associated data: `u16 version || u8 type || session id || u32 counter`.
+struct FrameHeader: Equatable, Sendable {
+  static let version: UInt16 = 1
+  static let count = 23
+
+  var type: FrameType
+  var sessionID: UUID
+  var counter: UInt32
+
+  var encoded: Data {
+    var writer = ByteWriter()
+    writer.append(Self.version)
+    writer.append(type.rawValue)
+    writer.append(sessionID.sessionBytes)
+    writer.append(counter)
+    return writer.bytes
+  }
+}
+
+/// One frame: its header, the encapsulation a `finish` carries, and the sealed, padded plaintext.
+struct Frame: Sendable {
+  /// The padded plaintext is at most 4 MiB.
+  static let maximumPlaintextCount = 4 << 20
+
+  let header: FrameHeader
+  /// The header exactly as received: what the ciphertext is bound to.
+  let encodedHeader: Data
+  /// Present on a `finish` alone: the HPKE encapsulation to Kr.
+  let encapsulation: Data?
+  let ciphertext: Data
+
+  init(parsing data: Data) throws(FrameRejection) {
+    var reader = ByteReader(data)
+    guard reader.read(UInt16.self) == FrameHeader.version,
+      let type = reader.read(UInt8.self).flatMap(FrameType.init(rawValue:)),
+      let sessionID = reader.read(count: 16), let counter = reader.read(UInt32.self)
+    else { throw .malformed }
+    let encodedHeader = Data(data.prefix(reader.consumedCount))
+    var encapsulation: Data?
+    if type == .finish {
+      guard let read = reader.readLong(), read.count == SealedBox.encapsulationCount else { throw .malformed }
+      encapsulation = read
+    }
+    guard let ciphertext = reader.readLong(), reader.isAtEnd, Self.isCiphertextCount(ciphertext.count) else {
+      throw .malformed
+    }
+    header = FrameHeader(type: type, sessionID: UUID(sessionBytes: sessionID), counter: counter)
+    self.encodedHeader = encodedHeader
+    self.encapsulation = encapsulation
+    self.ciphertext = ciphertext
+  }
+
+  /// A padded plaintext of at least one bucket and at most the maximum, and the tag.
+  private static func isCiphertextCount(_ count: Int) -> Bool {
+    let plaintext = count - SealedBox.tagCount
+    return plaintext >= SealedBox.bucketCount && plaintext % SealedBox.bucketCount == 0
+      && plaintext <= maximumPlaintextCount
+  }
+
+  /// Whether a payload of `count` bytes fits a frame once padded.
+  static func fits(_ count: Int) -> Bool {
+    SealedBox.paddedCount(forPayloadCount: count).map { $0 <= maximumPlaintextCount } ?? false
+  }
+
+  /// Pads `payload` and seals it under `header` as associated data. The caller has checked it ``fits(_:)``.
+  static func seal(
+    _ payload: Data, header: FrameHeader, encapsulation: Data? = nil, with sender: inout HPKE.Sender
+  ) throws -> Data {
+    guard let plaintext = SealedBox.padded(payload) else { throw FrameRejection.malformed }
+    let encodedHeader = header.encoded
+    let ciphertext = try sender.seal(plaintext, authenticating: encodedHeader)
+    var writer = ByteWriter()
+    writer.append(encodedHeader)
+    if let encapsulation { writer.appendLong(encapsulation) }
+    writer.appendLong(ciphertext)
+    return writer.bytes
+  }
+
+  /// The payload: the ciphertext opened under the header as received, then unpadded.
+  func open(with recipient: inout HPKE.Recipient) throws(FrameRejection) -> Data {
+    let plaintext: Data
+    do {
+      plaintext = try recipient.open(ciphertext, authenticating: encodedHeader)
+    } catch {
+      throw .unsealFailed
+    }
+    do {
+      return try SealedBox.unpadded(plaintext)
+    } catch {
+      throw .invalidPadding
+    }
+  }
+}
+
+extension UUID {
+  /// The 16 bytes in RFC 9562 order, as ids are framed.
+  var sessionBytes: Data { withUnsafeBytes(of: uuid) { Data($0) } }
+
+  /// Callers pass exactly 16 bytes (a fixed-length read).
+  init(sessionBytes bytes: Data) {
+    var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    withUnsafeMutableBytes(of: &uuid) { $0.copyBytes(from: bytes.prefix(16)) }
+    self.init(uuid: uuid)
+  }
+}
