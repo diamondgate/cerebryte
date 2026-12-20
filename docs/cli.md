@@ -150,7 +150,7 @@ The state is the coordinator's word, which is advisory. An answer about any othe
 3. The signer's `node.jobs.run` grant and roster labels covered that spec's job class and labels when it signed, as the worker itself checks before it runs a job. `node.jobs.run` is scoped by job class and node labels only; a job's tiers bind its submitter's `jobs.submit`, not the node.
 4. The signer may report results (`node.results.report`).
 
-Otherwise the line reads `result: unverified (<reason>): the worker's signature does not check out; do not trust this result`. A job this client holds no spec of, such as one submitted from another state directory, or before the client kept them, is `unverified (job_spec_not_held)`. Times are UTC.
+Otherwise the line reads `result: unverified (<reason>): this client could not verify it; do not trust it`, the reason saying which check failed. A job this client holds no spec of, such as one submitted from another state directory, or before the client kept them, is `unverified (job_spec_not_held)`. Times are UTC.
 
 `jobs` lists the device's jobs, oldest submission first, one per line: `<job id>  <state>  <band>  <class>  <submitted at>`. It prints `no jobs` for an empty page and a `next_cursor: <cursor>` line when there are more; give that to `--cursor` for the next page. `--limit` takes 1 to 100.
 

@@ -494,7 +494,7 @@ extension ResultVerdict {
       return
         "verified, signed by \(node) for attempt \(body.attempt): \(body.outcome.rawValue)\(exit)\(reason)"
     case .unverified(let reason):
-      return "unverified (\(reason)): the worker's signature does not check out; do not trust this result"
+      return "unverified (\(reason)): this client could not verify it; do not trust it"
     }
   }
 }

@@ -182,7 +182,10 @@ func aResultOfAJobThisClientHoldsNoSpecOfIsUnverified() async throws {
     }
     let text = await scene.run(["status", id], at: coordinator)
     #expect(text.status == 0)
-    #expect(text.output.contains("result: unverified (job_spec_not_held)"))
+    // Not the worker's signature at fault: the client has nothing to judge the result against.
+    #expect(
+      text.output.contains(
+        "result: unverified (job_spec_not_held): this client could not verify it; do not trust it\n"))
   }
 }
 
