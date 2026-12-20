@@ -35,9 +35,10 @@ private func operationsEnforcingGrants() throws -> [EnforcedOperation] {
       let authz = operation["x-cerebryte-authz"] as? [String: Any],
       ["full", "coordinator-grants"].contains(authz["enforced"] as? String),
       (authz["verifiers"] as? [String])?.contains("coordinator") == true,
-      // Publishing rosters and prekeys rests on the object's own signature rule, tested with their APIs.
+      // Publishing rosters and prekeys, and the session operations, rest on the object's own signature rule or on
+      // the session, tested with their APIs.
       let name = authz["permission"] as? String,
-      !["public", "roster-signers", "prekey-signers"].contains(name)
+      !["public", "roster-signers", "prekey-signers", "handshake-signers", "session-peer"].contains(name)
     else { continue }
     let permission = try #require(Permission.catalogue.first { $0.name == name }, "\(id): \(name)")
     let scopes = authz["scopes"] as? [String] ?? []

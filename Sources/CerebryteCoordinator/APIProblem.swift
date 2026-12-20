@@ -12,6 +12,8 @@ enum APIProblem: Error {
   case refusedWithRosters(QueueRejection, RosterDelivery)
   /// A read with no session-authenticated peer.
   case sessionRequired
+  /// The coordinator has no identity to answer sessions as.
+  case sessionUnavailable
   case bodyTooLarge
   case bodyUnreadable
   case unsupportedMediaType
@@ -25,6 +27,7 @@ enum APIProblem: Error {
     switch self {
     case .queue(let rejection), .refusedWithRosters(let rejection, _): rejection.reason
     case .sessionRequired: "session_required"
+    case .sessionUnavailable: "session_unavailable"
     case .bodyTooLarge: "body_too_large"
     case .bodyUnreadable: "body_unreadable"
     case .unsupportedMediaType: "unsupported_media_type"
@@ -61,7 +64,7 @@ enum APIProblem: Error {
     case .bodyTooLarge: 413
     case .unsupportedMediaType: 415
     case .queue(.quotaExceeded): 429
-    case .queue(.rosterUnavailable), .queue(.storeUnavailable): 503
+    case .queue(.rosterUnavailable), .queue(.storeUnavailable), .sessionUnavailable: 503
     case .unrepresentable: 500
     }
   }

@@ -495,7 +495,7 @@ extension CoordinatorAPI {
 }
 
 /// Runs a handler body; a refusal becomes the operation's `default` response with a `Problem`.
-private func respond<Output>(
+func respond<Output>(
   or problem: (Int, Components.Responses.Problem) -> Output, _ body: () async throws(APIProblem) -> Output
 ) async -> Output {
   do {
