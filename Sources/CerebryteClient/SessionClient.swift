@@ -107,6 +107,16 @@ public actor SessionClient {
     }
   }
 
+  /// Who answers the open session and how far apart the clocks were, opening a session first if none is open. Sends
+  /// no request.
+  public func openedSession() async throws(ClientFailure) -> OpenedSession {
+    await takeTurn()
+    defer { passTurn() }
+    guard !isClosed else { throw .closed }
+    let session = try await openSession().session
+    return OpenedSession(responder: session.responder, clockOffsetSeconds: session.clockOffset)
+  }
+
   /// Sends `close` for the open session, if any, and ends the client: every later call is refused.
   public func close() async {
     await takeTurn()
@@ -371,6 +381,14 @@ public actor SessionClient {
         "clock_offset_seconds": "\(session.clockOffset)",
       ])
   }
+}
+
+/// A session the client holds, as far as it may be shown.
+public struct OpenedSession: Equatable, Sendable {
+  /// The responder's roster id, checked under the client's roster.
+  public let responder: String
+  /// The responder's clock less this one's when the accept was checked, in whole seconds.
+  public let clockOffsetSeconds: Int64
 }
 
 extension InitiatorSession {

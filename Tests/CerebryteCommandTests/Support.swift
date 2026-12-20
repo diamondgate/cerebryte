@@ -1,0 +1,286 @@
+import CerebryteCoordinator
+import CerebryteDeviceEnrollment
+import CerebryteJobs
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteSession
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Hummingbird
+import HummingbirdTesting
+import Logging
+import Synchronization
+import Testing
+
+@testable import CerebryteClient
+@testable import cerebryte
+
+/// What a command wrote, and the lines it may read from standard input.
+final class TestTerminal: Terminal {
+  private struct State {
+    var output = ""
+    var error = ""
+    var input: [String]
+  }
+
+  private let state: Mutex<State>
+
+  init(input: [String] = []) { state = Mutex(State(input: input)) }
+
+  var output: String { state.withLock { $0.output } }
+  var error: String { state.withLock { $0.error } }
+
+  func write(_ text: String, to stream: cerebryte.Stream) {
+    state.withLock { state in
+      switch stream {
+      case .output: state.output += text
+      case .error: state.error += text
+      }
+    }
+  }
+
+  func readLine() -> String? {
+    state.withLock { state in state.input.isEmpty ? nil : state.input.removeFirst() }
+  }
+}
+
+/// A command's run: its exit status and what it wrote.
+struct Ran {
+  let status: Int32
+  let output: String
+  let error: String
+
+  /// The output as JSON.
+  var json: [String: Any] {
+    get throws { try #require(try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]) }
+  }
+}
+
+/// What a test logger was given.
+final class CapturedLog: LogHandler, @unchecked Sendable {
+  private let entries = Mutex<[(message: String, metadata: Logger.Metadata)]>([])
+  var metadata: Logger.Metadata = [:]
+  var logLevel: Logger.Level = .trace
+
+  subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+    get { metadata[key] }
+    set { metadata[key] = newValue }
+  }
+
+  func log(event: LogEvent) {
+    entries.withLock { $0.append((event.message.description, event.metadata ?? [:])) }
+  }
+
+  /// The metadata of each line logged as `message`, in order.
+  func lines(_ message: String) -> [Logger.Metadata] {
+    entries.withLock { $0 }.filter { $0.message == message }.map(\.metadata)
+  }
+
+  var logger: Logger { Logger(label: "test") { _ in self } }
+}
+
+/// The test fleet at roster version 3: an enrolled client, ``client``, an operator device with a software key in
+/// `operator-submit` and a role that reads the policy, and the coordinator's own identity, ``coordinator``. The
+/// coordinator holds the rosters, a checkpoint and `mac-1`'s prekey; the client's state directory holds what an
+/// enrollment leaves, versions 1 and 2 of the roster, so the client catches up through the directory.
+final class CommandScene: @unchecked Sendable {
+  static let client = "laptop-2"
+  static let coordinator = "coordinator-1"
+
+  let fleet: Fleet
+  let state: TemporaryDirectory
+  let home: TemporaryDirectory
+  let coordinatorKey: SoftwareCompositeSigningKey
+  let queue: JobQueue
+  /// The queue's database, in memory.
+  let coordinatorDatabase: Database
+  /// The coordinator's clock: the fleet's unless a test sets it apart.
+  let coordinatorClock: ManualClock
+  let log = CapturedLog()
+  /// The newest roster the coordinator holds.
+  let current: Mutex<VerifiedRoster>
+
+  init(coordinatorClockOffset: TimeInterval = 0) async throws {
+    fleet = try Fleet()
+    state = try TemporaryDirectory()
+    home = try TemporaryDirectory()
+    coordinatorKey = try SoftwareCompositeSigningKey()
+    coordinatorClock = ManualClock(Fleet.start)
+    coordinatorClock.advance(by: coordinatorClockOffset)
+    let clientKey = try NodeKeyFile.create(at: NodeKeyFile.path(in: state.path))
+    let enrolled = try Self.enrolled(fleet, client: clientKey, coordinator: coordinatorKey)
+    let reading = try fleet.successor(of: enrolled) { document in
+      document.roles.append(
+        RosterRole(
+          name: "policy-reader", builtin: false,
+          grants: [Grant(permission: "policy.read", scope: GrantScope(), condition: .none)]))
+      for index in document.identities.indices where document.identities[index].id == Self.client {
+        document.identities[index].bindings.append(
+          RoleBinding(role: "policy-reader", scope: nil, expires: nil))
+      }
+    }
+    try Self.writeClientState(in: state.path, fleet: fleet, chain: [fleet.roster, enrolled], key: clientKey)
+    coordinatorDatabase = try inMemoryCoordinatorDatabase()
+    queue = JobQueue(
+      database: coordinatorDatabase, roster: RosterHolder(fleet: fleet.fleetTrust),
+      clock: coordinatorClock, sleeper: ManualSleepClock())
+    current = Mutex(reading)
+    for roster in [fleet.roster, enrolled, reading] { _ = try await queue.publishRoster(roster.encoded) }
+    _ = try await queue.publishCheckpoint(try fleet.checkpoint(of: reading))
+    let pinning = try await queue.pinCoordinatorIdentity(
+      nodeID: Self.coordinator, publicKey: coordinatorKey.publicKey, requestID: UUID())
+    guard case .pinned = pinning else { throw SceneError.notPinned }
+    _ = try await queue.publishPrekey(try fleet.publishedPrekey(for: Fleet.mac))
+  }
+
+  /// Version 2: the genesis roster with the client and the coordinator added.
+  private static func enrolled(
+    _ fleet: Fleet, client clientKey: SoftwareCompositeSigningKey,
+    coordinator coordinatorKey: SoftwareCompositeSigningKey
+  ) throws -> VerifiedRoster {
+    try fleet.successor(of: fleet.roster) { document in
+      document.identities += [
+        RosterIdentity(
+          id: Self.client, kind: .operatorDevice, owner: "operator",
+          identityKey: RosterPublicKey(
+            publicKey: clientKey.publicKey.rawRepresentation,
+            protection: KeyProtection(mldsa: .software, ecdsa: .software)),
+          presenceKey: nil, deviceClass: "mac", labels: [],
+          bindings: [RoleBinding(role: "operator-submit", scope: nil, expires: nil)], status: .active,
+          expires: nil),
+        RosterIdentity(
+          id: Self.coordinator, kind: .node, owner: "operator",
+          identityKey: RosterPublicKey(
+            publicKey: coordinatorKey.publicKey.rawRepresentation,
+            protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware)),
+          presenceKey: nil, deviceClass: "mac", labels: [],
+          bindings: [RoleBinding(role: "coordinator", scope: nil, expires: nil)], status: .active,
+          expires: nil, capacityCaps: Fleet.defaultCaps),
+      ]
+    }
+  }
+
+  /// What an enrollment leaves: the trust file, the chain adopted, the pinned id. The database is closed on
+  /// return, as the command opens it itself.
+  private static func writeClientState(
+    in directory: String, fleet: Fleet, chain: [VerifiedRoster], key: SoftwareCompositeSigningKey
+  ) throws {
+    let database = try StateDatabase.open(ClientDatabase.kind, in: directory, at: Fleet.start)
+    try fleet.writeTrustFile(in: directory)
+    let stored = RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock)
+      .adopt(sequence: chain.map(\.encoded), onto: nil)
+    guard stored.refusal == nil else { throw SceneError.notStored }
+    let publicKey = key.publicKey
+    try database.withConnection { connection in
+      try ClientIdentity.pin(Self.client, publicKey: publicKey, in: connection, at: Fleet.start)
+    }
+  }
+
+  var clock: ManualClock { fleet.clock }
+
+  func application() throws -> some ApplicationProtocol {
+    let key = coordinatorKey
+    return try CoordinatorServer.makeApplication(
+      queue: queue, configuration: .init(port: 0), clock: coordinatorClock, responderKey: { _ in key },
+      logger: log.logger)
+  }
+
+  /// Publishes the successor of the roster held, with `change` applied, and a checkpoint for it.
+  func publish(_ change: (inout RosterDocument) -> Void) async throws {
+    let next = try fleet.successor(of: current.withLock { $0 }, change)
+    current.withLock { $0 = next }
+    _ = try await queue.publishRoster(next.encoded)
+    _ = try await queue.publishCheckpoint(try fleet.checkpoint(of: next))
+  }
+
+  /// Sets `id`'s status in a new roster.
+  func set(_ id: String, to status: IdentityStatus) async throws {
+    try await publish { document in
+      for index in document.identities.indices where document.identities[index].id == id {
+        document.identities[index].status = status
+      }
+    }
+  }
+
+  /// The environment a command runs in, with `terminal`, over `carrier` if given.
+  func environment(
+    _ terminal: TestTerminal, variables: [String: String] = [:],
+    carrier: (@Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport)? = nil
+  ) -> cerebryte.Environment {
+    cerebryte.Environment(
+      terminal: terminal, variables: variables, homeDirectory: home.path, wallClock: clock,
+      sleeper: ContinuousClock(), pollInterval: .milliseconds(20),
+      connect: carrier ?? { address, logger in APICarrier(address: address, logger: logger) })
+  }
+
+  /// Runs `arguments` against the coordinator at `coordinator`, with the client's state directory unless they name
+  /// one.
+  func run(
+    _ arguments: [String], at coordinator: String?, input: [String] = [], variables: [String: String] = [:],
+    carrier: (@Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport)? = nil
+  ) async -> Ran {
+    var full = arguments
+    if !arguments.contains("--state-directory"), variables[StateDirectory.variable] == nil {
+      full += ["--state-directory", state.path]
+    }
+    if let coordinator, !arguments.contains("--coordinator") { full += ["--coordinator", coordinator] }
+    let terminal = TestTerminal(input: input)
+    let status = await Cerebryte.run(
+      full, in: environment(terminal, variables: variables, carrier: carrier))
+    return Ran(status: status, output: terminal.output, error: terminal.error)
+  }
+
+  /// Acts as `mac-1`'s worker on the oldest job it is offered: heartbeat, claim, start, and report `outcome`.
+  @discardableResult
+  func work(outcome: Outcome = .succeeded, exitCode: Int64? = 0) async throws -> (
+    jobID: String, attempt: Int64
+  ) {
+    _ = try await queue.heartbeat(try fleet.heartbeat(by: Fleet.mac))
+    guard case .offer(let offer) = try await queue.claim(try fleet.claim(by: Fleet.mac)) else {
+      throw SceneError.noOffer
+    }
+    _ = try await queue.start(
+      try fleet.start(offer.jobID, attempt: offer.attempt, by: Fleet.mac), jobID: offer.jobID,
+      attempt: offer.attempt)
+    _ = try await queue.report(
+      try fleet.result(
+        offer.jobID, attempt: offer.attempt, outcome: outcome, by: Fleet.mac, exitCode: exitCode),
+      jobID: offer.jobID, attempt: offer.attempt)
+    return (offer.jobID, offer.attempt)
+  }
+}
+
+enum SceneError: Error {
+  case notPinned, notStored, noOffer
+}
+
+/// Runs `body` with the address of the scene's coordinator, listening on a loopback port. The test server binds
+/// `localhost`, which is either loopback address.
+func serving(_ scene: CommandScene, _ body: @Sendable (String) async throws -> Void) async throws {
+  try await scene.application().test(.live) { client in
+    let port = try #require(client.port)
+    let host = try #require(["127.0.0.1", "::1"].first { accepts($0, port: port) })
+    try await body(host.contains(":") ? "http://[\(host)]:\(port)" : "http://\(host):\(port)")
+  }
+}
+
+/// Whether a TCP connection to `host`, a loopback address literal, and `port` is accepted.
+private func accepts(_ host: String, port: Int) -> Bool {
+  var hints = addrinfo()
+  hints.ai_flags = AI_NUMERICHOST
+  hints.ai_socktype = SOCK_STREAM
+  var found: UnsafeMutablePointer<addrinfo>?
+  guard getaddrinfo(host, "\(port)", &hints, &found) == 0, let address = found else { return false }
+  defer { freeaddrinfo(found) }
+  let socket = Darwin.socket(address.pointee.ai_family, SOCK_STREAM, 0)
+  guard socket >= 0 else { return false }
+  defer { close(socket) }
+  return connect(socket, address.pointee.ai_addr, address.pointee.ai_addrlen) == 0
+}
+
+/// The 64-hex job id on a `job_id:` line.
+func jobID(in output: String) throws -> String {
+  let line = try #require(output.split(separator: "\n").first { $0.hasPrefix("job_id: ") })
+  return String(line.dropFirst("job_id: ".count))
+}

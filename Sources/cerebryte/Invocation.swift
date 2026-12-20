@@ -1,0 +1,253 @@
+import CerebryteAPI
+import CerebryteClient
+import CerebryteDeviceEnrollment
+import CerebryteProtocol
+import CerebryteSession
+import CerebryteStorage
+import Foundation
+import HTTPTypes
+import Logging
+import OpenAPIRuntime
+import Synchronization
+
+/// The command's exit status (docs/cli.md, "Exit codes").
+enum ExitStatus: Int32 {
+  case done = 0
+  /// The coordinator refused, or the client did on its behalf; the reason is on standard error.
+  case refused = 1
+  case usage = 2
+  /// Nothing reached the coordinator, or nothing came back before any request left: nothing was carried out.
+  case unreachable = 3
+  /// The client's own state or trust: not enrolled, a state directory or key not as it must be, a roster that
+  /// does not verify or is past its bound, or a coordinator the roster does not name.
+  case local = 4
+  /// A request left the client and no answer it could read came back: it may have been carried out.
+  case outcomeUnknown = 5
+}
+
+/// Why a command did not finish, and what it says on standard error.
+enum Failure: Error {
+  case usage(String)
+  case refused(reason: String, status: Int?)
+  case unreachable
+  case outcomeUnknown(String)
+  case local(String)
+
+  var status: ExitStatus {
+    switch self {
+    case .usage: .usage
+    case .refused: .refused
+    case .unreachable: .unreachable
+    case .outcomeUnknown: .outcomeUnknown
+    case .local: .local
+    }
+  }
+
+  /// - Parameter coordinator: the address the command was given.
+  func message(coordinator: String) -> String {
+    switch self {
+    case .usage(let message): message
+    case .refused(let reason, let status?): "refused: \(reason) (HTTP \(status))"
+    case .refused(let reason, nil): "refused: \(reason)"
+    case .unreachable:
+      "coordinator_unreachable: no answer from \(coordinator); nothing was carried out"
+    case .outcomeUnknown(let reason):
+      "outcome_unknown (\(reason)): no answer came back, so the request may have run; check with "
+        + "`cerebryte jobs`"
+    case .local(let message): message
+    }
+  }
+
+  init(_ failure: ClientFailure) {
+    switch failure {
+    case .refused(let problem): self = .refused(reason: problem.reason, status: problem.status)
+    case .unreachable: self = .unreachable
+    case .outcomeUnknown(let cause): self = .outcomeUnknown(cause.reason)
+    case .rosterStale:
+      self = .local(
+        "client_roster_stale: no current roster checkpoint, even from the coordinator; nothing was sent")
+    case .responderNotRouting:
+      self = .local("responder_not_routing: the roster names no such coordinator; nothing was sent to it")
+    default: self = .local("\(failure.reason): nothing was carried out")
+    }
+  }
+}
+
+/// One invocation's client: its identity, its roster and the one session it holds with the coordinator, opened when
+/// first needed, closed when the command ends. Nothing of the session is written anywhere.
+struct Invocation {
+  let stateDirectory: String
+  let identity: SessionIdentity
+  let roster: ClientRoster
+  let session: SessionClient
+  let carrier: any SessionCarrier & EnrollmentTransport
+  /// The generated API client, carried inside the session.
+  let api: Client
+  /// The body of the API's last answer, as it came.
+  let lastAnswer: LastAnswer
+  /// Whether the command prints the API's JSON rather than text.
+  let printsJSON: Bool
+  let environment: Environment
+
+  /// Runs `body` with the client the state directory holds, then closes its session, whatever `body` did.
+  static func run<T>(
+    _ options: GlobalOptions, in environment: Environment, logger: Logger,
+    _ body: (Invocation) async throws(Failure) -> T
+  ) async throws(Failure) -> T {
+    let invocation = try open(options, in: environment, logger: logger)
+    let result = await outcome { () async throws(Failure) -> T in try await body(invocation) }
+    await invocation.session.close()
+    return try result.get()
+  }
+
+  private static func outcome<T>(_ body: () async throws(Failure) -> T) async -> Result<T, Failure> {
+    do {
+      return .success(try await body())
+    } catch {
+      return .failure(error)
+    }
+  }
+
+  private static func open(
+    _ options: GlobalOptions, in environment: Environment, logger: Logger
+  ) throws(Failure) -> Invocation {
+    let directory = try StateDirectory.path(option: options.stateDirectory, in: environment)
+    let address = try address(options)
+    let database = try openDatabase(in: directory, at: wholeSeconds(environment.wallClock.now()))
+    let identity = try loadIdentity(directory: directory, database: database)
+    let roster = try loadRoster(
+      directory: directory, database: database, identity: identity, environment: environment, logger: logger)
+    let carrier = environment.connect(address, logger)
+    let session = SessionClient(
+      identity: identity, roster: roster, carrier: carrier, clock: environment.wallClock, logger: logger)
+    let lastAnswer = LastAnswer()
+    let api = Client(
+      serverURL: address.url, transport: SessionClientTransport(client: session), middlewares: [lastAnswer])
+    return Invocation(
+      stateDirectory: directory, identity: identity, roster: roster, session: session, carrier: carrier,
+      api: api,
+      lastAnswer: lastAnswer, printsJSON: options.json, environment: environment)
+  }
+
+  static func address(_ options: GlobalOptions) throws(Failure) -> CoordinatorAddress {
+    do {
+      return try options.coordinatorAddress
+    } catch {
+      throw .usage("\(error)")
+    }
+  }
+
+  /// The client's database in `directory`, which must already be the client's state directory.
+  static func openDatabase(in directory: String, at now: Int64) throws(Failure) -> Database {
+    do {
+      try OwnerOnlyPath.checkDirectory(directory)
+      return try StateDatabase.open(ClientDatabase.kind, in: directory, at: now)
+    } catch {
+      throw .local("state_directory_unusable: \(directory): \(error)")
+    }
+  }
+
+  /// The pinned identity, with its key. One return per branch: no `let` assigned in a `do` with a pattern `catch`,
+  /// which a Swift 6.3 optimizer pass crashes on.
+  private static func loadIdentity(directory: String, database: Database) throws(Failure) -> SessionIdentity {
+    do {
+      return try ClientIdentity.load(stateDirectory: directory, database: database)
+    } catch .notEnrolled {
+      throw .local("not_enrolled: \(directory) holds no enrolled identity; run `cerebryte enroll`")
+    } catch {
+      throw .local("identity_unusable: \(error)")
+    }
+  }
+
+  private static func loadRoster(
+    directory: String, database: Database, identity: SessionIdentity, environment: Environment, logger: Logger
+  ) throws(Failure) -> ClientRoster {
+    do {
+      return try ClientRoster(
+        stateDirectory: directory, database: database, identity: identity, clock: environment.wallClock,
+        logger: logger)
+    } catch {
+      throw .local("roster_unusable: \(error)")
+    }
+  }
+
+  /// Calls an operation of the API through the session. A refusal inside the session is answered by the coordinator,
+  /// so its reason is the coordinator's; a failure of the session is the client's. Anything else came back after the
+  /// request left, unread: its outcome is unknown.
+  func call<Output>(_ operation: () async throws -> Output) async throws(Failure) -> Output {
+    do {
+      return try await operation()
+    } catch let error as ClientError {
+      if let failure = error.underlyingError as? ClientFailure { throw Failure(failure) }
+      throw .outcomeUnknown("invalid_response")
+    } catch {
+      throw .outcomeUnknown("invalid_response")
+    }
+  }
+
+  /// The body of an answer the API defines, decoded; one that does not decode came back after the request left.
+  func decoded<Body>(_ body: () throws -> Body) throws(Failure) -> Body {
+    do {
+      return try body()
+    } catch {
+      throw .outcomeUnknown("invalid_response")
+    }
+  }
+
+  /// The refusal an operation answered with.
+  static func refusal(_ status: Int, _ problem: Components.Responses.Problem) -> Failure {
+    guard let checked = try? CoordinatorProblem(status: status, problem) else {
+      return .outcomeUnknown("invalid_response")
+    }
+    return .refused(reason: checked.reason, status: checked.status)
+  }
+
+  /// Signs and sends `request` once, and once more when the coordinator answers that its roster changed under it,
+  /// as the API asks: the same bytes are then checked under the roster held.
+  func sendingAgainOnRosterChange<Output>(
+    _ request: () async throws(Failure) -> Output
+  ) async throws(Failure) -> Output {
+    do {
+      return try await request()
+    } catch {
+      guard case .refused(let reason, let status) = error, reason == "roster_changed", status == 409 else {
+        throw error
+      }
+      return try await request()
+    }
+  }
+
+  /// Writes the API's last answer, unchanged but for characters a terminal would act on.
+  func printAnswer() throws(Failure) {
+    guard let body = lastAnswer.body else { throw .outcomeUnknown("invalid_response") }
+    environment.terminal.write(Text.terminalSafe(json: body), to: .output)
+  }
+
+  /// Writes `lines`, each a line of its own whatever it holds.
+  func print(lines: [String]) {
+    environment.terminal.write(lines.map { Text.printable($0) + "\n" }.joined(), to: .output)
+  }
+
+  func warn(_ text: String) { environment.terminal.write("cerebryte: \(text)\n", to: .error) }
+}
+
+/// Keeps the body of the last answer the generated client received, as it came, for `--json`.
+final class LastAnswer: ClientMiddleware, Sendable {
+  private let held = Mutex<Data?>(nil)
+
+  var body: Data? { held.withLock { $0 } }
+
+  func intercept(
+    _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String,
+    next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
+  ) async throws -> (HTTPResponse, HTTPBody?) {
+    let (response, answer) = try await next(request, body, baseURL)
+    guard let answer else {
+      held.withLock { $0 = nil }
+      return (response, nil)
+    }
+    let bytes = try await Data(collecting: answer, upTo: Frame.maximumPlaintextCount)
+    held.withLock { $0 = bytes }
+    return (response, HTTPBody(bytes))
+  }
+}
