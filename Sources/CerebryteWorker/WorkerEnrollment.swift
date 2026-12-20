@@ -80,9 +80,10 @@ private struct WorkerPin: EnrollmentPin {
   }
 
   /// Stores the chain, re-checked as the node checks every roster, and pins the id with the node key, in one
-  /// transaction: the point after which the worker is enrolled.
+  /// transaction: the point after which the worker is enrolled. An identity that may route as the coordinator is
+  /// refused: a worker is never the coordinator (docs/spec/enrollment.md, "The coordinator").
   func pin(_ adopted: AdoptedEnrollment, key: any CompositeSigningKey, under trust: FleetTrust)
-    async throws(DeviceEnrollmentError)
+    async throws(EnrollmentStop)
   {
     let store = RosterStore(database: database, trust: trust, clock: wallClock)
     let now = wholeSeconds(wallClock.now())
@@ -97,12 +98,16 @@ private struct WorkerPin: EnrollmentPin {
         head = try verifier.verify(encoded, current: head, highestEpochSeen: head?.document.epoch ?? 0)
       }
     } catch {
-      throw .adoption("\(error)")
+      throw .local(.adoption("\(error)"))
     }
     guard
-      head?.entry(for: .rosterKey(adopted.nodeID))?.identityKey?.rawRepresentation
+      let head,
+      head.entry(for: .rosterKey(adopted.nodeID))?.identityKey?.rawRepresentation
         == key.publicKey.rawRepresentation
-    else { throw .adoption("the node key is not the key the roster lists for \(adopted.nodeID)") }
+    else { throw .local(.adoption("the node key is not the key the roster lists for \(adopted.nodeID)")) }
+    guard
+      GrantEvaluator(roster: head).holds(.nodeRoute, by: adopted.nodeID, evidence: .none, at: now) != .allowed
+    else { throw .refused(reason: "node_route_held") }
     let rosters: [VerifiedRoster]
     do {
       rosters = try database.withConnection { connection in
@@ -114,7 +119,7 @@ private struct WorkerPin: EnrollmentPin {
         }
       }
     } catch {
-      throw .adoption("\(error)")
+      throw .local(.adoption("\(error)"))
     }
     for roster in rosters {
       logger.info(

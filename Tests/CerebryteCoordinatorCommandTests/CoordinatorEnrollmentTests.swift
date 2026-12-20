@@ -23,9 +23,12 @@ private struct CoordinatorEnrolling {
   let directory: TemporaryDirectory
   let log = CapturedLog()
   let bundle: EnrollmentBundle
-  let grant = EnrollmentScene.coordinatorGrant()
+  let grant: EnrollmentGrant
 
-  init(trust: Fleet.Trust = .development) async throws {
+  init(trust: Fleet.Trust = .development, grant: EnrollmentGrant = EnrollmentScene.coordinatorGrant())
+    async throws
+  {
+    self.grant = grant
     fleet = try Fleet(trust: trust)
     scene = try EnrollmentScene(fleet: fleet)
     directory = try TemporaryDirectory()
@@ -260,6 +263,32 @@ private func expectNothingKept(
     enrolling, on: queue, reason: "request_not_held", trust: try enrolling.trustFile)
 }
 
+/// The coordinator's identity in roles bound as `roles`: its own id, a node.
+private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
+  EnrollmentGrant(
+    kind: .node, id: "coordinator-1", owner: "operator", deviceClass: "mac", labels: [],
+    bindings: roles.map { RoleBinding(role: $0, scope: nil, expires: nil) }, capacityCaps: Fleet.defaultCaps,
+    supersedes: nil)
+}
+
+/// The coordinator pins only an identity that may route and may run no job: a token for any other role, such as the
+/// worker's, ends the enrollment, and nothing of it stays.
+@Test(.timeLimit(.minutes(1))) func anIdentityOutsideTheCoordinatorsRoleIsNotPinned() async throws {
+  for (roles, reason) in [
+    (["worker"], "node_route_not_held"), (["coordinator", "worker"], "node_jobs_run_held"),
+  ] {
+    let enrolling = try await CoordinatorEnrolling(grant: coordinatorGrant(roles: roles))
+    try enrolling.handOff()
+    let queue = try await enrolling.openQueue()
+    var enrollment = enrolling.enrollment(queue)
+    try await enrolling.settle(&enrollment)
+    try await enrolling.approve(on: queue)
+    #expect(try await enrolling.settle(&enrollment) == .wait)
+    try await expectNothingKept(enrolling, on: queue, reason: reason, trust: try enrolling.trustFile)
+    #expect(enrolling.log.entries("enrollment_completed").isEmpty)
+  }
+}
+
 /// The coordinator enrolls only into the trust it holds: an answer under any other is refused, and raised, before
 /// anything is pinned.
 @Test(.timeLimit(.minutes(1))) func anAdoptionUnderAnotherTrustThanTheCoordinatorsIsRefused() async throws {
@@ -359,7 +388,7 @@ private final class FailingPin: EnrollmentPin, Sendable {
   }
 
   func pin(_ adopted: AdoptedEnrollment, key: any CompositeSigningKey, under trust: FleetTrust)
-    async throws(DeviceEnrollmentError)
+    async throws(EnrollmentStop)
   {
     try await pin.pin(adopted, key: key, under: trust)
   }

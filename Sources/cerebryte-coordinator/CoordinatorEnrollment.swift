@@ -45,7 +45,8 @@ struct InProcessEnrollmentTransport: EnrollmentTransport {
 }
 
 /// Where the coordinator pins the id it enrolled as: its queue database. It checks the chain adopted again, as a
-/// worker does before it stores it, and pins only the key the roster lists for the id.
+/// worker does before it stores it, and pins only the key the roster lists for the id, and only an identity that may
+/// route and may run no job.
 struct CoordinatorPin: EnrollmentPin {
   let queue: JobQueue
   let wallClock: any WallClock
@@ -60,7 +61,7 @@ struct CoordinatorPin: EnrollmentPin {
   }
 
   func pin(_ adopted: AdoptedEnrollment, key: any CompositeSigningKey, under trust: FleetTrust)
-    async throws(DeviceEnrollmentError)
+    async throws(EnrollmentStop)
   {
     let verifier = trust.rosterVerifier(clock: wallClock, replayStore: InMemoryReplayStore())
     var head: VerifiedRoster?
@@ -69,18 +70,26 @@ struct CoordinatorPin: EnrollmentPin {
         head = try verifier.verify(encoded, current: head, highestEpochSeen: head?.document.epoch ?? 0)
       }
     } catch {
-      throw .adoption("\(error)")
+      throw .local(.adoption("\(error)"))
     }
     guard
       let head,
       head.entry(for: .rosterKey(adopted.nodeID))?.identityKey?.rawRepresentation
         == key.publicKey.rawRepresentation
-    else { throw .adoption("the node key is not the key the roster lists for \(adopted.nodeID)") }
+    else { throw .local(.adoption("the node key is not the key the roster lists for \(adopted.nodeID)")) }
+    let grants = GrantEvaluator(roster: head)
+    let now = wholeSeconds(wallClock.now())
+    guard grants.holds(.nodeRoute, by: adopted.nodeID, evidence: .none, at: now) == .allowed else {
+      throw .refused(reason: "node_route_not_held")
+    }
+    guard grants.holds(.nodeJobsRun, by: adopted.nodeID, evidence: .none, at: now) != .allowed else {
+      throw .refused(reason: "node_jobs_run_held")
+    }
     do {
       _ = try await queue.pinCoordinatorIdentity(
         nodeID: adopted.nodeID, publicKey: key.publicKey, requestID: adopted.requestID)
     } catch {
-      throw .adoption(error.reason)
+      throw .local(.adoption(error.reason))
     }
     logger.info(
       "enrollment_completed",

@@ -33,13 +33,14 @@ package protocol EnrollmentPin: Sendable {
   /// Whether an id is pinned.
   func isPinned() async throws(DeviceEnrollmentError) -> Bool
   /// Pins the adopted id with `key`, together with whatever else the device keeps of the adoption. Called only
-  /// while no id is pinned.
+  /// while no id is pinned. A refusal ends the enrollment, as any other does: the identity adopted is not one this
+  /// device may be.
   func pin(_ adopted: AdoptedEnrollment, key: any CompositeSigningKey, under trust: FleetTrust)
-    async throws(DeviceEnrollmentError)
+    async throws(EnrollmentStop)
 }
 
 /// Why an enrollment step stopped.
-enum EnrollmentStop: Error {
+package enum EnrollmentStop: Error {
   /// A definitive refusal: the enrollment ends, what it made is removed, and the device waits for another bundle.
   /// `responseRefused` when the authority's answer failed its checks, which raises an alert.
   case refused(reason: String, responseRefused: Bool = false)
@@ -435,12 +436,7 @@ package struct DeviceEnrollment {
       throw .local(.enrollment(.malformed(path: files.path(EnrollmentFiles.adoptedName))))
     }
     if try await !isPinned() {
-      let key = try enrollingKey()
-      do {
-        try await pin.pin(adopted, key: key, under: trust)
-      } catch {
-        throw .local(error)
-      }
+      try await pin.pin(adopted, key: try enrollingKey(), under: trust)
       return .advanced
     }
     let held: FleetTrust
