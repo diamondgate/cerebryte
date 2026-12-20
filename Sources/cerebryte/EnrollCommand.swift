@@ -69,7 +69,7 @@ struct Enroll: Command {
     } catch {
       throw .local("state_directory_unusable: \(directory): \(error)")
     }
-    let database = try Invocation.openDatabase(in: directory, at: wholeSeconds(environment.wallClock.now()))
+    let database = try Invocation.openDatabase(in: directory, environment)
     if let line { try handOff(line, in: directory) }
     let ending = EnrollmentEnding()
     let terminal = TerminalLogHandler(terminal: environment.terminal, logLevel: logger.logLevel)

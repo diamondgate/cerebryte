@@ -220,7 +220,10 @@ final class CommandScene: @unchecked Sendable {
     cerebryte.Environment(
       terminal: terminal, variables: variables, homeDirectory: home.path, wallClock: clock,
       sleeper: ContinuousClock(), pollInterval: .milliseconds(20),
-      connect: carrier ?? { address, logger in APICarrier(address: address, logger: logger) })
+      connect: carrier ?? { address, logger in APICarrier(address: address, logger: logger) },
+      // Every open in this process waits behind one waiting for a lock: the 5 s a command waits would hold up the
+      // tests running beside one that holds a lock on purpose.
+      stateLockWaitMilliseconds: 100)
   }
 
   /// Runs `arguments` against the coordinator at `coordinator`, with the client's state directory unless they name

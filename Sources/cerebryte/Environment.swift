@@ -1,6 +1,7 @@
 import CerebryteClient
 import CerebryteDeviceEnrollment
 import CerebryteProtocol
+import CerebryteStorage
 import Foundation
 import Logging
 import Synchronization
@@ -40,6 +41,8 @@ struct Environment: Sendable {
   var pollInterval: Duration
   /// Reaches the coordinator at an address.
   var connect: @Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport
+  /// How long opening the client database waits for another process's lock on it.
+  var stateLockWaitMilliseconds = StateDatabase.defaultBusyTimeoutMilliseconds
 
   /// The process's.
   static var standard: Environment {

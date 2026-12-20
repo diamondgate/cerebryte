@@ -158,7 +158,7 @@ struct Invocation {
   ) throws(Failure) -> Invocation {
     let directory = try StateDirectory.path(option: options.stateDirectory, in: environment)
     let address = try address(options)
-    let database = try openEnrolledDatabase(in: directory, at: wholeSeconds(environment.wallClock.now()))
+    let database = try openEnrolledDatabase(in: directory, environment)
     let identity = try loadIdentity(directory: directory, database: database)
     let roster = try loadRoster(
       directory: directory, database: database, identity: identity, environment: environment, logger: logger)
@@ -183,10 +183,12 @@ struct Invocation {
   }
 
   /// The client's database in `directory`, which must already be the client's state directory.
-  static func openDatabase(in directory: String, at now: Int64) throws(Failure) -> Database {
+  static func openDatabase(in directory: String, _ environment: Environment) throws(Failure) -> Database {
     do {
       try OwnerOnlyPath.checkDirectory(directory)
-      return try StateDatabase.open(ClientDatabase.kind, in: directory, at: now)
+      return try StateDatabase.open(
+        ClientDatabase.kind, in: directory, at: wholeSeconds(environment.wallClock.now()),
+        busyTimeoutMilliseconds: environment.stateLockWaitMilliseconds)
     } catch {
       throw unusable(directory, error)
     }
@@ -194,7 +196,9 @@ struct Invocation {
 
   /// The client's database, which only `enroll` creates: a directory without one holds no enrolled identity and
   /// is left as it was, so a mistyped `--state-directory` gains no database.
-  private static func openEnrolledDatabase(in directory: String, at now: Int64) throws(Failure) -> Database {
+  private static func openEnrolledDatabase(in directory: String, _ environment: Environment) throws(Failure)
+    -> Database
+  {
     do {
       try OwnerOnlyPath.checkDirectory(directory)
     } catch {
@@ -205,7 +209,7 @@ struct Invocation {
       guard errno == ENOENT else { throw .local("state_directory_unusable: \(directory): errno \(errno)") }
       throw notEnrolled(directory)
     }
-    return try openDatabase(in: directory, at: now)
+    return try openDatabase(in: directory, environment)
   }
 
   private static func unusable(_ directory: String, _ error: any Error) -> Failure {

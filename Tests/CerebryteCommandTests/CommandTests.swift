@@ -462,7 +462,11 @@ func aStateDirectoryAnotherCommandHoldsIsBusy() async throws {
   }
   input.fileHandleForWriting.write(Data("BEGIN EXCLUSIVE;\nSELECT 'held';\n".utf8))
   #expect(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self) == "held\n")
+  // The scene waits on a held lock for a short time: every open in this process waits behind a wait for a lock, so
+  // the 5 s a command waits would hold up the other tests.
+  let started = ContinuousClock.now
   let busy = await scene.run(["jobs"], at: "http://127.0.0.1:1")
+  #expect(ContinuousClock.now - started < .seconds(2))
   #expect(busy.status == 4)
   #expect(
     busy.error
