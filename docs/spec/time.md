@@ -1,0 +1,93 @@
+# Time
+
+Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. Neither the coordinator nor the worker uses it yet, so neither refuses work on its account. Measuring clock offset between nodes, the operating limits, and the signed `clock-reset` object are designed, not implemented, and are not yet specified here.
+
+Every signed object is judged against the verifier's clock, within a 120 s tolerance either way ([signed-object.md](signed-object.md#verification)). A clock turned back far enough would make an expired object fresh again, revive an expired signer or prekey, and, once the object's replay record has been pruned, let the same object be accepted twice. The guard keeps a node's judgment of time from going backwards, whatever its system clock does.
+
+## Two clocks
+
+- **Guarded time** is the system clock, never earlier than the node's **mark**: the latest second this node's clock has shown. Every verifier, the replay store and all time-driven work (expiries, offer timeouts, liveness, pruning) read guarded time. No expiry, signer expiry, prekey validity, checkpoint age or replay record is judged against a time earlier than one already seen.
+- **Raw time** is the system clock itself. Signing uses it, and so does measuring: an object says what the signer's clock reads.
+
+Guarded time never decreases, including between concurrent readers. The only way the mark goes down is a [reset](#reset).
+
+The mark records the node's own clock only. Times in objects from other nodes never raise it.
+
+## States
+
+| State | When | Guarded time | New work |
+|---|---|---|---|
+| `ok` | The system clock is at or past the mark | The system clock | Taken |
+| `holding` | The system clock is behind the mark by no more than `clock_backwards_limit_seconds` | Stands still at the mark | Taken |
+| `behind` | The system clock is behind the mark by more than `clock_backwards_limit_seconds` | Stands still at the mark | Refused |
+| `unconfirmed` | The system clock stepped forward by more than `clock_backwards_limit_seconds` and has not settled ([Forward steps](#forward-steps)) | The old timeline, at the monotonic clock's pace | Refused |
+| `quarantined` | A reset lowered the mark and the node has not completed its quarantine ([Reset](#reset)) | The system clock, never earlier than the new mark | Refused |
+
+States are judged in whole seconds, as the freshness check is: the mark is a whole second, and so is the system clock it is compared with.
+
+`holding` and `behind` end by themselves: once the system clock is back within the limit of the mark, the node takes work again, and once it passes the mark, the node is `ok`. Nothing needs an operator. A node whose system clock is behind its mark still starts, in `holding` or `behind`: a clock stepped back never stops a node.
+
+## Forward steps
+
+A step forward is caught by comparing how far the system clock moved between two readings with how far a monotonic clock, which never steps, moved. A difference of more than `clock_backwards_limit_seconds`, landing more than that limit past the mark, puts the node in `unconfirmed`:
+
+- guarded time stays on the old timeline, advancing at the monotonic clock's pace, so the mark never jumps ahead with the step;
+- the new time is adopted once the system clock has held it, with no further step beyond the limit either way, for `clock_step_settle_seconds`;
+- a further step while settling starts the settling again;
+- a system clock back within the limit of the old timeline undoes the step, and the node returns to the state its clock shows, with nothing adopted.
+
+A forward step within the limit is adopted at once. A step is only seen between two readings of the clock, which a running node takes all the time.
+
+Time that passes while a node is stopped is no step: at start, a system clock ahead of the stored mark is adopted, and the gap recorded.
+
+## The mark
+
+The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log. Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)).
+
+Reading guarded time never touches the database. The mark is written:
+
+- when it has advanced, at most once per write interval: 5 s on the coordinator, with its sweep, and 15 s on a worker, with its heartbeat;
+- at every state change, with the change's event;
+- at shutdown.
+
+A crash therefore loses at most one write interval of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory restored from a copy takes its mark back with it.
+
+The stored mark is never lowered except by a reset recorded in the same transaction, and a quarantine starts only with a reset and ends only with its completion; triggers refuse any other change, and any deletion from either table.
+
+## Reset
+
+A mark far in the future, left by a clock that was ahead and was then corrected, would keep the node `behind` until true time passes it. A reset, signed by the fleet's authority, replaces it. The node applies a reset only when all of these hold, and otherwise changes nothing:
+
+| Check | Refusal |
+|---|---|
+| It names this node | `other_node` |
+| It replaces the mark this node holds, so it works once | `mark_mismatch` |
+| Its `issued_at` and this node's raw clock agree within the agreement limit: the authority's clock and the node's agree | `clock_disagrees` |
+| The node is `behind` | `not_behind` |
+
+Its signers are checked against the roster before it reaches these checks. A reset that cannot be recorded is `store_unavailable`.
+
+Applying a reset records the object's exact bytes and its content hash in `clock_events`, lowers the mark to the node's raw clock, and puts the node in `quarantined`. A clock that ran ahead also pruned replay records of objects still fresh in true time, so before taking work again the node carries out a quarantine that refuses any second copy of those objects, and then records its completion. The quarantine outlives a restart. Completing it again does nothing, so a quarantine interrupted part-way is carried out and completed again.
+
+## Event log
+
+`clock_events` is append-only. Each entry has the raw clock (`at`), the mark after it (`high_water`), and:
+
+| `event` | Also |
+|---|---|
+| `started` | `to_state`; `seconds`, the system clock less the stored mark, absent when no mark was stored |
+| `state_changed` | `from_state`, `to_state`; `seconds`, how far the system clock is behind the mark |
+| `stepped_forward` | `seconds`, the size of the step |
+| `reset_applied` | `from_state` (`behind`), `to_state` (`quarantined`), `replaced_high_water`, `reset_object`, `reset_hash` |
+| `quarantine_completed` | `from_state` (`quarantined`), `to_state` |
+
+## Settings
+
+Each is refused outside its range before the guard starts.
+
+| Setting | Default | Range |
+|---|---|---|
+| `clock_backwards_limit_seconds` | 5 | 1 to 60 |
+| `clock_step_settle_seconds` | 120 | 30 to 3 600 |
+
+The backwards limit's range stays under the 120 s tolerance, so no setting can loosen what the protocol accepts.
