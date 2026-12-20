@@ -5,6 +5,7 @@ import CerebryteSession
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
+import HTTPTypes
 import OpenAPIRuntime
 import Testing
 
@@ -115,6 +116,26 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
         method: "POST", path: "/directory", contentType: "application/vnd.cerebryte.signed-object",
         body: object)
     ])
+}
+
+/// The transport refuses, before anything is sent, a body without a content type, which no request message can
+/// carry, and a body larger than a frame's plaintext, without reading past that.
+@Test(.timeLimit(.minutes(1))) func theTransportRefusesABodyNoFrameCanCarry() async throws {
+  let connected = try Connected()
+  let transport = SessionClientTransport(client: connected.client)
+  let server = try #require(URL(string: "http://127.0.0.1:23732"))
+  let untyped = HTTPRequest(method: .post, scheme: nil, authority: nil, path: "/directory")
+  await #expect(throws: ClientFailure.frame(.invalidMessage)) {
+    _ = try await transport.send(untyped, body: HTTPBody(Data("x".utf8)), baseURL: server, operationID: "x")
+  }
+  var typed = untyped
+  typed.headerFields[.contentType] = "application/vnd.cerebryte.signed-object"
+  let oversized = HTTPBody(Data(count: Frame.maximumPlaintextCount + 1))
+  await #expect(throws: (any Error).self) {
+    _ = try await transport.send(typed, body: oversized, baseURL: server, operationID: "x")
+  }
+  #expect(connected.coordinator.hints == 0)
+  #expect(connected.coordinator.hellos.isEmpty)
 }
 
 /// Calls made at once travel one at a time, in one session.

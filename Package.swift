@@ -182,6 +182,7 @@ var targets: [Target] = [
         "CerebryteClient", "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
         "CerebryteJobs",
         "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteStorage", "CerebryteTestSupport",
+        .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
       ],

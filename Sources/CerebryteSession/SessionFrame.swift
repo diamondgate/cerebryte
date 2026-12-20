@@ -50,7 +50,7 @@ struct FrameHeader: Equatable, Sendable {
 /// One frame: its header, the encapsulation a `finish` carries, and the sealed, padded plaintext.
 public struct Frame: Sendable {
   /// The padded plaintext is at most 4 MiB.
-  static let maximumPlaintextCount = 4 << 20
+  public static let maximumPlaintextCount = 4 << 20
   /// The most bytes any frame takes: a `finish` holding the largest plaintext. A transport can refuse a longer
   /// frame before reading it all.
   public static let maximumCount =
