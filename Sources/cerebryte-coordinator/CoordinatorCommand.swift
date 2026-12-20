@@ -114,9 +114,10 @@ struct Serve: AsyncParsableCommand {
     try Self.check(
       "node_without_prekey_after_seconds", nodeWithoutPrekeyAfterSeconds, JobQueue.nodeWithoutPrekeyAfterRange
     )
-    let sessions = sessionSettings
-    for setting in SessionSettings.settings {
-      try Self.check(setting.name, sessions[keyPath: setting.keyPath], setting.range)
+    do {
+      try sessionSettings.validate()
+    } catch {
+      throw ValidationError(error.description)
     }
   }
 

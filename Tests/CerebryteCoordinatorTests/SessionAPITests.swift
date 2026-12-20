@@ -376,3 +376,20 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
   #expect(log.lines("coordinator_setting_changed").first?["value"]?.description == "600")
   #expect(log.lines("coordinator_setting_changed").first?["default"]?.description == "3600")
 }
+
+/// A session setting outside its range is refused as the application is made, naming the setting and its range, so
+/// no store is ever built with one.
+@Test(.timeLimit(.minutes(1)), arguments: SessionSettings.settings)
+func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSettings.Setting) throws {
+  let coordinator = try Coordinator()
+  for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
+    var settings = SessionSettings()
+    settings[keyPath: setting.keyPath] = value
+    #expect {
+      _ = try coordinator.application(sessionSettings: settings)
+    } throws: { error in
+      (error as? SessionSettings.OutOfRange).map(String.init(describing:))
+        == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
+    }
+  }
+}

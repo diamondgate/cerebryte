@@ -66,7 +66,8 @@ public enum CoordinatorServer {
   ///
   /// - Parameters:
   ///   - clock: wall time for sessions' lifetimes; the queue's own clock is passed to the queue.
-  ///   - sessionSettings: each one not at its default is logged as `coordinator_setting_changed`.
+  ///   - sessionSettings: refused when one is outside its range; each one not at its default is logged as
+  ///     `coordinator_setting_changed`.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
   public static func makeApplication(
@@ -77,6 +78,7 @@ public enum CoordinatorServer {
     onServerRunning: @escaping @Sendable () async -> Void = {}
   ) throws -> some ApplicationProtocol {
     guard isLoopback(configuration.host) else { throw NonLoopbackHost(host: configuration.host) }
+    try sessionSettings.validate()
     warnOfChangedSettings(sessionSettings.values, logger: logger)
     let handlers = RecordedHandlers()
     let store = SessionStore(

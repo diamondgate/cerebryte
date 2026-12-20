@@ -559,3 +559,16 @@ extension CapturedLog {
     #expect(level == (message == "session_refused" ? .notice : .info), "\(message)")
   }
 }
+
+/// A store given a per-identity limit of none, which no application allows, still never traps: it ends every
+/// session of the signer to make room, and holds the new one.
+@Test(.timeLimit(.minutes(1))) func aPerIdentityLimitOfNoneDoesNotTrap() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 0
+  let sessions = store(scene, settings, log: log)
+  _ = try openSession(sessions, scene)
+  _ = try openSession(sessions, scene)
+  #expect(log.closeReasons == ["evicted"])
+}

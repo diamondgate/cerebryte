@@ -42,6 +42,24 @@ public struct SessionSettings: Equatable, Sendable {
   static let totalLimit = Setting(name: "sessions_total", range: 16...4_096, keyPath: \.total)
   static let pendingLimit = Setting(name: "sessions_pending", range: 8...512, keyPath: \.pending)
 
+  /// A setting outside its range.
+  public struct OutOfRange: Error, Equatable, CustomStringConvertible {
+    public let name: String
+    public let value: Int64
+    public let range: ClosedRange<Int64>
+
+    public var description: String {
+      "\(name) is \(value); it must be from \(range.lowerBound) to \(range.upperBound)"
+    }
+  }
+
+  /// Refuses the first setting outside its range.
+  public func validate() throws(OutOfRange) {
+    for setting in Self.settings where !setting.range.contains(self[keyPath: setting.keyPath]) {
+      throw OutOfRange(name: setting.name, value: self[keyPath: setting.keyPath], range: setting.range)
+    }
+  }
+
   /// Each setting with its value and default, in the order of ``settings``.
   var values: [(name: String, value: Int64, standard: Int64)] {
     let standard = SessionSettings()

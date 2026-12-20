@@ -210,7 +210,7 @@ final class SessionStore: Sendable {
   private func evict(from state: inout State, toHoldOneMoreOf peer: String) -> [Ended] {
     var held = state.held(by: peer)
     var ended: [Ended] = []
-    while held.count >= Int(settings.perIdentity) {
+    while held.count >= Int(settings.perIdentity), !held.isEmpty {
       // Oldest last frame first; the session id settles a tie, so the choice never depends on dictionary order.
       held.sort { ($0.lastFrameAt, $0.id.description) < ($1.lastFrameAt, $1.id.description) }
       let id = held.removeFirst().id
