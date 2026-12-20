@@ -71,6 +71,9 @@ public struct Permission: Hashable, Sendable {
     "node.jobs.run", scopes: [.jobClasses, .nodeLabels], nodeOnly: true)
   public static let nodeHeartbeat = Permission("node.heartbeat", nodeOnly: true)
   public static let nodeResultsReport = Permission("node.results.report", nodeOnly: true)
+  /// Carrying ciphertext between parties, which only the coordinator does. It satisfies no operation and no other
+  /// permission: a session's handshake checks the responder holds it, by name.
+  public static let nodeRoute = Permission("node.route", nodeOnly: true)
   /// Tuning the queue within the roster's bounds: a touch on the signing device.
   public static let scheduleTuningWrite = Permission("schedule.tuning.write", floor: .condition(.device))
   public static let policyRead = Permission("policy.read")
@@ -79,7 +82,7 @@ public struct Permission: Hashable, Sendable {
 
   /// Every permission in the catalogue. The API's permission registry lists exactly these, plus `public`.
   public static let catalogue: [Permission] = [
-    .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat, .nodeResultsReport,
+    .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat, .nodeResultsReport, .nodeRoute,
     .scheduleTuningWrite, .policyRead, .rosterRead,
   ]
 

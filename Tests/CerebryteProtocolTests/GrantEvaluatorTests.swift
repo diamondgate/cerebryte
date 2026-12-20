@@ -246,6 +246,22 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   #expect(roster.run("node-1", jobClass: "test") == .denied(.outOfScope))
 }
 
+/// The coordinator holds `node.route` and `roster.read` and nothing else: routing satisfies no other permission.
+@Test(.timeLimit(.minutes(1))) func routingGrantsNothingButItself() {
+  let roster = GrantRoster(
+    roles: [RosterRole(name: "coordinator", builtin: true, grants: [grant(.nodeRoute), grant(.rosterRead)])],
+    identities: [
+      identity(
+        "coordinator-1", kind: .node, bindings: [RoleBinding(role: "coordinator", scope: nil, expires: nil)])
+    ])
+  let evaluator = roster.evaluator
+  for permission in Permission.catalogue {
+    let held = evaluator.holds(permission, by: "coordinator-1", evidence: .none, at: now) == .allowed
+    #expect(held == [Permission.nodeRoute, .rosterRead].contains(permission), "\(permission.name)")
+  }
+  #expect(roster.run("coordinator-1") == .denied(.permissionNotGranted))
+}
+
 // MARK: - Conditions
 
 @Test(.timeLimit(.minutes(1))) func deviceNeedsAPresenceSignatureByAPresenceGatedKey() {

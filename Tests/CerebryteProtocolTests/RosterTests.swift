@@ -732,6 +732,51 @@ func repositoryScopeEntriesFollowTheRepositoryGrammar(entry: String, accepted: B
   }
 }
 
+/// The coordinator's role: carrying ciphertext, which only a node may be bound to, and reading the roster.
+func coordinatorRole() -> RosterRole {
+  RosterRole(
+    name: "coordinator", builtin: true,
+    grants: ["node.route", "roster.read"].map { Grant(permission: $0, scope: GrantScope(), condition: .none) }
+  )
+}
+
+@Test(.timeLimit(.minutes(1))) func theCoordinatorRoleIsBuiltInAndBindsToANode() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles.append(coordinatorRole())
+  genesis.identities[2].bindings = [RoleBinding(role: "coordinator", scope: nil, expires: nil)]
+  _ = try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  // `node.route` takes no scope.
+  genesis.identities[2].bindings[0].scope = GrantScope(nodeLabels: ["apple-*"])
+  #expect(throws: RosterRejection.scopeNotAllowed) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+}
+
+/// Only a node may route: an operator device or a console bound to `node.route` could otherwise pose as the
+/// coordinator.
+@Test(.timeLimit(.minutes(1)), arguments: [1, 3])
+func nodeRouteBoundToANonNodeIsRefused(identity index: Int) throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles.append(coordinatorRole())
+  genesis.identities[index].bindings.append(RoleBinding(role: "coordinator", scope: nil, expires: nil))
+  #expect(throws: RosterRejection.nodeOnlyPermissionBoundToNonNode) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func nodeRouteIsNodeOnlyWithNoFloorAndNoScopes() throws {
+  let route = try #require(Permission.catalogue.first { $0.name == "node.route" })
+  #expect(route == .nodeRoute)
+  #expect(route.nodeOnly)
+  #expect(route.floor == .condition(.none))
+  #expect(route.scopes.isEmpty)
+}
+
 /// Caps are fixed keys, so a misspelled cap is refused rather than ignored; a missing required cap has its own
 /// reason.
 @Test(

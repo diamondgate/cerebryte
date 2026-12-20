@@ -173,7 +173,9 @@ public enum CeremonyLevel: String, Codable, Sendable {
 /// A named list of grants. Built-in roles are written out in full like any other.
 public struct RosterRole: Codable, Equatable, Sendable {
   /// Names the engine defines; `builtin` may be set only on these (docs/permissions.md, "Roles").
-  static let builtinNames: Set<String> = ["operator-admin", "operator-submit", "client", "agent", "worker"]
+  static let builtinNames: Set<String> = [
+    "operator-admin", "operator-submit", "client", "agent", "worker", "coordinator",
+  ]
 
   public var name: String
   public var builtin: Bool

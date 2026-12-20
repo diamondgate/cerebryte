@@ -112,9 +112,9 @@ struct FleetCommand: ParsableCommand {
       abstract:
         "Create the development key, roster version 1, its checkpoint and the coordinator's trust file.",
       discussion: """
-        Roster 1 holds the built-in worker and operator-submit roles and the development submitter \
+        Roster 1 holds the built-in worker, coordinator and operator-submit roles and the development submitter \
         \(DevelopmentFleet.submitterID), which may submit and cancel only cerebryte.diagnostic jobs; its key is \
-        created in the fleet directory. Worker nodes join by enrollment (`enrollment token`).
+        created in the fleet directory. Worker nodes and the coordinator join by enrollment (`enrollment token`).
         """)
 
     @OptionGroup var fleet: FleetDirectoryOption

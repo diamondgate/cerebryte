@@ -85,7 +85,8 @@ extension DevelopmentFleet {
     return (document, signed.contentHash)
   }
 
-  /// The built-in roles a worker node and the development submitter are bound to, written out in full.
+  /// The built-in roles a worker node, the coordinator and the development submitter are bound to, written out in
+  /// full.
   static let builtinRoles: [RosterRole] = {
     func grant(_ permission: String, _ scope: GrantScope = GrantScope()) -> Grant {
       Grant(permission: permission, scope: scope, condition: .none)
@@ -96,6 +97,7 @@ extension DevelopmentFleet {
         grants: [
           grant("node.jobs.run"), grant("node.heartbeat"), grant("node.results.report"), grant("roster.read"),
         ]),
+      RosterRole(name: "coordinator", builtin: true, grants: [grant("node.route"), grant("roster.read")]),
       RosterRole(
         name: "operator-submit", builtin: true,
         grants: [
