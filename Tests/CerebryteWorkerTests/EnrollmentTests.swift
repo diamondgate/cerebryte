@@ -3,6 +3,7 @@ import CerebryteJobs
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
+import Logging
 import Synchronization
 import Testing
 
@@ -240,9 +241,7 @@ private struct Enrolling {
     // The token and the words are never logged.
     let logged = enrolling.log.all.map { "\($0.message) \($0.metadata)" }.joined()
     #expect(!logged.contains(enrolling.bundle.line))
-    for word in pending.fingerprint.words {
-      #expect(!logged.contains(" \(word) ") && !logged.contains("\"\(word)\""))
-    }
+    #expect(enrolling.log.logged(anyOf: pending.fingerprint.words).isEmpty)
     #expect(enrolling.alerts.all.isEmpty)
     // The enrolled worker loads as any other.
     #expect(
@@ -745,4 +744,23 @@ private func isEnded(_ outcome: HandoffOutcome) -> Bool {
 private func isNotTakenUp(_ outcome: HandoffOutcome) -> Bool {
   if case .notTakenUp = outcome { return true }
   return false
+}
+
+/// The check that no word is logged looks at messages and metadata values, never at metadata keys: a word that is
+/// also a key (`source` is a word) is no leak, and a word in a value, alone or among others, is.
+@Test(.timeLimit(.minutes(1))) func theWordCheckSeesValuesAndNotKeys() {
+  typealias Entry = (level: Logger.Level, message: String, metadata: Logger.Metadata)
+  let words = ["source", "abandon", "ability"]
+  let keyOnly: [Entry] = [(.info, "roster_adopted", ["source": "enrollment", "roster_version": "2"])]
+  #expect(CapturedLog.found(words, in: keyOnly).isEmpty)
+  let leaks: [([Entry], Set<String>)] = [
+    ([(.info, "x", ["reason": "source"])], ["source"]),
+    ([(.info, "x", ["reason": "typed abandon, then ability"])], ["abandon", "ability"]),
+    ([(.info, "x", ["outer": .dictionary(["inner": .array(["abandon"])])])], ["abandon"]),
+    ([(.info, "abandon", [:])], ["abandon"]),
+  ]
+  for (entries, expected) in leaks {
+    #expect(CapturedLog.found(words, in: entries) == expected)
+  }
+  #expect(CapturedLog.found(words, in: [(.info, "x", ["reason": "abandoned_ability"])]).isEmpty)
 }
