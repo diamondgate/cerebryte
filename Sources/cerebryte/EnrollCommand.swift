@@ -17,7 +17,7 @@ struct Enroll: Command {
       or once the enrollment ends. The bundle holds a single-use token: give a file holding it, or - to read it \
       from standard input, never the bundle itself, since a value on the command line is visible in other users' \
       process listings. Run again without --bundle to resume an enrollment that was stopped. The state directory \
-      is created, mode 0700, if it is missing.
+      is created, mode 0700, if it is missing, once the bundle parses.
       """)
 
   @OptionGroup var global: GlobalOptions
@@ -60,21 +60,17 @@ struct Enroll: Command {
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     let directory = try StateDirectory.path(option: global.stateDirectory, in: environment)
     let address = try Invocation.address(global)
+    let files = EnrollmentFiles(stateDirectory: directory)
+    // Nothing is created until the bundle parses, or an enrollment is under way to resume.
+    let line = try parsedBundle(in: environment)
+    if line == nil { try await Self.requireUnderWay(in: directory, files: files) }
     do {
       try OwnerOnlyPath.ensureDirectory(directory)
     } catch {
       throw .local("state_directory_unusable: \(directory): \(error)")
     }
     let database = try Invocation.openDatabase(in: directory, at: wholeSeconds(environment.wallClock.now()))
-    let files = EnrollmentFiles(stateDirectory: directory)
-    if let bundle {
-      try handOff(try Self.bundleLine(bundle, in: environment), in: directory)
-    } else if case .ended = await Self.progress(of: files) {
-      guard (try? FleetTrustFile.load(from: directory)) == nil else {
-        throw .local("already_enrolled: \(directory) is enrolled")
-      }
-      throw .usage("no enrollment is under way in \(directory): give --bundle")
-    }
+    if let line { try handOff(line, in: directory) }
     let ending = EnrollmentEnding()
     let terminal = TerminalLogHandler(terminal: environment.terminal, logLevel: logger.logLevel)
     let enrolling = Logger(label: "cerebryte") { _ in MultiplexLogHandler([terminal, ending.handler]) }
@@ -105,12 +101,36 @@ struct Enroll: Command {
     try enrolled(directory: directory, database: database, in: environment, logger: logger)
   }
 
-  private func handOff(_ line: String, in directory: String) throws(Failure) {
+  /// The bundle's line, once it parses; nil without --bundle.
+  private func parsedBundle(in environment: Environment) throws(Failure) -> String? {
+    guard let bundle else { return nil }
+    let line = try Self.bundleLine(bundle, in: environment)
     do {
       _ = try EnrollmentBundle(parsing: line)
     } catch {
       throw .usage("the bundle is refused: \(error.rawValue)")
     }
+    return line
+  }
+
+  /// Refuses a run without --bundle unless `directory` holds an enrollment under way, creating nothing.
+  private static func requireUnderWay(in directory: String, files: EnrollmentFiles) async throws(Failure) {
+    let none = Failure.usage("no enrollment is under way in \(directory): give --bundle")
+    do {
+      try OwnerOnlyPath.checkDirectory(directory)
+    } catch .io(_, let code) where code == ENOENT {
+      throw none
+    } catch {
+      throw .local("state_directory_unusable: \(directory): \(error)")
+    }
+    guard case .ended = await progress(of: files) else { return }
+    guard (try? FleetTrustFile.load(from: directory)) == nil else {
+      throw .local("already_enrolled: \(directory) is enrolled")
+    }
+    throw none
+  }
+
+  private func handOff(_ line: String, in directory: String) throws(Failure) {
     do {
       try ClientEnrollment.handOff(
         bundle: line, id: id ?? "", keyStorage: softwareKey ? .software : .hardware,

@@ -231,6 +231,7 @@ func theBundleComesFromStandardInputOrAnOwnerOnlyFile() async throws {
   let shared = await enrolling.run(["enroll", "--bundle", file, "--id", Enrolling.id, "--software-key"])
   #expect(shared.status == 2)
   #expect(shared.error.hasPrefix("cerebryte: the bundle file \(file) is not an owner-only file"))
+  #expect(!FileManager.default.fileExists(atPath: enrolling.state))
 
   #expect(chmod(file, 0o600) == 0)
   async let approved = enrolling.approveWhenReceived()
@@ -238,6 +239,7 @@ func theBundleComesFromStandardInputOrAnOwnerOnlyFile() async throws {
   _ = try await approved
   #expect(ran.status == 0)
   #expect(ran.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
+  #expect(try enrolling.parent.mode(of: enrolling.state) == 0o700)
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -251,10 +253,11 @@ func anEnrollmentNeedsABundleAndTheIDItGrants() async throws {
     ["enroll", "--bundle", "-", "--id", Enrolling.id], input: ["not a bundle"])
   #expect(garbage.status == 2)
   #expect(garbage.error.hasPrefix("cerebryte: the bundle is refused: "))
-  #expect(try enrolling.parent.mode(of: enrolling.state) == 0o700)
   let nothing = await enrolling.run(["enroll"])
   #expect(nothing.status == 2)
   #expect(nothing.error.hasPrefix("cerebryte: no enrollment is under way in "))
+  // Nothing is created for a bundle that does not parse, or with no enrollment to resume.
+  #expect(!FileManager.default.fileExists(atPath: enrolling.state))
 }
 
 extension [String] {
