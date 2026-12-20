@@ -85,6 +85,16 @@ public struct Frame: Sendable {
     self.ciphertext = ciphertext
   }
 
+  /// The session a frame's header names, read without opening the frame; nil when the header does not parse. A
+  /// responder finds the session a frame is for by it, and that session checks the whole frame as usual.
+  public static func sessionID(of data: Data) -> SessionID? {
+    var reader = ByteReader(data)
+    guard reader.read(UInt16.self) == FrameHeader.version,
+      reader.read(UInt8.self).flatMap(FrameType.init(rawValue:)) != nil
+    else { return nil }
+    return reader.read(count: SessionID.count).flatMap(SessionID.init(bytes:))
+  }
+
   /// A padded plaintext of at least one bucket and at most the maximum, and the tag.
   private static func isCiphertextCount(_ count: Int) -> Bool {
     let plaintext = count - SealedBox.tagCount

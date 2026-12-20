@@ -1,0 +1,444 @@
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteSession
+import Foundation
+import Logging
+import Synchronization
+
+/// Why the coordinator ended a session: the `reason` of `session_closed` (docs/operations.md, "Sessions").
+enum SessionCloseReason: String, Sendable, CaseIterable {
+  case peerClosed = "peer_closed"
+  case idle
+  case maximumAge = "max_age"
+  case pendingExpired = "pending_expired"
+  case rosterEntryChanged = "roster_entry_changed"
+  case epochChanged = "epoch_changed"
+  case frameRejected = "frame_rejected"
+  case frameLimit = "frame_limit"
+  /// The cryptographic library failed while sealing.
+  case sealingFailed = "sealing_failed"
+  case evicted
+  case shutdown
+
+  init(_ end: SessionEnd) {
+    switch end {
+    case .peerClosed: self = .peerClosed
+    case .frameRejected: self = .frameRejected
+    case .frameLimit: self = .frameLimit
+    case .closed: self = .sealingFailed
+    }
+  }
+}
+
+/// Why the store refused a hello or a frame.
+enum SessionRefusal: Error, Equatable {
+  /// The coordinator holds no roster yet.
+  case rosterUnavailable
+  /// As many sessions are held as the settings allow, or as many pending.
+  case capacity
+  /// The hello or the finish was refused.
+  case handshake(SessionRejection)
+  /// The frame names a session the coordinator does not hold.
+  case unknown
+  /// The frame was refused, and its session ended.
+  case frame(FrameRejection)
+}
+
+/// What a frame came to.
+enum FrameOutcome {
+  /// The finish opened its session.
+  case opened
+  /// The peer's close ended its session.
+  case closed
+  /// A request, to answer through ``SessionStore/respond(_:to:fallback:)``.
+  case request(SessionRequest, SessionExchange)
+  /// The session ended as the frame arrived: the close to answer with.
+  case ending(Data)
+}
+
+/// One request in flight in an open session.
+struct SessionExchange: Sendable {
+  let sessionID: SessionID
+  /// The roster id of the session's peer: who the request is from.
+  let peer: String
+  fileprivate let session: ResponderSession
+}
+
+/// The coordinator's pending and open sessions, held in memory only, so a restart ends them all
+/// (docs/spec/session.md, "Ending"). It refuses a hello beyond its limits, ends a session that was idle too long, is
+/// too old, or whose peer's roster entry or the roster's epoch changed since its hello, and logs each session it
+/// opens, refuses and ends. It never logs a key, a frame's plaintext or a fingerprint word.
+final class SessionStore: Sendable {
+  let settings: SessionSettings
+  private let clock: any WallClock
+  /// The roster requests are checked against now.
+  private let roster: @Sendable () -> RosterHolder.Trust?
+  /// Where hellos are recorded against replay: the queue's, which survives a restart.
+  private let replayStore: any ReplayStore
+  private let logger: Logger
+  private let state = Mutex(State())
+
+  init(
+    settings: SessionSettings, clock: any WallClock, roster: @escaping @Sendable () -> RosterHolder.Trust?,
+    replayStore: any ReplayStore, logger: Logger
+  ) {
+    self.settings = settings
+    self.clock = clock
+    self.roster = roster
+    self.replayStore = replayStore
+    self.logger = logger
+  }
+
+  /// The initiator as the roster listed it when its hello was checked.
+  private struct Peer {
+    let id: String
+    let entry: RosterIdentity?
+    let epoch: UInt64
+    let rosterVersion: UInt64
+  }
+
+  private struct Pending {
+    let pending: PendingSession
+    let peer: Peer
+    let acceptedAt: Int64
+    let started: ContinuousClock.Instant
+  }
+
+  private struct Open {
+    let session: ResponderSession
+    let peer: Peer
+    let openedAt: Int64
+    var lastFrameAt: Int64
+    var framesIn = 0
+    var framesOut = 0
+  }
+
+  private struct State {
+    var pending: [SessionID: Pending] = [:]
+    var open: [SessionID: Open] = [:]
+
+    func held(by peer: String) -> [(id: SessionID, lastFrameAt: Int64)] {
+      pending.filter { $0.value.peer.id == peer }.map { ($0.key, $0.value.acceptedAt) }
+        + open.filter { $0.value.peer.id == peer }.map { ($0.key, $0.value.lastFrameAt) }
+    }
+  }
+
+  /// A session ended, for its `session_closed` line.
+  private struct Ended {
+    let id: SessionID
+    let peer: String
+    let reason: SessionCloseReason
+    let framesIn: Int
+    let framesOut: Int
+    let since: Int64
+
+    init(_ id: SessionID, _ pending: Pending, _ reason: SessionCloseReason) {
+      self.id = id
+      peer = pending.peer.id
+      self.reason = reason
+      framesIn = 0
+      framesOut = 0
+      since = pending.acceptedAt
+    }
+
+    init(_ id: SessionID, _ open: Open, _ reason: SessionCloseReason, closeSent: Bool = false) {
+      self.id = id
+      peer = open.peer.id
+      self.reason = reason
+      framesIn = open.framesIn
+      framesOut = open.framesOut + (closeSent ? 1 : 0)
+      since = open.openedAt
+    }
+  }
+
+  private var now: Int64 { wholeSeconds(clock.now()) }
+
+  // MARK: Handshake
+
+  /// Checks `hello` as `identity` under the current roster and holds the session pending, answering the accept. At
+  /// the hello's signer's own limit, its longest-idle session is ended to make room.
+  func open(_ hello: Data, as identity: SessionIdentity) throws(SessionRefusal) -> Data {
+    let started = ContinuousClock.now
+    guard let trust = roster() else {
+      refused("roster_unavailable")
+      throw .rosterUnavailable
+    }
+    let pending: PendingSession
+    do {
+      pending = try SessionResponder(
+        identity: identity, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: clock,
+        replayStore: replayStore
+      ).accept(hello)
+    } catch {
+      refused(error.reason)
+      throw .handshake(error)
+    }
+    let document = trust.roster.document
+    let peer = Peer(
+      id: pending.initiator, entry: document.identities.first { $0.id == pending.initiator },
+      epoch: document.epoch, rosterVersion: trust.roster.rosterVersion)
+    let now = self.now
+    let (held, ended) = state.withLock { state -> (Bool, [Ended]) in
+      var ended = sweep(&state, at: now, under: trust)
+      ended += evict(from: &state, toHoldOneMoreOf: peer.id)
+      guard state.pending.count < Int(settings.pending),
+        state.pending.count + state.open.count < Int(settings.total)
+      else { return (false, ended) }
+      state.pending[pending.sessionID] = Pending(
+        pending: pending, peer: peer, acceptedAt: now, started: started)
+      return (true, ended)
+    }
+    log(ended)
+    guard held else {
+      refused("capacity", peer: peer.id)
+      throw .capacity
+    }
+    return pending.accept
+  }
+
+  /// Ends the longest-idle sessions of `peer` until it holds fewer than its limit.
+  private func evict(from state: inout State, toHoldOneMoreOf peer: String) -> [Ended] {
+    var held = state.held(by: peer)
+    var ended: [Ended] = []
+    while held.count >= Int(settings.perIdentity) {
+      // Oldest last frame first; the session id settles a tie, so the choice never depends on dictionary order.
+      held.sort { ($0.lastFrameAt, $0.id.description) < ($1.lastFrameAt, $1.id.description) }
+      let id = held.removeFirst().id
+      if let pending = state.pending.removeValue(forKey: id) { ended.append(Ended(id, pending, .evicted)) }
+      if let open = state.open.removeValue(forKey: id) { ended.append(Ended(id, open, .evicted)) }
+    }
+    return ended
+  }
+
+  // MARK: Frames
+
+  /// Takes one frame: the finish of a pending session, or a frame of an open one. A session that has to end as the
+  /// frame arrives is ended first, and answered with a close when it is open.
+  func receive(_ frame: Data) throws(SessionRefusal) -> FrameOutcome {
+    guard let id = Frame.sessionID(of: frame) else { throw .frame(.malformed) }
+    let now = self.now
+    let trust = roster()
+    enum Found {
+      case none
+      case pending(Pending)
+      case open(Open, ending: SessionCloseReason?)
+    }
+    let (found, ended) = state.withLock { state -> (Found, [Ended]) in
+      if let pending = state.pending[id] {
+        if let reason = closure(of: pending, at: now, under: trust) {
+          state.pending[id] = nil
+          return (.none, [Ended(id, pending, reason)])
+        }
+        return (.pending(pending), [])
+      }
+      guard var open = state.open[id] else { return (.none, []) }
+      if let reason = closure(of: open, at: now, under: trust) {
+        state.open[id] = nil
+        return (.open(open, ending: reason), [])
+      }
+      open.lastFrameAt = now
+      open.framesIn += 1
+      state.open[id] = open
+      return (.open(open, ending: nil), [])
+    }
+    log(ended)
+    switch found {
+    case .none:
+      throw .unknown
+    case .pending(let pending):
+      return try finish(id, pending, with: frame, at: now)
+    case .open(let open, let reason?):
+      let close = open.session.close()
+      log([Ended(id, open, reason, closeSent: close != nil)])
+      guard let close else { throw .unknown }
+      return .ending(close)
+    case .open(let open, nil):
+      return try take(frame, for: id, in: open)
+    }
+  }
+
+  private func finish(
+    _ id: SessionID, _ pending: Pending, with frame: Data, at now: Int64
+  ) throws(SessionRefusal) -> FrameOutcome {
+    let session: ResponderSession
+    do {
+      session = try pending.pending.finish(frame)
+    } catch {
+      state.withLock { _ = $0.pending.removeValue(forKey: id) }
+      refused(error.reason, peer: pending.peer.id)
+      throw .handshake(error)
+    }
+    state.withLock { state in
+      state.pending[id] = nil
+      state.open[id] = Open(
+        session: session, peer: pending.peer, openedAt: now, lastFrameAt: now, framesIn: 1)
+    }
+    let elapsed = ContinuousClock.now - pending.started
+    logger.info(
+      "session_opened",
+      metadata: [
+        "session_id": "\(id)", "peer": "\(pending.peer.id)",
+        "kind": "\(pending.peer.entry?.kind.rawValue ?? "unknown")",
+        "roster_version": "\(pending.peer.rosterVersion)", "handshake_ms": "\(milliseconds(elapsed))",
+      ])
+    return .opened
+  }
+
+  private func take(_ frame: Data, for id: SessionID, in open: Open) throws(SessionRefusal) -> FrameOutcome {
+    do {
+      switch try open.session.open(frame) {
+      case .closed:
+        end(id, open, .peerClosed)
+        return .closed
+      case .request(let request):
+        return .request(request, SessionExchange(sessionID: id, peer: open.peer.id, session: open.session))
+      }
+    } catch {
+      switch error {
+      case .rejected(let rejection):
+        end(id, open, .frameRejected)
+        throw .frame(rejection)
+      case .ended(let reason):
+        end(id, open, SessionCloseReason(reason))
+      case .outOfTurn, .messageTooLarge, .invalidMessage:
+        // Only sealing refuses these; opening a frame does not.
+        end(id, open, .frameRejected)
+      }
+      throw .unknown
+    }
+  }
+
+  /// Seals `response` to the request in flight; `fallback` instead when `response` does not fit a frame or breaks
+  /// the message rules.
+  func respond(
+    _ response: SessionResponse, to exchange: SessionExchange, fallback: SessionResponse
+  ) throws(SessionRefusal) -> Data {
+    let frame: Data
+    do {
+      frame = try Self.seal(response, or: fallback, in: exchange.session)
+    } catch {
+      let ended = state.withLock { state -> Ended? in
+        state.open.removeValue(forKey: exchange.sessionID).map {
+          Ended(exchange.sessionID, $0, Self.reason(error))
+        }
+      }
+      log(ended.map { [$0] } ?? [])
+      throw .unknown
+    }
+    let now = self.now
+    state.withLock { state in
+      state.open[exchange.sessionID]?.lastFrameAt = now
+      state.open[exchange.sessionID]?.framesOut += 1
+    }
+    return frame
+  }
+
+  private static func seal(
+    _ response: SessionResponse, or fallback: SessionResponse, in session: ResponderSession
+  ) throws(SessionFrameError) -> Data {
+    do throws(SessionFrameError) {
+      return try session.seal(response)
+    } catch .messageTooLarge, .invalidMessage {
+      return try session.seal(fallback)
+    }
+  }
+
+  /// Why a session that refused to seal has ended.
+  private static func reason(_ error: SessionFrameError) -> SessionCloseReason {
+    guard case .ended(let end) = error else { return .frameRejected }
+    return SessionCloseReason(end)
+  }
+
+  private func end(_ id: SessionID, _ open: Open, _ reason: SessionCloseReason) {
+    let held = state.withLock { state -> Open? in state.open.removeValue(forKey: id) }
+    log([Ended(id, held ?? open, reason)])
+  }
+
+  // MARK: Closure
+
+  /// Ends every session that has to end now: a pending one past its wait, an open one idle too long or too old, and
+  /// either whose peer's roster entry or the roster's epoch changed since its hello. Run on an interval and after
+  /// each roster adoption, so the sessions held are only those that may go on.
+  func sweep() {
+    let now = self.now
+    let trust = roster()
+    log(state.withLock { sweep(&$0, at: now, under: trust) })
+  }
+
+  /// Ends every session, as the coordinator stops.
+  func closeAll(_ reason: SessionCloseReason) {
+    let ended = state.withLock { state -> [Ended] in
+      let ended =
+        state.pending.map { Ended($0.key, $0.value, reason) }
+        + state.open.map { Ended($0.key, $0.value, reason) }
+      state = State()
+      return ended
+    }
+    log(ended)
+  }
+
+  private func sweep(_ state: inout State, at now: Int64, under trust: RosterHolder.Trust?) -> [Ended] {
+    var ended: [Ended] = []
+    for (id, pending) in state.pending {
+      guard let reason = closure(of: pending, at: now, under: trust) else { continue }
+      state.pending[id] = nil
+      ended.append(Ended(id, pending, reason))
+    }
+    for (id, open) in state.open {
+      guard let reason = closure(of: open, at: now, under: trust) else { continue }
+      state.open[id] = nil
+      ended.append(Ended(id, open, reason))
+    }
+    return ended
+  }
+
+  private func closure(of pending: Pending, at now: Int64, under trust: RosterHolder.Trust?)
+    -> SessionCloseReason?
+  {
+    if now - pending.acceptedAt > settings.pendingSeconds { return .pendingExpired }
+    return closure(of: pending.peer, under: trust)
+  }
+
+  private func closure(of open: Open, at now: Int64, under trust: RosterHolder.Trust?) -> SessionCloseReason?
+  {
+    if now - open.lastFrameAt > settings.idleSeconds { return .idle }
+    if now - open.openedAt > settings.maximumAgeSeconds { return .maximumAge }
+    return closure(of: open.peer, under: trust)
+  }
+
+  /// Any change to the peer's entry ends its session, as does a new epoch; the grants of each request it carries are
+  /// still evaluated under the current roster.
+  private func closure(of peer: Peer, under trust: RosterHolder.Trust?) -> SessionCloseReason? {
+    let document = trust?.roster.document
+    guard document?.identities.first(where: { $0.id == peer.id }) == peer.entry else {
+      return .rosterEntryChanged
+    }
+    guard document?.epoch == peer.epoch else { return .epochChanged }
+    return nil
+  }
+
+  // MARK: Log
+
+  private func refused(_ reason: String, peer: String? = nil) {
+    var metadata: Logger.Metadata = ["reason": "\(reason)"]
+    if let peer { metadata["peer"] = "\(peer)" }
+    logger.notice("session_refused", metadata: metadata)
+  }
+
+  private func log(_ ended: [Ended]) {
+    let now = self.now
+    for session in ended {
+      logger.info(
+        "session_closed",
+        metadata: [
+          "session_id": "\(session.id)", "peer": "\(session.peer)", "reason": "\(session.reason.rawValue)",
+          "frames_in": "\(session.framesIn)", "frames_out": "\(session.framesOut)",
+          "age_seconds": "\(now - session.since)",
+        ])
+    }
+  }
+}
+
+private func milliseconds(_ duration: Duration) -> Int64 {
+  duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000
+}

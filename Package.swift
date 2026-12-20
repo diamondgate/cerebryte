@@ -50,7 +50,7 @@ var targets: [Target] = [
     name: "CerebryteCoordinator",
     dependencies: [
       "CerebryteCore", "CerebryteEnrollment", "CerebryteProtocol", "CerebryteAPI", "CerebryteQueue",
-      "CerebryteStorage",
+      "CerebryteSession", "CerebryteStorage",
       .product(name: "Hummingbird", package: "hummingbird"),
       .product(name: "OpenAPIHummingbird", package: "swift-openapi-hummingbird"),
       .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
@@ -123,7 +123,7 @@ var targets: [Target] = [
     dependencies: [
       "CerebryteCoordinator", "CerebryteAPI", "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs",
       "CerebryteProtocol",
-      "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
+      "CerebryteQueue", "CerebryteSession", "CerebryteStorage", "CerebryteTestSupport",
       .product(name: "HummingbirdTesting", package: "hummingbird"),
       .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
       .product(name: "Yams", package: "Yams"),
