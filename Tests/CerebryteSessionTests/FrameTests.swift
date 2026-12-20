@@ -357,3 +357,8 @@ private func sealRaw(
   #expect(SessionRequest(parsing: try #require(request.encoded)) == request)
   #expect(SessionResponse(parsing: try #require(response.encoded)) == response)
 }
+
+/// A transport reads this many bytes to learn a frame's session.
+@Test(.timeLimit(.minutes(1))) func aFramesHeaderLengthIsPublished() {
+  #expect(Frame.headerCount == FrameHeader.count)
+}

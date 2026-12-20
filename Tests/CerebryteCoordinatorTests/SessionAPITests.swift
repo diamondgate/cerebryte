@@ -1,4 +1,3 @@
-import CerebryteCoordinator
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteSession
@@ -7,7 +6,10 @@ import Foundation
 import Hummingbird
 import HummingbirdTesting
 import Logging
+import OpenAPIRuntime
 import Testing
+
+@testable import CerebryteCoordinator
 
 // Sessions served by the coordinator (docs/spec/session.md, "Use"; docs/spec/job-queue.md): the handshake and the
 // frames over the API, each request a frame carries answered by its own operation for the session's peer.
@@ -392,4 +394,40 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
         == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
     }
   }
+}
+
+/// A frame of no session held is refused once its header has arrived, without the rest of it being read.
+@Test(.timeLimit(.minutes(1))) func aFrameOfNoSessionHeldIsRefusedFromItsHeader() async throws {
+  let scene = try await ServedScene()
+  let elsewhere = try SessionScene()
+  let roster = elsewhere.roster
+  let otherStore = SessionStore(
+    settings: SessionSettings(), clock: elsewhere.clock, roster: { roster.current },
+    replayStore: InMemoryReplayStore(), logger: Logger(label: "test"))
+  let handshake = try elsewhere.initiator()
+  let (session, finish) = try handshake.accept(try otherStore.open(handshake.hello, as: elsewhere.identity))
+  _ = try otherStore.receive(finish)
+  let frame = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
+  // The header, then a failure: a handler that read on would answer body_unreadable.
+  let (stream, continuation) = AsyncThrowingStream<ArraySlice<UInt8>, any Error>.makeStream()
+  continuation.yield(ArraySlice(frame.prefix(Frame.headerCount)))
+  continuation.finish(throwing: CancellationError())
+  let key = scene.fleet.key(SessionScene.coordinatorID)
+  let queue = scene.coordinator.queue
+  let sessions = SessionService(
+    store: SessionStore(
+      settings: SessionSettings(), clock: scene.fleet.clock, roster: { queue.heldRoster },
+      replayStore: queue.replayStore, logger: Logger(label: "test")),
+    responder: ResponderIdentity(queue: queue, loadKey: { _ in key }), handlers: RecordedHandlers(),
+    logger: Logger(label: "test"))
+  let api = CoordinatorAPI(queue: queue, sessions: sessions, logger: Logger(label: "test"))
+  let output = try await api.exchangeSessionFrame(
+    .init(
+      body: .application_vnd_period_cerebryte_period_session_hyphen_frame(
+        HTTPBody(stream, length: .unknown, iterationBehavior: .single))))
+  guard case .default(let status, let problem) = output, case .json(let body) = problem.body else {
+    throw SessionSceneError.unexpected("\(output)")
+  }
+  #expect(status == 401)
+  #expect(body.reason == "session_unknown")
 }

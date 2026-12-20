@@ -1,6 +1,7 @@
 import CerebryteAPI
 import CerebryteProtocol
 import CerebryteSession
+import Foundation
 import OpenAPIRuntime
 
 extension CoordinatorAPI {
@@ -37,9 +38,35 @@ extension CoordinatorAPI {
       guard case .application_vnd_period_cerebryte_period_session_hyphen_frame(let stream) = input.body else {
         throw .unsupportedMediaType
       }
-      let frame = try await collect(stream, upTo: Frame.maximumCount)
+      _ = try await sessions.answeringIdentity()
+      let frame = try await collectFrame(stream) { header throws(APIProblem) in try sessions.screen(header) }
       guard let answer = try await sessions.exchange(frame) else { return .noContent(.init()) }
       return .ok(.init(body: .application_vnd_period_cerebryte_period_session_hyphen_frame(HTTPBody(answer))))
     }
   }
+}
+
+/// A frame's bytes, refused once they exceed the largest frame. `screen` sees the header as soon as it has arrived,
+/// and before anything more is read; a short frame is screened at its end.
+private func collectFrame(
+  _ stream: HTTPBody, screen: (Data) throws(APIProblem) -> Void
+) async throws(APIProblem) -> Data {
+  var bytes = Data()
+  var screened = false
+  do {
+    for try await chunk in stream {
+      guard bytes.count + chunk.count <= Frame.maximumCount else { throw APIProblem.bodyTooLarge }
+      bytes.append(contentsOf: chunk)
+      if !screened, bytes.count >= Frame.headerCount {
+        try screen(bytes)
+        screened = true
+      }
+    }
+  } catch let problem as APIProblem {
+    throw problem
+  } catch {
+    throw .bodyUnreadable
+  }
+  if !screened { try screen(bytes) }
+  return bytes
 }

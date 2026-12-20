@@ -266,10 +266,7 @@ final class SessionStore: Sendable {
   /// Takes one frame: the finish of a pending session, or a frame of an open one. A session that has to end as the
   /// frame arrives is ended first, and answered with a close when it is open.
   func receive(_ frame: Data) throws(SessionRefusal) -> FrameOutcome {
-    guard let id = Frame.sessionID(of: frame) else {
-      watch.withLock { $0.counters.envelopeRejects[FrameRejection.malformed.rawValue, default: 0] += 1 }
-      throw .frame(.malformed)
-    }
+    let id = try sessionID(of: frame)
     let now = self.now
     let trust = roster()
     enum Found {
@@ -298,6 +295,7 @@ final class SessionStore: Sendable {
     log(ended)
     switch found {
     case .none:
+      countUnknown()
       throw .unknown
     case .pending(let pending):
       return try finish(id, pending, with: frame, at: now)
@@ -309,6 +307,29 @@ final class SessionStore: Sendable {
     case .open(let open, nil):
       return try take(frame, for: id, in: open)
     }
+  }
+
+  /// Refuses a frame, from its header alone, unless it names a session held: what a transport asks before reading the
+  /// rest, so a frame of no session costs only its header.
+  func screen(_ header: Data) throws(SessionRefusal) {
+    let id = try sessionID(of: header)
+    guard state.withLock({ $0.pending[id] != nil || $0.open[id] != nil }) else {
+      countUnknown()
+      throw .unknown
+    }
+  }
+
+  private func sessionID(of frame: Data) throws(SessionRefusal) -> SessionID {
+    guard let id = Frame.sessionID(of: frame) else {
+      watch.withLock { $0.counters.envelopeRejects[FrameRejection.malformed.rawValue, default: 0] += 1 }
+      throw .frame(.malformed)
+    }
+    return id
+  }
+
+  /// A frame of no session held: `envelope_rejects_total{reason="session_unknown"}`.
+  private func countUnknown() {
+    watch.withLock { $0.counters.envelopeRejects[APIProblem.sessionUnknown.reason, default: 0] += 1 }
   }
 
   private func finish(
@@ -331,7 +352,10 @@ final class SessionStore: Sendable {
         session: session, peer: pending.peer, openedAt: now, lastFrameAt: now, framesIn: 1)
       return true
     }
-    guard opened else { throw .unknown }
+    guard opened else {
+      countUnknown()
+      throw .unknown
+    }
     let elapsed = ContinuousClock.now - pending.started
     watch.withLock { watch in
       watch.counters.handshakes["opened", default: 0] += 1

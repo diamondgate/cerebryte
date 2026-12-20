@@ -665,3 +665,18 @@ private final class ForgetfulReplayStore: ReplayStore {
     }
   }
 }
+
+/// A frame of no session held is counted, whether only its header was screened or the whole frame taken.
+@Test(.timeLimit(.minutes(1))) func framesOfNoSessionHeldAreCounted() throws {
+  let scene = try SessionScene()
+  let sessions = store(scene, log: CapturedLog())
+  let other = try openSession(store(scene, log: CapturedLog()), scene)
+  let frame = try other.seal(SessionRequest(method: "GET", path: "/jobs"))
+  #expect(throws: SessionRefusal.unknown) { try sessions.screen(Data(frame.prefix(Frame.headerCount))) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(frame) }
+  #expect(throws: SessionRefusal.frame(.malformed)) { try sessions.screen(Data([0, 1])) }
+  #expect(sessions.counters.envelopeRejects == ["session_unknown": 2, "malformed_frame": 1])
+  // A frame of a session held passes.
+  let held = try openSession(sessions, scene)
+  try sessions.screen(try held.seal(SessionRequest(method: "GET", path: "/jobs")))
+}

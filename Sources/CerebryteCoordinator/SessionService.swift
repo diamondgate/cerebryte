@@ -47,9 +47,17 @@ final class SessionService: Sendable {
     }
   }
 
+  /// Refuses a frame from its header unless it names a session held.
+  func screen(_ header: Data) throws(APIProblem) {
+    do {
+      try store.screen(header)
+    } catch {
+      throw APIProblem(error)
+    }
+  }
+
   /// Takes one frame and answers the frame to send back; nil when there is none, after a finish or a close.
   func exchange(_ frame: Data) async throws(APIProblem) -> Data? {
-    _ = try await answeringIdentity()
     let outcome: FrameOutcome
     do {
       outcome = try store.receive(frame)
