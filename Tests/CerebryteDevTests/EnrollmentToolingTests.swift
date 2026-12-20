@@ -443,3 +443,114 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
   }
   #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-5.json")))
 }
+
+/// `--kind` defaults to a node, bound to the worker role with its capacity caps; an operator device is bound to
+/// operator-submit and has no caps. Caps are refused on anything but a node, and only a node or an operator device
+/// is issued a token.
+@Test(.timeLimit(.minutes(1))) func aTokenIsForANodeUnlessTheKindSaysAnOperatorDevice() throws {
+  let node = try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "mac-10"]).grant()
+  #expect(node.kind == .node)
+  #expect(node.bindings == [RoleBinding(role: "worker", scope: nil, expires: nil)])
+  #expect(node.capacityCaps == CapacityCaps(memoryBytes: 64 * gib, cpuMillis: 16_000))
+
+  let device = try EnrollmentCommand.Token.parse([
+    "--dir", "/fleet", "--id", "laptop-5", "--kind", "operator-device", "--device-class", "laptop",
+  ]).grant()
+  #expect(device.kind == .operatorDevice)
+  #expect(device.deviceClass == "laptop")
+  #expect(device.bindings == [RoleBinding(role: "operator-submit", scope: nil, expires: nil)])
+  #expect(device.capacityCaps == nil)
+
+  let roles = try EnrollmentCommand.Token.parse([
+    "--dir", "/fleet", "--id", "laptop-5", "--kind", "operator-device", "--role", "client",
+  ]).grant()
+  #expect(roles.bindings == [RoleBinding(role: "client", scope: nil, expires: nil)])
+
+  for invalid in [
+    ["--kind", "operator-device", "--memory-cap-bytes", "1024"],
+    ["--kind", "operator-device", "--cpu-cap-millis", "1000"],
+    ["--kind", "agent"], ["--kind", "console"], ["--kind", "client-device"],
+    // A tier narrows nothing on a role none of whose permissions takes one.
+    ["--tier", "routine"], ["--role", "coordinator", "--tier", "routine"],
+  ] {
+    #expect(throws: (any Error).self) {
+      try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "laptop-5"] + invalid)
+    }
+  }
+}
+
+/// An operator device's token is issued by the development authority as any other, and recorded with its kind.
+@Test(.timeLimit(.minutes(1))) func anOperatorDevicesTokenIsIssued() throws {
+  let authority = try Authority()
+  let grant = try EnrollmentCommand.Token.parse([
+    "--dir", authority.fleetDirectory, "--id", "laptop-5", "--kind", "operator-device",
+  ]).grant()
+  _ = try DevelopmentFleet.issueToken(
+    fleetDirectory: authority.fleetDirectory, grant: grant, addressHint: "127.0.0.1:23732",
+    clock: authority.clock)
+  let issued = try #require(try authority.recordLines().last)
+  #expect(issued["event"] == "token_issued")
+  #expect(issued["id"] == "laptop-5")
+  #expect(issued["kind"] == "operator-device")
+}
+
+/// A role holding a permission only a node may hold is refused at token time for any other kind, as the roster would
+/// refuse it at approval.
+@Test(.timeLimit(.minutes(1))) func aTokenIsRefusedForABindingTheRosterWouldRefuse() throws {
+  for invalid in [
+    ["--kind", "operator-device", "--role", "worker"],
+    ["--kind", "operator-device", "--role", "coordinator"],
+  ] {
+    #expect(throws: (any Error).self) {
+      try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "laptop-5"] + invalid)
+    }
+  }
+  _ = try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "coordinator-1", "--role", "coordinator"])
+  _ = try EnrollmentCommand.Token.parse([
+    "--dir", "/fleet", "--id", "laptop-5", "--kind", "operator-device", "--tier", "routine",
+  ])
+}
+
+/// `--tier` holds every binding to the tiers named, so an operator device with a software key, confirmed remotely,
+/// is approvable under the ceiling when they are tiers whose ceremony is `auto`, such as the development fleet's
+/// `routine`; without it the same request is refused as `ceiling_exceeded`.
+@Test(.timeLimit(.minutes(1))) func aSoftwareKeyOperatorDeviceHeldToAnAutoTierIsApproved() throws {
+  for tiers in [["routine"], []] {
+    let fleet = try Authority()
+    let grant = try EnrollmentCommand.Token.parse(
+      ["--dir", fleet.fleetDirectory, "--id", "laptop-5", "--kind", "operator-device"]
+        + tiers.flatMap { ["--tier", $0] }
+    ).grant()
+    let scope = tiers.isEmpty ? nil : GrantScope(tiers: tiers)
+    #expect(grant.bindings == [RoleBinding(role: "operator-submit", scope: scope, expires: nil)])
+    let issued = try DevelopmentFleet.issueToken(
+      fleetDirectory: fleet.fleetDirectory, grant: grant, addressHint: "127.0.0.1:23732", clock: fleet.clock)
+    let authority = try AuthorityPrekey.check(
+      issued.prekey.object,
+      authorityKey: try DevelopmentFleet.loadKey(fleetDirectory: fleet.fleetDirectory).publicKey
+        .rawRepresentation,
+      bundle: issued.bundle, clock: fleet.clock)
+    let pending = try PendingEnrollment(
+      bundle: issued.bundle, authority: authority, kind: .operatorDevice, id: "laptop-5",
+      identityKey: EnrollmentKey(
+        signer: try SoftwareCompositeSigningKey(),
+        protection: KeyProtection(mldsa: .software, ecdsa: .software)),
+      replyKey: try PrekeyPrivateKey(), confirmation: .remote)
+    let received = try fleet.receive([pending.envelope.encoded])
+    #expect(received.pending.first?.ceilingApplies == true)
+    if tiers.isEmpty {
+      #expect(throws: DevelopmentFleetError.authorityRefused("ceiling_exceeded")) {
+        try fleet.approve(pending)
+      }
+    } else {
+      #expect(try fleet.approve(pending).rosterVersion == 2)
+    }
+  }
+}
+
+/// The token's help names each option once.
+@Test(.timeLimit(.minutes(1))) func theTokenHelpSaysWhatADeviceClassIs() {
+  let help = EnrollmentCommand.Token.helpMessage(columns: 200)
+  #expect(help.contains("The device's class."))
+  #expect(!help.contains("device's device class"))
+}

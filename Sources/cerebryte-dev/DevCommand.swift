@@ -338,3 +338,5 @@ struct JobCommand: ParsableCommand {
 extension RetrySafety: ExpressibleByArgument {}
 
 extension IdentityStatus: ExpressibleByArgument {}
+
+extension IdentityKind: ExpressibleByArgument {}

@@ -1,6 +1,6 @@
 # Sessions
 
-Status: the library is implemented in `CerebryteSession` (the handshake, the two contexts, frames and their messages, and both sides' state), with test vectors in [`spec/vectors/session.json`](../../spec/vectors/session.json). The coordinator answers handshakes and serves sessions over its API ([Over the API](#over-the-api)); no client opens one yet.
+Status: the library is implemented in `CerebryteSession` (the handshake, the two contexts, frames and their messages, and both sides' state), with test vectors in [`spec/vectors/session.json`](../../spec/vectors/session.json). The coordinator answers handshakes and serves sessions over its API ([Over the API](#over-the-api)). The client's side is built in the `CerebryteClient` library ([The client](#the-client)), and no command uses it yet.
 
 A session carries API requests and their responses between an initiator (a client, such as an operator's device) and a responder (the coordinator), encrypted end to end. A relay between them sees a session id, a counter and bucketed sizes. The session is opened by a signed three-message handshake and carried in two HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) contexts, one in each direction.
 
@@ -205,11 +205,11 @@ Session state lives in memory only. A responder that restarts has ended all its 
 
 ### Roster changes
 
-The parties also end a session when the roster moves under it. The library carries no roster past the handshake, so the responder and the client do this. The coordinator does; the client is not built yet.
+The parties also end a session when the roster moves under it. The library carries no roster past the handshake, so the responder and the client do this: the coordinator as below, the client as in [The client](#the-client).
 
 - On each frame, the responder compares the initiator's roster entry and the epoch with those it checked the hello under, and closes the session on any change: `roster_entry_changed` or `epoch_changed`. Each read inside the session still evaluates the initiator's grants against the current roster.
 - Each time the responder adopts a roster, it sweeps its open sessions in the same way, so a count of open sessions never includes one whose peer was suspended or revoked.
-- The client compares the responder's roster entry and the epoch in the same way.
+- The client compares the responder's roster entry and the epoch in the same way, and also closes the session when its roster no longer lists the responder as holding `node.route` now, as when a binding or the identity expired or its role was edited: `responder_not_routing`. Its closure therefore depends on the roster it holds, which it refreshes before a request once that roster is past the freshness bound.
 - At the limit of sessions per identity, the responder ends that identity's longest-idle session to make room, so a client that ended without a `close` does not lock its owner out.
 
 How quickly a revocation ends a session is therefore how quickly the roster reaches the parties.
@@ -252,6 +252,33 @@ Reads outside a session are answered `session_required` (401). The coordinator's
 ### The initiator's roster
 
 The initiator checks the accept under its own roster, so that roster must be current. The client holds it to the compiled bound that workers apply to work without secrets, measured the same way, by the age of its newest roster checkpoint ([permissions.md](../permissions.md#roster-staleness)): it refreshes its roster through the signed directory, and opens no session once it is past that bound.
+
+### The client
+
+The client keeps its state in its own state directory, under the rules of a worker's (owner-only, mode 0700): `client.sqlite` (database kind `client`, mode 0600, with a snapshot in `snapshots/` before migrations are applied to an existing database), holding the identity enrollment pinned, its roster chain from version 1, the newest checkpoint and the replay records of its rosters; `fleet-trust.json`; and its identity key file ([enrollment.md](enrollment.md#operator-devices)). It loads the chain at every start, verified again from the trust file, and does not start on one that fails. Nothing of a session is written.
+
+It opens a session when it first needs one:
+
+1. Its roster must be fresh, as [above](#the-initiators-roster). When it is not, the client asks the directory for the rosters after its newest and the newest checkpoint, each request signed by its own key under that roster, and adopts every roster and checkpoint that verifies, from an answer or from a refusal that carries them. Still past the bound, it opens no session (`client_roster_stale`, distinct from the handshake's and the coordinator's `roster_stale`).
+2. It asks the coordinator which responder answers sessions. The answer is a hint: the client sends a hello only to a responder its own roster lists as an active, unexpired node holding `node.route`, and asks the directory once for a newer roster when it does not. Otherwise it refuses the responder (`responder_not_routing`) without sending anything to it.
+3. It sends the hello and checks the accept under its roster. An accept signed under a newer roster than the client's, or a hello refused as `stale_epoch`, makes it catch up through the directory and shake hands once more. A finish answered `session_unknown`, as when the coordinator restarted between the accept and the finish, makes it shake hands once more too.
+
+A session it does not open is logged as `session_refused` (`reason`).
+
+It then carries one request at a time, in the order they were made, and logs `session_opened` (`session_id`, `responder`, `roster_version`, `epoch`, `clock_offset_seconds`) and `session_closed` (`session_id`, `responder`, `reason`). The client opens a new session once and sends the request again when the coordinator answers the request frame in one of these ways, and in no other:
+
+- it refuses it as `session_unknown`, as after it restarts;
+- it refuses it as `frame_rejected`, or for a reason of [Opening a frame](#opening-a-frame) (`malformed_frame`, `wrong_session`, `unexpected_frame_type`, `counter_out_of_order`, `frame_unseal_failed`, `invalid_padding`, `invalid_message`);
+- it answers with a `close` that opens (`peer_closed`);
+- it answers with a frame that does not open here (`frame_rejected`).
+
+A second failure is reported. Any other refusal ends the session and is reported without sending the request again. A session that ended here before the request was sealed, as at its frame limit, is replaced by a new one in the same way.
+
+A request answered with no frame, or with no answer, may have been carried out, so it is not sent again. Once a request frame has left the client, any failure without an authenticated response back, a failed second attempt included, is reported as `outcome_unknown` with the failure behind it: nothing outside the session, which a relay could forge, says whether the request ran. A failure before any request frame left keeps its own reason, such as `coordinator_unreachable`.
+
+Before each request the client first refreshes its roster through the directory if it is past the freshness bound; one still past it ends the session (`client_roster_stale`), since the client cannot tell whether the responder was revoked since. It then compares the responder's roster entry and the epoch with those it checked the accept under, and checks that its roster still lists the responder as holding `node.route` now. On any change it sends `close` and opens a new session (`roster_entry_changed`, `epoch_changed`, `responder_not_routing`). How soon a revocation ends the client's session is therefore how soon the client holds the roster that says so: at the latest, once the checkpoint it holds is past the freshness bound and the directory serves the newer roster. At exit it sends `close`.
+
+The generated API client travels inside the session unchanged: its transport carries each request's method, path with its query, content type and body as a [request message](#messages), and the response message back as the response. How the hint, the handshake and the frames reach the coordinator is the client's carrier; the library holds none.
 
 ## Test vectors
 
