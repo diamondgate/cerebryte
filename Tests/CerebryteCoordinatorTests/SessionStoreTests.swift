@@ -351,24 +351,32 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   var settings = SessionSettings()
   settings.perIdentity = 16
   settings.total = 16
-  settings.pending = 8
+  settings.pending = 16
   let sessions = store(scene, settings, log: log)
+  // The total limit alone: eight open and eight pending, with room for more pending.
   for _ in 0..<8 { _ = try openSession(sessions, scene) }
   for _ in 0..<8 { _ = try sessions.open(try scene.initiator(as: Fleet.agent).hello, as: scene.identity) }
   #expect(throws: SessionRefusal.capacity) {
     try sessions.open(try scene.initiator(as: Fleet.otherAgent).hello, as: scene.identity)
   }
-  // Once the pending ones lapse, there is room again, though not for more than eight pending.
+  #expect(log.lines("session_capacity_reached").map { $0["limit"]?.description } == ["sessions_total"])
+  // Once the pending ones lapse, there is room again.
   scene.clock.advance(by: 31)
-  for _ in 0..<8 {
-    _ = try sessions.open(try scene.initiator(as: Fleet.otherAgent).hello, as: scene.identity)
-  }
+  _ = try sessions.open(try scene.initiator(as: Fleet.otherAgent).hello, as: scene.identity)
+
+  // The pending limit alone, with room in the total.
+  let pendingLog = CapturedLog()
+  settings.total = 256
+  settings.pending = 8
+  let pendingOnly = store(scene, settings, log: pendingLog)
+  for _ in 0..<8 { _ = try pendingOnly.open(try scene.initiator().hello, as: scene.identity) }
   #expect(throws: SessionRefusal.capacity) {
-    try sessions.open(try scene.initiator(as: Fleet.phone).hello, as: scene.identity)
+    try pendingOnly.open(try scene.initiator(as: Fleet.phone).hello, as: scene.identity)
   }
-  let refused = log.lines("session_refused").map { $0["reason"]?.description }
-  #expect(refused == ["capacity", "capacity"])
-  #expect(log.lines("session_refused").last?["peer"]?.description == Fleet.phone)
+  #expect(
+    pendingLog.lines("session_capacity_reached").map { $0["limit"]?.description } == ["sessions_pending"])
+  #expect(log.lines("session_refused").map { $0["reason"]?.description } == ["capacity"])
+  #expect(pendingLog.lines("session_refused").last?["peer"]?.description == Fleet.phone)
 }
 
 /// A stop ends every session, each logged.
