@@ -169,7 +169,8 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 @Test(.timeLimit(.minutes(1))) func readsAnswerInsideASessionForItsPeerOnly() async throws {
   let scene = try await ServedScene()
   let fleet = scene.fleet
-  try await scene.application().test(.router) { client in
+  let log = CapturedLog()
+  try await scene.application(log: log).test(.router) { client in
     let mine = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self)
     let theirs = try await client.post("/jobs", try fleet.jobSpec(by: Fleet.agent)).json(JobBody.self)
     let laptop = try await client.openSession(try scene.initiator())
@@ -196,6 +197,24 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
     #expect(denied.reason == "permission_not_granted")
     let badLimit = try #require(try await client.read("/jobs?limit=0", in: laptop))
     #expect(badLimit.status == 400)
+
+    // Each read is logged with its session; each grant decision is counted.
+    let reads = log.lines("session_read")
+    #expect(
+      reads.map { [$0["operation"], $0["status"], $0["reason"]].map { $0?.description ?? "-" } } == [
+        ["listJobs", "200", "-"], ["listJobs", "200", "-"], ["getJob", "200", "-"],
+        ["getJob", "404", "not_found"], ["getSchedulingTuning", "200", "-"],
+        ["getSchedulingTuning", "403", "permission_not_granted"], ["listJobs", "400", "invalid_query"],
+      ])
+    #expect(reads.first?["session_id"]?.description == laptop.sessionID.description)
+    #expect(reads.first?["peer"]?.description == Fleet.laptop)
+    #expect(reads[1]["session_id"]?.description == agent.sessionID.description)
+    #expect(
+      scene.coordinator.queue.readDecisions == [
+        ReadDecisionLabels(permission: "jobs.status.read", result: "allowed", reason: ""): 3,
+        ReadDecisionLabels(permission: "policy.read", result: "allowed", reason: ""): 1,
+        ReadDecisionLabels(permission: "policy.read", result: "denied", reason: "permission_not_granted"): 1,
+      ])
   }
 }
 

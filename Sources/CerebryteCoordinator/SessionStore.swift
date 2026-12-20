@@ -77,6 +77,7 @@ final class SessionStore: Sendable {
   private let replayStore: any ReplayStore
   private let logger: Logger
   private let state = Mutex(State())
+  private let watch: Mutex<(counters: SessionCounters, alarms: SessionAlarms)>
 
   init(
     settings: SessionSettings, clock: any WallClock, roster: @escaping @Sendable () -> RosterHolder.Trust?,
@@ -87,7 +88,13 @@ final class SessionStore: Sendable {
     self.roster = roster
     self.replayStore = replayStore
     self.logger = logger
+    watch = Mutex((SessionCounters(), SessionAlarms(settings)))
   }
+
+  var counters: SessionCounters { watch.withLock { $0.counters } }
+
+  /// `sessions_active`: the sessions open now, pending ones not counted.
+  var activeCount: Int { state.withLock { $0.open.count } }
 
   /// The initiator as the roster listed it when its hello was checked.
   private struct Peer {
@@ -161,6 +168,7 @@ final class SessionStore: Sendable {
     let started = ContinuousClock.now
     guard let trust = roster() else {
       refused("roster_unavailable")
+      watch.withLock { $0.counters.handshakes["refused", default: 0] += 1 }
       throw .rosterUnavailable
     }
     let pending: PendingSession
@@ -170,7 +178,7 @@ final class SessionStore: Sendable {
         replayStore: replayStore
       ).accept(hello)
     } catch {
-      refused(error.reason)
+      rejected(error, peer: nil)
       throw .handshake(error)
     }
     let document = trust.roster.document
@@ -178,21 +186,23 @@ final class SessionStore: Sendable {
       id: pending.initiator, entry: document.identities.first { $0.id == pending.initiator },
       epoch: document.epoch, rosterVersion: trust.roster.rosterVersion)
     let now = self.now
-    let (held, ended) = state.withLock { state -> (Bool, [Ended]) in
+    let (full, ended) = state.withLock { state -> (SessionSettings.Setting?, [Ended]) in
       var ended = sweep(&state, at: now, under: trust)
       ended += evict(from: &state, toHoldOneMoreOf: peer.id)
-      guard state.pending.count < Int(settings.pending),
-        state.pending.count + state.open.count < Int(settings.total)
-      else { return (false, ended) }
+      guard state.pending.count < Int(settings.pending) else { return (SessionSettings.pendingLimit, ended) }
+      guard state.pending.count + state.open.count < Int(settings.total) else {
+        return (SessionSettings.totalLimit, ended)
+      }
       state.pending[pending.sessionID] = Pending(
         pending: pending, peer: peer, acceptedAt: now, started: started)
-      return (true, ended)
+      return (nil, ended)
     }
     log(ended)
-    guard held else {
-      refused("capacity", peer: peer.id)
+    if let full {
+      refusedForCapacity(full, peer: peer.id)
       throw .capacity
     }
+    watch.withLock { $0.alarms.held() }
     return pending.accept
   }
 
@@ -215,7 +225,10 @@ final class SessionStore: Sendable {
   /// Takes one frame: the finish of a pending session, or a frame of an open one. A session that has to end as the
   /// frame arrives is ended first, and answered with a close when it is open.
   func receive(_ frame: Data) throws(SessionRefusal) -> FrameOutcome {
-    guard let id = Frame.sessionID(of: frame) else { throw .frame(.malformed) }
+    guard let id = Frame.sessionID(of: frame) else {
+      watch.withLock { $0.counters.envelopeRejects[FrameRejection.malformed.rawValue, default: 0] += 1 }
+      throw .frame(.malformed)
+    }
     let now = self.now
     let trust = roster()
     enum Found {
@@ -265,7 +278,7 @@ final class SessionStore: Sendable {
       session = try pending.pending.finish(frame)
     } catch {
       state.withLock { _ = $0.pending.removeValue(forKey: id) }
-      refused(error.reason, peer: pending.peer.id)
+      rejected(error, peer: pending.peer.id)
       throw .handshake(error)
     }
     state.withLock { state in
@@ -274,6 +287,11 @@ final class SessionStore: Sendable {
         session: session, peer: pending.peer, openedAt: now, lastFrameAt: now, framesIn: 1)
     }
     let elapsed = ContinuousClock.now - pending.started
+    watch.withLock { watch in
+      watch.counters.handshakes["opened", default: 0] += 1
+      watch.counters.handshakesTimed += 1
+      watch.counters.handshakeTime += elapsed
+    }
     logger.info(
       "session_opened",
       metadata: [
@@ -297,6 +315,10 @@ final class SessionStore: Sendable {
       switch error {
       case .rejected(let rejection):
         end(id, open, .frameRejected)
+        watch.withLock { $0.counters.envelopeRejects[rejection.rawValue, default: 0] += 1 }
+        logger.warning(
+          "session_frame_rejected",
+          metadata: ["session_id": "\(id)", "peer": "\(open.peer.id)", "reason": "\(rejection.rawValue)"])
         throw .frame(rejection)
       case .ended(let reason):
         end(id, open, SessionCloseReason(reason))
@@ -418,6 +440,43 @@ final class SessionStore: Sendable {
   }
 
   // MARK: Log
+
+  /// A hello or a finish that failed its checks: refused, counted, and raised as its alerts say.
+  private func rejected(_ rejection: SessionRejection, peer: String?) {
+    refused(rejection.reason, peer: peer)
+    let now = self.now
+    let (refusalsRaised, suiteFloorRaised) = watch.withLock { watch -> (Bool, Int?) in
+      watch.counters.handshakes["refused", default: 0] += 1
+      watch.counters.envelopeRejects[rejection.reason, default: 0] += 1
+      if rejection == .object(.replayed) { watch.counters.replayRejects += 1 }
+      let suiteFloor = rejection == .object(.suiteBelowFloor) ? watch.alarms.suiteBelowFloor(at: now) : nil
+      return (watch.alarms.refusal(at: now), suiteFloor)
+    }
+    if refusalsRaised {
+      logger.warning(
+        "session_handshake_refusals",
+        metadata: [
+          "threshold": "\(settings.refusalAlertThreshold)",
+          "window_seconds": "\(settings.refusalAlertWindowSeconds)",
+        ])
+    }
+    if let suppressed = suiteFloorRaised {
+      logger.warning("session_suite_below_floor", metadata: ["suppressed": "\(suppressed)"])
+    }
+  }
+
+  private func refusedForCapacity(_ limit: SessionSettings.Setting, peer: String) {
+    refused("capacity", peer: peer)
+    let raised = watch.withLock { watch in
+      watch.counters.handshakes["refused", default: 0] += 1
+      return watch.alarms.capacityReached()
+    }
+    if raised {
+      logger.warning(
+        "session_capacity_reached",
+        metadata: ["limit": "\(limit.name)", "value": "\(settings[keyPath: limit.keyPath])"])
+    }
+  }
 
   private func refused(_ reason: String, peer: String? = nil) {
     var metadata: Logger.Metadata = ["reason": "\(reason)"]

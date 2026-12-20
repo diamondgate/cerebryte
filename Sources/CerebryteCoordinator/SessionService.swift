@@ -17,7 +17,7 @@ final class SessionService: Sendable {
   init(store: SessionStore, responder: ResponderIdentity, handlers: RecordedHandlers, logger: Logger) {
     self.store = store
     self.responder = responder
-    dispatcher = SessionDispatcher(handlers: handlers)
+    dispatcher = SessionDispatcher(handlers: handlers, logger: logger)
     self.logger = logger
   }
 
@@ -62,7 +62,7 @@ final class SessionService: Sendable {
       return close
     case .request(let request, let exchange):
       // Answered within this request: nothing of it runs on once the frame is answered.
-      let response = await dispatcher.answer(request, from: exchange.peer)
+      let response = await dispatcher.answer(request, in: exchange)
       do {
         return try store.respond(
           response, to: exchange, fallback: SessionDispatcher.problem(.responseTooLarge))
@@ -78,13 +78,31 @@ final class SessionService: Sendable {
 /// session; a signed request is checked on its own signature, and the session adds nothing to it.
 struct SessionDispatcher: Sendable {
   let handlers: RecordedHandlers
+  let logger: Logger
 
-  func answer(_ request: SessionRequest, from peer: String) async -> SessionResponse {
+  /// Answers `request` for the session's peer, logging each read as `session_read`.
+  func answer(_ request: SessionRequest, in exchange: SessionExchange) async -> SessionResponse {
     guard let method = HTTPRequest.Method(request.method), let match = handlers.match(method, request.path)
     else {
       return Self.problem(.queue(.notFound))
     }
     guard match.route.use != .never else { return Self.problem(.sessionNotAllowed) }
+    let response = await answer(request, method: method, to: match, from: exchange.peer)
+    if match.route.use == .required {
+      var metadata: Logger.Metadata = [
+        "session_id": "\(exchange.sessionID)", "peer": "\(exchange.peer)",
+        "operation": "\(match.route.operation)",
+        "status": "\(response.status)",
+      ]
+      if let reason = response.reason { metadata["reason"] = "\(reason)" }
+      logger.info("session_read", metadata: metadata)
+    }
+    return response
+  }
+
+  private func answer(
+    _ request: SessionRequest, method: HTTPRequest.Method, to match: RecordedHandlers.Match, from peer: String
+  ) async -> SessionResponse {
     var fields = HTTPFields()
     if let contentType = request.contentType { fields[.contentType] = contentType }
     let http = HTTPRequest(
@@ -111,4 +129,16 @@ struct SessionDispatcher: Sendable {
     return SessionResponse(
       status: problem.status, contentType: "application/json; charset=utf-8", body: encoded)
   }
+}
+
+extension SessionResponse {
+  /// The problem's reason, when the response is one.
+  fileprivate var reason: String? {
+    guard !(200..<300).contains(status) else { return nil }
+    return (try? JSONDecoder().decode(ProblemReason.self, from: body))?.reason
+  }
+}
+
+private struct ProblemReason: Decodable {
+  let reason: String
 }

@@ -32,12 +32,15 @@ public struct SessionSettings: Equatable, Sendable {
     Setting(name: "session_idle_seconds", range: 60...3_600, keyPath: \.idleSeconds),
     Setting(name: "session_max_age_seconds", range: 300...43_200, keyPath: \.maximumAgeSeconds),
     Setting(name: "sessions_per_identity", range: 1...16, keyPath: \.perIdentity),
-    Setting(name: "sessions_total", range: 16...4_096, keyPath: \.total),
-    Setting(name: "sessions_pending", range: 8...512, keyPath: \.pending),
+    totalLimit,
+    pendingLimit,
     Setting(name: "session_refusal_alert_threshold", range: 5...1_000, keyPath: \.refusalAlertThreshold),
     Setting(
       name: "session_refusal_alert_window_seconds", range: 10...3_600, keyPath: \.refusalAlertWindowSeconds),
   ]
+
+  static let totalLimit = Setting(name: "sessions_total", range: 16...4_096, keyPath: \.total)
+  static let pendingLimit = Setting(name: "sessions_pending", range: 8...512, keyPath: \.pending)
 
   /// Each setting with its value and default, in the order of ``settings``.
   var values: [(name: String, value: Int64, standard: Int64)] {
