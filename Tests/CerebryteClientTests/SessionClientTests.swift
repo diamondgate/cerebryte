@@ -270,6 +270,86 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["epoch_changed"])
 }
 
+/// A coordinator whose binding or identity expires while the session is open stops holding `node.route` though its
+/// entry and the epoch stay as they were: the client closes the session before its next call and opens none to it.
+@Test(.timeLimit(.minutes(1))) func theClientClosesTheSessionWhenTheCoordinatorsRouteExpires() async throws {
+  let expiry = Fleet.start + 100
+  let expiring: [(inout RosterIdentity) -> Void] = [
+    { $0.bindings = [RoleBinding(role: "coordinator", scope: nil, expires: expiry)] },
+    { $0.expires = expiry },
+  ]
+  for expire in expiring {
+    let scene = try ClientFleet()
+    let version3 = try scene.changingCoordinator(of: scene.roster, expire)
+    let connected = try Connected(scene: scene, coordinatorRoster: version3)
+    #expect(try await connected.client.send(listing).status == 200)
+    scene.clock.advance(by: 101)
+    await #expect(throws: ClientFailure.responderNotRouting(ClientFleet.coordinator)) {
+      try await connected.client.send(listing)
+    }
+    #expect(connected.coordinator.closes == 1)
+    #expect(connected.coordinator.hellos.count == 1)
+    #expect(connected.coordinator.requests.count == 1)
+    #expect(
+      connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["responder_not_routing"])
+  }
+}
+
+/// A role edited to drop `node.route` leaves the coordinator's entry and the epoch as they were: the client closes
+/// the session before its next call all the same.
+@Test(.timeLimit(.minutes(1))) func theClientClosesTheSessionWhenTheCoordinatorsRoleStopsRouting()
+  async throws
+{
+  let scene = try ClientFleet()
+  let connected = try Connected(scene: scene)
+  #expect(try await connected.client.send(listing).status == 200)
+  let version3 = try scene.successor(of: scene.roster) { document in
+    for index in document.roles.indices where document.roles[index].name == "coordinator" {
+      document.roles[index].grants.removeAll { $0.permission == "node.route" }
+    }
+  }
+  connected.coordinator.adopt(version3, checkpoint: try scene.fleet.checkpoint(of: version3))
+  try connected.roster.receive(
+    DeliveredRosters(
+      rosters: [version3.encoded], rosterVersion: 3, checkpoint: try scene.fleet.checkpoint(of: version3)))
+  await #expect(throws: ClientFailure.responderNotRouting(ClientFleet.coordinator)) {
+    try await connected.client.send(listing)
+  }
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["responder_not_routing"])
+}
+
+/// With a session open, a roster past the bound is refreshed before the next call, so a suspension published since
+/// closes the session: closure depends on the roster the client holds.
+@Test(.timeLimit(.minutes(1))) func anOpenSessionRefreshesAStaleRosterBeforeItsNextCall() async throws {
+  let scene = try ClientFleet()
+  let connected = try Connected(scene: scene)
+  #expect(try await connected.client.send(listing).status == 200)
+  scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  let suspended = try scene.changingCoordinator(of: scene.roster) { $0.status = .suspended }
+  connected.coordinator.adopt(suspended, checkpoint: try scene.fleet.checkpoint(of: suspended))
+  await #expect(throws: ClientFailure.responderNotRouting(ClientFleet.coordinator)) {
+    try await connected.client.send(listing)
+  }
+  #expect(connected.roster.held.head.rosterVersion == 3)
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.requests.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["roster_entry_changed"])
+}
+
+/// With a session open, a roster still past the bound after asking the directory ends the session: the client
+/// carries nothing more on a roster it cannot keep current.
+@Test(.timeLimit(.minutes(1))) func anOpenSessionEndsWhenTheRosterCannotBeRefreshed() async throws {
+  let connected = try Connected()
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  await #expect(throws: ClientFailure.rosterStale) { try await connected.client.send(listing) }
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.requests.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["client_roster_stale"])
+}
+
 /// A roster change that leaves the coordinator's entry and the epoch as they were keeps the session.
 @Test(.timeLimit(.minutes(1))) func anUnrelatedRosterChangeKeepsTheSession() async throws {
   let scene = try ClientFleet()

@@ -19,6 +19,10 @@ enum ClientSessionEnd: String, Sendable {
   case rosterEntryChanged = "roster_entry_changed"
   /// The epoch of the client's roster changed.
   case epochChanged = "epoch_changed"
+  /// The client's roster no longer lists the responder as an active node holding `node.route`.
+  case responderNotRouting = "responder_not_routing"
+  /// The client's roster is past the freshness bound, even after asking the directory for a newer one.
+  case rosterStale = "client_roster_stale"
   /// 2^32 frames were sealed or opened in one direction.
   case frameLimit = "frame_limit"
   /// The coordinator refused an exchange for another reason.
@@ -31,9 +35,10 @@ enum ClientSessionEnd: String, Sendable {
 /// when it first needs one: with a fresh roster, caught up through the directory when it is not, and only to the
 /// responder the hint names once its own roster lists that responder as an active node holding `node.route`. It
 /// carries one request at a time, in the order they were made. When the coordinator no longer holds the session or a
-/// frame is refused, it opens a new one once and sends the request again. Before each request it closes the session if
-/// the coordinator's entry in its roster or the roster's epoch changed since the handshake. ``close()`` sends `close`.
-/// Nothing of a session is written anywhere.
+/// frame is refused, it opens a new one once and sends the request again. Before each request it refreshes a roster
+/// past the bound, and closes the session if the coordinator's entry in its roster or the roster's epoch changed since
+/// the handshake, or the coordinator no longer holds `node.route`. ``close()`` sends `close`. Nothing of a session is
+/// written anywhere.
 public actor SessionClient {
   private struct OpenSession {
     let session: InitiatorSession
@@ -100,10 +105,19 @@ public actor SessionClient {
 
   // MARK: Opening
 
-  /// The open session, closed first when the roster moved under it; a new one when none is open.
+  /// The open session, closed first when the roster moved under it; a new one when none is open. A roster past the
+  /// bound is refreshed first, so the session is checked against a current one, and ends the session if it stays
+  /// past it.
   private func openSession() async throws(ClientFailure) -> OpenSession {
     if let current {
-      guard let change = change(under: roster.held, of: current) else { return current }
+      let held: HeldRoster
+      switch await freshRoster() {
+      case .success(let fresh): held = fresh
+      case .failure(let error):
+        await end(current, .rosterStale, sendingClose: true)
+        throw error
+      }
+      guard let change = change(under: held, of: current) else { return current }
       await end(current, change, sendingClose: true)
     }
     do {
@@ -116,11 +130,21 @@ public actor SessionClient {
     }
   }
 
-  /// Why `session` must close under `held`: the epoch, or the responder's entry, is not the one at the handshake.
+  /// Why `session` must close under `held`: the epoch, or the responder's entry, is not the one at the handshake,
+  /// or the responder no longer holds `node.route` now, as when its binding expired or its role was edited.
   private func change(under held: HeldRoster, of session: OpenSession) -> ClientSessionEnd? {
     if held.head.document.epoch != session.epoch { return .epochChanged }
     if entry(of: session.session.responder, in: held) != session.entry { return .rosterEntryChanged }
+    if !isRouting(session.session.responder, under: held) { return .responderNotRouting }
     return nil
+  }
+
+  private func freshRoster() async -> Result<HeldRoster, ClientFailure> {
+    do {
+      return .success(try await roster.fresh(through: carrier))
+    } catch {
+      return .failure(error)
+    }
   }
 
   /// Opens a session: with a fresh roster, to a routing responder; caught up once when the accept was signed under a
