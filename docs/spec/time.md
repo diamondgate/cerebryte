@@ -38,7 +38,16 @@ A step forward is caught by comparing how far the system clock moved between two
 
 A forward step within the limit is adopted at once. A step is only seen between two readings of the clock, which a running node takes all the time.
 
-Time that passes while a node is stopped is no step: at start, a system clock ahead of the stored mark is adopted, and the gap recorded.
+The monotonic clock is the one Swift's `ContinuousClock` reads, which counts time asleep: `CLOCK_MONOTONIC_RAW` on Darwin, and `CLOCK_BOOTTIME` on Linux. Linux's moves with the time service's frequency corrections (`adjtimex`), slightly faster or slower than true time, but never by a step.
+
+### At start
+
+A node that was stopped has no monotonic history of its own, so its mark is written with the system clock and a boot clock read together: the same monotonic clock, as time since boot, and the boot's id (`kern.bootsessionuuid` on Darwin, `/proc/sys/kernel/random/boot_id` on Linux). A start whose system clock is no more than `clock_backwards_limit_seconds` ahead of the stored mark adopts it. Further ahead:
+
+- **Within the same boot**, the boot clock says how far the system clock should have moved since the mark was written. Time that passed while the node was stopped is adopted at once, and the gap recorded in `started`. A system clock further ahead than that, by more than the limit, stepped: the node starts `unconfirmed`, on the old timeline where the boot clock puts it, records `stepped_forward`, and settles as for a step while running.
+- **After a reboot**, or with no boot clock, time that passed and a step look the same. The node starts `unconfirmed` at its stored mark, records `start_unconfirmed`, and settles before it adopts the system clock.
+
+A step made while a node was stopped across a reboot is therefore adopted once it settles, unseen by the node itself. For a worker, the planned measurement of its offset against the coordinator closes that gap; the coordinator has nothing to compare with, so for it the gap remains.
 
 ## The mark
 

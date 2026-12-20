@@ -109,12 +109,13 @@ public final class ClockGuard: Sendable {
   private struct Write: Sendable {
     let events: [ClockEvent]
     let highWater: Int64
-    let at: Int64
+    let reading: MarkReading
     let monotonic: Duration
   }
 
   private let store: ClockMarkStore
   private let system: any WallClock
+  private let boot: any BootClock
   /// Time on the monotonic clock since the guard was made.
   private let monotonic: @Sendable () -> Duration
   private let markWriteInterval: Duration
@@ -124,12 +125,23 @@ public final class ClockGuard: Sendable {
 
   /// Loads the stored mark. A node whose system clock is behind it starts all the same, in `holding` or `behind`.
   ///
-  /// - Parameter monotonic: a clock that never steps and counts time asleep, for detecting forward steps.
+  /// - Parameter monotonic: the clock that catches forward steps. It never steps and counts time asleep: on Darwin
+  ///   it reads `CLOCK_MONOTONIC_RAW`; on Linux, `CLOCK_BOOTTIME`, which the time service's frequency corrections
+  ///   (`adjtimex`) speed up or slow down slightly, never by a step.
   /// - Parameter markWriteInterval: ``coordinatorMarkWriteInterval`` or ``workerMarkWriteInterval``.
-  public init<Monotonic: Clock<Duration>>(
-    store: ClockMarkStore, system: any WallClock, monotonic: Monotonic,
-    settings: ClockGuardSettings = .defaults,
-    markWriteInterval: Duration
+  public convenience init(
+    store: ClockMarkStore, system: any WallClock, monotonic: ContinuousClock,
+    settings: ClockGuardSettings = .defaults, markWriteInterval: Duration
+  ) throws {
+    try self.init(
+      store: store, system: system, monotonic: monotonic, boot: SystemBootClock(), settings: settings,
+      markWriteInterval: markWriteInterval)
+  }
+
+  /// Any monotonic and boot clock, for tests that move them by hand.
+  init<Monotonic: Clock<Duration>>(
+    store: ClockMarkStore, system: any WallClock, monotonic: Monotonic, boot: any BootClock,
+    settings: ClockGuardSettings = .defaults, markWriteInterval: Duration
   ) throws {
     try settings.validate()
     let start = monotonic.now
@@ -137,13 +149,14 @@ public final class ClockGuard: Sendable {
     let stored = try store.load()
     self.store = store
     self.system = system
+    self.boot = boot
     self.monotonic = elapsed
     self.markWriteInterval = markWriteInterval
     held = Mutex(
       Held(
         reckoning: ClockReckoning(
-          stored: stored, system: system.now().timeIntervalSince1970, monotonic: elapsed(), settings: settings
-        ),
+          stored: stored, system: system.now().timeIntervalSince1970, boot: boot.now(), monotonic: elapsed(),
+          settings: settings),
         writtenHighWater: stored?.highWater, writtenAt: nil))
   }
 
@@ -175,7 +188,7 @@ public final class ClockGuard: Sendable {
     _ reset: ClockReset, nodeID: String, agreementLimit: Duration
   ) throws(ClockResetRefusal) {
     try writing.withLock { _ throws(ClockResetRefusal) in
-      let (applied, events) = try held.withLock { held throws(ClockResetRefusal) in
+      let (applied, events, reading) = try held.withLock { held throws(ClockResetRefusal) in
         _ = observe(&held)
         let reckoning = held.reckoning
         guard reset.nodeID == nodeID else { throw .otherNode }
@@ -189,10 +202,10 @@ public final class ClockGuard: Sendable {
         let applied = AppliedReset(
           event: reckoning.resetEvent, replacedHighWater: reckoning.mark, object: reset.object.encoded,
           hash: reset.object.contentHash)
-        return (applied, events)
+        return (applied, events, reading(of: reckoning))
       }
       do {
-        try store.applyReset(applied, after: events)
+        try store.applyReset(applied, after: events, at: reading)
       } catch {
         held.withLock { $0.reckoning.pending.insert(contentsOf: events, at: 0) }
         throw .storeUnavailable
@@ -218,11 +231,11 @@ public final class ClockGuard: Sendable {
         held.reckoning.pending = []
         return Write(
           events: events + [held.reckoning.quarantineCompletion], highWater: held.reckoning.mark,
-          at: held.reckoning.system, monotonic: now)
+          reading: reading(of: held.reckoning), monotonic: now)
       }
       guard let write else { return }
       do {
-        try store.completeQuarantine(write.events, raisingMarkTo: write.highWater, at: write.at)
+        try store.completeQuarantine(write.events, raisingMarkTo: write.highWater, at: write.reading)
       } catch {
         held.withLock { $0.reckoning.pending.insert(contentsOf: write.events.dropLast(), at: 0) }
         throw error
@@ -246,11 +259,12 @@ public final class ClockGuard: Sendable {
         guard !held.reckoning.pending.isEmpty || (advanced && intervalPassed) else { return nil }
         let events = held.reckoning.pending
         held.reckoning.pending = []
-        return Write(events: events, highWater: mark, at: held.reckoning.system, monotonic: now)
+        return Write(
+          events: events, highWater: mark, reading: reading(of: held.reckoning), monotonic: now)
       }
       guard let due else { return [] }
       do {
-        try store.record(due.events, raisingMarkTo: due.highWater, at: due.at)
+        try store.record(due.events, raisingMarkTo: due.highWater, at: due.reading)
       } catch {
         held.withLock { $0.reckoning.pending.insert(contentsOf: due.events, at: 0) }
         throw error
@@ -261,6 +275,11 @@ public final class ClockGuard: Sendable {
       }
       return due.events
     }
+  }
+
+  /// The system clock of the latest reading, with the boot clock read now, as close to it as the lock allows.
+  private func reading(of reckoning: ClockReckoning) -> MarkReading {
+    MarkReading(system: reckoning.systemTime, boot: boot.now())
   }
 
   private func observe(_ held: inout Held) -> TimeInterval {

@@ -50,6 +50,9 @@ public struct ClockEvent: Equatable, Sendable {
     case stateChanged = "state_changed"
     /// ``ClockEvent/seconds`` is the size of the step.
     case steppedForward = "stepped_forward"
+    /// A start found the system clock ahead of the stored mark by more than the backwards limit, with no boot
+    /// clock to tell time that passed from a step; ``ClockEvent/seconds`` is how far ahead.
+    case startUnconfirmed = "start_unconfirmed"
     case resetApplied = "reset_applied"
     case quarantineCompleted = "quarantine_completed"
   }
@@ -99,16 +102,54 @@ struct ClockReckoning: Sendable {
   /// Events not yet written, oldest first.
   var pending: [ClockEvent]
 
-  init(stored: StoredMark?, system: TimeInterval, monotonic: Duration, settings: ClockGuardSettings) {
+  /// A start whose system clock is further ahead of the stored mark than the backwards limit begins `unconfirmed`,
+  /// unless the boot clock shows, within one boot, that the time passed while the node was stopped.
+  init(
+    stored: StoredMark?, system: TimeInterval, boot: BootReading?, monotonic: Duration,
+    settings: ClockGuardSettings
+  ) {
     backwardsLimit = settings.backwardsLimitSeconds
     settle = .seconds(settings.stepSettleSeconds)
-    highWater = max(stored.map { TimeInterval($0.highWater) } ?? system, system)
     quarantined = stored?.quarantined ?? false
-    condition = Self.standing(of: system, against: highWater, limit: backwardsLimit)
     last = Observation(system: system, monotonic: monotonic)
     pending = []
+    let limit = settings.backwardsLimitSeconds
+    let ahead = stored.flatMap { Self.aheadAtStart(of: $0, system: system, boot: boot, limit: limit) }
+    if let ahead {
+      highWater = ahead.timeline
+      condition = .unconfirmed(
+        Settling(timelineSystem: ahead.timeline, timelineMonotonic: monotonic, since: monotonic))
+    } else {
+      highWater = max(stored.map { TimeInterval($0.highWater) } ?? system, system)
+      condition = Self.standing(of: system, against: highWater, limit: backwardsLimit)
+    }
     let gap = stored.map { difference(whole(system), $0.highWater) }
     pending.append(event(.started, to: state, seconds: gap))
+    if let ahead { pending.append(event(ahead.kind, seconds: ahead.seconds)) }
+  }
+
+  /// Where the old timeline stands at a start that begins `unconfirmed`, and the event that says why.
+  private struct StartAhead {
+    let timeline: TimeInterval
+    let kind: ClockEvent.Kind
+    let seconds: Int64
+  }
+
+  private static func aheadAtStart(
+    of stored: StoredMark, system: TimeInterval, boot: BootReading?, limit: Int64
+  ) -> StartAhead? {
+    let mark = TimeInterval(stored.highWater)
+    let limit = TimeInterval(limit)
+    guard system > mark + limit else { return nil }
+    guard let boot, let then = stored.writtenAt.boot, boot.bootID == then.bootID, boot.elapsed >= then.elapsed
+    else {
+      // After a reboot, or with no boot clock, time that passed and a step look the same.
+      return StartAhead(timeline: mark, kind: .startUnconfirmed, seconds: whole(system - mark))
+    }
+    let expected =
+      TimeInterval(stored.writtenAt.systemMilliseconds) / 1000 + seconds(boot.elapsed - then.elapsed)
+    guard system > expected + limit else { return nil }
+    return StartAhead(timeline: max(expected, mark), kind: .steppedForward, seconds: whole(system - expected))
   }
 
   var state: ClockState {
@@ -126,6 +167,9 @@ struct ClockReckoning: Sendable {
 
   /// The system clock at the latest reading, whole seconds.
   var system: Int64 { whole(last.system) }
+
+  /// The system clock at the latest reading.
+  var systemTime: TimeInterval { last.system }
 
   var status: ClockStatus {
     ClockStatus(state: state, highWater: mark, behindSeconds: max(0, difference(mark, system)))

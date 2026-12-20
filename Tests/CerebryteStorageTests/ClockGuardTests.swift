@@ -1,6 +1,7 @@
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CerebryteStorage
@@ -14,24 +15,28 @@ let clockNodeKind = DatabaseKind(
 /// has a monotonic clock of its own, as each process does.
 struct GuardedNode {
   let system: ManualClock
+  let boot: ManualBootClock
   let monotonic = ManualSleepClock()
   let database: Database
   let clockGuard: ClockGuard
 
+  /// - Parameter boot: the machine's boot clock; a new one, the default, is a reboot since the last start.
   init(
-    in directory: TemporaryDirectory, system: ManualClock, settings: ClockGuardSettings = .defaults,
-    markWriteInterval: Duration = ClockGuard.workerMarkWriteInterval
+    in directory: TemporaryDirectory, system: ManualClock, boot: ManualBootClock = ManualBootClock(),
+    settings: ClockGuardSettings = .defaults, markWriteInterval: Duration = ClockGuard.workerMarkWriteInterval
   ) throws {
     self.system = system
+    self.boot = boot
     database = try StateDatabase.open(clockNodeKind, in: directory.path, at: system.unixSeconds)
     clockGuard = try ClockGuard(
-      store: ClockMarkStore(database: database), system: system, monotonic: monotonic, settings: settings,
-      markWriteInterval: markWriteInterval)
+      store: ClockMarkStore(database: database), system: system, monotonic: monotonic, boot: boot,
+      settings: settings, markWriteInterval: markWriteInterval)
   }
 
-  /// Time passes: both clocks move on, and the node reads its clock, as a running node does all the time.
+  /// Time passes: every clock moves on, and the node reads its clock, as a running node does all the time.
   func pass(_ seconds: Int64) {
     system.advance(by: TimeInterval(seconds))
+    boot.advance(by: .seconds(seconds))
     monotonic.advance(by: .seconds(seconds))
     _ = clockGuard.clock.now()
   }
@@ -73,6 +78,17 @@ struct GuardedNode {
         fleetID: Fleet.fleetID, audiences: [audience], minimumSuite: .compositeMLDSA65ECDSAP256),
       clock: clock, replayStore: SQLiteReplayStore(database: database))
   }
+}
+
+/// A machine's boot clock moved by hand: time since boot, asleep included, and which boot it is.
+final class ManualBootClock: BootClock {
+  private let state = Mutex((id: UUID().uuidString, elapsed: Duration.seconds(1000)))
+
+  func now() -> BootReading? { state.withLock { BootReading(bootID: $0.id, elapsed: $0.elapsed) } }
+
+  func advance(by duration: Duration) { state.withLock { $0.elapsed += duration } }
+
+  func reboot() { state.withLock { $0 = (id: UUID().uuidString, elapsed: .seconds(30)) } }
 }
 
 struct StoredMarkRow: Equatable {
@@ -302,22 +318,109 @@ func aForwardStepIsAdoptedOnlyAfterSettling(settle: Int64) throws {
   #expect(node.now == Fleet.start + 1720)
 }
 
-/// Time that passed while the node was stopped is no step: the system clock ahead of the stored mark at start is
-/// adopted, and the gap recorded.
-@Test(.timeLimit(.minutes(1))) func aSystemClockAheadOfTheMarkAtStartIsAdopted() throws {
+/// Within one boot, the boot clock tells time that passed while the node was stopped from a step: the time is
+/// adopted at once, and the gap recorded.
+@Test(.timeLimit(.minutes(1))) func timeThatPassedWhileStoppedIsAdoptedWithinOneBoot() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    _ = try node.clockGuard.flush()
+  }
+  system.advance(by: 3600)
+  boot.advance(by: .seconds(3600))
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == .ok)
+  #expect(node.now == Fleet.start + 3600)
+  let events = try node.clockGuard.checkpoint()
+  #expect(events.map(\.kind) == [.started])
+  #expect(events.first?.seconds == 3600)
+}
+
+/// Within one boot, a system clock that jumped ahead while the node was stopped is a step: the old timeline goes on
+/// from where the boot clock puts it, and the new time is adopted only once it settles.
+@Test(.timeLimit(.minutes(1))) func aClockThatJumpedAheadWhileStoppedSettlesBeforeItIsAdopted() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    node.pass(10)
+    _ = try node.clockGuard.flush()
+  }
+  system.advance(by: 3620)
+  boot.advance(by: .seconds(20))
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == .unconfirmed)
+  #expect(node.now == Fleet.start + 30)
+  let events = try node.clockGuard.checkpoint()
+  #expect(events.map(\.kind) == [.started, .steppedForward])
+  #expect(events.map(\.to) == [.unconfirmed, nil])
+  #expect(events.map(\.seconds) == [3620, 3600])
+  node.pass(119)
+  #expect(node.state == .unconfirmed)
+  #expect(node.now == Fleet.start + 149)
+  node.pass(1)
+  #expect(node.state == .ok)
+  #expect(node.now == Fleet.start + 3750)
+}
+
+/// After a reboot, time that passed cannot be told from a step: a system clock further ahead of the mark than the
+/// limit settles before it is adopted, and the mark does not move meanwhile but at the monotonic clock's pace.
+@Test(.timeLimit(.minutes(1))) func afterARebootAClockAheadOfTheMarkSettlesBeforeItIsAdopted() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    _ = try node.clockGuard.flush()
+  }
+  system.advance(by: 3600)
+  boot.reboot()
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == .unconfirmed)
+  #expect(node.now == Fleet.start)
+  let events = try node.clockGuard.checkpoint()
+  #expect(events.map(\.kind) == [.started, .startUnconfirmed])
+  #expect(events.map(\.seconds) == [3600, 3600])
+  node.pass(119)
+  #expect(node.now == Fleet.start + 119)
+  #expect(try node.storedMark()?.highWater == Fleet.start)
+  node.pass(1)
+  #expect(node.state == .ok)
+  #expect(node.now == Fleet.start + 3720)
+}
+
+@Test(.timeLimit(.minutes(1))) func afterARebootAClockWithinTheLimitOfTheMarkIsAdopted() throws {
   let directory = try TemporaryDirectory()
   let system = ManualClock(Fleet.start)
   do {
     let node = try GuardedNode(in: directory, system: system)
     _ = try node.clockGuard.flush()
   }
-  system.advance(by: 3600)
+  system.advance(by: 5)
   let node = try GuardedNode(in: directory, system: system)
   #expect(node.state == .ok)
-  #expect(node.now == Fleet.start + 3600)
-  let started = try #require(try node.clockGuard.checkpoint().first)
-  #expect(started.kind == .started)
-  #expect(started.seconds == 3600)
+  #expect(node.now == Fleet.start + 5)
+}
+
+/// The mark is written with the system clock and the boot clock read together, so the next start in the same
+/// boot can compare them.
+@Test(.timeLimit(.minutes(1))) func theMarkIsWrittenWithTheBootClock() throws {
+  let directory = try TemporaryDirectory()
+  let boot = ManualBootClock()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start), boot: boot)
+  node.pass(7)
+  _ = try node.clockGuard.flush()
+  let written = try node.database.withConnection { connection in
+    try connection.row("SELECT written_at_ms, boot_id, boot_elapsed_ms FROM clock_mark") {
+      (try $0.integer(0), try $0.text(1), try $0.integer(2))
+    }
+  }
+  #expect(written?.0 == (Fleet.start + 7) * 1000)
+  #expect(written?.1 == boot.now()?.bootID)
+  #expect(written?.2 == 1_007_000)
 }
 
 // MARK: - Persistence
@@ -600,4 +703,20 @@ func clockSettings(limit: Int64, settle: Int64) -> ClockGuardSettings {
   settings.backwardsLimitSeconds = limit
   settings.stepSettleSeconds = settle
   return settings
+}
+
+// MARK: - The machine's clocks
+
+/// The guard a node makes reads the machine's own clocks: the system clock, and the continuous clock for steps.
+@Test(.timeLimit(.minutes(1))) func aGuardOnTheMachinesClocksReadsTheSystemClock() throws {
+  let directory = try TemporaryDirectory()
+  let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: wholeSeconds(Date()))
+  let clockGuard = try ClockGuard(
+    store: ClockMarkStore(database: database), system: SystemWallClock(), monotonic: ContinuousClock(),
+    markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+  let before = Date()
+  let guarded = clockGuard.clock.now()
+  #expect(guarded >= before)
+  #expect(guarded.timeIntervalSince(before) < 5)
+  #expect(clockGuard.status.state == .ok)
 }

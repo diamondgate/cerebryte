@@ -1,3 +1,4 @@
+import CerebryteProtocol
 import Foundation
 
 /// The clock mark a ``ClockGuard`` keeps, in a node's state database with the `clock` component
@@ -11,10 +12,13 @@ public struct ClockMarkStore: Sendable {
       component: "clock", version: 1,
       sql: """
         CREATE TABLE clock_mark (
-          slot        INTEGER PRIMARY KEY CHECK (slot = 1),
-          high_water  INTEGER NOT NULL,
-          quarantined INTEGER NOT NULL CHECK (quarantined IN (0, 1)),
-          written_at  INTEGER NOT NULL
+          slot            INTEGER PRIMARY KEY CHECK (slot = 1),
+          high_water      INTEGER NOT NULL,
+          quarantined     INTEGER NOT NULL CHECK (quarantined IN (0, 1)),
+          written_at_ms   INTEGER NOT NULL,
+          boot_id         TEXT,
+          boot_elapsed_ms INTEGER CHECK (boot_elapsed_ms >= 0),
+          CHECK ((boot_id IS NULL) = (boot_elapsed_ms IS NULL))
         ) STRICT;
 
         CREATE TABLE clock_events (
@@ -81,17 +85,24 @@ public struct ClockMarkStore: Sendable {
   /// The stored mark; nil before the first write.
   func load() throws -> StoredMark? {
     try database.withConnection { connection in
-      try connection.row("SELECT high_water, quarantined FROM clock_mark WHERE slot = 1") { row in
-        StoredMark(highWater: try row.integer(0), quarantined: try row.integer(1) == 1)
+      try connection.row(
+        "SELECT high_water, quarantined, written_at_ms, boot_id, boot_elapsed_ms FROM clock_mark WHERE slot = 1"
+      ) { row in
+        let boot = try row.optionalText(3).flatMap { id in
+          try row.optionalInteger(4).map { BootReading(bootID: id, elapsed: .milliseconds($0)) }
+        }
+        return StoredMark(
+          highWater: try row.integer(0), quarantined: try row.integer(1) == 1,
+          writtenAt: MarkReading(systemMilliseconds: try row.integer(2), boot: boot))
       }
     }
   }
 
   /// Records `events` and raises the mark to `highWater`, never lowering it, in one transaction.
-  func record(_ events: [ClockEvent], raisingMarkTo highWater: Int64, at now: Int64) throws {
+  func record(_ events: [ClockEvent], raisingMarkTo highWater: Int64, at reading: MarkReading) throws {
     try database.withConnection { connection in
       try connection.transaction {
-        try Self.raise(to: highWater, at: now, in: connection)
+        try Self.raise(to: highWater, at: reading, in: connection)
         try Self.insert(events, in: connection)
       }
     }
@@ -99,41 +110,49 @@ public struct ClockMarkStore: Sendable {
 
   /// Records `events`, then the reset, and lowers the mark to the reset's new high water with a quarantine pending,
   /// in one transaction. The mark is raised to `reset.replacedHighWater` first, since the latest write may lag it.
-  func applyReset(_ reset: AppliedReset, after events: [ClockEvent]) throws {
+  func applyReset(_ reset: AppliedReset, after events: [ClockEvent], at reading: MarkReading) throws {
     try database.withConnection { connection in
       try connection.transaction {
-        try Self.raise(to: reset.replacedHighWater, at: reset.event.at, in: connection)
+        try Self.raise(to: reset.replacedHighWater, at: reading, in: connection)
         try Self.insert(events, in: connection)
         try Self.insert(reset.event, object: reset.object, hash: reset.hash, in: connection)
         try connection.run(
-          "UPDATE clock_mark SET high_water = ?1, quarantined = 1, written_at = ?2 WHERE slot = 1",
-          .integer(reset.event.highWater), .integer(reset.event.at))
+          "UPDATE clock_mark SET high_water = ?1, quarantined = 1 WHERE slot = 1",
+          .integer(reset.event.highWater))
       }
     }
   }
 
   /// Records `events`, the last of them the quarantine's completion, and ends the quarantine, in one transaction.
-  func completeQuarantine(_ events: [ClockEvent], raisingMarkTo highWater: Int64, at now: Int64) throws {
+  func completeQuarantine(_ events: [ClockEvent], raisingMarkTo highWater: Int64, at reading: MarkReading)
+    throws
+  {
     try database.withConnection { connection in
       try connection.transaction {
-        try Self.raise(to: highWater, at: now, in: connection)
+        try Self.raise(to: highWater, at: reading, in: connection)
         try Self.insert(events, in: connection)
-        try connection.run(
-          "UPDATE clock_mark SET quarantined = 0, written_at = ?1 WHERE slot = 1", .integer(now))
+        try connection.run("UPDATE clock_mark SET quarantined = 0 WHERE slot = 1")
       }
     }
   }
 
-  /// Raises the stored mark to `highWater`, never lowering it, or stores the first mark. An update and then an
-  /// insert, not an upsert: an upsert is an insert first, which the replace guard refuses once a mark is stored.
-  private static func raise(to highWater: Int64, at now: Int64, in connection: Connection) throws {
+  /// Raises the stored mark to `highWater`, never lowering it, or stores the first mark, with the clocks read
+  /// at the write. An update and then an insert, not an upsert: an upsert is an insert first, which the replace
+  /// guard refuses once a mark is stored.
+  private static func raise(to highWater: Int64, at reading: MarkReading, in connection: Connection) throws {
+    let boot = reading.boot.map { SQLiteValue.text($0.bootID) } ?? .null
+    let elapsed = reading.boot.map { SQLiteValue.integer(milliseconds($0.elapsed)) } ?? .null
     try connection.run(
-      "UPDATE clock_mark SET high_water = max(high_water, ?1), written_at = ?2 WHERE slot = 1",
-      .integer(highWater), .integer(now))
+      """
+      UPDATE clock_mark SET high_water = max(high_water, ?1), written_at_ms = ?2, boot_id = ?3, boot_elapsed_ms = ?4
+      WHERE slot = 1
+      """, .integer(highWater), .integer(reading.systemMilliseconds), boot, elapsed)
     guard connection.changes == 0 else { return }
     try connection.run(
-      "INSERT INTO clock_mark (slot, high_water, quarantined, written_at) VALUES (1, ?1, 0, ?2)",
-      .integer(highWater), .integer(now))
+      """
+      INSERT INTO clock_mark (slot, high_water, quarantined, written_at_ms, boot_id, boot_elapsed_ms)
+      VALUES (1, ?1, 0, ?2, ?3, ?4)
+      """, .integer(highWater), .integer(reading.systemMilliseconds), boot, elapsed)
   }
 
   private static func insert(_ events: [ClockEvent], in connection: Connection) throws {
@@ -163,6 +182,31 @@ public struct ClockMarkStore: Sendable {
 struct StoredMark: Equatable {
   let highWater: Int64
   let quarantined: Bool
+  /// The clocks read when it was last written.
+  let writtenAt: MarkReading
+}
+
+/// The system clock and the boot clock, read together.
+struct MarkReading: Equatable, Sendable {
+  let systemMilliseconds: Int64
+  let boot: BootReading?
+
+  init(systemMilliseconds: Int64, boot: BootReading?) {
+    self.systemMilliseconds = systemMilliseconds
+    self.boot = boot
+  }
+
+  init(system: TimeInterval, boot: BootReading?) {
+    self.init(systemMilliseconds: wholeSeconds(Date(timeIntervalSince1970: system * 1000)), boot: boot)
+  }
+}
+
+/// Whole milliseconds of `duration`, saturating.
+func milliseconds(_ duration: Duration) -> Int64 {
+  let (seconds, attoseconds) = duration.components
+  let (whole, overflow) = seconds.multipliedReportingOverflow(by: 1000)
+  guard !overflow else { return seconds < 0 ? .min : .max }
+  return whole.addingReportingOverflow(attoseconds / 1_000_000_000_000_000).partialValue
 }
 
 /// A reset as the store records it: its event, the mark it replaces, and the object's exact bytes and content hash.

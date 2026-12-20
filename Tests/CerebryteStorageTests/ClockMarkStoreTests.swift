@@ -13,7 +13,7 @@ import Testing
       try $0.text(0)
     }
   }
-  #expect(checksum == "f101056abaf252ceccc64d1eba1c301a33fd131195ff5ff0a09f4c121c210f73")
+  #expect(checksum == "c4404e2cf7649f1c90af6d45553d8d3a0400364ca1f0c6e4f42d4e5a9c5917a7")
 }
 
 /// A database from before the clock component gains its tables after a snapshot, with its other state untouched,
@@ -109,7 +109,8 @@ import Testing
   #expect(throws: (any Error).self) {
     try corrected.node.database.withConnection { connection in
       try connection.execute(
-        "INSERT OR REPLACE INTO clock_mark (slot, high_water, quarantined, written_at) VALUES (1, 0, 0, 0)")
+        "INSERT OR REPLACE INTO clock_mark (slot, high_water, quarantined, written_at_ms) VALUES (1, 0, 0, 0)"
+      )
     }
   }
   #expect(try corrected.node.storedMark() == before)
@@ -122,7 +123,7 @@ import Testing
   node.pass(100)
   _ = try node.clockGuard.flush()
   try ClockMarkStore(database: node.database).record(
-    [], raisingMarkTo: Fleet.start + 50, at: Fleet.start + 50)
+    [], raisingMarkTo: Fleet.start + 50, at: MarkReading(system: TimeInterval(Fleet.start + 50), boot: nil))
   #expect(try node.storedMark()?.highWater == Fleet.start + 100)
 }
 
