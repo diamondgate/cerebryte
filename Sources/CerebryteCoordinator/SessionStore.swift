@@ -577,10 +577,10 @@ final class SessionStore: Sendable {
     metrics.increment(MetricCatalogue.envelopeRejectsTotal, labels: [LabelValue(Reason(token: reason))])
   }
 
-  /// `sessions_active`: the sessions open now, pending ones not counted. The count is read and then set, so it can
-  /// lag a change made between the two; every sweep sets it again.
+  /// `sessions_active`: the sessions open now, pending ones not counted. Read and set under the state lock, so the
+  /// last set is of the last count.
   private func publishActive() {
-    metrics.set(MetricCatalogue.sessionsActive, to: Double(activeCount))
+    state.withLock { metrics.set(MetricCatalogue.sessionsActive, to: Double($0.open.count)) }
   }
 
   private func log(_ ended: [Ended]) {

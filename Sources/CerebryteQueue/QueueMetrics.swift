@@ -91,8 +91,9 @@ enum Counted {
   /// An offer ended unstarted: timed out, or its node went suspect.
   case lapsedOffer(node: String)
   case overCapacity(node: String)
-  /// The node became excluded from a job.
-  case exclusion(node: String)
+  /// The node may have become excluded from a job: an offer of it ended abandoned, or a refusal of it was recorded.
+  /// Whether it did is read once the transaction has committed, as a failed read inside it could roll it back.
+  case exclusionCandidate(job: Data, node: String, abandonedEnd: Bool, newRefusal: Bool)
   /// A node's act the coordinator logs on the node, such as running an attempt it was never told to start.
   case violation(node: String, reason: TransitionReason)
   /// A grant decision made inside the transaction.
@@ -104,6 +105,7 @@ extension JobQueue {
   func countCommitted() {
     let counted = uncommitted
     uncommitted.removeAll()
+    countExclusions(among: counted)
     for item in counted {
       switch item {
       case .transition(let state, let reason):
@@ -112,7 +114,7 @@ extension JobQueue {
           labels: [LabelValue(JobStateLabel(state)), LabelValue(TransitionReasonLabel(reason))])
       case .lapsedOffer(let node): increment(MetricCatalogue.nodeOffersLapsedTotal, node: node)
       case .overCapacity(let node): increment(MetricCatalogue.nodeOverCapacityTotal, node: node)
-      case .exclusion(let node): increment(MetricCatalogue.nodeExclusionsTotal, node: node)
+      case .exclusionCandidate: break
       case .decision(let labels, _): metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
       case .violation(let node, let reason):
         increment(
@@ -130,35 +132,54 @@ extension JobQueue {
     uncommitted.removeAll()
   }
 
-  /// Counts the node events an attempt's end is: an offer lapsed or refused for capacity, and the exclusion that
-  /// follows when it was the one that excluded the node from the job. Counting never fails the request: when the
-  /// store cannot say, the exclusion is not counted.
-  func countEnd(
-    of attempt: AttemptRow, as state: AttemptState, reason: TransitionReason, in connection: Connection
-  ) {
+  /// Counts the node events an attempt's end is: an offer lapsed or refused for capacity, and notes the end of an
+  /// offer as a candidate for the exclusion it may cause. It reads nothing, so it cannot fail the transaction.
+  func countEnd(of attempt: AttemptRow, as state: AttemptState, reason: TransitionReason) {
     switch reason {
     case .offerTimedOut, .nodeSuspect: uncommitted.append(.lapsedOffer(node: attempt.nodeID))
     case .overCapacity: uncommitted.append(.overCapacity(node: attempt.nodeID))
     default: break
     }
-    guard state == .abandoned, reason != .startNotPermitted,
-      let basis = try? connection.exclusionBasis(job: attempt.jobID, node: attempt.nodeID),
-      !basis.refused, basis.abandoned >= policy.abandonedOffersBeforeExclusion,
-      basis.abandoned - 1 < policy.abandonedOffersBeforeExclusion
-    else { return }
-    uncommitted.append(.exclusion(node: attempt.nodeID))
+    guard state == .abandoned, reason != .startNotPermitted else { return }
+    uncommitted.append(
+      .exclusionCandidate(job: attempt.jobID, node: attempt.nodeID, abandonedEnd: true, newRefusal: false))
   }
 
-  /// Records that `node` refused the job, which excludes it from it, counting the exclusion when this refusal is
-  /// the one that excludes it: not a repeat, and not after its abandoned offers had. Counting never fails the
-  /// request: when the store cannot say, the exclusion is not counted.
+  /// Records that `node` refused the job, which excludes it from it, and notes a refusal that is not a repeat as a
+  /// candidate for the exclusion it may cause.
   func refuse(_ job: Data, by node: String, at now: Int64, in connection: Connection) throws {
     try connection.recordRefusal(job: job, node: node, at: now)
-    guard connection.changes > 0,
-      let abandoned = try? connection.abandonedOffers(job: job, node: node),
-      abandoned < policy.abandonedOffersBeforeExclusion
-    else { return }
-    uncommitted.append(.exclusion(node: node))
+    guard connection.changes > 0 else { return }
+    uncommitted.append(.exclusionCandidate(job: job, node: node, abandonedEnd: false, newRefusal: true))
+  }
+
+  /// After the commit, counts each node and job whose exclusion the transaction began: those a refusal excluded, and
+  /// those whose abandoned offers reached the threshold in it, once each. When the store cannot say, nothing is
+  /// counted; the request has been answered by then.
+  private func countExclusions(among counted: [Counted]) {
+    struct Pair: Hashable {
+      let job: Data
+      let node: String
+    }
+    var ends: [Pair: Int64] = [:]
+    var refused: Set<Pair> = []
+    var order: [Pair] = []
+    for case .exclusionCandidate(let job, let node, let abandonedEnd, let newRefusal) in counted {
+      let pair = Pair(job: job, node: node)
+      if ends[pair] == nil, !refused.contains(pair) { order.append(pair) }
+      if abandonedEnd { ends[pair, default: 0] += 1 }
+      if newRefusal { refused.insert(pair) }
+    }
+    let threshold = policy.abandonedOffersBeforeExclusion
+    for pair in order {
+      guard let basis = try? read({ try $0.exclusionBasis(job: pair.job, node: pair.node) }) else { continue }
+      let before = basis.abandoned - (ends[pair] ?? 0)
+      let crossed =
+        refused.contains(pair)
+        ? before < threshold
+        : !basis.refused && basis.abandoned >= threshold && before < threshold
+      if crossed { increment(MetricCatalogue.nodeExclusionsTotal, node: pair.node) }
+    }
   }
 
   private nonisolated func increment(

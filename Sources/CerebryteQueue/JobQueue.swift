@@ -1678,7 +1678,7 @@ public actor JobQueue {
     attempt.endReason = reason
     attempt.resultObject = result
     try connection.updateAttempt(attempt)
-    countEnd(of: attempt, as: state, reason: reason, in: connection)
+    countEnd(of: attempt, as: state, reason: reason)
   }
 
   private func record(_ job: JobRow, in connection: Connection) throws -> JobRecord {

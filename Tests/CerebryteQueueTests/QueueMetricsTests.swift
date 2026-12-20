@@ -122,7 +122,7 @@ private extension Harness {
   #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
 }
 
-@Test(.timeLimit(.minutes(1))) func aRefusalExcludesTheNodeOnceAndNoMoreAfterItIsExcluded() async throws {
+@Test(.timeLimit(.minutes(1))) func aRefusalExcludesTheNodeFromTheJobAndIsCountedOnce() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -376,16 +376,45 @@ func aDecisionInATransactionThatRollsBackIsCountedOnlyOnceItCommits() async thro
   #expect(harness.counted(MetricCatalogue.authzDecisionsTotal)[allowed] == (before ?? 0) + 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func aDenialInATransactionIsCountedOnceEvenThoughTheRequestIsRefused()
-  async throws
-{
+/// The denial is decided inside the heartbeat's transaction, which a trigger then rolls back.
+@Test(.timeLimit(.minutes(1)))
+func aDenialInsideARolledBackTransactionIsStillCounted() async throws {
   let harness = try Harness()
-  try await harness.heartbeat()
-  try harness.changeRoster { $0.bind(Fleet.mac, toRoleWith: []) }
-  await expectRejection(.permissionDenied(.permissionNotGranted)) { try await harness.heartbeat() }
+  _ = try await harness.submit()
+  let offer = try await harness.offer()
+  try harness.changeRoster {
+    $0.bind(
+      Fleet.mac, toRoleWith: [Grant(permission: "node.heartbeat", scope: GrantScope(), condition: .none)])
+  }
   let denied = [
-    "verifier": "coordinator", "permission": "node.heartbeat", "result": "denied",
+    "verifier": "coordinator", "permission": "node.jobs.run", "result": "denied",
     "reason": "permission_not_granted",
   ]
+  try harness.database.withConnection {
+    try $0.run("CREATE TRIGGER refuse_ends BEFORE UPDATE ON attempts BEGIN SELECT RAISE(ABORT, 'no'); END")
+  }
+  await expectRejection(.storeUnavailable) {
+    try await harness.heartbeat(running: [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)])
+  }
   #expect(harness.counted(MetricCatalogue.authzDecisionsTotal)[denied] == 1)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func anExclusionIsCountedOnlyOnceItsTransactionCommits() async throws {
+  var tuning = QueuePolicy.Tuning()
+  tuning.abandonedOffersBeforeExclusion = 1
+  let harness = try Harness(policy: try QueuePolicy(tuning))
+  _ = try await harness.submit()
+  _ = try await harness.offer()
+  try harness.database.withConnection {
+    try $0.run(
+      "CREATE TRIGGER refuse_events BEFORE INSERT ON job_events BEGIN SELECT RAISE(ABORT, 'no'); END")
+  }
+  harness.clock.advance(by: 61)
+  await expectRejection(.storeUnavailable) { try await harness.queue.sweep() }
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal).isEmpty)
+  #expect(harness.counted(MetricCatalogue.nodeOffersLapsedTotal).isEmpty)
+  try harness.database.withConnection { try $0.run("DROP TRIGGER refuse_events") }
+  try await harness.queue.sweep()
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
 }
