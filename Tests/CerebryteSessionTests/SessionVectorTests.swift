@@ -7,8 +7,9 @@ import Testing
 @testable import CerebryteSession
 
 // Session vectors (spec/vectors/session.json): one handshake and its frames, made with fixed X-Wing keys whose seeds
-// are in the file, and the refusals of each step. Checked twice: by the library, and by a second decoder written
-// from docs/spec/session.md that shares none of the library's session code.
+// are in the file, and the refusals of each step. The library checks every step. A second decoder, written from
+// docs/spec/session.md and sharing none of the library's session code, checks the handshake and every step of the
+// `requests` and `responses` cases: those that are accepted or opened.
 
 @Test(.timeLimit(.minutes(1))) func sessionVectorsCheckAsSpecified() throws {
   let mismatches = try SessionVectorFile.load(SessionVectorFile.name).mismatches()
@@ -770,6 +771,9 @@ struct SessionVectorGenerator {
         "request-not-whole-buckets", "A request whose plaintext is 1023 bytes.", .requests,
         one("request-not-whole-buckets", try crafted(Data(count: 1023)), "malformed_frame")),
       SessionVectorCase(
+        "request-between-buckets", "A request whose plaintext is 2047 bytes: more than a bucket, not two.",
+        .requests, one("request-between-buckets", try crafted(Data(count: 2047)), "malformed_frame")),
+      SessionVectorCase(
         "request-padding-not-zero", "The first request with its last padding byte 1.", .requests,
         one("request-padding-not-zero", try crafted(nonzeroPadding), "invalid_padding")),
       SessionVectorCase(
@@ -992,7 +996,45 @@ struct SessionVectorGenerator {
     {
       SessionVectorCase(name, description, .finish, [SessionVectorStep(object, expect)])
     }
+    /// A finish frame in a fresh initiator-to-responder context, with `counter` in its header and, as its exact
+    /// plaintext, what `plaintext` makes of the transcript hash a genuine finish in that frame would carry.
+    func crafted(counter: UInt32, _ plaintext: (_ transcriptHash: Data) throws -> Data) throws -> Data {
+      let accept = try SignedObject(parsing: pending.accept)
+      let body = try JSONDecoder().decode(SessionAcceptBody.self, from: accept.body)
+      let helloHash = initiator.helloObject.contentHash
+      var sender = try HPKE.Sender(
+        recipientKey: XWingMLKEM768X25519.PublicKey(rawRepresentation: body.publicKey),
+        ciphersuite: SealedBox.ciphersuite,
+        info: Transcript.i2rInfo(helloHash: helloHash, acceptHash: accept.contentHash))
+      let transcript = Transcript.finishHash(
+        helloHash: helloHash, acceptHash: accept.contentHash, encapsulation: sender.encapsulatedKey)
+      let header = FrameHeader(type: .finish, sessionID: initiator.sessionID, counter: counter)
+      var writer = ByteWriter()
+      writer.append(header.encoded)
+      writer.appendLong(sender.encapsulatedKey)
+      writer.appendLong(try sender.seal(plaintext(transcript), authenticating: header.encoded))
+      return writer.bytes
+    }
+    func padded(_ payload: Data) throws -> Data {
+      guard let plaintext = SealedBox.padded(payload) else { throw VectorError(description: "padding") }
+      return plaintext
+    }
     let genuine = finish.frame
+    var zeroEncapsulation = genuine
+    zeroEncapsulation.replaceSubrange(
+      (FrameHeader.count + 4)..<(FrameHeader.count + 4 + SealedBox.encapsulationCount),
+      with: Data(count: SealedBox.encapsulationCount))
+    let counterOne = try crafted(counter: 1) { transcript in
+      try padded(
+        fleet.sign(
+          .sessionFinish, SessionFinishBody(transcriptHash: transcript), by: SessionFleet.initiator,
+          audience: "coordinator"))
+    }
+    let nonzeroPadding = try crafted(counter: 0) { _ in
+      var plaintext = try padded(Data())
+      plaintext[plaintext.count - 1] = 1
+      return plaintext
+    }
     return [
       SessionVectorCase(
         "finish", "The handshake's finish.", .finish, [SessionVectorStep(finish.name, "opened")]),
@@ -1006,6 +1048,17 @@ struct SessionVectorGenerator {
       refused(
         "finish-truncated", "Without its last byte.", add("finish-truncated", genuine.dropLast()),
         "malformed_frame"),
+      refused(
+        "finish-counter-1", "A genuine finish in a frame whose counter is 1.",
+        add("finish-counter-1", counterOne), "counter_out_of_order"),
+      refused(
+        "finish-encapsulation-refused",
+        "The finish with an encapsulation of 1120 zero bytes, whose X25519 part is a low-order point.",
+        add("finish-encapsulation-refused", zeroEncapsulation), "invalid_encapsulation"),
+      refused(
+        "finish-padding-not-zero",
+        "A finish frame whose plaintext is an empty payload with its last padding byte 1.",
+        add("finish-padding-not-zero", nonzeroPadding), "invalid_padding"),
       refused(
         "finish-of-another-session", "The finish of another session of the same parties.",
         add("finish-of-another-session", otherFinish), "wrong_session"),
