@@ -191,20 +191,21 @@ public final class ClockGuard: Sendable {
 
   /// Applies a verified reset (docs/spec/time.md, "Reset"): only for this node, replacing the mark it holds, when
   /// its system clock agrees with the reset's `issued_at` within `agreementLimit`, never wider than the backwards
-  /// limit, and only while `behind`. The mark
-  /// is lowered to the system clock and the node is quarantined until ``completeQuarantine()``.
+  /// limit, and only while `behind`. The mark is lowered to the system clock and the node is quarantined until
+  /// ``completeQuarantine()``.
   public func applyReset(
     _ reset: ClockReset, nodeID: String, agreementLimit: Duration
   ) throws(ClockResetRefusal) {
     try writing.withLock { _ throws(ClockResetRefusal) in
-      let (applied, events, reading) = try held.withLock { held throws(ClockResetRefusal) in
+      let (applied, events, written) = try held.withLock {
+        held throws(ClockResetRefusal) -> (AppliedReset, [ClockEvent], MarkReading) in
         _ = observe(&held)
         let reckoning = held.reckoning
         guard reset.nodeID == nodeID else { throw .otherNode }
         guard !reckoning.quarantined else { throw .quarantinePending }
         guard reset.replacesHighWater == reckoning.mark else { throw .markMismatch }
         // D15: never wider than the backwards limit, whatever the caller asks.
-        let limit = min(agreementLimit, .seconds(reckoning.backwardsLimit))
+        let limit = min(agreementLimit, Duration.seconds(reckoning.backwardsLimit))
         guard Self.agree(reset.object.header.issuedAt, reckoning.system, within: limit) else {
           throw .clockDisagrees
         }
@@ -217,10 +218,11 @@ public final class ClockGuard: Sendable {
         return (applied, events, reading(of: reckoning))
       }
       do {
-        try store.applyReset(applied, after: events, at: reading)
+        try store.applyReset(applied, after: events, at: written)
       } catch {
         held.withLock { $0.reckoning.pending.insert(contentsOf: events, at: 0) }
-        throw error is ResetAlreadyApplied ? .alreadyApplied : .storeUnavailable
+        throw error is ResetAlreadyApplied
+          ? ClockResetRefusal.alreadyApplied : ClockResetRefusal.storeUnavailable
       }
       let now = monotonic()
       held.withLock { held in
