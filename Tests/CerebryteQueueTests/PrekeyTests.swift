@@ -289,6 +289,26 @@ extension Harness {
   #expect(prekeyAlerts(in: harness).isEmpty)
 }
 
+/// The coordinator's identity, a node that routes, is never raised for a missing prekey, even were it to heartbeat:
+/// routing is not running jobs.
+@Test(.timeLimit(.minutes(1))) func aNodeThatRoutesIsNeverRaisedForAMissingPrekey() async throws {
+  let harness = try await publishedHarness()
+  let routing = try harness.fleet.successor(of: harness.fleet.roster) { document in
+    document.roles.append(
+      RosterRole(
+        name: "heartbeat-only", builtin: false,
+        grants: [Grant(permission: "node.heartbeat", scope: GrantScope(), condition: .none)]))
+    for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+      document.identities[index].bindings = ["coordinator", "heartbeat-only"].map {
+        RoleBinding(role: $0, scope: nil, expires: nil)
+      }
+    }
+  }
+  _ = try await harness.queue.publishRoster(routing.encoded)
+  try await harness.staysAlive(Fleet.linux, rosterVersion: 2, times: 16)
+  #expect(prekeyAlerts(in: harness).isEmpty)
+}
+
 // MARK: - Sealing checks
 
 private func sealingAlerts(in harness: Harness) -> [QueueAlert] {

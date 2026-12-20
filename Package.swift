@@ -110,7 +110,9 @@ var targets: [Target] = [
       "CerebryteCoordinator", "CerebryteAPI", "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs",
       "CerebryteProtocol",
       "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
-      .product(name: "HummingbirdTesting", package: "hummingbird"), .product(name: "Yams", package: "Yams"),
+      .product(name: "HummingbirdTesting", package: "hummingbird"),
+      .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
+      .product(name: "Yams", package: "Yams"),
     ],
     swiftSettings: strict
   ),
@@ -174,8 +176,11 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte-coordinator",
       dependencies: [
-        "CerebryteCoordinator", "CerebryteCore", "CerebryteQueue", "CerebryteStorage",
+        "CerebryteCoordinator", "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
+        "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
+        .product(name: "Logging", package: "swift-log"),
+        .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
       ],
       swiftSettings: strict
     ),
@@ -210,8 +215,10 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteCoordinatorCommandTests",
       dependencies: [
-        "cerebryte-coordinator", "CerebryteQueue",
+        "cerebryte-coordinator", "CerebryteCoordinator", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
+        "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
+        .product(name: "Logging", package: "swift-log"),
       ],
       swiftSettings: strict
     ),

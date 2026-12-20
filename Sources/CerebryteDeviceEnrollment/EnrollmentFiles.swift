@@ -66,9 +66,9 @@ public enum EnrollmentFileError: Error, Equatable, Sendable, CustomStringConvert
   public var description: String {
     switch self {
     case .storage(let error): "enrollment state: \(error)"
-    case .malformed(let path): "\(path) is not a file this worker's enrollment wrote"
+    case .malformed(let path): "\(path) is not a file this device's enrollment wrote"
     case .enrolled: "this state directory is enrolled already"
-    case .underWay: "an enrollment is under way in this state directory; see the worker's log"
+    case .underWay: "an enrollment is under way in this state directory; see the service's log"
     case .tooLarge(let path): "what was adopted is larger than \(path) may be"
     }
   }
@@ -118,14 +118,18 @@ public struct EnrollmentFiles: Sendable {
 
   // MARK: The handoff
 
-  /// Hands `handoff` to the worker service: refused when the directory is enrolled or an enrollment is under way.
-  public func handOff(_ handoff: EnrollmentHandoff) throws(EnrollmentFileError) {
+  /// Hands `handoff` to the service that enrolls: refused when an enrollment is under way, or, if
+  /// `trustMeansEnrolled`, when the directory holds a fleet trust file, which a worker's enrollment writes. A
+  /// coordinator holds its trust file before it enrolls; its service refuses a bundle once it is enrolled.
+  public func handOff(
+    _ handoff: EnrollmentHandoff, trustMeansEnrolled: Bool = true
+  ) throws(EnrollmentFileError) {
     do {
       try OwnerOnlyPath.checkDirectory(stateDirectory)
     } catch {
       throw .storage(error)
     }
-    if try exists(FleetTrustFile.name) { throw .enrolled }
+    if trustMeansEnrolled, try exists(FleetTrustFile.name) { throw .enrolled }
     if try exists(Self.requestName) { throw .underWay }
     do {
       try OwnerOnlyPath.writeNew(path(Self.handoffName), contents: try Self.encode(handoff))

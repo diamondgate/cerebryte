@@ -117,6 +117,7 @@ package struct DeviceEnrollment {
       if let adopted = try await adoptedEnrollment() { return try await finish(adopted) }
       if let request = try fileStep(files.request()) { return try await pursue(request) }
       if let handoff = try fileStep(files.handoff()) { return try await prepare(handoff) }
+      if try await isPinned() { return .enrolled }
     } catch {
       switch error {
       case .refused(let reason, let responseRefused):
@@ -140,6 +141,8 @@ package struct DeviceEnrollment {
   private mutating func prepare(_ handoff: EnrollmentHandoff) async throws(EnrollmentStop)
     -> EnrollmentProgress
   {
+    // A coordinator holds its trust file once enrolled, so only its pinned id refuses a bundle handed over later.
+    if try await isPinned() { throw .refused(reason: "already_enrolled") }
     let now = wholeSeconds(wallClock.now())
     let takenUpAt = try takenUp(at: now)
     if !startLogged {
@@ -360,6 +363,7 @@ package struct DeviceEnrollment {
     } catch {
       throw .local(.enrollment(.malformed(path: FleetTrustFile.path(in: stateDirectory))))
     }
+    try requireHeldTrust(is: trust)
     try fileStep(
       files.storeAdopted(
         AdoptedEnrollment(
@@ -367,6 +371,21 @@ package struct DeviceEnrollment {
           rosters: adoption.rosters.map(\.encoded))))
     catchUp = nil
     return .advanced
+  }
+
+  /// A device that holds a trust file already, as a coordinator does, enrolls only into that trust.
+  private func requireHeldTrust(is adopted: Data) throws(EnrollmentStop) {
+    let held: FleetTrust
+    do {
+      held = try FleetTrustFile.load(from: stateDirectory)
+    } catch .missing(path: _) {
+      return
+    } catch {
+      throw .local(.trust(error))
+    }
+    guard (try? FleetTrustFile.encode(held)) == adopted else {
+      throw .refused(reason: "fleet_trust_mismatch", responseRefused: true)
+    }
   }
 
   /// The roster document `encoded` carries, unverified.

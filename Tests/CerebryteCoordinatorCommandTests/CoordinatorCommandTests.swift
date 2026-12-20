@@ -1,5 +1,7 @@
 import ArgumentParser
+import CerebryteDeviceEnrollment
 import CerebryteQueue
+import CerebryteTestSupport
 import Testing
 
 @testable import cerebryte_coordinator
@@ -60,4 +62,46 @@ func aNodeWithoutPrekeyWaitOutOfRangeIsRefused(seconds: Int64) {
     Serve.message(for: error)
       == "node_without_prekey_after_seconds is \(seconds); it must be from 30 to 3600"
   }
+}
+
+// MARK: - enroll
+
+@Test(.timeLimit(.minutes(1))) func enrollIsASubcommand() {
+  #expect(CoordinatorCommand.configuration.subcommands.contains { $0 == Enroll.self })
+}
+
+/// A hardware key and a remote confirmation unless each is asked for otherwise, explicitly; never inferred.
+@Test(.timeLimit(.minutes(1))) func enrollDefaultsToAHardwareKeyAndARemoteConfirmation() throws {
+  let base = stateDir + ["--bundle", "-", "--node-id", "coordinator-1"]
+  let plain = try Enroll.parse(base)
+  #expect(!plain.softwareKey)
+  #expect(!plain.confirmedAtConsole)
+  #expect(plain.waitSeconds == 120)
+  let chosen = try Enroll.parse(base + ["--software-key", "--confirmed-at-console"])
+  #expect(chosen.softwareKey)
+  #expect(chosen.confirmedAtConsole)
+}
+
+@Test(.timeLimit(.minutes(1))) func enrollRefusesARelativeStateDirectoryOrANodeIDThatIsNotARosterName() {
+  #expect(throws: (any Error).self) {
+    try Enroll.parse(stateDir + ["--bundle", "-", "--node-id", "coordinator 1"])
+  }
+  #expect(throws: (any Error).self) {
+    try Enroll.parse(["--state-dir", "coordinator", "--bundle", "-", "--node-id", "coordinator-1"])
+  }
+  #expect(throws: (any Error).self) {
+    try Enroll.parse(stateDir + ["--bundle", "-", "--node-id", "c", "--wait-seconds", "0"])
+  }
+}
+
+/// The handoff carries the bundle without surrounding space, the id, and the key storage and confirmation asked for;
+/// a line that is not a bundle is refused before anything is written.
+@Test(.timeLimit(.minutes(1))) func enrollHandsOverWhatItWasGiven() throws {
+  let enroll = try Enroll.parse(stateDir + ["--bundle", "-", "--node-id", "coordinator-1", "--software-key"])
+  #expect(throws: ValidationError.self) { try enroll.handoff(from: "not a bundle") }
+  let bundle = try EnrollmentScene(fleet: try Fleet()).issue(EnrollmentScene.coordinatorGrant()).bundle
+  #expect(
+    try enroll.handoff(from: "  \(bundle.line)\n")
+      == EnrollmentHandoff(
+        bundle: bundle.line, nodeID: "coordinator-1", keyStorage: .software, confirmedAtConsole: false))
 }

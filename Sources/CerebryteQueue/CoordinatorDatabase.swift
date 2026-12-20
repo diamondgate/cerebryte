@@ -2,7 +2,7 @@ import CerebryteProtocol
 import CerebryteStorage
 
 /// The coordinator's database: `coordinator.sqlite` in its state directory, with the job queue, the replay
-/// store of the objects it has accepted, the roster chain and the nodes' prekeys.
+/// store of the objects it has accepted, the roster chain, the nodes' prekeys and the coordinator's own identity.
 public enum CoordinatorDatabase {
   /// "CBCO" in the file header.
   public static let applicationID: Int32 = 0x4342_434F
@@ -293,6 +293,25 @@ public enum CoordinatorDatabase {
           OR NEW.envelope IS NOT OLD.envelope OR NEW.received_at IS NOT OLD.received_at
           OR NEW.expires_at IS NOT OLD.expires_at OR OLD.response IS NOT NULL
         BEGIN SELECT RAISE(ABORT, 'an enrollment request changes only to take its response'); END;
+        """),
+    // The coordinator's own identity (docs/spec/enrollment.md, "The coordinator"): the node id its enrollment pinned,
+    // with the public key it made and the request that enrolled it. Pinned once; nothing replaces it.
+    Migration(
+      component: "queue", version: 6,
+      sql: """
+        CREATE TABLE coordinator_identity (
+          slot       INTEGER PRIMARY KEY CHECK (slot = 1),
+          node_id    TEXT    NOT NULL,
+          public_key BLOB    NOT NULL,
+          request_id BLOB    NOT NULL CHECK (length(request_id) = 16),
+          pinned_at  INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE TRIGGER coordinator_identity_no_update BEFORE UPDATE ON coordinator_identity
+        BEGIN SELECT RAISE(ABORT, 'the coordinator identity is pinned'); END;
+
+        CREATE TRIGGER coordinator_identity_no_delete BEFORE DELETE ON coordinator_identity
+        BEGIN SELECT RAISE(ABORT, 'the coordinator identity is pinned'); END;
         """),
   ]
 }

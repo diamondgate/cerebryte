@@ -32,6 +32,14 @@ public struct EnrollmentScene: Sendable {
       supersedes: supersedes)
   }
 
+  /// A grant for the coordinator's own identity, `id`: a node in the coordinator role.
+  public static func coordinatorGrant(id: String = "coordinator-1") -> EnrollmentGrant {
+    EnrollmentGrant(
+      kind: .node, id: id, owner: "operator", deviceClass: "mac", labels: [],
+      bindings: [RoleBinding(role: "coordinator", scope: nil, expires: nil)], capacityCaps: Fleet.defaultCaps,
+      supersedes: nil)
+  }
+
   /// A token issued under the fleet's genesis roster, and its signed announcement.
   public func issue(_ grant: EnrollmentGrant = nodeGrant()) throws -> (
     bundle: EnrollmentBundle, announcement: Data

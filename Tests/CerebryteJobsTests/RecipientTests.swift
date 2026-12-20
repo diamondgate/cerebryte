@@ -17,6 +17,22 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
   #expect(selection.recipients.map(\.id) == allNodes)
 }
 
+/// The coordinator's identity is a node, but routing is not running jobs: it is never a recipient, nor left out for
+/// want of a prekey.
+@Test(.timeLimit(.minutes(1))) func aNodeThatOnlyRoutesIsNeverARecipient() throws {
+  let fleet = try Fleet()
+  let roster = try fleet.successor(of: fleet.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+      document.identities[index].bindings = [RoleBinding(role: "coordinator", scope: nil, expires: nil)]
+    }
+  }
+  let prekeys = try fleet.verifiedPrekeys(for: allNodes, under: roster)
+  let selection = RecipientSelection(
+    for: try schedule(), in: roster, prekeys: prekeys, at: fleet.clock.unixSeconds)
+  #expect(selection.prekeys.map(\.node) == [Fleet.mac, Fleet.otherMac, Fleet.vault])
+  #expect(selection.leftOut.isEmpty)
+}
+
 @Test(.timeLimit(.minutes(1))) func everyLabelTheJobAsksForMustBeTheNodes() throws {
   let fleet = try Fleet()
   let prekeys = try fleet.verifiedPrekeys(for: allNodes, under: fleet.roster)
