@@ -11,8 +11,8 @@ import Foundation
   import Musl
 #endif
 
-/// What `cerebryte-worker enroll` hands the worker service: the bundle, the node id its token grants, how the node
-/// key is to be held, and whether the words are compared at this device's own console. It holds the token, so it is
+/// What a device's `enroll` command hands its service: the bundle, the node id its token grants, how the node key is
+/// to be held, and whether the words are compared at this device's own console. It holds the token, so it is
 /// a secret until the request is made.
 public struct EnrollmentHandoff: Codable, Equatable, Sendable {
   public let bundle: String
@@ -35,8 +35,8 @@ public struct EnrollmentHandoff: Codable, Equatable, Sendable {
   }
 }
 
-/// What the worker adopted, kept once every check passed and before anything else is written, so a restart
-/// finishes the writes: the fleet trust as `fleet-trust.json` holds it, the id, and the verified chain.
+/// What the device adopted, kept once every check passed and before anything else is written, so a restart
+/// finishes the writes: the fleet trust in the encoding of `fleet-trust.json`, the id, and the verified chain.
 package struct AdoptedEnrollment: Codable {
   package var trust: Data
   package var nodeID: String
@@ -74,14 +74,15 @@ public enum EnrollmentFileError: Error, Equatable, Sendable, CustomStringConvert
   }
 }
 
-/// The files an enrollment keeps in the worker's state directory while it runs (docs/spec/worker.md, "Enrollment").
-/// Each is written whole and never replaced, so which of them exist says how far it got, and a restart resumes from
-/// there. All are mode 0600 and none is in `worker.sqlite`, whose snapshots would keep them. They are removed once
-/// the worker is enrolled, or when the enrollment fails.
+/// The files an enrollment keeps in the device's state directory while it runs (docs/spec/worker.md, "Enrollment";
+/// a coordinator keeps the same). Each is written whole and never replaced, so which of them exist says how far it
+/// got, and a restart resumes from there.
+/// All are mode 0600 and none is in the device's database, whose snapshots would keep them. They are removed once
+/// the device is enrolled, or when the enrollment fails.
 public struct EnrollmentFiles: Sendable {
   /// The handoff from `enroll`, holding the token: removed once the request is made.
   public static let handoffName = "enrollment-bundle.json"
-  /// When the worker first took the bundle up, which the token's window runs from.
+  /// When the device's service first took the bundle up, which the token's window runs from.
   static let takenUpName = "enrollment-taken-up.json"
   /// The X-Wing reply key the response is sealed to.
   static let replyKeyName = "enrollment-reply-key"
@@ -292,13 +293,13 @@ public struct EnrollmentFiles: Sendable {
   }
 }
 
-/// What `enroll` learns from the worker service after handing it a bundle.
+/// What `enroll` learns from the device's service after handing it a bundle.
 public enum HandoffOutcome: Sendable {
   /// The coordinator holds the request: the operator compares these words with the authority's.
   case sent(requestID: UUID, fingerprint: EnrollmentFingerprint)
   /// The service took the bundle up and ended the enrollment; its log says why (`enrollment_failed`).
   case ended
-  /// Nothing took the bundle up within the wait: no worker service runs on this state directory.
+  /// Nothing took the bundle up within the wait: no service runs on this state directory.
   case notTakenUp
   /// The service made the request, but the coordinator has not taken it within the wait.
   case notSent
