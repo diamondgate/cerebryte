@@ -1,4 +1,4 @@
-import CerebryteStorage
+@_spi(Testing) import CerebryteStorage
 import Foundation
 
 // A table is append-only when a trigger refuses its updates and another its deletes. A replace gets past both:
