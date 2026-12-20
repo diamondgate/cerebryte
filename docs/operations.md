@@ -194,7 +194,7 @@ An operator device keeps everything `cerebryte` needs in its state directory: by
 
 Nothing of a session is written: the session keys live in the memory of the one command that uses them, and are gone when it exits.
 
-One command uses a state directory at a time. While one runs, as `submit --wait` does until its job ends, another on the same directory waits up to 5 s and then stops with `state_directory_unusable` (`lockedByAnotherProcess`, exit code 4).
+One command uses a state directory at a time. While one runs, as `submit --wait` does until its job ends, another on the same directory waits up to 5 s and then stops with `state_directory_busy: <directory>: another cerebryte command is using it; run this one again once it ends` (exit code 4). Nothing is wrong with the directory: run the command again once the other ends.
 
 Every command loads the roster chain and verifies it again from the trust file, and stops with exit code 4 when it does not verify. Never edit the trust file or the database to make it pass. To recover, put back a copy of the directory taken while no command ran. Without one, enroll a new directory under a new id with a token that supersedes the old ([enrollment.md](spec/enrollment.md#replacement)). The same holds for a lost or replaced Mac: a state directory is never moved to another Mac. A copy of `client.sqlite` without the identity key, or with a hardware key on another Mac, cannot sign.
 

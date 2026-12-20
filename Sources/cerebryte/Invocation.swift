@@ -183,7 +183,12 @@ struct Invocation {
   }
 
   private static func unusable(_ directory: String, _ error: any Error) -> Failure {
-    .local("state_directory_unusable: \(directory): \(error)")
+    guard case .lockedByAnotherProcess = error as? StorageError else {
+      return .local("state_directory_unusable: \(directory): \(error)")
+    }
+    return .local(
+      "state_directory_busy: \(directory): another cerebryte command is using it; run this one again once it ends"
+    )
   }
 
   private static func notEnrolled(_ directory: String) -> Failure {

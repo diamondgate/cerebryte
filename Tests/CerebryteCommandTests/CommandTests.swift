@@ -383,6 +383,33 @@ func aCoordinatorThatDoesNotAnswerIsUnreachableAndNothingIsCarriedOut() async th
       == "cerebryte: coordinator_unreachable: no answer from http://127.0.0.1:1; nothing was carried out\n")
 }
 
+/// A state directory another command holds is busy, not broken: the message says so and names it.
+@Test(.timeLimit(.minutes(1)), .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/sqlite3")))
+func aStateDirectoryAnotherCommandHoldsIsBusy() async throws {
+  let scene = try await CommandScene()
+  // Another process holds an exclusive transaction open until its input closes.
+  let holder = Process()
+  let input = Pipe()
+  let output = Pipe()
+  holder.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+  holder.arguments = [scene.state.file("client.sqlite")]
+  holder.standardInput = input
+  holder.standardOutput = output
+  try holder.run()
+  defer {
+    try? input.fileHandleForWriting.close()
+    holder.waitUntilExit()
+  }
+  input.fileHandleForWriting.write(Data("BEGIN EXCLUSIVE;\nSELECT 'held';\n".utf8))
+  #expect(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self) == "held\n")
+  let busy = await scene.run(["jobs"], at: "http://127.0.0.1:1")
+  #expect(busy.status == 4)
+  #expect(
+    busy.error
+      == "cerebryte: state_directory_busy: \(scene.state.path): another cerebryte command is using it; run this "
+      + "one again once it ends\n")
+}
+
 /// Carries every call to the coordinator, but loses the answer to some frames once the coordinator took them.
 private final class LosingCarrier: SessionCarrier, EnrollmentTransport {
   private let inner: APICarrier<Client>
