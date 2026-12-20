@@ -442,7 +442,7 @@ func theMarkIsWrittenAtMostOncePerIntervalButAtEveryStateChangeAndAtShutdown(int
 // MARK: - Reset and quarantine
 
 /// A node that was ahead by an hour and was corrected: its system clock is an hour behind its mark.
-private struct CorrectedNode {
+struct CorrectedNode {
   let fleet: Fleet
   let node: GuardedNode
   /// The mark it holds and the system clock now, in whole seconds.

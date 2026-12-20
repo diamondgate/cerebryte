@@ -13,7 +13,7 @@ import Testing
       try $0.text(0)
     }
   }
-  #expect(checksum == "b5cc1d79d107bdaae814cd12920e116aede5cf681aa3c31d0c297d5deea2308c")
+  #expect(checksum == "cde0042b074c26ceb82b1f6f02617fad2386a5ae77488cfd3985478b17870233")
 }
 
 /// A database from before the clock component gains its tables after a snapshot, with its other state untouched,
@@ -85,4 +85,43 @@ import Testing
   try node.database.withConnection { try $0.execute("UPDATE clock_mark SET high_water = high_water + 1") }
   #expect(try node.storedMark() == StoredMarkRow(highWater: Fleet.start + 1, quarantined: false))
   #expect(try node.events() == ["started ok"])
+}
+
+/// Both clock tables refuse a replace on every key, read from the schema and tried on stored rows.
+@Test(.timeLimit(.minutes(1))) func everyAppendOnlyClockTableRefusesAReplace() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(1)
+  _ = try node.clockGuard.flush()
+  try node.database.withConnection { connection throws in
+    #expect(try appendOnlyTables(in: connection) == ["clock_events", "clock_mark"])
+    #expect(try checkReplaceGuards(in: connection) == .passed)
+  }
+}
+
+/// A replace of the mark's row would lower the mark and clear a pending quarantine with no reset recorded.
+@Test(.timeLimit(.minutes(1))) func aReplaceCannotLowerTheMarkOrClearAQuarantine() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  try corrected.apply(try corrected.reset())
+  let before = try corrected.node.storedMark()
+  #expect(before?.quarantined == true)
+  #expect(throws: (any Error).self) {
+    try corrected.node.database.withConnection { connection in
+      try connection.execute(
+        "INSERT OR REPLACE INTO clock_mark (slot, high_water, quarantined, written_at) VALUES (1, 0, 0, 0)")
+    }
+  }
+  #expect(try corrected.node.storedMark() == before)
+}
+
+/// A write never lowers the stored mark, whatever mark it is given.
+@Test(.timeLimit(.minutes(1))) func aWriteBelowTheStoredMarkLeavesItAsItIs() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(100)
+  _ = try node.clockGuard.flush()
+  try ClockMarkStore(database: node.database).record(
+    [], raisingMarkTo: Fleet.start + 50, at: Fleet.start + 50)
+  #expect(try node.storedMark()?.highWater == Fleet.start + 100)
 }

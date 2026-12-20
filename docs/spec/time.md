@@ -52,7 +52,7 @@ Reading guarded time never touches the database. The mark is written:
 
 A crash therefore loses at most one write interval of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory restored from a copy takes its mark back with it.
 
-The stored mark is never lowered except by a reset recorded in the same transaction, and a quarantine starts only with a reset and ends only with its completion; triggers refuse any other change, and any deletion from either table.
+The stored mark is never lowered except by a reset recorded in the same transaction, and a quarantine starts only with a reset and ends only with its completion; triggers refuse any other change, and any deletion or replace of a row in either table.
 
 ## Reset
 

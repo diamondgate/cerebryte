@@ -3,7 +3,8 @@ import Foundation
 /// The clock mark a ``ClockGuard`` keeps, in a node's state database with the `clock` component
 /// (docs/spec/time.md, "The mark"): one row with the latest second the node's clock has shown, and the append-only
 /// `clock_events` log beside it. The triggers guard against mistakes, not against a tamperer: the mark is lowered
-/// only by a reset recorded in the same transaction, and a quarantine starts and ends only with its event.
+/// only by a reset recorded in the same transaction, a quarantine starts and ends only with its event, and neither
+/// table loses a row, to a delete or to a replace.
 public struct ClockMarkStore: Sendable {
   public static let migrations = [
     Migration(
@@ -58,6 +59,14 @@ public struct ClockMarkStore: Sendable {
           WHERE sequence = (SELECT max(sequence) FROM clock_events)
             AND event = CASE NEW.quarantined WHEN 1 THEN 'reset_applied' ELSE 'quarantine_completed' END)
         BEGIN SELECT RAISE(ABORT, 'a quarantine starts with a reset and ends with its completion'); END;
+
+        CREATE TRIGGER clock_mark_no_replace BEFORE INSERT ON clock_mark
+        WHEN EXISTS (SELECT 1 FROM clock_mark)
+        BEGIN SELECT RAISE(ABORT, 'the clock mark is never deleted'); END;
+
+        CREATE TRIGGER clock_events_no_replace BEFORE INSERT ON clock_events
+        WHEN EXISTS (SELECT 1 FROM clock_events WHERE sequence = NEW.sequence)
+        BEGIN SELECT RAISE(ABORT, 'clock_events is append-only'); END;
         """)
   ]
 
@@ -111,13 +120,16 @@ public struct ClockMarkStore: Sendable {
     }
   }
 
+  /// Raises the stored mark to `highWater`, never lowering it, or stores the first mark. An update and then an
+  /// insert, not an upsert: an upsert is an insert first, which the replace guard refuses once a mark is stored.
   private static func raise(to highWater: Int64, at now: Int64, in connection: Connection) throws {
     try connection.run(
-      """
-      INSERT INTO clock_mark (slot, high_water, quarantined, written_at) VALUES (1, ?1, 0, ?2)
-      ON CONFLICT (slot) DO UPDATE SET high_water = max(high_water, excluded.high_water),
-        written_at = excluded.written_at
-      """, .integer(highWater), .integer(now))
+      "UPDATE clock_mark SET high_water = max(high_water, ?1), written_at = ?2 WHERE slot = 1",
+      .integer(highWater), .integer(now))
+    guard connection.changes == 0 else { return }
+    try connection.run(
+      "INSERT INTO clock_mark (slot, high_water, quarantined, written_at) VALUES (1, ?1, 0, ?2)",
+      .integer(highWater), .integer(now))
   }
 
   private static func insert(_ events: [ClockEvent], in connection: Connection) throws {
