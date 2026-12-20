@@ -13,7 +13,7 @@ import Testing
       try $0.text(0)
     }
   }
-  #expect(checksum == "c4404e2cf7649f1c90af6d45553d8d3a0400364ca1f0c6e4f42d4e5a9c5917a7")
+  #expect(checksum == "13156a7966b68f164a7e16e5f3dfe7c7059d0a91e43da713ea6a81abb62460aa")
 }
 
 /// A database from before the clock component gains its tables after a snapshot, with its other state untouched,
@@ -157,4 +157,82 @@ import Testing
       #expect(throws: (any Error).self) { try connection.execute(sql) }
     }
   }
+}
+
+// MARK: - Restore
+
+/// The clock node's database one release on: a migration of another component after the clock's, so opening it
+/// snapshots a database that has a mark.
+private let laterClockNodeKind = DatabaseKind(
+  name: clockNodeKind.name, applicationID: clockNodeKind.applicationID,
+  migrations: clockNodeKind.migrations + [TestKinds.v1])
+
+/// A restore never takes the mark back: the restored database keeps the greater of its mark and the snapshot's,
+/// and records the carry.
+@Test(.timeLimit(.minutes(1))) func aRestoreNeverLowersTheMark() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  do {
+    let node = try GuardedNode(in: directory, system: system)
+    node.pass(10)
+    _ = try node.clockGuard.flush()
+  }
+  do {
+    let node = try GuardedNode(in: directory, system: system, kind: laterClockNodeKind)
+    node.pass(1000)
+    _ = try node.clockGuard.flush()
+  }
+  _ = try Snapshots.restore(laterClockNodeKind, in: directory.path, snapshot: nil, at: system.unixSeconds)
+  let restored = try GuardedNode(in: directory, system: system, kind: laterClockNodeKind)
+  #expect(try restored.storedMark() == StoredMarkRow(highWater: Fleet.start + 1010, quarantined: false))
+  let carried = try restored.database.withConnection { connection in
+    try connection.row("SELECT high_water, seconds FROM clock_events WHERE event = 'restored'") {
+      (try $0.integer(0), try $0.integer(1))
+    }
+  }
+  #expect(carried?.0 == Fleet.start + 1010)
+  #expect(carried?.1 == 1000)
+  #expect(restored.now == Fleet.start + 1010)
+}
+
+/// A quarantine pending in the database a restore replaces is pending in the restored one.
+@Test(.timeLimit(.minutes(1))) func aRestoreNeverDropsAPendingQuarantine() throws {
+  let directory = try TemporaryDirectory()
+  let system: ManualClock
+  do {
+    let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+    _ = try node.clockGuard.flush()
+  }
+  do {
+    let corrected = try CorrectedNode(in: directory, kind: laterClockNodeKind)
+    try corrected.apply(try corrected.reset())
+    system = corrected.node.system
+  }
+  _ = try Snapshots.restore(laterClockNodeKind, in: directory.path, snapshot: nil, at: system.unixSeconds)
+  let restored = try GuardedNode(in: directory, system: system, kind: laterClockNodeKind)
+  #expect(try restored.storedMark()?.quarantined == true)
+  #expect(restored.state == .quarantined)
+}
+
+/// A snapshot from before the clock component cannot replace a database that holds a mark, which would lose it;
+/// the database is left as it was.
+@Test(.timeLimit(.minutes(1))) func aRestoreThatWouldDropTheMarkIsRefused() throws {
+  let directory = try TemporaryDirectory()
+  let earlier = DatabaseKind(
+    name: clockNodeKind.name, applicationID: clockNodeKind.applicationID,
+    migrations: SQLiteReplayStore.migrations)
+  let system = ManualClock(Fleet.start)
+  do { _ = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start) }
+  do {
+    let node = try GuardedNode(in: directory, system: system)
+    node.pass(100)
+    _ = try node.clockGuard.flush()
+  }
+  #expect(throws: StorageError.restoreWouldDropClockMark) {
+    try Snapshots.restore(
+      clockNodeKind, in: directory.path, snapshot: "node-001800000000-pre-migration.sqlite",
+      at: system.unixSeconds)
+  }
+  let node = try GuardedNode(in: directory, system: system)
+  #expect(try node.storedMark()?.highWater == Fleet.start + 100)
 }

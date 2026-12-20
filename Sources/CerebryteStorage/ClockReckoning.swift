@@ -53,6 +53,9 @@ public struct ClockEvent: Equatable, Sendable {
     /// A start found the system clock ahead of the stored mark by more than the backwards limit, with no boot
     /// clock to tell time that passed from a step; ``ClockEvent/seconds`` is how far ahead.
     case startUnconfirmed = "start_unconfirmed"
+    /// A restore carried the mark of the database it replaced; ``ClockEvent/seconds`` is how far that raised the
+    /// restored mark.
+    case restored
     case resetApplied = "reset_applied"
     case quarantineCompleted = "quarantine_completed"
   }
@@ -267,7 +270,7 @@ struct ClockReckoning: Sendable {
 private func whole(_ seconds: TimeInterval) -> Int64 { wholeSeconds(Date(timeIntervalSince1970: seconds)) }
 
 /// `a - b`, saturating instead of overflowing.
-private func difference(_ a: Int64, _ b: Int64) -> Int64 {
+func difference(_ a: Int64, _ b: Int64) -> Int64 {
   let (result, overflow) = a.subtractingReportingOverflow(b)
   guard overflow else { return result }
   return a < b ? .min : .max

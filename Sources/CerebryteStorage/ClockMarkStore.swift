@@ -65,7 +65,8 @@ public struct ClockMarkStore: Sendable {
         WHEN NEW.quarantined <> OLD.quarantined AND NOT EXISTS (
           SELECT 1 FROM clock_events
           WHERE sequence = (SELECT max(sequence) FROM clock_events)
-            AND event = CASE NEW.quarantined WHEN 1 THEN 'reset_applied' ELSE 'quarantine_completed' END)
+            AND CASE NEW.quarantined WHEN 1 THEN event IN ('reset_applied', 'restored')
+              ELSE event = 'quarantine_completed' END)
         BEGIN SELECT RAISE(ABORT, 'a quarantine starts with a reset and ends with its completion'); END;
 
         CREATE TRIGGER clock_mark_no_replace BEFORE INSERT ON clock_mark
@@ -84,17 +85,19 @@ public struct ClockMarkStore: Sendable {
 
   /// The stored mark; nil before the first write.
   func load() throws -> StoredMark? {
-    try database.withConnection { connection in
-      try connection.row(
-        "SELECT high_water, quarantined, written_at_ms, boot_id, boot_elapsed_ms FROM clock_mark WHERE slot = 1"
-      ) { row in
-        let boot = try row.optionalText(3).flatMap { id in
-          try row.optionalInteger(4).map { BootReading(bootID: id, elapsed: .milliseconds($0)) }
-        }
-        return StoredMark(
-          highWater: try row.integer(0), quarantined: try row.integer(1) == 1,
-          writtenAt: MarkReading(systemMilliseconds: try row.integer(2), boot: boot))
+    try database.withConnection { try Self.load(in: $0) }
+  }
+
+  private static func load(in connection: Connection) throws -> StoredMark? {
+    try connection.row(
+      "SELECT high_water, quarantined, written_at_ms, boot_id, boot_elapsed_ms FROM clock_mark WHERE slot = 1"
+    ) { row in
+      let boot = try row.optionalText(3).flatMap { id in
+        try row.optionalInteger(4).map { BootReading(bootID: id, elapsed: .milliseconds($0)) }
       }
+      return StoredMark(
+        highWater: try row.integer(0), quarantined: try row.integer(1) == 1,
+        writtenAt: MarkReading(systemMilliseconds: try row.integer(2), boot: boot))
     }
   }
 
@@ -153,6 +156,38 @@ public struct ClockMarkStore: Sendable {
       INSERT INTO clock_mark (slot, high_water, quarantined, written_at_ms, boot_id, boot_elapsed_ms)
       VALUES (1, ?1, 0, ?2, ?3, ?4)
       """, .integer(highWater), .integer(reading.systemMilliseconds), boot, elapsed)
+  }
+
+  /// The mark of the database a restore replaces, read before the snapshot is copied over it; nil when it has
+  /// none.
+  static func carriable(from connection: Connection) throws -> StoredMark? {
+    guard try hasClockTables(connection) else { return nil }
+    return try load(in: connection)
+  }
+
+  /// Carries `live`'s mark into the restored database, inside the restore's transaction, so a restore never
+  /// lowers the mark or drops a pending quarantine: the restored mark is the greater of the two, quarantined if
+  /// either is, and a `restored` event records how far the carry raised it. The boot clock is not carried, so the
+  /// restored node's next start cannot take the time since either write as passed.
+  static func carry(_ live: StoredMark, into connection: Connection, at now: Int64) throws {
+    guard try hasClockTables(connection) else { throw StorageError.restoreWouldDropClockMark }
+    let restored = try load(in: connection)
+    let highWater = max(live.highWater, restored?.highWater ?? live.highWater)
+    try insert(
+      ClockEvent(
+        kind: .restored, at: now, highWater: highWater, from: nil, to: nil,
+        seconds: difference(highWater, restored?.highWater ?? highWater), replacedHighWater: nil),
+      object: nil, hash: nil, in: connection)
+    try raise(to: highWater, at: MarkReading(system: TimeInterval(now), boot: nil), in: connection)
+    if live.quarantined {
+      try connection.run("UPDATE clock_mark SET quarantined = 1 WHERE slot = 1")
+    }
+  }
+
+  private static func hasClockTables(_ connection: Connection) throws -> Bool {
+    try connection.row("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'clock_mark'") { _ in true
+    }
+      ?? false
   }
 
   private static func insert(_ events: [ClockEvent], in connection: Connection) throws {

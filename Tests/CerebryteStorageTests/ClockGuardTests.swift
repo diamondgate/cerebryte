@@ -23,7 +23,8 @@ struct GuardedNode {
   /// - Parameter boot: the machine's boot clock; a new one, the default, is a reboot since the last start.
   init(
     in directory: TemporaryDirectory, system: ManualClock, boot: ManualBootClock = ManualBootClock(),
-    settings: ClockGuardSettings = .defaults, markWriteInterval: Duration = ClockGuard.workerMarkWriteInterval,
+    settings: ClockGuardSettings = .defaults,
+    markWriteInterval: Duration = ClockGuard.workerMarkWriteInterval,
     kind: DatabaseKind = clockNodeKind
   ) throws {
     self.system = system
