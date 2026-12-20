@@ -110,10 +110,11 @@ struct Whoami: Command {
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
       do {
-        return Text.terminalSafe(json: try encoder.encode(self))
+        if let safe = Text.terminalSafe(json: try encoder.encode(self)) { return safe }
       } catch {
         throw .local("the identity does not encode: \(error)")
       }
+      throw .local("the identity does not encode as JSON")
     }
   }
 }

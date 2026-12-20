@@ -278,11 +278,12 @@ struct Invocation {
   }
 
   /// Writes the API's last answer, unchanged but for characters a terminal would act on.
-  func printAnswer() throws(Failure) { printAnswer(try lastAnswerBody()) }
+  func printAnswer() throws(Failure) { try printAnswer(try lastAnswerBody()) }
 
   /// Writes `body`, an answer of the API, unchanged but for characters a terminal would act on.
-  func printAnswer(_ body: Data) {
-    environment.terminal.write(Text.terminalSafe(json: body), to: .output)
+  func printAnswer(_ body: Data) throws(Failure) {
+    guard let safe = Text.terminalSafe(json: body) else { throw .outcomeUnknown("invalid_response") }
+    environment.terminal.write(safe, to: .output)
   }
 
   /// Writes `lines`, each a line of its own whatever it holds.

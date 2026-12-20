@@ -17,6 +17,9 @@ enum Substitution: Sendable {
   case relabeledReads(serving: String)
   /// The answer to a submission or a cancel names job `named`.
   case answers(naming: String)
+  /// A read of a job answers with its record, with a key the schema does not define holding `value`, written into
+  /// the JSON as raw bytes, escaped or not.
+  case readsWithUnknownKey(value: String)
 }
 
 extension CommandScene {
@@ -80,6 +83,15 @@ private struct SubstitutingTransport: ServerTransport {
       return { request, body, metadata in
         let (response, answer) = try await handler(request, body, metadata)
         return (response, try await relabeled(answer, as: named))
+      }
+    case (.readsWithUnknownKey(let value), .get, "/jobs/{jobId}"):
+      return { request, body, metadata in
+        let (response, answer) = try await handler(request, body, metadata)
+        guard let answer else { return (response, nil) }
+        var bytes = try await Data(collecting: answer, upTo: 1 << 24)
+        bytes.insert(
+          contentsOf: Data(#""x_note":"\#(value)","#.utf8), at: bytes.index(after: bytes.startIndex))
+        return (response, HTTPBody(bytes))
       }
     default:
       return handler

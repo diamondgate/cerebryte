@@ -534,13 +534,23 @@ func helpIsDoneAndAnythingElseUnparsedIsAUsageError() async {
 
 @Test(.timeLimit(.minutes(1)))
 func whatTheCoordinatorSaysCannotDriveTheTerminal() throws {
-  let hostile = "a\u{1B}[2Jb\u{7}c\u{202E}d\n\u{E0041}e"
-  #expect(Text.printable(hostile) == "a?[2Jb?c?d??e")
-  let json = Data(#"{"reason":"x\u001b[2J","note":"\#u{202E}y\#u{E0041}"}"#.utf8)
-  let safe = Text.terminalSafe(json: json)
+  let hostile = "a\u{1B}[2Jb\u{7}c\u{202E}d\n\u{E0041}e\u{2028}f\u{2029}g\u{0378}h"
+  #expect(Text.printable(hostile) == "a?[2Jb?c?d??e?f?g?h")
+  // Unknown keys among them, which no decoding of the schema looks at.
+  let json = Data(
+    #"{"reason":"x\u001b[2J","note":"\#u{202E}y\#u{E0041}","x_extra":"\#u{2028}\#u{0378}","n":[1, 2]}"#.utf8)
+  let safe = try #require(Text.terminalSafe(json: json))
   #expect(!safe.unicodeScalars.contains { $0.properties.generalCategory == .format })
+  #expect(!safe.unicodeScalars.contains { ["\u{2028}", "\u{0378}"].contains($0) })
   #expect(!safe.dropLast().unicodeScalars.contains { $0.properties.generalCategory == .control })
+  #expect(safe.contains("[1, 2]"))
   let original = try #require(try JSONSerialization.jsonObject(with: json) as? NSDictionary)
   let reparsed = try #require(try JSONSerialization.jsonObject(with: Data(safe.utf8)) as? NSDictionary)
   #expect(original == reparsed)
+  // Raw line breaks and tabs in a string are not JSON: such an answer is not printed at all.
+  for raw in ["\r", "\n", "\t", "\u{1B}"] {
+    #expect(Text.terminalSafe(json: Data(#"{"x_extra":"a\#(raw)b"}"#.utf8)) == nil, "\(raw.debugDescription)")
+  }
+  #expect(Text.terminalSafe(json: Data("not json".utf8)) == nil)
+  #expect(Text.terminalSafe(json: try #require(#"{"a":"b"}"#.data(using: .utf16LittleEndian))) == nil)
 }

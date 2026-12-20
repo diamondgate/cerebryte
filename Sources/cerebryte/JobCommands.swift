@@ -277,7 +277,7 @@ enum JobView {
     let answer = invocation.printsJSON ? try invocation.lastAnswerBody() : nil
     let verdict = try await verdict(on: job, of: jobID, invocation)
     if let answer {
-      invocation.printAnswer(answer)
+      try invocation.printAnswer(answer)
       if let verdict { invocation.environment.terminal.write("result: \(verdict.text)\n", to: .error) }
       return
     }

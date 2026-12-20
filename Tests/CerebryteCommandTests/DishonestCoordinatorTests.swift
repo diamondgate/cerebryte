@@ -77,3 +77,28 @@ func aSubmissionOrCancelAnsweredForAnotherJobIsNotTakenAsDone() async throws {
     #expect(cancelled.error.contains("invalid_response"))
   }
 }
+
+/// A key the schema does not define is printed with --json as the coordinator sent it, so it gets the same care as
+/// the rest: an answer that is not JSON is refused, and every character a terminal would act on inside a string is
+/// escaped.
+@Test(.timeLimit(.minutes(1)))
+func anUnknownKeyCannotDriveTheTerminalWithJSON() async throws {
+  let scene = try await CommandScene()
+  let (served, _) = try await twoJobs(scene)
+  try await serving(scene, making: .readsWithUnknownKey(value: "a\r\nresult: verified\t\u{1B}[2J")) {
+    coordinator in
+    let raw = await scene.run(["status", served, "--json"], at: coordinator)
+    #expect(raw.status == 5)
+    #expect(raw.output.isEmpty)
+    #expect(raw.error.contains("invalid_response"))
+  }
+  let escaped = #"\u000d\u000a\u2028"# + "\u{2028}\u{2029}\u{E0041}\u{0378}"
+  try await serving(scene, making: .readsWithUnknownKey(value: escaped)) { coordinator in
+    let json = await scene.run(["status", served, "--json"], at: coordinator)
+    #expect(json.status == 0, "\(json.error)")
+    #expect(
+      json.output.contains(#""x_note":"\u000d\u000a\u2028\u2028\u2029\udb40\udc41\u0378""#), "\(json.output)")
+    #expect(
+      !json.output.unicodeScalars.contains { ["\u{2028}", "\u{2029}", "\u{E0041}", "\u{0378}"].contains($0) })
+  }
+}

@@ -180,7 +180,7 @@ cerebryte: clock_offset: the coordinator's clock is <n> s from this one, more th
 
 Text output is for people; scripts should use `--json`, which prints the API's JSON answer as the coordinator sent it, as described in `Sources/CerebryteAPI/openapi.yaml`. `whoami` and `enroll` make no API read, so their JSON is the client's own, with the fields of the text output. `status --json` prints the job's JSON on standard output and the `result:` verdict on standard error. `submit --json --wait` prints only the job's final JSON.
 
-Everything the coordinator sends is printed with control and format characters replaced: by `?` in text, and as `\u` escapes in JSON, so no answer can move the cursor, rewrite earlier output or hide text.
+Everything the coordinator sends is printed with every character a terminal would act on replaced: control and format characters, the line and paragraph separators, and code points not yet assigned. They become `?` in text, and `\u` escapes inside JSON strings, keys the schema does not define included, so no answer can move the cursor, rewrite earlier output, forge a line or hide text. An answer that is not JSON in UTF-8, such as one with a raw line break inside a string, is not printed: it is refused as `invalid_response` (exit code 5).
 
 ## Sessions
 
