@@ -94,6 +94,19 @@ public enum WorkerDatabase {
 
         CREATE TRIGGER worker_events_no_delete BEFORE DELETE ON worker_events
         BEGIN SELECT RAISE(ABORT, 'worker_events is append-only'); END;
-        """)
+        """),
+    // The pinned node and the event log refuse a replace too: a replace deletes the row it conflicts with without
+    // firing the delete trigger.
+    Migration(
+      component: "worker", version: 2,
+      sql: """
+        CREATE TRIGGER node_no_replace BEFORE INSERT ON node
+        WHEN EXISTS (SELECT 1 FROM node)
+        BEGIN SELECT RAISE(ABORT, 'the node id is pinned'); END;
+
+        CREATE TRIGGER worker_events_no_replace BEFORE INSERT ON worker_events
+        WHEN EXISTS (SELECT 1 FROM worker_events WHERE sequence = NEW.sequence)
+        BEGIN SELECT RAISE(ABORT, 'worker_events is append-only'); END;
+        """),
   ]
 }

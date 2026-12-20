@@ -57,14 +57,18 @@ private struct Node {
 
 // MARK: - Migration
 
-@Test(.timeLimit(.minutes(1))) func theRosterMigrationIsAsShipped() throws {
+@Test(.timeLimit(.minutes(1))) func theRosterMigrationsAreAsShipped() throws {
   let node = try Node()
-  let checksum = try node.database.withConnection { connection in
-    try connection.row("SELECT lower(hex(checksum)) FROM schema_migrations WHERE component = 'roster'") {
-      try $0.text(0)
-    }
+  let checksums = try node.database.withConnection { connection in
+    try connection.rows(
+      "SELECT version, lower(hex(checksum)) FROM schema_migrations WHERE component = 'roster' ORDER BY version"
+    ) { "\(try $0.integer(0)) \(try $0.text(1))" }
   }
-  #expect(checksum == "592434a45a9d89dbc778de689fa874545da4ffcbd4dd6bf90277a37300a3777f")
+  #expect(
+    checksums == [
+      "1 592434a45a9d89dbc778de689fa874545da4ffcbd4dd6bf90277a37300a3777f",
+      "2 38a1c6e383195d1c3ffbceea5d0abcc0608c0ac4f5ff636facd01b3edda5c95e",
+    ])
 }
 
 @Test(.timeLimit(.minutes(1))) func reopeningANodeDatabaseAppliesNothingMore() throws {
@@ -83,7 +87,9 @@ private struct Node {
   #expect(throws: (any Error).self) {
     try Migrator.apply(RosterStore.migrations, to: connection, at: Fleet.start)
   }
-  #expect(try Migrator.pending(rosterNodeKind.migrations, in: connection).map(\.component) == ["roster"])
+  #expect(
+    try Migrator.pending(rosterNodeKind.migrations, in: connection).map { "\($0.component) \($0.version)" }
+      == ["roster 1", "roster 2"])
   #expect(
     try connection.row("SELECT count(*) FROM sqlite_schema WHERE name LIKE 'rosters%'") { try $0.integer(0) }
       == 0)
@@ -119,6 +125,84 @@ private struct Node {
   for change in refused {
     #expect(throws: (any Error).self) { try node.database.withConnection(change) }
   }
+}
+
+private let storedRosters: StaticString = """
+  SELECT json_array(version, hex(content_hash), hex(previous_hash), epoch, issued_at, development, hex(object),
+    accepted_at)
+  FROM rosters ORDER BY version
+  """
+
+/// A replace is refused on either key: a roster's version, which the chain refuses as well, or its content hash
+/// under the next version, which chains on the head and so only the replace guard stops.
+@Test(.timeLimit(.minutes(1))) func theStoredChainRefusesAReplace() throws {
+  let node = try Node()
+  let rosters = try node.chain(3)
+  let held = try node.adopt(Array(rosters.prefix(2)))
+  for replace: StaticString in [
+    "INSERT OR REPLACE INTO rosters SELECT * FROM rosters WHERE version = 2",
+    "REPLACE INTO rosters SELECT * FROM rosters WHERE version = 1",
+  ] {
+    let replaced = try outcome(of: replace, in: node.database, rows: storedRosters)
+    #expect(replaced.refusal != nil)
+    #expect(replaced.rowsUnchanged)
+  }
+  for replace: StaticString in [
+    """
+    INSERT OR REPLACE INTO rosters
+      (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
+    SELECT version + 1, content_hash, content_hash, epoch, issued_at, development, object, 0
+    FROM rosters ORDER BY version DESC LIMIT 1
+    """,
+    """
+    REPLACE INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
+    SELECT version + 1, content_hash, content_hash, epoch, issued_at, development, object, 0
+    FROM rosters ORDER BY version DESC LIMIT 1
+    """,
+  ] {
+    #expect(
+      try outcome(of: replace, in: node.database, rows: storedRosters) == .refused("rosters is append-only"))
+  }
+  #expect(try node.store.adopt(rosters[2].encoded, onto: held).adopted)
+  #expect(try node.store.load().chainLength == 3)
+}
+
+@Test(.timeLimit(.minutes(1))) func everyAppendOnlyRosterTableRefusesAReplace() throws {
+  let node = try Node()
+  try node.database.withConnection { connection throws in
+    #expect(try appendOnlyTables(in: connection) == ["rosters"])
+    #expect(try keysOpenToReplace(in: connection) == [])
+  }
+}
+
+/// Roster migration 2 only adds the replace guard: a chain stored before it is kept, after a snapshot, and loads
+/// again with its checkpoint.
+@Test(.timeLimit(.minutes(1))) func theReplaceGuardAppliesToAStoredChain() throws {
+  let fleet = try Fleet()
+  let directory = try TemporaryDirectory()
+  let firstRelease = DatabaseKind(
+    name: rosterNodeKind.name, applicationID: rosterNodeKind.applicationID,
+    migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1)))
+  let rosters = [fleet.roster, try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.1.2" }]
+  let stored: [String]
+  do {
+    let database = try StateDatabase.open(firstRelease, in: directory.path, at: Fleet.start)
+    let store = RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock)
+    let held = try #require(store.adopt(sequence: rosters.map(\.encoded), onto: nil).held)
+    _ = try store.adoptCheckpoint(try fleet.checkpoint(of: held.head), onto: held)
+    stored = try database.withConnection { try $0.rows(storedRosters) { try $0.text(0) } }
+    #expect(
+      try database.withConnection { try keysOpenToReplace(in: $0) } == [
+        "rosters (content_hash)", "rosters (version)",
+      ])
+  }
+  let database = try StateDatabase.open(rosterNodeKind, in: directory.path, at: Fleet.start + 10)
+  #expect(try Snapshots.list(rosterNodeKind, in: directory.path).count == 1)
+  #expect(try database.withConnection { try $0.rows(storedRosters) { try $0.text(0) } } == stored)
+  #expect(try database.withConnection { try keysOpenToReplace(in: $0) } == [])
+  let loaded = try RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock).load()
+  #expect(loaded.chainLength == 2)
+  #expect(loaded.held?.checkpoint != nil)
 }
 
 // MARK: - Adopting and loading

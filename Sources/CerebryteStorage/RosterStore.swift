@@ -44,7 +44,17 @@ public struct RosterStore: Sendable {
           object         BLOB    NOT NULL,
           accepted_at    INTEGER NOT NULL
         ) STRICT;
-        """)
+        """),
+    // A replace deletes the row it conflicts with without firing the delete trigger. The chain already refuses a
+    // version held; a roster with a stored content hash under the next version would chain, so both keys are refused.
+    Migration(
+      component: "roster", version: 2,
+      sql: """
+        CREATE TRIGGER rosters_no_replace BEFORE INSERT ON rosters
+        WHEN EXISTS (SELECT 1 FROM rosters WHERE version = NEW.version)
+          OR EXISTS (SELECT 1 FROM rosters WHERE content_hash = NEW.content_hash)
+        BEGIN SELECT RAISE(ABORT, 'rosters is append-only'); END;
+        """),
   ]
 
   private let database: Database
