@@ -1,0 +1,1094 @@
+import CerebryteProtocol
+import CerebryteTestSupport
+import Crypto
+import Foundation
+import Testing
+
+@testable import CerebryteSession
+
+// Session vectors (spec/vectors/session.json): one handshake and its frames, made with fixed X-Wing keys whose seeds
+// are in the file, and the refusals of each step. The library checks every step. A second decoder, written from
+// docs/spec/session.md and sharing none of the library's session code, checks the handshake and every step of the
+// `requests` and `responses` cases: those that are accepted or opened.
+
+@Test(.timeLimit(.minutes(1))) func sessionVectorsCheckAsSpecified() throws {
+  let mismatches = try SessionVectorFile.load(SessionVectorFile.name).mismatches()
+  #expect(mismatches.isEmpty, "\(mismatches)")
+}
+
+@Test(.timeLimit(.minutes(1))) func sessionVectorsOpenUnderASecondDecoder() throws {
+  let mismatches = try SessionVectorFile.load(SessionVectorFile.name).decodedIndependently()
+  #expect(mismatches.isEmpty, "\(mismatches)")
+}
+
+/// The contexts' `info` and the transcript hash are deterministic, so the library's are compared byte for byte.
+@Test(.timeLimit(.minutes(1))) func theLibraryBindsTheContextsAsTheVectorsDo() throws {
+  let file = try SessionVectorFile.load(SessionVectorFile.name)
+  let handshake = file.handshake
+  let helloHash = try decodeHex(handshake.helloHash, "hello hash")
+  let acceptHash = try decodeHex(handshake.acceptHash, "accept hash")
+  let responderKey = try file.acceptKey().publicKey.rawRepresentation
+  #expect(Transcript.r2iInfo(helloHash: helloHash, responderKey: responderKey).hex == handshake.r2iInfo)
+  #expect(Transcript.i2rInfo(helloHash: helloHash, acceptHash: acceptHash).hex == handshake.i2rInfo)
+  let finish = try Frame(parsing: file.object(handshake.finish))
+  #expect(finish.header.sessionID.description == handshake.sessionID)
+  #expect(SessionID(handshake.sessionID) == finish.header.sessionID)
+  let encapsulation = try #require(finish.encapsulation)
+  #expect(
+    Transcript.finishHash(helloHash: helloHash, acceptHash: acceptHash, encapsulation: encapsulation).hex
+      == handshake.transcriptHash)
+}
+
+/// Every refusal a vector can reach has one.
+@Test(.timeLimit(.minutes(1))) func sessionVectorsCoverEveryReachableRefusal() throws {
+  let expected = Set(
+    try SessionVectorFile.load(SessionVectorFile.name).cases.flatMap { $0.steps.map(\.expect) })
+  let handshake: [SessionRejection] = [
+    .object(.replayed), .object(.expired), .object(.notYetValid), .object(.lifetimeTooLong),
+    .object(.wrongAudience), .object(.unexpectedObjectType), .object(.unknownSigner), .object(.unknownSuite),
+    .object(.invalidSignature), .body(.unknownField), .signersNotAuthorized, .responderMismatch,
+    .responderNotRouting,
+    .initiatorMismatch, .transcriptMismatch, .invalidPublicKey, .invalidEncapsulation, .pendingEnded,
+  ]
+  var reasons = handshake.map(\.reason)
+  reasons += FrameRejection.allCases.map(\.rawValue)
+  reasons += ["closed", "ended"]
+  for reason in reasons { #expect(expected.contains(reason), "no vector for \(reason)") }
+}
+
+@Test(.timeLimit(.minutes(1)), .enabled(if: writesVectors)) func writeSessionVectors() throws {
+  try SessionVectorGenerator().file().write(to: SessionVectorFile.name)
+}
+
+// MARK: - File format
+
+struct SessionVectorFile: SessionVectorDocument {
+  static let name = "session.json"
+
+  var description: String
+  var fleetID: UUID
+  var now: Int64
+  /// The development key the rosters are signed with, base64.
+  var developmentPublicKey: String
+  /// Names of roster objects, accepted in order under development trust: the last is both parties' roster.
+  var rosters: [String]
+  var initiator: String
+  var responder: String
+  /// The 32-byte X-Wing seed of Ki, the key in the hellos.
+  var kiSeed: String
+  /// The 32-byte X-Wing seed of Kr, the key in the handshake's accept.
+  var krSeed: String
+  var handshake: SessionVectorHandshake
+  var objects: [String: String]
+  var cases: [SessionVectorCase]
+
+  enum CodingKeys: String, CodingKey {
+    case description
+    case fleetID = "fleet_id"
+    case now
+    case developmentPublicKey = "development_public_key"
+    case rosters, initiator, responder
+    case kiSeed = "ki_seed"
+    case krSeed = "kr_seed"
+    case handshake, objects, cases
+  }
+
+  var manifest: SessionVectorFile {
+    var copy = self
+    copy.developmentPublicKey = ""
+    copy.kiSeed = ""
+    copy.krSeed = ""
+    copy.handshake = SessionVectorHandshake(
+      hello: handshake.hello, accept: handshake.accept, finish: handshake.finish, sessionID: "",
+      helloHash: "",
+      acceptHash: "",
+      transcriptHash: "", r2iInfo: "", i2rInfo: "")
+    copy.objects = copy.objects.mapValues { _ in "" }
+    return copy
+  }
+}
+
+/// The handshake every frame case starts from, and what it derives.
+struct SessionVectorHandshake: Codable {
+  var hello: String
+  var accept: String
+  var finish: String
+  /// The session id's text form.
+  var sessionID: String
+  var helloHash: String
+  var acceptHash: String
+  var transcriptHash: String
+  var r2iInfo: String
+  var i2rInfo: String
+
+  enum CodingKeys: String, CodingKey {
+    case hello, accept, finish
+    case sessionID = "session_id"
+    case helloHash = "hello_hash"
+    case acceptHash = "accept_hash"
+    case transcriptHash = "transcript_hash"
+    case r2iInfo = "r2i_info"
+    case i2rInfo = "i2r_info"
+  }
+}
+
+struct SessionVectorCase: Codable {
+  enum Side: String, Codable {
+    /// Each step is a hello the responder checks, with a replay store of its own for the case.
+    case hello
+    /// Each step is an accept, checked by the initiator that sent the case's hello with Ki.
+    case accept
+    /// Each step is a frame given to the responder's pending session from the handshake, holding Kr.
+    case finish
+    /// Each step is a frame given to the responder's session once the handshake's finish has opened it. Each
+    /// request opened is answered before the next step.
+    case requests
+    /// Each step is a frame given to the initiator's session once it checked the handshake's accept, with a request
+    /// in flight.
+    case responses
+  }
+
+  var name: String
+  var description: String
+  var side: Side
+  /// For `accept` cases, the hello the initiator sent when it is not the handshake's.
+  var hello: String?
+  var steps: [SessionVectorStep]
+
+  init(
+    _ name: String, _ description: String, _ side: Side, hello: String? = nil, _ steps: [SessionVectorStep]
+  ) {
+    self.name = name
+    self.description = description
+    self.side = side
+    self.hello = hello
+    self.steps = steps
+  }
+}
+
+struct SessionVectorStep: Codable, Equatable {
+  var object: String
+  /// `accepted` (hello, accept), `opened` (finish, request, response), `closed`, `ended` when the session had
+  /// ended before the step, or a refusal reason.
+  var expect: String
+  /// Hex of an opened request's or response's encoding.
+  var message: String?
+  var request: VectorRequest?
+  var response: VectorResponse?
+
+  init(
+    _ object: String, _ expect: String, message: String? = nil, request: VectorRequest? = nil,
+    response: VectorResponse? = nil
+  ) {
+    self.object = object
+    self.expect = expect
+    self.message = message
+    self.request = request
+    self.response = response
+  }
+}
+
+struct VectorRequest: Codable, Equatable {
+  var method: String
+  var path: String
+  var contentType: String?
+  /// Base64.
+  var body: String
+
+  enum CodingKeys: String, CodingKey {
+    case method, path
+    case contentType = "content_type"
+    case body
+  }
+
+  init(_ request: SessionRequest) {
+    method = request.method
+    path = request.path
+    contentType = request.contentType
+    body = request.body.base64EncodedString()
+  }
+}
+
+struct VectorResponse: Codable, Equatable {
+  var status: Int
+  var contentType: String?
+  /// Base64.
+  var body: String
+
+  enum CodingKeys: String, CodingKey {
+    case status
+    case contentType = "content_type"
+    case body
+  }
+
+  init(_ response: SessionResponse) {
+    status = response.status
+    contentType = response.contentType
+    body = response.body.base64EncodedString()
+  }
+}
+
+// MARK: - The library's check
+
+extension SessionVectorFile {
+  var clock: FixedClock { FixedClock(seconds: now) }
+
+  func object(_ name: String) throws -> Data {
+    guard let object = objects[name].flatMap({ Data(base64Encoded: $0) }) else {
+      throw VectorError(description: "no object named \(name)")
+    }
+    return object
+  }
+
+  func helloKey() throws -> XWingMLKEM768X25519.PrivateKey {
+    try XWingMLKEM768X25519.PrivateKey(
+      seedRepresentation: decodeBase64(kiSeed, "hello seed"), publicKey: nil)
+  }
+
+  func acceptKey() throws -> XWingMLKEM768X25519.PrivateKey {
+    try XWingMLKEM768X25519.PrivateKey(
+      seedRepresentation: decodeBase64(krSeed, "accept seed"), publicKey: nil)
+  }
+
+  /// Both parties' roster: the rosters accepted in order under development trust.
+  func roster() throws -> VerifiedRoster {
+    let verifier = RosterVerifier(
+      fleetID: fleetID, audiences: [RosterVerifier.audience],
+      trust: .insecureDevelopment(
+        developmentKey: try CompositePublicKey(
+          rawRepresentation: decodeBase64(developmentPublicKey, "development public key"))),
+      consoleOnlyPermissions: ["roster.change"], clock: clock, replayStore: InMemoryReplayStore())
+    var current: VerifiedRoster?
+    for name in rosters {
+      current = try verifier.verify(
+        try object(name), current: current, highestEpochSeen: current?.document.epoch ?? 0)
+    }
+    guard let current else { throw VectorError(description: "no roster") }
+    return current
+  }
+
+  func mismatches() throws -> [String] {
+    let parties = try roster()
+    var found: [String] = []
+    for vectorCase in cases {
+      let outcomes = try results(of: vectorCase, under: parties)
+      for (index, (step, result)) in zip(vectorCase.steps, outcomes).enumerated() where step != result {
+        found.append("\(vectorCase.name) step \(index): expected \(step.expect), got \(result.expect)")
+      }
+    }
+    return found
+  }
+
+  /// What the library makes of each step of `vectorCase`, in the steps' own shape.
+  private func results(
+    of vectorCase: SessionVectorCase, under roster: VerifiedRoster
+  ) throws -> [SessionVectorStep] {
+    var results: [SessionVectorStep] = []
+    switch vectorCase.side {
+    case .hello:
+      let checker = SessionResponder(
+        identity: SessionIdentity(id: responder, key: try SoftwareCompositeSigningKey()), roster: roster,
+        highestEpochSeen: roster.document.epoch, clock: clock, replayStore: InMemoryReplayStore())
+      for step in vectorCase.steps {
+        let hello = try object(step.object)
+        do {
+          _ = try checker.accept(hello)
+          results.append(SessionVectorStep(step.object, "accepted"))
+        } catch {
+          results.append(SessionVectorStep(step.object, error.reason))
+        }
+      }
+    case .accept:
+      let sender = try initiator(sending: vectorCase.hello ?? handshake.hello, under: roster)
+      for step in vectorCase.steps {
+        let accept = try object(step.object)
+        do {
+          _ = try sender.accept(accept)
+          results.append(SessionVectorStep(step.object, "accepted"))
+        } catch {
+          results.append(SessionVectorStep(step.object, error.reason))
+        }
+      }
+    case .finish:
+      let pending = try pendingSession(under: roster)
+      for step in vectorCase.steps {
+        let frame = try object(step.object)
+        do {
+          _ = try pending.finish(frame)
+          results.append(SessionVectorStep(step.object, "opened"))
+        } catch {
+          results.append(SessionVectorStep(step.object, error.reason))
+        }
+      }
+    case .requests:
+      let session = try pendingSession(under: roster).finish(object(handshake.finish))
+      for step in vectorCase.steps {
+        let frame = try object(step.object)
+        do {
+          switch try session.open(frame) {
+          case .request(let request):
+            results.append(
+              SessionVectorStep(
+                step.object, "opened", message: request.encoded?.hex, request: VectorRequest(request)))
+            _ = try session.seal(SessionResponse(status: 204))
+          case .closed:
+            results.append(SessionVectorStep(step.object, "closed"))
+          }
+        } catch {
+          results.append(SessionVectorStep(step.object, error.result))
+        }
+      }
+    case .responses:
+      let session = try initiator(sending: handshake.hello, under: roster).accept(object(handshake.accept))
+        .session
+      for step in vectorCase.steps {
+        let frame = try object(step.object)
+        session.channel.withLock { $0.exchanging = true }
+        do {
+          switch try session.open(frame) {
+          case .response(let response):
+            results.append(
+              SessionVectorStep(
+                step.object, "opened", message: response.encoded?.hex, response: VectorResponse(response)))
+          case .closed:
+            results.append(SessionVectorStep(step.object, "closed"))
+          }
+        } catch {
+          results.append(SessionVectorStep(step.object, error.result))
+        }
+      }
+    }
+    return results
+  }
+
+  /// The initiator that sent `hello` with Ki. It signs with a throwaway key: what it signs is not checked here.
+  private func initiator(sending hello: String, under roster: VerifiedRoster) throws -> SessionInitiator {
+    let signed = try SignedObject(parsing: object(hello))
+    let body = try JSONDecoder().decode(SessionHelloBody.self, from: signed.body)
+    return SessionInitiator(
+      hello: signed, responder: body.responder,
+      identity: SessionIdentity(id: initiator, key: try SoftwareCompositeSigningKey()),
+      verifier: HandshakeVerifier(roster: roster, highestEpochSeen: roster.document.epoch, clock: clock),
+      ephemeral: try helloKey())
+  }
+
+  /// The responder's pending session from the handshake's hello and accept, holding Kr.
+  private func pendingSession(under roster: VerifiedRoster) throws -> PendingSession {
+    let hello = try SignedObject(parsing: object(handshake.hello))
+    let accept = try SignedObject(parsing: object(handshake.accept))
+    let helloBody = try JSONDecoder().decode(SessionHelloBody.self, from: hello.body)
+    let key = try acceptKey()
+    let sender = try HPKE.Sender(
+      recipientKey: XWingMLKEM768X25519.PublicKey(rawRepresentation: helloBody.publicKey),
+      ciphersuite: SealedBox.ciphersuite,
+      info: Transcript.r2iInfo(helloHash: hello.contentHash, responderKey: key.publicKey.rawRepresentation))
+    guard case .rosterKey(let initiator) = hello.header.signer else {
+      throw VectorError(description: "signer")
+    }
+    return PendingSession(
+      accept: accept.encoded, sessionID: Transcript.sessionID(of: hello), initiator: initiator,
+      state: PendingSession.State(
+        ephemeral: key, sender: sender, helloHash: hello.contentHash, acceptHash: accept.contentHash,
+        verifier: HandshakeVerifier(roster: roster, highestEpochSeen: roster.document.epoch, clock: clock)))
+  }
+}
+
+extension SessionFrameError {
+  /// A step's expectation for the error.
+  var result: String {
+    switch self {
+    case .rejected(let rejection): rejection.rawValue
+    case .ended: "ended"
+    case .outOfTurn: "out_of_turn"
+    case .messageTooLarge: "message_too_large"
+    case .invalidMessage: "invalid_message"
+    }
+  }
+}
+
+// MARK: - The second decoder
+
+/// Reads the vectors from docs/spec/session.md alone: it parses frames, builds `info`, opens the contexts with
+/// HPKE and unpads and parses messages by itself, using none of the library's session code. Signed objects are
+/// checked with the signed-object verifier.
+extension SessionVectorFile {
+  func decodedIndependently() throws -> [String] {
+    let parties = try roster()
+    var found: [String] = []
+    func expect(_ condition: Bool, _ what: String) { if !condition { found.append(what) } }
+    func verify(_ encoded: Data, _ name: String, audience: String) throws -> SignedObject {
+      let type = try ObjectType(name)
+      let verifier = SignedObjectVerifier(
+        policy: VerifierPolicy(
+          fleetID: fleetID, audiences: [audience], minimumSuite: .compositeMLDSA65ECDSAP256,
+          maximumLifetimes: [type: 120]),
+        clock: clock, replayStore: InMemoryReplayStore())
+      return try verifier.verify(
+        encoded, expecting: type, signers: parties, highestEpochSeen: parties.document.epoch
+      )
+      .object
+    }
+    let ki = try helloKey()
+    let kr = try acceptKey()
+
+    let hello = try verify(try object(handshake.hello), "session-hello", audience: "coordinator")
+    let helloBody = try jsonObject(hello.body)
+    expect(hello.header.signer == .rosterKey(initiator), "hello: signer")
+    expect(helloBody["responder"] as? String == responder, "hello: responder")
+    expect(base64Field(helloBody, "public_key") == ki.publicKey.rawRepresentation, "hello: Ki")
+    let helloHash = hello.contentHash
+    expect(helloHash.hex == handshake.helloHash, "hello: hash")
+    expect(Data(helloHash.prefix(16)).hex == handshake.sessionID, "session id")
+
+    let accept = try verify(try object(handshake.accept), "session-accept", audience: initiator)
+    let acceptBody = try jsonObject(accept.body)
+    expect(accept.header.signer == .rosterKey(responder), "accept: signer")
+    expect(base64Field(acceptBody, "hello_hash") == helloHash, "accept: hello hash")
+    expect(base64Field(acceptBody, "public_key") == kr.publicKey.rawRepresentation, "accept: Kr")
+    let acceptHash = accept.contentHash
+    expect(acceptHash.hex == handshake.acceptHash, "accept: hash")
+
+    var r2iInfo = Data([24]) + Data("cerebryte/v1/session/r2i".utf8)
+    r2iInfo += helloHash
+    r2iInfo += Data(SHA256.hash(data: kr.publicKey.rawRepresentation))
+    var i2rInfo = Data([24]) + Data("cerebryte/v1/session/i2r".utf8)
+    i2rInfo += helloHash
+    i2rInfo += acceptHash
+    expect(r2iInfo.hex == handshake.r2iInfo, "r2i info")
+    expect(i2rInfo.hex == handshake.i2rInfo, "i2r info")
+
+    let sessionID = Data(helloHash.prefix(16))
+    let suite = HPKE.Ciphersuite.XWingMLKEM768X25519_SHA256_AES_GCM_256
+    guard let finish = RawFrame(try object(handshake.finish)), let encapsulation = finish.encapsulation else {
+      return found + ["finish: does not parse"]
+    }
+    expect(finish.type == 1 && finish.sessionID == sessionID && finish.counter == 0, "finish: header")
+    var transcriptInput = helloHash
+    transcriptInput += acceptHash
+    transcriptInput += Data(SHA256.hash(data: encapsulation))
+    let transcript = Data(SHA256.hash(data: transcriptInput))
+    expect(transcript.hex == handshake.transcriptHash, "transcript hash")
+    var i2r = try HPKE.Recipient(
+      privateKey: kr, ciphersuite: suite, info: i2rInfo, encapsulatedKey: encapsulation)
+    guard let finishObject = unpad(try i2r.open(finish.ciphertext, authenticating: finish.header)) else {
+      return found + ["finish: padding"]
+    }
+    let verifiedFinish = try verify(finishObject, "session-finish", audience: "coordinator")
+    expect(verifiedFinish.header.signer == .rosterKey(initiator), "finish: signer")
+    expect(
+      base64Field(try jsonObject(verifiedFinish.body), "transcript_hash") == transcript, "finish: transcript")
+
+    var r2i = try HPKE.Recipient(
+      privateKey: ki, ciphersuite: suite, info: r2iInfo,
+      encapsulatedKey: base64Field(acceptBody, "encapsulation") ?? Data())
+    // The requests follow the finish in their direction; the responses are the first frames in theirs.
+    for (name, byInitiator) in [("requests", true), ("responses", false)] {
+      guard let vectorCase = cases.first(where: { $0.name == name }) else {
+        return found + ["no case \(name)"]
+      }
+      var counter: UInt32 = byInitiator ? 1 : 0
+      for step in vectorCase.steps {
+        guard let frame = RawFrame(try object(step.object)), frame.sessionID == sessionID,
+          frame.counter == counter
+        else { return found + ["\(name) \(step.object): header"] }
+        let opened: Data
+        if byInitiator {
+          opened = try i2r.open(frame.ciphertext, authenticating: frame.header)
+        } else {
+          opened = try r2i.open(frame.ciphertext, authenticating: frame.header)
+        }
+        guard let payload = unpad(opened) else { return found + ["\(name) \(step.object): padding"] }
+        counter += 1
+        switch step.expect {
+        case "closed": expect(frame.type == 4 && payload.isEmpty, "\(name) \(step.object): close")
+        case "opened":
+          expect(payload.hex == step.message, "\(name) \(step.object): message bytes")
+          if let request = step.request {
+            expect(frame.type == 2 && parseRequest(payload) == request, "\(name) \(step.object): request")
+          }
+          if let response = step.response {
+            expect(frame.type == 3 && parseResponse(payload) == response, "\(name) \(step.object): response")
+          }
+        default: found.append("\(name) \(step.object): unexpected \(step.expect)")
+        }
+      }
+    }
+    return found
+  }
+}
+
+private func jsonObject(_ body: Data) throws -> [String: Any] {
+  guard let object = try JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+    throw VectorError(description: "body is not an object")
+  }
+  return object
+}
+
+private func base64Field(_ object: [String: Any], _ name: String) -> Data? {
+  (object[name] as? String).flatMap { Data(base64Encoded: $0) }
+}
+
+/// Reads big-endian integers and length-prefixed fields, from the spec's layout.
+private struct Cursor {
+  let bytes: [UInt8]
+  var offset = 0
+
+  init(_ data: Data) { bytes = [UInt8](data) }
+
+  var isAtEnd: Bool { offset == bytes.count }
+
+  mutating func take(_ count: Int) -> [UInt8]? {
+    guard count >= 0, bytes.count - offset >= count else { return nil }
+    defer { offset += count }
+    return Array(bytes[offset..<offset + count])
+  }
+
+  mutating func integer(_ count: Int) -> UInt64? {
+    take(count)?.reduce(0) { $0 << 8 | UInt64($1) }
+  }
+
+  mutating func field(lengthCount: Int) -> Data? {
+    guard let count = integer(lengthCount) else { return nil }
+    return take(Int(count)).map { Data($0) }
+  }
+}
+
+/// `u16 version (1) || u8 type || 16-byte session id || u32 counter`, then `long(encapsulation)` on a finish, then
+/// `long(ciphertext)`.
+private struct RawFrame {
+  let header: Data
+  let type: UInt8
+  let sessionID: Data
+  let counter: UInt32
+  let encapsulation: Data?
+  let ciphertext: Data
+
+  init?(_ data: Data) {
+    var cursor = Cursor(data)
+    guard cursor.integer(2) == 1, let type = cursor.integer(1), let session = cursor.take(16),
+      let counter = cursor.integer(4)
+    else { return nil }
+    header = data.prefix(23)
+    self.type = UInt8(type)
+    sessionID = Data(session)
+    self.counter = UInt32(counter)
+    encapsulation = type == 1 ? cursor.field(lengthCount: 4) : nil
+    guard let ciphertext = cursor.field(lengthCount: 4), cursor.isAtEnd else { return nil }
+    self.ciphertext = ciphertext
+  }
+}
+
+/// `u32 length || payload || zeros`, padded to the next multiple of 1024 bytes and no further.
+private func unpad(_ plaintext: Data) -> Data? {
+  var cursor = Cursor(plaintext)
+  guard let length = cursor.integer(4), let payload = cursor.take(Int(length)) else { return nil }
+  let unpadded = 4 + payload.count
+  let expected = (unpadded + 1023) / 1024 * 1024
+  guard plaintext.count == expected, let padding = cursor.take(expected - unpadded),
+    padding.allSatisfy({ $0 == 0 })
+  else { return nil }
+  return Data(payload)
+}
+
+private func parseRequest(_ payload: Data) -> VectorRequest? {
+  var cursor = Cursor(payload)
+  guard let method = cursor.field(lengthCount: 1), let path = cursor.field(lengthCount: 4),
+    let contentType = cursor.field(lengthCount: 1), let body = cursor.field(lengthCount: 4), cursor.isAtEnd
+  else { return nil }
+  return VectorRequest(
+    SessionRequest(
+      method: String(decoding: method, as: UTF8.self), path: String(decoding: path, as: UTF8.self),
+      contentType: contentType.isEmpty ? nil : String(decoding: contentType, as: UTF8.self), body: body))
+}
+
+private func parseResponse(_ payload: Data) -> VectorResponse? {
+  var cursor = Cursor(payload)
+  guard let status = cursor.integer(2), let contentType = cursor.field(lengthCount: 1),
+    let body = cursor.field(lengthCount: 4), cursor.isAtEnd
+  else { return nil }
+  return VectorResponse(
+    SessionResponse(
+      status: Int(status),
+      contentType: contentType.isEmpty ? nil : String(decoding: contentType, as: UTF8.self),
+      body: body))
+}
+
+// MARK: - Generator
+
+/// Builds the session vectors with throwaway keys. The fleet's identity keys stay private; the X-Wing seeds of Ki and
+/// Kr are written out so the frames can be opened.
+struct SessionVectorGenerator {
+  static let requests = [
+    SessionRequest(method: "GET", path: "/jobs?state=queued&limit=5"),
+    SessionRequest(
+      method: "POST", path: "/jobs/0b5e3c1a-6f2d-4c8e-9a47-1d2b3c4d5e6f/cancel",
+      contentType: "application/vnd.cerebryte.signed-object", body: Data(repeating: 0xA5, count: 1100)),
+  ]
+  static let responses = [
+    SessionResponse(status: 200, contentType: "application/json", body: Data(#"{"jobs":[]}"#.utf8)),
+    SessionResponse(status: 202),
+  ]
+
+  let fleet: SessionFleet
+  let ki: XWingMLKEM768X25519.PrivateKey
+  let kr: XWingMLKEM768X25519.PrivateKey
+
+  init() throws {
+    fleet = try SessionFleet()
+    ki = try XWingMLKEM768X25519.PrivateKey.generate()
+    kr = try XWingMLKEM768X25519.PrivateKey.generate()
+  }
+
+  private var now: Int64 { fleet.clock.unixSeconds }
+
+  /// A hello by the initiator to `responder` with Ki.
+  private func hello(to responder: String) throws -> SessionInitiator {
+    let identity = fleet.identity(SessionFleet.initiator)
+    let object = try identity.sign(
+      .sessionHello,
+      body: SessionHelloBody(responder: responder, publicKey: ki.publicKey.rawRepresentation),
+      audience: SessionHandshake.audience, roster: fleet.roster, clock: fleet.clock)
+    return SessionInitiator(
+      hello: object, responder: responder, identity: identity,
+      verifier: HandshakeVerifier(roster: fleet.roster, highestEpochSeen: 1, clock: fleet.clock),
+      ephemeral: ki)
+  }
+
+  func file() throws -> SessionVectorFile {
+    var objects: [String: String] = [:]
+    func add(_ name: String, _ data: Data) -> String {
+      objects[name] = data.base64EncodedString()
+      return name
+    }
+    for (index, roster) in [fleet.fleet.roster, fleet.roster].enumerated() {
+      _ = add("roster-\(index + 1)", roster.encoded)
+    }
+
+    let initiator = try hello(to: SessionFleet.responder)
+    let pending = try fleet.responder().accept(initiator.hello) { () throws(SessionRejection) in kr }
+    let (initiatorSession, finish) = try initiator.accept(pending.accept)
+    let responderSession = try pending.finish(finish)
+    let helloHash = initiator.helloObject.contentHash
+    let acceptHash = try SignedObject(parsing: pending.accept).contentHash
+
+    // The main exchange: two requests and their responses, then a close each way.
+    let beforeFirstRequest = initiatorSession.channel.withLock { $0 }
+    var requestFrames: [Data] = []
+    var responseFrames: [Data] = []
+    for (request, response) in zip(Self.requests, Self.responses) {
+      requestFrames.append(try initiatorSession.seal(request))
+      _ = try responderSession.open(requestFrames[requestFrames.count - 1])
+      responseFrames.append(try responderSession.seal(response))
+      _ = try initiatorSession.open(responseFrames[responseFrames.count - 1])
+    }
+    var responderChannel = responderSession.channel.withLock { $0 }
+    guard let responderClose = responderChannel.close(), let initiatorClose = initiatorSession.close() else {
+      throw VectorError(description: "close")
+    }
+
+    /// A frame of `type` at the first request's counter whose plaintext is `plaintext` exactly.
+    func crafted(_ plaintext: Data, type: FrameType = .request) throws -> Data {
+      var channel = beforeFirstRequest
+      let header = FrameHeader(type: type, sessionID: channel.sessionID, counter: 1)
+      var writer = ByteWriter()
+      writer.append(header.encoded)
+      writer.appendLong(try channel.sender.seal(plaintext, authenticating: header.encoded))
+      return writer.bytes
+    }
+    func flippedLast(_ frame: Data) -> Data { with(frame, byte: frame.count - 1, frame[frame.count - 1] ^ 1) }
+
+    // Another session of the same parties, for frames that belong elsewhere.
+    let other = try fleet.initiator()
+    let otherPending = try fleet.responder().accept(other.hello)
+    let (otherSession, otherFinish) = try other.accept(otherPending.accept)
+    let otherResponder = try otherPending.finish(otherFinish)
+    let otherRequest = try otherSession.seal(Self.requests[0])
+    _ = try otherResponder.open(otherRequest)
+
+    let encodedRequests = try Self.requests.map { request in
+      guard let encoded = request.encoded else { throw VectorError(description: "request") }
+      return encoded
+    }
+    guard let paddedFirst = SealedBox.padded(encodedRequests[0]),
+      let paddedGarbage = SealedBox.padded(Data([0xFF]))
+    else { throw VectorError(description: "padding") }
+    let nonzeroPadding = with(paddedFirst, byte: paddedFirst.count - 1, 1)
+
+    let helloName = add("hello", initiator.hello)
+    let acceptName = add("accept", pending.accept)
+    let finishName = add("finish", finish)
+    let request1 = add("request-1", requestFrames[0])
+    let request2 = add("request-2", requestFrames[1])
+    let response1 = add("response-1", responseFrames[0])
+    let response2 = add("response-2", responseFrames[1])
+    let closeByInitiator = add("close-by-initiator", initiatorClose)
+    let closeByResponder = add("close-by-responder", responderClose)
+    func step(_ name: String, _ expect: String) -> SessionVectorStep { SessionVectorStep(name, expect) }
+    func request(_ name: String, _ index: Int) -> SessionVectorStep {
+      SessionVectorStep(
+        name, "opened", message: encodedRequests[index].hex, request: VectorRequest(Self.requests[index]))
+    }
+    func response(_ name: String, _ index: Int) throws -> SessionVectorStep {
+      guard let encoded = Self.responses[index].encoded else { throw VectorError(description: "response") }
+      return SessionVectorStep(
+        name, "opened", message: encoded.hex, response: VectorResponse(Self.responses[index]))
+    }
+    func one(_ name: String, _ frame: Data, _ expect: String) -> [SessionVectorStep] {
+      [step(add(name, frame), expect)]
+    }
+
+    var forged = ByteWriter()
+    forged.append(with(requestFrames[0], byte: 2, 4).prefix(FrameHeader.count))
+    forged.appendLong(Data(repeating: 0x5A, count: 1040))
+    var cases = try helloCases(add, hello: helloName, accept: acceptName)
+    cases += try acceptCases(add, initiator: initiator, accept: acceptName)
+    cases += try finishCases(
+      add, initiator: initiator, pending: pending, finish: (finishName, finish), otherFinish: otherFinish,
+      request: request1)
+    cases += [
+      SessionVectorCase(
+        "requests", "Two requests, each answered, then the initiator's close.", .requests,
+        [request(request1, 0), request(request2, 1), step(closeByInitiator, "closed")]),
+      SessionVectorCase(
+        "request-replayed", "The first request twice: the session ends, so the second request is not opened.",
+        .requests, [request(request1, 0), step(request1, "counter_out_of_order"), step(request2, "ended")]),
+      SessionVectorCase(
+        "request-skipped", "The second request first.", .requests, [step(request2, "counter_out_of_order")]),
+      SessionVectorCase(
+        "request-truncated", "The first request without its last byte, then the first request.", .requests,
+        [
+          step(add("request-truncated", requestFrames[0].dropLast()), "malformed_frame"),
+          step(request1, "ended"),
+        ]),
+      SessionVectorCase(
+        "request-version-2", "The first request with the frame version 2.", .requests,
+        one("request-version-2", with(requestFrames[0], byte: 1, 2), "malformed_frame")),
+      SessionVectorCase(
+        "request-retyped-as-close", "The first request with its header's type changed to close.", .requests,
+        one("request-retyped-as-close", with(requestFrames[0], byte: 2, 4), "frame_unseal_failed")),
+      SessionVectorCase(
+        "request-flipped", "The first request with the last byte of its tag flipped.", .requests,
+        one("request-flipped", flippedLast(requestFrames[0]), "frame_unseal_failed")),
+      SessionVectorCase(
+        "request-of-another-session", "The first request of another session of the same parties.", .requests,
+        one("request-of-another-session", otherRequest, "wrong_session")),
+      SessionVectorCase(
+        "response-to-the-responder", "The first response, given back to the responder.", .requests,
+        [step(response1, "unexpected_frame_type")]),
+      SessionVectorCase(
+        "request-not-whole-buckets", "A request whose plaintext is 1023 bytes.", .requests,
+        one("request-not-whole-buckets", try crafted(Data(count: 1023)), "malformed_frame")),
+      SessionVectorCase(
+        "request-between-buckets", "A request whose plaintext is 2047 bytes: more than a bucket, not two.",
+        .requests, one("request-between-buckets", try crafted(Data(count: 2047)), "malformed_frame")),
+      SessionVectorCase(
+        "request-padding-not-zero", "The first request with its last padding byte 1.", .requests,
+        one("request-padding-not-zero", try crafted(nonzeroPadding), "invalid_padding")),
+      SessionVectorCase(
+        "request-not-a-request", "A request frame holding the one byte 0xFF.", .requests,
+        one("request-not-a-request", try crafted(paddedGarbage), "invalid_message")),
+      SessionVectorCase(
+        "close-forged", "A close frame whose ciphertext is 1040 bytes of 0x5A.", .requests,
+        one("close-forged", forged.bytes, "frame_unseal_failed")),
+      SessionVectorCase(
+        "responses", "Two responses, then the responder's close.", .responses,
+        [try response(response1, 0), try response(response2, 1), step(closeByResponder, "closed")]),
+      SessionVectorCase(
+        "response-replayed", "The first response twice.", .responses,
+        [try response(response1, 0), step(response1, "counter_out_of_order")]),
+      SessionVectorCase(
+        "response-skipped", "The second response first.", .responses,
+        [step(response2, "counter_out_of_order")]),
+      SessionVectorCase(
+        "request-to-the-initiator", "The first request, reflected to the initiator.", .responses,
+        [step(request1, "unexpected_frame_type")]),
+      SessionVectorCase(
+        "response-flipped", "The first response with the last byte of its tag flipped.", .responses,
+        one("response-flipped", flippedLast(responseFrames[0]), "frame_unseal_failed")),
+    ]
+
+    return SessionVectorFile(
+      description: [
+        "Session vectors (docs/spec/session.md). Accept the rosters in order under development trust with the",
+        "development key; the last is both parties' roster. Check every step at now. A hello case's steps go to",
+        "the responder, with a replay store of its own for the case. An accept case's steps go to the initiator",
+        "that sent the case's hello (the handshake's unless named) with the X-Wing key whose seed is",
+        "ki_seed. Finish cases give frames to the responder's pending session for the handshake's hello",
+        "and accept, holding the key whose seed is kr_seed. Request cases give frames to the responder's",
+        "session once the handshake's finish has opened it, answering each request opened; response cases give",
+        "frames to the initiator's session once it has checked the handshake's accept, with a request in flight.",
+        "Expect accepted, opened (with the message's encoding in hex), closed, ended when the session had already",
+        "ended, or a refusal reason. Signing and encapsulation are randomized, so check an implementation by",
+        "verifying and opening these, never by comparing what it makes; the info strings, hashes and message",
+        "encodings are deterministic and given in hex. Keys are throwaway; only the X-Wing seeds are included.",
+      ].joined(separator: " "),
+      fleetID: Fleet.fleetID, now: now,
+      developmentPublicKey: fleet.fleet.developmentKey.publicKey.rawRepresentation.base64EncodedString(),
+      rosters: ["roster-1", "roster-2"], initiator: SessionFleet.initiator, responder: SessionFleet.responder,
+      kiSeed: ki.seedRepresentation.base64EncodedString(),
+      krSeed: kr.seedRepresentation.base64EncodedString(),
+      handshake: SessionVectorHandshake(
+        hello: helloName, accept: acceptName, finish: finishName,
+        sessionID: initiator.sessionID.description, helloHash: helloHash.hex,
+        acceptHash: acceptHash.hex,
+        transcriptHash: Transcript.finishHash(
+          helloHash: helloHash, acceptHash: acceptHash,
+          encapsulation: try Frame(parsing: finish).encapsulation ?? Data()
+        ).hex,
+        r2iInfo: Transcript.r2iInfo(helloHash: helloHash, responderKey: kr.publicKey.rawRepresentation)
+          .hex,
+        i2rInfo: Transcript.i2rInfo(helloHash: helloHash, acceptHash: acceptHash).hex),
+      objects: objects, cases: cases)
+  }
+
+  private func helloCases(
+    _ add: (String, Data) -> String, hello helloName: String, accept: String
+  ) throws -> [SessionVectorCase] {
+    let genuine = SessionHelloBody(
+      responder: SessionFleet.responder, publicKey: ki.publicKey.rawRepresentation)
+    func signed(
+      _ name: String, _ body: (any Encodable)? = nil, issuedAt: Int64? = nil, lifetime: Int64 = 120,
+      audience: String = "coordinator", by signer: String = SessionFleet.initiator,
+      signingKey: SoftwareCompositeSigningKey? = nil, suite: SignatureSuite = .compositeMLDSA65ECDSAP256,
+      presenceKey: SoftwareCompositeSigningKey? = nil
+    ) throws -> String {
+      let chosen: any Encodable = body ?? genuine
+      return add(
+        name,
+        try fleet.sign(
+          .sessionHello, chosen, by: signer, audience: audience, issuedAt: issuedAt, lifetime: lifetime,
+          signingKey: signingKey, suite: suite, presenceKey: presenceKey))
+    }
+    func refused(_ name: String, _ description: String, _ object: String, _ expect: String)
+      -> SessionVectorCase
+    {
+      SessionVectorCase(name, description, .hello, [SessionVectorStep(object, expect)])
+    }
+    let toWorker = add("hello-to-worker", try hello(to: SessionFleet.worker).hello)
+    let withExtra = [
+      "responder": SessionFleet.responder,
+      "public_key": ki.publicKey.rawRepresentation.base64EncodedString(),
+      "resume": "yes",
+    ]
+    return [
+      SessionVectorCase(
+        "hello", "The handshake's hello.", .hello, [SessionVectorStep(helloName, "accepted")]),
+      SessionVectorCase(
+        "hello-replayed", "The handshake's hello twice.", .hello,
+        [SessionVectorStep(helloName, "accepted"), SessionVectorStep(helloName, "replayed")]),
+      refused("hello-to-another-responder", "A hello naming mac-1.", toWorker, "responder_mismatch"),
+      refused(
+        "hello-expired", "Issued 241 s before now.", try signed("hello-expired", issuedAt: now - 241),
+        "expired"),
+      refused(
+        "hello-not-yet-valid", "Issued 121 s after now.",
+        try signed("hello-not-yet-valid", issuedAt: now + 121),
+        "not_yet_valid"),
+      refused(
+        "hello-too-long", "Valid for 121 s.", try signed("hello-too-long", lifetime: 121), "lifetime_too_long"
+      ),
+      refused(
+        "hello-to-workers", "Addressed to workers.", try signed("hello-to-workers", audience: "workers"),
+        "wrong_audience"),
+      refused(
+        "hello-of-another-type", "The handshake's accept, given as a hello.", accept, "unexpected_object_type"
+      ),
+      refused(
+        "hello-key-refused", "Ki is 1216 zero bytes.",
+        try signed(
+          "hello-key-refused",
+          SessionHelloBody(responder: SessionFleet.responder, publicKey: Data(count: 1216))),
+        "invalid_public_key"),
+      refused(
+        "hello-unknown-field", "The body has a member resume.", try signed("hello-unknown-field", withExtra),
+        "unknown_field"),
+      refused(
+        "hello-unknown-signer", "Signed by stranger, whom the roster does not list.",
+        try signed("hello-unknown-signer", by: "stranger", signingKey: try SoftwareCompositeSigningKey()),
+        "unknown_signer"),
+      refused(
+        "hello-suite-2", "Suite 2, unknown.", try signed("hello-suite-2", suite: SignatureSuite(rawValue: 2)),
+        "unknown_suite"),
+      refused(
+        "hello-with-presence", "Also signed with laptop's presence key.",
+        try signed("hello-with-presence", presenceKey: fleet.fleet.laptopPresenceKey),
+        "signers_not_authorized"),
+    ]
+  }
+
+  private func acceptCases(
+    _ add: (String, Data) -> String, initiator: SessionInitiator, accept: String
+  ) throws -> [SessionVectorCase] {
+    let key = try XWingMLKEM768X25519.PrivateKey.generate()
+    func signed(
+      _ name: String, by signer: String = SessionFleet.responder, issuedAt: Int64? = nil,
+      audience: String = SessionFleet.initiator, publicKey: Data? = nil,
+      encapsulation: Data = Data(count: 1120), presenceKey: SoftwareCompositeSigningKey? = nil
+    ) throws -> String {
+      add(
+        name,
+        try fleet.sign(
+          .sessionAccept,
+          SessionAcceptBody(
+            helloHash: initiator.helloObject.contentHash,
+            publicKey: publicKey ?? key.publicKey.rawRepresentation,
+            encapsulation: encapsulation),
+          by: signer, audience: audience, issuedAt: issuedAt, presenceKey: presenceKey))
+    }
+    func refused(
+      _ name: String, _ description: String, hello: String? = nil, _ object: String, _ expect: String
+    ) -> SessionVectorCase {
+      SessionVectorCase(name, description, .accept, hello: hello, [SessionVectorStep(object, expect)])
+    }
+    let otherHello = try hello(to: SessionFleet.responder)
+    let toWorker = try hello(to: SessionFleet.worker)
+    return [
+      SessionVectorCase(
+        "accept", "The handshake's accept.", .accept, [SessionVectorStep(accept, "accepted")]),
+      refused(
+        "accept-for-another-hello", "The responder's accept for another hello of the initiator.",
+        add("accept-for-another-hello", try fleet.responder().accept(otherHello.hello).accept),
+        "transcript_mismatch"),
+      refused(
+        "accept-by-another-node", "Signed by linux-1, not the responder the hello names.",
+        try signed("accept-by-another-node", by: Fleet.linux), "responder_mismatch"),
+      refused(
+        "accept-by-a-node-without-route", "The hello names mac-1, a node without node.route, which accepts.",
+        hello: add("hello-to-mac-1", toWorker.helloObject.encoded),
+        add("accept-by-mac-1", try fleet.responder(as: SessionFleet.worker).accept(toWorker.hello).accept),
+        "responder_not_routing"),
+      refused(
+        "accept-expired", "Issued 241 s before now.", try signed("accept-expired", issuedAt: now - 241),
+        "expired"),
+      refused(
+        "accept-to-the-coordinator", "Addressed to coordinator, not the initiator.",
+        try signed("accept-to-the-coordinator", audience: "coordinator"), "wrong_audience"),
+      refused(
+        "accept-encapsulation-refused", "An encapsulation of 1119 bytes.",
+        try signed("accept-encapsulation-refused", encapsulation: Data(count: 1119)), "invalid_encapsulation"),
+      refused(
+        "accept-key-refused", "Kr is 1216 zero bytes.",
+        try signed("accept-key-refused", publicKey: Data(count: 1216)), "invalid_public_key"),
+      refused(
+        "accept-with-presence", "Also signed with mac-2's presence key.",
+        try signed("accept-with-presence", presenceKey: SessionFleet.responderPresenceKey),
+        "signers_not_authorized"),
+    ]
+  }
+
+  private func finishCases(
+    _ add: (String, Data) -> String, initiator: SessionInitiator, pending: PendingSession,
+    finish: (name: String, frame: Data), otherFinish: Data, request: String
+  ) throws -> [SessionVectorCase] {
+    func frame(
+      _ name: String, transcript: Data? = nil, by signer: String = SessionFleet.initiator,
+      signingKey: SoftwareCompositeSigningKey? = nil, issuedAt: Int64? = nil,
+      presenceKey: SoftwareCompositeSigningKey? = nil
+    ) throws -> String {
+      let frame = try fleet.finishFrame(answering: pending.accept, to: initiator) { genuine in
+        try fleet.sign(
+          .sessionFinish, SessionFinishBody(transcriptHash: transcript ?? genuine), by: signer,
+          audience: "coordinator", issuedAt: issuedAt, signingKey: signingKey, presenceKey: presenceKey)
+      }
+      return add(name, frame)
+    }
+    func refused(_ name: String, _ description: String, _ object: String, _ expect: String)
+      -> SessionVectorCase
+    {
+      SessionVectorCase(name, description, .finish, [SessionVectorStep(object, expect)])
+    }
+    /// A finish frame in a fresh initiator-to-responder context, with `counter` in its header and, as its exact
+    /// plaintext, what `plaintext` makes of the transcript hash a genuine finish in that frame would carry.
+    func crafted(counter: UInt32, _ plaintext: (_ transcriptHash: Data) throws -> Data) throws -> Data {
+      let accept = try SignedObject(parsing: pending.accept)
+      let body = try JSONDecoder().decode(SessionAcceptBody.self, from: accept.body)
+      let helloHash = initiator.helloObject.contentHash
+      var sender = try HPKE.Sender(
+        recipientKey: XWingMLKEM768X25519.PublicKey(rawRepresentation: body.publicKey),
+        ciphersuite: SealedBox.ciphersuite,
+        info: Transcript.i2rInfo(helloHash: helloHash, acceptHash: accept.contentHash))
+      let transcript = Transcript.finishHash(
+        helloHash: helloHash, acceptHash: accept.contentHash, encapsulation: sender.encapsulatedKey)
+      let header = FrameHeader(type: .finish, sessionID: initiator.sessionID, counter: counter)
+      var writer = ByteWriter()
+      writer.append(header.encoded)
+      writer.appendLong(sender.encapsulatedKey)
+      writer.appendLong(try sender.seal(plaintext(transcript), authenticating: header.encoded))
+      return writer.bytes
+    }
+    func padded(_ payload: Data) throws -> Data {
+      guard let plaintext = SealedBox.padded(payload) else { throw VectorError(description: "padding") }
+      return plaintext
+    }
+    let genuine = finish.frame
+    var zeroEncapsulation = genuine
+    zeroEncapsulation.replaceSubrange(
+      (FrameHeader.count + 4)..<(FrameHeader.count + 4 + SealedBox.encapsulationCount),
+      with: Data(count: SealedBox.encapsulationCount))
+    let counterOne = try crafted(counter: 1) { transcript in
+      try padded(
+        fleet.sign(
+          .sessionFinish, SessionFinishBody(transcriptHash: transcript), by: SessionFleet.initiator,
+          audience: "coordinator"))
+    }
+    let nonzeroPadding = try crafted(counter: 0) { _ in
+      var plaintext = try padded(Data())
+      plaintext[plaintext.count - 1] = 1
+      return plaintext
+    }
+    return [
+      SessionVectorCase(
+        "finish", "The handshake's finish.", .finish, [SessionVectorStep(finish.name, "opened")]),
+      SessionVectorCase(
+        "finish-twice", "The handshake's finish twice: a pending session takes one.", .finish,
+        [SessionVectorStep(finish.name, "opened"), SessionVectorStep(finish.name, "pending_ended")]),
+      refused(
+        "finish-flipped", "The last byte of its tag flipped.",
+        add("finish-flipped", with(genuine, byte: genuine.count - 1, genuine[genuine.count - 1] ^ 1)),
+        "frame_unseal_failed"),
+      refused(
+        "finish-truncated", "Without its last byte.", add("finish-truncated", genuine.dropLast()),
+        "malformed_frame"),
+      refused(
+        "finish-counter-1", "A genuine finish in a frame whose counter is 1.",
+        add("finish-counter-1", counterOne), "counter_out_of_order"),
+      refused(
+        "finish-encapsulation-refused",
+        "The finish with an encapsulation of 1120 zero bytes, whose X25519 part is a low-order point.",
+        add("finish-encapsulation-refused", zeroEncapsulation), "invalid_encapsulation"),
+      refused(
+        "finish-padding-not-zero",
+        "A finish frame whose plaintext is an empty payload with its last padding byte 1.",
+        add("finish-padding-not-zero", nonzeroPadding), "invalid_padding"),
+      refused(
+        "finish-of-another-session", "The finish of another session of the same parties.",
+        add("finish-of-another-session", otherFinish), "wrong_session"),
+      refused(
+        "finish-a-request", "The first request, given as the finish.", request, "unexpected_frame_type"),
+      refused(
+        "finish-wrong-transcript", "Its transcript hash is the hello's content hash.",
+        try frame("finish-wrong-transcript", transcript: initiator.helloObject.contentHash),
+        "transcript_mismatch"),
+      refused(
+        "finish-by-another-identity", "Signed by agent-1.",
+        try frame("finish-by-another-identity", by: Fleet.agent),
+        "initiator_mismatch"),
+      refused(
+        "finish-signature-invalid", "Named as the initiator's but signed with agent-1's key.",
+        try frame("finish-signature-invalid", signingKey: fleet.fleet.key(Fleet.agent)), "invalid_signature"),
+      refused(
+        "finish-expired", "Issued 241 s before now.", try frame("finish-expired", issuedAt: now - 241),
+        "expired"),
+      refused(
+        "finish-with-presence", "Also signed with laptop's presence key.",
+        try frame("finish-with-presence", presenceKey: fleet.fleet.laptopPresenceKey),
+        "signers_not_authorized"),
+    ]
+  }
+}
+
+private func with(_ frame: Data, byte offset: Int, _ value: UInt8) -> Data {
+  var copy = frame
+  copy[offset] = value
+  return copy
+}

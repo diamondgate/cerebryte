@@ -1,0 +1,161 @@
+import CerebryteProtocol
+import Crypto
+import Foundation
+import Synchronization
+
+/// The responder's side of the handshake (docs/spec/session.md, "Handshake"): it checks a `session-hello` as a
+/// signed request from any active identity, records it against replay, and only then makes a fresh key Kr and
+/// signs its `session-accept`.
+public struct SessionResponder: Sendable {
+  public let identity: SessionIdentity
+  let verifier: HandshakeVerifier
+  let replayStore: any ReplayStore
+
+  /// The roster, highest epoch seen, clock and replay store are those the responder checks signed requests with.
+  ///
+  /// - Parameter highestEpochSeen: raise it only from vault-signed rosters, never from other objects.
+  public init(
+    identity: SessionIdentity, roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any WallClock,
+    replayStore: any ReplayStore
+  ) {
+    self.identity = identity
+    verifier = HandshakeVerifier(roster: roster, highestEpochSeen: highestEpochSeen, clock: clock)
+    self.replayStore = replayStore
+  }
+
+  /// Checks `hello`: every signed-object check, replay included, under the responder's roster, audience
+  /// `coordinator`; then its body, which must name this responder and carry a key HPKE will encapsulate to. The
+  /// hello is recorded against replay before anything is made, so the session id is used once.
+  public func accept(_ hello: Data) throws(SessionRejection) -> PendingSession {
+    try accept(hello, makingKey: generateEphemeralKey)
+  }
+
+  /// - Parameter makeKey: makes Kr, called only once the hello is recorded.
+  func accept(
+    _ encoded: Data, makingKey makeKey: () throws(SessionRejection) -> XWingMLKEM768X25519.PrivateKey
+  ) throws(SessionRejection) -> PendingSession {
+    let helloVerifier = verifier.verifier(audience: SessionHandshake.audience, replayStore: replayStore)
+    let checked: CheckedObject
+    do {
+      checked = try helloVerifier.check(
+        encoded, expecting: .sessionHello, signers: verifier.roster,
+        highestEpochSeen: verifier.highestEpochSeen)
+    } catch {
+      throw .object(error)
+    }
+    let hello = checked.object
+    guard hello.header.presenceSigner == nil, case .rosterKey(let initiator) = hello.header.signer else {
+      throw .signersNotAuthorized
+    }
+    let body = try decodeBody(SessionHelloBody.self, of: hello)
+    guard body.responder == identity.id else { throw .responderMismatch }
+    let initiatorKey = try sealableKey(body.publicKey)
+    do {
+      _ = try helloVerifier.commit(checked)
+    } catch {
+      throw .object(error)
+    }
+
+    let ephemeral = try makeKey()
+    let helloHash = hello.contentHash
+    let responderKey = ephemeral.publicKey.rawRepresentation
+    let sender: HPKE.Sender
+    do {
+      sender = try HPKE.Sender(
+        recipientKey: initiatorKey, ciphersuite: SealedBox.ciphersuite,
+        info: Transcript.r2iInfo(helloHash: helloHash, responderKey: responderKey))
+    } catch {
+      throw .sealingFailed
+    }
+    let accept = try identity.sign(
+      .sessionAccept,
+      body: SessionAcceptBody(
+        helloHash: helloHash, publicKey: responderKey, encapsulation: sender.encapsulatedKey),
+      audience: initiator, roster: verifier.roster, clock: verifier.clock)
+    return PendingSession(
+      accept: accept.encoded, sessionID: Transcript.sessionID(of: hello), initiator: initiator,
+      state: PendingSession.State(
+        ephemeral: ephemeral, sender: sender, helloHash: helloHash, acceptHash: accept.contentHash,
+        verifier: verifier))
+  }
+}
+
+/// A session the responder has accepted and the initiator has yet to finish. It takes one `finish` frame: the
+/// first, whether it opens the session or is refused.
+public final class PendingSession: Sendable {
+  struct State: Sendable {
+    let ephemeral: XWingMLKEM768X25519.PrivateKey
+    let sender: HPKE.Sender
+    let helloHash: Data
+    let acceptHash: Data
+    let verifier: HandshakeVerifier
+  }
+
+  /// The signed `session-accept`, to send as it is.
+  public let accept: Data
+  /// The first 16 bytes of the hello's content hash.
+  public let sessionID: SessionID
+  /// The hello's signer.
+  public let initiator: String
+  private let state: Mutex<State?>
+
+  init(accept: Data, sessionID: SessionID, initiator: String, state: State) {
+    self.accept = accept
+    self.sessionID = sessionID
+    self.initiator = initiator
+    self.state = Mutex(state)
+  }
+
+  /// Opens the `finish` frame with Kr and checks the `session-finish` it holds: every signed-object check under
+  /// the roster the hello was checked under, audience `coordinator`; signed by the hello's signer; the transcript
+  /// hash. Kr is dropped whatever the outcome.
+  public func finish(_ data: Data) throws(SessionRejection) -> ResponderSession {
+    guard let taken = state.withLock({ $0.take() }) else { throw .pendingEnded }
+    let frame: Frame
+    do {
+      frame = try Frame(parsing: data)
+    } catch {
+      throw .frame(error)
+    }
+    guard frame.header.sessionID == sessionID else { throw .frame(.wrongSession) }
+    guard frame.header.type == .finish, let encapsulation = frame.encapsulation else {
+      throw .frame(.unexpectedType)
+    }
+    guard frame.header.counter == 0 else { throw .frame(.counterOutOfOrder) }
+    var recipient: HPKE.Recipient
+    do {
+      recipient = try HPKE.Recipient(
+        privateKey: taken.ephemeral, ciphersuite: SealedBox.ciphersuite,
+        info: Transcript.i2rInfo(helloHash: taken.helloHash, acceptHash: taken.acceptHash),
+        encapsulatedKey: encapsulation)
+    } catch {
+      throw .invalidEncapsulation
+    }
+    let payload: Data
+    do {
+      payload = try frame.open(with: &recipient)
+    } catch {
+      throw .frame(error)
+    }
+    let finish = try taken.verifier.check(payload, as: .sessionFinish, audience: SessionHandshake.audience)
+    guard finish.header.presenceSigner == nil else { throw .signersNotAuthorized }
+    guard finish.header.signer == .rosterKey(initiator) else { throw .initiatorMismatch }
+    let body = try decodeBody(SessionFinishBody.self, of: finish)
+    guard
+      body.transcriptHash
+        == Transcript.finishHash(
+          helloHash: taken.helloHash, acceptHash: taken.acceptHash, encapsulation: encapsulation)
+    else { throw .transcriptMismatch }
+    return ResponderSession(
+      channel: SessionChannel(
+        sessionID: sessionID, sender: taken.sender, recipient: recipient, sent: 0, received: 1),
+      initiator: initiator)
+  }
+}
+
+// Keeps Kr out of logs, string interpolation and dump().
+extension PendingSession: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+  public var description: String { "PendingSession(\(sessionID))" }
+  public var debugDescription: String { description }
+  public var customMirror: Mirror { Mirror(self, children: [:]) }
+}

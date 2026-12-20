@@ -61,6 +61,10 @@ public struct ObjectType: Hashable, Sendable {
   /// Asks the coordinator for the rosters and the nodes' prekeys a submitter seals with
   /// (docs/spec/job-queue.md, "The directory").
   public static let directoryRequest = ObjectType(unchecked: "directory-request")
+  /// The three messages of the handshake that opens an encrypted session (docs/spec/session.md, "Handshake").
+  public static let sessionHello = ObjectType(unchecked: "session-hello")
+  public static let sessionAccept = ObjectType(unchecked: "session-accept")
+  public static let sessionFinish = ObjectType(unchecked: "session-finish")
 
   /// Composite signature context for this type under a protocol major version (docs/spec/signed-object.md).
   /// The `object/` namespace leaves room for other kinds of signature later.

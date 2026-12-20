@@ -21,6 +21,12 @@ var targets: [Target] = [
     dependencies: ["CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto")],
     swiftSettings: strict
   ),
+  // Encrypted sessions: the signed handshake, the two HPKE contexts and the frames.
+  .target(
+    name: "CerebryteSession",
+    dependencies: ["CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto")],
+    swiftSettings: strict
+  ),
   // Generated code only: not held to warnings-as-errors, since generator output
   // can warn on some compiler versions. Hand-written code lives elsewhere.
   .target(
@@ -85,6 +91,14 @@ var targets: [Target] = [
     name: "CerebryteEnrollmentTests",
     dependencies: [
       "CerebryteEnrollment", "CerebryteProtocol", "CerebryteTestSupport",
+      .product(name: "Crypto", package: "swift-crypto"),
+    ],
+    swiftSettings: strict
+  ),
+  .testTarget(
+    name: "CerebryteSessionTests",
+    dependencies: [
+      "CerebryteSession", "CerebryteProtocol", "CerebryteTestSupport",
       .product(name: "Crypto", package: "swift-crypto"),
     ],
     swiftSettings: strict

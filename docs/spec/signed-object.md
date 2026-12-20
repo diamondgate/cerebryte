@@ -213,6 +213,16 @@ The coordinator checks all four with every check above against its current roste
 
 Their rules and rejection reasons are in [enrollment.md](enrollment.md). The proof of possession an enrollment request carries is a signature outside the signed-object space, with the context `cerebryte/v1/enrollment/proof` ([enrollment.md](enrollment.md#proof-of-possession)).
 
+## Session handshake
+
+A session opens with three object types, each at most 120 seconds long and signed by its signer's identity key alone, with no presence signature (`signers_not_authorized`) ([session.md](session.md#handshake)):
+
+- `session-hello`, audience `coordinator`: an initiator's request to open a session with a responder it names. The responder checks it with every check above and records it against replay.
+- `session-accept`, audience the initiator's roster id: the responder's answer, bound to the hello by its content hash.
+- `session-finish`, audience `coordinator`, carried sealed in the session's first frame: the initiator's signature over the transcript.
+
+An accept and a finish are checked with every check above except replay and are never recorded: each opens a context only with a key made for one hello. Their rules and rejection reasons are in [session.md](session.md). The two contexts' `info` strings, `cerebryte/v1/session/r2i` and `cerebryte/v1/session/i2r`, lie outside the signed-object space.
+
 ## Test vectors
 
 [`spec/vectors/signed-object.json`](../../spec/vectors/signed-object.json) holds a `verifier` block (fleet id, audiences, minimum suite, expected object type, maximum lifetime, `now`, highest epoch seen, roster version and signers with base64 public keys and status), an `objects` map from name to base64 object, holding each distinct object once, and a list of cases. Run each case with a fresh replay store, processing its steps in order. Each step names an entry in `objects` and has an `expect` value: `accepted` or a rejection reason from the tables above. Accepted steps also carry the hex `content_hash`.

@@ -1,0 +1,265 @@
+# Sessions
+
+Status: the library is implemented in `CerebryteSession` (the handshake, the two contexts, frames and their messages, and both sides' state), with test vectors in [`spec/vectors/session.json`](../../spec/vectors/session.json). Nothing uses it yet: no coordinator answers a handshake and no client opens one.
+
+A session carries API requests and their responses between an initiator (a client, such as an operator's device) and a responder (the coordinator), encrypted end to end. A relay between them sees a session id, a counter and bucketed sizes. The session is opened by a signed three-message handshake and carried in two HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) contexts, one in each direction.
+
+```mermaid
+%%{init: {"sequence": {"diagramMarginX": 160}}}%%
+sequenceDiagram
+  participant I as Initiator
+  participant R as Responder
+  I->>R: session-hello<br/>signed, with Ki
+  Note over R: checks and records the hello,<br/>then makes Kr
+  R->>I: session-accept<br/>signed, with Kr and<br/>the encapsulation to Ki
+  Note over I: checks the accept<br/>under its own roster
+  I->>R: finish frame: session-finish<br/>sealed to Kr
+  Note over R: opens and checks the finish:<br/>the session is open
+  I->>R: request frame
+  R->>I: response frame
+  I->>R: close frame
+```
+
+Conventions (integers, `short`, `long`, tokens, `||`) are those of [signed-object.md](signed-object.md#conventions). No cryptography is first-party: HPKE, X-Wing, AES-GCM and SHA-256 come from CryptoKit on Apple platforms and swift-crypto (BoringSSL) elsewhere. First-party code frames bytes, pads, binds and keeps counters.
+
+## Handshake
+
+The three messages are signed objects ([signed-object.md](signed-object.md)), so freshness, replay, suite floors, roster standing and their rejection reasons are the signed-object verifier's. Each is signed with its signer's identity key alone, under its roster's version and epoch, and lives 120 s at most. None may carry a presence signature: a session carries no presence evidence, so nothing done in one can satisfy the `device` condition. Their bodies are strict I-JSON; binary members are base64.
+
+| Message | Carried | Signed by | Audience | Body |
+|---|---|---|---|---|
+| `session-hello` | in the clear | the initiator | `coordinator` | `{"responder": "<roster id>", "public_key": "<base64>"}`: the responder's roster id and the initiator's fresh X-Wing public key, Ki |
+| `session-accept` | in the clear | the responder | the initiator's roster id | `{"hello_hash": "<base64>", "public_key": "<base64>", "encapsulation": "<base64>"}`: the hello's content hash, the responder's fresh X-Wing public key, Kr, and the HPKE encapsulation to Ki |
+| `session-finish` | in the `finish` frame, sealed to Kr | the initiator | `coordinator` | `{"transcript_hash": "<base64>"}` ([Transcript](#transcript)) |
+
+The session id is the first 16 bytes of the hello's content hash. They are opaque bytes, not a UUID: a hash prefix has no version or variant bits, so nothing may check one as a UUID. Written as text, in logs or keys, a session id is its 32 lowercase hex digits, and no other spelling is accepted. Replay is kept per signer and unique id, so another identity could sign a hello with the same unique id; the content hash covers the signer, so it cannot take the same session id. Ki and Kr are 1216-byte X-Wing public keys and the encapsulation is 1120 bytes. Hashes of handshake messages are their **content hashes** ([signed-object.md](signed-object.md#identity-replay-and-hashing)), which never cover signature bytes: a mirrored or recombined signature changes no hash.
+
+Ki and Kr are software keys, made fresh for one session and held in memory only. The responder drops Kr when its pending session takes a frame. The initiator drops Ki once an accept passes; a refused accept leaves it, so a forged accept cannot end the handshake. Each context keeps only the keys HPKE derived. Identity keys only sign, so they can stay in secure hardware.
+
+### The hello
+
+Any active identity of any kind may open a session. The responder checks a hello in this order and stops at the first failure:
+
+| Check | Reason |
+|---|---|
+| Every signed-object check under the responder's roster, audience `coordinator`, replay included | the signed-object reason |
+| It is signed by a roster identity's identity key alone, with no presence signature | `signers_not_authorized` |
+| The body is strict I-JSON with exactly its two members | the body reasons of [roster.md](roster.md) (`malformed_body`, `unknown_field` and the rest) |
+| `responder` is the responder's own roster id | `responder_mismatch` |
+| `public_key` is an X-Wing public key HPKE will encapsulate to: the check a prekey's key passes ([sealed-box.md](sealed-box.md#prekeys)) | `invalid_public_key` |
+
+Then the hello is recorded against replay under (signer, unique id), so each hello opens one pending session at most; a concurrent copy is `replayed`. A session id names one hello, of one signer. A hello refused at any check is not recorded. Only after recording does the responder make Kr, open its sending context and sign the accept: a sender that is not an active identity of the roster costs the responder one signature check.
+
+The accepted hello becomes a **pending** session. It takes one frame, the finish: the first frame it is given, whether that opens the session or is refused. Any later frame is `pending_ended`. How long a pending session waits for its finish is the responder's setting.
+
+### The accept
+
+The initiator checks the accept under its own roster, in this order:
+
+| Check | Reason |
+|---|---|
+| Every signed-object check, audience the initiator's own roster id, except replay: nothing is recorded | the signed-object reason |
+| It carries no presence signature | `signers_not_authorized` |
+| It is signed by the responder the hello named | `responder_mismatch` |
+| Its suite is the hello's | `suite_mismatch` |
+| The responder holds `node.route` ([grants.md](grants.md)): an active, unexpired identity with a live binding to a role that grants it. A verified roster grants `node.route` only to `node` identities and only with no condition | `responder_not_routing` |
+| The body is strict I-JSON with exactly its three members | the body reasons |
+| `hello_hash` is the hello's content hash | `transcript_mismatch` |
+| `public_key` is an X-Wing public key HPKE will encapsulate to | `invalid_public_key` |
+| HPKE takes `encapsulation` to set up the responder-to-initiator context with Ki | `invalid_encapsulation` |
+
+An accept is not recorded because it is bound to one hello by its hash and opens a context only with Ki, which exists for that hello alone. The initiator takes one accept, the first that passes; any accept after it is `pending_ended`. The accept's `issued_at` minus the initiator's clock is the **clock offset**, which the initiator can show its user.
+
+The initiator then opens its sending context to Kr, signs the finish and seals it in the `finish` frame. The session is open on the initiator's side.
+
+### The finish
+
+The responder opens the `finish` frame and checks the finish it holds, in this order:
+
+| Check | Reason |
+|---|---|
+| The pending session has taken no frame before | `pending_ended` |
+| The frame parses ([Frames](#frames)) | `malformed_frame` |
+| Its session id is the hello's | `wrong_session` |
+| Its type is `finish` | `unexpected_frame_type` |
+| Its counter is 0 | `counter_out_of_order` |
+| HPKE takes its encapsulation to set up the initiator-to-responder context with Kr | `invalid_encapsulation` |
+| The ciphertext opens, and its padding is right | `frame_unseal_failed`, `invalid_padding` |
+| Every signed-object check under the roster the hello was checked under, audience `coordinator`, except replay | the signed-object reason |
+| It carries no presence signature | `signers_not_authorized` |
+| It is signed by the hello's signer | `initiator_mismatch` |
+| The body is strict I-JSON with exactly its one member | the body reasons |
+| `transcript_hash` is the transcript hash | `transcript_mismatch` |
+
+A finish is not recorded: it opens only under Kr, which exists for one hello alone. Once it passes, the session is **open** on the responder's side.
+
+A party that cannot make a key, sign, or set up its sending context or seal in it refuses with `key_generation_failed`, `signing_failed` or `sealing_failed`. The peer's key has already passed the key check by then, so a sending context that cannot be set up is the cryptographic library's failure, not the peer's.
+
+## Contexts
+
+Both contexts use the sealed box's suite ([sealed-box.md](sealed-box.md#layout)): HPKE base mode with the X-Wing KEM, HKDF-SHA256 and AES-256-GCM. Nothing is negotiated.
+
+| Direction | Sealed to | Opened with | `info` |
+|---|---|---|---|
+| Responder to initiator (`r2i`) | Ki, by the responder after it records the hello; the encapsulation travels in the accept | Ki | `short("cerebryte/v1/session/r2i") \|\| hello hash \|\| SHA-256(Kr)` |
+| Initiator to responder (`i2r`) | Kr, by the initiator after it checks the accept; the encapsulation travels in the `finish` frame | Kr | `short("cerebryte/v1/session/i2r") \|\| hello hash \|\| accept hash` |
+
+These labels lie outside `cerebryte/v1/object/<type>`, the space signed objects use, and differ from each other, so neither direction's key can open the other's frames.
+
+## Transcript
+
+```
+transcript hash = SHA-256(hello hash || accept hash || SHA-256(encapsulation))
+```
+
+The hello and accept hashes are 32-byte content hashes, and the encapsulation is the finish frame's: the 1120 bytes that set up the `i2r` context. The `r2i` context binds the hello and Kr, the `i2r` context binds the hello and the accept, and the finish's signature binds the whole transcript, the `i2r` encapsulation included, to the initiator's identity, as the accept's signature binds the `r2i` encapsulation to the responder's. A finish moved into a frame with another encapsulation is `transcript_mismatch`.
+
+## Frames
+
+```
+Frame =
+  Header
+  long(Encapsulation)        on a finish frame alone: 1120 bytes
+  long(Ciphertext)           the padded plaintext and a 16-byte tag
+
+Header =
+  u16 Version                1
+  u8  Type                   1 finish, 2 request, 3 response, 4 close
+  SessionID                  16 bytes: the first 16 of the hello's content hash
+  u32 Counter                the frame's number in its direction, from 0
+```
+
+The 23-byte header, exactly as received, is the associated data of the frame's ciphertext, so an altered version, type, session id or counter does not open. The HPKE context binds the encapsulation, so it is not repeated in the associated data.
+
+A frame parses only when all of these hold; otherwise it is `malformed_frame`:
+
+- `Version` is 1 and `Type` is one of the four;
+- a finish frame carries an encapsulation of 1120 bytes, and no other frame carries one;
+- the ciphertext is a whole number of 1024-byte buckets, at least one and at most 4 MiB, and the tag;
+- nothing follows the ciphertext.
+
+The plaintext is padded as a sealed box's is ([sealed-box.md](sealed-box.md#padding)): `u32 length || payload || zero bytes` up to the next multiple of 1024 bytes. The padded plaintext is at most 4 MiB, so a payload of 4 MiB less 4 bytes is the largest a frame holds. A frame therefore takes at most 4 195 471 bytes: a finish frame holding the largest plaintext (23 + 4 + 1120 + 4 + 4 194 304 + 16). A transport can refuse a longer one before reading all of it; the library publishes the bound as `Frame.maximumCount`.
+
+Each direction counts its own frames from 0. The initiator's finish is its frame 0, so its first request is frame 1; the responder's first response is its frame 0. HPKE's own sequence number moves only when a frame opens, so it stays in step with the counter.
+
+### Opening a frame
+
+A party checks each frame in this order and stops at the first failure. Every refusal ends the session.
+
+| Check | Reason |
+|---|---|
+| The frame parses | `malformed_frame` |
+| Its session id is this session's | `wrong_session` |
+| Its type is one this side takes now ([Turns](#turns)) | `unexpected_frame_type` |
+| Its counter is the next one in its direction | `counter_out_of_order` |
+| The ciphertext opens under the direction's context with the header as associated data | `frame_unseal_failed` |
+| The length and padding are right | `invalid_padding` |
+| The payload is a message of the frame's type: a request, a response, or nothing for a close ([Messages](#messages)) | `invalid_message` |
+
+A reordered, replayed, dropped or reflected frame is therefore refused, as is one from another session. A lost frame leaves the two ends out of step, which ends the session at the next exchange. The initiator then opens a new session and sends again: reads are safe to repeat, and signed requests are idempotent by (signer, unique id).
+
+### Turns
+
+One exchange is in flight per session.
+
+| Side | Takes | Seals |
+|---|---|---|
+| Initiator, idle | `close` | a `request`, or a `close` |
+| Initiator, awaiting a response | `response`, `close` | a `close` |
+| Responder, idle | `request`, `close` | a `close` |
+| Responder, answering | `close` | a `response`, or a `close` |
+
+Sealing out of turn is refused locally (`out_of_turn`), as are a message too large for a frame (`message_too_large`) and one that breaks the rules below (`invalid_message`). Nothing is sealed and the session goes on.
+
+## Messages
+
+A request holds one API request; a response holds its answer. So any operation of the API travels unchanged.
+
+```
+Request =
+  short(Method)              1 to 16 bytes, each A to Z
+  long(Path)                 the path and query: "/" then bytes 0x21 to 0x7E
+  short(ContentType)         empty, or bytes 0x20 to 0x7E
+  long(Body)
+
+Response =
+  u16 Status                 100 to 599
+  short(ContentType)         empty, or bytes 0x20 to 0x7E
+  long(Body)
+```
+
+An empty content type means none, and then the body must be empty. Nothing may follow the body. A payload that breaks any of these is `invalid_message`.
+
+## Ending
+
+A session ends for one of these reasons, and stays ended: every later frame, sealed or opened, is refused as ended.
+
+| End | When |
+|---|---|
+| `peer_closed` | A `close` frame opened. A close is sealed in its direction's context, so only a party to the session can end it, and its payload is empty |
+| `closed` | This side sealed a close, or its cryptographic library failed while sealing |
+| `frame_rejected` | A frame was refused ([Opening a frame](#opening-a-frame)) |
+| `frame_limit` | 2^32 frames were sealed or opened in one direction, far under the cipher's limits |
+
+Session state lives in memory only. A responder that restarts has ended all its sessions, and there is no resumption.
+
+### Roster changes
+
+The parties also end a session when the roster moves under it. The library carries no roster past the handshake, so the responder and the client do this; neither is built yet.
+
+- On each frame, the responder compares the initiator's roster entry and the epoch with those it checked the hello under, and closes the session on any change: `roster_entry_changed` or `epoch_changed`. Each read inside the session still evaluates the initiator's grants against the current roster.
+- Each time the responder adopts a roster, it sweeps its open sessions in the same way, so a count of open sessions never includes one whose peer was suspended or revoked.
+- The client compares the responder's roster entry and the epoch in the same way.
+- At the limit of sessions per identity, the responder ends that identity's longest-idle session to make room, so a client that ended without a `close` does not lock its owner out.
+
+How quickly a revocation ends a session is therefore how quickly the roster reaches the parties.
+
+## Use
+
+What travels in a session:
+
+- **Reads** must travel inside a session.
+- **Signed operations** may travel inside a session or outside it, while the coordinator listens on loopback only. Each is signed by itself either way.
+- **The handshake, enrollment and the health check** never travel in a session: they come before one, or need none.
+- **The command-line client** sends everything through its session.
+- **Workers** reach the coordinator as they do today, outside sessions.
+
+Once the coordinator listens beyond loopback, everything except the handshake, enrollment and the health check must travel inside a session.
+
+### The initiator's roster
+
+The initiator checks the accept under its own roster, so that roster must be current. The client holds it to the compiled bound that workers apply to work without secrets, measured the same way, by the age of its newest roster checkpoint ([permissions.md](../permissions.md#roster-staleness)): it refreshes its roster through the signed directory, and opens no session once it is past that bound.
+
+## Test vectors
+
+[`spec/vectors/session.json`](../../spec/vectors/session.json) holds:
+
+- the development key and the rosters, accepted in order under development trust; the last is both parties' roster;
+- `now`, the initiator's and responder's roster ids, and the 32-byte X-Wing seeds of Ki and Kr;
+- the `handshake`: the names of its hello, accept and finish, with the session id's text form and the hello hash, accept hash, transcript hash and both `info` strings in hex;
+- an `objects` map of base64 objects and frames;
+- the cases.
+
+Each case has a `side`, which says what its steps are given to:
+
+| Side | Steps |
+|---|---|
+| `hello` | Hellos, checked by the responder with a replay store of the case's own |
+| `accept` | Accepts, checked by the initiator that sent the case's `hello` (the handshake's when none is named) with Ki |
+| `finish` | Frames, given to the pending session of the handshake's hello and accept, holding Kr |
+| `requests` | Frames, given to the responder's session once the handshake's finish opened it; each request opened is answered before the next step |
+| `responses` | Frames, given to the initiator's session once it checked the handshake's accept, with a request in flight before each step |
+
+Each step expects `accepted`, `opened` (with the message's encoding in hex and its fields), `closed`, `ended` when the session had already ended, or a reason above. Signing and encapsulation are randomized, so an implementation is checked by verifying and opening these, never by comparing what it makes; the `info` strings, hashes and message encodings are deterministic. The cases cover each refusal of the hello, the accept and the finish, the finish frame's counter, encapsulation and padding included; frames replayed, skipped, truncated, altered in the header or the tag, of another session or reflected; plaintexts of 1023 and 2047 bytes, nonzero padding and a payload that is no message; a forged close; and a close each way. A second decoder written from this page alone checks the handshake and every frame the vectors expect opened or closed.
+
+## Properties
+
+The properties a formal model of the handshake and frames must show:
+
+1. **Mutual authentication.** When the initiator's session opens, the responder it named, an active `node` holding `node.route` in the initiator's roster, signed an accept of that hello. When the responder's session opens, the identity that signed the hello signed the finish of the same transcript.
+2. **Agreement.** Both open sessions agree on the session id, the hello, the accept, Ki, Kr and both contexts' keys.
+3. **Secrecy.** Request and response payloads are known only to the two parties, as long as Ki and Kr stay with them. A party learns nothing from a frame it cannot open.
+4. **Forward secrecy.** A later compromise of either identity key reveals nothing of an ended session's frames, since Ki and Kr are dropped.
+5. **One use.** A hello opens at most one session at the responder, and a finish opens at most the pending session of its own hello.
+6. **Order.** Each side opens exactly the other's frames, each once, in the order sealed. Any frame dropped, repeated, reordered, reflected, altered or from another session ends the session before it is opened.
+7. **Ending.** Only a party to the session can end it with a close; once ended, a session opens and seals nothing more.
