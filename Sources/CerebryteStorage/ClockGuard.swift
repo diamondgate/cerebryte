@@ -53,7 +53,9 @@ public struct ClockReset: Sendable {
   public let nodeID: String
   public let replacesHighWater: Int64
 
-  package init(object: SignedObject, nodeID: String, replacesHighWater: Int64) {
+  // Internal, so nothing outside this module can make a reset that skipped verification: the clock-reset
+  // verifier must live in this module.
+  init(object: SignedObject, nodeID: String, replacesHighWater: Int64) {
     self.object = object
     self.nodeID = nodeID
     self.replacesHighWater = replacesHighWater
