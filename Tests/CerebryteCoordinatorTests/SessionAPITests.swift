@@ -317,6 +317,20 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
   }
 }
 
+/// Stopping the coordinator ends each session it holds, pending or open, and logs it.
+@Test(.timeLimit(.minutes(1))) func stoppingTheCoordinatorEndsEverySession() async throws {
+  let scene = try await ServedScene()
+  let log = CapturedLog()
+  try await scene.application(log: log).test(.router) { client in
+    _ = try await client.openSession(try scene.initiator())
+    #expect(try await client.post("/sessions", try scene.initiator(as: Fleet.agent).hello).status == .ok)
+    #expect(log.closeReasons.isEmpty)
+  }
+  #expect(log.closeReasons == ["shutdown", "shutdown"])
+  #expect(
+    Set(log.lines("session_closed").compactMap { $0["peer"]?.description }) == [Fleet.laptop, Fleet.agent])
+}
+
 @Test(.timeLimit(.minutes(1))) func framesAndHellosAreRefusedWithTheirReasons() async throws {
   let scene = try await ServedScene()
   var settings = SessionSettings()
