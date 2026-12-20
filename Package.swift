@@ -163,6 +163,31 @@ var targets: [Target] = [
       ],
       swiftSettings: strict
     ),
+    // A client of the control API, such as the command-line client: its roster, its sessions with the coordinator,
+    // the API's generated client carried inside them, and its enrollment as an operator device.
+    .target(
+      name: "CerebryteClient",
+      dependencies: [
+        "CerebryteDeviceEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteSession",
+        "CerebryteStorage",
+        .product(name: "HTTPTypes", package: "swift-http-types"),
+        .product(name: "Logging", package: "swift-log"),
+        .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
+      ],
+      swiftSettings: strict
+    ),
+    .testTarget(
+      name: "CerebryteClientTests",
+      dependencies: [
+        "CerebryteClient", "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
+        "CerebryteJobs",
+        "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteStorage", "CerebryteTestSupport",
+        .product(name: "HTTPTypes", package: "swift-http-types"),
+        .product(name: "Logging", package: "swift-log"),
+        .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
+      ],
+      swiftSettings: strict
+    ),
     // The node's identity key held in the Secure Enclave.
     .target(
       name: "CerebryteSecureEnclave",
