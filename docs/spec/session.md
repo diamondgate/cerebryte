@@ -238,7 +238,7 @@ It opens a session when it first needs one:
 
 1. Its roster must be fresh, as [above](#the-initiators-roster). When it is not, the client asks the directory for the rosters after its newest and the newest checkpoint, each request signed by its own key under that roster, and adopts every roster and checkpoint that verifies, from an answer or from a refusal that carries them. Still past the bound, it opens no session (`client_roster_stale`, distinct from the handshake's and the coordinator's `roster_stale`).
 2. It asks the coordinator which responder answers sessions. The answer is a hint: the client sends a hello only to a responder its own roster lists as an active, unexpired node holding `node.route`, and asks the directory once for a newer roster when it does not. Otherwise it refuses the responder (`responder_not_routing`) without sending anything to it.
-3. It sends the hello and checks the accept under its roster. An accept signed under a newer roster than the client's, or a hello refused as `stale_epoch`, makes it catch up through the directory and shake hands once more.
+3. It sends the hello and checks the accept under its roster. An accept signed under a newer roster than the client's, or a hello refused as `stale_epoch`, makes it catch up through the directory and shake hands once more. A finish answered `session_unknown`, as when the coordinator restarted between the accept and the finish, makes it shake hands once more too.
 
 A session it does not open is logged as `session_refused` (`reason`).
 

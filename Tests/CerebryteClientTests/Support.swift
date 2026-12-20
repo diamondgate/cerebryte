@@ -205,8 +205,8 @@ final class SessionCoordinator: SessionCarrier {
     var refusesNextHello: String?
     /// Throws on every hello, as a relay that blocks the handshake does.
     var blocksHellos = false
-    /// Forgets the next accepted hello before its finish arrives, as a restart between them does.
-    var forgetsNextPending = false
+    /// Forgets this many of the next hellos accepted before their finish arrives, as a restart between them does.
+    var pendingToForget = 0
   }
 
   let state: Mutex<State>
@@ -260,8 +260,8 @@ final class SessionCoordinator: SessionCarrier {
         replayStore: replayStore)
       switch Result(catching: { () throws(SessionRejection) in try responder.accept(hello) }) {
       case .success(let pending):
-        state.pending = state.forgetsNextPending ? nil : pending
-        state.forgetsNextPending = false
+        state.pending = state.pendingToForget > 0 ? nil : pending
+        state.pendingToForget = max(0, state.pendingToForget - 1)
         return .answer(pending.accept)
       case .failure(let rejection):
         return .refused(CoordinatorProblem(status: 401, reason: rejection.reason))

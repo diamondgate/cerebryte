@@ -262,6 +262,23 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(connected.roster.held.head.rosterVersion == 3)
 }
 
+/// A finish answered `session_unknown`, as when the coordinator restarted between the accept and the finish, makes
+/// the client shake hands once more; a second one is reported.
+@Test(.timeLimit(.minutes(1))) func aFinishTheCoordinatorForgotIsSentInANewHandshakeOnce() async throws {
+  let connected = try Connected()
+  connected.coordinator.state.withLock { $0.pendingToForget = 1 }
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+
+  let forgetful = try Connected()
+  forgetful.coordinator.state.withLock { $0.pendingToForget = 2 }
+  await #expect(throws: ClientFailure.refused(CoordinatorProblem(status: 401, reason: "session_unknown"))) {
+    try await forgetful.client.send(listing)
+  }
+  #expect(forgetful.coordinator.hellos.count == 2)
+  #expect(forgetful.coordinator.requests.isEmpty)
+}
+
 /// A hello the coordinator refuses is reported with its reason, and no session opens.
 @Test(.timeLimit(.minutes(1))) func aHelloTheCoordinatorRefusesIsReported() async throws {
   let scene = try ClientFleet()

@@ -169,9 +169,11 @@ public actor SessionClient {
   }
 
   /// Opens a session: with a fresh roster, to a routing responder; caught up once when the accept was signed under a
-  /// newer roster or the hello under an epoch the coordinator has left.
+  /// newer roster or the hello under an epoch the coordinator has left, and shaken again once when the coordinator
+  /// lost the pending session before the finish.
   private func handshake() async throws(ClientFailure) -> OpenSession {
     var caughtUp = false
+    var finishResent = false
     while true {
       let (responder, held) = try await routingResponder(under: try await roster.fresh(through: carrier))
       let initiator = try initiator(to: responder, under: held)
@@ -184,10 +186,17 @@ public actor SessionClient {
       case .answer(let accept):
         switch Self.check(accept, by: initiator) {
         case .success(let (session, finish)):
-          try await send(finish: finish)
-          logOpened(session, under: held)
-          return OpenSession(
-            session: session, entry: entry(of: responder, in: held), epoch: held.head.document.epoch)
+          switch try await send(finish: finish) {
+          case nil:
+            logOpened(session, under: held)
+            return OpenSession(
+              session: session, entry: entry(of: responder, in: held), epoch: held.head.document.epoch)
+          case let problem? where problem.reason == ClientSessionEnd.sessionUnknown.rawValue && !finishResent:
+            finishResent = true
+            continue
+          case let problem?:
+            throw .refused(problem)
+          }
         case .failure(.object(.rosterStale)) where !caughtUp:
           // Signed under a roster newer than the client's: catch up, and shake hands again.
           break
@@ -247,10 +256,11 @@ public actor SessionClient {
     }
   }
 
-  /// Sends the finish frame, which the responder answers with no frame.
-  private func send(finish: Data) async throws(ClientFailure) {
+  /// Sends the finish frame, which the responder answers with no frame; its refusal, if any.
+  private func send(finish: Data) async throws(ClientFailure) -> CoordinatorProblem? {
     guard let answer = try? await carrier.exchange(finish) else { throw .unreachable }
-    if case .refused(let problem) = answer { throw .refused(problem) }
+    guard case .refused(let problem) = answer else { return nil }
+    return problem
   }
 
   // MARK: Exchanging
