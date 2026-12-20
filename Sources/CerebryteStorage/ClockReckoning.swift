@@ -211,7 +211,8 @@ struct ClockReckoning: Sendable {
       return highWater
     }
     highWater = max(highWater, system)
-    condition = Self.standing(of: system, against: highWater, limit: backwardsLimit)
+    condition = Self.standing(
+      of: system, against: highWater, limit: backwardsLimit, wasBehind: condition == .behind)
     noteChange(from: before)
     return highWater
   }
@@ -252,12 +253,14 @@ struct ClockReckoning: Sendable {
       kind: kind, at: system, highWater: mark, from: from, to: to, seconds: seconds, replacedHighWater: nil)
   }
 
-  private static func standing(of system: TimeInterval, against highWater: TimeInterval, limit: Int64)
-    -> Condition
-  {
+  /// A node already `behind` leaves it only a second inside the limit, so a clock hovering at the limit does not
+  /// flap between taking and refusing work.
+  private static func standing(
+    of system: TimeInterval, against highWater: TimeInterval, limit: Int64, wasBehind: Bool = false
+  ) -> Condition {
     let behind = difference(whole(highWater), whole(system))
     if behind <= 0 { return .ok }
-    return behind <= limit ? .holding : .behind
+    return behind <= (wasBehind ? limit - 1 : limit) ? .holding : .behind
   }
 
   private static func seconds(_ duration: Duration) -> TimeInterval {

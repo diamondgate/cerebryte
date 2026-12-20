@@ -207,6 +207,7 @@ private func heartbeat(in fleet: Fleet, by node: String = Fleet.mac) throws -> D
   #expect(node.now == Fleet.start + 11)
 }
 
+/// A node leaves `behind` only a second inside the limit, so a clock hovering at the limit does not flap.
 @Test(.timeLimit(.minutes(1)), arguments: [5, 20] as [Int64])
 func aBackwardsStepBeyondTheLimitRefusesWorkUntilTheSystemClockCatchesUp(limit: Int64) throws {
   let directory = try TemporaryDirectory()
@@ -221,8 +222,12 @@ func aBackwardsStepBeyondTheLimitRefusesWorkUntilTheSystemClockCatchesUp(limit: 
   #expect(node.state.refusesWork)
   #expect(node.now == Fleet.start + 100)
   node.pass(1)
+  #expect(node.state == .behind)
+  node.pass(1)
   #expect(node.state == .holding)
   #expect(!node.state.refusesWork)
+  node.step(-1)
+  #expect(node.state == .holding)
   node.pass(limit)
   #expect(node.state == .ok)
   #expect(node.now == Fleet.start + 100)
@@ -497,7 +502,7 @@ func theMarkIsWrittenAtMostOncePerIntervalButAtEveryStateChangeAndAtShutdown(int
   let directory = try TemporaryDirectory()
   let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
   node.pass(100)
-  for move: Int64 in [-3, -10, 8, 5] {
+  for move: Int64 in [-3, -10, 9, 4] {
     node.step(move)
     _ = try node.clockGuard.checkpoint()
   }
@@ -599,12 +604,12 @@ struct CorrectedNode {
   #expect(corrected.node.now == corrected.mark)
 
   // Not behind: a node within the limit of its mark, and one with no excursion at all.
-  corrected.node.pass(3600 - 5)
+  corrected.node.pass(3600 - 4)
   #expect(corrected.node.state == .holding)
   #expect(throws: ClockResetRefusal.notBehind) {
-    try corrected.apply(try corrected.reset(issuedAt: corrected.raw + 3595))
+    try corrected.apply(try corrected.reset(issuedAt: corrected.raw + 3596))
   }
-  corrected.node.pass(5)
+  corrected.node.pass(4)
   #expect(corrected.node.state == .ok)
   #expect(throws: ClockResetRefusal.notBehind) {
     try corrected.apply(try corrected.reset(issuedAt: corrected.raw + 3600))

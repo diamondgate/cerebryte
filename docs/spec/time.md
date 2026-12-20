@@ -25,7 +25,7 @@ The mark records the node's own clock only. Times in objects from other nodes ne
 
 States are judged in whole seconds, as the freshness check is: the mark is a whole second, and so is the system clock it is compared with.
 
-`holding` and `behind` end by themselves: once the system clock is back within the limit of the mark, the node takes work again, and once it passes the mark, the node is `ok`. Nothing needs an operator. A node whose system clock is behind its mark still starts, in `holding` or `behind`: a clock stepped back never stops a node.
+`holding` and `behind` end by themselves: once the system clock is back a second inside the limit of the mark, the node takes work again, and once it passes the mark, the node is `ok`. The second keeps a clock hovering at the limit from switching the node between taking and refusing work at every reading. Nothing needs an operator. A node whose system clock is behind its mark still starts, in `holding` or `behind`: a clock stepped back never stops a node.
 
 ## Forward steps
 
