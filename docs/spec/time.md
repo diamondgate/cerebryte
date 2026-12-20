@@ -20,7 +20,7 @@ The mark records the node's own clock only. Times in objects from other nodes ne
 | `ok` | The system clock is at or past the mark | The system clock | Taken |
 | `holding` | The system clock is behind the mark by no more than `clock_backwards_limit_seconds` | Stands still at the mark | Taken |
 | `behind` | The system clock is behind the mark by more than `clock_backwards_limit_seconds` | Stands still at the mark | Refused |
-| `unconfirmed` | The system clock stepped forward by more than `clock_backwards_limit_seconds` and has not settled ([Forward steps](#forward-steps)) | The old timeline, at the monotonic clock's pace | Refused |
+| `unconfirmed` | The system clock stepped forward by `clock_backwards_limit_seconds` or more and has not settled ([Forward steps](#forward-steps)) | The old timeline, at the monotonic clock's pace | Refused |
 | `quarantined` | A reset lowered the mark and the node has not completed its quarantine ([Reset](#reset)) | The system clock, never earlier than the new mark | Refused |
 
 States are judged in whole seconds, as the freshness check is: the mark is a whole second, and so is the system clock it is compared with.
@@ -29,29 +29,29 @@ States are judged in whole seconds, as the freshness check is: the mark is a who
 
 ## Forward steps
 
-A step forward is caught by comparing how far the system clock moved between two readings with how far a monotonic clock, which never steps, moved. A difference of more than `clock_backwards_limit_seconds`, landing more than that limit past the mark, puts the node in `unconfirmed`:
+A step forward is caught by comparing how far the system clock moved between two readings with how far a monotonic clock, which never steps, moved. A difference of `clock_backwards_limit_seconds` or more, landing at least that limit past the mark, puts the node in `unconfirmed`. A step of exactly the limit counts, so that steps of the limit, one after another, cannot each pass as no step:
 
 - guarded time stays on the old timeline, advancing at the monotonic clock's pace, so the mark never jumps ahead with the step;
-- the new time is adopted once the system clock has held it, with no further step beyond the limit either way, for `clock_step_settle_seconds`;
+- the new time is adopted once the system clock has held it, with no further step of the limit or more either way, for `clock_step_settle_seconds`;
 - a further step while settling starts the settling again;
-- a system clock back within the limit of the old timeline undoes the step, and the node returns to the state its clock shows, with nothing adopted.
+- a system clock back to less than the limit ahead of the old timeline undoes the step, and the node returns to the state its clock shows, with nothing adopted.
 
-A forward step within the limit is adopted at once. A step is only seen between two readings of the clock, which a running node takes all the time.
+A forward step smaller than the limit is adopted at once. A step is only seen between two readings of the clock, which a running node takes all the time.
 
 The monotonic clock is the one Swift's `ContinuousClock` reads, which counts time asleep: `CLOCK_MONOTONIC_RAW` on Darwin, and `CLOCK_BOOTTIME` on Linux. Linux's moves with the time service's frequency corrections (`adjtimex`), slightly faster or slower than true time, but never by a step.
 
 ### At start
 
-A node that was stopped has no monotonic history of its own, so its mark is written with the system clock and a boot clock read together: the same monotonic clock, as time since boot, and the boot's id (`kern.bootsessionuuid` on Darwin, `/proc/sys/kernel/random/boot_id` on Linux). A start whose system clock is no more than `clock_backwards_limit_seconds` ahead of the stored mark adopts it. Further ahead:
+A node that was stopped has no monotonic history of its own, so its mark is written with the system clock and a boot clock read together: the same monotonic clock, as time since boot, and the boot's id (`kern.bootsessionuuid` on Darwin, `/proc/sys/kernel/random/boot_id` on Linux). A start whose system clock is less than `clock_backwards_limit_seconds` ahead of the stored mark adopts it. Further ahead:
 
-- **Within the same boot**, the boot clock says how far the system clock should have moved since the mark was written. Time that passed while the node was stopped is adopted at once, and the gap recorded in `started`. A system clock further ahead than that, by more than the limit, stepped: the node starts `unconfirmed`, on the old timeline where the boot clock puts it, records `stepped_forward`, and settles as for a step while running.
+- **Within the same boot**, the boot clock says how far the system clock should have moved since the mark was written. Time that passed while the node was stopped is adopted at once, and the gap recorded in `started`. A system clock further ahead than that, by the limit or more, stepped: the node starts `unconfirmed`, on the old timeline where the boot clock puts it, records `stepped_forward`, and settles as for a step while running.
 - **After a reboot**, or with no boot clock, time that passed and a step look the same. The node starts `unconfirmed` at its stored mark, records `start_unconfirmed`, and settles before it adopts the system clock.
 
 A step made while a node was stopped across a reboot is therefore adopted once it settles, unseen by the node itself. For a worker, the planned measurement of its offset against the coordinator closes that gap; the coordinator has nothing to compare with, so for it the gap remains.
 
 ## The mark
 
-The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log. Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)). In such a database it seeds the mark from the latest time a migration was applied there, a time the node's clock has shown, so even the first start after the upgrade has a mark: one whose system clock is further ahead of it than `clock_backwards_limit_seconds` starts `unconfirmed` ([At start](#at-start)).
+The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log. Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)). In such a database it seeds the mark from the latest time a migration was applied there, a time the node's clock has shown, so even the first start after the upgrade has a mark: one whose system clock is `clock_backwards_limit_seconds` or more ahead of it starts `unconfirmed` ([At start](#at-start)).
 
 Reading guarded time never touches the database. The mark is written:
 

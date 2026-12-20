@@ -11,8 +11,8 @@ public struct ClockGuardSettings: Equatable, Sendable {
     public let keyPath: WritableKeyPath<ClockGuardSettings, Int64> & Sendable
   }
 
-  /// Seconds the system clock may be behind the mark before work is refused, and the largest forward step adopted
-  /// at once.
+  /// Seconds the system clock may be behind the mark before work is refused; a forward step this large or larger
+  /// settles before it is adopted.
   public var backwardsLimitSeconds: Int64 = 5
   /// Seconds a forward step beyond the backwards limit must hold before its time is adopted.
   public var stepSettleSeconds: Int64 = 120

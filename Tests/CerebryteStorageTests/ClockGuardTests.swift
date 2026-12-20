@@ -291,9 +291,28 @@ func aForwardStepIsAdoptedOnlyAfterSettling(settle: Int64) throws {
   let directory = try TemporaryDirectory()
   let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
   node.pass(10)
-  node.step(5)
-  #expect(node.now == Fleet.start + 15)
+  node.step(4)
+  #expect(node.now == Fleet.start + 14)
   #expect(node.state == .ok)
+}
+
+/// A step of exactly the limit is a step, as is a start exactly the limit ahead of its mark after a reboot.
+@Test(.timeLimit(.minutes(1))) func aForwardStepOfExactlyTheLimitSettlesBeforeItIsAdopted() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  do {
+    let node = try GuardedNode(in: directory, system: system)
+    node.pass(10)
+    node.step(5)
+    #expect(node.state == .unconfirmed)
+    #expect(node.now == Fleet.start + 10)
+    node.pass(120)
+    #expect(node.state == .ok)
+    _ = try node.clockGuard.flush()
+  }
+  system.advance(by: 5)
+  let node = try GuardedNode(in: directory, system: system)
+  #expect(node.state == .unconfirmed)
 }
 
 @Test(.timeLimit(.minutes(1))) func aForwardStepUndoneBeforeItSettlesIsNeverAdopted() throws {
@@ -406,10 +425,10 @@ func aForwardStepIsAdoptedOnlyAfterSettling(settle: Int64) throws {
     let node = try GuardedNode(in: directory, system: system)
     _ = try node.clockGuard.flush()
   }
-  system.advance(by: 5)
+  system.advance(by: 4)
   let node = try GuardedNode(in: directory, system: system)
   #expect(node.state == .ok)
-  #expect(node.now == Fleet.start + 5)
+  #expect(node.now == Fleet.start + 4)
 }
 
 /// The mark is written with the system clock and the boot clock read together, so the next start in the same

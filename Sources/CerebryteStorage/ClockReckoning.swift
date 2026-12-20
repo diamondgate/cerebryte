@@ -11,7 +11,7 @@ public enum ClockState: String, Sendable, CaseIterable {
   case holding
   /// The system clock is behind the mark by more than the backwards limit: work is refused.
   case behind
-  /// The system clock stepped forward by more than the backwards limit and has not yet settled: the old timeline
+  /// The system clock stepped forward by the backwards limit or more and has not yet settled: the old timeline
   /// goes on at the monotonic clock's pace, and no new work is taken.
   case unconfirmed
   /// A reset lowered the mark, and the node has not yet completed its quarantine: no new work is taken.
@@ -50,7 +50,7 @@ public struct ClockEvent: Equatable, Sendable {
     case stateChanged = "state_changed"
     /// ``ClockEvent/seconds`` is the size of the step.
     case steppedForward = "stepped_forward"
-    /// A start found the system clock ahead of the stored mark by more than the backwards limit, with no boot
+    /// A start found the system clock ahead of the stored mark by the backwards limit or more, with no boot
     /// clock to tell time that passed from a step; ``ClockEvent/seconds`` is how far ahead.
     case startUnconfirmed = "start_unconfirmed"
     /// A restore carried the mark of the database it replaced; ``ClockEvent/seconds`` is how far that raised the
@@ -105,7 +105,7 @@ struct ClockReckoning: Sendable {
   /// Events not yet written, oldest first.
   var pending: [ClockEvent]
 
-  /// A start whose system clock is further ahead of the stored mark than the backwards limit begins `unconfirmed`,
+  /// A start whose system clock is the backwards limit or more ahead of the stored mark begins `unconfirmed`,
   /// unless the boot clock shows, within one boot, that the time passed while the node was stopped.
   init(
     stored: StoredMark?, system: TimeInterval, boot: BootReading?, monotonic: Duration,
@@ -143,7 +143,7 @@ struct ClockReckoning: Sendable {
   ) -> StartAhead? {
     let mark = TimeInterval(stored.highWater)
     let limit = TimeInterval(limit)
-    guard system > mark + limit else { return nil }
+    guard system >= mark + limit else { return nil }
     guard let boot, let then = stored.writtenAt.boot, boot.bootID == then.bootID, boot.elapsed >= then.elapsed
     else {
       // After a reboot, or with no boot clock, time that passed and a step look the same.
@@ -151,7 +151,7 @@ struct ClockReckoning: Sendable {
     }
     let expected =
       TimeInterval(stored.writtenAt.systemMilliseconds) / 1000 + seconds(boot.elapsed - then.elapsed)
-    guard system > expected + limit else { return nil }
+    guard system >= expected + limit else { return nil }
     return StartAhead(timeline: max(expected, mark), kind: .steppedForward, seconds: whole(system - expected))
   }
 
@@ -189,11 +189,11 @@ struct ClockReckoning: Sendable {
     if case .unconfirmed(var settling) = condition {
       let timeline = max(
         settling.timelineSystem + Self.seconds(monotonic - settling.timelineMonotonic), highWater)
-      // Back within the limit of the old timeline, the step is undone; otherwise it is adopted once settled.
-      if system > timeline + limit {
-        if abs(step) > limit {
+      // Back inside the limit of the old timeline, the step is undone; otherwise it is adopted once settled.
+      if system >= timeline + limit {
+        if abs(step) >= limit {
           settling.since = monotonic
-          if step > limit { pending.append(event(.steppedForward, seconds: whole(step))) }
+          if step >= limit { pending.append(event(.steppedForward, seconds: whole(step))) }
         }
         if monotonic - settling.since < settle {
           condition = .unconfirmed(settling)
@@ -202,7 +202,7 @@ struct ClockReckoning: Sendable {
           return highWater
         }
       }
-    } else if step > limit, system > highWater + limit {
+    } else if step >= limit, system >= highWater + limit {
       highWater = max(highWater, expected)
       condition = .unconfirmed(
         Settling(timelineSystem: expected, timelineMonotonic: monotonic, since: monotonic))
