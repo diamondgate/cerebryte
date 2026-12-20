@@ -1,4 +1,4 @@
-import CerebryteWorker
+import CerebryteDeviceEnrollment
 import Foundation
 import Synchronization
 

@@ -1,5 +1,6 @@
 import ArgumentParser
 import CerebryteCore
+import CerebryteDeviceEnrollment
 import CerebryteEnrollment
 import CerebryteProtocol
 import CerebryteWorker

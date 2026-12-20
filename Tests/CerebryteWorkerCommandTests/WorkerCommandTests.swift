@@ -1,4 +1,5 @@
 import ArgumentParser
+import CerebryteDeviceEnrollment
 import Testing
 
 @testable import CerebryteWorker

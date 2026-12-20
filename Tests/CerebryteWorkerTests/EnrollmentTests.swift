@@ -6,6 +6,7 @@ import Foundation
 import Synchronization
 import Testing
 
+@testable import CerebryteDeviceEnrollment
 @testable import CerebryteProtocol
 @testable import CerebryteWorker
 

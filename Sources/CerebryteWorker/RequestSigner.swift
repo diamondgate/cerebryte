@@ -1,3 +1,4 @@
+import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
@@ -16,16 +17,6 @@ struct RequestSigner: Sendable {
   func sign(_ type: ObjectType, body: some Encodable, under held: HeldRoster?) throws -> SignedRequest {
     try sign(
       type, body: body, under: held, lifetime: Self.lifetime(of: type),
-      audience: JobObjects.audience(for: type))
-  }
-
-  /// Signs under `rosterVersion` and `epoch` rather than a roster held: an enrolling node's directory requests,
-  /// before it has verified the rosters it is catching up.
-  func sign(
-    _ type: ObjectType, body: some Encodable, rosterVersion: UInt64, epoch: UInt64
-  ) throws -> SignedRequest {
-    try sign(
-      type, body: body, rosterVersion: rosterVersion, epoch: epoch, lifetime: Self.lifetime(of: type),
       audience: JobObjects.audience(for: type))
   }
 
@@ -48,15 +39,11 @@ struct RequestSigner: Sendable {
     _ type: ObjectType, body: some Encodable, rosterVersion: UInt64, epoch: UInt64, lifetime: Int64,
     audience: String
   ) throws -> SignedRequest {
-    let issuedAt = wholeSeconds(clock.now())
-    let header = SignedObjectHeader(
-      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: fleetID,
-      uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issuedAt, expiresAt: issuedAt + lifetime,
-      epoch: epoch, rosterVersion: rosterVersion, signer: .rosterKey(identity.nodeID), audience: audience)
-    let object = try SignedObject.sign(
-      header: header, body: try JSONEncoder().encode(body),
-      signers: [.identity(.rosterKey(identity.nodeID), identity.signingKey)])
-    return SignedRequest(encoded: object.encoded, expiresAt: header.expiresAt)
+    let object = try RosterKeySigner(
+      id: identity.nodeID, key: identity.signingKey, fleetID: fleetID, clock: clock
+    ).sign(
+      type, body: body, rosterVersion: rosterVersion, epoch: epoch, lifetime: lifetime, audience: audience)
+    return SignedRequest(encoded: object.encoded, expiresAt: object.header.expiresAt)
   }
 }
 

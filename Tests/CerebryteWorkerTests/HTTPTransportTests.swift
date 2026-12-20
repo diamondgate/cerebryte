@@ -1,3 +1,4 @@
+import CerebryteDeviceEnrollment
 import CerebryteJobs
 import Foundation
 import Logging

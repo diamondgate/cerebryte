@@ -5,22 +5,22 @@ import OpenAPIRuntime
 /// Carries the generated API client's requests over `URLSession`. The session keeps nothing between requests
 /// (no cookies, cache or credentials), goes through no proxy, never follows a redirect, which could lead off the
 /// worker's host, and reads no reply larger than any the API sends.
-final class URLSessionClientTransport: ClientTransport {
+package final class URLSessionClientTransport: ClientTransport {
   /// The largest request body the worker sends is a heartbeat, well under the coordinator's 64 KiB limit.
-  static let requestBodyLimit = 64 * 1024
+  package static let requestBodyLimit = 64 * 1024
   /// Above the largest reply: a heartbeat reply carries at most 1 MiB of rosters, base64-encoded in JSON.
-  static let responseBodyLimit = 4 * 1024 * 1024
+  package static let responseBodyLimit = 4 * 1024 * 1024
   /// How much longer than the longest claim wait a request may go unanswered, so a long poll is never cut short.
-  static let requestTimeoutMargin: TimeInterval = 35
+  package static let requestTimeoutMargin: TimeInterval = 35
   /// Above the longest request timeout the claim wait's range allows.
-  static let resourceTimeout: TimeInterval = 120
+  package static let resourceTimeout: TimeInterval = 120
 
   private let session: URLSession
 
   /// - Parameters:
   ///   - configuration: the base configuration, hardened before use.
   ///   - claimWaitMaximumSeconds: the longest claim wait the worker asks for.
-  init(configuration: URLSessionConfiguration = .ephemeral, claimWaitMaximumSeconds: Int64) {
+  package init(configuration: URLSessionConfiguration = .ephemeral, claimWaitMaximumSeconds: Int64) {
     session = URLSession(
       configuration: Self.hardened(configuration, claimWaitMaximumSeconds: claimWaitMaximumSeconds),
       delegate: RedirectRefusal(), delegateQueue: nil)
@@ -28,7 +28,7 @@ final class URLSessionClientTransport: ClientTransport {
 
   deinit { session.finishTasksAndInvalidate() }
 
-  static func hardened(
+  package static func hardened(
     _ base: URLSessionConfiguration, claimWaitMaximumSeconds: Int64
   ) -> URLSessionConfiguration {
     // A copy, so the caller's configuration is left as it was; failing that, a new ephemeral one, hardened alike.
@@ -45,7 +45,7 @@ final class URLSessionClientTransport: ClientTransport {
     return configuration
   }
 
-  func send(
+  package func send(
     _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
   ) async throws -> (HTTPResponse, HTTPBody?) {
     var urlRequest = URLRequest(url: try Self.url(of: request, on: baseURL))

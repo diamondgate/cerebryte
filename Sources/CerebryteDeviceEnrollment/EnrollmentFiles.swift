@@ -37,11 +37,11 @@ public struct EnrollmentHandoff: Codable, Equatable, Sendable {
 
 /// What the worker adopted, kept once every check passed and before anything else is written, so a restart
 /// finishes the writes: the fleet trust as `fleet-trust.json` holds it, the id, and the verified chain.
-struct AdoptedEnrollment: Codable {
-  var trust: Data
-  var nodeID: String
-  var requestID: UUID
-  var rosters: [Data]
+package struct AdoptedEnrollment: Codable {
+  package var trust: Data
+  package var nodeID: String
+  package var requestID: UUID
+  package var rosters: [Data]
 
   enum CodingKeys: String, CodingKey {
     case trust
@@ -91,7 +91,7 @@ public struct EnrollmentFiles: Sendable {
   static let requestName = "enrollment-request.json"
   /// When the coordinator took the request: the words can be compared from then on.
   static let sentName = "enrollment-sent.json"
-  static let adoptedName = "enrollment-adopted.json"
+  package static let adoptedName = "enrollment-adopted.json"
 
   private static let replyKeyFile = TaggedKeyFile<PrekeyPrivateKey>(
     tag: Data("cerebryte-enrollment-reply-key-v1\n".utf8))
@@ -99,7 +99,7 @@ public struct EnrollmentFiles: Sendable {
   private static let requestLimit = 1 << 20
   /// The largest the adoption file may be: about 192 rosters at their largest, which it holds base64-encoded; real
   /// rosters are a few kilobytes.
-  static let adoptionLimit = 256 << 20
+  package static let adoptionLimit = 256 << 20
 
   let stateDirectory: String
   /// The largest the adoption file may be, written or read.
@@ -235,7 +235,7 @@ public struct EnrollmentFiles: Sendable {
     enum CodingKeys: String, CodingKey { case takenUpAt = "taken_up_at" }
   }
 
-  func exists(_ name: String) throws(EnrollmentFileError) -> Bool {
+  package func exists(_ name: String) throws(EnrollmentFileError) -> Bool {
     var info = stat()
     if lstat(path(name), &info) == 0 { return true }
     guard errno == ENOENT else { throw .storage(.io(path: path(name), errno: errno)) }
