@@ -1,0 +1,337 @@
+import CerebryteProtocol
+import Foundation
+
+/// Where a node's clock stands against its mark (docs/spec/time.md, "States"). Raw values are stable and suitable
+/// as metric labels.
+public enum ClockState: String, Sendable, CaseIterable {
+  /// The system clock is at or past the mark.
+  case ok
+  /// The system clock is behind the mark by no more than the backwards limit: guarded time stands still, work
+  /// goes on.
+  case holding
+  /// The system clock is behind the mark by more than the backwards limit: work is refused.
+  case behind
+  /// The system clock stepped forward by the backwards limit or more and has not yet settled: the old timeline
+  /// goes on at the monotonic clock's pace, and no new work is taken.
+  case unconfirmed
+  /// A reset lowered the mark, and the node has not yet completed its quarantine: no new work is taken.
+  case quarantined
+
+  /// Whether the node takes no new work in this state.
+  public var refusesWork: Bool {
+    switch self {
+    case .ok, .holding: false
+    case .behind, .unconfirmed, .quarantined: true
+    }
+  }
+}
+
+/// The guard's standing at one reading.
+public struct ClockStatus: Equatable, Sendable {
+  public let state: ClockState
+  /// The mark: the latest whole second this node's clock has shown, Unix seconds.
+  public let highWater: Int64
+  /// How far the system clock is behind the mark, in whole seconds; 0 when it is not.
+  public let behindSeconds: Int64
+
+  public init(state: ClockState, highWater: Int64, behindSeconds: Int64) {
+    self.state = state
+    self.highWater = highWater
+    self.behindSeconds = behindSeconds
+  }
+}
+
+/// One entry of the guard's event log, as `clock_events` stores it.
+public struct ClockEvent: Equatable, Sendable {
+  public enum Kind: String, Sendable, CaseIterable {
+    /// The guard started; ``ClockEvent/seconds`` is the system clock less the stored mark, nil with no mark stored.
+    case started
+    /// ``ClockEvent/seconds`` is how far the system clock is behind the mark.
+    case stateChanged = "state_changed"
+    /// ``ClockEvent/seconds`` is the size of the step.
+    case steppedForward = "stepped_forward"
+    /// A start found the system clock ahead of the stored mark by the backwards limit or more, with no boot
+    /// clock to tell time that passed from a step; ``ClockEvent/seconds`` is how far ahead.
+    case startUnconfirmed = "start_unconfirmed"
+    /// A restore carried the mark of the database it replaced; ``ClockEvent/seconds`` is how far that raised the
+    /// restored mark.
+    case restored
+    /// Forward steps, each smaller than the backwards limit, added up to it before they drained
+    /// (docs/spec/time.md, "Creeping steps"); ``ClockEvent/seconds`` is how far the mark had crept.
+    case driftDetected = "drift_detected"
+    case resetApplied = "reset_applied"
+    case quarantineCompleted = "quarantine_completed"
+  }
+
+  public let kind: Kind
+  /// The system clock, whole Unix seconds.
+  public let at: Int64
+  /// The mark after the event.
+  public let highWater: Int64
+  public let from: ClockState?
+  public let to: ClockState?
+  public let seconds: Int64?
+  /// For a reset, the mark it replaced.
+  public let replacedHighWater: Int64?
+}
+
+/// The guard's state machine, without storage or locking (docs/spec/time.md, "States"). Every reading passes the
+/// system and monotonic clocks to ``observe(system:monotonic:)``, which returns guarded time and queues the events
+/// it causes in ``pending``.
+struct ClockReckoning: Sendable {
+  private enum Condition: Equatable {
+    case ok, holding, behind
+    case unconfirmed(Settling)
+  }
+
+  /// A forward step awaiting adoption.
+  private struct Settling: Equatable {
+    /// The old timeline when the step was seen, on the system and the monotonic clock.
+    let timelineSystem: TimeInterval
+    let timelineMonotonic: Duration
+    /// The least the old timeline is taken to be when judging whether the system clock is still ahead of it: the
+    /// mark when a step was seen, or, after creeping steps, the timeline without them.
+    let floor: TimeInterval
+    /// When the system clock last stepped; its time is adopted once it has held this long.
+    var since: Duration
+
+    init(timeline: TimeInterval, floor: TimeInterval? = nil, at monotonic: Duration) {
+      timelineSystem = timeline
+      timelineMonotonic = monotonic
+      self.floor = floor ?? timeline
+      since = monotonic
+    }
+  }
+
+  private struct Observation {
+    let system: TimeInterval
+    let monotonic: Duration
+  }
+
+  let backwardsLimit: Int64
+  private let settle: Duration
+  /// Seconds the drift bucket drains per second of monotonic time.
+  private let drainRate: TimeInterval
+  /// The drift bucket: seconds the mark has run ahead of the monotonic clock, less what has drained.
+  private(set) var drift: TimeInterval
+  /// The latest guarded time read, which no later reading goes below. The mark is its whole second.
+  private(set) var highWater: TimeInterval
+  private(set) var quarantined: Bool
+  private var condition: Condition
+  private var last: Observation
+  /// Events not yet written, oldest first.
+  var pending: [ClockEvent]
+
+  /// A start whose system clock is the backwards limit or more ahead of the stored mark begins `unconfirmed`,
+  /// unless the boot clock shows, within one boot, that the time passed while the node was stopped. The drift
+  /// bucket goes on from its stored level: drained by the time the boot clock says passed, and not at all after a
+  /// reboot, when the time the start adopts counts into it instead.
+  init(
+    stored: StoredMark?, system: TimeInterval, boot: BootReading?, monotonic: Duration,
+    settings: ClockGuardSettings
+  ) {
+    backwardsLimit = settings.backwardsLimitSeconds
+    settle = .seconds(settings.stepSettleSeconds)
+    drainRate = TimeInterval(settings.driftDrainPPM) / 1_000_000
+    quarantined = stored?.quarantined ?? false
+    last = Observation(system: system, monotonic: monotonic)
+    pending = []
+    guard let stored else {
+      highWater = system
+      drift = 0
+      condition = .ok
+      pending.append(event(.started, to: state))
+      return
+    }
+    let limit = TimeInterval(settings.backwardsLimitSeconds)
+    let mark = TimeInterval(stored.highWater)
+    let sinceWrite = Self.sinceWrite(of: stored, boot: boot)
+    let carried = TimeInterval(stored.writtenAt.driftMilliseconds) / 1000
+    let rate = drainRate
+    let kept = sinceWrite.map { Self.drained(carried, by: rate * $0.stopped) } ?? carried
+    var cause: (kind: ClockEvent.Kind, seconds: Int64)?
+    if system >= mark + limit, let sinceWrite, system >= sinceWrite.expected + limit {
+      highWater = max(sinceWrite.expected, mark)
+      drift = kept
+      condition = .unconfirmed(Settling(timeline: highWater, at: monotonic))
+      cause = (.steppedForward, whole(system - sinceWrite.expected))
+    } else if system >= mark + limit, sinceWrite == nil {
+      // After a reboot, or with no boot clock, time that passed and a step look the same.
+      highWater = mark
+      drift = kept
+      condition = .unconfirmed(Settling(timeline: mark, at: monotonic))
+      cause = (.startUnconfirmed, whole(system - mark))
+    } else {
+      let adopted = max(mark, system)
+      let level = kept + max(0, adopted - max(mark, sinceWrite?.expected ?? mark))
+      drift = level
+      if level >= limit {
+        highWater = mark
+        condition = .unconfirmed(Settling(timeline: system - level, at: monotonic))
+        cause = (.driftDetected, whole(level))
+      } else {
+        highWater = adopted
+        condition = Self.standing(of: system, against: adopted, limit: settings.backwardsLimitSeconds)
+      }
+    }
+    pending.append(event(.started, to: state, seconds: difference(whole(system), stored.highWater)))
+    if let cause { pending.append(event(cause.kind, seconds: cause.seconds)) }
+  }
+
+  /// What a start knows of the time since the mark was written, within one boot: how long the node was stopped,
+  /// and where the system clock should be now. Nil after a reboot, or with no boot clock.
+  private struct SinceWrite: Equatable {
+    let stopped: TimeInterval
+    let expected: TimeInterval
+  }
+
+  private static func sinceWrite(of stored: StoredMark, boot: BootReading?) -> SinceWrite? {
+    guard let boot, let then = stored.writtenAt.boot, boot.bootID == then.bootID, boot.elapsed >= then.elapsed
+    else { return nil }
+    let stopped = seconds(boot.elapsed - then.elapsed)
+    return SinceWrite(
+      stopped: stopped, expected: TimeInterval(stored.writtenAt.systemMilliseconds) / 1000 + stopped)
+  }
+
+  var state: ClockState {
+    if quarantined { return .quarantined }
+    switch condition {
+    case .ok: return .ok
+    case .holding: return .holding
+    case .behind: return .behind
+    case .unconfirmed: return .unconfirmed
+    }
+  }
+
+  /// The mark: the whole second of ``highWater``.
+  var mark: Int64 { whole(highWater) }
+
+  /// The system clock at the latest reading, whole seconds.
+  var system: Int64 { whole(last.system) }
+
+  /// The system clock at the latest reading.
+  var systemTime: TimeInterval { last.system }
+
+  var status: ClockStatus {
+    ClockStatus(state: state, highWater: mark, behindSeconds: max(0, difference(mark, system)))
+  }
+
+  /// Guarded time at a reading of the system clock `system` and the monotonic clock `monotonic`: the system clock,
+  /// never below an earlier reading, and kept on its old timeline while a forward step settles.
+  mutating func observe(system: TimeInterval, monotonic: Duration) -> TimeInterval {
+    let before = state
+    let limit = TimeInterval(backwardsLimit)
+    let elapsed = Self.seconds(monotonic - last.monotonic)
+    let expected = last.system + elapsed
+    let step = system - expected
+    last = Observation(system: system, monotonic: monotonic)
+    if case .unconfirmed(var settling) = condition {
+      let track = settling.timelineSystem + Self.seconds(monotonic - settling.timelineMonotonic)
+      // Back inside the limit of the old timeline, the step is undone; otherwise it is adopted once settled.
+      if system >= max(track, settling.floor) + limit {
+        if abs(step) >= limit {
+          settling.since = monotonic
+          if step >= limit { pending.append(event(.steppedForward, seconds: whole(step))) }
+        }
+        if monotonic - settling.since < settle {
+          condition = .unconfirmed(settling)
+          highWater = max(track, highWater)
+          noteChange(from: before)
+          return highWater
+        }
+        // Settled: the new time is adopted, and the bucket starts again. An undo leaves it as it was, so creeping
+        // steps between a step and its undo still add up.
+        drift = 0
+      }
+    } else if step >= limit, system >= highWater + limit {
+      highWater = max(highWater, expected)
+      condition = .unconfirmed(Settling(timeline: expected, floor: highWater, at: monotonic))
+      pending.append(event(.steppedForward, seconds: whole(step)))
+      noteChange(from: before)
+      return highWater
+    } else {
+      // The mark's advance beyond the monotonic clock's fills the bucket, which drains at the slew a time service
+      // may apply; steps each under the limit that add up to it settle as one large step would.
+      let level =
+        Self.drained(drift, by: drainRate * elapsed) + max(0, max(highWater, system) - highWater - elapsed)
+      drift = level
+      if level >= limit {
+        highWater = max(highWater, expected)
+        condition = .unconfirmed(Settling(timeline: system - level, at: monotonic))
+        pending.append(event(.driftDetected, seconds: whole(level)))
+        noteChange(from: before)
+        return highWater
+      }
+    }
+    highWater = max(highWater, system)
+    condition = Self.standing(
+      of: system, against: highWater, limit: backwardsLimit, wasBehind: condition == .behind)
+    noteChange(from: before)
+    return highWater
+  }
+
+  /// After a reset is stored: the mark is `highWater`, and the node is in quarantine.
+  mutating func reset(to highWater: Int64) {
+    self.highWater = TimeInterval(highWater)
+    condition = Self.standing(of: last.system, against: self.highWater, limit: backwardsLimit)
+    quarantined = true
+  }
+
+  /// The event that ends the quarantine, to be stored before ``endQuarantine()``.
+  var quarantineCompletion: ClockEvent {
+    var ended = self
+    ended.quarantined = false
+    return event(.quarantineCompleted, from: .quarantined, to: ended.state)
+  }
+
+  mutating func endQuarantine() { quarantined = false }
+
+  /// A reset's event: from `behind` to quarantined, at the latest reading, lowering the mark to the system clock.
+  var resetEvent: ClockEvent {
+    ClockEvent(
+      kind: .resetApplied, at: system, highWater: system, from: state, to: .quarantined, seconds: nil,
+      replacedHighWater: mark)
+  }
+
+  private mutating func noteChange(from before: ClockState) {
+    let after = state
+    guard after != before else { return }
+    pending.append(event(.stateChanged, from: before, to: after, seconds: status.behindSeconds))
+  }
+
+  private func event(
+    _ kind: ClockEvent.Kind, from: ClockState? = nil, to: ClockState? = nil, seconds: Int64? = nil
+  ) -> ClockEvent {
+    ClockEvent(
+      kind: kind, at: system, highWater: mark, from: from, to: to, seconds: seconds, replacedHighWater: nil)
+  }
+
+  /// A node already `behind` leaves it only a second inside the limit, so a clock hovering at the limit does not
+  /// flap between taking and refusing work.
+  private static func standing(
+    of system: TimeInterval, against highWater: TimeInterval, limit: Int64, wasBehind: Bool = false
+  ) -> Condition {
+    let behind = difference(whole(highWater), whole(system))
+    if behind <= 0 { return .ok }
+    return behind <= (wasBehind ? limit - 1 : limit) ? .holding : .behind
+  }
+
+  private static func drained(_ level: TimeInterval, by amount: TimeInterval) -> TimeInterval {
+    max(0, level - amount)
+  }
+
+  private static func seconds(_ duration: Duration) -> TimeInterval {
+    let (seconds, attoseconds) = duration.components
+    return TimeInterval(seconds) + TimeInterval(attoseconds) / 1e18
+  }
+}
+
+/// Seconds floored as the freshness check floors its clock.
+private func whole(_ seconds: TimeInterval) -> Int64 { wholeSeconds(Date(timeIntervalSince1970: seconds)) }
+
+/// `a - b`, saturating instead of overflowing.
+func difference(_ a: Int64, _ b: Int64) -> Int64 {
+  let (result, overflow) = a.subtractingReportingOverflow(b)
+  guard overflow else { return result }
+  return a < b ? .min : .max
+}
