@@ -170,16 +170,19 @@ var targets: [Target] = [
       dependencies: [
         "CerebryteDeviceEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteSession",
         "CerebryteStorage",
+        .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),
+        .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
       ],
       swiftSettings: strict
     ),
     .testTarget(
       name: "CerebryteClientTests",
       dependencies: [
-        "CerebryteClient", "CerebryteDeviceEnrollment", "CerebryteJobs", "CerebryteProtocol",
-        "CerebryteQueue", "CerebryteStorage", "CerebryteTestSupport",
+        "CerebryteClient", "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteJobs",
+        "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteStorage", "CerebryteTestSupport",
         .product(name: "Logging", package: "swift-log"),
+        .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
       ],
       swiftSettings: strict
     ),

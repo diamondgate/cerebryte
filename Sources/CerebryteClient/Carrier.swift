@@ -1,4 +1,5 @@
 import CerebryteDeviceEnrollment
+import CerebryteSession
 import Foundation
 
 /// How the client reaches the coordinator's signed directory: the one read outside a session, since the client needs a
@@ -8,6 +9,26 @@ public protocol DirectoryCarrier: Sendable {
   /// Sends a signed `directory-request` once, and answers the directory's rosters or the coordinator's refusal.
   /// Throws when no answer the API defines came back. Never retries.
   func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters>
+}
+
+/// How the client reaches the coordinator's session operations: the responder hint, the handshake and each frame
+/// (docs/spec/session.md). Like the directory, nothing it carries is trusted: the client checks the hint against its own
+/// roster and the handshake under it, and every frame opens only under the session's keys. Each call is sent once;
+/// one that throws had no answer the API defines.
+public protocol SessionCarrier: DirectoryCarrier {
+  /// The responder the coordinator says answers sessions: a hint the client checks against its own roster.
+  func responder() async throws -> CarrierAnswer<ResponderHint>
+  /// Sends a signed `session-hello`, and answers the responder's signed `session-accept`, exact bytes.
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data>
+  /// Sends one frame, and answers the responder's frame, or nil when it answers none: a `finish` or a `close`.
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?>
+}
+
+/// Who answers sessions, as the coordinator says: its roster id.
+public struct ResponderHint: Equatable, Sendable {
+  public let id: String
+
+  public init(id: String) { self.id = id }
 }
 
 /// What the coordinator answered: what was asked for, or a refusal with its stable reason.
@@ -20,9 +41,18 @@ extension CarrierAnswer: Equatable where Value: Equatable {}
 
 /// Why the client could not reach the coordinator, or would not trust what it reached. ``reason`` is a stable string
 /// suitable as a log field or metric label.
-public enum ClientError: Error, Equatable, Sendable {
+public enum ClientFailure: Error, Equatable, Sendable {
   /// No checkpoint for the roster held is within the bound, even after asking the directory for a newer one.
   case rosterStale
+  /// The responder the coordinator names is not an active node holding `node.route` in the client's roster, even
+  /// after asking the directory for a newer one. No hello was sent to it.
+  case responderNotRouting(String)
+  /// The handshake was refused here: the accept failed a check (docs/spec/session.md, "The accept").
+  case handshake(SessionRejection)
+  /// A request could not be sealed in a frame, or a frame was refused and no new session could carry it.
+  case frame(SessionFrameError)
+  /// The client has closed: it sends nothing more.
+  case closed
   /// The coordinator refused.
   case refused(CoordinatorProblem)
   /// No answer the API defines came back.
@@ -35,6 +65,14 @@ public enum ClientError: Error, Equatable, Sendable {
   public var reason: String {
     switch self {
     case .rosterStale: "roster_stale"
+    case .responderNotRouting: "responder_not_routing"
+    case .handshake(let rejection): rejection.reason
+    case .frame(.rejected(let rejection)): rejection.rawValue
+    case .frame(.ended(let end)): end.rawValue
+    case .frame(.outOfTurn): "out_of_turn"
+    case .frame(.messageTooLarge): "message_too_large"
+    case .frame(.invalidMessage): "invalid_message"
+    case .closed: "client_closed"
     case .refused(let problem): problem.reason
     case .unreachable: "coordinator_unreachable"
     case .storeUnavailable: "store_unavailable"

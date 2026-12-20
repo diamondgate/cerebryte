@@ -1,0 +1,329 @@
+import CerebryteDeviceEnrollment
+import CerebryteProtocol
+import CerebryteSession
+import CerebryteStorage
+import Foundation
+import Logging
+
+/// Why a session the client held ended. Raw values are stable log and metric labels.
+enum ClientSessionEnd: String, Sendable {
+  /// The client closed it at exit.
+  case closed
+  /// The coordinator sent `close`.
+  case peerClosed = "peer_closed"
+  /// A frame did not open here, or the coordinator refused the client's.
+  case frameRejected = "frame_rejected"
+  /// The coordinator no longer holds the session, as after a restart.
+  case sessionUnknown = "session_unknown"
+  /// The coordinator's entry in the client's roster changed.
+  case rosterEntryChanged = "roster_entry_changed"
+  /// The epoch of the client's roster changed.
+  case epochChanged = "epoch_changed"
+  /// 2^32 frames were sealed or opened in one direction.
+  case frameLimit = "frame_limit"
+  /// The coordinator refused an exchange for another reason.
+  case exchangeRefused = "exchange_refused"
+  /// No answer came back to a request, so the two ends may be out of step.
+  case unreachable
+}
+
+/// The client's side of its session with the coordinator (docs/spec/session.md, "The client"). It opens a session
+/// when it first needs one: with a fresh roster, caught up through the directory when it is not, and only to the
+/// responder the hint names once its own roster lists that responder as an active node holding `node.route`. It
+/// carries one request at a time, in the order they were made. When the coordinator no longer holds the session or a
+/// frame is refused, it opens a new one once and sends the request again. Before each request it closes the session if
+/// the coordinator's entry in its roster or the roster's epoch changed since the handshake. ``close()`` sends `close`.
+/// Nothing of a session is written anywhere.
+public actor SessionClient {
+  private struct OpenSession {
+    let session: InitiatorSession
+    /// The responder's entry and the epoch in the roster the accept was checked under.
+    let entry: RosterIdentity?
+    let epoch: UInt64
+  }
+
+  private enum Exchanged {
+    case response(SessionResponse)
+    /// The session ended; when it `reopens`, a new session carries the request once more.
+    case ended(ClientSessionEnd, ClientFailure, reopens: Bool)
+  }
+
+  private let identity: SessionIdentity
+  private let roster: ClientRoster
+  private let carrier: any SessionCarrier
+  private let clock: any WallClock
+  private let logger: Logger
+  private var current: OpenSession?
+  private var isClosed = false
+  /// Whether a call holds the turn, and the calls waiting for it, oldest first.
+  private var isBusy = false
+  private var waiting: [CheckedContinuation<Void, Never>] = []
+
+  public init(
+    identity: SessionIdentity, roster: ClientRoster, carrier: any SessionCarrier, clock: any WallClock,
+    logger: Logger
+  ) {
+    self.identity = identity
+    self.roster = roster
+    self.carrier = carrier
+    self.clock = clock
+    self.logger = logger
+  }
+
+  /// Sends `request` inside the session, opening one first if none is open, and answers its response.
+  public func send(_ request: SessionRequest) async throws(ClientFailure) -> SessionResponse {
+    await takeTurn()
+    defer { passTurn() }
+    guard !isClosed else { throw .closed }
+    var reopened = false
+    while true {
+      let session = try await openSession()
+      switch try await exchange(request, in: session) {
+      case .response(let response):
+        return response
+      case .ended(let reason, let error, let reopens):
+        await end(session, reason, sendingClose: false)
+        guard reopens, !reopened else { throw error }
+        reopened = true
+      }
+    }
+  }
+
+  /// Sends `close` for the open session, if any, and ends the client: every later call is refused.
+  public func close() async {
+    await takeTurn()
+    defer { passTurn() }
+    guard !isClosed else { return }
+    isClosed = true
+    if let current { await end(current, .closed, sendingClose: true) }
+  }
+
+  // MARK: Opening
+
+  /// The open session, closed first when the roster moved under it; a new one when none is open.
+  private func openSession() async throws(ClientFailure) -> OpenSession {
+    if let current {
+      guard let change = change(under: roster.held, of: current) else { return current }
+      await end(current, change, sendingClose: true)
+    }
+    do {
+      let opened = try await handshake()
+      current = opened
+      return opened
+    } catch {
+      logger.info("session_refused", metadata: ["reason": "\(error.reason)"])
+      throw error
+    }
+  }
+
+  /// Why `session` must close under `held`: the epoch, or the responder's entry, is not the one at the handshake.
+  private func change(under held: HeldRoster, of session: OpenSession) -> ClientSessionEnd? {
+    if held.head.document.epoch != session.epoch { return .epochChanged }
+    if entry(of: session.session.responder, in: held) != session.entry { return .rosterEntryChanged }
+    return nil
+  }
+
+  /// Opens a session: with a fresh roster, to a routing responder; caught up once when the accept was signed under a
+  /// newer roster or the hello under an epoch the coordinator has left.
+  private func handshake() async throws(ClientFailure) -> OpenSession {
+    var caughtUp = false
+    while true {
+      let (responder, held) = try await routingResponder(under: try await roster.fresh(through: carrier))
+      let initiator = try initiator(to: responder, under: held)
+      guard let answer = try? await carrier.open(initiator.hello) else { throw .unreachable }
+      switch answer {
+      case .refused(let problem):
+        guard problem.reason == SignedObjectRejection.staleEpoch.rawValue, !caughtUp else {
+          throw .refused(problem)
+        }
+      case .answer(let accept):
+        switch Self.check(accept, by: initiator) {
+        case .success(let (session, finish)):
+          try await send(finish: finish)
+          logOpened(session, under: held)
+          return OpenSession(
+            session: session, entry: entry(of: responder, in: held), epoch: held.head.document.epoch)
+        case .failure(.object(.rosterStale)) where !caughtUp:
+          // Signed under a roster newer than the client's: catch up, and shake hands again.
+          break
+        case .failure(let rejection):
+          throw .handshake(rejection)
+        }
+      }
+      caughtUp = true
+      try await roster.refresh(through: carrier)
+    }
+  }
+
+  private static func check(
+    _ accept: Data, by initiator: SessionInitiator
+  ) -> Result<(session: InitiatorSession, finish: Data), SessionRejection> {
+    do {
+      return .success(try initiator.accept(accept))
+    } catch {
+      return .failure(error)
+    }
+  }
+
+  /// The responder the hint names, once `held` lists it as routing; otherwise after asking the directory once for a
+  /// newer roster that does, which must be fresh too.
+  private func routingResponder(
+    under held: HeldRoster
+  ) async throws(ClientFailure) -> (responder: String, held: HeldRoster) {
+    guard let answer = try? await carrier.responder() else { throw .unreachable }
+    let hint: ResponderHint
+    switch answer {
+    case .answer(let named): hint = named
+    case .refused(let problem): throw .refused(problem)
+    }
+    if isRouting(hint.id, under: held) { return (hint.id, held) }
+    try await roster.refresh(through: carrier)
+    let refreshed = roster.held
+    guard isRouting(hint.id, under: refreshed) else { throw .responderNotRouting(hint.id) }
+    guard roster.isFresh(at: now) else { throw .rosterStale }
+    return (hint.id, refreshed)
+  }
+
+  /// Whether `id` holds `node.route` in `held` now: an active, unexpired node with a live binding to a role that
+  /// grants it.
+  private func isRouting(_ id: String, under held: HeldRoster) -> Bool {
+    GrantEvaluator(roster: held.head).holds(.nodeRoute, by: id, evidence: .none, at: now) == .allowed
+  }
+
+  private func initiator(to responder: String, under held: HeldRoster) throws(ClientFailure)
+    -> SessionInitiator
+  {
+    do {
+      return try SessionInitiator(
+        identity: identity, responder: responder, roster: held.head, highestEpochSeen: held.highestEpochSeen,
+        clock: clock)
+    } catch {
+      throw .handshake(error)
+    }
+  }
+
+  /// Sends the finish frame, which the responder answers with no frame.
+  private func send(finish: Data) async throws(ClientFailure) {
+    guard let answer = try? await carrier.exchange(finish) else { throw .unreachable }
+    if case .refused(let problem) = answer { throw .refused(problem) }
+  }
+
+  // MARK: Exchanging
+
+  private func exchange(_ request: SessionRequest, in open: OpenSession) async throws(ClientFailure)
+    -> Exchanged
+  {
+    let frame: Data
+    switch seal(request, in: open) {
+    case .success(let sealed): frame = sealed
+    case .failure(.ended(let end)): return .ended(Self.end(end), .frame(.ended(end)), reopens: true)
+    case .failure(let error): throw .frame(error)
+    }
+    guard let answer = try? await carrier.exchange(frame) else {
+      return .ended(.unreachable, .unreachable, reopens: false)
+    }
+    switch answer {
+    case .answer(let data?):
+      switch open.session.openResult(data) {
+      case .success(.response(let response)): return .response(response)
+      case .success(.closed): return .ended(.peerClosed, .frame(.ended(.peerClosed)), reopens: true)
+      case .failure(let error): return .ended(.frameRejected, .frame(error), reopens: true)
+      }
+    case .answer(nil):
+      // A request answered with no frame: the two ends are out of step, and the request may have been carried out.
+      return .ended(.unreachable, .unreachable, reopens: false)
+    case .refused(let problem) where problem.reason == ClientSessionEnd.sessionUnknown.rawValue:
+      return .ended(.sessionUnknown, .refused(problem), reopens: true)
+    case .refused(let problem) where Self.isFrameRefusal(problem):
+      return .ended(.frameRejected, .refused(problem), reopens: true)
+    case .refused(let problem):
+      return .ended(.exchangeRefused, .refused(problem), reopens: false)
+    }
+  }
+
+  private func seal(_ request: SessionRequest, in open: OpenSession) -> Result<Data, SessionFrameError> {
+    do {
+      return .success(try open.session.seal(request))
+    } catch {
+      return .failure(error)
+    }
+  }
+
+  /// A refusal of the client's frame: `frame_rejected`, or a reason a frame is refused for.
+  private static func isFrameRefusal(_ problem: CoordinatorProblem) -> Bool {
+    problem.reason == ClientSessionEnd.frameRejected.rawValue
+      || FrameRejection(rawValue: problem.reason) != nil
+  }
+
+  private static func end(_ end: SessionEnd) -> ClientSessionEnd {
+    switch end {
+    case .peerClosed: .peerClosed
+    case .closed: .closed
+    case .frameRejected: .frameRejected
+    case .frameLimit: .frameLimit
+    }
+  }
+
+  // MARK: Ending
+
+  /// Drops `session`, sending `close` first when asked; the answer to a close is not waited on for anything.
+  private func end(_ session: OpenSession, _ reason: ClientSessionEnd, sendingClose: Bool) async {
+    current = nil
+    if sendingClose, let close = session.session.close() {
+      _ = try? await carrier.exchange(close)
+    }
+    logger.info(
+      "session_closed",
+      metadata: [
+        "session_id": "\(session.session.sessionID)", "responder": "\(session.session.responder)",
+        "reason": "\(reason.rawValue)",
+      ])
+  }
+
+  // MARK: Turns
+
+  private func takeTurn() async {
+    guard isBusy else {
+      isBusy = true
+      return
+    }
+    await withCheckedContinuation { waiting.append($0) }
+  }
+
+  /// Hands the turn to the oldest call waiting, or frees it.
+  private func passTurn() {
+    guard !waiting.isEmpty else {
+      isBusy = false
+      return
+    }
+    waiting.removeFirst().resume()
+  }
+
+  // MARK: Support
+
+  private var now: Int64 { wholeSeconds(clock.now()) }
+
+  private func entry(of id: String, in held: HeldRoster) -> RosterIdentity? {
+    held.head.document.identities.first { $0.id == id }
+  }
+
+  private func logOpened(_ session: InitiatorSession, under held: HeldRoster) {
+    logger.info(
+      "session_opened",
+      metadata: [
+        "session_id": "\(session.sessionID)", "responder": "\(session.responder)",
+        "roster_version": "\(held.head.rosterVersion)", "epoch": "\(held.head.document.epoch)",
+        "clock_offset_seconds": "\(session.clockOffset)",
+      ])
+  }
+}
+
+extension InitiatorSession {
+  fileprivate func openResult(_ frame: Data) -> Result<InitiatorEvent, SessionFrameError> {
+    do {
+      return .success(try open(frame))
+    } catch {
+      return .failure(error)
+    }
+  }
+}

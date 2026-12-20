@@ -96,7 +96,7 @@ import Testing
   let roster = try scene.clientRoster()
   _ = try await roster.fresh(through: coordinator)
   scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
-  await #expect(throws: ClientError.rosterStale) { try await roster.fresh(through: coordinator) }
+  await #expect(throws: ClientFailure.rosterStale) { try await roster.fresh(through: coordinator) }
   #expect(coordinator.directoryRequests.count == 2)
 
   // A checkpoint signed now makes it fresh again.
@@ -131,13 +131,13 @@ import Testing
   let coordinator = DirectoryCoordinator(rosters: [scene.fleet.roster, scene.roster])
   coordinator.state.withLock { $0.refusal = (403, "not_authorized") }
   let roster = try scene.clientRoster()
-  let refusal = await #expect(throws: ClientError.self) { try await roster.refresh(through: coordinator) }
+  let refusal = await #expect(throws: ClientFailure.self) { try await roster.refresh(through: coordinator) }
   #expect(refusal?.reason == "not_authorized")
   coordinator.state.withLock {
     $0.refusal = nil
     $0.unreachable = true
   }
-  await #expect(throws: ClientError.unreachable) { try await roster.refresh(through: coordinator) }
+  await #expect(throws: ClientFailure.unreachable) { try await roster.refresh(through: coordinator) }
   #expect(roster.held.head.rosterVersion == 2)
 }
 

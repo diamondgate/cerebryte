@@ -1,6 +1,7 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteProtocol
+import CerebryteSession
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
@@ -169,4 +170,136 @@ struct Unreachable: Error {}
 func version(of roster: Data) -> UInt64 {
   guard let object = try? SignedObject(parsing: roster) else { return 0 }
   return (try? StrictJSONBody.decode(RosterDocument.self, from: object.body))?.version ?? 0
+}
+
+/// A coordinator in memory with a session responder made from `CerebryteSession`, as the coordinator will serve
+/// sessions: it answers the responder hint, the hello and each frame, opens the requests inside them and answers
+/// each with ``answer(_:)``. The directory is ``DirectoryCoordinator``'s.
+final class SessionCoordinator: SessionCarrier {
+  struct State {
+    var hint = ClientFleet.coordinator
+    /// The roster the responder checks hellos under.
+    var roster: VerifiedRoster
+    var pending: PendingSession?
+    var session: ResponderSession?
+    var hellos: [Data] = []
+    var hints = 0
+    var requests: [SessionRequest] = []
+    var closes = 0
+    /// Forgets the session after each finish, as a coordinator restarting between frames would.
+    var forgetsSessions = false
+    /// Answers the next request with a frame whose tag is altered.
+    var altersNextResponse = false
+    /// Carries out the next request and answers it with no frame.
+    var dropsNextResponse = false
+  }
+
+  let state: Mutex<State>
+  let directory: DirectoryCoordinator
+  let identity: SessionIdentity
+  let clock: ManualClock
+  private let replayStore = InMemoryReplayStore()
+
+  init(scene: ClientFleet, roster: VerifiedRoster? = nil, directory: DirectoryCoordinator) {
+    state = Mutex(State(roster: roster ?? scene.roster))
+    self.directory = directory
+    identity = SessionIdentity(id: ClientFleet.coordinator, key: scene.coordinatorKey)
+    clock = scene.clock
+  }
+
+  /// The roster the responder checks hellos under, and the one the directory publishes.
+  func adopt(_ roster: VerifiedRoster, checkpoint: Data?) {
+    state.withLock { $0.roster = roster }
+    directory.publish(roster, checkpoint: checkpoint)
+  }
+
+  /// A restart: every session ends.
+  func restart() {
+    state.withLock {
+      $0.pending = nil
+      $0.session = nil
+    }
+  }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try await directory.directory(request)
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> {
+    state.withLock { state in
+      state.hints += 1
+      return .answer(ResponderHint(id: state.hint))
+    }
+  }
+
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> {
+    state.withLock { state in
+      state.hellos.append(hello)
+      let responder = SessionResponder(
+        identity: identity, roster: state.roster, highestEpochSeen: state.roster.document.epoch, clock: clock,
+        replayStore: replayStore)
+      switch Result(catching: { () throws(SessionRejection) in try responder.accept(hello) }) {
+      case .success(let pending):
+        state.pending = pending
+        return .answer(pending.accept)
+      case .failure(let rejection):
+        return .refused(CoordinatorProblem(status: 401, reason: rejection.reason))
+      }
+    }
+  }
+
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
+    state.withLock { state in
+      if let pending = state.pending {
+        state.pending = nil
+        switch Result(catching: { () throws(SessionRejection) in try pending.finish(frame) }) {
+        case .success(let session):
+          state.session = state.forgetsSessions ? nil : session
+          return .answer(nil)
+        case .failure(let rejection):
+          return .refused(CoordinatorProblem(status: 401, reason: rejection.reason))
+        }
+      }
+      guard let session = state.session else {
+        return .refused(CoordinatorProblem(status: 401, reason: "session_unknown"))
+      }
+      do {
+        switch try session.open(frame) {
+        case .closed:
+          state.closes += 1
+          state.session = nil
+          return .answer(nil)
+        case .request(let request):
+          state.requests.append(request)
+          var sealed = try session.seal(Self.answer(request))
+          if state.dropsNextResponse {
+            state.dropsNextResponse = false
+            return .answer(nil)
+          }
+          if state.altersNextResponse {
+            state.altersNextResponse = false
+            sealed[sealed.count - 1] ^= 0x01
+          }
+          return .answer(sealed)
+        }
+      } catch {
+        state.session = nil
+        return .refused(CoordinatorProblem(status: 401, reason: "frame_rejected"))
+      }
+    }
+  }
+
+  var hellos: [SignedObject] { state.withLock { $0.hellos }.compactMap { try? SignedObject(parsing: $0) } }
+  var requests: [SessionRequest] { state.withLock { $0.requests } }
+  var closes: Int { state.withLock { $0.closes } }
+  var hints: Int { state.withLock { $0.hints } }
+
+  /// The stub handler of every request: an empty page of jobs for `/jobs`, `not_found` for anything else.
+  static func answer(_ request: SessionRequest) -> SessionResponse {
+    let json = "application/json"
+    guard request.method == "GET", request.path.hasPrefix("/jobs?") || request.path == "/jobs" else {
+      return SessionResponse(status: 404, contentType: json, body: Data(#"{"reason":"not_found"}"#.utf8))
+    }
+    return SessionResponse(status: 200, contentType: json, body: Data(#"{"jobs":[]}"#.utf8))
+  }
 }

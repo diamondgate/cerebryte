@@ -50,8 +50,8 @@ public final class ClientRoster: Sendable {
   public func isFresh(at now: Int64) -> Bool { held.staleness.permits(Self.boundingWork, at: now) }
 
   /// The roster held, once fresh: as it is when it is, or after asking the directory for newer rosters and a newer
-  /// checkpoint. ``ClientError/rosterStale`` when it is still past the bound.
-  public func fresh(through carrier: any DirectoryCarrier) async throws(ClientError) -> HeldRoster {
+  /// checkpoint. ``ClientFailure/rosterStale`` when it is still past the bound.
+  public func fresh(through carrier: any DirectoryCarrier) async throws(ClientFailure) -> HeldRoster {
     if isFresh(at: wholeSeconds(clock.now())) { return held }
     try await refresh(through: carrier)
     guard isFresh(at: wholeSeconds(clock.now())) else { throw .rosterStale }
@@ -62,7 +62,7 @@ public final class ClientRoster: Sendable {
   /// roster, until it holds the coordinator's current roster or the coordinator has nothing newer; adopts every roster
   /// and the checkpoint delivered that verify. A refusal that carries rosters, as for a client behind an epoch, is
   /// caught up from too. A request refused because the coordinator's roster changed under it is sent once more.
-  public func refresh(through carrier: any DirectoryCarrier) async throws(ClientError) {
+  public func refresh(through carrier: any DirectoryCarrier) async throws(ClientFailure) {
     var resentAfterRosterChange = false
     while true {
       let (delivered, refusal): (DeliveredRosters?, CoordinatorProblem?) =
@@ -86,15 +86,16 @@ public final class ClientRoster: Sendable {
   /// Adopts the rosters delivered, in order, stopping at the first refused, then the checkpoint once the client holds
   /// the roster it names. Whether the roster or the checkpoint held moved.
   @discardableResult
-  public func receive(_ delivery: DeliveredRosters) throws(ClientError) -> Bool {
-    try current.withLock { (held: inout HeldRoster) throws(ClientError) -> Bool in
+  public func receive(_ delivery: DeliveredRosters) throws(ClientFailure) -> Bool {
+    try current.withLock { (held: inout HeldRoster) throws(ClientFailure) -> Bool in
       let before = (head: held.head.contentHash, checkpoint: held.checkpoint?.issuedAt)
       held = try adopt(delivery, onto: held)
       return held.head.contentHash != before.head || held.checkpoint?.issuedAt != before.checkpoint
     }
   }
 
-  private func adopt(_ delivery: DeliveredRosters, onto start: HeldRoster) throws(ClientError) -> HeldRoster {
+  private func adopt(_ delivery: DeliveredRosters, onto start: HeldRoster) throws(ClientFailure) -> HeldRoster
+  {
     var held = start
     for encoded in delivery.rosters {
       do {
@@ -124,7 +125,7 @@ public final class ClientRoster: Sendable {
 
   private func ask(
     _ carrier: any DirectoryCarrier, after held: HeldRoster
-  ) async throws(ClientError) -> CarrierAnswer<DeliveredRosters> {
+  ) async throws(ClientFailure) -> CarrierAnswer<DeliveredRosters> {
     let request = try directoryRequest(after: held)
     do {
       return try await carrier.directory(request)
@@ -134,7 +135,7 @@ public final class ClientRoster: Sendable {
   }
 
   /// A signed `directory-request` for the rosters after `held`'s head, under its version and epoch.
-  private func directoryRequest(after held: HeldRoster) throws(ClientError) -> Data {
+  private func directoryRequest(after held: HeldRoster) throws(ClientFailure) -> Data {
     let signer = RosterKeySigner(
       id: identity.id, key: identity.key, fleetID: held.head.document.fleetID, clock: clock)
     do {
