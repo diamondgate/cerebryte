@@ -129,6 +129,8 @@ func statusCallsAResultVerifiedOnlyOnceTheWorkersSignatureChecksOut() async thro
     #expect(object["result_object"] is String)
     let verdict = try #require(try json.errorJSON.first?["result"] as? [String: Any])
     #expect(verdict["verdict"] as? String == "verified")
+    #expect(verdict["roster_refreshed"] as? Bool == true)
+    #expect(verdict["roster_refresh_failure"] == nil)
     #expect(verdict["node"] as? String == Fleet.mac)
     #expect(verdict["attempt"] as? Int == 1)
     #expect(verdict["outcome"] as? String == "succeeded")
@@ -169,6 +171,54 @@ func statusMarksAResultThatDoesNotVerifyUnverified() async throws {
   }
 }
 
+/// The directory read before a verdict is asked again under --poll-retries. If it still fails, the result is
+/// judged under the roster held, which the session found fresh, and the verdict says the roster was not refreshed;
+/// the command does not fail for that read alone.
+@Test(.timeLimit(.minutes(1)))
+func aVerdictWhoseDirectoryReadFailsIsJudgedUnderTheRosterHeld() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    try await scene.work()
+    // The finish, the job, then the directory read.
+    let losing: @Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport = {
+      address, _ in LosingCarrier(address, losingExchange: 3)
+    }
+    let unrefreshed = await scene.run(
+      ["status", id, "--poll-retries", "0"], at: coordinator, carrier: losing)
+    #expect(unrefreshed.status == 0, "\(unrefreshed.error)")
+    #expect(unrefreshed.output.contains("result: verified, signed by mac-1"))
+    #expect(
+      unrefreshed.output.contains(
+        "roster: not refreshed (coordinator_unreachable); the result was judged under the roster held, version "
+      ))
+
+    let retried = await scene.run(["status", id, "--poll-retries", "1"], at: coordinator, carrier: losing)
+    #expect(retried.status == 0)
+    #expect(retried.output.contains("result: verified, signed by mac-1"))
+    #expect(!retried.output.contains("roster:"))
+
+    let json = await scene.run(
+      ["status", id, "--json", "--poll-retries", "0"], at: coordinator, carrier: losing)
+    #expect(json.status == 0)
+    let verdict = try #require(try json.errorJSON.first?["result"] as? [String: Any])
+    #expect(verdict["verdict"] as? String == "verified")
+    #expect(verdict["roster_refreshed"] as? Bool == false)
+    #expect(verdict["roster_refresh_failure"] as? String == "coordinator_unreachable")
+
+    // At the end of --wait: the job ran before the first poll, whose directory read is lost.
+    let waited = await scene.run(
+      ["submit", "--wait", "--poll-retries", "0"], at: coordinator,
+      carrier: { address, _ in HookedCarrier(address, after: 3, losing: [5]) { try await scene.work() } })
+    #expect(waited.status == 0, "\(waited.error)")
+    #expect(waited.output.contains("result: verified, signed by mac-1"))
+    #expect(waited.output.contains("roster: not refreshed (coordinator_unreachable)"))
+  }
+  #expect(
+    await scene.run(["status", String(repeating: "a", count: 64), "--poll-retries", "11"], at: nil).status
+      == 2)
+}
+
 /// A result is judged against the spec this client recorded when it submitted the job. With no such record, as for a
 /// job submitted from another state directory, nothing can say whom it was sealed to, so it is not called verified.
 @Test(.timeLimit(.minutes(1)))
@@ -194,12 +244,18 @@ func aResultOfAJobThisClientHoldsNoSpecOfIsUnverified() async throws {
 private final class HookedCarrier: SessionCarrier, EnrollmentTransport {
   private let inner: APICarrier<Client>
   private let after: Int
+  private let losing: Set<Int>
   private let hook: @Sendable () async throws -> Void
   private let exchanges = Mutex(0)
 
-  init(_ address: CoordinatorAddress, after: Int, hook: @escaping @Sendable () async throws -> Void) {
+  /// - Parameter losing: the exchanges whose answers are lost once the coordinator took them, counted from 1.
+  init(
+    _ address: CoordinatorAddress, after: Int, losing: Set<Int> = [],
+    hook: @escaping @Sendable () async throws -> Void
+  ) {
     inner = APICarrier(address: address, logger: Logger(label: "test"))
     self.after = after
+    self.losing = losing
     self.hook = hook
   }
 
@@ -217,6 +273,7 @@ private final class HookedCarrier: SessionCarrier, EnrollmentTransport {
       return count
     }
     if number == after { try await hook() }
+    if losing.contains(number) { throw URLError(.networkConnectionLost) }
     return answer
   }
 

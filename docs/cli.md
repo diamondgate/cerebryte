@@ -152,6 +152,8 @@ The state is the coordinator's word, which is advisory. An answer about any othe
 
 Otherwise the line reads `result: unverified (<reason>): this client could not verify it; do not trust it`, the reason saying which check failed. A job this client holds no spec of, such as one submitted from another state directory, or before the client kept them, is `unverified (job_spec_not_held)`. Times are UTC.
 
+Before judging a result, the client reads the directory and adopts any newer roster it serves, even while its own is within the freshness bound, so a node enrolled since is known and a node suspended or revoked since it signed leaves its results unverified (`signer_not_active`). A directory read that fails for want of an answer is asked again, 2 s apart, up to `--poll-retries` times in a row (3 by default, 0 to 10, for `status` as for `submit --wait`). If it still fails, the result is judged under the roster the client holds, which the session found within its bound, and the command does not fail for that read: the text adds `roster: not refreshed (<reason>); the result was judged under the roster held, version <n>`, and the JSON verdict has `"roster_refreshed": false` with `"roster_refresh_failure": "<reason>"`.
+
 `jobs` lists the device's jobs, oldest submission first, one per line: `<job id>  <state>  <band>  <class>  <submitted at>`. It prints `no jobs` for an empty page and a `next_cursor: <cursor>` line when there are more; give that to `--cursor` for the next page. `--limit` takes 1 to 100.
 
 `cancel <job id>` signs a cancel, valid 5 minutes, and sends it. A queued or offered job is cancelled at once. A running job moves to `cancel_requested`, and its worker, which checks the cancel itself, stops it. It prints the job's id and state.
@@ -186,7 +188,7 @@ cerebryte: clock_offset: the coordinator's clock is <n> s from this one, more th
 Text output is for people; scripts should use `--json`, which prints the API's JSON answer as the coordinator sent it, as described in `Sources/CerebryteAPI/openapi.yaml`. `whoami` and `enroll` make no API read, so their JSON is the client's own, with the fields of the text output. Beside the API's JSON on standard output, `submit` and `status` write what only the client knows to standard error, each as one line of JSON:
 
 - `submit --json`, once the job is submitted and before any wait: `{"job_id": "<id>", "left_out": [{"node": "<node>", "reason": "<reason>"}], "prekey_refused": [{"node": "<node> or null", "reason": "<reason>"}], "sealed_to": ["<node>"], "submitted": true}`. The job id is the one the client computed.
-- `status --json`, and `submit --json --wait` once the job ends: the verdict on its result, `{"result": null}` when it has none, `{"result": {"verdict": "verified", "node": "<node>", "attempt": 1, "outcome": "succeeded", "exit_code": 0}}` (with `reason` when the worker gave one), or `{"result": {"verdict": "unverified", "reason": "<reason>"}}`.
+- `status --json`, and `submit --json --wait` once the job ends: the verdict on its result, `{"result": null}` when it has none, `{"result": {"verdict": "verified", "node": "<node>", "attempt": 1, "outcome": "succeeded", "exit_code": 0, "roster_refreshed": true}}` (with `reason` when the worker gave one), or `{"result": {"verdict": "unverified", "reason": "<reason>", "roster_refreshed": true}}`. `roster_refreshed` is false, with `roster_refresh_failure`, when the directory could not be read before the verdict ([Jobs](#jobs)).
 
 `submit --json --wait` prints only the job's final JSON on standard output.
 

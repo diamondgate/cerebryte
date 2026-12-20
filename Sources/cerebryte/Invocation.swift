@@ -51,6 +51,24 @@ enum Failure: Error {
     }
   }
 
+  /// The stable reason the failure's message starts with.
+  var token: String {
+    switch self {
+    case .usage: "usage"
+    case .refused(let reason, _): reason
+    case .unreachable: "coordinator_unreachable"
+    case .outcomeUnknown(let reason), .readUnanswered(let reason): reason
+    case .local(let message):
+      Self.isToken(message.prefix { $0 != ":" }) ? String(message.prefix { $0 != ":" }) : "local_failure"
+    case .waitEnded: "wait_ended"
+    case .noted(let failure, _): failure.token
+    }
+  }
+
+  private static func isToken(_ text: Substring) -> Bool {
+    !text.isEmpty && text.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "_" }
+  }
+
   /// This failure, with `note` on what became of the job it concerned; one that says so already is kept.
   func noting(_ note: String) -> Failure {
     if case .waitEnded = self { return self }

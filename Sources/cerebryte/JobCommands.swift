@@ -51,9 +51,7 @@ struct Submit: Command {
   /// again for its sweep and the worker's report.
   static let waitGraceSeconds: Int64 = 600
 
-  func validate() throws {
-    guard (0...10).contains(pollRetries) else { throw ValidationError("--poll-retries must be 0 to 10.") }
-  }
+  func validate() throws { try JobView.validate(pollRetries: pollRetries) }
 
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     try await Invocation.run(global, in: environment, logger: logger) {
@@ -178,13 +176,22 @@ struct Status: Command {
   @Argument(help: "The job id: 64 lowercase hex digits, as submit printed it.")
   var jobID: String
 
-  func validate() throws { try JobView.validate(jobID) }
+  @Option(
+    help: "How many times in a row the directory read before a verdict is asked again when it fails, 0 to 10."
+  )
+  var pollRetries = 3
+
+  func validate() throws {
+    try JobView.validate(jobID)
+    try JobView.validate(pollRetries: pollRetries)
+  }
 
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     try await Invocation.run(global, in: environment, logger: logger) {
       (invocation) async throws(Failure) -> Void in
       try await invocation.reading { () async throws(Failure) in
-        try await JobView.show(try await JobView.job(jobID, invocation), of: jobID, invocation)
+        try await JobView.show(
+          try await JobView.job(jobID, invocation), of: jobID, retrying: pollRetries, invocation)
       }
     }
   }
@@ -280,6 +287,10 @@ struct Cancel: Command {
 
 /// Reading and showing one job.
 enum JobView {
+  static func validate(pollRetries: Int) throws {
+    guard (0...10).contains(pollRetries) else { throw ValidationError("--poll-retries must be 0 to 10.") }
+  }
+
   static func validate(_ jobID: String) throws {
     guard Data(lowercaseHex: jobID, count: 32) != nil else {
       throw ValidationError("The job id must be 64 lowercase hex digits.")
@@ -319,7 +330,7 @@ enum JobView {
       }
       job = try await polled(jobID, retrying: retries, invocation)
     }
-    try await show(job, of: jobID, invocation)
+    try await show(job, of: jobID, retrying: retries, invocation)
   }
 
   /// Job `jobID`, asked again after a pause when no answer came back or the coordinator was not reached. An answer
@@ -327,10 +338,17 @@ enum JobView {
   private static func polled(_ jobID: String, retrying retries: Int, _ invocation: Invocation)
     async throws(Failure) -> Components.Schemas.Job
   {
+    try await retrying(retries, invocation) { () async throws(Failure) in try await job(jobID, invocation) }
+  }
+
+  /// `read`, asked again after a pause, up to `retries` times in a row, when it failed for want of an answer.
+  private static func retrying<Output>(
+    _ retries: Int, _ invocation: Invocation, _ read: () async throws(Failure) -> Output
+  ) async throws(Failure) -> Output {
     var failures = 0
     while true {
       do {
-        return try await job(jobID, invocation)
+        return try await read()
       } catch {
         failures += 1
         guard failures <= retries, isTransient(error) else { throw error }
@@ -360,16 +378,16 @@ enum JobView {
   }
 
   /// Prints the job, and the verdict on its result: in text, or, for `--json`, the API's JSON with the verdict on
-  /// standard error.
-  static func show(_ job: Components.Schemas.Job, of jobID: String, _ invocation: Invocation)
-    async throws(Failure)
-  {
+  /// standard error. The directory read before the verdict is asked again up to `retries` times.
+  static func show(
+    _ job: Components.Schemas.Job, of jobID: String, retrying retries: Int, _ invocation: Invocation
+  ) async throws(Failure) {
     // The job's JSON, kept before the directory read the verdict makes answers.
     let answer = invocation.printsJSON ? try invocation.lastAnswerBody() : nil
-    let verdict = try await verdict(on: job, of: jobID, invocation)
+    let judgment = try await judgment(on: job, of: jobID, retrying: retries, invocation)
     if let answer {
       try invocation.printAnswer(answer)
-      try invocation.writeLine(json: VerdictLine(verdict))
+      try invocation.writeLine(json: VerdictLine(judgment))
       return
     }
     var lines = [
@@ -386,7 +404,12 @@ enum JobView {
       let reason = attempt.end_reason.map { " (\($0))" } ?? ""
       lines.append("attempt \(attempt.number): \(attempt.node_id) \(attempt.state.rawValue)\(reason)\(ended)")
     }
-    lines.append("result: \(verdict?.text ?? "none")")
+    lines.append("result: \(judgment?.verdict.text ?? "none")")
+    if let judgment, let failure = judgment.rosterRefreshFailure {
+      lines.append(
+        "roster: not refreshed (\(failure)); the result was judged under the roster held, version "
+          + "\(judgment.rosterVersion)")
+    }
     invocation.print(lines: lines)
   }
 
@@ -401,18 +424,46 @@ enum JobView {
   }
 
   /// The verdict on the job's result object, if it has one, under the roster the directory serves now: a roster
-  /// still within its freshness bound may predate the signer's revocation, or its enrollment.
-  private static func verdict(on job: Components.Schemas.Job, of jobID: String, _ invocation: Invocation)
-    async throws(Failure) -> ResultVerdict?
-  {
+  /// still within its freshness bound may predate the signer's revocation, or its enrollment. When the directory
+  /// cannot be read, the result is judged under the roster held, which the session found within its bound, and the
+  /// judgment says so.
+  private static func judgment(
+    on job: Components.Schemas.Job, of jobID: String, retrying retries: Int, _ invocation: Invocation
+  ) async throws(Failure) -> Judgment? {
     guard let result = job.result_object.map({ Data($0.data) }) else { return nil }
-    _ = try await invocation.readDirectory()
+    let refreshFailure = try await rosterRefreshFailure(retrying: retries, invocation)
     let spec = try recordedSpec(of: jobID, invocation)
     let attempts = job.attempts.map { (number: $0.number, node: $0.node_id) }
-    return ResultCheck.verdict(
-      on: result, of: jobID, spec: spec, submitter: invocation.identity.id, attempts: attempts,
-      under: invocation.roster.held)
+    let held = invocation.roster.held
+    return Judgment(
+      verdict: ResultCheck.verdict(
+        on: result, of: jobID, spec: spec, submitter: invocation.identity.id, attempts: attempts, under: held),
+      rosterRefreshFailure: refreshFailure, rosterVersion: held.head.rosterVersion)
   }
+
+  /// Reads the directory, asked again up to `retries` times; why it failed in the end, or nil once it was read.
+  private static func rosterRefreshFailure(retrying retries: Int, _ invocation: Invocation)
+    async throws(Failure) -> String?
+  {
+    do {
+      _ = try await retrying(retries, invocation) { () async throws(Failure) in
+        try await invocation.readDirectory()
+      }
+      return nil
+    } catch {
+      // A wait stopped while it paused stops the command; any other failure leaves the roster as held.
+      if error.token == "wait_stopped" { throw error }
+      return error.token
+    }
+  }
+}
+
+/// A verdict, and whether the roster it was judged under was refreshed from the directory first.
+private struct Judgment {
+  let verdict: ResultVerdict
+  /// Why the directory read failed; nil once it was read.
+  let rosterRefreshFailure: String?
+  let rosterVersion: UInt64
 }
 
 /// What `submit --json` writes to standard error once the job is submitted: what the client itself knows of it.
@@ -459,19 +510,27 @@ private struct VerdictLine: Encodable {
     let exit_code: Int64?
     /// Why it is unverified; for a verified result, the worker's own reason, if it gave one.
     let reason: String?
+    /// Whether the roster was refreshed from the directory before the result was judged.
+    let roster_refreshed: Bool
+    /// Why it was not, if it was not.
+    let roster_refresh_failure: String?
   }
 
   let result: Result?
 
-  init(_ verdict: ResultVerdict?) {
-    switch verdict {
+  init(_ judgment: Judgment?) {
+    let refreshed = judgment?.rosterRefreshFailure == nil
+    let failure = judgment?.rosterRefreshFailure
+    switch judgment?.verdict {
     case .verified(let body, let node)?:
       result = Result(
         verdict: "verified", node: node, attempt: body.attempt, outcome: body.outcome.rawValue,
-        exit_code: body.exitCode, reason: body.reason)
+        exit_code: body.exitCode, reason: body.reason, roster_refreshed: refreshed,
+        roster_refresh_failure: failure)
     case .unverified(let reason)?:
       result = Result(
-        verdict: "unverified", node: nil, attempt: nil, outcome: nil, exit_code: nil, reason: reason)
+        verdict: "unverified", node: nil, attempt: nil, outcome: nil, exit_code: nil, reason: reason,
+        roster_refreshed: refreshed, roster_refresh_failure: failure)
     case nil:
       result = nil
     }
