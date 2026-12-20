@@ -44,9 +44,10 @@ public enum CoordinatorServer {
     let router = Router()
     router.add(middleware: WithdrawOnDisconnectMiddleware(path: claimPath))
     // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
-    // their 4xx status instead of a 500.
+    // their 4xx status instead of a 500. Each handler is also recorded, for a session's requests.
     try CoordinatorAPI(queue: queue, logger: logger).registerHandlers(
-      on: router, middlewares: [ErrorHandlingMiddleware()])
+      on: RecordingTransport(transport: router, recorded: RecordedHandlers()),
+      middlewares: [ErrorHandlingMiddleware()])
     let sweep: any Service = SweepService(queue: queue, sleeper: ContinuousClock(), logger: logger)
     return Application(
       router: router,
