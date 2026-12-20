@@ -49,7 +49,7 @@ struct SessionChannel: Sendable {
   /// Frames each direction carries at most.
   static let frameLimit: UInt64 = 1 << 32
 
-  let sessionID: UUID
+  let sessionID: SessionID
   var sender: HPKE.Sender
   var recipient: HPKE.Recipient
   /// The counter of the next frame sealed.
@@ -119,7 +119,7 @@ struct SessionChannel: Sendable {
 
 /// The initiator's open session: it seals one request at a time and opens each response.
 public final class InitiatorSession: Sendable {
-  public let sessionID: UUID
+  public let sessionID: SessionID
   /// The responder's roster id.
   public let responder: String
   /// The responder's clock minus the initiator's when the accept was checked, in whole seconds.
@@ -166,7 +166,7 @@ public final class InitiatorSession: Sendable {
 
 /// The responder's open session: it opens one request at a time and seals its response.
 public final class ResponderSession: Sendable {
-  public let sessionID: UUID
+  public let sessionID: SessionID
   /// The initiator's roster id: the subject of every request the session carries.
   public let initiator: String
   let channel: Mutex<SessionChannel>

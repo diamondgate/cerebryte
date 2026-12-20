@@ -34,14 +34,14 @@ struct FrameHeader: Equatable, Sendable {
   static let count = 23
 
   var type: FrameType
-  var sessionID: UUID
+  var sessionID: SessionID
   var counter: UInt32
 
   var encoded: Data {
     var writer = ByteWriter()
     writer.append(Self.version)
     writer.append(type.rawValue)
-    writer.append(sessionID.sessionBytes)
+    writer.append(sessionID.bytes)
     writer.append(counter)
     return writer.bytes
   }
@@ -67,7 +67,8 @@ public struct Frame: Sendable {
     var reader = ByteReader(data)
     guard reader.read(UInt16.self) == FrameHeader.version,
       let type = reader.read(UInt8.self).flatMap(FrameType.init(rawValue:)),
-      let sessionID = reader.read(count: 16), let counter = reader.read(UInt32.self)
+      let sessionID = reader.read(count: SessionID.count).flatMap(SessionID.init(bytes:)),
+      let counter = reader.read(UInt32.self)
     else { throw .malformed }
     let encodedHeader = Data(data.prefix(reader.consumedCount))
     var encapsulation: Data?
@@ -78,7 +79,7 @@ public struct Frame: Sendable {
     guard let ciphertext = reader.readLong(), reader.isAtEnd, Self.isCiphertextCount(ciphertext.count) else {
       throw .malformed
     }
-    header = FrameHeader(type: type, sessionID: UUID(sessionBytes: sessionID), counter: counter)
+    header = FrameHeader(type: type, sessionID: sessionID, counter: counter)
     self.encodedHeader = encodedHeader
     self.encapsulation = encapsulation
     self.ciphertext = ciphertext
@@ -123,17 +124,5 @@ public struct Frame: Sendable {
     } catch {
       throw .invalidPadding
     }
-  }
-}
-
-extension UUID {
-  /// The 16 bytes in RFC 9562 order, as ids are framed.
-  var sessionBytes: Data { withUnsafeBytes(of: uuid) { Data($0) } }
-
-  /// Callers pass exactly 16 bytes (a fixed-length read).
-  init(sessionBytes bytes: Data) {
-    var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    withUnsafeMutableBytes(of: &uuid) { $0.copyBytes(from: bytes.prefix(16)) }
-    self.init(uuid: uuid)
   }
 }

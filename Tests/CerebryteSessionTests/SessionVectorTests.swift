@@ -30,7 +30,10 @@ import Testing
   let responderKey = try file.acceptKey().publicKey.rawRepresentation
   #expect(Transcript.r2iInfo(helloHash: helloHash, responderKey: responderKey).hex == handshake.r2iInfo)
   #expect(Transcript.i2rInfo(helloHash: helloHash, acceptHash: acceptHash).hex == handshake.i2rInfo)
-  let encapsulation = try #require(try Frame(parsing: file.object(handshake.finish)).encapsulation)
+  let finish = try Frame(parsing: file.object(handshake.finish))
+  #expect(finish.header.sessionID.description == handshake.sessionID)
+  #expect(SessionID(handshake.sessionID) == finish.header.sessionID)
+  let encapsulation = try #require(finish.encapsulation)
   #expect(
     Transcript.finishHash(helloHash: helloHash, acceptHash: acceptHash, encapsulation: encapsulation).hex
       == handshake.transcriptHash)
@@ -96,7 +99,8 @@ struct SessionVectorFile: SessionVectorDocument {
     copy.kiSeed = ""
     copy.krSeed = ""
     copy.handshake = SessionVectorHandshake(
-      hello: handshake.hello, accept: handshake.accept, finish: handshake.finish, helloHash: "",
+      hello: handshake.hello, accept: handshake.accept, finish: handshake.finish, sessionID: "",
+      helloHash: "",
       acceptHash: "",
       transcriptHash: "", r2iInfo: "", i2rInfo: "")
     copy.objects = copy.objects.mapValues { _ in "" }
@@ -109,6 +113,8 @@ struct SessionVectorHandshake: Codable {
   var hello: String
   var accept: String
   var finish: String
+  /// The session id's text form.
+  var sessionID: String
   var helloHash: String
   var acceptHash: String
   var transcriptHash: String
@@ -117,6 +123,7 @@ struct SessionVectorHandshake: Codable {
 
   enum CodingKeys: String, CodingKey {
     case hello, accept, finish
+    case sessionID = "session_id"
     case helloHash = "hello_hash"
     case acceptHash = "accept_hash"
     case transcriptHash = "transcript_hash"
@@ -431,6 +438,7 @@ extension SessionVectorFile {
     expect(base64Field(helloBody, "public_key") == ki.publicKey.rawRepresentation, "hello: Ki")
     let helloHash = hello.contentHash
     expect(helloHash.hex == handshake.helloHash, "hello: hash")
+    expect(Data(helloHash.prefix(16)).hex == handshake.sessionID, "session id")
 
     let accept = try verify(try object(handshake.accept), "session-accept", audience: initiator)
     let acceptBody = try jsonObject(accept.body)
@@ -820,7 +828,8 @@ struct SessionVectorGenerator {
       kiSeed: ki.seedRepresentation.base64EncodedString(),
       krSeed: kr.seedRepresentation.base64EncodedString(),
       handshake: SessionVectorHandshake(
-        hello: helloName, accept: acceptName, finish: finishName, helloHash: helloHash.hex,
+        hello: helloName, accept: acceptName, finish: finishName,
+        sessionID: initiator.sessionID.description, helloHash: helloHash.hex,
         acceptHash: acceptHash.hex,
         transcriptHash: Transcript.finishHash(
           helloHash: helloHash, acceptHash: acceptHash,

@@ -94,12 +94,12 @@ public final class PendingSession: Sendable {
   /// The signed `session-accept`, to send as it is.
   public let accept: Data
   /// The first 16 bytes of the hello's content hash.
-  public let sessionID: UUID
+  public let sessionID: SessionID
   /// The hello's signer.
   public let initiator: String
   private let state: Mutex<State?>
 
-  init(accept: Data, sessionID: UUID, initiator: String, state: State) {
+  init(accept: Data, sessionID: SessionID, initiator: String, state: State) {
     self.accept = accept
     self.sessionID = sessionID
     self.initiator = initiator

@@ -43,7 +43,7 @@ import Testing
   #expect(hello.header.presenceSigner == nil)
   #expect(hello.header.expiresAt - hello.header.issuedAt == 120)
   #expect(hello.header.rosterVersion == 2)
-  #expect(initiator.sessionID.sessionBytes == hello.contentHash.prefix(16))
+  #expect(initiator.sessionID.bytes == hello.contentHash.prefix(16))
   let helloBody = try StrictJSONBody.decode(SessionHelloBody.self, from: hello.body)
   #expect(helloBody.responder == SessionFleet.responder)
   #expect(helloBody.publicKey.count == 1216)
@@ -66,17 +66,34 @@ import Testing
   let fleet = try SessionFleet()
   let uniqueID = SignedObjectHeader.newUniqueID()
   let responder = fleet.responder()
-  var sessionIDs: Set<UUID> = []
+  var sessionIDs: Set<SessionID> = []
   for signer in [SessionFleet.initiator, Fleet.agent] {
     let initiator = try fleet.initiator(as: signer, uniqueID: uniqueID)
     let pending = try responder.accept(initiator.hello)
     #expect(pending.sessionID == initiator.sessionID)
-    #expect(pending.sessionID != uniqueID)
+    #expect(pending.sessionID.bytes != withUnsafeBytes(of: uniqueID.uuid) { Data($0) })
     let (session, finish) = try initiator.accept(pending.accept)
     #expect(try pending.finish(finish).sessionID == session.sessionID)
     sessionIDs.insert(session.sessionID)
   }
   #expect(sessionIDs.count == 2)
+}
+
+/// A session id is 16 opaque bytes, not a UUID: a hash prefix has no version or variant. Its one text form is 32
+/// lowercase hex digits.
+@Test(.timeLimit(.minutes(1))) func aSessionIDIsSixteenBytesWrittenInLowercaseHex() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let id = initiator.sessionID
+  #expect(id.bytes == initiator.helloObject.contentHash.prefix(16))
+  #expect(id.description == id.bytes.hex)
+  #expect(SessionID(id.description) == id)
+  #expect(SessionID(bytes: id.bytes) == id)
+  let refused = [id.description.uppercased(), String(id.description.dropLast()), id.description + "0", ""]
+  for text in refused where text != id.description { #expect(SessionID(text) == nil, "\(text)") }
+  #expect(SessionID(String(repeating: "g", count: 32)) == nil)
+  #expect(SessionID(bytes: Data(count: 15)) == nil)
+  #expect(SessionID(bytes: Data(count: 17)) == nil)
 }
 
 @Test(.timeLimit(.minutes(1))) func theInitiatorLearnsTheResponderClockOffset() throws {

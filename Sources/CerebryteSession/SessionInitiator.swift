@@ -10,7 +10,7 @@ public final class SessionInitiator: Sendable {
   /// The signed `session-hello`, to send as it is.
   public let hello: Data
   /// The first 16 bytes of the hello's content hash.
-  public var sessionID: UUID { Transcript.sessionID(of: helloObject) }
+  public var sessionID: SessionID { Transcript.sessionID(of: helloObject) }
   /// The roster id of the responder the hello is for.
   public let responder: String
   let helloObject: SignedObject

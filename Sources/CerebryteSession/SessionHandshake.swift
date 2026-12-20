@@ -152,8 +152,8 @@ enum Transcript {
 
   /// The session id: the first 16 bytes of the hello's content hash. The hash covers the signer, so no other
   /// identity can sign a hello of the same session id, as it could reuse another signer's unique id.
-  static func sessionID(of hello: SignedObject) -> UUID {
-    UUID(sessionBytes: Data(hello.contentHash.prefix(16)))
+  static func sessionID(of hello: SignedObject) -> SessionID {
+    SessionID(prefixOf: hello.contentHash)
   }
 
   /// The finish's transcript hash: `SHA-256(hello hash || accept hash || SHA-256(encapsulation))`, where the

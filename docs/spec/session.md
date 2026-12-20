@@ -32,7 +32,7 @@ The three messages are signed objects ([signed-object.md](signed-object.md)), so
 | `session-accept` | in the clear | the responder | the initiator's roster id | `{"hello_hash": "<base64>", "public_key": "<base64>", "encapsulation": "<base64>"}`: the hello's content hash, the responder's fresh X-Wing public key, Kr, and the HPKE encapsulation to Ki |
 | `session-finish` | in the `finish` frame, sealed to Kr | the initiator | `coordinator` | `{"transcript_hash": "<base64>"}` ([Transcript](#transcript)) |
 
-The session id is the first 16 bytes of the hello's content hash. Replay is kept per signer and unique id, so another identity could sign a hello with the same unique id; the content hash covers the signer, so it cannot take the same session id. Ki and Kr are 1216-byte X-Wing public keys and the encapsulation is 1120 bytes. Hashes of handshake messages are their **content hashes** ([signed-object.md](signed-object.md#identity-replay-and-hashing)), which never cover signature bytes: a mirrored or recombined signature changes no hash.
+The session id is the first 16 bytes of the hello's content hash. They are opaque bytes, not a UUID: a hash prefix has no version or variant bits, so nothing may check one as a UUID. Written as text, in logs or keys, a session id is its 32 lowercase hex digits, and no other spelling is accepted. Replay is kept per signer and unique id, so another identity could sign a hello with the same unique id; the content hash covers the signer, so it cannot take the same session id. Ki and Kr are 1216-byte X-Wing public keys and the encapsulation is 1120 bytes. Hashes of handshake messages are their **content hashes** ([signed-object.md](signed-object.md#identity-replay-and-hashing)), which never cover signature bytes: a mirrored or recombined signature changes no hash.
 
 Ki and Kr are software keys, made fresh for one session and held in memory only. The responder drops Kr when its pending session takes a frame. The initiator drops Ki once an accept passes; a refused accept leaves it, so a forged accept cannot end the handshake. Each context keeps only the keys HPKE derived. Identity keys only sign, so they can stay in secure hardware.
 
@@ -236,7 +236,7 @@ The initiator checks the accept under its own roster, so that roster must be cur
 
 - the development key and the rosters, accepted in order under development trust; the last is both parties' roster;
 - `now`, the initiator's and responder's roster ids, and the 32-byte X-Wing seeds of Ki and Kr;
-- the `handshake`: the names of its hello, accept and finish, with the hello hash, accept hash, transcript hash and both `info` strings in hex;
+- the `handshake`: the names of its hello, accept and finish, with the session id's text form and the hello hash, accept hash, transcript hash and both `info` strings in hex;
 - an `objects` map of base64 objects and frames;
 - the cases.
 
