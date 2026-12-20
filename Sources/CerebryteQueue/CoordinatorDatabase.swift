@@ -318,5 +318,33 @@ public enum CoordinatorDatabase {
         WHEN EXISTS (SELECT 1 FROM coordinator_identity)
         BEGIN SELECT RAISE(ABORT, 'the coordinator identity is pinned'); END;
         """),
+    // The append-only logs refuse a replace too, as the coordinator's identity does: a replace deletes the row it
+    // conflicts with, on any of the table's keys, without firing a delete trigger.
+    Migration(
+      component: "queue", version: 7,
+      sql: """
+        CREATE TRIGGER job_events_no_replace BEFORE INSERT ON job_events
+        WHEN EXISTS (SELECT 1 FROM job_events WHERE job_id = NEW.job_id AND sequence = NEW.sequence)
+        BEGIN SELECT RAISE(ABORT, 'job_events is append-only'); END;
+
+        CREATE TRIGGER node_events_no_replace BEFORE INSERT ON node_events
+        WHEN EXISTS (SELECT 1 FROM node_events WHERE node_id = NEW.node_id AND job_id = NEW.job_id
+          AND attempt = NEW.attempt AND reason = NEW.reason)
+        BEGIN SELECT RAISE(ABORT, 'node_events is append-only'); END;
+
+        CREATE TRIGGER development_key_acceptances_no_replace BEFORE INSERT ON development_key_acceptances
+        WHEN EXISTS (SELECT 1 FROM development_key_acceptances WHERE signer = NEW.signer
+          AND unique_id = NEW.unique_id)
+        BEGIN SELECT RAISE(ABORT, 'development_key_acceptances is append-only'); END;
+
+        CREATE TRIGGER scheduling_tunings_no_replace BEFORE INSERT ON scheduling_tunings
+        WHEN EXISTS (SELECT 1 FROM scheduling_tunings WHERE sequence = NEW.sequence)
+          OR EXISTS (SELECT 1 FROM scheduling_tunings WHERE content_hash = NEW.content_hash)
+        BEGIN SELECT RAISE(ABORT, 'scheduling_tunings is append-only'); END;
+
+        CREATE TRIGGER scheduling_policy_events_no_replace BEFORE INSERT ON scheduling_policy_events
+        WHEN EXISTS (SELECT 1 FROM scheduling_policy_events WHERE sequence = NEW.sequence)
+        BEGIN SELECT RAISE(ABORT, 'scheduling_policy_events is append-only'); END;
+        """),
   ]
 }

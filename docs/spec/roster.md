@@ -135,7 +135,7 @@ Rosters arrive one version at a time. A roster whose header names an older roste
 
 ## Persistence and catch-up
 
-A node stores every roster it accepts, as its exact signed bytes, in version order, for the life of its state database, beside the replay records. The row and the replay record are written in one transaction, and the node acts on a roster only once it is stored. Stored rows are append-only and each must chain on the one before.
+A node stores every roster it accepts, as its exact signed bytes, in version order, for the life of its state database, beside the replay records. The row and the replay record are written in one transaction, and the node acts on a roster only once it is stored. Stored rows are append-only, so the database refuses to change, delete or replace one, and each must chain on the one before.
 
 At every start, the node re-verifies its stored chain from version 1 against its trust file, by the rules above, except that the replay store is neither consulted nor written (every stored roster is in it) and `not_yet_valid` is not applied (a clock stepped back must not stop the node). Each row's version, content hash, previous hash, epoch and `issued_at` must equal what its bytes say. The highest epoch seen is the newest roster's epoch. A chain that fails stops the node from starting, naming the version and the reason.
 

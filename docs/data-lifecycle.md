@@ -51,6 +51,8 @@ One cache per trust level. A job writes only its own level's cache and reads cac
 | Worker event log | kept; nothing prunes it yet. About 5 rows per attempt run (admitted, told started, executing, finished, reported), each about 100 bytes; fewer for an attempt refused or dropped | no |
 | Worker results the coordinator has answered (the worker's outbox) | 24 hours after the answer by default (configurable from 1 hour to 30 days), then pruned by the worker; a result still waiting is kept until answered ([worker.md](spec/worker.md)) | no |
 
+The roster chain, the tuning and policy logs and the worker event log are append-only: the database refuses to change, delete or replace an entry. So is the development-key log, except that the sweep deletes an entry once it is 14 days old.
+
 Logs stay on the worker that ran the job. Leased values and their encoded forms are scrubbed before logs leave a node. Logs of secret-bearing jobs are not served to client roles. Disk-space monitoring on log stores and partitions is a core metric and alert.
 
 ## Log and audit forwarding (planned)

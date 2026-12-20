@@ -266,9 +266,12 @@ extension Connection {
   func recordNodeEvent(
     node: String, job: Data, attempt: Int64, reason: TransitionReason, at now: Int64
   ) throws -> Bool {
+    // Not `INSERT OR IGNORE`: the log's replace guard refuses a repeat before any conflict clause applies.
     try run(
       """
-      INSERT OR IGNORE INTO node_events (node_id, job_id, attempt, reason, at) VALUES (?1, ?2, ?3, ?4, ?5)
+      INSERT INTO node_events (node_id, job_id, attempt, reason, at) SELECT ?1, ?2, ?3, ?4, ?5
+      WHERE NOT EXISTS (
+        SELECT 1 FROM node_events WHERE node_id = ?1 AND job_id = ?2 AND attempt = ?3 AND reason = ?4)
       """, .text(node), .blob(job), .integer(attempt), .text(reason.rawValue), .integer(now))
     return changes > 0
   }
