@@ -223,6 +223,62 @@ private struct CoordinatorEnrolling {
   #expect(enrolling.log.entries("enrollment_completed").count == 1)
 }
 
+/// Steps an approved enrollment until it keeps what it adopted, before it pins anything.
+private func adopt(_ enrolling: CoordinatorEnrolling, _ enrollment: inout DeviceEnrollment) async throws {
+  for _ in 0..<10 where try !enrolling.names.contains(EnrollmentFiles.adoptedName) {
+    #expect(try await enrollment.advance() == .advanced)
+  }
+}
+
+/// The id is pinned only with the key the roster lists for it: a node key file replaced since the request was made
+/// stops the step before anything is pinned, and the adoption is kept.
+@Test(.timeLimit(.minutes(1))) func aCoordinatorKeyReplacedSinceTheRequestIsNotPinned() async throws {
+  let enrolling = try await CoordinatorEnrolling()
+  try enrolling.handOff()
+  let queue = try await enrolling.openQueue()
+  var enrollment = enrolling.enrollment(queue)
+  try await enrolling.settle(&enrollment)
+  try await enrolling.approve(on: queue)
+  try await adopt(enrolling, &enrollment)
+  try enrolling.files.remove(NodeKeyFile.name)
+  _ = try NodeKeyFile.create(at: NodeKeyFile.path(in: enrolling.directory.path))
+  await #expect(
+    throws: DeviceEnrollmentError.adoption("the node key is not the key the roster lists for coordinator-1")
+  ) { try await enrollment.advance() }
+  #expect(try await queue.coordinatorIdentity() == nil)
+  #expect(try enrolling.names.contains(EnrollmentFiles.adoptedName))
+}
+
+/// The chain kept is verified again before the pin: one changed since it was kept, here without its genesis roster,
+/// though its head still lists the key, stops the step before anything is pinned.
+@Test(.timeLimit(.minutes(1))) func anAdoptedChainChangedSinceItWasKeptIsNotPinned() async throws {
+  let enrolling = try await CoordinatorEnrolling()
+  try enrolling.handOff()
+  let queue = try await enrolling.openQueue()
+  var enrollment = enrolling.enrollment(queue)
+  try await enrolling.settle(&enrollment)
+  try await enrolling.approve(on: queue)
+  try await adopt(enrolling, &enrollment)
+  let adopted = try #require(try enrolling.files.adopted())
+  #expect(adopted.rosters.count == 2)
+  try enrolling.files.remove(EnrollmentFiles.adoptedName)
+  try enrolling.files.storeAdopted(
+    AdoptedEnrollment(
+      trust: adopted.trust, nodeID: adopted.nodeID, requestID: adopted.requestID,
+      rosters: Array(adopted.rosters.dropFirst())))
+  do {
+    _ = try await enrollment.advance()
+    Issue.record("a chain without its genesis roster was pinned")
+  } catch {
+    // Refused by the verifier, not by the key check after it: the chain is not one that verifies from the trust.
+    guard case .adoption(let reason) = error, !reason.hasPrefix("the node key is not") else {
+      Issue.record("expected the chain's verification to stop the step, got \(error)")
+      return
+    }
+  }
+  #expect(try await queue.coordinatorIdentity() == nil)
+}
+
 /// What each refusal leaves: nothing of the enrollment, the node key included, the trust file as it was, no id
 /// pinned, and the coordinator waiting again.
 private func expectNothingKept(
