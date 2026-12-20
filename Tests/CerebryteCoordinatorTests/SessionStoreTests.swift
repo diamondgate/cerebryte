@@ -633,3 +633,35 @@ private final class ForgetfulReplayStore: ReplayStore {
   #expect(log.closeReasons == ["roster_entry_changed"])
   #expect(log.lines("session_closed").first?["peer"]?.description == Fleet.agent)
 }
+
+/// A pending session ended while its finish is being checked, by a stop or by its signer's next hello, stays ended:
+/// the finish is answered as for a session not held, and nothing is opened.
+@Test(.timeLimit(.minutes(1))) func aFinishRacingTheEndOfItsPendingSessionOpensNothing() throws {
+  for ending in ["closeAll", "eviction"] {
+    let scene = try SessionScene()
+    let log = CapturedLog()
+    var settings = SessionSettings()
+    settings.perIdentity = 1
+    let held = Mutex<SessionStore?>(nil)
+    let sessions = store(
+      scene, settings, log: log,
+      interleaving: SessionStore.Interleaving(afterFinishOpened: {
+        guard let sessions = held.withLock({ $0 }) else { return }
+        if ending == "closeAll" {
+          sessions.closeAll(.shutdown)
+        } else {
+          _ = try? sessions.open(try scene.initiator().hello, as: scene.identity)
+        }
+      }))
+    held.withLock { $0 = sessions }
+    let handshake = try scene.initiator()
+    let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+    #expect(throws: SessionRefusal.unknown, "\(ending)") { try sessions.receive(finish) }
+    #expect(sessions.activeCount == 0, "\(ending)")
+    #expect(log.lines("session_opened").isEmpty, "\(ending)")
+    #expect(log.closeReasons == [ending == "closeAll" ? "shutdown" : "evicted"], "\(ending)")
+    #expect(throws: SessionRefusal.unknown, "\(ending)") {
+      try sessions.receive(try session.seal(SessionRequest(method: "GET", path: "/jobs")))
+    }
+  }
+}

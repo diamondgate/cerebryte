@@ -85,6 +85,8 @@ final class SessionStore: Sendable {
   struct Interleaving: Sendable {
     /// After a hello verified, before the store holds it.
     var afterHelloChecked: @Sendable () -> Void = {}
+    /// After a finish opened its session in the library, before the store holds it as open.
+    var afterFinishOpened: @Sendable () -> Void = {}
   }
 
   init(
@@ -320,11 +322,16 @@ final class SessionStore: Sendable {
       rejected(error, peer: pending.peer.id)
       throw .handshake(error)
     }
-    state.withLock { state in
-      state.pending[id] = nil
+    interleaving.afterFinishOpened()
+    // The pending session may have ended while its finish was checked (evicted, swept, or every session closed):
+    // only one still held becomes open.
+    let opened = state.withLock { state -> Bool in
+      guard state.pending.removeValue(forKey: id) != nil else { return false }
       state.open[id] = Open(
         session: session, peer: pending.peer, openedAt: now, lastFrameAt: now, framesIn: 1)
+      return true
     }
+    guard opened else { throw .unknown }
     let elapsed = ContinuousClock.now - pending.started
     watch.withLock { watch in
       watch.counters.handshakes["opened", default: 0] += 1
