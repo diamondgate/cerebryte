@@ -142,7 +142,9 @@ public final class PendingSession: Sendable {
     guard finish.header.signer == .rosterKey(initiator) else { throw .initiatorMismatch }
     let body = try decodeBody(SessionFinishBody.self, of: finish)
     guard
-      body.transcriptHash == Transcript.finishHash(helloHash: taken.helloHash, acceptHash: taken.acceptHash)
+      body.transcriptHash
+        == Transcript.finishHash(
+          helloHash: taken.helloHash, acceptHash: taken.acceptHash, encapsulation: encapsulation)
     else { throw .transcriptMismatch }
     return ResponderSession(
       channel: SessionChannel(

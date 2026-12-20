@@ -109,10 +109,10 @@ These labels lie outside `cerebryte/v1/object/<type>`, the space signed objects 
 ## Transcript
 
 ```
-transcript hash = SHA-256(hello hash || accept hash)
+transcript hash = SHA-256(hello hash || accept hash || SHA-256(encapsulation))
 ```
 
-Each hash is a 32-byte content hash. The `r2i` context binds the hello and Kr, the `i2r` context binds the hello and the accept, and the finish's signature binds the whole transcript to the initiator's identity.
+The hello and accept hashes are 32-byte content hashes, and the encapsulation is the finish frame's: the 1120 bytes that set up the `i2r` context. The `r2i` context binds the hello and Kr, the `i2r` context binds the hello and the accept, and the finish's signature binds the whole transcript, the `i2r` encapsulation included, to the initiator's identity, as the accept's signature binds the `r2i` encapsulation to the responder's. A finish moved into a frame with another encapsulation is `transcript_mismatch`.
 
 ## Frames
 

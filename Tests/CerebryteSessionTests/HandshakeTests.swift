@@ -367,15 +367,36 @@ private final class KeysMade {
   #expect(throws: SessionRejection.transcriptMismatch) { try pending.finish(frame) }
 }
 
+/// The finish signs the encapsulation that opens the initiator-to-responder context, so a finish moved to a frame
+/// with another encapsulation, or signed without one, does not open the session.
+@Test(.timeLimit(.minutes(1))) func aFinishOverAnotherEncapsulationIsRefused() throws {
+  let fleet = try SessionFleet()
+  for encapsulation in [nil, Data(count: 1120)] {
+    let initiator = try fleet.initiator()
+    let pending = try fleet.responder().accept(initiator.hello)
+    let helloHash = initiator.helloObject.contentHash
+    let acceptHash = try SignedObject(parsing: pending.accept).contentHash
+    let transcript =
+      encapsulation.map {
+        Transcript.finishHash(helloHash: helloHash, acceptHash: acceptHash, encapsulation: $0)
+      } ?? Data(SHA256.hash(data: helloHash + acceptHash))
+    let finish = try fleet.sign(
+      .sessionFinish, SessionFinishBody(transcriptHash: transcript), by: SessionFleet.initiator,
+      audience: "coordinator")
+    let frame = try fleet.finishFrame(answering: pending.accept, to: initiator, carrying: finish)
+    #expect(throws: SessionRejection.transcriptMismatch) { try pending.finish(frame) }
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func aFinishWhoseSignatureDoesNotVerifyIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
-  let finish = try fleet.sign(
-    .sessionFinish,
-    SessionFinishBody(transcriptHash: try fleet.transcriptHash(of: initiator, pending.accept)),
-    by: SessionFleet.initiator, audience: "coordinator", signingKey: fleet.fleet.key(Fleet.agent))
-  let frame = try fleet.finishFrame(answering: pending.accept, to: initiator, carrying: finish)
+  let frame = try fleet.finishFrame(answering: pending.accept, to: initiator) { transcript in
+    try fleet.sign(
+      .sessionFinish, SessionFinishBody(transcriptHash: transcript), by: SessionFleet.initiator,
+      audience: "coordinator", signingKey: fleet.fleet.key(Fleet.agent))
+  }
   #expect(throws: SessionRejection.object(.invalidSignature)) { try pending.finish(frame) }
 }
 
@@ -383,11 +404,10 @@ private final class KeysMade {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
-  let finish = try fleet.sign(
-    .sessionFinish,
-    SessionFinishBody(transcriptHash: try fleet.transcriptHash(of: initiator, pending.accept)),
-    by: Fleet.agent, audience: "coordinator")
-  let frame = try fleet.finishFrame(answering: pending.accept, to: initiator, carrying: finish)
+  let frame = try fleet.finishFrame(answering: pending.accept, to: initiator) { transcript in
+    try fleet.sign(
+      .sessionFinish, SessionFinishBody(transcriptHash: transcript), by: Fleet.agent, audience: "coordinator")
+  }
   #expect(throws: SessionRejection.initiatorMismatch) { try pending.finish(frame) }
 }
 
@@ -419,10 +439,11 @@ private final class KeysMade {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
-  let finish = try fleet.sign(
-    .sessionFinish, SessionFinishBody(transcriptHash: fleet.transcriptHash(of: initiator, pending.accept)),
-    by: SessionFleet.initiator, audience: "coordinator", presenceKey: fleet.fleet.laptopPresenceKey)
-  let frame = try fleet.finishFrame(answering: pending.accept, to: initiator, carrying: finish)
+  let frame = try fleet.finishFrame(answering: pending.accept, to: initiator) { transcript in
+    try fleet.sign(
+      .sessionFinish, SessionFinishBody(transcriptHash: transcript), by: SessionFleet.initiator,
+      audience: "coordinator", presenceKey: fleet.fleet.laptopPresenceKey)
+  }
   #expect(throws: SessionRejection.signersNotAuthorized) { try pending.finish(frame) }
 }
 

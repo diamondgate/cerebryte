@@ -106,22 +106,25 @@ struct SessionFleet {
 
   /// A `finish` frame for `accept` that carries `finish`, sealed as the initiator would seal one.
   func finishFrame(answering accept: Data, to hello: SessionInitiator, carrying finish: Data) throws -> Data {
+    try finishFrame(answering: accept, to: hello) { _ in finish }
+  }
+
+  /// A `finish` frame for `accept` carrying what `sign` makes of the transcript hash a genuine finish carries.
+  func finishFrame(
+    answering accept: Data, to hello: SessionInitiator, signing sign: (_ transcriptHash: Data) throws -> Data
+  ) throws -> Data {
     let acceptObject = try SignedObject(parsing: accept)
     let body = try JSONDecoder().decode(SessionAcceptBody.self, from: acceptObject.body)
+    let helloHash = hello.helloObject.contentHash
     var sender = try HPKE.Sender(
       recipientKey: XWingMLKEM768X25519.PublicKey(rawRepresentation: body.publicKey),
       ciphersuite: SealedBox.ciphersuite,
-      info: Transcript.i2rInfo(helloHash: hello.helloObject.contentHash, acceptHash: acceptObject.contentHash)
-    )
+      info: Transcript.i2rInfo(helloHash: helloHash, acceptHash: acceptObject.contentHash))
+    let transcript = Transcript.finishHash(
+      helloHash: helloHash, acceptHash: acceptObject.contentHash, encapsulation: sender.encapsulatedKey)
     return try Frame.seal(
-      finish, header: FrameHeader(type: .finish, sessionID: hello.sessionID, counter: 0),
+      sign(transcript), header: FrameHeader(type: .finish, sessionID: hello.sessionID, counter: 0),
       encapsulation: sender.encapsulatedKey, with: &sender)
-  }
-
-  /// The transcript hash a genuine finish carries.
-  func transcriptHash(of hello: SessionInitiator, _ accept: Data) throws -> Data {
-    Transcript.finishHash(
-      helloHash: hello.helloObject.contentHash, acceptHash: try SignedObject(parsing: accept).contentHash)
   }
 }
 

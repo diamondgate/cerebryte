@@ -159,9 +159,14 @@ enum Transcript {
     UUID(sessionBytes: Data(hello.contentHash.prefix(16)))
   }
 
-  /// The finish's transcript hash: `SHA-256(hello hash || accept hash)`.
-  static func finishHash(helloHash: Data, acceptHash: Data) -> Data {
-    Data(SHA256.hash(data: helloHash + acceptHash))
+  /// The finish's transcript hash: `SHA-256(hello hash || accept hash || SHA-256(encapsulation))`, where the
+  /// encapsulation is the finish frame's, which opens the initiator-to-responder context. Signing it ties that
+  /// context to the initiator's identity as the accept ties the other to the responder's.
+  static func finishHash(helloHash: Data, acceptHash: Data, encapsulation: Data) -> Data {
+    var transcript = helloHash
+    transcript.append(acceptHash)
+    transcript.append(Data(SHA256.hash(data: encapsulation)))
+    return Data(SHA256.hash(data: transcript))
   }
 }
 

@@ -29,7 +29,10 @@ import Testing
   let responderKey = try file.acceptKey().publicKey.rawRepresentation
   #expect(Transcript.r2iInfo(helloHash: helloHash, responderKey: responderKey).hex == handshake.r2iInfo)
   #expect(Transcript.i2rInfo(helloHash: helloHash, acceptHash: acceptHash).hex == handshake.i2rInfo)
-  #expect(Transcript.finishHash(helloHash: helloHash, acceptHash: acceptHash).hex == handshake.transcriptHash)
+  let encapsulation = try #require(try Frame(parsing: file.object(handshake.finish)).encapsulation)
+  #expect(
+    Transcript.finishHash(helloHash: helloHash, acceptHash: acceptHash, encapsulation: encapsulation).hex
+      == handshake.transcriptHash)
 }
 
 /// Every refusal a vector can reach has one.
@@ -442,10 +445,8 @@ extension SessionVectorFile {
     var i2rInfo = Data([24]) + Data("cerebryte/v1/session/i2r".utf8)
     i2rInfo += helloHash
     i2rInfo += acceptHash
-    let transcript = Data(SHA256.hash(data: helloHash + acceptHash))
     expect(r2iInfo.hex == handshake.r2iInfo, "r2i info")
     expect(i2rInfo.hex == handshake.i2rInfo, "i2r info")
-    expect(transcript.hex == handshake.transcriptHash, "transcript hash")
 
     let sessionID = Data(helloHash.prefix(16))
     let suite = HPKE.Ciphersuite.XWingMLKEM768X25519_SHA256_AES_GCM_256
@@ -453,6 +454,11 @@ extension SessionVectorFile {
       return found + ["finish: does not parse"]
     }
     expect(finish.type == 1 && finish.sessionID == sessionID && finish.counter == 0, "finish: header")
+    var transcriptInput = helloHash
+    transcriptInput += acceptHash
+    transcriptInput += Data(SHA256.hash(data: encapsulation))
+    let transcript = Data(SHA256.hash(data: transcriptInput))
+    expect(transcript.hex == handshake.transcriptHash, "transcript hash")
     var i2r = try HPKE.Recipient(
       privateKey: kr, ciphersuite: suite, info: i2rInfo, encapsulatedKey: encapsulation)
     guard let finishObject = unpad(try i2r.open(finish.ciphertext, authenticating: finish.header)) else {
@@ -812,7 +818,10 @@ struct SessionVectorGenerator {
       handshake: SessionVectorHandshake(
         hello: helloName, accept: acceptName, finish: finishName, helloHash: helloHash.hex,
         acceptHash: acceptHash.hex,
-        transcriptHash: Transcript.finishHash(helloHash: helloHash, acceptHash: acceptHash).hex,
+        transcriptHash: Transcript.finishHash(
+          helloHash: helloHash, acceptHash: acceptHash,
+          encapsulation: try Frame(parsing: finish).encapsulation ?? Data()
+        ).hex,
         r2iInfo: Transcript.r2iInfo(helloHash: helloHash, responderKey: kr.publicKey.rawRepresentation)
           .hex,
         i2rInfo: Transcript.i2rInfo(helloHash: helloHash, acceptHash: acceptHash).hex),
@@ -966,16 +975,17 @@ struct SessionVectorGenerator {
     _ add: (String, Data) -> String, initiator: SessionInitiator, pending: PendingSession,
     finish: (name: String, frame: Data), otherFinish: Data, request: String
   ) throws -> [SessionVectorCase] {
-    let transcript = try fleet.transcriptHash(of: initiator, pending.accept)
     func frame(
-      _ name: String, transcript: Data = transcript, by signer: String = SessionFleet.initiator,
+      _ name: String, transcript: Data? = nil, by signer: String = SessionFleet.initiator,
       signingKey: SoftwareCompositeSigningKey? = nil, issuedAt: Int64? = nil,
       presenceKey: SoftwareCompositeSigningKey? = nil
     ) throws -> String {
-      let object = try fleet.sign(
-        .sessionFinish, SessionFinishBody(transcriptHash: transcript), by: signer, audience: "coordinator",
-        issuedAt: issuedAt, signingKey: signingKey, presenceKey: presenceKey)
-      return add(name, try fleet.finishFrame(answering: pending.accept, to: initiator, carrying: object))
+      let frame = try fleet.finishFrame(answering: pending.accept, to: initiator) { genuine in
+        try fleet.sign(
+          .sessionFinish, SessionFinishBody(transcriptHash: transcript ?? genuine), by: signer,
+          audience: "coordinator", issuedAt: issuedAt, signingKey: signingKey, presenceKey: presenceKey)
+      }
+      return add(name, frame)
     }
     func refused(_ name: String, _ description: String, _ object: String, _ expect: String)
       -> SessionVectorCase

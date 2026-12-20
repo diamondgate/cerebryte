@@ -97,7 +97,8 @@ public final class SessionInitiator: Sendable {
     let finish = try identity.sign(
       .sessionFinish,
       body: SessionFinishBody(
-        transcriptHash: Transcript.finishHash(helloHash: helloHash, acceptHash: acceptHash)),
+        transcriptHash: Transcript.finishHash(
+          helloHash: helloHash, acceptHash: acceptHash, encapsulation: sender.encapsulatedKey)),
       audience: SessionHandshake.audience, roster: verifier.roster, clock: verifier.clock)
     let frame: Data
     do {
