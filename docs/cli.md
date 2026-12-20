@@ -48,7 +48,7 @@ A reason the coordinator sends is printed only when it is 1 to 64 lowercase lett
 
 The client keeps everything in one state directory, for one fleet ([session.md](spec/session.md#the-client)):
 
-- `client.sqlite`: the identity pinned at enrollment, the roster chain from version 1, the newest checkpoint and the replay records of its rosters. Mode 0600.
+- `client.sqlite`: the identity pinned at enrollment, the roster chain from version 1, the newest checkpoint, the replay records of its rosters, and the job specs it submitted, each kept from just before it is sent. Mode 0600.
 - `fleet-trust.json`: the fleet's trust file, written by enrollment ([roster.md](spec/roster.md#the-fleet-trust-file)).
 - `node-hardware-key`, or `node-key` with `--software-key`: the identity key, mode 0600 ([enrollment.md](spec/enrollment.md#operator-devices)). `node-hardware-key` holds blobs only this Mac's Secure Enclave can use; `node-key` is a software key readable by this user.
 - While it enrolls, the enrollment files a worker keeps, removed when enrollment completes or ends ([operations.md](operations.md#client-state)).
@@ -138,7 +138,14 @@ attempt 1: <node> succeeded (succeeded) ended <time>
 result: verified, signed by <node> for attempt 1: succeeded, exit code 0
 ```
 
-The state is the coordinator's word, which is advisory. An answer about any other job than the one asked for is refused (`invalid_response`, exit code 5), and so is an answer to `submit` or `cancel` that names another job than the one signed: `submit` prints the job id it computed itself, the content hash of the job spec it signed. The result is the worker's own signed `attempt-result`. It is called verified only once its signature checks out against the client's roster, as of its signing time, by a node allowed to report results, for this job and for an attempt the job lists as that node's. Otherwise the line reads `result: unverified (<reason>): the worker's signature does not check out; do not trust this result`. Before judging a result, the client reads the directory once and adopts any newer roster it serves, even while its own is within the freshness bound, so a node enrolled since is known and a node suspended or revoked since it signed leaves its results unverified (`signer_not_active`). Times are UTC.
+The state is the coordinator's word, which is advisory. An answer about any other job than the one asked for is refused (`invalid_response`, exit code 5), and so is an answer to `submit` or `cancel` that names another job than the one signed: `submit` prints the job id it computed itself, the content hash of the job spec it signed. The result is the worker's own signed `attempt-result`. It is called verified only when all of these hold:
+
+1. It verifies against the client's roster, as of its signing time, for the job asked about and for an attempt the job lists as that node's.
+2. Its signer is a node the job's payload was sealed to. The client reads that from its own record of the job spec it signed, kept in `client.sqlite` when it submitted the job ([State directory](#state-directory)): the spec's content hash must be the job id, and it must verify as signed by the client itself. The coordinator's account of the job is never used for this.
+3. The signer's `node.jobs.run` grant and roster labels covered that spec's job class and labels when it signed, as the worker itself checks before it runs a job. `node.jobs.run` is scoped by job class and node labels only; a job's tiers bind its submitter's `jobs.submit`, not the node.
+4. The signer may report results (`node.results.report`).
+
+Otherwise the line reads `result: unverified (<reason>): the worker's signature does not check out; do not trust this result`. A job this client holds no spec of, such as one submitted from another state directory, or before the client kept them, is `unverified (job_spec_not_held)`. Times are UTC.
 
 `jobs` lists the device's jobs, oldest submission first, one per line: `<job id>  <state>  <band>  <class>  <submitted at>`. It prints `no jobs` for an empty page and a `next_cursor: <cursor>` line when there are more; give that to `--cursor` for the next page. `--limit` takes 1 to 100.
 

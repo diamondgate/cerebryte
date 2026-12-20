@@ -79,6 +79,8 @@ struct Invocation {
   let stateDirectory: String
   let identity: SessionIdentity
   let roster: ClientRoster
+  /// The job specs this client submitted, which its results are judged against.
+  let submittedJobs: SubmittedJobs
   let session: SessionClient
   let carrier: any SessionCarrier & EnrollmentTransport
   /// The generated API client, carried inside the session.
@@ -124,8 +126,8 @@ struct Invocation {
     let api = Client(
       serverURL: address.url, transport: SessionClientTransport(client: session), middlewares: [lastAnswer])
     return Invocation(
-      stateDirectory: directory, identity: identity, roster: roster, session: session, carrier: carrier,
-      api: api,
+      stateDirectory: directory, identity: identity, roster: roster,
+      submittedJobs: SubmittedJobs(database: database), session: session, carrier: carrier, api: api,
       lastAnswer: lastAnswer, printsJSON: options.json, environment: environment)
   }
 

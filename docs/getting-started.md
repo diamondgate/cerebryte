@@ -171,7 +171,7 @@ swift run cerebryte jobs --state succeeded --limit 10
 swift run cerebryte policy
 ```
 
-`status` shows the job's state and attempts, and its result: `verified` only once the worker's signed result checks out against the device's roster, for this job and an attempt the job lists as that worker's, and `unverified` with the reason otherwise. The state is the coordinator's word; the verified result is the worker's. `policy` shows each scheduling setting in force with its bounds.
+`status` shows the job's state and attempts, and its result: `verified` only once the worker's signed result checks out against the device's roster, for this job and an attempt the job lists as that worker's, from a node the job was sealed to and allowed to run it, as the device's own record of the spec it signed says; `unverified` with the reason otherwise. The state is the coordinator's word; the verified result is the worker's. `policy` shows each scheduling setting in force with its bounds.
 
 Cancel a job (the cancel is valid 5 minutes):
 

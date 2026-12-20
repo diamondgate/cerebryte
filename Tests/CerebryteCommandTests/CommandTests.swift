@@ -160,6 +160,23 @@ func statusMarksAResultThatDoesNotVerifyUnverified() async throws {
   }
 }
 
+/// A result is judged against the spec this client recorded when it submitted the job. With no such record, as for a
+/// job submitted from another state directory, nothing can say whom it was sealed to, so it is not called verified.
+@Test(.timeLimit(.minutes(1)))
+func aResultOfAJobThisClientHoldsNoSpecOfIsUnverified() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    try await scene.work()
+    try StateDatabase.open(ClientDatabase.kind, in: scene.state.path, at: Fleet.start).withConnection {
+      try $0.run("DELETE FROM submitted_jobs")
+    }
+    let text = await scene.run(["status", id], at: coordinator)
+    #expect(text.status == 0)
+    #expect(text.output.contains("result: unverified (job_spec_not_held)"))
+  }
+}
+
 /// Carries every call to the coordinator, and runs `hook` once the coordinator answered exchange `after`, before
 /// the client reads the answer.
 private final class HookedCarrier: SessionCarrier, EnrollmentTransport {

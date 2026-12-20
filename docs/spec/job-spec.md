@@ -150,7 +150,7 @@ A worker runs an attempt only once told `started`: this request answered with HT
 | `exit_code` | integer | Optional. May be negative; magnitude at most 2^53 − 1. |
 | `reason` | token | Optional, free-form for the operator, for example why a job was refused. |
 
-The coordinator stores the whole signed result and returns it with the job, so a client can verify the worker's signature itself.
+The coordinator stores the whole signed result and returns it with the job, so a client can verify the worker's signature itself. The coordinator's record of the job is advisory, so a client judges the result against the job spec it signed itself: the signer must be a node the spec's payload was sealed to, with a `node.jobs.run` grant and labels covering the spec's class and labels when it signed ([cli.md](../cli.md#jobs)).
 
 ## `scheduling-tuning`
 

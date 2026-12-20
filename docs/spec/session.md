@@ -255,7 +255,7 @@ The initiator checks the accept under its own roster, so that roster must be cur
 
 ### The client
 
-The client keeps its state in its own state directory, under the rules of a worker's (owner-only, mode 0700): `client.sqlite` (database kind `client`, mode 0600, with a snapshot in `snapshots/` before migrations are applied to an existing database), holding the identity enrollment pinned, its roster chain from version 1, the newest checkpoint and the replay records of its rosters; `fleet-trust.json`; and its identity key file ([enrollment.md](enrollment.md#operator-devices)). It loads the chain at every start, verified again from the trust file, and does not start on one that fails. Nothing of a session is written.
+The client keeps its state in its own state directory, under the rules of a worker's (owner-only, mode 0700): `client.sqlite` (database kind `client`, mode 0600, with a snapshot in `snapshots/` before migrations are applied to an existing database), holding the identity enrollment pinned, its roster chain from version 1, the newest checkpoint, the replay records of its rosters and the job specs it submitted, against which it judges their results ([cli.md](../cli.md#jobs)); `fleet-trust.json`; and its identity key file ([enrollment.md](enrollment.md#operator-devices)). It loads the chain at every start, verified again from the trust file, and does not start on one that fails. Nothing of a session is written.
 
 It opens a session when it first needs one:
 

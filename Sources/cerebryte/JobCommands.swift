@@ -3,6 +3,7 @@ import CerebryteAPI
 import CerebryteClient
 import CerebryteDeviceEnrollment
 import CerebryteJobs
+import CerebryteProtocol
 import Foundation
 import Logging
 import OpenAPIRuntime
@@ -45,6 +46,7 @@ struct Submit: Command {
     try await Invocation.run(global, in: environment, logger: logger) {
       (invocation) async throws(Failure) -> Void in
       let job = try await sealedJob(invocation)
+      try record(job, invocation)
       let submitted = try await invocation.sendingAgainOnRosterChange { () async throws(Failure) in
         try await submit(job.signed, invocation)
       }
@@ -54,6 +56,16 @@ struct Submit: Command {
       }
       guard wait else { return }
       try await JobView.await(job.jobID, invocation)
+    }
+  }
+
+  /// Records `job`'s spec before it is sent, so its result can be judged against it (``SubmittedJobs``).
+  private func record(_ job: SealedJob, _ invocation: Invocation) throws(Failure) {
+    do {
+      try invocation.submittedJobs.record(job, at: wholeSeconds(invocation.environment.wallClock.now()))
+    } catch {
+      throw .local(
+        "state_directory_unusable: the job could not be recorded: \(error.detail); it was not submitted")
     }
   }
 
@@ -105,10 +117,11 @@ struct Status: Command {
     abstract: "Show one of your jobs, with its result once a worker reported one.",
     discussion: """
       The coordinator's word on the job's state is advisory. The result is the worker's own signed attempt-result: \
-      it is called verified only once its signature checks out against the client's roster, as signed by a node \
-      allowed to report results, for this job and an attempt the job lists as that node's. Otherwise it is \
-      marked unverified, with the reason, and is not to be trusted. With --json the API's JSON is printed and the \
-      verdict is written to standard error.
+      it is called verified only once its signature checks out against the client's roster, for this job and an \
+      attempt the job lists as that node's, from a node the client's own record of the job spec says the job was \
+      sealed to, whose grant and labels covered the spec's class and labels. Otherwise it is marked unverified, \
+      with the reason, and is not to be trusted; so is the result of a job this client holds no spec of. With \
+      --json the API's JSON is printed and the verdict is written to standard error.
       """)
 
   @OptionGroup var global: GlobalOptions
@@ -286,6 +299,16 @@ enum JobView {
     invocation.print(lines: lines)
   }
 
+  /// The spec this client recorded for `jobID`. One return per branch: no `let` assigned in a `do` with a pattern
+  /// `catch`, which a Swift 6.3 optimizer pass crashes on.
+  private static func recordedSpec(of jobID: String, _ invocation: Invocation) throws(Failure) -> Data? {
+    do {
+      return try invocation.submittedJobs.spec(of: jobID)
+    } catch {
+      throw .local("state_directory_unusable: \(error.detail)")
+    }
+  }
+
   /// The verdict on the job's result object, if it has one, under the roster the directory serves now: a roster
   /// still within its freshness bound may predate the signer's revocation, or its enrollment.
   private static func verdict(on job: Components.Schemas.Job, of jobID: String, _ invocation: Invocation)
@@ -293,8 +316,11 @@ enum JobView {
   {
     guard let result = job.result_object.map({ Data($0.data) }) else { return nil }
     _ = try await invocation.readDirectory()
+    let spec = try recordedSpec(of: jobID, invocation)
     let attempts = job.attempts.map { (number: $0.number, node: $0.node_id) }
-    return ResultCheck.verdict(on: result, of: jobID, attempts: attempts, under: invocation.roster.held)
+    return ResultCheck.verdict(
+      on: result, of: jobID, spec: spec, submitter: invocation.identity.id, attempts: attempts,
+      under: invocation.roster.held)
   }
 }
 
