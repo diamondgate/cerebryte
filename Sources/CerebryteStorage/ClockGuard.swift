@@ -184,7 +184,8 @@ public final class ClockGuard: Sendable {
   public func flush() throws -> [ClockEvent] { try write(ignoringInterval: true) }
 
   /// Applies a verified reset (docs/spec/time.md, "Reset"): only for this node, replacing the mark it holds, when
-  /// its system clock agrees with the reset's `issued_at` within `agreementLimit`, and only while `behind`. The mark
+  /// its system clock agrees with the reset's `issued_at` within `agreementLimit`, never wider than the backwards
+  /// limit, and only while `behind`. The mark
   /// is lowered to the system clock and the node is quarantined until ``completeQuarantine()``.
   public func applyReset(
     _ reset: ClockReset, nodeID: String, agreementLimit: Duration
@@ -195,7 +196,9 @@ public final class ClockGuard: Sendable {
         let reckoning = held.reckoning
         guard reset.nodeID == nodeID else { throw .otherNode }
         guard reset.replacesHighWater == reckoning.mark else { throw .markMismatch }
-        guard Self.agree(reset.object.header.issuedAt, reckoning.system, within: agreementLimit) else {
+        // D15: never wider than the backwards limit, whatever the caller asks.
+        let limit = min(agreementLimit, .seconds(reckoning.backwardsLimit))
+        guard Self.agree(reset.object.header.issuedAt, reckoning.system, within: limit) else {
           throw .clockDisagrees
         }
         guard reckoning.state == .behind else { throw .notBehind }

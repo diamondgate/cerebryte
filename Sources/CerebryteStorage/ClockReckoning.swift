@@ -95,7 +95,7 @@ struct ClockReckoning: Sendable {
     let monotonic: Duration
   }
 
-  private let backwardsLimit: Int64
+  let backwardsLimit: Int64
   private let settle: Duration
   /// The latest guarded time read, which no later reading goes below. The mark is its whole second.
   private(set) var highWater: TimeInterval
