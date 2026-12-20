@@ -219,8 +219,21 @@ private struct TriedReplace {
 
 /// `INSERT OR REPLACE` of `table`'s first row, keeping `key` and giving each column in `freshening` a value no row
 /// holds, so the copy conflicts on `key` alone; nil when the table holds no row. Runs in a savepoint that is rolled
-/// back, whatever happens.
+/// back, whatever happens; a rollback that fails is thrown, so a transaction left open fails the check.
 private func tryReplace(
+  on table: String, keeping key: [String], freshening: Set<String>, columns: [TableColumn],
+  in connection: Connection
+) throws -> TriedReplace? {
+  try connection.execute("SAVEPOINT replace_check")
+  let tried = Result {
+    try tryReplaceInSavepoint(
+      on: table, keeping: key, freshening: freshening, columns: columns, in: connection)
+  }
+  try connection.execute("ROLLBACK TO replace_check; RELEASE replace_check")
+  return try tried.get()
+}
+
+private func tryReplaceInSavepoint(
   on table: String, keeping key: [String], freshening: Set<String>, columns: [TableColumn],
   in connection: Connection
 ) throws -> TriedReplace? {
@@ -232,8 +245,6 @@ private func tryReplace(
   let values = copied.map { column in
     freshening.contains(column.name) ? fresh(column, in: name) : quoted(column.name)
   }.joined(separator: ", ")
-  try connection.execute("SAVEPOINT replace_check")
-  defer { try? connection.execute("ROLLBACK TO replace_check; RELEASE replace_check") }
   try connection.execute(built: "CREATE TEMP TABLE replace_check_before AS SELECT * FROM \(name)")
   let held = try connection.row("SELECT count(*) FROM temp.replace_check_before") { try $0.integer(0) }
   guard held != 0 else { return nil }
