@@ -54,7 +54,7 @@ struct EnrollmentCommand: ParsableCommand {
     @Option(help: "Who owns the device.")
     var owner = "operator"
 
-    @Option(help: "The device's device class.")
+    @Option(help: "The device's class.")
     var deviceClass = "mac"
 
     @Option(help: "A label of the device; repeat for more.")

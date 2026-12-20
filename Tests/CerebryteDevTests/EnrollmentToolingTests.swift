@@ -547,3 +547,10 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
     }
   }
 }
+
+/// The token's help names each option once.
+@Test(.timeLimit(.minutes(1))) func theTokenHelpSaysWhatADeviceClassIs() {
+  let help = EnrollmentCommand.Token.helpMessage(columns: 200)
+  #expect(help.contains("The device's class."))
+  #expect(!help.contains("device's device class"))
+}
