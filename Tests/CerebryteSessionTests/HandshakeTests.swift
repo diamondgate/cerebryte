@@ -288,6 +288,24 @@ private final class KeysMade {
   #expect(throws: SessionRejection.signersNotAuthorized) { try initiator.accept(accept) }
 }
 
+/// A route grant with a condition is not one a responder can satisfy by routing, so it does not count.
+@Test(.timeLimit(.minutes(1))) func anAcceptFromARouterWhoseGrantHasAConditionIsRefused() throws {
+  let fleet = try SessionFleet()
+  let roster = try fleet.fleet.successor(of: fleet.roster) { document in
+    for index in document.roles.indices where document.roles[index].name == "router" {
+      document.roles[index].grants = [Grant(permission: "node.route", scope: GrantScope(), condition: .vault)]
+    }
+  }
+  let initiator = try SessionInitiator(
+    identity: fleet.identity(SessionFleet.initiator), responder: SessionFleet.responder, roster: roster,
+    highestEpochSeen: 1, clock: fleet.clock)
+  let responder = SessionResponder(
+    identity: fleet.identity(SessionFleet.responder), roster: roster, highestEpochSeen: 1, clock: fleet.clock,
+    replayStore: InMemoryReplayStore())
+  let pending = try responder.accept(initiator.hello)
+  #expect(throws: SessionRejection.responderNotRouting) { try initiator.accept(pending.accept) }
+}
+
 @Test(.timeLimit(.minutes(1))) func anExpiredAcceptIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
