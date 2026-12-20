@@ -138,7 +138,7 @@ A frame parses only when all of these hold; otherwise it is `malformed_frame`:
 - the ciphertext is a whole number of 1024-byte buckets, at least one and at most 4 MiB, and the tag;
 - nothing follows the ciphertext.
 
-The plaintext is padded as a sealed box's is ([sealed-box.md](sealed-box.md#padding)): `u32 length || payload || zero bytes` up to the next multiple of 1024 bytes. The padded plaintext is at most 4 MiB, so a payload of 4 MiB less 4 bytes is the largest a frame holds.
+The plaintext is padded as a sealed box's is ([sealed-box.md](sealed-box.md#padding)): `u32 length || payload || zero bytes` up to the next multiple of 1024 bytes. The padded plaintext is at most 4 MiB, so a payload of 4 MiB less 4 bytes is the largest a frame holds. A frame therefore takes at most 4 195 471 bytes: a finish frame holding the largest plaintext (23 + 4 + 1120 + 4 + 4 194 304 + 16). A transport can refuse a longer one before reading all of it; the library publishes the bound as `Frame.maximumCount`.
 
 Each direction counts its own frames from 0. The initiator's finish is its frame 0, so its first request is frame 1; the responder's first response is its frame 0. HPKE's own sequence number moves only when a frame opens, so it stays in step with the counter.
 

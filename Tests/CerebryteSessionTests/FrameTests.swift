@@ -216,7 +216,12 @@ private func sealRaw(
   }
   let largest = upload(4 << 20 - 4 - overhead)
   #expect(try #require(largest.encoded).count == 4 << 20 - 4)
-  #expect(try responder.open(try initiator.seal(largest)) == .request(largest))
+  let largestFrame = try initiator.seal(largest)
+  // A finish frame is the largest kind, by its encapsulation: a transport can cap its reads at this. The header,
+  // the encapsulation's length and its 1120 bytes, the ciphertext's length, 4 MiB of plaintext and the tag.
+  #expect(Frame.maximumCount == 4_195_471)
+  #expect(largestFrame.count == Frame.maximumCount - 4 - 1120)
+  #expect(try responder.open(largestFrame) == .request(largest))
   _ = try initiator.open(try responder.seal(response))
   #expect(throws: SessionFrameError.messageTooLarge) { try initiator.seal(upload(4 << 20 - 3 - overhead)) }
   #expect(initiator.end == nil)
