@@ -1,0 +1,603 @@
+import CerebryteProtocol
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteStorage
+
+/// A node database with a replay store and the clock mark, as a node's will have; "CLCK" in the header.
+let clockNodeKind = DatabaseKind(
+  name: "node", applicationID: 0x434C_434B,
+  migrations: SQLiteReplayStore.migrations + ClockMarkStore.migrations)
+
+/// A node's clock guard on its state database. The system clock is the Mac's, kept across restarts; each start
+/// has a monotonic clock of its own, as each process does.
+struct GuardedNode {
+  let system: ManualClock
+  let monotonic = ManualSleepClock()
+  let database: Database
+  let clockGuard: ClockGuard
+
+  init(
+    in directory: TemporaryDirectory, system: ManualClock, settings: ClockGuardSettings = .defaults,
+    markWriteInterval: Duration = ClockGuard.workerMarkWriteInterval
+  ) throws {
+    self.system = system
+    database = try StateDatabase.open(clockNodeKind, in: directory.path, at: system.unixSeconds)
+    clockGuard = try ClockGuard(
+      store: ClockMarkStore(database: database), system: system, monotonic: monotonic, settings: settings,
+      markWriteInterval: markWriteInterval)
+  }
+
+  /// Time passes: both clocks move on, and the node reads its clock, as a running node does all the time.
+  func pass(_ seconds: Int64) {
+    system.advance(by: TimeInterval(seconds))
+    monotonic.advance(by: .seconds(seconds))
+    _ = clockGuard.clock.now()
+  }
+
+  /// The system clock is stepped: it alone moves, and the node reads its clock.
+  func step(_ seconds: Int64) {
+    system.advance(by: TimeInterval(seconds))
+    _ = clockGuard.clock.now()
+  }
+
+  /// Guarded time, in whole seconds.
+  var now: Int64 { wholeSeconds(clockGuard.clock.now()) }
+
+  var state: ClockState { clockGuard.status.state }
+
+  /// The mark as stored: its high water and whether a quarantine is pending.
+  func storedMark() throws -> StoredMarkRow? {
+    try database.withConnection { connection in
+      try connection.row("SELECT high_water, quarantined FROM clock_mark WHERE slot = 1") {
+        StoredMarkRow(highWater: try $0.integer(0), quarantined: try $0.integer(1) == 1)
+      }
+    }
+  }
+
+  /// Each stored event as "event from to", leaving out the parts it does not have.
+  func events() throws -> [String] {
+    try database.withConnection { connection in
+      try connection.rows("SELECT event, from_state, to_state FROM clock_events ORDER BY sequence") { row in
+        [try row.text(0), try row.optionalText(1), try row.optionalText(2)].compactMap { $0 }
+          .joined(separator: " ")
+      }
+    }
+  }
+
+  /// A verifier of objects addressed to the coordinator, judging time by `clock`, with this node's replay store.
+  func verifier(clock: any WallClock) -> SignedObjectVerifier {
+    SignedObjectVerifier(
+      policy: VerifierPolicy(
+        fleetID: Fleet.fleetID, audiences: [audience], minimumSuite: .compositeMLDSA65ECDSAP256),
+      clock: clock, replayStore: SQLiteReplayStore(database: database))
+  }
+}
+
+struct StoredMarkRow: Equatable {
+  let highWater: Int64
+  let quarantined: Bool
+}
+
+private let audience = "coordinator"
+
+/// A heartbeat by `node`, issued now by the fleet's clock: the raw clock, as a signer reads it.
+private func heartbeat(in fleet: Fleet, by node: String = Fleet.mac) throws -> Data {
+  try fleet.sign(.heartbeat, body: Data("{}".utf8), by: node, lifetime: 60, audience: audience)
+}
+
+// MARK: - The clock turned back past an expiry
+
+/// The issue's first check: a clock turned back past an object's expiry, after its replay record has lapsed and
+/// been pruned, does not make the object acceptable again; nor after a restart.
+@Test(.timeLimit(.minutes(1))) func anObjectPastItsExpiryIsNotAcceptedAgainOnceTheClockIsTurnedBack() throws {
+  let fleet = try Fleet()
+  let directory = try TemporaryDirectory()
+  let first = try heartbeat(in: fleet)
+  do {
+    let node = try GuardedNode(in: directory, system: fleet.clock)
+    let verifier = node.verifier(clock: node.clockGuard.clock)
+    _ = try verifier.verify(first, expecting: .heartbeat, signers: fleet.roster, highestEpochSeen: 1)
+    // Past its expiry and the tolerance, then the tolerance again: its replay record lapses, and the next
+    // object's insert prunes it.
+    node.pass(60 + 2 * SignedObjectVerifier.clockTolerance + 1)
+    _ = try verifier.verify(
+      try heartbeat(in: fleet), expecting: .heartbeat, signers: fleet.roster, highestEpochSeen: 1)
+    #expect(
+      try node.database.withConnection {
+        try $0.row("SELECT count(*) FROM replay_entries") { try $0.integer(0) }
+      }
+        == 1)
+    node.step(-(60 + 2 * SignedObjectVerifier.clockTolerance + 1))
+    // On the raw clock it would pass every check again.
+    _ = try node.verifier(clock: node.system).check(
+      first, expecting: .heartbeat, signers: fleet.roster, highestEpochSeen: 1)
+    #expect(throws: SignedObjectRejection.expired) {
+      try verifier.verify(first, expecting: .heartbeat, signers: fleet.roster, highestEpochSeen: 1)
+    }
+    #expect(node.state == .behind)
+    _ = try node.clockGuard.flush()
+  }
+  let restarted = try GuardedNode(in: directory, system: fleet.clock)
+  #expect(restarted.state == .behind)
+  #expect(throws: SignedObjectRejection.expired) {
+    try restarted.verifier(clock: restarted.clockGuard.clock).verify(
+      first, expecting: .heartbeat, signers: fleet.roster, highestEpochSeen: 1)
+  }
+}
+
+/// The issue's second check: a signer that has expired is not valid again with the clock turned back, even for an
+/// object its key signs at the turned-back time.
+@Test(.timeLimit(.minutes(1))) func anExpiredSignerIsNotTreatedAsValidOnceTheClockIsTurnedBack() throws {
+  let fleet = try Fleet()
+  let expiring = try fleet.successor(of: fleet.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.mac {
+      document.identities[index].expires = Fleet.start + 100
+    }
+  }
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: fleet.clock)
+  let verifier = node.verifier(clock: node.clockGuard.clock)
+  node.pass(200)
+  #expect(throws: SignedObjectRejection.signerExpired) {
+    try verifier.verify(
+      try heartbeat(in: fleet), expecting: .heartbeat, signers: expiring, highestEpochSeen: 1)
+  }
+  node.step(-150)
+  let signedWhenTurnedBack = try heartbeat(in: fleet)
+  _ = try node.verifier(clock: node.system).check(
+    signedWhenTurnedBack, expecting: .heartbeat, signers: expiring, highestEpochSeen: 1)
+  #expect(throws: SignedObjectRejection.signerExpired) {
+    try verifier.verify(signedWhenTurnedBack, expecting: .heartbeat, signers: expiring, highestEpochSeen: 1)
+  }
+}
+
+/// The mark records this node's own clock only: an object dated ahead of it, within the tolerance, never raises
+/// it.
+@Test(.timeLimit(.minutes(1))) func theMarkFollowsOnlyTheNodesOwnClock() throws {
+  let fleet = try Fleet()
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: fleet.clock)
+  let ahead = try fleet.sign(
+    .heartbeat, body: Data("{}".utf8), by: Fleet.mac, issuedAt: Fleet.start + 100, audience: audience)
+  _ = try node.verifier(clock: node.clockGuard.clock).verify(
+    ahead, expecting: .heartbeat, signers: fleet.roster, highestEpochSeen: 1)
+  _ = try node.clockGuard.flush()
+  #expect(node.now == Fleet.start)
+  #expect(try node.storedMark()?.highWater == Fleet.start)
+}
+
+// MARK: - Backwards steps
+
+@Test(.timeLimit(.minutes(1))) func smallBackwardsStepsAreAbsorbedWhileGuardedTimeStandsStill() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  #expect(node.now == Fleet.start + 10)
+  node.step(-5)
+  #expect(node.state == .holding)
+  #expect(!node.state.refusesWork)
+  #expect(node.now == Fleet.start + 10)
+  node.pass(3)
+  #expect(node.now == Fleet.start + 10)
+  #expect(
+    node.clockGuard.status == ClockStatus(state: .holding, highWater: Fleet.start + 10, behindSeconds: 2))
+  node.pass(2)
+  #expect(node.state == .ok)
+  node.pass(1)
+  #expect(node.now == Fleet.start + 11)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [5, 20] as [Int64])
+func aBackwardsStepBeyondTheLimitRefusesWorkUntilTheSystemClockCatchesUp(limit: Int64) throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(
+    in: directory, system: ManualClock(Fleet.start),
+    settings: clockSettings(limit: limit, settle: 120))
+  node.pass(100)
+  node.step(-limit)
+  #expect(node.state == .holding)
+  node.step(-1)
+  #expect(node.state == .behind)
+  #expect(node.state.refusesWork)
+  #expect(node.now == Fleet.start + 100)
+  node.pass(1)
+  #expect(node.state == .holding)
+  #expect(!node.state.refusesWork)
+  node.pass(limit)
+  #expect(node.state == .ok)
+  #expect(node.now == Fleet.start + 100)
+  node.pass(1)
+  #expect(node.now == Fleet.start + 101)
+}
+
+/// A node with its clock set back starts, and refuses work until its clock catches up, without anyone's help.
+@Test(.timeLimit(.minutes(1))) func aNodeStartsWithItsClockSetBackAndRecoversByItself() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  do {
+    let node = try GuardedNode(in: directory, system: system)
+    node.pass(600)
+    _ = try node.clockGuard.flush()
+  }
+  system.advance(by: -300)
+  let node = try GuardedNode(in: directory, system: system)
+  #expect(
+    node.clockGuard.status == ClockStatus(state: .behind, highWater: Fleet.start + 600, behindSeconds: 300))
+  #expect(node.now == Fleet.start + 600)
+  node.pass(300)
+  #expect(node.state == .ok)
+  _ = try node.clockGuard.flush()
+  #expect(
+    try node.events() == [
+      "started ok", "started behind", "state_changed behind ok",
+    ])
+}
+
+// MARK: - Forward steps
+
+@Test(.timeLimit(.minutes(1)), arguments: [120, 30] as [Int64])
+func aForwardStepIsAdoptedOnlyAfterSettling(settle: Int64) throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(
+    in: directory, system: ManualClock(Fleet.start),
+    settings: clockSettings(limit: 5, settle: settle))
+  node.pass(10)
+  node.step(1000)
+  // The old timeline goes on at the monotonic clock's pace, and no new work is taken.
+  #expect(node.now == Fleet.start + 10)
+  #expect(node.state == .unconfirmed)
+  #expect(node.state.refusesWork)
+  node.pass(settle - 1)
+  #expect(node.now == Fleet.start + 10 + settle - 1)
+  #expect(node.state == .unconfirmed)
+  _ = try node.clockGuard.flush()
+  #expect(try node.storedMark()?.highWater == Fleet.start + 10 + settle - 1)
+  node.pass(1)
+  #expect(node.now == Fleet.start + 1010 + settle)
+  #expect(node.state == .ok)
+  #expect(try node.clockGuard.flush().map(\.kind) == [.stateChanged])
+  #expect(
+    try node.events() == [
+      "started ok", "stepped_forward", "state_changed ok unconfirmed", "state_changed unconfirmed ok",
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func aForwardStepWithinTheLimitIsAdoptedAtOnce() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  node.step(5)
+  #expect(node.now == Fleet.start + 15)
+  #expect(node.state == .ok)
+}
+
+@Test(.timeLimit(.minutes(1))) func aForwardStepUndoneBeforeItSettlesIsNeverAdopted() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.step(3600)
+  #expect(node.state == .unconfirmed)
+  node.pass(60)
+  node.step(-3600)
+  #expect(node.state == .ok)
+  #expect(node.now == Fleet.start + 60)
+  node.pass(120)
+  #expect(node.now == Fleet.start + 180)
+  _ = try node.clockGuard.flush()
+  #expect(try node.storedMark()?.highWater == Fleet.start + 180)
+}
+
+@Test(.timeLimit(.minutes(1))) func anotherStepWhileSettlingStartsTheSettlingAgain() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.step(1000)
+  node.pass(100)
+  node.step(500)
+  node.pass(100)
+  #expect(node.state == .unconfirmed)
+  #expect(node.now == Fleet.start + 200)
+  node.pass(20)
+  #expect(node.state == .ok)
+  #expect(node.now == Fleet.start + 1720)
+}
+
+/// Time that passed while the node was stopped is no step: the system clock ahead of the stored mark at start is
+/// adopted, and the gap recorded.
+@Test(.timeLimit(.minutes(1))) func aSystemClockAheadOfTheMarkAtStartIsAdopted() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  do {
+    let node = try GuardedNode(in: directory, system: system)
+    _ = try node.clockGuard.flush()
+  }
+  system.advance(by: 3600)
+  let node = try GuardedNode(in: directory, system: system)
+  #expect(node.state == .ok)
+  #expect(node.now == Fleet.start + 3600)
+  let started = try #require(try node.clockGuard.checkpoint().first)
+  #expect(started.kind == .started)
+  #expect(started.seconds == 3600)
+}
+
+// MARK: - Persistence
+
+@Test(.timeLimit(.minutes(1))) func theMarkSurvivesAStopAndAStart() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  do {
+    let node = try GuardedNode(in: directory, system: system)
+    node.pass(1000)
+    #expect(node.now == Fleet.start + 1000)
+    _ = try node.clockGuard.flush()
+  }
+  #expect(
+    try GuardedNode(in: directory, system: system).storedMark()
+      == StoredMarkRow(highWater: Fleet.start + 1000, quarantined: false))
+  system.advance(by: -900)
+  let node = try GuardedNode(in: directory, system: system)
+  #expect(node.state == .behind)
+  #expect(node.now == Fleet.start + 1000)
+}
+
+/// A crash loses at most the mark's write interval of it, and the restarted node still holds what was written.
+@Test(.timeLimit(.minutes(1))) func aCrashLosesNoMoreOfTheMarkThanItsWriteInterval() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  do {
+    let node = try GuardedNode(in: directory, system: system)
+    _ = try node.clockGuard.checkpoint()
+    node.pass(20)
+    _ = try node.clockGuard.checkpoint()
+    node.pass(14)
+    _ = try node.clockGuard.checkpoint()
+    #expect(node.now == Fleet.start + 34)
+  }
+  system.advance(by: -24)
+  let node = try GuardedNode(in: directory, system: system)
+  #expect(try node.storedMark()?.highWater == Fleet.start + 20)
+  #expect(
+    node.clockGuard.status == ClockStatus(state: .behind, highWater: Fleet.start + 20, behindSeconds: 10))
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [ClockGuard.coordinatorMarkWriteInterval, ClockGuard.workerMarkWriteInterval])
+func theMarkIsWrittenAtMostOncePerIntervalButAtEveryStateChangeAndAtShutdown(interval: Duration) throws {
+  let seconds = interval.components.seconds
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start), markWriteInterval: interval)
+  #expect(try node.storedMark() == nil)
+  #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started])
+  #expect(try node.storedMark()?.highWater == Fleet.start)
+  node.pass(seconds - 1)
+  #expect(try node.clockGuard.checkpoint().isEmpty)
+  #expect(try node.storedMark()?.highWater == Fleet.start)
+  node.pass(1)
+  #expect(try node.clockGuard.checkpoint().isEmpty)
+  #expect(try node.storedMark()?.highWater == Fleet.start + seconds)
+  node.pass(1)
+  #expect(try node.clockGuard.flush().isEmpty)
+  #expect(try node.storedMark()?.highWater == Fleet.start + seconds + 1)
+  node.pass(1)
+  node.step(-3)
+  let changed = try node.clockGuard.checkpoint()
+  #expect(changed.map(\.kind) == [.stateChanged])
+  #expect(changed.first?.from == .ok)
+  #expect(changed.first?.to == .holding)
+  #expect(try node.storedMark()?.highWater == Fleet.start + seconds + 2)
+}
+
+@Test(.timeLimit(.minutes(1))) func everyStateChangeIsRecordedInTheEventLog() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(100)
+  for move: Int64 in [-3, -10, 8, 5] {
+    node.step(move)
+    _ = try node.clockGuard.checkpoint()
+  }
+  #expect(
+    try node.events() == [
+      "started ok", "state_changed ok holding", "state_changed holding behind",
+      "state_changed behind holding",
+      "state_changed holding ok",
+    ])
+}
+
+// MARK: - Concurrency
+
+@Test(.timeLimit(.minutes(1))) func guardedTimeNeverGoesBackUnderConcurrentReads() async throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  let clock = node.clockGuard.clock
+  let system = node.system
+  let monotonic = node.monotonic
+  let monotonicReads = await withTaskGroup(of: Bool.self) { group in
+    // The system clock jitters back, within the limit and beyond it, and forward again while time passes.
+    group.addTask {
+      for round in 0..<2_000 {
+        system.advance(by: round.isMultiple(of: 2) ? -7.25 : 7.5)
+        monotonic.advance(by: .milliseconds(250))
+      }
+      return true
+    }
+    for _ in 0..<8 {
+      group.addTask {
+        var last = Date.distantPast
+        for _ in 0..<2_000 {
+          let now = clock.now()
+          guard now >= last else { return false }
+          last = now
+        }
+        return true
+      }
+    }
+    var all: [Bool] = []
+    for await result in group { all.append(result) }
+    return all
+  }
+  #expect(monotonicReads == Array(repeating: true, count: 9))
+}
+
+// MARK: - Reset and quarantine
+
+/// A node that was ahead by an hour and was corrected: its system clock is an hour behind its mark.
+private struct CorrectedNode {
+  let fleet: Fleet
+  let node: GuardedNode
+  /// The mark it holds and the system clock now, in whole seconds.
+  let mark: Int64
+  let raw: Int64
+
+  init(in directory: TemporaryDirectory) throws {
+    fleet = try Fleet()
+    node = try GuardedNode(in: directory, system: fleet.clock)
+    node.pass(100)
+    node.step(-3600)
+    mark = Fleet.start + 100
+    raw = Fleet.start + 100 - 3600
+  }
+
+  /// A reset of `node`'s `replaces`, as the authority signs it at `issuedAt`.
+  func reset(
+    for node: String = Fleet.mac, replaces: Int64? = nil, issuedAt: Int64? = nil
+  ) throws -> ClockReset {
+    let encoded = try fleet.sign(
+      try ObjectType("clock-reset"), body: Data("{}".utf8), by: Fleet.vault, issuedAt: issuedAt ?? raw,
+      lifetime: 300, audience: "fleet")
+    return ClockReset(
+      object: try SignedObject(parsing: encoded), nodeID: node, replacesHighWater: replaces ?? mark)
+  }
+
+  func apply(_ reset: ClockReset) throws(ClockResetRefusal) {
+    try node.clockGuard.applyReset(reset, nodeID: Fleet.mac, agreementLimit: .seconds(5))
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aResetIsAppliedOnlyToABehindNodeItNamesWithItsMarkAndAnAgreeingClock()
+  throws
+{
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  #expect(corrected.node.state == .behind)
+  let refusals: [(ClockReset, ClockResetRefusal)] = [
+    (try corrected.reset(for: Fleet.otherMac), .otherNode),
+    (try corrected.reset(replaces: corrected.mark - 1), .markMismatch),
+    (try corrected.reset(replaces: corrected.mark + 1), .markMismatch),
+    (try corrected.reset(issuedAt: corrected.raw + 6), .clockDisagrees),
+    (try corrected.reset(issuedAt: corrected.raw - 6), .clockDisagrees),
+  ]
+  for (reset, refusal) in refusals {
+    #expect(throws: refusal) { try corrected.apply(reset) }
+  }
+  #expect(corrected.node.state == .behind)
+  #expect(corrected.node.now == corrected.mark)
+
+  // Not behind: a node within the limit of its mark, and one with no excursion at all.
+  corrected.node.pass(3600 - 5)
+  #expect(corrected.node.state == .holding)
+  #expect(throws: ClockResetRefusal.notBehind) {
+    try corrected.apply(try corrected.reset(issuedAt: corrected.raw + 3595))
+  }
+  corrected.node.pass(5)
+  #expect(corrected.node.state == .ok)
+  #expect(throws: ClockResetRefusal.notBehind) {
+    try corrected.apply(try corrected.reset(issuedAt: corrected.raw + 3600))
+  }
+  _ = try corrected.node.clockGuard.flush()
+  #expect(try !corrected.node.events().contains { $0.hasPrefix("reset_applied") })
+  #expect(try corrected.node.storedMark() == StoredMarkRow(highWater: corrected.mark, quarantined: false))
+}
+
+/// A reset lowers the mark to the system clock and puts the node in quarantine, which outlives a restart and ends
+/// only when the node says its quarantine is complete.
+@Test(.timeLimit(.minutes(1)))
+func anAppliedResetLowersTheMarkAndQuarantinesTheNodeUntilItsQuarantineIsComplete() throws {
+  let directory = try TemporaryDirectory()
+  let system: ManualClock
+  let raw: Int64
+  do {
+    let corrected = try CorrectedNode(in: directory)
+    let reset = try corrected.reset(issuedAt: corrected.raw - 5)
+    try corrected.apply(reset)
+    let node = corrected.node
+    #expect(
+      node.clockGuard.status == ClockStatus(state: .quarantined, highWater: corrected.raw, behindSeconds: 0))
+    #expect(node.state.refusesWork)
+    #expect(node.now == corrected.raw)
+    #expect(try node.storedMark() == StoredMarkRow(highWater: corrected.raw, quarantined: true))
+    let recorded = try node.database.withConnection { connection in
+      try connection.row(
+        "SELECT replaced_high_water, high_water, reset_object, reset_hash FROM clock_events WHERE event = 'reset_applied'"
+      ) { row in
+        (try row.integer(0), try row.integer(1), try row.blob(2), try row.blob(3))
+      }
+    }
+    #expect(recorded?.0 == corrected.mark)
+    #expect(recorded?.1 == corrected.raw)
+    #expect(recorded?.2 == reset.object.encoded)
+    #expect(recorded?.3 == reset.object.contentHash)
+    node.pass(10)
+    #expect(node.now == corrected.raw + 10)
+    #expect(node.state == .quarantined)
+    _ = try node.clockGuard.flush()
+    system = node.system
+    raw = corrected.raw
+  }
+  let restarted = try GuardedNode(in: directory, system: system)
+  #expect(restarted.state == .quarantined)
+  try restarted.clockGuard.completeQuarantine()
+  #expect(restarted.state == .ok)
+  #expect(try restarted.storedMark() == StoredMarkRow(highWater: raw + 10, quarantined: false))
+  #expect(
+    try restarted.events() == [
+      "started ok", "state_changed ok behind", "reset_applied behind quarantined", "started quarantined",
+      "quarantine_completed quarantined ok",
+    ])
+  // Completing it again changes nothing, so a quarantine interrupted part-way can simply be run again.
+  try restarted.clockGuard.completeQuarantine()
+  #expect(try restarted.events().count == 5)
+}
+
+/// A reset names the mark it replaces, which it changes: it works once.
+@Test(.timeLimit(.minutes(1))) func aResetIsAppliedOnce() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  let reset = try corrected.reset()
+  try corrected.apply(reset)
+  try corrected.node.clockGuard.completeQuarantine()
+  corrected.node.step(-3600)
+  #expect(corrected.node.state == .behind)
+  #expect(throws: ClockResetRefusal.markMismatch) { try corrected.apply(reset) }
+}
+
+// MARK: - Settings
+
+@Test(.timeLimit(.minutes(1))) func clockSettingsOutsideTheirRangesAreRefusedBeforeTheGuardStarts() throws {
+  #expect(ClockGuardSettings.defaults == clockSettings(limit: 5, settle: 120))
+  for (limit, settle) in [(1, 30), (60, 3600)] as [(Int64, Int64)] {
+    try clockSettings(limit: limit, settle: settle).validate()
+  }
+  let refused: [(Int64, Int64, ClockGuardSettings.OutOfRange)] = [
+    (0, 120, .init(name: "clock_backwards_limit_seconds", value: 0, range: 1...60)),
+    (61, 120, .init(name: "clock_backwards_limit_seconds", value: 61, range: 1...60)),
+    (5, 29, .init(name: "clock_step_settle_seconds", value: 29, range: 30...3600)),
+    (5, 3601, .init(name: "clock_step_settle_seconds", value: 3601, range: 30...3600)),
+  ]
+  let directory = try TemporaryDirectory()
+  for (limit, settle, refusal) in refused {
+    #expect(throws: refusal) { try clockSettings(limit: limit, settle: settle).validate() }
+    #expect(throws: refusal) {
+      try GuardedNode(
+        in: directory, system: ManualClock(Fleet.start), settings: clockSettings(limit: limit, settle: settle)
+      )
+    }
+  }
+}
+
+func clockSettings(limit: Int64, settle: Int64) -> ClockGuardSettings {
+  var settings = ClockGuardSettings()
+  settings.backwardsLimitSeconds = limit
+  settings.stepSettleSeconds = settle
+  return settings
+}
