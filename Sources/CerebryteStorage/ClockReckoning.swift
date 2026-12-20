@@ -239,9 +239,10 @@ struct ClockReckoning: Sendable {
           noteChange(from: before)
           return highWater
         }
+        // Settled: the new time is adopted, and the bucket starts again. An undo leaves it as it was, so creeping
+        // steps between a step and its undo still add up.
+        drift = 0
       }
-      // Settled or undone, the step is behind the node: the bucket starts again.
-      drift = 0
     } else if step >= limit, system >= highWater + limit {
       highWater = max(highWater, expected)
       condition = .unconfirmed(Settling(timeline: expected, floor: highWater, at: monotonic))

@@ -516,6 +516,30 @@ func aForwardStepIsAdoptedOnlyAfterSettling(settle: Int64) throws {
   #expect(node.now == Fleet.start + 257)
 }
 
+/// A step and its undo leave the bucket as it was: creeping steps between them still add up. A hundred cycles of a
+/// 4.9 s creep, a 100 s step and its undo, which would walk the clock nearly 8 minutes ahead if each undo emptied
+/// the bucket, keep guarded time within the first creep of true time.
+@Test(.timeLimit(.minutes(1))) func aStepAndItsUndoLeaveTheDriftBucketAsItWas() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  var elapsed: Int64 = 0
+  var furthestAhead: Int64 = 0
+  var kinds: [ClockEvent.Kind] = []
+  for _ in 0..<100 {
+    node.pass(64)
+    node.step(seconds: 4.9)
+    node.pass(2)
+    node.step(100)
+    node.pass(2)
+    node.step(-100)
+    elapsed += 68
+    furthestAhead = max(furthestAhead, node.now - (Fleet.start + elapsed))
+    kinds += try node.clockGuard.checkpoint().map(\.kind)
+  }
+  #expect(kinds.contains(.driftDetected))
+  #expect(furthestAhead <= 4)
+}
+
 /// Steps of exactly the limit, back to back, are caught at the first: 720 of them, an hour, never move the mark.
 @Test(.timeLimit(.minutes(1))) func backToBackStepsOfTheLimitNeverMoveTheMark() throws {
   let directory = try TemporaryDirectory()
