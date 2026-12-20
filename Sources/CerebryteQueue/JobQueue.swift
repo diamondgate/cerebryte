@@ -29,6 +29,8 @@ public actor JobQueue {
   private let sleeper: any Clock<Duration>
   let alerts: @Sendable (QueueAlert) -> Void
   let notices: @Sendable (QueueNotice) -> Void
+  /// How long an alive node that may run jobs goes without a valid prekey before `node_without_prekey` is raised.
+  public nonisolated let nodeWithoutPrekeyAfter: Int64
   /// Alive nodes that may run jobs and hold no valid prekey: since when, for `node_without_prekey`.
   var prekeyMissing: [String: PrekeyAbsence] = [:]
   /// Queued jobs none of whose recipients could be offered them, as of the last check: `queue_jobs_without_recipient`.
@@ -77,12 +79,15 @@ public actor JobQueue {
   ///   - notices: what the queue did on its own that the operator's log shows, such as a prekey dropped.
   ///   - enrollmentLogWindow: seconds between two `enrollment_without_token` alerts, and between two
   ///     `enrollment_request_refused` lines for one reason; what falls between is counted.
+  ///   - nodeWithoutPrekeyAfter: seconds an alive node that may run jobs goes without a valid prekey before
+  ///     `node_without_prekey` is raised.
   public init(
     database: Database, roster: RosterHolder, clock: any WallClock, sleeper: any Clock<Duration>,
     policy: QueuePolicy = QueuePolicy(),
     alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
     notices: @escaping @Sendable (QueueNotice) -> Void = { _ in },
-    enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow
+    enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
+    nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -94,6 +99,7 @@ public actor JobQueue {
     self.defaults = policy
     self.inForce = Mutex(policy)
     self.enrollmentReports = Mutex(EventWindow(seconds: enrollmentLogWindow))
+    self.nodeWithoutPrekeyAfter = nodeWithoutPrekeyAfter
     self.startedAt = wholeSeconds(clock.now())
   }
 

@@ -12,11 +12,6 @@ extension WorkerEngine {
   /// plus the clock tolerance at each end, so every spec that could have been sealed to it has expired everywhere,
   /// a spec taken until the end of its last second included.
   static let prekeyRetentionAfterExpiry: Int64 = JobObjects.maximumLifetimes[.jobSpec, default: 86_400] + 240
-  /// `prekey_unpublished` once the coordinator has held no valid prekey of this node for this long.
-  static let prekeyUnpublishedAfter: Int64 = 900
-  /// A prekey id the coordinator names that the worker does not hold is answered with a new prekey at most this
-  /// often, and `prekey_churn` raised at most this often.
-  static let strangerReplacementInterval: Int64 = 900
   /// No new prekey is made for an unknown id while the worker holds this many: rotation and epoch rises keep
   /// about three.
   static let maximumPrekeysForStrangers = 8
@@ -57,7 +52,7 @@ extension WorkerEngine {
   }
 
   /// Whether the prekey id the coordinator names, one the worker does not hold, is answered with a new prekey:
-  /// once per id, at most once per ``strangerReplacementInterval``, and while the worker holds fewer than
+  /// once per id, at most once per the limits' `unknownPrekeyReplacementIntervalSeconds`, and while the worker holds fewer than
   /// ``maximumPrekeysForStrangers``. A coordinator naming unknown ids faster, by fault or on purpose, gets the
   /// current prekey published instead, and `prekey_churn` raised.
   private func replacesStranger() -> Bool {
@@ -65,7 +60,8 @@ extension WorkerEngine {
       return false
     }
     let now = uptime.seconds
-    if let last = strangerReplacedAt, now - last < Self.strangerReplacementInterval {
+    if let last = strangerReplacedAt, now - last < environment.limits.unknownPrekeyReplacementIntervalSeconds
+    {
       raisePrekeyChurn(id, reason: "rate_limited", at: now)
       return false
     }
@@ -81,7 +77,11 @@ extension WorkerEngine {
   }
 
   private func raisePrekeyChurn(_ id: UUID, reason: String, at now: Int64) {
-    if let raised = prekeyChurnRaisedAt, now - raised < Self.strangerReplacementInterval { return }
+    if let raised = prekeyChurnRaisedAt,
+      now - raised < environment.alertThresholds.prekeyChurnAlertIntervalSeconds
+    {
+      return
+    }
     prekeyChurnRaisedAt = now
     environment.alerts(.prekeyChurn(coordinatorPrekeyID: id, reason: reason))
   }
@@ -208,7 +208,7 @@ extension WorkerEngine {
     return Set(specs.compactMap { SealedPayload.prekeyID(in: $0, for: node) })
   }
 
-  /// Raises `prekey_unpublished` once the coordinator has held no valid prekey of this node for 15 minutes, once
+  /// Raises `prekey_unpublished` once the coordinator has held no valid prekey of this node for the configured time, once
   /// per episode, unless the roster takes the node out of service or the coordinator refuses its heartbeats for its
   /// standing.
   func watchPrekeyPublication() {
@@ -227,7 +227,8 @@ extension WorkerEngine {
     unpublishedSince = since
     let unpublished = uptime.seconds - since
     // Out of service by the roster held, or by the coordinator's word, the node is expected to have none.
-    guard unpublished >= Self.prekeyUnpublishedAfter, !unpublishedRaised, !standing.isOutOfService,
+    guard unpublished >= environment.alertThresholds.prekeyUnpublishedAfterSeconds, !unpublishedRaised,
+      !standing.isOutOfService,
       standingRefusal == nil
     else {
       return

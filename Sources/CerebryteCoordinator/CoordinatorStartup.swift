@@ -27,12 +27,14 @@ public enum CoordinatorStartupError: Error, Equatable, CustomStringConvertible {
 extension CoordinatorServer {
   /// Opens the coordinator's state for `serve`: the fleet trust file, the database, then the stored roster
   /// chain, re-verified from version 1. An empty store starts with no roster, answering `roster_unavailable`
-  /// until the first roster is published. `enrollmentLogWindow` is passed to `JobQueue.init`.
+  /// until the first roster is published. `enrollmentLogWindow` and `nodeWithoutPrekeyAfter` are passed to
+  /// `JobQueue.init`, and each one not at its default is logged as `coordinator_setting_changed`.
   public static func openQueue(
     stateDirectory: String, clock: any WallClock, sleeper: any Clock<Duration>,
     alerts: @escaping @Sendable (QueueAlert) -> Void,
     logger: Logger = Logger(label: "cerebryte-coordinator"),
-    enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow
+    enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
+    nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
   ) async throws(CoordinatorStartupError) -> JobQueue {
     let trust: FleetTrust
     let database: Database
@@ -49,7 +51,13 @@ extension CoordinatorServer {
     }
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: trust), clock: clock, sleeper: sleeper, alerts: alerts,
-      notices: noticeLogger(logger), enrollmentLogWindow: enrollmentLogWindow)
+      notices: noticeLogger(logger), enrollmentLogWindow: enrollmentLogWindow,
+      nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter)
+    warnOfChangedSettings(
+      [
+        ("enrollment_alert_window_seconds", enrollmentLogWindow, JobQueue.defaultEnrollmentLogWindow),
+        ("node_without_prekey_after_seconds", nodeWithoutPrekeyAfter, JobQueue.defaultNodeWithoutPrekeyAfter),
+      ], logger: logger)
     let started = ContinuousClock.now
     let loaded: RosterLoad
     do {
@@ -70,6 +78,21 @@ extension CoordinatorServer {
     let elapsed = ContinuousClock.now - started
     logger.info("roster_loaded", metadata: loaded.metadata(at: wholeSeconds(clock.now()), loadTime: elapsed))
     return queue
+  }
+}
+
+extension CoordinatorServer {
+  /// Warns of each setting not at its default, so a change to one is seen in the log.
+  private static func warnOfChangedSettings(
+    _ settings: [(name: String, value: Int64, standard: Int64)], logger: Logger
+  ) {
+    for setting in settings where setting.value != setting.standard {
+      logger.warning(
+        "coordinator_setting_changed",
+        metadata: [
+          "setting": "\(setting.name)", "value": "\(setting.value)", "default": "\(setting.standard)",
+        ])
+    }
   }
 }
 

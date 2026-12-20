@@ -63,11 +63,13 @@ public enum SealingCheck: String, Sendable {
   case jobsWithoutRecipient = "jobs_without_recipient"
 }
 
-/// How long an alive node that may run jobs goes without a valid prekey before `node_without_prekey` is raised:
-/// two heartbeat intervals, time for its worker to publish one after a reply shows it held none.
-let nodeWithoutPrekeyAfter = 2 * JobObjects.heartbeatInterval
-
 extension JobQueue {
+  /// By default an alive node that may run jobs goes two heartbeat intervals without a valid prekey before
+  /// `node_without_prekey` is raised: time for its worker to publish one after a reply shows it held none.
+  public static let defaultNodeWithoutPrekeyAfter: Int64 = 2 * JobObjects.heartbeatInterval
+  /// From two heartbeat intervals, so a worker has time to publish, to an hour.
+  public static let nodeWithoutPrekeyAfterRange: ClosedRange<Int64> = 30...3_600
+
   /// Holds a node's signed `prekey` if it is the newest the coordinator has for that node, and answers which one it
   /// holds. Any active node may publish its own, authorised by its own signature: no grant is needed
   /// (docs/permissions.md). The coordinator checks it as every node's request, and as a submitter would: one
