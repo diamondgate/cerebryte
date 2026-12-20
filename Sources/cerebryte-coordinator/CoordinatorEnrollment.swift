@@ -11,12 +11,15 @@ import ServiceLifecycle
 /// a bundle `cerebryte-coordinator enroll` hands over, each call answered by this coordinator's own handlers in
 /// process, and the id pinned in its queue database.
 enum CoordinatorEnrollment {
+  /// Enrolls into `trust`, the trust `queue` loaded unless told otherwise.
   static func make(
-    stateDirectory: String, queue: JobQueue, wallClock: any WallClock, logger: Logger
+    stateDirectory: String, queue: JobQueue, trust: FleetTrust? = nil, wallClock: any WallClock,
+    logger: Logger
   ) -> DeviceEnrollment {
     DeviceEnrollment(
       stateDirectory: stateDirectory,
-      pin: CoordinatorPin(queue: queue, trust: queue.fleetTrust, wallClock: wallClock, logger: logger),
+      pin: CoordinatorPin(
+        queue: queue, trust: trust ?? queue.fleetTrust, wallClock: wallClock, logger: logger),
       transport: InProcessEnrollmentTransport(
         api: CoordinatorAPI(queue: queue, logger: logger), logger: logger),
       wallClock: wallClock,

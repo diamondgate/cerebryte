@@ -86,6 +86,12 @@ private struct CoordinatorEnrolling {
     return approval
   }
 
+  /// The coordinator's enrollment into `trust` rather than the trust its queue loaded.
+  func enrollment(_ queue: JobQueue, trust: FleetTrust) -> DeviceEnrollment {
+    CoordinatorEnrollment.make(
+      stateDirectory: directory.path, queue: queue, trust: trust, wallClock: fleet.clock, logger: log.logger)
+  }
+
   /// Publishes the roster after `roster`, with the coordinator's identity suspended.
   func suspend(after roster: VerifiedRoster, on queue: JobQueue) async throws {
     let next = try fleet.successor(of: roster) { document in
@@ -378,25 +384,42 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
-  let logger = enrolling.log.logger
-  let other = FleetTrust(
-    fleetID: Fleet.fleetID,
-    rosters: .insecureDevelopment(developmentKey: try SoftwareCompositeSigningKey().publicKey))
-  let raised = Mutex<[String]>([])
-  var enrollment = DeviceEnrollment(
-    stateDirectory: enrolling.directory.path,
-    pin: CoordinatorPin(queue: queue, trust: other, wallClock: enrolling.fleet.clock, logger: logger),
-    transport: InProcessEnrollmentTransport(
-      api: CoordinatorAPI(queue: queue, logger: logger), logger: logger),
-    wallClock: enrolling.fleet.clock,
-    alertResponseRefused: { _, reason in raised.withLock { $0.append(reason) } },
-    logger: logger)
+  var enrollment = enrolling.enrollment(queue, trust: try otherTrust())
   try await enrolling.settle(&enrollment)
   try await enrolling.approve(on: queue)
   #expect(try await enrolling.settle(&enrollment) == .wait)
   try await expectNothingKept(
     enrolling, on: queue, reason: "fleet_trust_mismatch", trust: try enrolling.trustFile)
-  #expect(raised.withLock { $0 } == ["fleet_trust_mismatch"])
+  #expect(
+    enrolling.log.entries("enrollment_response_refused").map { $0.metadata["reason"] } == [
+      "fleet_trust_mismatch"
+    ])
+}
+
+/// An adoption kept under the trust the queue loaded is not pinned after a restart under another: refused and
+/// raised, rather than tried again.
+@Test(.timeLimit(.minutes(1))) func anAdoptionKeptUnderAnotherTrustIsRefusedAfterARestart() async throws {
+  let enrolling = try await CoordinatorEnrolling()
+  try enrolling.handOff()
+  let queue = try await enrolling.openQueue()
+  var enrollment = enrolling.enrollment(queue)
+  try await enrolling.settle(&enrollment)
+  try await enrolling.approve(on: queue)
+  try await adopt(enrolling, &enrollment)
+  var restarted = enrolling.enrollment(queue, trust: try otherTrust())
+  #expect(try await enrolling.settle(&restarted) == .wait)
+  try await expectNothingKept(
+    enrolling, on: queue, reason: "fleet_trust_mismatch", trust: try enrolling.trustFile)
+  #expect(
+    enrolling.log.entries("enrollment_response_refused").map { $0.metadata["reason"] } == [
+      "fleet_trust_mismatch"
+    ])
+}
+
+private func otherTrust() throws -> FleetTrust {
+  FleetTrust(
+    fleetID: Fleet.fleetID,
+    rosters: .insecureDevelopment(developmentKey: try SoftwareCompositeSigningKey().publicKey))
 }
 
 /// The trust file on disk is not what the coordinator enrolls into: one changed while it runs neither refuses the
