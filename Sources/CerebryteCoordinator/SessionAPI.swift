@@ -10,7 +10,7 @@ extension CoordinatorAPI {
     await respond(or: Operations.getSessionResponder.Output.default) {
       () async throws(APIProblem) -> Operations.getSessionResponder.Output in
       guard let sessions else { throw .sessionUnavailable }
-      let identity = try await sessions.hint()
+      let identity = try await sessions.answeringIdentity()
       // The suite every handshake message is signed with (docs/spec/session.md).
       let suite = SignatureSuite.compositeMLDSA65ECDSAP256.rawValue
       return .ok(.init(body: .json(.init(responder: identity.id, suite: Int64(suite)))))

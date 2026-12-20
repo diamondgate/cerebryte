@@ -21,8 +21,9 @@ final class SessionService: Sendable {
     self.logger = logger
   }
 
-  /// The identity sessions are answered as.
-  func hint() async throws(APIProblem) -> SessionIdentity {
+  /// The identity sessions are answered as; `session_unavailable` while there is none. A frame is taken only while
+  /// there is one, as is a hello.
+  func answeringIdentity() async throws(APIProblem) -> SessionIdentity {
     do {
       return try await responder.current()
     } catch {
@@ -48,7 +49,7 @@ final class SessionService: Sendable {
 
   /// Takes one frame and answers the frame to send back; nil when there is none, after a finish or a close.
   func exchange(_ frame: Data) async throws(APIProblem) -> Data? {
-    _ = try await hint()
+    _ = try await answeringIdentity()
     let outcome: FrameOutcome
     do {
       outcome = try store.receive(frame)
