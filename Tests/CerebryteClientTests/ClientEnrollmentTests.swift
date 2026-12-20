@@ -223,7 +223,8 @@ private func enroll(
   try enrolling.handOff(.software, atConsole: false)
   var enrollment = enrolling.enrollment()
   #expect(try await enrolling.settle(&enrollment) == .wait)
-  #expect(throws: EnrollmentAuthorityError.self) { try enrolling.received() }
+  let refusal = #expect(throws: EnrollmentAuthorityError.self) { try enrolling.received() }
+  #expect(refusal?.reason == "grant_mismatch")
 }
 
 /// A client already enrolled refuses another bundle before it makes any key.
