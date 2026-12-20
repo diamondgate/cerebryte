@@ -326,6 +326,7 @@ public struct Fleet: Sendable {
         grants: [
           grant("node.jobs.run"), grant("node.heartbeat"), grant("node.results.report"), grant("roster.read"),
         ]),
+      RosterRole(name: "coordinator", builtin: true, grants: [grant("node.route"), grant("roster.read")]),
       RosterRole(name: "operator-submit", builtin: true, grants: submitter),
       RosterRole(name: "agent", builtin: true, grants: submitter),
       RosterRole(name: "client", builtin: true, grants: submitter),

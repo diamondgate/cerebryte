@@ -1,24 +1,9 @@
+import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
 import Logging
-
-/// Rosters as a heartbeat reply, or a heartbeat refused after its signatures verified, carries them.
-public struct DeliveredRosters: Equatable, Sendable {
-  /// Exact signed rosters newer than the version the heartbeat was signed under, oldest first.
-  public let rosters: [Data]
-  /// The coordinator's current roster version.
-  public let rosterVersion: UInt64
-  /// The newest checkpoint naming the coordinator's current roster, exact bytes.
-  public let checkpoint: Data?
-
-  public init(rosters: [Data], rosterVersion: UInt64, checkpoint: Data?) {
-    self.rosters = rosters
-    self.rosterVersion = rosterVersion
-    self.checkpoint = checkpoint
-  }
-}
 
 /// Where this node stands in the roster the worker holds.
 enum NodeStanding: Equatable, Sendable {

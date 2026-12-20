@@ -6,6 +6,7 @@ import Foundation
 import Synchronization
 import Testing
 
+@testable import CerebryteDeviceEnrollment
 @testable import CerebryteProtocol
 @testable import CerebryteWorker
 
@@ -81,13 +82,15 @@ private struct Enrolling {
   let log = CapturedLog()
   let alerts = CapturedAlerts()
   let bundle: EnrollmentBundle
+  let grant: EnrollmentGrant
 
-  init(trust: Fleet.Trust = .development) throws {
+  init(trust: Fleet.Trust = .development, grant: EnrollmentGrant = EnrollmentScene.nodeGrant()) throws {
+    self.grant = grant
     fleet = try Fleet(trust: trust)
     scene = try EnrollmentScene(fleet: fleet)
     directory = try TemporaryDirectory()
     database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
-    bundle = try scene.issue().bundle
+    bundle = try scene.issue(grant).bundle
     let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
     let genesis = fleet.roster.encoded
     coordinator.state.withLock {
@@ -120,7 +123,7 @@ private struct Enrolling {
   /// the response.
   @discardableResult
   func approve() throws -> EnrollmentApproval {
-    let approval = try scene.approve(try pending())
+    let approval = try scene.approve(try pending(), grant: grant)
     let roster = approval.roster.encoded
     let response = approval.response
     let requestID = try pending().requestID
@@ -309,6 +312,8 @@ private struct Enrolling {
 /// A key and reply key a step left behind before the request was kept are the ones the request carries.
 @Test(.timeLimit(.minutes(1))) func keysMadeBeforeARestartAreUsedAgain() async throws {
   let enrolling = try Enrolling()
+  // The bundle was taken up before the keys were made, as the enrollment takes its steps.
+  try enrolling.files.markTakenUp(at: enrolling.fleet.clock.unixSeconds)
   let key = try NodeKeyFile.create(at: NodeKeyFile.path(in: enrolling.directory.path))
   let replyKey = try enrolling.files.replyKey()
   try enrolling.handOff()
@@ -346,6 +351,22 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   #expect(try enrolling.pinned == nil)
   #expect(
     try WorkerEnrollment.isNeeded(stateDirectory: enrolling.directory.path, database: enrolling.database))
+}
+
+/// A worker pins no identity that may route as the coordinator: the enrollment ends, and nothing of it stays.
+@Test(.timeLimit(.minutes(1))) func anIdentityThatMayRouteIsNotPinnedAsAWorker() async throws {
+  let enrolling = try Enrolling(
+    grant: EnrollmentGrant(
+      kind: .node, id: "mac-10", owner: "operator", deviceClass: "mac", labels: ["macos"],
+      bindings: ["worker", "coordinator"].map { RoleBinding(role: $0, scope: nil, expires: nil) },
+      capacityCaps: Fleet.defaultCaps, supersedes: nil))
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  try expectNothingWritten(enrolling, reason: "node_route_held")
+  #expect(enrolling.log.entries("enrollment_completed").isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1))) func aBundleThatDoesNotPinTheServedKeyEndsTheEnrollment() async throws {
@@ -556,12 +577,32 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 /// enrolled: the enrollment ends.
 @Test(.timeLimit(.minutes(1))) func aSoftwareKeyIsNotMadeBesideAHardwareKeyFile() async throws {
   let enrolling = try Enrolling()
+  // Left by this enrollment, after it took the bundle up: any key there before is refused first.
+  try enrolling.files.markTakenUp(at: enrolling.fleet.clock.unixSeconds)
   try OwnerOnlyPath.writeNew(enrolling.directory.file(HardwareNodeKey.name), contents: Data("blobs".utf8))
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
   try await enrolling.settle(&enrollment)
   try expectNothingWritten(enrolling, reason: "key_storage_conflict")
   #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
+}
+
+/// A node key the enrollment did not make, with no id pinned, is neither used nor removed: the enrollment ends before
+/// any request is made, and the key stays for the operator.
+@Test(.timeLimit(.minutes(1))) func aNodeKeyNoIdIsPinnedForIsKeptAndRefusedByAWorker() async throws {
+  for name in [NodeKeyFile.name, HardwareNodeKey.name] {
+    let enrolling = try Enrolling()
+    let path = enrolling.directory.file(name)
+    try OwnerOnlyPath.writeNew(path, contents: Data("a node key".utf8))
+    try enrolling.handOff()
+    var enrollment = enrolling.enrollment()
+    #expect(try await enrolling.settle(&enrollment) == .wait)
+    #expect(enrolling.log.entries("enrollment_failed").last?.metadata["reason"] == "node_key_not_pinned")
+    #expect(try enrolling.names == [name])
+    #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == Data("a node key".utf8))
+    #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
+    #expect(try enrolling.pinned == nil)
+  }
 }
 
 /// A Secure Enclave that stopped the process while making the key is not asked again.

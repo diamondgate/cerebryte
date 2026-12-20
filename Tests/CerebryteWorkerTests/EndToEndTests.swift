@@ -1,4 +1,5 @@
 import CerebryteCoordinator
+import CerebryteDeviceEnrollment
 import CerebryteEnrollment
 import CerebryteJobs
 import CerebryteProtocol

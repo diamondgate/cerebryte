@@ -1,3 +1,4 @@
+import CerebryteDeviceEnrollment
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport

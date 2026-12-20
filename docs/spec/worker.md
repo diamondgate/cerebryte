@@ -43,9 +43,11 @@ Any other refusal ends the enrollment. The worker removes every enrollment file,
 - `enrollment_expired`, past the window above;
 - `adoption_too_large`: the rosters to adopt are larger than `enrollment-adopted.json` may be, 256 MiB, about 192 rosters at their largest;
 - `hardware_key_unavailable`: this Mac has no Secure Enclave, or one that cannot make the key;
+- `node_key_not_pinned`: a node key file is in the directory before the bundle is taken up, with no id pinned. The enrollment did not make it, so it neither uses nor removes it: the key stays for the operator;
 - `key_storage_conflict`: a software key was asked for, and a Secure Enclave key file is in the directory;
 - `enrollment_state_malformed`: an enrollment file that does not parse, or a reply key file that is not one by its tag or length;
 - `invalid_answer`: an answer the API does not define;
+- `node_route_held`: the roster binds the node to a role holding `node.route`, which only the coordinator's own identity holds ([enrollment.md](enrollment.md#the-coordinator));
 - the response's refusal reasons ([enrollment.md](enrollment.md#adoption)), which also raise the alert `enrollment_response_refused` (`request_id`, `reason`).
 
 A file the worker cannot read or write, for its permissions, its owner or the file system, ends nothing: the worker stops, naming it, and keeps every file, so it resumes once started again. So does a Secure Enclave key it made but could not write, after which it may ask the Secure Enclave again. Once the node id is pinned the enrollment cannot end at all, so a damaged `enrollment-adopted.json` stops the worker too, and the file is kept for the operator.

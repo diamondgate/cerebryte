@@ -64,7 +64,8 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    #expect(after.filter { !before.contains($0) } == addedByEnrollment)
+    #expect(
+      after.filter { !before.contains($0) && !addedByCoordinatorIdentity.contains($0) } == addedByEnrollment)
 
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,

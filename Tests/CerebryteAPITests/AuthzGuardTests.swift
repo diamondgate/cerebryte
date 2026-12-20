@@ -127,6 +127,16 @@ struct AuthzGuardTests {
     #expect(heartbeat.authz?["also_requires"] as? [String] == ["node.jobs.run"])
   }
 
+  /// `node.route` carries ciphertext and authorizes nothing (docs/permissions.md): no operation is allowed because
+  /// of who routed it, so none names it.
+  @Test(.timeLimit(.minutes(1))) func noOperationRestsOnRouting() {
+    for op in operations {
+      #expect(op.authz?["permission"] as? String != "node.route", "\(op.id) rests on node.route")
+      let also = op.authz?["also_requires"] as? [String] ?? []
+      #expect(!also.contains("node.route"), "\(op.id) also requires node.route")
+    }
+  }
+
   /// The permissions verifiers evaluate are compiled in; the registry must name exactly those.
   @Test(.timeLimit(.minutes(1))) func theRegistryIsTheCompiledCatalogue() {
     #expect(registry == Self.reservedPermissions.union(Permission.catalogue.map(\.name)))

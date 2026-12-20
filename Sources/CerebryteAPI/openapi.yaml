@@ -60,7 +60,8 @@ info:
 # authority is the object's own signature rule (docs/spec/roster.md,
 # docs/spec/enrollment.md), not a grant, and `prekey-signers` for publishing a
 # node's own prekey, which any active node may do on its own signature
-# (docs/spec/sealed-box.md). All three are restricted by a guard test.
+# (docs/spec/sealed-box.md). All three are restricted by a guard test. No
+# operation names `node.route`, which carries ciphertext and authorizes nothing.
 x-cerebryte-permissions:
   - public
   - roster-signers
@@ -71,6 +72,7 @@ x-cerebryte-permissions:
   - node.jobs.run
   - node.heartbeat
   - node.results.report
+  - node.route
   - schedule.tuning.write
   - policy.read
   - roster.read

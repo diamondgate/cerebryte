@@ -1,10 +1,14 @@
 import ArgumentParser
 import CerebryteCoordinator
 import CerebryteCore
+import CerebryteDeviceEnrollment
+import CerebryteEnrollment
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteStorage
+import Foundation
 import Hummingbird
+import Logging
 
 @main
 struct CoordinatorCommand: AsyncParsableCommand {
@@ -12,7 +16,7 @@ struct CoordinatorCommand: AsyncParsableCommand {
     commandName: "cerebryte-coordinator",
     abstract: "Run the Cerebryte coordinator (queue and scheduling).",
     version: CerebryteVersion.current,
-    subcommands: [Serve.self, RestoreSnapshot.self],
+    subcommands: [Serve.self, Enroll.self, RestoreSnapshot.self],
     defaultSubcommand: Serve.self
   )
 }
@@ -21,8 +25,9 @@ struct CoordinatorCommand: AsyncParsableCommand {
 struct StateDirectoryOption: ParsableArguments {
   @Option(
     help: """
-      Directory holding the coordinator's database (coordinator.sqlite) and its snapshots. Must exist, be \
-      owned by this user with no group or other permissions, and have no symbolic links in its path.
+      Directory holding the coordinator's database (coordinator.sqlite) and its snapshots, its fleet trust \
+      (fleet-trust.json) and, once enrolled, its node key (node-hardware-key, or node-key). Must exist, be owned \
+      by this user with no group or other permissions, and have no symbolic links in its path.
       """)
   var stateDir: String
 
@@ -81,13 +86,128 @@ struct Serve: AsyncParsableCommand {
   func run() async throws {
     // fleet-trust.json in the state directory is required; the stored roster chain is re-verified from
     // version 1, and a chain that fails stops the start.
+    let logger = Logger(label: "cerebryte-coordinator")
+    let clock = SystemWallClock()
     let queue = try await CoordinatorServer.openQueue(
-      stateDirectory: state.stateDir, clock: SystemWallClock(), sleeper: ContinuousClock(),
-      alerts: CoordinatorServer.alertLogger(), enrollmentLogWindow: enrollmentAlertWindowSeconds,
-      nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds)
+      stateDirectory: state.stateDir, clock: clock, sleeper: ContinuousClock(),
+      alerts: CoordinatorServer.alertLogger(logger), logger: logger,
+      enrollmentLogWindow: enrollmentAlertWindowSeconds, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds
+    )
+    await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)
+    let enrollment = EnrollmentService(
+      enrollment: CoordinatorEnrollment.make(
+        stateDirectory: state.stateDir, queue: queue, wallClock: clock, logger: logger),
+      sleeper: ContinuousClock(), logger: logger)
     try await CoordinatorServer.makeApplication(
-      queue: queue, configuration: .init(host: host, port: port)
+      queue: queue, configuration: .init(host: host, port: port), logger: logger, services: [enrollment]
     ).runService()
+  }
+}
+
+struct Enroll: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    abstract: "Hand an enrollment bundle to the coordinator service and print the words to compare.",
+    discussion: """
+      `cerebryte-coordinator serve` on the same state directory, not yet enrolled, takes the bundle up, creates \
+      the coordinator's node key itself and sends the request to its own queue. Once the request is held, this \
+      prints 12 words: check that the authority shows the same first six, then type the last six there to \
+      approve. The coordinator logs enrollment_completed once it adopts the answer, or enrollment_failed \
+      (docs/spec/enrollment.md, "The coordinator"). The bundle holds a single-use token: pass - to read it from \
+      standard input, since a value on the command line is visible to other users' process listings.
+      """)
+
+  @OptionGroup var state: StateDirectoryOption
+
+  @Option(help: "The enrollment bundle, or - to read it from standard input.")
+  var bundle: String
+
+  @Option(name: .customLong("node-id"), help: "The coordinator's node id the bundle's token grants.")
+  var nodeID: String
+
+  @Flag(
+    help: """
+      Hold the node key in software rather than in this Mac's Secure Enclave. The roster records it, and \
+      approval stays below the ceiling.
+      """)
+  var softwareKey = false
+
+  @Flag(
+    help: """
+      Report that the words are compared at this device's own console. Without it the request reports a remote \
+      confirmation, and approval stays below the ceiling.
+      """)
+  var confirmedAtConsole = false
+
+  @Option(help: "How long to wait for the coordinator service to send the request.")
+  var waitSeconds: Int64 = 120
+
+  func validate() throws {
+    guard Token.isValid(nodeID) else { throw ValidationError("--node-id must be a roster name.") }
+    guard waitSeconds > 0 else { throw ValidationError("--wait-seconds must be positive.") }
+  }
+
+  /// What is handed to the service for `line`, refused when it is not a bundle.
+  func handoff(from line: String) throws -> EnrollmentHandoff {
+    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+    do {
+      _ = try EnrollmentBundle(parsing: trimmed)
+    } catch {
+      throw ValidationError("the bundle is refused: \(error.rawValue)")
+    }
+    return EnrollmentHandoff(
+      bundle: trimmed, nodeID: nodeID, keyStorage: softwareKey ? .software : .hardware,
+      confirmedAtConsole: confirmedAtConsole)
+  }
+
+  func run() async throws {
+    let line = bundle == "-" ? readLine(strippingNewline: true) ?? "" : bundle
+    let files = EnrollmentFiles(stateDirectory: state.stateDir)
+    // The trust file is the coordinator's before it enrolls; the service refuses the bundle once it is enrolled.
+    try files.handOff(try handoff(from: line), trustMeansEnrolled: false)
+    switch await files.awaitRequest(
+      within: .seconds(waitSeconds), polling: .milliseconds(250), clock: ContinuousClock())
+    {
+    case .sent(let requestID, let fingerprint):
+      print(
+        """
+        Request \(requestID.uuidString.lowercased()) is waiting for approval. Compare these words with the \
+        authority's:
+
+          \(fingerprint.groups.map { $0.joined(separator: " ") }.joined(separator: "   "))
+
+        If the first six match, type the last six at the authority to approve.
+        """)
+    case .ended: throw EnrollError.ended
+    case .notTakenUp: throw EnrollError.notTakenUp
+    case .notSent: throw EnrollError.notSent
+    }
+  }
+}
+
+enum EnrollError: Error, CustomStringConvertible {
+  case ended
+  case notTakenUp
+  case notSent
+
+  var description: String {
+    switch self {
+    case .ended:
+      """
+      the coordinator ended the enrollment: see enrollment_failed in its log (already_enrolled if it is enrolled; \
+      node_key_not_pinned if its state directory holds a node key no pinned id has, which it keeps: see \
+      docs/operations.md, "The coordinator's identity")
+      """
+    case .notTakenUp:
+      """
+      no coordinator took the bundle up: start `cerebryte-coordinator serve` on this state directory; it takes \
+      the bundle up while it serves
+      """
+    case .notSent:
+      """
+      the coordinator made the request, but its queue has not taken it yet: see the coordinator's log; it keeps \
+      trying until the token closes
+      """
+    }
   }
 }
 

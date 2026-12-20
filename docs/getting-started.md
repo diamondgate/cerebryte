@@ -2,7 +2,7 @@
 
 How to get from nothing to a built and tested checkout of the engine. For standing up a fleet, continue with [Deployment](deployment.md).
 
-Status: the engine is at its first milestone (M0). What exists today builds, tests and runs a coordinator with its job queue and API, which stores the rosters published to it and delivers them to nodes, and a worker agent that claims, verifies and runs the built-in diagnostic task. Enrollment does not exist yet, so the only fleet you can set up is an insecure development fleet. This page grows with each milestone.
+Status: the engine is at its first milestone (M0). What exists today builds, tests and runs a coordinator with its job queue and API, which stores the rosters published to it and delivers them to nodes, and a worker agent that claims, verifies and runs the built-in diagnostic task. Workers and the coordinator join a fleet by enrollment, approved for now only by the development tooling's authority, so the only fleet you can set up is an insecure development fleet. This page grows with each milestone.
 
 ## Prerequisites
 
@@ -60,7 +60,7 @@ mkdir -m 700 "$HOME/cerebryte-state"
 swift run cerebryte-dev fleet init --dir "$HOME/cerebryte-dev-fleet" --coordinator-state-dir "$HOME/cerebryte-state"
 ```
 
-This writes, in `$HOME/cerebryte-dev-fleet`, the development key (mode 0600), roster version 1 as an editable document (`roster-1.json`) and signed (`roster-1.cbo`), and a checkpoint for it (`checkpoint-1.cbo`, valid 10 minutes), and writes `fleet-trust.json` into the state directory. Roster 1 holds the built-in `worker` and `operator-submit` roles and a development submitter, `operator-1`, which may submit and cancel only `cerebryte.diagnostic` jobs; its key is created beside the development key (`operator-1-key`, mode 0600). If any of them exists already, or either directory exists but is open to anyone else, it writes nothing; if a later step fails, it removes what it wrote, so it can simply be run again. Then start the coordinator and publish the roster and its checkpoint:
+This writes, in `$HOME/cerebryte-dev-fleet`, the development key (mode 0600), roster version 1 as an editable document (`roster-1.json`) and signed (`roster-1.cbo`), and a checkpoint for it (`checkpoint-1.cbo`, valid 10 minutes), and writes `fleet-trust.json` into the state directory. Roster 1 holds the built-in `worker`, `coordinator` and `operator-submit` roles and a development submitter, `operator-1`, which may submit and cancel only `cerebryte.diagnostic` jobs; its key is created beside the development key (`operator-1-key`, mode 0600). If any of them exists already, or either directory exists but is open to anyone else, it writes nothing; if a later step fails, it removes what it wrote, so it can simply be run again. Then start the coordinator and publish the roster and its checkpoint:
 
 ```sh
 swift run cerebryte-coordinator --state-dir "$HOME/cerebryte-state"   # listens on 127.0.0.1:23732 (CEREB on a phone keypad)
@@ -151,6 +151,17 @@ curl -X POST -H 'Content-Type: application/vnd.cerebryte.signed-object' \
 
 The coordinator relays the cancel with the worker's next heartbeat reply; the worker checks it was signed by the job's submitter, stops the task and reports it `cancelled`. Reading a job back (`GET /jobs/<job id>`) needs an encrypted session, which does not exist yet, so follow a job in the worker's log and in the coordinator's answers to the requests above.
 
+## Enroll the coordinator
+
+The coordinator enrolls too, as a node of its own bound to the built-in `coordinator` role, under an id that is not a worker's ([enrollment.md](spec/enrollment.md#the-coordinator)). Nothing needs its identity yet: encrypted sessions, not built yet, will. Until it is enrolled it logs `awaiting_enrollment` at start and serves as above. With it running and the authority's prekey published (above), issue a token for it and hand the bundle to the coordinator, on its own state directory:
+
+```sh
+swift run cerebryte-dev enrollment token --dir "$F" --id coordinator-1 --role coordinator --send \
+  | swift run cerebryte-coordinator enroll --state-dir "$HOME/cerebryte-state" --bundle - --node-id coordinator-1
+```
+
+The coordinator service makes its node key, in the Secure Enclave unless `enroll` is given `--software-key`, and sends the request to its own queue; `enroll` then prints the 12 words. Compare and approve them with `enrollment pending` and `enrollment approve`, as for the worker. The coordinator logs `enrollment_completed` and pins its id in its database, and at every start after that it logs `coordinator_identity` with the id. It holds that identity for good: a bundle handed to it later is refused (`already_enrolled`). The `coordinator` role holds no `node.jobs.run`, so the coordinator is never sent a job.
+
 ## Repository layout
 
 | Path | Contents |
@@ -165,6 +176,7 @@ The coordinator relays the cancel with the worker's next heartbeat reply; the wo
 | `Sources/CerebryteCoordinator` | Coordinator API handlers and server. Linux-portable. |
 | `Sources/cerebryte-coordinator` | Coordinator executable. macOS only. |
 | `Sources/CerebryteTestSupport` | Throwaway test fleets, clocks and fixtures, for tests only. |
+| `Sources/CerebryteDeviceEnrollment` | The device's side of enrollment, shared by the worker and the coordinator: the steps from bundle to adoption, and the node key. macOS only. |
 | `Sources/CerebryteWorker`, `Sources/cerebryte-worker` | Worker agent library and executable. macOS only. |
 | `Sources/cerebryte` | The `cerebryte` CLI. macOS only. |
 | `Sources/cerebryte-dev` | Insecure development tooling: create a development fleet, issue enrollment tokens and approve enrollments as its authority, set identities' status, sign rosters and checkpoints with its development key, read the prekey directory, and sign sealed diagnostic jobs and cancels as a development submitter, sending them to a loopback coordinator on request. macOS only; never a release product. |
