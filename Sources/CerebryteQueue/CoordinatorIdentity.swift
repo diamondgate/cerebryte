@@ -14,33 +14,71 @@ public struct CoordinatorIdentity: Equatable, Sendable {
   public let pinnedAt: Int64
 }
 
+/// How the queue's current roster lists the coordinator's identity: as `current`, or by why it does not.
+public enum CoordinatorStanding: String, Equatable, Sendable {
+  /// Listed, active and unexpired, under the key.
+  case current
+  /// No roster is held yet.
+  case rosterUnavailable = "roster_unavailable"
+  case notListed = "identity_not_listed"
+  /// Suspended, revoked or expired.
+  case notActive = "identity_not_active"
+  /// Listed under another key.
+  case keyMismatch = "identity_key_mismatch"
+}
+
+/// What pinning the coordinator's identity came to.
+public enum CoordinatorPinning: Equatable, Sendable {
+  case pinned(CoordinatorIdentity)
+  /// Nothing was pinned: the current roster does not list the identity as current.
+  case notCurrent(CoordinatorStanding)
+}
+
 extension JobQueue {
   /// The identity the coordinator enrolled as; nil until its enrollment pinned one.
   public func coordinatorIdentity() throws(QueueRejection) -> CoordinatorIdentity? {
     try read { try $0.coordinatorIdentity() }
   }
 
-  /// Pins the identity the coordinator's enrollment adopted. The same identity again is answered as pinned, so a step
-  /// a restart repeats finds it done; any other is refused `conflicting_resubmission`.
+  /// How the current roster lists `identity`.
+  public func coordinatorStanding(of identity: CoordinatorIdentity) -> CoordinatorStanding {
+    standing(of: identity.nodeID, publicKey: identity.publicKey)
+  }
+
+  /// Pins the identity the coordinator's enrollment adopted, only while the current roster lists it as current: one
+  /// suspended or revoked since the adoption is not pinned. The check and the pin are one turn of the queue, which no
+  /// roster adopted can come between. The same identity again is answered as pinned, so a step a restart repeats
+  /// finds it done; any other is refused `conflicting_resubmission`.
   public func pinCoordinatorIdentity(
     nodeID: String, publicKey: CompositePublicKey, requestID: UUID
-  ) throws(QueueRejection) -> CoordinatorIdentity {
+  ) throws(QueueRejection) -> CoordinatorPinning {
     let pinning = CoordinatorIdentity(
       nodeID: nodeID, publicKey: publicKey.rawRepresentation, requestID: requestID, pinnedAt: now)
+    let standing = standing(of: nodeID, publicKey: pinning.publicKey)
     return try write { connection in
       if let held = try connection.coordinatorIdentity() {
         guard held.nodeID == nodeID, held.publicKey == pinning.publicKey, held.requestID == requestID else {
           throw QueueRejection.conflictingResubmission
         }
-        return held
+        return .pinned(held)
       }
+      guard standing == .current else { return .notCurrent(standing) }
       try connection.run(
         """
         INSERT INTO coordinator_identity (slot, node_id, public_key, request_id, pinned_at)
         VALUES (1, ?1, ?2, ?3, ?4)
         """, .text(nodeID), .blob(pinning.publicKey), .blob(requestID.bytes), .integer(pinning.pinnedAt))
-      return pinning
+      return .pinned(pinning)
     }
+  }
+
+  private func standing(of nodeID: String, publicKey: Data) -> CoordinatorStanding {
+    guard let roster = gate.roster.current?.roster else { return .rosterUnavailable }
+    guard let entry = roster.entry(for: .rosterKey(nodeID)) else { return .notListed }
+    // An identity's expiry is the last second it is valid.
+    guard entry.isActive, entry.expiresAt.map({ now <= $0 }) ?? true else { return .notActive }
+    guard entry.identityKey?.rawRepresentation == publicKey else { return .keyMismatch }
+    return .current
   }
 }
 

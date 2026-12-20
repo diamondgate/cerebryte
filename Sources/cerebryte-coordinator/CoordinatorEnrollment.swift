@@ -46,7 +46,8 @@ struct InProcessEnrollmentTransport: EnrollmentTransport {
 
 /// Where the coordinator pins the id it enrolled as: its queue database. It checks the chain adopted again, as a
 /// worker does before it stores it, and pins only the key the roster lists for the id, and only an identity that may
-/// route and may run no job.
+/// route and may run no job. The queue pins it only while its own current roster lists it as current, so an identity
+/// revoked since the adoption is never pinned.
 struct CoordinatorPin: EnrollmentPin {
   let queue: JobQueue
   let wallClock: any WallClock
@@ -85,12 +86,14 @@ struct CoordinatorPin: EnrollmentPin {
     guard grants.holds(.nodeJobsRun, by: adopted.nodeID, evidence: .none, at: now) != .allowed else {
       throw .refused(reason: "node_jobs_run_held")
     }
+    let pinning: CoordinatorPinning
     do {
-      _ = try await queue.pinCoordinatorIdentity(
+      pinning = try await queue.pinCoordinatorIdentity(
         nodeID: adopted.nodeID, publicKey: key.publicKey, requestID: adopted.requestID)
     } catch {
       throw .local(.adoption(error.reason))
     }
+    if case .notCurrent(let standing) = pinning { throw .refused(reason: standing.rawValue) }
     logger.info(
       "enrollment_completed",
       metadata: [
@@ -129,13 +132,21 @@ struct EnrollmentService<Sleeper: Clock<Duration>>: Service {
 }
 
 /// Reports at start who the coordinator is, once enrolled: `coordinator_identity` when the key in its state directory
-/// is the one pinned, `coordinator_key_unusable` otherwise. It serves either way.
+/// is the one pinned and the current roster lists it as current, `coordinator_key_unusable` when the key is not the
+/// one pinned, and `coordinator_identity_not_current` when the roster no longer lists it so. It serves either way.
 enum CoordinatorIdentityCheck {
   static func log(stateDirectory: String, queue: JobQueue, logger: Logger) async {
     guard let pinned = await pinnedIdentity(queue, logger: logger) else { return }
     if let reason = unusable(pinned, in: stateDirectory) {
       logger.error(
         "coordinator_key_unusable", metadata: ["node_id": "\(pinned.nodeID)", "reason": "\(reason)"])
+      return
+    }
+    let standing = await queue.coordinatorStanding(of: pinned)
+    guard standing == .current else {
+      logger.warning(
+        "coordinator_identity_not_current",
+        metadata: ["node_id": "\(pinned.nodeID)", "reason": "\(standing.rawValue)"])
       return
     }
     let hardware = FileManager.default.fileExists(atPath: HardwareNodeKey.path(in: stateDirectory))

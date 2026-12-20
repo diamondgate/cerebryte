@@ -77,11 +77,23 @@ private struct CoordinatorEnrolling {
 
   /// The operator approves the request with the words the coordinator shows; the authority publishes the roster that
   /// adds it, then stores the response, both at the queue.
-  func approve(on queue: JobQueue) async throws {
+  @discardableResult
+  func approve(on queue: JobQueue) async throws -> EnrollmentApproval {
     let pending = try pending()
     let approval = try scene.approve(pending, grant: grant)
     _ = try await queue.publishRoster(approval.roster.encoded)
     _ = try await queue.storeEnrollmentResponse(approval.response, requestID: pending.requestID)
+    return approval
+  }
+
+  /// Publishes the roster after `roster`, with the coordinator's identity suspended.
+  func suspend(after roster: VerifiedRoster, on queue: JobQueue) async throws {
+    let next = try fleet.successor(of: roster) { document in
+      for index in document.identities.indices where document.identities[index].id == grant.id {
+        document.identities[index].status = .suspended
+      }
+    }
+    _ = try await queue.publishRoster(next.encoded)
   }
 
   /// Steps `enrollment` until it waits or ends, at most `limit` steps.
@@ -279,6 +291,21 @@ private func adopt(_ enrolling: CoordinatorEnrolling, _ enrollment: inout Device
   #expect(try await queue.coordinatorIdentity() == nil)
 }
 
+/// An identity suspended after the enrollment adopted it, before the pin, is not pinned: the enrollment ends.
+@Test(.timeLimit(.minutes(1))) func anIdentitySuspendedBeforeThePinIsNotPinned() async throws {
+  let enrolling = try await CoordinatorEnrolling()
+  try enrolling.handOff()
+  let queue = try await enrolling.openQueue()
+  var enrollment = enrolling.enrollment(queue)
+  try await enrolling.settle(&enrollment)
+  let approval = try await enrolling.approve(on: queue)
+  try await adopt(enrolling, &enrollment)
+  try await enrolling.suspend(after: approval.roster, on: queue)
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  try await expectNothingKept(
+    enrolling, on: queue, reason: "identity_not_active", trust: try enrolling.trustFile)
+}
+
 /// What each refusal leaves: nothing of the enrollment, the node key included, the trust file as it was, no id
 /// pinned, and the coordinator waiting again.
 private func expectNothingKept(
@@ -397,18 +424,30 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
 @Test(.timeLimit(.minutes(1))) func theStartLogsTheIdentityTheCoordinatorEnrolledAs() async throws {
   let enrolling = try await CoordinatorEnrolling()
   let queue = try await enrolling.openQueue()
+  let check = CapturedLog()
   await CoordinatorIdentityCheck.log(
-    stateDirectory: enrolling.directory.path, queue: queue, logger: enrolling.log.logger)
-  #expect(enrolling.log.all.isEmpty)
+    stateDirectory: enrolling.directory.path, queue: queue, logger: check.logger)
+  #expect(check.all.isEmpty)
 
-  let key = try NodeKeyFile.create(at: NodeKeyFile.path(in: enrolling.directory.path))
-  _ = try await queue.pinCoordinatorIdentity(
-    nodeID: "coordinator-1", publicKey: key.publicKey, requestID: UUID())
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment(queue)
+  try await enrolling.settle(&enrollment)
+  let approval = try await enrolling.approve(on: queue)
+  #expect(try await enrolling.settle(&enrollment) == .enrolled)
   await CoordinatorIdentityCheck.log(
-    stateDirectory: enrolling.directory.path, queue: queue, logger: enrolling.log.logger)
-  let logged = try #require(enrolling.log.entries("coordinator_identity").first)
+    stateDirectory: enrolling.directory.path, queue: queue, logger: check.logger)
+  let logged = try #require(check.entries("coordinator_identity").first)
   #expect(logged.level == .info)
   #expect(logged.metadata == ["node_id": "coordinator-1", "key_storage": "software"])
+
+  // Suspended since: reported as not current, a warning, and the coordinator serves on.
+  try await enrolling.suspend(after: approval.roster, on: queue)
+  await CoordinatorIdentityCheck.log(
+    stateDirectory: enrolling.directory.path, queue: queue, logger: check.logger)
+  let warned = try #require(check.entries("coordinator_identity_not_current").first)
+  #expect(warned.level == .warning)
+  #expect(warned.metadata == ["node_id": "coordinator-1", "reason": "identity_not_active"])
+  #expect(check.entries("coordinator_identity").count == 1)
 }
 
 /// A key file that is not the key pinned, or none, is reported; the coordinator still serves.
@@ -416,7 +455,7 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
   let enrolling = try await CoordinatorEnrolling()
   let queue = try await enrolling.openQueue()
   _ = try await queue.pinCoordinatorIdentity(
-    nodeID: "coordinator-1", publicKey: try SoftwareCompositeSigningKey().publicKey, requestID: UUID())
+    nodeID: Fleet.mac, publicKey: enrolling.fleet.key(Fleet.mac).publicKey, requestID: UUID())
   await CoordinatorIdentityCheck.log(
     stateDirectory: enrolling.directory.path, queue: queue, logger: enrolling.log.logger)
   _ = try NodeKeyFile.create(at: NodeKeyFile.path(in: enrolling.directory.path))
@@ -425,7 +464,7 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
   let reported = enrolling.log.entries("coordinator_key_unusable")
   #expect(reported.map(\.level) == [.error, .error])
   #expect(reported.map { $0.metadata["reason"] } == ["key_missing", "key_not_pinned"])
-  #expect(reported.allSatisfy { $0.metadata["node_id"] == "coordinator-1" })
+  #expect(reported.allSatisfy { $0.metadata["node_id"] == "\(Fleet.mac)" })
   #expect(enrolling.log.entries("coordinator_identity").isEmpty)
 }
 

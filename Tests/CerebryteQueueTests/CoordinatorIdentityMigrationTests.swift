@@ -73,8 +73,10 @@ private let requestID = UUID(
     #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
     #expect(try await queue.enrollmentAuthority() != nil)
     #expect(try await queue.coordinatorIdentity() == nil)
-    _ = try await queue.pinCoordinatorIdentity(
-      nodeID: "coordinator-1", publicKey: try SoftwareCompositeSigningKey().publicKey, requestID: requestID)
+    #expect(
+      isPinned(
+        try await queue.pinCoordinatorIdentity(
+          nodeID: Fleet.mac, publicKey: fleet.key(Fleet.mac).publicKey, requestID: requestID)))
     try await queue.sweep()
   }
   let reopened = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 20)
@@ -127,8 +129,10 @@ private let requestID = UUID(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
       sleeper: ManualSleepClock())
     _ = try await queue.loadRoster()
-    _ = try await queue.pinCoordinatorIdentity(
-      nodeID: "coordinator-1", publicKey: try SoftwareCompositeSigningKey().publicKey, requestID: requestID)
+    #expect(
+      isPinned(
+        try await queue.pinCoordinatorIdentity(
+          nodeID: Fleet.mac, publicKey: fleet.key(Fleet.mac).publicKey, requestID: requestID)))
   }
   #expect(throws: (any Error).self) {
     try StateDatabase.open(sixthRelease, in: directory.path, at: Fleet.start + 20)
@@ -143,4 +147,9 @@ private let requestID = UUID(
     sleeper: ManualSleepClock())
   #expect(try await queue.loadRoster().held?.head.rosterVersion == 1)
   #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
+}
+
+private func isPinned(_ pinning: CoordinatorPinning) -> Bool {
+  guard case .pinned = pinning else { return false }
+  return true
 }
