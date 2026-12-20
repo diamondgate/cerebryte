@@ -257,7 +257,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   let session = try openSession(sessions, scene)
   try scene.adopt { document in
     for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
-      document.identities[index].labels.append("studio")
+      document.identities[index].labels.append("gpu")
     }
   }
   #expect(try exchange(sessions, session) == .closed)
