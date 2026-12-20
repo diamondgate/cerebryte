@@ -113,7 +113,7 @@ struct Invocation {
   ) throws(Failure) -> Invocation {
     let directory = try StateDirectory.path(option: options.stateDirectory, in: environment)
     let address = try address(options)
-    let database = try openDatabase(in: directory, at: wholeSeconds(environment.wallClock.now()))
+    let database = try openEnrolledDatabase(in: directory, at: wholeSeconds(environment.wallClock.now()))
     let identity = try loadIdentity(directory: directory, database: database)
     let roster = try loadRoster(
       directory: directory, database: database, identity: identity, environment: environment, logger: logger)
@@ -143,8 +143,32 @@ struct Invocation {
       try OwnerOnlyPath.checkDirectory(directory)
       return try StateDatabase.open(ClientDatabase.kind, in: directory, at: now)
     } catch {
-      throw .local("state_directory_unusable: \(directory): \(error)")
+      throw unusable(directory, error)
     }
+  }
+
+  /// The client's database, which only `enroll` creates: a directory without one holds no enrolled identity and
+  /// is left as it was, so a mistyped `--state-directory` gains no database.
+  private static func openEnrolledDatabase(in directory: String, at now: Int64) throws(Failure) -> Database {
+    do {
+      try OwnerOnlyPath.checkDirectory(directory)
+    } catch {
+      throw unusable(directory, error)
+    }
+    var info = stat()
+    guard lstat("\(directory)/\(ClientDatabase.kind.name).sqlite", &info) == 0 else {
+      guard errno == ENOENT else { throw .local("state_directory_unusable: \(directory): errno \(errno)") }
+      throw notEnrolled(directory)
+    }
+    return try openDatabase(in: directory, at: now)
+  }
+
+  private static func unusable(_ directory: String, _ error: any Error) -> Failure {
+    .local("state_directory_unusable: \(directory): \(error)")
+  }
+
+  private static func notEnrolled(_ directory: String) -> Failure {
+    .local("not_enrolled: \(directory) holds no enrolled identity; run `cerebryte enroll`")
   }
 
   /// The pinned identity, with its key. One return per branch: no `let` assigned in a `do` with a pattern `catch`,
@@ -153,7 +177,7 @@ struct Invocation {
     do {
       return try ClientIdentity.load(stateDirectory: directory, database: database)
     } catch .notEnrolled {
-      throw .local("not_enrolled: \(directory) holds no enrolled identity; run `cerebryte enroll`")
+      throw notEnrolled(directory)
     } catch {
       throw .local("identity_unusable: \(error)")
     }

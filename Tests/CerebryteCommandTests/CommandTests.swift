@@ -412,6 +412,7 @@ func aStateDirectoryThatIsNotOwnerOnlyOrNotEnrolledIsRefused() async throws {
   let notEnrolled = await scene.run(["jobs", "--state-directory", empty.path], at: "http://127.0.0.1:1")
   #expect(notEnrolled.status == 4)
   #expect(notEnrolled.error.hasPrefix("cerebryte: not_enrolled: \(empty.path) holds no enrolled identity"))
+  #expect(try FileManager.default.contentsOfDirectory(atPath: empty.path).isEmpty)
   #expect(chmod(scene.state.path, 0o750) == 0)
   let open = await scene.run(["jobs"], at: "http://127.0.0.1:1")
   #expect(open.status == 4)
