@@ -224,11 +224,6 @@ struct HandshakeVerifier: Sendable {
       throw .object(error)
     }
   }
-
-  func identity(_ reference: SignerReference) -> RosterIdentity? {
-    guard case .rosterKey(let id) = reference else { return nil }
-    return roster.document.identities.first { $0.id == id }
-  }
 }
 
 extension SessionIdentity {
