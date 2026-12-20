@@ -27,6 +27,27 @@ public enum CoordinatorStanding: String, Equatable, Sendable {
   case keyMismatch = "identity_key_mismatch"
 }
 
+extension CoordinatorStanding {
+  /// How `roster` lists the identity `nodeID` under `publicKey` (RFC 10073 encoding) at `now`, in Unix seconds: the
+  /// roster alone decides, so whoever holds it needs no turn of the queue.
+  public init(of nodeID: String, publicKey: Data, in roster: VerifiedRoster?, at now: Int64) {
+    guard let roster else {
+      self = .rosterUnavailable
+      return
+    }
+    guard let entry = roster.entry(for: .rosterKey(nodeID)) else {
+      self = .notListed
+      return
+    }
+    // An identity's expiry is the last second it is valid.
+    guard entry.isActive, entry.expiresAt.map({ now <= $0 }) ?? true else {
+      self = .notActive
+      return
+    }
+    self = entry.identityKey?.rawRepresentation == publicKey ? .current : .keyMismatch
+  }
+}
+
 /// What pinning the coordinator's identity came to.
 public enum CoordinatorPinning: Equatable, Sendable {
   case pinned(CoordinatorIdentity)
@@ -84,12 +105,7 @@ extension JobQueue {
   }
 
   private func standing(of nodeID: String, publicKey: Data) -> CoordinatorStanding {
-    guard let roster = gate.roster.current?.roster else { return .rosterUnavailable }
-    guard let entry = roster.entry(for: .rosterKey(nodeID)) else { return .notListed }
-    // An identity's expiry is the last second it is valid.
-    guard entry.isActive, entry.expiresAt.map({ now <= $0 }) ?? true else { return .notActive }
-    guard entry.identityKey?.rawRepresentation == publicKey else { return .keyMismatch }
-    return .current
+    CoordinatorStanding(of: nodeID, publicKey: publicKey, in: gate.roster.current?.roster, at: now)
   }
 }
 

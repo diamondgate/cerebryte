@@ -85,7 +85,8 @@ public enum CoordinatorServer {
       settings: sessionSettings, clock: clock, roster: { queue.heldRoster }, replayStore: queue.replayStore,
       logger: logger)
     let sessions = SessionService(
-      store: store, responder: ResponderIdentity(queue: queue, loadKey: responderKey), handlers: handlers,
+      store: store, responder: ResponderIdentity(queue: queue, loadKey: responderKey, clock: clock),
+      handlers: handlers,
       logger: logger)
     let router = Router()
     router.add(middleware: WithdrawOnDisconnectMiddleware(path: claimPath))

@@ -7,6 +7,7 @@ import Hummingbird
 import HummingbirdTesting
 import Logging
 import OpenAPIRuntime
+import Synchronization
 import Testing
 
 @testable import CerebryteCoordinator
@@ -418,7 +419,8 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
     store: SessionStore(
       settings: SessionSettings(), clock: scene.fleet.clock, roster: { queue.heldRoster },
       replayStore: queue.replayStore, logger: Logger(label: "test")),
-    responder: ResponderIdentity(queue: queue, loadKey: { _ in key }), handlers: RecordedHandlers(),
+    responder: ResponderIdentity(queue: queue, loadKey: { _ in key }, clock: scene.fleet.clock),
+    handlers: RecordedHandlers(),
     logger: Logger(label: "test"))
   let api = CoordinatorAPI(queue: queue, sessions: sessions, logger: Logger(label: "test"))
   let output = try await api.exchangeSessionFrame(
@@ -430,4 +432,41 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
   }
   #expect(status == 401)
   #expect(body.reason == "session_unknown")
+}
+
+/// Before the coordinator is enrolled, the pin is looked for at most once a second, so asking for sessions costs a
+/// caller who is not enrolled nothing of the store's; once found, it is kept.
+@Test(.timeLimit(.minutes(1))) func thePinIsLookedForAtMostOnceASecondUntilFound() async throws {
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)
+  _ = try await coordinator.queue.publishRoster(try SessionScene.routing(fleet).encoded)
+  let key = fleet.key(SessionScene.coordinatorID)
+  let responder = ResponderIdentity(queue: coordinator.queue, loadKey: { _ in key }, clock: fleet.clock)
+  await #expect(throws: SessionUnavailable(reason: "not_enrolled")) { try await responder.current() }
+  _ = try await coordinator.queue.pinCoordinatorIdentity(
+    nodeID: SessionScene.coordinatorID, publicKey: key.publicKey, requestID: UUID())
+  await #expect(throws: SessionUnavailable(reason: "not_enrolled")) { try await responder.current() }
+  fleet.clock.advance(by: 1)
+  #expect(try await responder.current().id == SessionScene.coordinatorID)
+}
+
+/// A key that cannot sign as the pinned identity is loaded once, not at every request: it stays unusable until the
+/// coordinator restarts.
+@Test(.timeLimit(.minutes(1))) func anUnusableKeyIsLoadedOnce() async throws {
+  let scene = try await ServedScene()
+  let loads = Mutex(0)
+  let wrong = scene.fleet.key(Fleet.mac)
+  let responder = ResponderIdentity(
+    queue: scene.coordinator.queue,
+    loadKey: { _ in
+      loads.withLock { $0 += 1 }
+      return wrong
+    }, clock: scene.fleet.clock)
+  for _ in 0..<3 {
+    await #expect(throws: SessionUnavailable(reason: "key_unusable")) { try await responder.current() }
+  }
+  scene.fleet.clock.advance(by: 60)
+  await #expect(throws: SessionUnavailable(reason: "key_unusable")) { try await responder.current() }
+  #expect(loads.withLock { $0 } == 1)
 }

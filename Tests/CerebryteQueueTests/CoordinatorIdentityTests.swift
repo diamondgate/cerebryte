@@ -29,6 +29,25 @@ private let listed = Fleet.mac
   #expect(await harness.queue.coordinatorStanding(of: expected) == .current)
 }
 
+/// How a roster lists an identity is worked out from the roster alone, as the queue does, so a caller holding the
+/// roster needs no turn of the queue.
+@Test(.timeLimit(.minutes(1))) func aStandingIsReadFromTheRosterAlone() throws {
+  let harness = try Harness()
+  let key = harness.fleet.key(listed).publicKey.rawRepresentation
+  let roster = harness.fleet.roster
+  let now = harness.clock.unixSeconds
+  #expect(CoordinatorStanding(of: listed, publicKey: key, in: roster, at: now) == .current)
+  #expect(CoordinatorStanding(of: listed, publicKey: key, in: nil, at: now) == .rosterUnavailable)
+  #expect(CoordinatorStanding(of: "unlisted", publicKey: key, in: roster, at: now) == .notListed)
+  #expect(CoordinatorStanding(of: listed, publicKey: Data([1]), in: roster, at: now) == .keyMismatch)
+  let suspended = try harness.fleet.successor(of: roster) { document in
+    for index in document.identities.indices where document.identities[index].id == listed {
+      document.identities[index].status = .suspended
+    }
+  }
+  #expect(CoordinatorStanding(of: listed, publicKey: key, in: suspended, at: now) == .notActive)
+}
+
 /// The queue pins only an identity its current roster lists, active and unexpired, under the key pinned: one
 /// revoked, suspended or expired since the enrollment adopted it, or never listed, is not pinned.
 @Test(.timeLimit(.minutes(1))) func onlyAnIdentityTheRosterListsAsCurrentIsPinned() async throws {
