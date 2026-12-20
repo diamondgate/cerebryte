@@ -1,6 +1,6 @@
 # Protocol
 
-Status: designed. Implemented in `CerebryteProtocol`: the composite signature primitive (checked against the RFC 10073 test vectors), signed objects with freshness and replay checks, roster verification and catch-up, and roster checkpoints, by which nodes measure how current their roster is. The byte layout, verification order and rejection reasons are specified in [spec/signed-object.md](spec/signed-object.md), with JSON test vectors (including negative cases) in [`spec/vectors/`](../spec/vectors/); the roster body is specified in [spec/roster.md](spec/roster.md). The job objects are specified in [spec/job-spec.md](spec/job-spec.md). Sealed boxes and prekeys are specified in [spec/sealed-box.md](spec/sealed-box.md): every job payload is sealed by its submitter to the nodes that may run it, and opened only by them. Enrollment is implemented in `CerebryteEnrollment`, specified in [spec/enrollment.md](spec/enrollment.md): the coordinator routes it, and worker nodes enroll, approved for now by the development tooling's authority; the console's approval is not built yet. Sessions are not yet implemented.
+Status: designed. Implemented in `CerebryteProtocol`: the composite signature primitive (checked against the RFC 10073 test vectors), signed objects with freshness and replay checks, roster verification and catch-up, and roster checkpoints, by which nodes measure how current their roster is. The byte layout, verification order and rejection reasons are specified in [spec/signed-object.md](spec/signed-object.md), with JSON test vectors (including negative cases) in [`spec/vectors/`](../spec/vectors/); the roster body is specified in [spec/roster.md](spec/roster.md). The job objects are specified in [spec/job-spec.md](spec/job-spec.md). Sealed boxes and prekeys are specified in [spec/sealed-box.md](spec/sealed-box.md): every job payload is sealed by its submitter to the nodes that may run it, and opened only by them. Enrollment is implemented in `CerebryteEnrollment`, specified in [spec/enrollment.md](spec/enrollment.md): the coordinator routes it, and worker nodes enroll, approved for now by the development tooling's authority; the console's approval is not built yet. The session library is implemented in `CerebryteSession`, specified in [spec/session.md](spec/session.md): the signed handshake, the two contexts and the frames; nothing uses it yet.
 
 ## Encryption termination
 
@@ -18,7 +18,7 @@ No bespoke crypto. Every cryptographic primitive comes from CryptoKit on Apple p
 |---|---|
 | Signed object | Composite ML-DSA-65 + ECDSA P-256 as in RFC 10073. Both must verify. |
 | Sealed box | HPKE (RFC 9180) with the X-Wing hybrid KEM (ML-KEM-768 + X25519), to each recipient's signed prekey. See [spec/sealed-box.md](spec/sealed-box.md). |
-| Session | Two HPKE contexts set up by a signed three-message handshake. |
+| Session | Two HPKE contexts set up by a signed three-message handshake. See [spec/session.md](spec/session.md). |
 
 Framing is first-party, laid out COSE-shaped so a post-quantum COSE profile can be adopted later as a new protocol version. See [spec/signed-object.md](spec/signed-object.md).
 

@@ -161,6 +161,7 @@ The coordinator relays the cancel with the worker's next heartbeat reply; the wo
 | `Sources/CSQLite` | Module map for the system SQLite library. |
 | `Sources/CerebryteStorage` | SQLite wrapper, migrations, snapshots, the persistent replay store, the roster chain and the fleet trust file. Linux-portable. |
 | `Sources/CerebryteJobs` | The job objects and their rules, shared by the coordinator and the worker. Linux-portable. |
+| `Sources/CerebryteSession` | Encrypted sessions: the signed handshake, the two HPKE contexts and the frames. Linux-portable. |
 | `Sources/CerebryteQueue` | The job queue: state machine, placement, fencing. Linux-portable. |
 | `Sources/CerebryteCoordinator` | Coordinator API handlers and server. Linux-portable. |
 | `Sources/cerebryte-coordinator` | Coordinator executable. macOS only. |
