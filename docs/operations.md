@@ -255,9 +255,42 @@ Core alerts decided so far:
 - a node that nothing can be sealed to, a job that no recipient can run, and a payload that fails to open ([Sealing](#sealing)),
 - a frame refused in an open session, a run of refused handshakes, the session limit reached, and a hello below the suite floor ([Sessions](#sessions)).
 
+### Coordinator metrics
+
+The coordinator keeps its metrics in one registry, made at start and shared by the queue, the sessions and the alert sink ([metrics](spec/metrics.md)). A counter of a change in the database counts once the change is committed, so a change rolled back counts nothing. Gauges that need the database are set by each sweep, so reading the metrics runs no query and is as old as the last sweep. The coordinator's families:
+
+| Family | Labels | Counts or reads |
+|---|---|---|
+| `queue_transitions_total` | `to`, `reason` | every job state change, and every attempt fenced as superseded, by the reasons of the decision log |
+| `queue_rejections_total` | `operation`, `reason` | every request the queue refused, counted where the API answers it, once per request |
+| `queue_roster_changed_total` | `object_type` | requests refused as `roster_changed` |
+| `queue_jobs` | `state` | jobs in each open state, at the last sweep |
+| `queue_oldest_wait_seconds` | `band` | the oldest queued job's wait in each band, from the later of its submission and its not-before time |
+| `queue_jobs_without_recipient` | none | queued jobs no recipient could be offered |
+| `nodes` | `liveness` | nodes the roster lists as nodes and that have sent a heartbeat, by liveness |
+| `node_heartbeat_age_seconds`, `node_capacity_memory_bytes`, `node_capacity_cpu_millis` | `node` | each node's last heartbeat and reported capacity; a node the roster no longer lists leaves the metrics with its series |
+| `node_offers_lapsed_total` | `node` | offers that timed out or whose node went suspect |
+| `node_over_capacity_total` | `node` | starts refused for the node's own capacity report |
+| `node_exclusions_total` | `node` | times the node became excluded from a job, by a refusal or by too many abandoned offers |
+| `node_protocol_violations_total` | `node`, `reason` | `started_without_acknowledgement`, `fenced_not_assigned_to_node` |
+| `authz_decisions_total` | `verifier`, `permission`, `result`, `reason` | every grant decision the coordinator made |
+| `enrollment_attempts_total` | `result` | enrollment requests, by `received`, `repeated` or `refused` |
+| `enrollment_pending` | none | requests held without a response whose slot has not expired |
+| `alerts_total`, `alert_last_raised_timestamp_seconds` | `alert` | alerts raised, and when each was last |
+
+Per-node families keep at most 64 nodes ([metrics](spec/metrics.md)); the coordinator keeps the series of the nodes its roster lists.
+
 The coordinator's decision log is the history of each job: every state change, and every attempt the coordinator fenced, with its time, node, attempt and a stable reason ([job queue](spec/job-queue.md#transitions)). The reasons are the planned labels for queue metrics.
 
-Until the alert webhook exists, the coordinator logs every queue alert as a warning, with its details as metadata: a node reporting a result for an attempt it was never told to start, a moved scheduling setting and liveness thresholds at the engine defaults alike.
+Until the alert webhook exists, every alert of the coordinator goes through one sink: it is logged as a warning whose message is the alert's stable token, with `alert` `true` among its metadata and its details beside it, and counted in `alerts_total{alert}`, with the time of the last in `alert_last_raised_timestamp_seconds{alert}`. The tokens are a fixed list, and every alert in this document is on it. The coordinator's scheduling alerts:
+
+| Alert | Metadata | When |
+|---|---|---|
+| `started_without_acknowledgement` | `node_id`, `job_id`, `attempt` | a node reported a result for an attempt it was never told `started`; once per attempt |
+| `scheduling_setting_changed` | `reason` (`bounds_clamped`, `bounds_widened`, `tuning_pinned_by_roster`, `engine_default_changed`), `setting`, `old_value`, `new_value`, `roster_version` | a new roster or a new engine default moved a setting in force; once per setting moved ([Tuning the queue](#tuning-the-queue)) |
+| `liveness_thresholds_at_engine_defaults` | `roster_version` | the roster bounds one node liveness threshold so that no valid pair exists, and both fall back to the engine defaults |
+
+The roster, sealing, session and enrollment alerts are in their own sections below.
 
 The coordinator also logs `coordinator_setting_changed` (warning) at start, with `setting`, `value` and `default`, for each `serve` setting not at its default ([Coordinator settings](#coordinator-settings)).
 
@@ -277,7 +310,7 @@ Roster log lines carry a stable token as their message:
 | `roster_stale` | warning (alert) | `age_seconds` (`none` with no checkpoint), `bound_seconds`; once each time the age crosses 15 minutes or 24 hours, or with no checkpoint for the current roster |
 | `request_refused_roster_changed` | info | `operation` (the API operation id), `object_type` (the signed object's type, such as `attempt-start`; `none` for the policy read), `checked_version`, `current_version`; every request refused as `roster_changed` because a roster was adopted between its check and its application ([job queue](spec/job-queue.md#what-the-coordinator-checks)). Its client sends it again, so this is not an alert |
 
-A refused publication raises an alert only when it is refused after its signatures verified, so a key the roster names made it: out of order, from the wrong signers, misaddressed, or a fork. Anyone who can reach the API can send objects refused before that (malformed, unknown or invalid signatures, the development key under production trust); those are only logged at info and counted, so they cannot flood the alerts. A copy of a genuine object is also only logged and counted, whatever it is refused for (`replayed`, `stale_epoch`, `roster_not_current` and so on): anyone holding a genuine roster or checkpoint can send one, and a mirrored ECDSA signature makes new bytes that still verify. A roster is a copy when a roster with its content hash is stored. A checkpoint is a copy only when it could be an old genuine one: it is refused as `replayed`, `expired`, `stale_epoch` or `roster_not_current`; a vault node of the roster it names signed it (the development key under development trust); it names a stored roster at the version and epoch its header claims; and, refused as `stale_epoch` or `roster_not_current`, it was issued no later than 120 s after the next roster, since a vault node signs a checkpoint with every roster. Any other refused checkpoint is a key holder's doing and raises an alert. Each refused object raises its alert once, by content hash, however often it is sent (a mirrored copy has the same content hash): while the coordinator is behind, anyone holding a genuine later roster or checkpoint could otherwise repeat it. The coordinator remembers the last 4096 objects it raised, in memory, so after a restart, or 4096 other refused objects, the same one raises again. Every refusal is still counted and logged, and `roster_fork_detected` is raised every time. A replay that is not a copy reuses a genuine object's unique id, so a key holder made it: it raises an alert and is checked for a fork. The queue counts every refusal by its labels until the metrics endpoint exports them, and counts requests refused as `roster_changed` by object type, policy reads under `none`. Reserved metric names, exported with the metrics endpoint (workers export the roster ones too, with `verifier` `worker` and `source` `heartbeat`): `authz_roster_version{verifier}`, `authz_roster_age_seconds{verifier}`, `roster_epoch`, `roster_chain_length`, `roster_load_seconds`, `roster_adoptions_total{source}`, `roster_rejections_total{source,reason}`, `roster_checkpoint_rejections_total{source,reason}`, `roster_delivered_total`, `roster_delivery_bytes` and `queue_roster_changed_total{object_type}`. Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
+A refused publication raises an alert only when it is refused after its signatures verified, so a key the roster names made it: out of order, from the wrong signers, misaddressed, or a fork. Anyone who can reach the API can send objects refused before that (malformed, unknown or invalid signatures, the development key under production trust); those are only logged at info and counted, so they cannot flood the alerts. A copy of a genuine object is also only logged and counted, whatever it is refused for (`replayed`, `stale_epoch`, `roster_not_current` and so on): anyone holding a genuine roster or checkpoint can send one, and a mirrored ECDSA signature makes new bytes that still verify. A roster is a copy when a roster with its content hash is stored. A checkpoint is a copy only when it could be an old genuine one: it is refused as `replayed`, `expired`, `stale_epoch` or `roster_not_current`; a vault node of the roster it names signed it (the development key under development trust); it names a stored roster at the version and epoch its header claims; and, refused as `stale_epoch` or `roster_not_current`, it was issued no later than 120 s after the next roster, since a vault node signs a checkpoint with every roster. Any other refused checkpoint is a key holder's doing and raises an alert. Each refused object raises its alert once, by content hash, however often it is sent (a mirrored copy has the same content hash): while the coordinator is behind, anyone holding a genuine later roster or checkpoint could otherwise repeat it. The coordinator remembers the last 4096 objects it raised, in memory, so after a restart, or 4096 other refused objects, the same one raises again. Every refusal is still counted and logged, and `roster_fork_detected` is raised every time. A replay that is not a copy reuses a genuine object's unique id, so a key holder made it: it raises an alert and is checked for a fork. The queue counts every refusal in `roster_rejections_total{source,reason}` and `roster_checkpoint_rejections_total{source,reason}`, and requests refused as `roster_changed` in `queue_roster_changed_total{object_type}`, policy reads under `none`. It sets `authz_roster_version{verifier}` and `authz_roster_age_seconds{verifier}` (the time since the newest checkpoint naming the held roster was issued; absent when none names it) at each sweep. Reserved metric names, not yet counted (workers export the roster ones too, with `verifier` `worker` and `source` `heartbeat`): `roster_epoch`, `roster_chain_length`, `roster_load_seconds`, `roster_adoptions_total{source}`, `roster_delivered_total` and `roster_delivery_bytes`. Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
 
 ### Worker log
 
@@ -369,7 +402,7 @@ The worker logs:
 | `prekey_churn` | `coordinator_prekey_id`, `reason` (`rate_limited`, `too_many_prekeys`) | the coordinator names prekeys of this node the worker does not hold faster than one per `unknown_prekey_replacement_interval_seconds` (15 minutes by default), or while the worker holds eight; at most once per `prekey_churn_alert_interval_seconds` (15 minutes by default). Suspect the coordinator |
 | `payload_unseal_failed` | `job_id`, `attempt` | a payload sealed to this node's prekey that did not open under its job spec's binding; every time. An honest submitter never causes it: suspect a lifted or altered box |
 
-Until the alert webhook exists, the coordinator logs its sealing alerts as warnings under their tokens, as its other queue alerts, with no `alert` key; the queue counts prekey publications by result, directory requests by result (`answered` or the refusal's reason), failed sealing checks by check and jobs without a recipient in memory. Reserved metric names: `prekey_age_seconds{node}`, `prekey_publications_total{result,reason}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}`, `seal_recipients`, `queue_jobs_without_recipient`, `directory_requests_total{result}` and `sealing_checks_failed_total{check}`.
+The coordinator logs its sealing alerts through the alert sink, with `alert` `true`. It counts prekey publications under `prekey_publications_total{result,reason}` (`result` `accepted` or `refused`, `reason` the refusal's or `none`), directory requests under `directory_requests_total{result}` (`accepted` or `refused`; the refusal's reason is in `directory_request_refused`), failed sealing checks under `sealing_checks_failed_total{check}`, and the queued jobs without a recipient under `queue_jobs_without_recipient`, refreshed by the sweep. Reserved metric names, not yet counted: `prekey_age_seconds{node}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}` and `seal_recipients`.
 
 ### Sessions
 
@@ -391,7 +424,7 @@ And raises, as warnings:
 | `session_capacity_reached` | `limit` (`sessions_total` or `sessions_pending`), `value` | a hello was refused at a limit; not again until a hello is held |
 | `session_suite_below_floor` | `suppressed` | a hello was signed with a suite below the roster's floor; at most once per window, as this is checked before the signature, so anyone can cause it. `suppressed` counts those not raised since the last |
 
-Counted in memory until the metrics endpoint exports them, under reserved names: `handshakes_total{result}` (`opened`, or `refused` for a hello or finish refused), `handshake_seconds`, `sessions_active` (open sessions, not pending ones), `envelope_rejects_total{reason}` (hellos, finishes and frames that failed their checks), `replay_rejects_total`, and each read's grant decision under `authz_decisions_total{verifier,permission,result,reason}`, with `verifier` `coordinator`. `suite_in_use` and `clock_offset_seconds` are reserved too; with one suite and the clock offset measured by the client, the coordinator counts neither yet.
+Counted in the coordinator's metric registry, which the metrics endpoint will export: `handshakes_total{result}` (`opened`, or `refused` for a hello or finish refused), `handshake_seconds`, `sessions_active` (open sessions, not pending ones; set when a session opens or ends and by each sweep), `envelope_rejects_total{reason}` (hellos, finishes and frames that failed their checks), `replay_rejects_total`, and each read's grant decision under `authz_decisions_total{verifier,permission,result,reason}`, with `verifier` `coordinator`. The four alerts above go through the alert sink, with `alert` `true`. `suite_in_use` and `clock_offset_seconds` are reserved too; with one suite and the clock offset measured by the client, the coordinator counts neither yet.
 
 ### Enrollment
 
@@ -407,7 +440,7 @@ The coordinator logs, for the enrollment it routes ([enrollment.md](spec/enrollm
 
 The window for both is 900 seconds unless set with `serve --enrollment-alert-window-seconds`, from 60 to 86,400 ([Coordinator settings](#coordinator-settings)).
 
-The queue counts enrollment requests by result (`received`, `repeated`, or the refusal's reason) in memory. Reserved metric names: `enrollment_attempts_total{result}` and `enrollment_pending`, the requests held with no response whose slot has not expired.
+The queue counts enrollment requests under `enrollment_attempts_total{result}` (`received`, `repeated` or `refused`; the reason is in `enrollment_request_refused`) and sets `enrollment_pending`, the requests held with no response whose slot has not expired, at each sweep.
 
 A device's first directory request, signed while it holds no roster yet, is answered `stale_epoch` with the roster chain attached, so each enrollment logs one `directory_request_refused` with that reason ([worker.md](spec/worker.md#enrollment)).
 
@@ -428,7 +461,7 @@ And raises, logged with `alert` `true` as its other alerts:
 |---|---|---|
 | `enrollment_response_refused` | `request_id`, `reason` | a response that fails its signature, trust, request or chain checks; every time. The enrollment ends: suspect the coordinator, or an authority other than the bundle's |
 
-The coordinator logs the same tokens while it enrolls itself ([enrollment.md](spec/enrollment.md#the-coordinator)), with these differences: `awaiting_enrollment` while its queue has pinned no identity, beside the trust file it always holds; no `roster_adopted` for the adopted chain, which it already stores as published; `enrollment_completed` is not recorded as an event; and `enrollment_response_refused`, raised also for `fleet_trust_mismatch`, is logged as a warning without `alert`, as its queue alerts are. It also logs:
+The coordinator logs the same tokens while it enrolls itself ([enrollment.md](spec/enrollment.md#the-coordinator)), with these differences: `awaiting_enrollment` while its queue has pinned no identity, beside the trust file it always holds; no `roster_adopted` for the adopted chain, which it already stores as published; `enrollment_completed` is not recorded as an event; and `enrollment_response_refused`, raised also for `fleet_trust_mismatch`, goes through the coordinator's alert sink, like its other alerts. It also logs:
 
 | Token | Level | Metadata |
 |---|---|---|

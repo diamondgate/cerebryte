@@ -1,6 +1,6 @@
 # Metrics
 
-Status: the library is implemented (`CerebryteMetrics`, tested on macOS and Linux). Nothing records into it yet and nothing exports it: the coordinator's and the worker's counters, the export operations and the local scrape endpoint come with later changes. The names below are the reserved names of [operations.md](../operations.md#observability).
+Status: the library is implemented (`CerebryteMetrics`, tested on macOS and Linux). The coordinator records into it, in one registry shared by its queue, sessions and alert sink ([operations.md](../operations.md#coordinator-metrics)); the worker's counters, the export operations and the local scrape endpoint come with later changes, and nothing exports it yet. The names below are the reserved names of [operations.md](../operations.md#observability).
 
 A process keeps one registry of counters, gauges and durations. Every metric is declared in a compiled catalogue, so the set of names, labels and label values is closed: nothing is created at run time, and nothing a request carries becomes a label value.
 
@@ -33,7 +33,7 @@ A label's values are either the cases of a compiled enum (states, reasons, resul
 | Series in one process | 5 000 | A sample that would start a new series is dropped. Existing series still count. |
 | A sample that does not fit its family (wrong type, label count or label value) | none | The sample is dropped. |
 
-A node's slot is taken when its first series is created and is never given back, so a family keeps its 64 nodes until the process restarts; it is not tied to the roster yet. A gauge counted under `other` holds the last value written by any node past the cap. A sample refused at the series cap takes no slot.
+A node's slot is taken when its first series is created. A process whose nodes come from a roster, the coordinator, gives a slot back by retaining only the nodes the roster lists (`retainNodes`), which drops the series of the others in every family; a process with no roster keeps its 64 nodes until it restarts. A gauge that has no value to report, such as an age with no source, is removed with `clear`. A gauge counted under `other` holds the last value written by any node past the cap. A sample refused at the series cap takes no slot.
 
 Each sample counts at most once, however many limits it meets: a sample moved to `other` and then refused at the series cap is one drop. Every sample dropped or moved to `other` increments `metrics_series_dropped_total{family}`. That counter and the other bookkeeping families sit outside the series cap, so a full registry can still say what it dropped.
 
