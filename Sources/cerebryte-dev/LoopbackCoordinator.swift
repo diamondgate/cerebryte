@@ -144,18 +144,3 @@ private final class BoundedAnswer: NSObject, URLSessionDataDelegate, Sendable {
     return nil
   }
 }
-
-extension DevelopmentFleet {
-  /// A coordinator's answer saved to `path`, read only up to the size a coordinator could send.
-  static func readAnswer(at path: String) throws -> Data {
-    guard let file = FileHandle(forReadingAtPath: path) else {
-      throw DevelopmentFleetError.unreadable(path, errno: errno)
-    }
-    defer { try? file.close() }
-    let contents = try file.read(upToCount: LoopbackCoordinator.answerLimit + 1) ?? Data()
-    guard contents.count <= LoopbackCoordinator.answerLimit else {
-      throw DevelopmentFleetError.answerTooLarge(path)
-    }
-    return contents
-  }
-}

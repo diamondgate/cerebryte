@@ -2,7 +2,7 @@ import CerebryteProtocol
 import CerebryteStorage
 
 /// The client's database: `client.sqlite` in its state directory, with the replay store of the rosters and
-/// checkpoints it accepted, the roster chain it holds, and the identity it enrolled as.
+/// checkpoints it accepted, the roster chain it holds, the identity it enrolled as, and the job specs it submitted.
 public enum ClientDatabase {
   /// "CBCL" in the file header.
   public static let applicationID: Int32 = 0x4342_434C
@@ -31,6 +31,16 @@ public enum ClientDatabase {
         CREATE TRIGGER identity_no_replace BEFORE INSERT ON identity
         WHEN EXISTS (SELECT 1 FROM identity)
         BEGIN SELECT RAISE(ABORT, 'the identity is pinned'); END;
-        """)
+        """),
+    // The job specs the client signed and submitted, by job id, the spec's content hash (``SubmittedJobs``).
+    Migration(
+      component: "client", version: 2,
+      sql: """
+        CREATE TABLE submitted_jobs (
+          job_id      TEXT    PRIMARY KEY CHECK (length(job_id) = 64),
+          job_spec    BLOB    NOT NULL,
+          recorded_at INTEGER NOT NULL
+        ) STRICT;
+        """),
   ]
 }

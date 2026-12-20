@@ -1,0 +1,798 @@
+import CerebryteAPI
+import CerebryteClient
+import CerebryteDeviceEnrollment
+import CerebryteJobs
+import CerebryteProtocol
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Logging
+import Synchronization
+import Testing
+
+@testable import cerebryte
+
+// The `cerebryte` commands against a coordinator listening on a loopback port, over the production carrier: each
+// command's text and JSON output and exit status (docs/cli.md).
+
+// MARK: whoami
+
+@Test(.timeLimit(.minutes(1)))
+func whoamiShowsTheIdentityItsRosterAndTheClockOffset() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let text = await scene.run(["whoami"], at: coordinator)
+    #expect(text.status == 0)
+    #expect(text.error.isEmpty)
+    let lines = text.output.split(separator: "\n").map(String.init)
+    #expect(
+      lines == [
+        "identity_id: laptop-2", "kind: operator-device", "status: active",
+        "key_protection: mldsa software, ecdsa software", "roster_version: 3",
+        "roster_checkpoint: 0 s old, bound 86400 s", "coordinator: coordinator-1", "clock_offset_seconds: 0",
+      ])
+
+    let json = await scene.run(["whoami", "--json"], at: coordinator)
+    #expect(json.status == 0)
+    let object = try json.json
+    #expect(object["identity_id"] as? String == "laptop-2")
+    #expect(object["kind"] as? String == "operator-device")
+    #expect(object["roster_version"] as? Int == 3)
+    #expect(object["clock_offset_seconds"] as? Int == 0)
+    #expect(object["checkpoint_bound_seconds"] as? Int == 86_400)
+    #expect(object["key_protection"] as? [String: String] == ["mldsa": "software", "ecdsa": "software"])
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func whoamiWarnsWhenTheClocksAreFurtherApartThanTheBound() async throws {
+  let scene = try await CommandScene(coordinatorClockOffset: 45)
+  try await serving(scene) { coordinator in
+    let warned = await scene.run(["whoami"], at: coordinator)
+    #expect(warned.status == 0)
+    #expect(warned.output.contains("clock_offset_seconds: 45"))
+    #expect(warned.error.contains("cerebryte: clock_offset: the coordinator's clock is 45 s from this one"))
+    let within = await scene.run(["whoami", "--clock-offset-warning-seconds", "60"], at: coordinator)
+    #expect(within.status == 0)
+    #expect(within.error.isEmpty)
+    for bound in ["0", "121"] {
+      let refused = await scene.run(["whoami", "--clock-offset-warning-seconds", bound], at: coordinator)
+      #expect(refused.status == 2)
+      #expect(refused.output.isEmpty)
+    }
+  }
+}
+
+// MARK: submit, status, jobs, cancel
+
+@Test(.timeLimit(.minutes(1)))
+func submitPrintsTheJobIDAndTheNodesItIsSealedTo() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let submitted = await scene.run(["submit", "--run-seconds", "1"], at: coordinator)
+    #expect(submitted.status == 0)
+    let lines = submitted.output.split(separator: "\n").map(String.init)
+    let id = try jobID(in: submitted.output)
+    #expect(id.count == 64)
+    #expect(lines.contains("state: queued"))
+    #expect(lines.contains("sealed_to: mac-1"))
+    #expect(lines.contains("left_out: mac-2 (no_valid_prekey)"))
+    let job = try await scene.queue.job(id, for: CommandScene.client)
+    #expect(job.submitter == CommandScene.client)
+
+    let json = await scene.run(["submit", "--json", "--band", "interactive"], at: coordinator)
+    #expect(json.status == 0)
+    let object = try json.json
+    #expect(object["state"] as? String == "queued")
+    #expect(object["band"] as? String == "interactive")
+    #expect(object["submitter"] as? String == CommandScene.client)
+    #expect((object["job_id"] as? String)?.count == 64)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func submitWaitPollsUntilTheJobEndsAndShowsItsVerifiedResult() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    async let worked: Void = {
+      while (try? await scene.work()) == nil { try await Task.sleep(for: .milliseconds(20)) }
+    }()
+    let waited = await scene.run(["submit", "--wait", "--exit-code", "3"], at: coordinator)
+    try await worked
+    #expect(waited.status == 0)
+    #expect(waited.output.contains("state: succeeded"))
+    #expect(waited.output.contains("result: verified, signed by mac-1 for attempt 1: succeeded, exit code 0"))
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func statusCallsAResultVerifiedOnlyOnceTheWorkersSignatureChecksOut() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    let queued = await scene.run(["status", id], at: coordinator)
+    #expect(queued.status == 0)
+    #expect(queued.output.contains("state: queued"))
+    #expect(queued.output.contains("result: none"))
+    #expect(await scene.run(["status", id, "--json"], at: coordinator).error == "{\"result\":null}\n")
+    try await scene.work()
+
+    let text = await scene.run(["status", id], at: coordinator)
+    #expect(text.status == 0)
+    #expect(text.output.contains("state: succeeded"))
+    #expect(text.output.contains("attempt 1: mac-1 succeeded"))
+    #expect(text.output.contains("result: verified, signed by mac-1 for attempt 1: succeeded, exit code 0"))
+
+    let json = await scene.run(["status", id, "--json"], at: coordinator)
+    #expect(json.status == 0)
+    let object = try json.json
+    #expect(object["result_object"] is String)
+    let verdict = try #require(try json.errorJSON.first?["result"] as? [String: Any])
+    #expect(verdict["verdict"] as? String == "verified")
+    #expect(verdict["roster_refreshed"] as? Bool == true)
+    #expect(verdict["roster_refresh_failure"] == nil)
+    #expect(verdict["node"] as? String == Fleet.mac)
+    #expect(verdict["attempt"] as? Int == 1)
+    #expect(verdict["outcome"] as? String == "succeeded")
+    #expect(verdict["exit_code"] as? Int == 0)
+    #expect(try json.errorJSON.count == 1)
+  }
+}
+
+/// A coordinator that serves a result the worker never signed, as one taken over could, is not believed.
+@Test(.timeLimit(.minutes(1)))
+func statusMarksAResultThatDoesNotVerifyUnverified() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    let (_, attempt) = try await scene.work(outcome: .failed, exitCode: 1)
+    // Signed by a key the roster does not list for mac-1, claiming success.
+    let forged = try scene.fleet.sign(
+      .attemptResult,
+      body: try JSONEncoder().encode(
+        ResultBody(jobID: id, attempt: attempt, outcome: .succeeded, exitCode: 0)),
+      by: Fleet.mac, lifetime: 300, signingKey: try SoftwareCompositeSigningKey())
+    try scene.coordinatorDatabase.withConnection { connection in
+      try connection.execute("DROP TRIGGER attempts_ended_are_final")
+      try connection.run(
+        "UPDATE attempts SET result_object = ?1 WHERE job_id = ?2", .blob(forged),
+        .blob(try #require(Data(lowercaseHex: id, count: 32))))
+    }
+    let text = await scene.run(["status", id], at: coordinator)
+    #expect(text.status == 0)
+    #expect(text.output.contains("result: unverified (invalid_signature)"))
+    #expect(!text.output.contains("verified, signed by"))
+
+    let json = await scene.run(["status", id, "--json"], at: coordinator)
+    #expect(json.status == 0)
+    let verdict = try #require(try json.errorJSON.first?["result"] as? [String: Any])
+    #expect(verdict["verdict"] as? String == "unverified")
+    #expect(verdict["reason"] as? String == "invalid_signature")
+  }
+}
+
+/// The directory read before a verdict is asked again under --poll-retries. If it still fails, the result is
+/// judged under the roster held, which the session found fresh, and the verdict says the roster was not refreshed;
+/// the command does not fail for that read alone.
+@Test(.timeLimit(.minutes(1)))
+func aVerdictWhoseDirectoryReadFailsIsJudgedUnderTheRosterHeld() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    try await scene.work()
+    // The finish, the job, then the directory read.
+    let losing: @Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport = {
+      address, _ in LosingCarrier(address, losingExchange: 3)
+    }
+    let unrefreshed = await scene.run(
+      ["status", id, "--poll-retries", "0"], at: coordinator, carrier: losing)
+    #expect(unrefreshed.status == 0, "\(unrefreshed.error)")
+    #expect(unrefreshed.output.contains("result: verified, signed by mac-1"))
+    #expect(
+      unrefreshed.output.contains(
+        "roster: not refreshed (coordinator_unreachable); the result was judged under the roster held, version "
+      ))
+
+    let retried = await scene.run(["status", id, "--poll-retries", "1"], at: coordinator, carrier: losing)
+    #expect(retried.status == 0)
+    #expect(retried.output.contains("result: verified, signed by mac-1"))
+    #expect(!retried.output.contains("roster:"))
+
+    let json = await scene.run(
+      ["status", id, "--json", "--poll-retries", "0"], at: coordinator, carrier: losing)
+    #expect(json.status == 0)
+    let verdict = try #require(try json.errorJSON.first?["result"] as? [String: Any])
+    #expect(verdict["verdict"] as? String == "verified")
+    #expect(verdict["roster_refreshed"] as? Bool == false)
+    #expect(verdict["roster_refresh_failure"] as? String == "coordinator_unreachable")
+
+    // At the end of --wait: the job ran before the first poll, whose directory read is lost.
+    let waited = await scene.run(
+      ["submit", "--wait", "--poll-retries", "0"], at: coordinator,
+      carrier: { address, _ in HookedCarrier(address, after: 3, losing: [5]) { try await scene.work() } })
+    #expect(waited.status == 0, "\(waited.error)")
+    #expect(waited.output.contains("result: verified, signed by mac-1"))
+    #expect(waited.output.contains("roster: not refreshed (coordinator_unreachable)"))
+  }
+  #expect(
+    await scene.run(["status", String(repeating: "a", count: 64), "--poll-retries", "11"], at: nil).status
+      == 2)
+}
+
+/// A result is judged against the spec this client recorded when it submitted the job. With no such record, as for a
+/// job submitted from another state directory, nothing can say whom it was sealed to, so it is not called verified.
+@Test(.timeLimit(.minutes(1)))
+func aResultOfAJobThisClientHoldsNoSpecOfIsUnverified() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    try await scene.work()
+    try StateDatabase.open(ClientDatabase.kind, in: scene.state.path, at: Fleet.start).withConnection {
+      try $0.run("DELETE FROM submitted_jobs")
+    }
+    let text = await scene.run(["status", id], at: coordinator)
+    #expect(text.status == 0)
+    // Not the worker's signature at fault: the client has nothing to judge the result against.
+    #expect(
+      text.output.contains(
+        "result: unverified (job_spec_not_held): this client could not verify it; do not trust it\n"))
+  }
+}
+
+/// Carries every call to the coordinator, and runs `hook` once the coordinator answered exchange `after`, before
+/// the client reads the answer.
+private final class HookedCarrier: SessionCarrier, EnrollmentTransport {
+  private let inner: APICarrier<Client>
+  private let after: Int
+  private let losing: Set<Int>
+  private let hook: @Sendable () async throws -> Void
+  private let exchanges = Mutex(0)
+
+  /// - Parameter losing: the exchanges whose answers are lost once the coordinator took them, counted from 1.
+  init(
+    _ address: CoordinatorAddress, after: Int, losing: Set<Int> = [],
+    hook: @escaping @Sendable () async throws -> Void
+  ) {
+    inner = APICarrier(address: address, logger: Logger(label: "test"))
+    self.after = after
+    self.losing = losing
+    self.hook = hook
+  }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try await inner.directory(request)
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> { try await inner.responder() }
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { try await inner.open(hello) }
+
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
+    let answer = try await inner.exchange(frame)
+    let number = exchanges.withLock { count in
+      count += 1
+      return count
+    }
+    if number == after { try await hook() }
+    if losing.contains(number) { throw URLError(.networkConnectionLost) }
+    return answer
+  }
+
+  func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await inner.send(call) }
+}
+
+/// A node revoked since it signed is not believed, even within one session opened before the roster that revokes it:
+/// the client reads the directory before it judges a result.
+@Test(.timeLimit(.minutes(1)))
+func aResultByANodeRevokedSinceIsUnverifiedOnceTheDirectorySaysSo() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    // The finish, the directory request, then the submission: once it is answered, mac-1 runs the job and is
+    // revoked, all before the client's first poll.
+    let waited = await scene.run(
+      ["submit", "--wait"], at: coordinator,
+      carrier: { address, _ in
+        HookedCarrier(address, after: 3) {
+          try await scene.work()
+          try await scene.set(Fleet.mac, to: .revoked)
+        }
+      })
+    #expect(waited.status == 0)
+    #expect(waited.output.contains("state: succeeded"))
+    #expect(waited.output.contains("result: unverified (signer_not_active)"))
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func jobsListsYourJobsAPageAtATime() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let first = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    let second = try jobID(in: await scene.run(["submit", "--band", "ci"], at: coordinator).output)
+    let all = await scene.run(["jobs"], at: coordinator)
+    #expect(all.status == 0)
+    // Submitted in the same second: in job id order.
+    let rows = Set(all.output.split(separator: "\n").map(String.init))
+    #expect(
+      rows == [
+        "\(first)  queued  batch  cerebryte.diagnostic  2027-01-15T08:00:00Z",
+        "\(second)  queued  ci  cerebryte.diagnostic  2027-01-15T08:00:00Z",
+      ])
+
+    let page = await scene.run(["jobs", "--limit", "1"], at: coordinator)
+    let paged = page.output.split(separator: "\n").map(String.init)
+    #expect(paged.count == 2)
+    let cursor = try #require(paged.last?.split(separator: " ").last.map(String.init))
+    #expect(paged.last?.hasPrefix("next_cursor: ") == true)
+    let next = await scene.run(["jobs", "--limit", "1", "--cursor", cursor], at: coordinator)
+    let pages = [paged.first, next.output.split(separator: "\n").first.map(String.init)].compactMap { $0 }
+    #expect(Set(pages) == rows)
+
+    let filtered = await scene.run(["jobs", "--band", "ci", "--json"], at: coordinator)
+    #expect(filtered.status == 0)
+    let jobs = try #require(try filtered.json["jobs"] as? [[String: Any]])
+    #expect(jobs.map { $0["job_id"] as? String } == [second])
+
+    let none = await scene.run(["jobs", "--state", "succeeded"], at: coordinator)
+    #expect(none.output == "no jobs\n")
+    for bad in [["--limit", "0"], ["--limit", "101"], ["--state", "done"]] {
+      #expect(await scene.run(["jobs"] + bad, at: coordinator).status == 2)
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func cancelCancelsAQueuedJob() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    let cancelled = await scene.run(["cancel", id], at: coordinator)
+    #expect(cancelled.status == 0)
+    #expect(cancelled.output.hasPrefix("job_id: \(id)\nstate: cancelled ("))
+
+    let other = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    let json = await scene.run(["cancel", other, "--json"], at: coordinator)
+    #expect(json.status == 0)
+    let object = try json.json
+    #expect(object["state"] as? String == "cancelled")
+
+    let unknown = await scene.run(["cancel", String(repeating: "0", count: 64)], at: coordinator)
+    #expect(unknown.status == 1)
+    #expect(unknown.output.isEmpty)
+    #expect(unknown.error == "cerebryte: refused: not_found (HTTP 404)\n")
+    let urgent = await scene.run(["submit", "--band", "urgent"], at: coordinator)
+    #expect(urgent.status == 2)
+    #expect(urgent.error.hasPrefix("cerebryte: the job is refused: "))
+    #expect(await scene.run(["cancel", "not-a-job"], at: coordinator).status == 2)
+    #expect(await scene.run(["status", String(repeating: "A", count: 64)], at: coordinator).status == 2)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func policyShowsEverySettingInForce() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let text = await scene.run(["policy"], at: coordinator)
+    #expect(text.status == 0)
+    let lines = text.output.split(separator: "\n").map(String.init)
+    #expect(lines.first == "roster_version: 3")
+    #expect(lines.contains("tuning: none; every setting is its default"))
+    #expect(lines.contains { $0.hasPrefix("offer_timeout_seconds: ") })
+    #expect(lines.contains { $0.hasPrefix("retry_backoff_seconds: [") })
+    #expect(lines.count == 14)
+
+    let json = await scene.run(["policy", "--json"], at: coordinator)
+    #expect(json.status == 0)
+    let object = try json.json
+    #expect(object["roster_version"] as? Int == 3)
+    #expect(object["effective"] is [String: Any])
+  }
+}
+
+// MARK: Refusals and failures
+
+@Test(.timeLimit(.minutes(1)))
+func aSuspendedClientIsRefusedUntilItIsActiveAgain() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    #expect(await scene.run(["jobs"], at: coordinator).status == 0)
+    try await scene.set(CommandScene.client, to: .suspended)
+    let refused = await scene.run(["jobs"], at: coordinator)
+    #expect(refused.status == 1)
+    #expect(refused.output.isEmpty)
+    #expect(refused.error.hasPrefix("cerebryte: refused: "))
+    try await scene.set(CommandScene.client, to: .active)
+    #expect(await scene.run(["jobs"], at: coordinator).status == 0)
+  }
+}
+
+/// The client holds no presence key: a request its grant allows only with a touch is refused before it is signed.
+@Test(.timeLimit(.minutes(1)))
+func aRequestThatNeedsATouchIsRefusedLocally() async throws {
+  let scene = try await CommandScene()
+  try await scene.publish { document in
+    document.roles.append(
+      RosterRole(
+        name: "touch-submit", builtin: false,
+        grants: [
+          Grant(permission: "jobs.submit", scope: GrantScope(), condition: .device),
+          Grant(permission: "jobs.status.read", scope: GrantScope(own: true), condition: .none),
+          Grant(permission: "roster.read", scope: GrantScope(), condition: .none),
+        ]))
+    for index in document.identities.indices where document.identities[index].id == CommandScene.client {
+      document.identities[index].bindings = [RoleBinding(role: "touch-submit", scope: nil, expires: nil)]
+    }
+  }
+  try await serving(scene) { coordinator in
+    let refused = await scene.run(["submit"], at: coordinator)
+    #expect(refused.status == 1)
+    #expect(refused.error == "cerebryte: refused: presence_required\n")
+    let page = try await scene.queue.jobs(
+      for: CommandScene.client, state: nil, band: nil, limit: 10, cursor: nil)
+    #expect(page.jobs.isEmpty)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aCoordinatorThatDoesNotAnswerIsUnreachableAndNothingIsCarriedOut() async throws {
+  let scene = try await CommandScene()
+  let ran = await scene.run(["jobs"], at: "http://127.0.0.1:1")
+  #expect(ran.status == 3)
+  #expect(ran.output.isEmpty)
+  #expect(
+    ran.error
+      == "cerebryte: coordinator_unreachable: no answer from http://127.0.0.1:1; nothing was carried out\n")
+}
+
+/// A state directory another command holds is busy, not broken: the message says so and names it.
+@Test(.timeLimit(.minutes(1)), .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/sqlite3")))
+func aStateDirectoryAnotherCommandHoldsIsBusy() async throws {
+  let scene = try await CommandScene()
+  // Another process holds an exclusive transaction open until its input closes.
+  let holder = Process()
+  let input = Pipe()
+  let output = Pipe()
+  holder.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+  holder.arguments = [scene.state.file("client.sqlite")]
+  holder.standardInput = input
+  holder.standardOutput = output
+  try holder.run()
+  defer {
+    try? input.fileHandleForWriting.close()
+    holder.waitUntilExit()
+  }
+  input.fileHandleForWriting.write(Data("BEGIN EXCLUSIVE;\nSELECT 'held';\n".utf8))
+  #expect(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self) == "held\n")
+  // The scene waits on a held lock for a short time: every open in this process waits behind a wait for a lock, so
+  // the 5 s a command waits would hold up the other tests.
+  let started = ContinuousClock.now
+  let busy = await scene.run(["jobs"], at: "http://127.0.0.1:1")
+  #expect(ContinuousClock.now - started < .seconds(2))
+  #expect(busy.status == 4)
+  #expect(
+    busy.error
+      == "cerebryte: state_directory_busy: \(scene.state.path): another cerebryte command is using it; run this "
+      + "one again once it ends\n")
+}
+
+/// Carries every call to the coordinator, but loses the answer to some frames once the coordinator took them.
+private final class LosingCarrier: SessionCarrier, EnrollmentTransport {
+  private let inner: APICarrier<Client>
+  private let losing: Set<Int>
+  private let exchanges = Mutex(0)
+
+  /// - Parameter losing: the exchanges whose answers are lost, counted from 1.
+  init(_ address: CoordinatorAddress, losingExchange losing: Int...) {
+    inner = APICarrier(address: address, logger: Logger(label: "test"))
+    self.losing = Set(losing)
+  }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try await inner.directory(request)
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> { try await inner.responder() }
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { try await inner.open(hello) }
+
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
+    let answer = try await inner.exchange(frame)
+    let number = exchanges.withLock { count in
+      count += 1
+      return count
+    }
+    if losing.contains(number) { throw URLError(.networkConnectionLost) }
+    return answer
+  }
+
+  func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await inner.send(call) }
+}
+
+/// A submission whose answer was lost may have been carried out: the command says so, apart from both success and
+/// a coordinator never reached.
+@Test(.timeLimit(.minutes(1)))
+func aLostAnswerIsAnUnknownOutcome() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    // The finish, the directory request, then the submission.
+    let ran = await scene.run(
+      ["submit"], at: coordinator, carrier: { address, _ in LosingCarrier(address, losingExchange: 3) })
+    #expect(ran.status == 5)
+    #expect(ran.output.isEmpty)
+    let listed = await scene.run(["jobs"], at: coordinator)
+    #expect(listed.output.split(separator: "\n").count == 1)
+    let id = try #require(listed.output.split(separator: " ").first.map(String.init))
+    #expect(
+      ran.error
+        == "cerebryte: outcome_unknown (coordinator_unreachable): no answer came back, so the request may have "
+        + "run; job \(id) may have been submitted: check with `cerebryte status \(id)`\n")
+  }
+}
+
+/// A read whose answer was lost changed nothing: the command says so, and that asking again is safe.
+@Test(.timeLimit(.minutes(1)))
+func aLostReadChangedNothing() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    // The finish, then the read.
+    for arguments in [["status", id], ["jobs"], ["policy"]] {
+      let ran = await scene.run(
+        arguments, at: coordinator, carrier: { address, _ in LosingCarrier(address, losingExchange: 2) })
+      #expect(ran.status == 5, "\(arguments)")
+      #expect(ran.output.isEmpty, "\(arguments)")
+      #expect(
+        ran.error
+          == "cerebryte: outcome_unknown (coordinator_unreachable): the answer was lost; a read changes nothing, "
+          + "so ask again\n", "\(arguments)")
+    }
+  }
+}
+
+/// The client computed the job id itself, so a failure once the job was submitted names it, and says so.
+@Test(.timeLimit(.minutes(1)))
+func aFailedWaitNamesTheJobSubmitted() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    // The one poll lost, with no retry: the job was submitted all the same.
+    let waited = await scene.run(
+      ["submit", "--wait", "--poll-retries", "0"], at: coordinator,
+      carrier: { address, _ in LosingCarrier(address, losingExchange: 4) })
+    #expect(waited.status == 5)
+    let submitted = try jobID(inFailure: waited.error)
+    #expect(waited.output.contains("job_id: \(submitted)"))
+    #expect(waited.error.contains("job \(submitted) was submitted"))
+  }
+}
+
+/// A poll whose answer is lost is asked again, up to --poll-retries times, in a new session; the job is never
+/// signed or sent again.
+@Test(.timeLimit(.minutes(1)))
+func submitWaitAsksAgainWhenAPollIsLost() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    async let worked: Void = {
+      while (try? await scene.work()) == nil { try await Task.sleep(for: .milliseconds(20)) }
+    }()
+    // The finish, the directory request, the submission, then two polls lost in a row.
+    let waited = await scene.run(
+      ["submit", "--wait", "--poll-retries", "2"], at: coordinator,
+      carrier: { address, _ in LosingCarrier(address, losingExchange: 4, 6) })
+    try await worked
+    #expect(waited.status == 0, "\(waited.error)")
+    #expect(waited.output.contains("result: verified, signed by mac-1"))
+    #expect(await scene.run(["jobs"], at: coordinator).output.split(separator: "\n").count == 1)
+  }
+  for retries in ["-1", "11"] {
+    #expect(await scene.run(["submit", "--wait", "--poll-retries", retries], at: nil).status == 2)
+  }
+}
+
+/// --wait ends once the job could no longer be running: past its expiry, its maximum runtime and a grace period.
+@Test(.timeLimit(.minutes(1)))
+func submitWaitEndsOnceTheJobCouldNoLongerBeRunning() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let waited = await scene.run(
+      ["submit", "--wait", "--max-runtime-seconds", "60"], at: coordinator,
+      carrier: { address, _ in
+        HookedCarrier(address, after: 4) {
+          scene.clock.advance(by: TimeInterval(JobRequests.jobLifetime + 60 + Submit.waitGraceSeconds + 1))
+        }
+      })
+    #expect(waited.status == 5)
+    let id = try jobID(inFailure: waited.error)
+    #expect(waited.error.contains("wait_ended"))
+    #expect(waited.error.contains("job \(id) was submitted"))
+  }
+}
+
+/// With --json, standard output is the API's JSON alone, and what the client knows of the submission, its job id
+/// first, is a JSON line on standard error, written before any wait.
+@Test(.timeLimit(.minutes(1)))
+func submitWithJSONWritesTheSubmissionToStandardErrorBeforeWaiting() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let lost = await scene.run(
+      ["submit", "--wait", "--json", "--poll-retries", "0"], at: coordinator,
+      carrier: { address, _ in LosingCarrier(address, losingExchange: 4) })
+    #expect(lost.status == 5)
+    #expect(lost.output.isEmpty)
+    let first = try #require(lost.error.split(separator: "\n").first)
+    let submission = try #require(try JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any])
+    let id = try #require(submission["job_id"] as? String)
+    #expect(submission["submitted"] as? Bool == true)
+    #expect(submission["sealed_to"] as? [String] == [Fleet.mac])
+    let leftOut = try #require(submission["left_out"] as? [[String: String]])
+    #expect(leftOut.contains(["node": Fleet.otherMac, "reason": "no_valid_prekey"]))
+    #expect((submission["prekey_refused"] as? [Any])?.isEmpty == true)
+    #expect(lost.error.contains("job \(id) was submitted"))
+    // The job submitted first is the one the worker would take first.
+    try await scene.work()
+
+    async let worked: Void = {
+      while (try? await scene.work()) == nil { try await Task.sleep(for: .milliseconds(20)) }
+    }()
+    let waited = await scene.run(["submit", "--wait", "--json"], at: coordinator)
+    try await worked
+    #expect(waited.status == 0, "\(waited.error)")
+    #expect(try waited.json["state"] as? String == "succeeded")
+    let lines = try waited.errorJSON
+    #expect(lines.count == 2)
+    let finalID = try waited.json["job_id"] as? String
+    #expect(lines.first?["job_id"] as? String == finalID)
+    #expect((lines.last?["result"] as? [String: Any])?["verdict"] as? String == "verified")
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func onlyALoopbackCoordinatorIsReached() async throws {
+  let scene = try await CommandScene()
+  let reached = Mutex(false)
+  for address in ["http://192.0.2.1:23732", "http://localhost:23732", "https://127.0.0.1:23732"] {
+    let ran = await scene.run(
+      ["jobs", "--coordinator", address], at: nil,
+      carrier: { address, logger in
+        reached.withLock { $0 = true }
+        return APICarrier(address: address, logger: logger)
+      })
+    #expect(ran.status == 2, "\(address)")
+    #expect(ran.output.isEmpty)
+  }
+  #expect(!reached.withLock { $0 })
+}
+
+/// One session per command, closed as the command ends, and nothing of it written to the state directory.
+@Test(.timeLimit(.minutes(1)))
+func everyCommandClosesItsSessionAndKeepsNothingOfIt() async throws {
+  let scene = try await CommandScene()
+  let before = try FileManager.default.contentsOfDirectory(atPath: scene.state.path).sorted()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    for arguments in [["whoami"], ["jobs"], ["status", id], ["policy"], ["cancel", id]] {
+      #expect(await scene.run(arguments, at: coordinator).status == 0)
+    }
+  }
+  let opened = scene.log.lines("session_opened")
+  let closed = scene.log.lines("session_closed")
+  #expect(opened.count == 6)
+  #expect(closed.count == 6)
+  #expect(closed.allSatisfy { $0["reason"]?.description == "peer_closed" })
+  let after = try FileManager.default.contentsOfDirectory(atPath: scene.state.path).sorted()
+  #expect(after.filter { !before.contains($0) && !$0.hasPrefix(ClientDatabase.kind.name) }.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func verboseLogsTheSessionToStandardError() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let quiet = await scene.run(["jobs"], at: coordinator)
+    #expect(quiet.error.isEmpty)
+    let verbose = await scene.run(["jobs", "--verbose"], at: coordinator)
+    #expect(verbose.status == 0)
+    let lines = verbose.error.split(separator: "\n")
+    #expect(lines.contains { $0.hasPrefix("info session_opened ") && $0.contains("responder=coordinator-1") })
+    #expect(lines.contains { $0.hasPrefix("info session_closed ") && $0.contains("reason=closed") })
+  }
+}
+
+// MARK: The state directory
+
+@Test(.timeLimit(.minutes(1)))
+func aStateDirectoryThatIsNotOwnerOnlyOrNotEnrolledIsRefused() async throws {
+  let scene = try await CommandScene()
+  let empty = try TemporaryDirectory()
+  let notEnrolled = await scene.run(["jobs", "--state-directory", empty.path], at: "http://127.0.0.1:1")
+  #expect(notEnrolled.status == 4)
+  #expect(notEnrolled.error.hasPrefix("cerebryte: not_enrolled: \(empty.path) holds no enrolled identity"))
+  #expect(try FileManager.default.contentsOfDirectory(atPath: empty.path).isEmpty)
+  #expect(chmod(scene.state.path, 0o750) == 0)
+  let open = await scene.run(["jobs"], at: "http://127.0.0.1:1")
+  #expect(open.status == 4)
+  #expect(open.error.hasPrefix("cerebryte: state_directory_unusable: \(scene.state.path)"))
+  #expect(await scene.run(["jobs", "--state-directory", "relative"], at: "http://127.0.0.1:1").status == 2)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func theStateDirectoryIsTheOptionElseTheVariableElseApplicationSupport() async throws {
+  let scene = try await CommandScene()
+  let other = try TemporaryDirectory()
+  let otherPath = other.path
+  try await serving(scene) { coordinator in
+    let variable = [StateDirectory.variable: scene.state.path]
+    #expect(await scene.run(["jobs"], at: coordinator, variables: variable).status == 0)
+    let option = await scene.run(
+      ["jobs", "--state-directory", otherPath], at: coordinator, variables: variable)
+    #expect(option.status == 4)
+    #expect(option.error.contains(otherPath))
+    let relative = await scene.run(["jobs"], at: coordinator, variables: [StateDirectory.variable: "state"])
+    #expect(relative.status == 2)
+    let fallback = await scene.run(["jobs"], at: coordinator, variables: [StateDirectory.variable: ""])
+    #expect(fallback.status == 4)
+    #expect(fallback.error.contains("\(scene.home.path)/Library/Application Support/cerebryte"))
+  }
+}
+
+// MARK: Parsing and output
+
+@Test(.timeLimit(.minutes(1)))
+func helpIsDoneAndAnythingElseUnparsedIsAUsageError() async {
+  let terminal = TestTerminal()
+  let environment = cerebryte.Environment(
+    terminal: terminal, variables: [:], homeDirectory: "/nonexistent", wallClock: ManualClock(Fleet.start),
+    sleeper: ContinuousClock(), pollInterval: .milliseconds(20),
+    connect: { address, logger in APICarrier(address: address, logger: logger) })
+  #expect(await Cerebryte.run(["--help"], in: environment) == 0)
+  #expect(await Cerebryte.run(["help", "submit"], in: environment) == 0)
+  #expect(await Cerebryte.run(["--version"], in: environment) == 0)
+  #expect(terminal.error.isEmpty)
+  #expect(terminal.output.contains("USAGE: cerebryte submit"))
+  #expect(await Cerebryte.run([], in: environment) == 2)
+  #expect(await Cerebryte.run(["logs"], in: environment) == 2)
+  #expect(await Cerebryte.run(["submit", "--nope"], in: environment) == 2)
+}
+
+/// Decoders keep the first of a repeated key and jq the last, so a repeated key could show a --json reader another
+/// job than the one checked. An answer repeating a key in any object, however the key is escaped, is not printed.
+@Test(.timeLimit(.minutes(1)))
+func anAnswerRepeatingAKeyIsNotPrinted() throws {
+  let refused = [
+    #"{"job_id":"a","state":"queued","job_id":"b"}"#,
+    #"{"job_id":"a","job\u005fid":"b"}"#,
+    #"{"jo\u0062_id":"a","job_id":"b"}"#,
+    #"{"a":{"k":1,"k":2}}"#,
+    #"[{"k":1},{"x":[{"k":1,"k":2}]}]"#,
+    #"{"\u00e9":1,"é":2}"#,
+  ]
+  for json in refused {
+    #expect(Text.terminalSafe(json: Data(json.utf8)) == nil, "\(json)")
+  }
+  let kept = [
+    #"{"a":{"k":1},"b":{"k":2}}"#, #"[{"k":1},{"k":2}]"#, #"{"k":"k","v":["k","k"]}"#,
+    #"{"a\"b":1,"a\\b":2,"ab":3}"#, #"{"":1,"x":{"":2}}"#,
+  ]
+  for json in kept {
+    #expect(Text.terminalSafe(json: Data(json.utf8)) == json + "\n", "\(json)")
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func whatTheCoordinatorSaysCannotDriveTheTerminal() throws {
+  let hostile = "a\u{1B}[2Jb\u{7}c\u{202E}d\n\u{E0041}e\u{2028}f\u{2029}g\u{0378}h"
+  #expect(Text.printable(hostile) == "a?[2Jb?c?d??e?f?g?h")
+  // Unknown keys among them, which no decoding of the schema looks at.
+  let json = Data(
+    #"{"reason":"x\u001b[2J","note":"\#u{202E}y\#u{E0041}","x_extra":"\#u{2028}\#u{0378}","n":[1, 2]}"#.utf8)
+  let safe = try #require(Text.terminalSafe(json: json))
+  #expect(!safe.unicodeScalars.contains { $0.properties.generalCategory == .format })
+  #expect(!safe.unicodeScalars.contains { ["\u{2028}", "\u{0378}"].contains($0) })
+  #expect(!safe.dropLast().unicodeScalars.contains { $0.properties.generalCategory == .control })
+  #expect(safe.contains("[1, 2]"))
+  let original = try #require(try JSONSerialization.jsonObject(with: json) as? NSDictionary)
+  let reparsed = try #require(try JSONSerialization.jsonObject(with: Data(safe.utf8)) as? NSDictionary)
+  #expect(original == reparsed)
+  // Raw line breaks and tabs in a string are not JSON: such an answer is not printed at all.
+  for raw in ["\r", "\n", "\t", "\u{1B}"] {
+    #expect(Text.terminalSafe(json: Data(#"{"x_extra":"a\#(raw)b"}"#.utf8)) == nil, "\(raw.debugDescription)")
+  }
+  #expect(Text.terminalSafe(json: Data("not json".utf8)) == nil)
+  #expect(Text.terminalSafe(json: try #require(#"{"a":"b"}"#.data(using: .utf16LittleEndian))) == nil)
+}

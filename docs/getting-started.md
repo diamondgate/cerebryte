@@ -2,7 +2,7 @@
 
 How to get from nothing to a built and tested checkout of the engine. For standing up a fleet, continue with [Deployment](deployment.md).
 
-Status: the engine is at its first milestone (M0). What exists today builds, tests and runs a coordinator with its job queue and API, which stores the rosters published to it and delivers them to nodes, and a worker agent that claims, verifies and runs the built-in diagnostic task. Workers and the coordinator join a fleet by enrollment, approved for now only by the development tooling's authority, so the only fleet you can set up is an insecure development fleet. This page grows with each milestone.
+Status: the engine is at its first milestone (M0). What exists today builds, tests and runs a coordinator with its job queue and API, which stores the rosters published to it and delivers them to nodes, a worker agent that claims, verifies and runs the built-in diagnostic task, and the `cerebryte` command-line client, which submits and follows jobs from an operator device over encrypted sessions. Workers, the coordinator and operator devices join a fleet by enrollment, approved for now only by the development tooling's authority, so the only fleet you can set up is an insecure development fleet, on one Mac. This page grows with each milestone.
 
 ## Prerequisites
 
@@ -60,7 +60,7 @@ mkdir -m 700 "$HOME/cerebryte-state"
 swift run cerebryte-dev fleet init --dir "$HOME/cerebryte-dev-fleet" --coordinator-state-dir "$HOME/cerebryte-state"
 ```
 
-This writes, in `$HOME/cerebryte-dev-fleet`, the development key (mode 0600), roster version 1 as an editable document (`roster-1.json`) and signed (`roster-1.cbo`), and a checkpoint for it (`checkpoint-1.cbo`, valid 10 minutes), and writes `fleet-trust.json` into the state directory. Roster 1 holds the built-in `worker`, `coordinator` and `operator-submit` roles and a development submitter, `operator-1`, which may submit and cancel only `cerebryte.diagnostic` jobs, and read them and the scheduling policy inside a session; its key is created beside the development key (`operator-1-key`, mode 0600). If any of them exists already, or either directory exists but is open to anyone else, it writes nothing; if a later step fails, it removes what it wrote, so it can simply be run again. Then start the coordinator and publish the roster and its checkpoint:
+This writes, in `$HOME/cerebryte-dev-fleet`, the development key (mode 0600), roster version 1 as an editable document (`roster-1.json`) and signed (`roster-1.cbo`), and a checkpoint for it (`checkpoint-1.cbo`, valid 10 minutes), and writes `fleet-trust.json` into the state directory. Roster 1 holds the built-in `worker`, `coordinator` and `operator-submit` roles and no identity yet: the coordinator, the workers and operator devices join by enrollment (below). If any of them exists already, or either directory exists but is open to anyone else, it writes nothing; if a later step fails, it removes what it wrote, so it can simply be run again. Then start the coordinator and publish the roster and its checkpoint:
 
 ```sh
 swift run cerebryte-coordinator --state-dir "$HOME/cerebryte-state"   # listens on 127.0.0.1:23732 (CEREB on a phone keypad)
@@ -84,7 +84,7 @@ A checkpoint is valid for 10 minutes after signing, so sign it just before publi
 
 The coordinator listens on the loopback address by default, and on loopback only: `--host` takes another loopback address, such as `::1`, and `--port` another port. The state directory's rules, the trust file and restoring from a snapshot are in [Operations](operations.md#coordinator-state).
 
-The job API is described by `Sources/CerebryteAPI/openapi.yaml` and specified in [the job queue](spec/job-queue.md). Until a roster is published, every job endpoint answers HTTP 503 `roster_unavailable`. Job requests must be signed by identities in the roster; the tests exercise them with a generated throwaway fleet.
+The job API is described by `Sources/CerebryteAPI/openapi.yaml` and specified in [the job queue](spec/job-queue.md). Until a roster is published, every job endpoint answers HTTP 503 `roster_unavailable`. Job requests must be signed by identities in the roster: an enrolled operator device sends them with `cerebryte` ([below](#use-the-fleet-from-an-operator-device)).
 
 ## Run a worker
 
@@ -125,32 +125,6 @@ Approval writes the next roster, which lists the node, its checkpoint and the re
 
 It then logs `worker_started` with its capacity net of the [system reserve](scheduling.md#reserves), `roster_adopted` with `source` `heartbeat` for each later roster it takes from the coordinator, and `prekey_created` and `prekey_published`: its first prekey, which submitters seal jobs to ([worker.md](spec/worker.md#prekeys)). It keeps the private prekey in `prekeys/` in its state directory. It claims work only while it holds a checkpoint for its roster, and adopts a checkpoint only while it is valid: if the worker starts more than 10 minutes after the checkpoint was published, sign and publish a new one. The worker reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes only a loopback address on this Mac. It stops on Ctrl-C or SIGTERM; what it was running is settled when it starts again ([worker.md](spec/worker.md#restarts)).
 
-Every job's payload is sealed to the nodes that may run it ([sealed boxes](spec/sealed-box.md)), so submitting takes two exchanges: read the prekey directory, then sign and submit the job. `--send` makes each exchange with the coordinator on this Mac, printing the answer, and still writes the files; it reaches only a loopback address literal, as the worker does (by default `http://127.0.0.1:23732`, otherwise give `--coordinator`), through no proxy, follows no redirect and keeps nothing between requests. Without it, send the files with `curl` to `POST /directory` and `POST /jobs`.
-
-Read the directory as `operator-1`. The request is valid for 60 s and is accepted once:
-
-```sh
-swift run cerebryte-dev directory request --dir "$F" --output "$F/directory-request-1.cbo" \
-  --send --reply "$F/directory-1.json"
-```
-
-Then sign a diagnostic job and submit it. The task waits `--run-seconds`, then reports `--exit-code`:
-
-```sh
-swift run cerebryte-dev job sign --dir "$F" --directory "$F/directory-1.json" \
-  --run-seconds 5 --exit-code 0 --output "$F/job-1.cbo" --send
-```
-
-`job sign` checks every prekey in the directory against the fleet's signed rosters, verified as a chain from version 1, never on the coordinator's word. It seals the payload to each node whose grant covers the job and whose prekey passes, and prints the job id, the nodes it sealed to, and any node left out or prekey refused, with the reason. It signs nothing when no node is left, since a job is never sent in cleartext, and nothing until the newest signed roster in the fleet directory lists `operator-1` with the key in `operator-1-key`. A directory read before a roster change may be out of date: read it again. The coordinator answers with the job, and offers it only to the nodes it was sealed to. The worker logs `offer_admitted` and then `attempt_finished` with the outcome: `succeeded` for exit code 0, `failed` otherwise, and `failed` with `max_runtime_exceeded` for a job that runs past `--max-runtime-seconds`. A job whose `--run-seconds` equals its `--max-runtime-seconds` may fail on the limit too, so leave headroom. A job spec is valid for an hour. To cancel a job, sign a cancel (valid 5 minutes) and send it:
-
-```sh
-swift run cerebryte-dev job cancel --dir "$F" --job-id <job id> --output "$F/cancel-1.cbo"
-curl -X POST -H 'Content-Type: application/vnd.cerebryte.signed-object' \
-  --data-binary @"$F/cancel-1.cbo" http://127.0.0.1:23732/jobs/<job id>/cancel
-```
-
-The coordinator relays the cancel with the worker's next heartbeat reply; the worker checks it was signed by the job's submitter, stops the task and reports it `cancelled`. Reading a job back (`GET /jobs/<job id>`) needs an encrypted session with the enrolled coordinator (below). The coordinator serves sessions, but no command-line client opens one yet, so follow a job in the worker's log and in the coordinator's answers to the requests above.
-
 ## Enroll the coordinator
 
 The coordinator enrolls too, as a node of its own bound to the built-in `coordinator` role, under an id that is not a worker's ([enrollment.md](spec/enrollment.md#the-coordinator)). Encrypted sessions need its identity: until it is enrolled, every session operation answers `session_unavailable`. Until it is enrolled it logs `awaiting_enrollment` at start and serves as above. With it running and the authority's prekey published (above), issue a token for it and hand the bundle to the coordinator, on its own state directory:
@@ -161,6 +135,54 @@ swift run cerebryte-dev enrollment token --dir "$F" --id coordinator-1 --role co
 ```
 
 The coordinator service makes its node key, in the Secure Enclave unless `enroll` is given `--software-key`, and sends the request to its own queue; `enroll` then prints the 12 words. Compare and approve them with `enrollment pending` and `enrollment approve`, as for the worker. The coordinator logs `enrollment_completed` and pins its id in its database, and at every start after that it logs `coordinator_identity` with the id. It holds that identity for good: a bundle handed to it later is refused (`already_enrolled`). The `coordinator` role holds no `node.jobs.run`, so the coordinator is never sent a job.
+
+## Use the fleet from an operator device
+
+An operator's Mac joins the fleet as an `operator-device` identity and works with it through `cerebryte` ([cli.md](cli.md)). Every command but `enroll` opens an encrypted session with the coordinator, so enroll the coordinator first (above). The client keeps its key, its database and the fleet's trust file in its own state directory: `~/Library/Application Support/cerebryte` unless given `--state-directory` or `CEREBRYTE_STATE_DIRECTORY` ([Operations](operations.md#client-state)). `enroll` creates it, mode 0700. Like the worker, it reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes only a loopback address on this Mac.
+
+Issue a token for the device and hand its bundle to `enroll`, which, like the worker's, never takes the bundle on the command line. The device's key is made in the Secure Enclave unless `enroll` is given `--software-key`, and the words count as compared remotely unless it is given `--confirmed-at-console`; either keeps the approval under the [ceiling](spec/enrollment.md#ceiling), so hold the `operator-submit` binding to the `routine` tier:
+
+```sh
+swift run cerebryte-dev enrollment token --dir "$F" --kind operator-device --id laptop-1 --tier routine --send \
+  | swift run cerebryte enroll --bundle - --id laptop-1
+```
+
+`enroll` prints the 12 words once the coordinator holds the request, and waits. In another terminal, compare and approve them with `enrollment pending` and `enrollment approve`, as for the worker. `enroll` then adopts the fleet's rosters and prints `Enrolled as laptop-1, an operator device, at roster version <n>.` Check what the device holds, and that a session opens:
+
+```sh
+swift run cerebryte whoami
+```
+
+It prints the device's id and kind, how its key is protected, its roster version and checkpoint age, the coordinator's id, and the clock offset from the handshake; it warns on standard error when the two clocks are more than 30 s apart.
+
+Submit a diagnostic job and wait for it. The task waits `--run-seconds`, then reports `--exit-code`:
+
+```sh
+swift run cerebryte submit --run-seconds 5 --exit-code 0 --wait
+```
+
+`submit` reads the prekey directory inside the session and checks every prekey against the device's own roster chain, verified from the trust file, never on the coordinator's word. It seals the payload to each node whose grant covers the job and whose prekey passes ([sealed boxes](spec/sealed-box.md)), signs the job spec and submits it, and prints the job id, the nodes it sealed to, and any node left out or prekey refused, with the reason. It signs nothing when no node is left (`no_recipients`), since a job is never sent in cleartext. The coordinator offers the job only to the nodes it was sealed to. The worker logs `offer_admitted` and then `attempt_finished` with the outcome: `succeeded` for exit code 0, `failed` otherwise, and `failed` with `max_runtime_exceeded` for a job that runs past `--max-runtime-seconds` (60 s by default). A job whose `--run-seconds` equals its `--max-runtime-seconds` may fail on the limit too, so leave headroom. A job spec is valid for an hour. With `--wait`, `submit` then prints the job as `status` does.
+
+Read the job back, list the device's jobs and show the scheduling policy:
+
+```sh
+swift run cerebryte status <job id>
+swift run cerebryte jobs --state succeeded --limit 10
+swift run cerebryte policy
+```
+
+`status` shows the job's state and attempts, and its result: `verified` only once the worker's signed result checks out against the device's roster, for this job and an attempt the job lists as that worker's, from a node the job was sealed to and allowed to run it, as the device's own record of the spec it signed says; `unverified` with the reason otherwise. The state is the coordinator's word; the verified result is the worker's. `policy` shows each scheduling setting in force with its bounds.
+
+Cancel a job (the cancel is valid 5 minutes):
+
+```sh
+swift run cerebryte submit --run-seconds 300 --max-runtime-seconds 600
+swift run cerebryte cancel <job id>
+```
+
+A queued or offered job is cancelled at once. For a running one, the coordinator relays the cancel with the worker's next heartbeat reply; the worker checks it was signed by the job's submitter, stops the task and reports it `cancelled`. `cerebryte status` then shows it.
+
+Each command exits 0 when done, 1 when refused (with the reason on standard error), 2 for a usage error, 3 when the coordinator cannot be reached, 4 for a problem with the client's own state or trust, and 5 when a request left but no answer came back, so it may have been carried out ([cli.md](cli.md#exit-codes)). To see the sessions, add `--verbose`. To stop the device from acting, suspend it: `cerebryte-dev fleet set-status --dir "$F" --id laptop-1 --status suspended --send`. Its next command is refused (`signer_not_active`) until it is set `active` again.
 
 ## Repository layout
 
@@ -179,8 +201,9 @@ The coordinator service makes its node key, in the Secure Enclave unless `enroll
 | `Sources/CerebryteTestSupport` | Throwaway test fleets, clocks and fixtures, for tests only. |
 | `Sources/CerebryteDeviceEnrollment` | The device's side of enrollment, shared by the worker and the coordinator: the steps from bundle to adoption, and the node key. macOS only. |
 | `Sources/CerebryteWorker`, `Sources/cerebryte-worker` | Worker agent library and executable. macOS only. |
-| `Sources/cerebryte` | The `cerebryte` CLI. macOS only. |
-| `Sources/cerebryte-dev` | Insecure development tooling: create a development fleet, issue enrollment tokens and approve enrollments as its authority, set identities' status, sign rosters and checkpoints with its development key, read the prekey directory, and sign sealed diagnostic jobs and cancels as a development submitter, sending them to a loopback coordinator on request. macOS only; never a release product. |
+| `Sources/CerebryteClient` | The client's side: its state, roster and sessions, enrollment as an operator device, sealing and signing job requests, and checking results. macOS only. |
+| `Sources/cerebryte` | The `cerebryte` CLI ([cli.md](cli.md)). macOS only. |
+| `Sources/cerebryte-dev` | Insecure development tooling that plays a development fleet's authority: create the fleet, issue enrollment tokens and approve enrollments, set identities' status, and sign rosters and checkpoints with its development key, sending them to a loopback coordinator on request. macOS only; never a release product. |
 | `Tests/` | Swift Testing suites, one per target. |
 | `docs/` | Design reference, this guide and the deployment guide. `docs/spec/` holds the wire-format specifications. |
 | `spec/vectors/` | Language-neutral JSON test vectors for the wire formats, loaded by the Swift tests. |

@@ -27,8 +27,10 @@ package enum OwnerOnlyPath {
     guard info.st_mode & 0o077 == 0 else { throw .insecurePermissions(path: path) }
   }
 
-  /// Creates the directory with mode 0700 if it is missing, then checks it.
+  /// Creates the directory with mode 0700 if it is missing, then checks it. A symbolic link in the path is refused
+  /// first, so nothing is created where one points.
   package static func ensureDirectory(_ path: String) throws(StorageError) {
+    try refuseSymbolicLinks(in: path)
     if mkdir(path, 0o700) != 0, errno != EEXIST { throw .io(path: path, errno: errno) }
     try checkDirectory(path)
   }

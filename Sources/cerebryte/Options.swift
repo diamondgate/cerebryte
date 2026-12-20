@@ -1,0 +1,55 @@
+import ArgumentParser
+import CerebryteDeviceEnrollment
+import Foundation
+
+/// The options every command takes.
+struct GlobalOptions: ParsableArguments {
+  @Option(
+    help: """
+      The client's state directory: one fleet's identity key, database (client.sqlite) and trust \
+      (fleet-trust.json). Default: $\(StateDirectory.variable), else \(StateDirectory.defaultPath). Must be \
+      owned by this user with no group or other permissions, and have no symbolic links in its path.
+      """)
+  var stateDirectory: String?
+
+  @Option(help: "The coordinator's address: plain HTTP to a loopback address of this host.")
+  var coordinator = CoordinatorAddress.standard
+
+  @Flag(help: "Print the API's JSON, unchanged, instead of text.")
+  var json = false
+
+  @Flag(help: "Log the client's session and roster events to standard error.")
+  var verbose = false
+
+  func validate() throws {
+    do {
+      _ = try CoordinatorAddress(coordinator)
+    } catch {
+      throw ValidationError("\(error)")
+    }
+    if let stateDirectory, !stateDirectory.hasPrefix("/") {
+      throw ValidationError("--state-directory must be an absolute path.")
+    }
+  }
+
+  var coordinatorAddress: CoordinatorAddress {
+    get throws { try CoordinatorAddress(coordinator) }
+  }
+}
+
+/// Where the client keeps its state (docs/cli.md, "State directory"): the option, else the environment variable,
+/// else the default under Application Support. One fleet per directory.
+enum StateDirectory {
+  static let variable = "CEREBRYTE_STATE_DIRECTORY"
+  static let defaultPath = "~/Library/Application Support/cerebryte"
+
+  /// The directory to use; a relative one from the environment variable is refused.
+  static func path(option: String?, in environment: Environment) throws(Failure) -> String {
+    if let option { return option }
+    if let variable = environment.variables[variable], !variable.isEmpty {
+      guard variable.hasPrefix("/") else { throw .usage("$\(Self.variable) must be an absolute path") }
+      return variable
+    }
+    return "\(environment.homeDirectory)/Library/Application Support/cerebryte"
+  }
+}

@@ -199,15 +199,18 @@ func aMalformedHeartbeatReplyIsUnreachable(status: String) async throws {
   #expect(await (try makeTransport(stub)).send(.heartbeat(Data())) == .unreachable)
 }
 
-/// A redirect is never followed: it could lead off the worker's host.
+/// A redirect is never followed: it could lead off the worker's host. Against a real server: a stub of the URL
+/// loading system that redirects never completes on some macOS releases once the redirect is refused.
 @Test(.timeLimit(.minutes(1))) func aRedirectIsNotFollowed() async throws {
-  let elsewhere = StubCoordinator(["/attempts/claim": .init(status: 204)])
-  let stub = StubCoordinator([
-    "/attempts/claim": .init(
-      status: 307, redirect: URL(string: "\(elsewhere.address)/attempts/claim"))
-  ])
-  #expect(await (try makeTransport(stub)).send(.claim(Data("claim".utf8))) == .unreachable)
-  #expect(elsewhere.requests.isEmpty)
+  let server = RedirectingServer()
+  try await server.serving(from: "/attempts/claim", to: "/elsewhere") { address in
+    let transport = HTTPCoordinatorTransport(
+      address: try CoordinatorAddress(address), configuration: .ephemeral,
+      claimWaitMaximumSeconds: WorkerLimits.standard.claimWaitMaximumSeconds,
+      logger: Logger(label: "test") { _ in SwiftLogNoOpLogHandler() })
+    #expect(await transport.send(.claim(Data("claim".utf8))) == .unreachable)
+  }
+  #expect(server.requests == ["/attempts/claim"])
 }
 
 /// A reply larger than any the API sends is cut off, not read into memory.

@@ -8,8 +8,6 @@ final class StubCoordinator: Sendable {
     var status: Int
     var headers: [String: String] = ["Content-Type": "application/json"]
     var body = Data()
-    /// Answer with a redirect here instead.
-    var redirect: URL?
   }
 
   /// A request as the stub received it.
@@ -88,17 +86,6 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     guard let url = request.url, let stub = StubCoordinator.stub(for: url), let reply = stub.answer(request)
     else {
       client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
-      return
-    }
-    if let target = reply.redirect {
-      let response = HTTPURLResponse(
-        url: url, statusCode: reply.status, httpVersion: "HTTP/1.1",
-        headerFields: ["Location": target.absoluteString])
-      if let response {
-        client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-      }
-      client?.urlProtocolDidFinishLoading(self)
       return
     }
     guard

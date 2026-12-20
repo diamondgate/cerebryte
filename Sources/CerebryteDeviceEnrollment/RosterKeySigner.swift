@@ -16,14 +16,15 @@ package struct RosterKeySigner: Sendable {
     self.clock = clock
   }
 
+  /// - Parameter uniqueID: the header's, new unless given, as a job spec's is: its payload is sealed to it first.
   package func sign(
     _ type: ObjectType, body: some Encodable, rosterVersion: UInt64, epoch: UInt64, lifetime: Int64,
-    audience: String
+    audience: String, uniqueID: UUID = SignedObjectHeader.newUniqueID()
   ) throws -> SignedObject {
     let issuedAt = wholeSeconds(clock.now())
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: fleetID,
-      uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issuedAt, expiresAt: issuedAt + lifetime,
+      uniqueID: uniqueID, issuedAt: issuedAt, expiresAt: issuedAt + lifetime,
       epoch: epoch, rosterVersion: rosterVersion, signer: .rosterKey(id), audience: audience)
     return try SignedObject.sign(
       header: header, body: try JSONEncoder().encode(body), signers: [.identity(.rosterKey(id), key)])

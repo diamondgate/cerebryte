@@ -1,6 +1,6 @@
 # Architecture
 
-Status: designed; partly implemented at M0: signed objects, rosters (verification, storage, catch-up and checkpoints), sealed job payloads, the coordinator's job queue and API, worker enrollment with node keys in the Secure Enclave, and the worker agent, which runs diagnostic jobs for a coordinator on its own Mac. See each page's status line.
+Status: designed; partly implemented at M0: signed objects, rosters (verification, storage, catch-up and checkpoints), sealed job payloads, the coordinator's job queue and API, enrollment of workers, the coordinator and operator devices with keys in the Secure Enclave, encrypted sessions, the worker agent, which runs diagnostic jobs for a coordinator on its own Mac, and the CLI's first commands. See each page's status line.
 
 ## Goals
 
@@ -135,7 +135,7 @@ Every interface is a client of the same OpenAPI API. No undocumented or hidden e
 
 | Client | Status | Notes |
 |---|---|---|
-| CLI | v1 | Verbs: `submit`, `status`, `logs`, `drain`, `seal`, `unseal`. |
+| CLI | v1; in part at M0 | Commands at M0: `enroll`, `whoami`, `submit`, `status`, `jobs`, `cancel`, `policy` ([cli.md](cli.md)), from an enrolled operator device, one encrypted session per command. Planned: `logs`, `drain`, `seal`, `unseal`. |
 | Native macOS app | v1 | Workstation mode: fleet health dashboard, queue, logs, templates, menu-bar status, notifications. Vault console mode: used locally on the vault Mac for approvals, enrollment fingerprint comparison, role and policy changes, deploy windows, schedules and seal/unseal. The console is the first security-critical screen set and arrives with the vault. |
 | MCP server | optional | Exposes `submit`, `status`, `results` so coding agents can dispatch work. The agent gets its own identity limited to job classes without secrets. |
 | Mobile | after the vault | iOS and iPadOS first. Mobile devices enroll as first-class identities. Consequential actions require Face ID, Touch ID or the passcode. Its cryptography runs in a small native module built on CryptoKit, sharing the engine's Swift protocol code, so keys live in the Secure Enclave. |

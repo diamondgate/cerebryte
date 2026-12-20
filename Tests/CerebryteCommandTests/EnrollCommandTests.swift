@@ -1,0 +1,268 @@
+import CerebryteClient
+import CerebryteEnrollment
+import CerebryteProtocol
+import CerebryteSession
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Logging
+import Synchronization
+import Testing
+
+@testable import CerebryteDeviceEnrollment
+@testable import cerebryte
+
+// `cerebryte enroll` (docs/cli.md, "enroll"): the operator device's ceremony from a bundle on standard input or in
+// an owner-only file, the words printed to compare, and the client left enrolled.
+
+extension Tag {
+  /// Needs this Mac's Secure Enclave. Opt in with `CEREBRYTE_HARDWARE_TESTS=1`; never run in CI.
+  @Tag static var hardware: Self
+}
+
+/// Hardware tests run only when asked for, on a Mac with a Secure Enclave. Their keys have no access condition, so
+/// no prompt appears, and are kept only as blobs in a temporary directory.
+private let hardwareTestsEnabled =
+  ProcessInfo.processInfo.environment["CEREBRYTE_HARDWARE_TESTS"] == "1" && HardwareNodeKey.isAvailable
+
+/// The coordinator's enrollment operations and directory, in memory; it carries no session.
+private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
+  struct State {
+    var authority: (key: Data, prekey: Data)?
+    var envelopes: [Data] = []
+    var responses: [UUID: Data] = [:]
+    var rosters: [Data] = []
+    /// Refuses every request with this reason.
+    var refusesRequests: String?
+  }
+
+  let state = Mutex(State())
+
+  func send(_ call: EnrollmentCall) async -> EnrollmentAnswer {
+    state.withLock { state in
+      switch call {
+      case .authority:
+        guard let authority = state.authority else {
+          return .refused(CoordinatorProblem(status: 404, reason: "not_found"))
+        }
+        return .authority(identityKey: authority.key, prekey: authority.prekey)
+      case .request(let envelope):
+        if let reason = state.refusesRequests {
+          return .refused(CoordinatorProblem(status: 403, reason: reason))
+        }
+        state.envelopes.append(envelope)
+        return .received
+      case .response(let requestID):
+        if let response = state.responses[requestID] { return .response(response) }
+        return .waiting
+      case .directory(let request):
+        let after = (try? SignedObject(parsing: request).header.rosterVersion) ?? 0
+        return .rosters(
+          DeliveredRosters(
+            rosters: Array(state.rosters.dropFirst(Int(after))), rosterVersion: UInt64(state.rosters.count),
+            checkpoint: nil))
+      }
+    }
+  }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> { throw NoSession() }
+  func responder() async throws -> CarrierAnswer<ResponderHint> { throw NoSession() }
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { throw NoSession() }
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> { throw NoSession() }
+
+  struct NoSession: Error {}
+}
+
+/// A client state directory that does not exist yet, under an owner-only one, and a coordinator serving the
+/// authority's prekey and the genesis roster.
+private final class Enrolling: @unchecked Sendable {
+  static let id = "laptop-5"
+
+  let fleet: Fleet
+  let scene: EnrollmentScene
+  let parent: TemporaryDirectory
+  let coordinator = EnrollmentCoordinator()
+  let grant: EnrollmentGrant
+  let bundle: EnrollmentBundle
+
+  /// - Parameter scoped: whether the grant is held to the `routine` tier, below the ceiling.
+  init(scoped: Bool = true) throws {
+    grant = EnrollmentGrant(
+      kind: .operatorDevice, id: Enrolling.id, owner: "operator", deviceClass: "laptop",
+      bindings: [
+        RoleBinding(
+          role: "operator-submit", scope: scoped ? GrantScope(tiers: ["routine"]) : nil, expires: nil)
+      ])
+    fleet = try Fleet(trust: .development)
+    scene = try EnrollmentScene(fleet: fleet)
+    parent = try TemporaryDirectory()
+    bundle = try scene.issue(grant).bundle
+    let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
+    let genesis = fleet.roster.encoded
+    coordinator.state.withLock {
+      $0.authority = served
+      $0.rosters = [genesis]
+    }
+  }
+
+  var state: String { parent.file("client") }
+
+  func environment(_ terminal: TestTerminal) -> cerebryte.Environment {
+    let coordinator = coordinator
+    return cerebryte.Environment(
+      terminal: terminal, variables: [:], homeDirectory: parent.path, wallClock: fleet.clock,
+      sleeper: ContinuousClock(), pollInterval: .milliseconds(10), connect: { _, _ in coordinator })
+  }
+
+  func run(_ arguments: [String], input: [String] = [], terminal: TestTerminal? = nil) async -> Ran {
+    let terminal = terminal ?? TestTerminal(input: input)
+    let status = await Cerebryte.run(
+      arguments + ["--state-directory", state], in: environment(terminal))
+    return Ran(status: status, output: terminal.output, error: terminal.error)
+  }
+
+  /// Approves the request once the coordinator holds it, with the words the device computed; answers them.
+  func approveWhenReceived() async throws -> [String] {
+    while true {
+      if let envelope = coordinator.state.withLock({ $0.envelopes.last }) {
+        let pending = try scene.authority.receive(envelope, chain: [fleet.roster])
+        let saved = try #require(try EnrollmentFiles(stateDirectory: state).request())
+        let words = try PendingEnrollment(restoring: saved).fingerprint
+        let approval = try scene.authority.approve(
+          pending.requestID, typedWords: words.typedWords.joined(separator: " "), grant: grant,
+          chain: [fleet.roster])
+        let roster = approval.roster.encoded
+        let response = approval.response
+        coordinator.state.withLock {
+          $0.rosters.append(roster)
+          $0.responses[pending.requestID] = response
+        }
+        return words.words
+      }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func enrollPrintsTheWordsAndLeavesTheClientEnrolled() async throws {
+  let enrolling = try Enrolling()
+  async let approved = enrolling.approveWhenReceived()
+  let ran = await enrolling.run(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key"], input: [enrolling.bundle.line])
+  let words = try await approved
+  #expect(ran.status == 0)
+  let lines = ran.output.split(separator: "\n").map(String.init)
+  #expect(lines.first?.hasPrefix("Request ") == true)
+  #expect(
+    lines.first?.hasSuffix(" is waiting for approval. Compare these words with the authority's:") == true)
+  #expect(lines.contains("  " + words.chunked3.joined(separator: "   ")))
+  #expect(lines.contains("If the first six match, type the last six at the authority to approve."))
+  #expect(lines.last == "Enrolled as laptop-5, an operator device, at roster version 2.")
+  #expect(try enrolling.parent.mode(of: enrolling.state) == 0o700)
+  #expect(NodeKey.storage(in: enrolling.state) == .software)
+
+  let again = await enrolling.run(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id], input: [enrolling.bundle.line])
+  #expect(again.status == 4)
+  #expect(again.error.hasPrefix("cerebryte: already_enrolled: "))
+  let resumed = await enrolling.run(["enroll"])
+  #expect(resumed.status == 4)
+  #expect(resumed.error.hasPrefix("cerebryte: already_enrolled: "))
+}
+
+@Test(.timeLimit(.minutes(1)))
+func enrollPrintsJSONLines() async throws {
+  let enrolling = try Enrolling()
+  async let approved = enrolling.approveWhenReceived()
+  let ran = await enrolling.run(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key", "--json"],
+    input: [enrolling.bundle.line])
+  let words = try await approved
+  #expect(ran.status == 0)
+  #expect(ran.error.isEmpty)
+  let lines = ran.output.split(separator: "\n").map { Data($0.utf8) }
+  try #require(lines.count == 2)
+  let request = try #require(try JSONSerialization.jsonObject(with: lines[0]) as? [String: Any])
+  #expect((request["words"] as? [[String]])?.flatMap { $0 } == words)
+  #expect((request["request_id"] as? String)?.count == 36)
+  let enrolled = try #require(try JSONSerialization.jsonObject(with: lines[1]) as? [String: Any])
+  #expect(enrolled["identity_id"] as? String == Enrolling.id)
+  #expect(enrolled["roster_version"] as? Int == 2)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func anEnrollmentTheCoordinatorRefusesEndsWithItsReason() async throws {
+  let enrolling = try Enrolling()
+  enrolling.coordinator.state.withLock { $0.refusesRequests = "token_spent" }
+  let ran = await enrolling.run(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key"], input: [enrolling.bundle.line])
+  #expect(ran.status == 1)
+  #expect(ran.error.hasSuffix("cerebryte: refused: token_spent\n"))
+  #expect(!ran.output.contains("Enrolled"))
+  let resumed = await enrolling.run(["enroll"])
+  #expect(resumed.status == 2)
+  #expect(resumed.error.hasPrefix("cerebryte: no enrollment is under way in "))
+}
+
+/// By default the identity key is made in the Secure Enclave; confirmed at the console, a grant above the ceiling is
+/// approved.
+@Test(.timeLimit(.minutes(1)), .tags(.hardware), .enabled(if: hardwareTestsEnabled))
+func enrollMakesTheKeyInTheSecureEnclaveByDefault() async throws {
+  let enrolling = try Enrolling(scoped: false)
+  async let approved = enrolling.approveWhenReceived()
+  let ran = await enrolling.run(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id, "--confirmed-at-console"],
+    input: [enrolling.bundle.line])
+  _ = try await approved
+  #expect(ran.status == 0)
+  #expect(ran.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
+  #expect(NodeKey.storage(in: enrolling.state) == .hardware)
+}
+
+/// The bundle holds a single-use token: never a value on the command line, which other users can see; a file
+/// holding it must be the user's own.
+@Test(.timeLimit(.minutes(1)))
+func theBundleComesFromStandardInputOrAnOwnerOnlyFile() async throws {
+  let enrolling = try Enrolling()
+  let file = enrolling.parent.file("bundle")
+  #expect(FileManager.default.createFile(atPath: file, contents: Data((enrolling.bundle.line + "\n").utf8)))
+  #expect(chmod(file, 0o644) == 0)
+  let shared = await enrolling.run(["enroll", "--bundle", file, "--id", Enrolling.id, "--software-key"])
+  #expect(shared.status == 2)
+  #expect(shared.error.hasPrefix("cerebryte: the bundle file \(file) is not an owner-only file"))
+  #expect(!FileManager.default.fileExists(atPath: enrolling.state))
+
+  #expect(chmod(file, 0o600) == 0)
+  async let approved = enrolling.approveWhenReceived()
+  let ran = await enrolling.run(["enroll", "--bundle", file, "--id", Enrolling.id, "--software-key"])
+  _ = try await approved
+  #expect(ran.status == 0)
+  #expect(ran.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
+  #expect(try enrolling.parent.mode(of: enrolling.state) == 0o700)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func anEnrollmentNeedsABundleAndTheIDItGrants() async throws {
+  let enrolling = try Enrolling()
+  let noID = await enrolling.run(["enroll", "--bundle", "-"], input: [enrolling.bundle.line])
+  #expect(noID.status == 2)
+  let stray = await enrolling.run(["enroll", "--software-key"])
+  #expect(stray.status == 2)
+  let garbage = await enrolling.run(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id], input: ["not a bundle"])
+  #expect(garbage.status == 2)
+  #expect(garbage.error.hasPrefix("cerebryte: the bundle is refused: "))
+  let nothing = await enrolling.run(["enroll"])
+  #expect(nothing.status == 2)
+  #expect(nothing.error.hasPrefix("cerebryte: no enrollment is under way in "))
+  // Nothing is created for a bundle that does not parse, or with no enrollment to resume.
+  #expect(!FileManager.default.fileExists(atPath: enrolling.state))
+}
+
+extension [String] {
+  /// In groups of three, each joined by spaces, as the words are shown.
+  fileprivate var chunked3: [String] {
+    stride(from: 0, to: count, by: 3).map { self[$0..<Swift.min($0 + 3, count)].joined(separator: " ") }
+  }
+}

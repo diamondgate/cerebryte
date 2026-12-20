@@ -58,7 +58,7 @@ cerebryte-coordinator enroll --state-dir <dir> --bundle - --node-id <id>
 
 `enroll` prints the 12 words; approve at the authority only when its first six match, by typing the last six. `--software-key` holds the key in software rather than in this Mac's Secure Enclave, and `--confirmed-at-console` reports that the words were compared at this Mac's console rather than remotely; a software key or a remote confirmation keeps the approval under the ceiling ([enrollment.md](spec/enrollment.md#ceiling)). `--wait-seconds` sets how long `enroll` waits for the request to be held, 120 s by default. The service, not `enroll`, makes the key, so the state directory then also holds `node-hardware-key` (or `node-key` with `--software-key`, mode 0600), and while it enrolls, the files a worker keeps ([worker.md](spec/worker.md#enrollment)). Its id, public key and enrolling request are pinned in `coordinator.sqlite`, once; the database refuses any change to them.
 
-Keep the key file with the database: the coordinator checks at every start that the key in its state directory is the one pinned, and logs `coordinator_key_unusable` when it is not ([Enrollment](#enrollment)). A copy of the state directory carries both. A bundle handed to a coordinator that is enrolled is refused (`already_enrolled`). One handed to a coordinator whose state directory holds a node key with no id pinned, as after the restore below, is refused (`node_key_not_pinned`), and the key is kept: it is neither used for a new enrollment nor removed. How to give a coordinator a new key, or enroll one again in that state, is not yet specified.
+Keep the key file with the database: the coordinator checks at every start that the key in its state directory is the one pinned, and logs `coordinator_key_unusable` when it is not ([Enrollment](#enrollment)). It then serves everything outside sessions, but answers every session operation `session_unavailable`, logged as `session_refused` with `key_unusable`, so no client can open a session. It decides that once, at the first session operation, and keeps to it while it runs: put the right key file back, then restart the coordinator, and sessions are served again. A copy of the state directory carries both. A bundle handed to a coordinator that is enrolled is refused (`already_enrolled`). One handed to a coordinator whose state directory holds a node key with no id pinned, as after the restore below, is refused (`node_key_not_pinned`), and the key is kept: it is neither used for a new enrollment nor removed. How to give a coordinator a new key, or enroll one again in that state, is not yet specified.
 
 ### Tuning the queue
 
@@ -118,6 +118,8 @@ From the release that added enrollment routing, the database holds the authority
 From the release that added the coordinator's enrollment, the queue database holds the coordinator's pinned identity (queue migration 6), which an older coordinator refuses as written by a newer engine. To go back, stop the coordinator and restore the snapshot it took before the migration (`restore-snapshot`), then start the older binary. The pin is lost with it, while the node key stays in the state directory. Upgrading again applies the migration again with no id pinned, so the coordinator serves as one not enrolled and refuses a bundle (`node_key_not_pinned`) rather than use or remove that key ([The coordinator's identity](#the-coordinators-identity)). Older engines refuse a roster that holds the built-in `coordinator` role (`invalid_builtin_role`), and `cerebryte-dev fleet init` writes the role into roster 1. A development fleet made before this release has no `coordinator` role, so a token for it is refused (`invalid_grant`): add the role, written out as `fleet init` writes it, to the next roster with `cerebryte-dev roster sign`, or make a new fleet with `fleet init`.
 
 From the release that added worker enrollment, a worker joins only by enrollment, and `cerebryte-worker init` and `cerebryte-dev fleet add-node` are gone. A worker set up before it, with `init`, starts as before: its database and files are unchanged. An enrolled worker's directory is read by an older worker only if its key is `node-key`: an older engine does not read `node-hardware-key`, and refuses to start without `node-key`. An older development fleet works with `cerebryte-dev enrollment` once its newest signed roster holds the built-in `worker` role, which `add-node` added with `operator-1`; otherwise make a new one with `fleet init`.
+
+From the release that added the `cerebryte` client, `cerebryte-dev` no longer signs as a submitter: `directory request`, `job sign` and `job cancel` are gone, and `fleet init` writes no `operator-1` identity and no `operator-1-key`. A development fleet made before it keeps `operator-1` in its rosters and its key in the fleet directory, but nothing uses them. Enroll an operator device with `cerebryte enroll` to submit ([cli.md](cli.md#enrollment)), then revoke `operator-1` with `cerebryte-dev fleet set-status` and delete `operator-1-key`. Nothing in a coordinator's or worker's state directory changes, so going back needs no restore.
 
 ## Worker state
 
@@ -180,6 +182,25 @@ The worker's alert thresholds and safety limits can be set when it starts, each 
 | `unknown_prekey_replacement_interval_seconds` | 900 | 60 to 86 400 | Answer a prekey id the coordinator names that the worker does not hold with a new prekey at most once within this long. Ids named faster raise `prekey_churn` instead. The caps of eight prekeys held and 64 ids remembered are fixed. |
 
 `--system-reserve-bytes` replaces the computed system reserve ([scheduling.md](scheduling.md#reserves)); it must not be negative, and must be below physical memory. `--coordinator` names the coordinator's address: plain HTTP to a loopback address of this Mac only, by default `http://127.0.0.1:23732`. The host must be an IPv4 address in 127.0.0.0/8 written out in full, such as `127.0.0.1`, or `[::1]`. A name such as `localhost`, a shortened or numeric form, an IPv4-mapped address or a zone id is refused. The port must be 1 to 65535. The address is only a scheme, a host and a port. The worker follows no redirects and uses no proxy. The roster staleness bounds are compiled in, not settings ([permissions.md](permissions.md#roster-staleness)).
+
+## Client state
+
+An operator device keeps everything `cerebryte` needs in its state directory: by default `~/Library/Application Support/cerebryte`, or the directory given with `--state-directory` or `CEREBRYTE_STATE_DIRECTORY` ([cli.md](cli.md#state-directory)). It follows the worker's rules: an absolute path with no symbolic links in it, owned by the operator's user with mode 0700, and one fleet per directory. `cerebryte enroll` creates it, mode 0700, if it is missing. It holds:
+
+- `node-hardware-key` or `node-key`: the device's identity key, mode 0600 ([enrollment.md](spec/enrollment.md#operator-devices)). `node-hardware-key` holds blobs only this Mac's Secure Enclave can use. `node-key`, made with `enroll --software-key`, is a software key readable by the operator's user; whoever reads it can act as the device until its identity is revoked.
+- `client.sqlite`: the identity pinned at enrollment, the roster chain from version 1, the newest checkpoint, the replay records of its rosters, and the job specs it submitted, which its results are judged against ([cli.md](cli.md#jobs)). Before applying a migration to an existing database, the client keeps a snapshot of it in `snapshots/`. No released client before the one that keeps job specs (client migration 2) opened a client database, so there is nothing to go back to; a database migrated to it is refused by an older engine as written by a newer one.
+- `fleet-trust.json`: the fleet's trust file, written by enrollment from the authority's response.
+- While it enrolls: the enrollment files a worker keeps ([Worker state](#worker-state)), each mode 0600, removed when enrollment completes or ends. The bundle is kept in `enrollment-bundle.json` until the request is made. Never edit them.
+
+Nothing of a session is written: the session keys live in the memory of the one command that uses them, and are gone when it exits.
+
+Known limit: the job specs in `client.sqlite` are never pruned. Each is about 7 KB for a job sealed to one node, and more for each further node, kept for every job the device submits, so the file grows with use. Pruning is planned; until then, a device that has submitted very many jobs can be enrolled anew in a fresh state directory, which holds no specs, so the results of earlier jobs then read `unverified (job_spec_not_held)` there.
+
+One command uses a state directory at a time. While one runs, as `submit --wait` does until its job ends, another on the same directory waits up to 5 s and then stops with `state_directory_busy: <directory>: another cerebryte command is using it; run this one again once it ends` (exit code 4). Nothing is wrong with the directory: run the command again once the other ends.
+
+Every command loads the roster chain and verifies it again from the trust file, and stops with exit code 4 when it does not verify. Never edit the trust file or the database to make it pass. To recover, put back a copy of the directory taken while no command ran. Without one, enroll a new directory under a new id with a token that supersedes the old ([enrollment.md](spec/enrollment.md#replacement)). The same holds for a lost or replaced Mac: a state directory is never moved to another Mac. A copy of `client.sqlite` without the identity key, or with a hardware key on another Mac, cannot sign.
+
+A copy put back holds an older roster chain; the client catches up through the directory before it opens a session. To stop a device from acting, suspend or revoke its identity at the authority (`cerebryte-dev fleet set-status` in a development fleet). Once the coordinator holds that roster, the device's handshakes and signed requests are refused (`signer_not_active`, exit code 1).
 
 ## Time sync
 
@@ -418,6 +439,25 @@ The coordinator logs the same tokens while it enrolls itself ([enrollment.md](sp
 The development authority (`cerebryte-dev enrollment`) keeps, in the fleet directory, `enrollment-ledger.json`, the authority's prekeys in `enrollment-prekeys/` (each private key in `<name>.key` beside its signed object in `<name>.cbo`, all mode 0600 in a directory of mode 0700), and `enrollment-record.jsonl`, an append-only record of each token issued, request taken in or refused, approval refused, approval and denial, with ids and reasons and never a token or a word. One command uses them at a time (`enrollment.lock`), and `roster sign` and `fleet set-status` take the same lock. Never edit the ledger: a token it no longer records as spent can be used again.
 
 `enrollment approve` keeps the whole approval, the roster, its checkpoint, the response and the ledger it leaves, in `enrollment-approval.json` (mode 0600) before it writes any of them, and removes it once all are written. If a run stops in between, every enrollment command, `roster sign` and `fleet set-status` refuse, naming the request; run `enrollment approve --request <request id>` again. It finishes the approval as decided, without asking for the words, and keeps what was already written; the record marks the line it then writes `resumed`. Never remove that file by hand: the roster it holds may already have been published.
+
+### Client log
+
+`cerebryte` logs to standard error, one event per line, as `<level> <token> <key>=<value> ...`: warnings and errors always, and the info lines too with `--verbose` ([cli.md](cli.md#logging)). It never logs a key, a frame's plaintext, a bundle, a token or a fingerprint word, nor what a coordinator sent in an error. Every value is printed with control and format characters replaced.
+
+| Token | Level | Metadata |
+|---|---|---|
+| `session_opened` | info | `session_id`, `responder`, `roster_version`, `epoch`, `clock_offset_seconds` (the coordinator's clock less this one's, from the handshake) |
+| `session_closed` | info | `session_id`, `responder`, `reason`: `closed` (at exit), `peer_closed`, `frame_rejected`, `session_unknown`, `roster_entry_changed`, `epoch_changed`, `responder_not_routing`, `client_roster_stale`, `frame_limit`, `exchange_refused` or `unreachable` |
+| `session_refused` | info | `reason`; a session the client did not open, for its own reason (such as `client_roster_stale` or `responder_not_routing`) or the coordinator's |
+| `roster_adopted` | info | `version`, `epoch`, `content_hash`, `source` (`directory`, or `enrollment` for each roster of the chain enrollment adopted), `development` |
+| `roster_delivery_refused`, `roster_checkpoint_delivery_refused` | info, or warning when a key the roster names made it | `reason`, `source` (`directory`) |
+| `roster_checkpoint_refused` | warning | `reason`, `source` (`load`); the checkpoint stored does not verify, and is dropped |
+| `roster_fork_detected` | error | `version`, `held`, `published`; two rosters at one version. Suspect the coordinator, or the authority |
+| `coordinator_request_failed` | warning, then debug | `error`, the error's type only; a request to the coordinator that got no answer. The first since the coordinator last answered is a warning |
+
+While it enrolls, the client logs the worker's enrollment tokens ([Enrollment](#enrollment)): `enrollment_started`, `enrollment_fingerprint_ready`, `roster_adopted` with `source` `enrollment`, and `enrollment_failed`, which ends `enroll` with exit code 1 and its `reason`. `enrollment_completed` carries `identity_id` in place of `node_id`. `enrollment_response_refused` is a warning.
+
+`whoami` also writes a `clock_offset` warning, not a log line, when the coordinator's clock is further from this one than its bound, 30 s unless given `--clock-offset-warning-seconds` ([cli.md](cli.md#fleet)).
 
 ## Environment hardening
 

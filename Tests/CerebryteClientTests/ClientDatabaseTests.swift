@@ -20,7 +20,8 @@ import Testing
   #expect(
     schema == [
       "index replay_entries_by_retain_until", "table identity", "table replay_entries",
-      "table roster_checkpoint", "table rosters", "table schema_migrations", "trigger identity_no_delete",
+      "table roster_checkpoint", "table rosters", "table schema_migrations", "table submitted_jobs",
+      "trigger identity_no_delete",
       "trigger identity_no_replace", "trigger identity_no_update", "trigger rosters_chain",
       "trigger rosters_no_delete", "trigger rosters_no_update",
     ])
@@ -34,25 +35,26 @@ import Testing
       "SELECT version, lower(hex(checksum)) FROM schema_migrations WHERE component = 'client' ORDER BY version"
     ) { "\(try $0.integer(0)) \(try $0.text(1))" }
   }
-  #expect(checksums == ["1 \(pinnedClientChecksum)"])
+  #expect(checksums == ["1 \(pinnedClientChecksum)", "2 \(pinnedSubmittedJobsChecksum)"])
   #expect(
     ClientDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
-      "replay 1", "roster 1", "client 1",
+      "replay 1", "roster 1", "client 1", "client 2",
     ])
 }
 
-/// Recorded when the migration shipped.
+/// Recorded when each migration shipped.
 private let pinnedClientChecksum = "c04528a09fe1e9dec2ca7a4a2acaf6cc6f5fc6196b7bdaa5f131f85d30b0bcc6"
+private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef096934da063dc49af2b0dca4cc37182"
 
 @Test(.timeLimit(.minutes(1))) func theClientDatabaseIsStampedOwnerOnlyAndReopeningAppliesNothing() throws {
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start)
-    #expect(try ledgerRows(in: database) == 3)
+    #expect(try ledgerRows(in: database) == 4)
   }
   #expect(try directory.mode(of: directory.file("client.sqlite")) == 0o600)
   let reopened = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 5)
-  #expect(try ledgerRows(in: reopened) == 3)
+  #expect(try ledgerRows(in: reopened) == 4)
   #expect(try Snapshots.list(ClientDatabase.kind, in: directory.path).isEmpty)
   #expect(ClientDatabase.applicationID == 0x4342_434C)
 }
@@ -105,7 +107,42 @@ private let pinnedClientChecksum = "c04528a09fe1e9dec2ca7a4a2acaf6cc6f5fc6196b7b
   }
   let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 3)
   #expect(try tableCount("identity", in: database) == 1)
-  #expect(try ledgerRows(in: database) == 3)
+  #expect(try ledgerRows(in: database) == 4)
+}
+
+/// Client migration 2 adds the record of the jobs submitted. An older client refuses the migrated database as
+/// written by a newer engine, and going back is by the snapshot taken before the migration, which holds everything
+/// the older client kept; migrating again from it starts clean.
+@Test(.timeLimit(.minutes(1))) func theSubmittedJobsMigrationIsUndoneByItsSnapshot() throws {
+  let directory = try TemporaryDirectory()
+  let earlier = DatabaseKind(
+    name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
+    migrations: Array(ClientDatabase.kind.migrations.dropLast()))
+  let key = try SoftwareCompositeSigningKey()
+  do {
+    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
+    try database.withConnection {
+      try ClientIdentity.pin("laptop-2", publicKey: key.publicKey, in: $0, at: 0)
+    }
+  }
+  do {
+    let migrated = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 1)
+    #expect(try tableCount("submitted_jobs", in: migrated) == 1)
+  }
+  #expect(throws: StorageError.self) {
+    try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
+  }
+  let snapshots = try Snapshots.list(ClientDatabase.kind, in: directory.path)
+  #expect(snapshots.count == 1)
+  _ = try Snapshots.restore(earlier, in: directory.path, snapshot: snapshots.first, at: Fleet.start + 3)
+  do {
+    let restored = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 4)
+    #expect(try tableCount("submitted_jobs", in: restored) == 0)
+    #expect(try ClientIdentity.pinned(in: restored)?.id == "laptop-2")
+  }
+  let again = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 5)
+  #expect(try tableCount("submitted_jobs", in: again) == 1)
+  #expect(try ledgerRows(in: again) == 4)
 }
 
 @Test(.timeLimit(.minutes(1))) func thePinnedIdentityIsFixed() throws {

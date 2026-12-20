@@ -1,0 +1,233 @@
+import ArgumentParser
+import CerebryteClient
+import CerebryteDeviceEnrollment
+import CerebryteEnrollment
+import CerebryteProtocol
+import CerebryteStorage
+import Foundation
+import Logging
+
+struct Enroll: Command {
+  static let configuration = CommandConfiguration(
+    abstract: "Enroll this Mac as an operator device, printing the words to compare.",
+    discussion: """
+      Makes the identity key, in this Mac's Secure Enclave unless --software-key, sends the request through the \
+      coordinator and prints 12 words: check that the authority shows the same first six, then type the last six \
+      there to approve. It waits for the answer, checks it and adopts the fleet's roster, and exits once enrolled \
+      or once the enrollment ends. The bundle holds a single-use token: give a file holding it, or - to read it \
+      from standard input, never the bundle itself, since a value on the command line is visible in other users' \
+      process listings. Run again without --bundle to resume an enrollment that was stopped. The state directory \
+      is created, mode 0700, if it is missing, once the bundle parses.
+      """)
+
+  @OptionGroup var global: GlobalOptions
+
+  @Option(help: "A file holding the enrollment bundle (owner-only), or - to read it from standard input.")
+  var bundle: String?
+
+  @Option(help: "The id the bundle's token grants.")
+  var id: String?
+
+  @Flag(
+    help: """
+      Hold the identity key in software rather than in this Mac's Secure Enclave. The roster records it, and \
+      approval stays below the ceiling.
+      """)
+  var softwareKey = false
+
+  @Flag(
+    help: """
+      Report that the words are compared at this Mac's own console. Without it the request reports a remote \
+      confirmation, and approval stays below the ceiling.
+      """)
+  var confirmedAtConsole = false
+
+  /// The most a bundle file may hold.
+  static let bundleLimit = 64 << 10
+
+  func validate() throws {
+    guard bundle != nil else {
+      guard id == nil, !softwareKey, !confirmedAtConsole else {
+        throw ValidationError("--id, --software-key and --confirmed-at-console go with --bundle.")
+      }
+      return
+    }
+    guard let id, Token.isValid(id) else {
+      throw ValidationError("--id must be the roster name the token grants.")
+    }
+  }
+
+  func run(in environment: Environment, logger: Logger) async throws(Failure) {
+    let directory = try StateDirectory.path(option: global.stateDirectory, in: environment)
+    let address = try Invocation.address(global)
+    let files = EnrollmentFiles(stateDirectory: directory)
+    // Nothing is created until the bundle parses, or an enrollment is under way to resume.
+    let line = try parsedBundle(in: environment)
+    if line == nil { try await Self.requireUnderWay(in: directory, files: files) }
+    do {
+      try OwnerOnlyPath.ensureDirectory(directory)
+    } catch {
+      throw .local("state_directory_unusable: \(directory): \(error)")
+    }
+    let database = try Invocation.openDatabase(in: directory, environment)
+    if let line { try handOff(line, in: directory) }
+    let ending = EnrollmentEnding()
+    let terminal = TerminalLogHandler(terminal: environment.terminal, logLevel: logger.logLevel)
+    let enrolling = Logger(label: "cerebryte") { _ in MultiplexLogHandler([terminal, ending.handler]) }
+    var enrollment = ClientEnrollment(
+      stateDirectory: directory, database: database, transport: environment.connect(address, enrolling),
+      wallClock: environment.wallClock, logger: enrolling)
+    var shown = false
+    while true {
+      let progress = try await Self.advance(&enrollment)
+      if progress == .enrolled { break }
+      switch await Self.progress(of: files) {
+      case .sent(let requestID, let fingerprint) where !shown:
+        show(requestID, fingerprint, in: environment)
+        shown = true
+      case .ended:
+        throw .refused(reason: ending.lastReason ?? ProblemReason.unrecognized, status: nil)
+      default:
+        break
+      }
+      if progress == .wait {
+        do {
+          try await environment.sleeper.sleep(for: environment.pollInterval)
+        } catch {
+          throw .local("enrollment_stopped: run `cerebryte enroll` again to resume it")
+        }
+      }
+    }
+    try enrolled(directory: directory, database: database, in: environment, logger: logger)
+  }
+
+  /// The bundle's line, once it parses; nil without --bundle.
+  private func parsedBundle(in environment: Environment) throws(Failure) -> String? {
+    guard let bundle else { return nil }
+    let line = try Self.bundleLine(bundle, in: environment)
+    do {
+      _ = try EnrollmentBundle(parsing: line)
+    } catch {
+      throw .usage("the bundle is refused: \(error.rawValue)")
+    }
+    return line
+  }
+
+  /// Refuses a run without --bundle unless `directory` holds an enrollment under way, creating nothing.
+  private static func requireUnderWay(in directory: String, files: EnrollmentFiles) async throws(Failure) {
+    let none = Failure.usage("no enrollment is under way in \(directory): give --bundle")
+    do {
+      try OwnerOnlyPath.checkDirectory(directory)
+    } catch .io(_, let code) where code == ENOENT {
+      throw none
+    } catch {
+      throw .local("state_directory_unusable: \(directory): \(error)")
+    }
+    guard case .ended = await progress(of: files) else { return }
+    guard (try? FleetTrustFile.load(from: directory)) == nil else {
+      throw .local("already_enrolled: \(directory) is enrolled")
+    }
+    throw none
+  }
+
+  private func handOff(_ line: String, in directory: String) throws(Failure) {
+    do {
+      try ClientEnrollment.handOff(
+        bundle: line, id: id ?? "", keyStorage: softwareKey ? .software : .hardware,
+        confirmedAtConsole: confirmedAtConsole, in: directory)
+    } catch .enrolled {
+      throw .local("already_enrolled: \(directory) is enrolled")
+    } catch .underWay {
+      throw .local(
+        "enrollment_under_way: run `cerebryte enroll` without --bundle to resume the enrollment in \(directory)"
+      )
+    } catch {
+      throw .local("state_directory_unusable: \(error)")
+    }
+  }
+
+  /// The bundle's line: from standard input for `-`, otherwise the first line of an owner-only file.
+  private static func bundleLine(_ source: String, in environment: Environment) throws(Failure) -> String {
+    guard source != "-" else { return (environment.terminal.readLine() ?? "").trimmed }
+    guard let contents = try bundleFile(source) else {
+      throw .usage("the bundle file \(source) is larger than a bundle")
+    }
+    return String(String(decoding: contents, as: UTF8.self).prefix { $0 != "\n" }).trimmed
+  }
+
+  private static func bundleFile(_ path: String) throws(Failure) -> Data? {
+    do {
+      return try OwnerOnlyPath.contents(of: path, limit: bundleLimit)
+    } catch {
+      throw .usage("the bundle file \(path) is not an owner-only file this user can read: \(error)")
+    }
+  }
+
+  private static func advance(_ enrollment: inout ClientEnrollment) async throws(Failure)
+    -> EnrollmentProgress
+  {
+    do {
+      return try await enrollment.advance()
+    } catch {
+      throw .local("enrollment_stopped (\(error)): run `cerebryte enroll` again to resume it")
+    }
+  }
+
+  /// How far the enrollment in `files` got, from the files alone, without waiting.
+  private static func progress(of files: EnrollmentFiles) async -> HandoffOutcome {
+    await files.awaitRequest(within: .zero, polling: .zero, clock: ContinuousClock())
+  }
+
+  private func show(_ requestID: UUID, _ fingerprint: EnrollmentFingerprint, in environment: Environment) {
+    let id = requestID.uuidString.lowercased()
+    guard !global.json else {
+      let words = fingerprint.groups.map { $0.map { "\"\($0)\"" }.joined(separator: ",") }
+      let groups = words.map { "[\($0)]" }.joined(separator: ",")
+      environment.terminal.write("{\"request_id\":\"\(id)\",\"words\":[\(groups)]}\n", to: .output)
+      return
+    }
+    let words = fingerprint.groups.map { $0.joined(separator: " ") }.joined(separator: "   ")
+    environment.terminal.write(
+      """
+      Request \(id) is waiting for approval. Compare these words with the authority's:
+
+        \(words)
+
+      If the first six match, type the last six at the authority to approve.
+
+      """, to: .output)
+  }
+
+  private func enrolled(
+    directory: String, database: Database, in environment: Environment, logger: Logger
+  ) throws(Failure) {
+    let (id, version) = try Self.adopted(
+      directory: directory, database: database, in: environment, logger: logger)
+    let text =
+      global.json
+      ? "{\"identity_id\":\"\(id)\",\"roster_version\":\(version)}"
+      : "Enrolled as \(id), an operator device, at roster version \(version)."
+    environment.terminal.write(text + "\n", to: .output)
+  }
+}
+
+extension Enroll {
+  /// The id the enrollment pinned and the version of the roster it adopted, as the client loads them.
+  fileprivate static func adopted(
+    directory: String, database: Database, in environment: Environment, logger: Logger
+  ) throws(Failure) -> (id: String, version: UInt64) {
+    do {
+      let identity = try ClientIdentity.load(stateDirectory: directory, database: database)
+      let roster = try ClientRoster(
+        stateDirectory: directory, database: database, identity: identity, clock: environment.wallClock,
+        logger: logger)
+      return (identity.id, roster.held.head.rosterVersion)
+    } catch {
+      throw .local("enrolled, but the client cannot start: \(error)")
+    }
+  }
+}
+
+extension String {
+  fileprivate var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}

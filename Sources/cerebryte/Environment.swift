@@ -1,0 +1,104 @@
+import CerebryteClient
+import CerebryteDeviceEnrollment
+import CerebryteProtocol
+import CerebryteStorage
+import Foundation
+import Logging
+import Synchronization
+
+/// Where a command writes: standard output for its answer, standard error for refusals, warnings and logs.
+enum Stream: Sendable {
+  case output
+  case error
+}
+
+/// The command's terminal: what it writes, and the standard input it may read a bundle from.
+protocol Terminal: Sendable {
+  func write(_ text: String, to stream: Stream)
+  /// The first line of standard input, without its line break; nil at its end.
+  func readLine() -> String?
+}
+
+/// The process's own standard output, error and input.
+struct StandardTerminal: Terminal {
+  func write(_ text: String, to stream: Stream) {
+    let handle = stream == .output ? FileHandle.standardOutput : FileHandle.standardError
+    handle.write(Data(text.utf8))
+  }
+
+  func readLine() -> String? { Swift.readLine(strippingNewline: true) }
+}
+
+/// What a command runs with, given from outside so it can be run in a test as it runs in a shell.
+struct Environment: Sendable {
+  var terminal: any Terminal
+  var variables: [String: String]
+  var homeDirectory: String
+  var wallClock: any WallClock
+  /// What the command sleeps on between polls.
+  var sleeper: any Clock<Duration>
+  /// How long it waits between polls of an enrollment or a job.
+  var pollInterval: Duration
+  /// Reaches the coordinator at an address.
+  var connect: @Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport
+  /// How long opening the client database waits for another process's lock on it.
+  var stateLockWaitMilliseconds = StateDatabase.defaultBusyTimeoutMilliseconds
+
+  /// The process's.
+  static var standard: Environment {
+    Environment(
+      terminal: StandardTerminal(), variables: ProcessInfo.processInfo.environment,
+      homeDirectory: NSHomeDirectory(), wallClock: SystemWallClock(), sleeper: ContinuousClock(),
+      pollInterval: .seconds(2),
+      connect: { address, logger in APICarrier(address: address, logger: logger) })
+  }
+}
+
+/// Writes log lines to standard error as `level token key=value ...`, keys in order: the client's log tokens
+/// (docs/operations.md, "The command-line client").
+struct TerminalLogHandler: LogHandler {
+  let terminal: any Terminal
+  var logLevel: Logger.Level
+  var metadata: Logger.Metadata = [:]
+
+  subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+    get { metadata[key] }
+    set { metadata[key] = newValue }
+  }
+
+  func log(event: LogEvent) {
+    let fields = metadata.merging(event.metadata ?? [:]) { $1 }
+      .sorted { $0.key < $1.key }
+      .map { " \(Text.printable($0.key))=\(Text.printable("\($0.value)"))" }
+      .joined()
+    terminal.write("\(event.level) \(Text.printable(event.message.description))\(fields)\n", to: .error)
+  }
+}
+
+/// Notes the reason of the last `enrollment_failed` the enrollment logged, to tell the operator why it ended.
+final class EnrollmentEnding: Sendable {
+  private let reason = Mutex<String?>(nil)
+
+  /// The reason, once an enrollment ended.
+  var lastReason: String? { reason.withLock { $0 } }
+
+  var handler: any LogHandler { Handler(ending: self) }
+
+  fileprivate func note(_ ended: String) { reason.withLock { $0 = ended } }
+
+  private struct Handler: LogHandler {
+    let ending: EnrollmentEnding
+    var metadata: Logger.Metadata = [:]
+    var logLevel: Logger.Level = .trace
+
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+      get { metadata[key] }
+      set { metadata[key] = newValue }
+    }
+
+    func log(event: LogEvent) {
+      guard event.message.description == "enrollment_failed" else { return }
+      ending.note(event.metadata?["reason"].map { "\($0)" } ?? ProblemReason.unrecognized)
+    }
+  }
+}

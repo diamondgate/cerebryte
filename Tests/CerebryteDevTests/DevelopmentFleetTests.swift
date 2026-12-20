@@ -1,4 +1,3 @@
-import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -42,12 +41,10 @@ private struct Made {
   #expect(try fleet.root.mode(of: fleet.fleetDirectory) == 0o700)
   #expect(try fleet.root.mode(of: "\(fleet.fleetDirectory)/\(DevelopmentFleet.keyFileName)") == 0o600)
   #expect(try fleet.state.mode(of: fleet.made.trust) == 0o600)
-  #expect(fleet.made.submitterKey == "\(fleet.fleetDirectory)/\(DevelopmentFleet.submitterKeyFileName)")
-  #expect(try fleet.root.mode(of: fleet.made.submitterKey) == 0o600)
   let (rosters, checkpoints) = try fleet.verifiers()
   let roster = try rosters.verify(try fleet.read(fleet.made.roster), current: nil, highestEpochSeen: 0)
   #expect(roster.rosterVersion == 1)
-  // The built-in roles a node is enrolled under, and the development submitter with the key beside it.
+  // The built-in roles a node or an operator device is enrolled under.
   #expect(
     roster.document.roles.filter(\.builtin).map(\.name).sorted() == [
       "coordinator", "operator-submit", "worker",
@@ -65,17 +62,8 @@ private struct Made {
       "jobs.submit", "jobs.status.read", "jobs.cancel", "roster.read", "policy.read",
     ])
   #expect(operatorSubmit.grants.first { $0.permission == "policy.read" }?.scope == GrantScope())
-  let submitter = try #require(roster.document.identities.first { $0.id == DevelopmentFleet.submitterID })
-  #expect(submitter.kind == .operatorDevice)
-  #expect(
-    submitter.identityKey.publicKey
-      == (try DevelopmentFleet.submitterKeyFile.load(at: fleet.made.submitterKey)).publicKey.rawRepresentation
-  )
-  #expect(
-    submitter.bindings == [
-      RoleBinding(
-        role: "operator-submit", scope: GrantScope(jobClasses: [DiagnosticTask.jobClass]), expires: nil)
-    ])
+  // No operator device: each joins by enrollment.
+  #expect(roster.document.identities.map(\.id) == ["vault-1", "console-1"])
   #expect(roster.acceptedUnderDevelopmentKey)
   #expect(roster.document.fleetID == fleet.made.fleetID)
   // The document file is the signed body, byte for byte.
