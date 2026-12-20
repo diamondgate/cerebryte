@@ -175,6 +175,18 @@ private final class KeysMade {
   #expect(throws: SessionRejection.invalidPublicKey) { try fleet.responder().accept(hello) }
 }
 
+/// A session carries no presence evidence, so no handshake message may hold a presence signature.
+@Test(.timeLimit(.minutes(1))) func aHelloWithAPresenceSignatureIsRefused() throws {
+  let fleet = try SessionFleet()
+  let body = SessionHelloBody(
+    responder: SessionFleet.responder,
+    publicKey: try XWingMLKEM768X25519.PrivateKey.generate().publicKey.rawRepresentation)
+  let hello = try fleet.sign(
+    .sessionHello, body, by: SessionFleet.initiator, audience: "coordinator",
+    presenceKey: fleet.fleet.laptopPresenceKey)
+  #expect(throws: SessionRejection.signersNotAuthorized) { try fleet.responder().accept(hello) }
+}
+
 @Test(.timeLimit(.minutes(1))) func anyActiveIdentityMayOpenASession() throws {
   let fleet = try SessionFleet()
   for id in [Fleet.mac, Fleet.agent, Fleet.phone, Fleet.console] {
@@ -261,6 +273,19 @@ private final class KeysMade {
   let pending = try responder.accept(initiator.hello)
   fleet.clock.advance(by: 11)
   #expect(throws: SessionRejection.responderNotRouting) { try initiator.accept(pending.accept) }
+}
+
+@Test(.timeLimit(.minutes(1))) func anAcceptWithAPresenceSignatureIsRefused() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let body = SessionAcceptBody(
+    helloHash: initiator.helloObject.contentHash,
+    publicKey: try XWingMLKEM768X25519.PrivateKey.generate().publicKey.rawRepresentation,
+    encapsulation: Data(count: 1120))
+  let accept = try fleet.sign(
+    .sessionAccept, body, by: SessionFleet.responder, audience: SessionFleet.initiator,
+    presenceKey: SessionFleet.responderPresenceKey)
+  #expect(throws: SessionRejection.signersNotAuthorized) { try initiator.accept(accept) }
 }
 
 @Test(.timeLimit(.minutes(1))) func anExpiredAcceptIsRefused() throws {
@@ -370,6 +395,17 @@ private final class KeysMade {
   let finish = try initiator.accept(pending.accept).finish
   fleet.clock.advance(by: 241)
   #expect(throws: SessionRejection.object(.expired)) { try pending.finish(finish) }
+}
+
+@Test(.timeLimit(.minutes(1))) func aFinishWithAPresenceSignatureIsRefused() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.responder().accept(initiator.hello)
+  let finish = try fleet.sign(
+    .sessionFinish, SessionFinishBody(transcriptHash: fleet.transcriptHash(of: initiator, pending.accept)),
+    by: SessionFleet.initiator, audience: "coordinator", presenceKey: fleet.fleet.laptopPresenceKey)
+  let frame = try fleet.finishFrame(answering: pending.accept, to: initiator, carrying: finish)
+  #expect(throws: SessionRejection.signersNotAuthorized) { try pending.finish(frame) }
 }
 
 @Test(.timeLimit(.minutes(1))) func aPendingSessionTakesOneFinish() throws {

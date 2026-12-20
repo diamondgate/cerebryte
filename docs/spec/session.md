@@ -24,7 +24,7 @@ Conventions (integers, `short`, `long`, tokens, `||`) are those of [signed-objec
 
 ## Handshake
 
-The three messages are signed objects ([signed-object.md](signed-object.md)), so freshness, replay, suite floors, roster standing and their rejection reasons are the signed-object verifier's. Each is signed with its signer's identity key, under its roster's version and epoch, and lives 120 s at most. Their bodies are strict I-JSON; binary members are base64.
+The three messages are signed objects ([signed-object.md](signed-object.md)), so freshness, replay, suite floors, roster standing and their rejection reasons are the signed-object verifier's. Each is signed with its signer's identity key alone, under its roster's version and epoch, and lives 120 s at most. None may carry a presence signature: a session carries no presence evidence, so nothing done in one can satisfy the `device` condition. Their bodies are strict I-JSON; binary members are base64.
 
 | Message | Carried | Signed by | Audience | Body |
 |---|---|---|---|---|
@@ -43,7 +43,7 @@ Any active identity of any kind may open a session. The responder checks a hello
 | Check | Reason |
 |---|---|
 | Every signed-object check under the responder's roster, audience `coordinator`, replay included | the signed-object reason |
-| It is signed by a roster identity | `unknown_signer` |
+| It is signed by a roster identity's identity key alone, with no presence signature | `signers_not_authorized` |
 | The body is strict I-JSON with exactly its two members | the body reasons of [roster.md](roster.md) (`malformed_body`, `unknown_field` and the rest) |
 | `responder` is the responder's own roster id | `responder_mismatch` |
 | `public_key` is an X-Wing public key HPKE will encapsulate to: the check a prekey's key passes ([sealed-box.md](sealed-box.md#prekeys)) | `invalid_public_key` |
@@ -59,6 +59,7 @@ The initiator checks the accept under its own roster, in this order:
 | Check | Reason |
 |---|---|
 | Every signed-object check, audience the initiator's own roster id, except replay: nothing is recorded | the signed-object reason |
+| It carries no presence signature | `signers_not_authorized` |
 | It is signed by the responder the hello named | `responder_mismatch` |
 | Its suite is the hello's | `suite_mismatch` |
 | The responder is an active, unexpired `node` identity with a live binding to a role that grants `node.route` with no condition | `responder_not_routing` |
@@ -85,6 +86,7 @@ The responder opens the `finish` frame and checks the finish it holds, in this o
 | HPKE takes its encapsulation to set up the initiator-to-responder context with Kr | `invalid_encapsulation` |
 | The ciphertext opens, and its padding is right | `frame_unseal_failed`, `invalid_padding` |
 | Every signed-object check under the roster the hello was checked under, audience `coordinator`, except replay | the signed-object reason |
+| It carries no presence signature | `signers_not_authorized` |
 | It is signed by the hello's signer | `initiator_mismatch` |
 | The body is strict I-JSON with exactly its one member | the body reasons |
 | `transcript_hash` is the transcript hash | `transcript_mismatch` |

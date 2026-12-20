@@ -39,7 +39,8 @@ import Testing
   let handshake: [SessionRejection] = [
     .object(.replayed), .object(.expired), .object(.notYetValid), .object(.lifetimeTooLong),
     .object(.wrongAudience), .object(.unexpectedObjectType), .object(.unknownSigner), .object(.unknownSuite),
-    .object(.invalidSignature), .body(.unknownField), .responderMismatch, .responderNotRouting,
+    .object(.invalidSignature), .body(.unknownField), .signersNotAuthorized, .responderMismatch,
+    .responderNotRouting,
     .initiatorMismatch, .transcriptMismatch, .invalidPublicKey, .invalidEncapsulation, .pendingEnded,
   ]
   var reasons = handshake.map(\.reason)
@@ -826,14 +827,15 @@ struct SessionVectorGenerator {
     func signed(
       _ name: String, _ body: (any Encodable)? = nil, issuedAt: Int64? = nil, lifetime: Int64 = 120,
       audience: String = "coordinator", by signer: String = SessionFleet.initiator,
-      signingKey: SoftwareCompositeSigningKey? = nil, suite: SignatureSuite = .compositeMLDSA65ECDSAP256
+      signingKey: SoftwareCompositeSigningKey? = nil, suite: SignatureSuite = .compositeMLDSA65ECDSAP256,
+      presenceKey: SoftwareCompositeSigningKey? = nil
     ) throws -> String {
       let chosen: any Encodable = body ?? genuine
       return add(
         name,
         try fleet.sign(
           .sessionHello, chosen, by: signer, audience: audience, issuedAt: issuedAt, lifetime: lifetime,
-          signingKey: signingKey, suite: suite))
+          signingKey: signingKey, suite: suite, presenceKey: presenceKey))
     }
     func refused(_ name: String, _ description: String, _ object: String, _ expect: String)
       -> SessionVectorCase
@@ -885,6 +887,10 @@ struct SessionVectorGenerator {
       refused(
         "hello-suite-2", "Suite 2, unknown.", try signed("hello-suite-2", suite: SignatureSuite(rawValue: 2)),
         "unknown_suite"),
+      refused(
+        "hello-with-presence", "Also signed with laptop's presence key.",
+        try signed("hello-with-presence", presenceKey: fleet.fleet.laptopPresenceKey),
+        "signers_not_authorized"),
     ]
   }
 
@@ -895,7 +901,7 @@ struct SessionVectorGenerator {
     func signed(
       _ name: String, by signer: String = SessionFleet.responder, issuedAt: Int64? = nil,
       audience: String = SessionFleet.initiator, publicKey: Data? = nil,
-      encapsulation: Data = Data(count: 1120)
+      encapsulation: Data = Data(count: 1120), presenceKey: SoftwareCompositeSigningKey? = nil
     ) throws -> String {
       add(
         name,
@@ -905,7 +911,7 @@ struct SessionVectorGenerator {
             helloHash: initiator.helloObject.contentHash,
             publicKey: publicKey ?? key.publicKey.rawRepresentation,
             encapsulation: encapsulation),
-          by: signer, audience: audience, issuedAt: issuedAt))
+          by: signer, audience: audience, issuedAt: issuedAt, presenceKey: presenceKey))
     }
     func refused(
       _ name: String, _ description: String, hello: String? = nil, _ object: String, _ expect: String
@@ -949,6 +955,10 @@ struct SessionVectorGenerator {
       refused(
         "accept-key-refused", "Kr is 1216 zero bytes.",
         try signed("accept-key-refused", publicKey: Data(count: 1216)), "invalid_public_key"),
+      refused(
+        "accept-with-presence", "Also signed with mac-2's presence key.",
+        try signed("accept-with-presence", presenceKey: SessionFleet.responderPresenceKey),
+        "signers_not_authorized"),
     ]
   }
 
@@ -959,11 +969,12 @@ struct SessionVectorGenerator {
     let transcript = try fleet.transcriptHash(of: initiator, pending.accept)
     func frame(
       _ name: String, transcript: Data = transcript, by signer: String = SessionFleet.initiator,
-      signingKey: SoftwareCompositeSigningKey? = nil, issuedAt: Int64? = nil
+      signingKey: SoftwareCompositeSigningKey? = nil, issuedAt: Int64? = nil,
+      presenceKey: SoftwareCompositeSigningKey? = nil
     ) throws -> String {
       let object = try fleet.sign(
         .sessionFinish, SessionFinishBody(transcriptHash: transcript), by: signer, audience: "coordinator",
-        issuedAt: issuedAt, signingKey: signingKey)
+        issuedAt: issuedAt, signingKey: signingKey, presenceKey: presenceKey)
       return add(name, try fleet.finishFrame(answering: pending.accept, to: initiator, carrying: object))
     }
     func refused(_ name: String, _ description: String, _ object: String, _ expect: String)
@@ -1004,6 +1015,10 @@ struct SessionVectorGenerator {
       refused(
         "finish-expired", "Issued 241 s before now.", try frame("finish-expired", issuedAt: now - 241),
         "expired"),
+      refused(
+        "finish-with-presence", "Also signed with laptop's presence key.",
+        try frame("finish-with-presence", presenceKey: fleet.fleet.laptopPresenceKey),
+        "signers_not_authorized"),
     ]
   }
 }

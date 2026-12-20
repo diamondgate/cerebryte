@@ -6,7 +6,8 @@ import Foundation
 @testable import CerebryteSession
 
 /// The test fleet at roster version 2, which adds a `router` role granting `node.route` and binds it to
-/// ``responder``, a node, and to ``routingAgent``, which is no node. ``initiator`` is the operator's laptop.
+/// ``responder``, a node, and to ``routingAgent``, which is no node. ``initiator`` is the operator's laptop. The
+/// responder also has a presence key, ``responderPresenceKey``, so that a presence signature by it verifies.
 struct SessionFleet {
   static let initiator = Fleet.laptop
   static let responder = Fleet.otherMac
@@ -19,8 +20,14 @@ struct SessionFleet {
   let roster: VerifiedRoster
   var clock: ManualClock { fleet.clock }
 
+  static var responderPresenceKey: SoftwareCompositeSigningKey {
+    get throws { try presenceKey.get() }
+  }
+  private static let presenceKey = Result { try SoftwareCompositeSigningKey() }
+
   private static let routingRoster = Result {
     let fleet = try Fleet()
+    let presence = try presenceKey.get()
     return try fleet.successor(of: fleet.roster) { document in
       document.roles.append(
         RosterRole(
@@ -29,6 +36,11 @@ struct SessionFleet {
       for index in document.identities.indices
       where [responder, routingAgent].contains(document.identities[index].id) {
         document.identities[index].bindings.append(RoleBinding(role: "router", scope: nil, expires: nil))
+      }
+      for index in document.identities.indices where document.identities[index].id == responder {
+        document.identities[index].presenceKey = RosterPublicKey(
+          publicKey: presence.publicKey.rawRepresentation,
+          protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware))
       }
     }
   }
@@ -78,17 +90,18 @@ struct SessionFleet {
   func sign(
     _ type: ObjectType, _ body: some Encodable, by signer: String, audience: String,
     issuedAt: Int64? = nil, lifetime: Int64 = SessionHandshake.lifetime,
-    signingKey: SoftwareCompositeSigningKey? = nil, suite: SignatureSuite = .compositeMLDSA65ECDSAP256
+    signingKey: SoftwareCompositeSigningKey? = nil, suite: SignatureSuite = .compositeMLDSA65ECDSAP256,
+    presenceKey: SoftwareCompositeSigningKey? = nil
   ) throws -> Data {
     let issued = issuedAt ?? clock.unixSeconds
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: suite, objectType: type, fleetID: Fleet.fleetID,
       uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued, expiresAt: issued + lifetime,
-      epoch: 1, rosterVersion: roster.rosterVersion, signer: .rosterKey(signer), audience: audience)
-    return try SignedObject.sign(
-      header: header, body: JSONEncoder().encode(body),
-      signers: [.identity(.rosterKey(signer), signingKey ?? fleet.key(signer))]
-    ).encoded
+      epoch: 1, rosterVersion: roster.rosterVersion, signer: .rosterKey(signer),
+      presenceSigner: presenceKey.map { _ in .rosterKey(signer) }, audience: audience)
+    var signers: [ObjectSigner] = [.identity(.rosterKey(signer), signingKey ?? fleet.key(signer))]
+    if let presenceKey { signers.append(.presence(.rosterKey(signer), presenceKey)) }
+    return try SignedObject.sign(header: header, body: JSONEncoder().encode(body), signers: signers).encoded
   }
 
   /// A `finish` frame for `accept` that carries `finish`, sealed as the initiator would seal one.

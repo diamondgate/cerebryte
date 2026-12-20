@@ -215,7 +215,7 @@ Their rules and rejection reasons are in [enrollment.md](enrollment.md). The pro
 
 ## Session handshake
 
-A session opens with three object types, each at most 120 seconds long and signed by its signer's identity key ([session.md](session.md#handshake)):
+A session opens with three object types, each at most 120 seconds long and signed by its signer's identity key alone, with no presence signature (`signers_not_authorized`) ([session.md](session.md#handshake)):
 
 - `session-hello`, audience `coordinator`: an initiator's request to open a session with a responder it names. The responder checks it with every check above and records it against replay.
 - `session-accept`, audience the initiator's roster id: the responder's answer, bound to the hello by its content hash.

@@ -67,6 +67,7 @@ public final class SessionInitiator: Sendable {
     _ encoded: Data, with ki: XWingMLKEM768X25519.PrivateKey
   ) throws(SessionRejection) -> (session: InitiatorSession, finish: Data) {
     let accept = try verifier.check(encoded, as: .sessionAccept, audience: identity.id)
+    guard accept.header.presenceSigner == nil else { throw .signersNotAuthorized }
     guard accept.header.signer == .rosterKey(responder) else { throw .responderMismatch }
     guard accept.header.suite == helloObject.header.suite else { throw .suiteMismatch }
     guard isRouting(responder) else { throw .responderNotRouting }

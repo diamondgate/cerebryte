@@ -44,7 +44,9 @@ public struct SessionResponder: Sendable {
       throw .object(error)
     }
     let hello = checked.object
-    guard case .rosterKey(let initiator) = hello.header.signer else { throw .object(.unknownSigner) }
+    guard hello.header.presenceSigner == nil, case .rosterKey(let initiator) = hello.header.signer else {
+      throw .signersNotAuthorized
+    }
     let body = try decodeBody(SessionHelloBody.self, of: hello)
     guard body.responder == identity.id else { throw .responderMismatch }
     let initiatorKey = try sealableKey(body.publicKey)
@@ -136,6 +138,7 @@ public final class PendingSession: Sendable {
       throw .frame(error)
     }
     let finish = try taken.verifier.check(payload, as: .sessionFinish, audience: SessionHandshake.audience)
+    guard finish.header.presenceSigner == nil else { throw .signersNotAuthorized }
     guard finish.header.signer == .rosterKey(initiator) else { throw .initiatorMismatch }
     let body = try decodeBody(SessionFinishBody.self, of: finish)
     guard

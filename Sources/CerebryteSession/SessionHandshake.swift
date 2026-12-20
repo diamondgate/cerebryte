@@ -81,6 +81,9 @@ public struct SessionIdentity: Sendable {
 public enum SessionRejection: Error, Equatable, Sendable {
   /// A handshake message failed signed-object verification.
   case object(SignedObjectRejection)
+  /// A handshake message is not signed by one roster identity's identity key alone: it carries a presence
+  /// signature, which a session never carries, or another signer. The reason prekeys and checkpoints use.
+  case signersNotAuthorized
   /// A handshake message's body is not strict I-JSON for its type.
   case body(StrictJSONBodyError)
   /// The hello names another responder, or the accept is signed by someone other than the responder named.
@@ -109,6 +112,7 @@ public enum SessionRejection: Error, Equatable, Sendable {
     switch self {
     case .object(let rejection): rejection.rawValue
     case .body(let error): error.rawValue
+    case .signersNotAuthorized: "signers_not_authorized"
     case .responderMismatch: "responder_mismatch"
     case .responderNotRouting: "responder_not_routing"
     case .initiatorMismatch: "initiator_mismatch"
