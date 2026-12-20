@@ -14,7 +14,7 @@ private let bandBoundaries: [(Int64, Int64)] = [
   (128 * gib, 10_007_273_799), (128 * gib + 100, 10_007_273_801),
 ]
 
-@Test(.timeLimit(.minutes(1)), arguments: bandBoundaries)
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: bandBoundaries)
 func theBandsMeetAtTheirBoundaries(physical: Int64, banded: Int64) {
   #expect(SystemReserve.banded(physicalMemoryBytes: physical) == banded)
 }
@@ -25,12 +25,12 @@ private let examples: [(Int64, Int64)] = [
   (64 * gib, 5_884_105_195), (128 * gib, 10_007_273_799), (512 * gib, 18_253_611_007),
 ]
 
-@Test(.timeLimit(.minutes(1)), arguments: examples)
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: examples)
 func theReserveIsTheBandsWithAFloor(physical: Int64, reserve: Int64) {
   #expect(SystemReserve.bytes(physicalMemoryBytes: physical) == reserve)
 }
 
-@Test(.timeLimit(.minutes(1))) func allocatableCapacityIsWhatIsDetectedLessTheReserve() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func allocatableCapacityIsWhatIsDetectedLessTheReserve() throws {
   let detector = FixedCapacityDetector(physicalMemoryBytes: 64 * gib, processorCount: 12, hasGPU: true)
   #expect(
     try NodeCapacity.allocatable(detectedBy: detector, systemReserveBytes: nil)
@@ -42,7 +42,7 @@ func theReserveIsTheBandsWithAFloor(physical: Int64, reserve: Int64) {
 }
 
 /// A reserve that leaves nothing for jobs stops the worker from starting, rather than reporting no memory.
-@Test(.timeLimit(.minutes(1))) func aReserveOfAllTheMemoryIsRefused() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReserveOfAllTheMemoryIsRefused() {
   let small = FixedCapacityDetector(physicalMemoryBytes: 4 * gib, processorCount: 4, hasGPU: false)
   #expect(throws: NodeCapacityError.reserveNotBelowPhysicalMemory(reserve: 4 * gib, physical: 4 * gib)) {
     try NodeCapacity.allocatable(detectedBy: small, systemReserveBytes: nil)

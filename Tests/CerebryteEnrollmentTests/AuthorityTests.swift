@@ -179,7 +179,7 @@ struct AuthorityHarness {
 
 // MARK: - Approval
 
-@Test(.timeLimit(.minutes(1))) func anApprovalAddsTheIdentityToTheNextRoster() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anApprovalAddsTheIdentityToTheNextRoster() throws {
   for trust in [Fleet.Trust.production, .development] {
     var harness = try AuthorityHarness(trust: trust)
     let (pending, waiting, _) = try harness.pending()
@@ -213,7 +213,7 @@ struct AuthorityHarness {
 
 /// The response box has one recipient, the request's reply key, and the request box one, the authority: AES-GCM
 /// does not commit to its key, so neither box may be shared.
-@Test(.timeLimit(.minutes(1))) func eachEnrollmentBoxHasOneRecipient() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func eachEnrollmentBoxHasOneRecipient() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let request = try SealedBox(parsing: pending.envelope.box)
@@ -226,7 +226,7 @@ struct AuthorityHarness {
   #expect(box.recipients.map(\.prekeyID) == [pending.requestID])
 }
 
-@Test(.timeLimit(.minutes(1))) func aReplacementRevokesTheOldIdentityInTheSameRoster() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplacementRevokesTheOldIdentityInTheSameRoster() throws {
   for proven in [true, false] {
     var harness = try AuthorityHarness()
     let grant = AuthorityFixture.grant(supersedes: Fleet.mac)
@@ -243,7 +243,7 @@ struct AuthorityHarness {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aVaultNodeGrantNamesTheIdentityInVaultNodes() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aVaultNodeGrantNamesTheIdentityInVaultNodes() throws {
   var harness = try AuthorityHarness()
   var grant = AuthorityFixture.grant()
   grant.vaultNode = true
@@ -251,7 +251,7 @@ struct AuthorityHarness {
   #expect(try harness.approve(pending, grant: grant).roster.document.vaultNodes == [Fleet.vault, grant.id])
 }
 
-@Test(.timeLimit(.minutes(1))) func anApprovalMayNarrowTheGrant() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anApprovalMayNarrowTheGrant() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   var narrowed = AuthorityFixture.grant()
@@ -269,7 +269,7 @@ struct AuthorityHarness {
 // MARK: - Tokens
 
 /// Single use: a second request under a spent token is refused, whatever became of the first.
-@Test(.timeLimit(.minutes(1))) func aTokenIsSpentByItsFirstRequest() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTokenIsSpentByItsFirstRequest() throws {
   var harness = try AuthorityHarness()
   let bundle = try harness.issue()
   let first = try harness.device(bundle, replyKey: PrekeyPrivateKey())
@@ -281,7 +281,7 @@ struct AuthorityHarness {
 }
 
 /// A token is open for 600 seconds after issue, through the 600th.
-@Test(.timeLimit(.minutes(1))) func aTokenExpiresAfterSixHundredSeconds() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTokenExpiresAfterSixHundredSeconds() throws {
   var harness = try AuthorityHarness()
   let onTime = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
   let late = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
@@ -292,7 +292,7 @@ struct AuthorityHarness {
   #expect(refusal.refusal == .tokenExpired)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRequestForATokenNeverIssuedIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestForATokenNeverIssuedIsRefused() throws {
   var harness = try AuthorityHarness()
   var other = try AuthorityHarness()
   let pending = try other.device(other.issue(), replyKey: PrekeyPrivateKey())
@@ -302,7 +302,7 @@ struct AuthorityHarness {
 
 /// A refusal after the request proves it holds the token spends it; one before does not, since anyone who has seen
 /// the token id could send it.
-@Test(.timeLimit(.minutes(1))) func onlyRefusalsAfterTheTokenIsProvenSpendIt() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyRefusalsAfterTheTokenIsProvenSpendIt() throws {
   var harness = try AuthorityHarness()
   let bundle = try harness.issue()
   let pending = try harness.device(bundle, replyKey: PrekeyPrivateKey())
@@ -326,7 +326,7 @@ struct AuthorityHarness {
   _ = try harness.receive(fresh)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRequestIDIsHeldOnce() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestIDIsHeldOnce() throws {
   var harness = try AuthorityHarness()
   let (first, _, _) = try harness.pending()
   let second = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
@@ -336,7 +336,7 @@ struct AuthorityHarness {
   #expect(refusal.refusal == .duplicateRequest)
 }
 
-@Test(.timeLimit(.minutes(1))) func issuingRefusesAGrantTheRosterCannotHold() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func issuingRefusesAGrantTheRosterCannotHold() throws {
   var harness = try AuthorityHarness()
   func with(_ change: (inout EnrollmentGrant) -> Void) -> EnrollmentGrant {
     var grant = AuthorityFixture.grant()
@@ -367,7 +367,7 @@ struct AuthorityHarness {
 // MARK: - Approval refusals
 
 /// The operator must type the device's last two groups; wrong words leave the request pending.
-@Test(.timeLimit(.minutes(1))) func approvalNeedsTheDevicesLastTwoGroups() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func approvalNeedsTheDevicesLastTwoGroups() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let words = pending.fingerprint
@@ -379,7 +379,7 @@ struct AuthorityHarness {
 }
 
 /// The third wrong attempt refuses the request for good.
-@Test(.timeLimit(.minutes(1))) func threeWrongAttemptsRefuseTheRequest() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func threeWrongAttemptsRefuseTheRequest() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let wrong = pending.fingerprint.groups[0].joined(separator: " ")
@@ -394,7 +394,7 @@ struct AuthorityHarness {
 }
 
 /// A stolen bundle: the attacker's request shows other words, so the words the device shows do not match.
-@Test(.timeLimit(.minutes(1))) func anAttackersRequestDoesNotMatchTheDevicesWords() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAttackersRequestDoesNotMatchTheDevicesWords() throws {
   var harness = try AuthorityHarness()
   let bundle = try harness.issue()
   let attacker = try harness.device(
@@ -406,7 +406,7 @@ struct AuthorityHarness {
   #expect(refusal.refusal == .fingerprintMismatch)
 }
 
-@Test(.timeLimit(.minutes(1))) func approvalRefusesAWiderGrant() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func approvalRefusesAWiderGrant() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   var wider = AuthorityFixture.grant()
@@ -416,7 +416,7 @@ struct AuthorityHarness {
 }
 
 /// A request is approved through the token's 600th second, and refused from the 601st.
-@Test(.timeLimit(.minutes(1))) func approvalAfterTheTokensLifetimeIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func approvalAfterTheTokensLifetimeIsRefused() throws {
   var harness = try AuthorityHarness()
   let (onTime, _, _) = try harness.pending()
   let (late, _, _) = try harness.pending(AuthorityFixture.grant(id: "mac-10"))
@@ -426,7 +426,7 @@ struct AuthorityHarness {
   #expect(harness.approving(late, grant: AuthorityFixture.grant(id: "mac-10")).refusal == .requestExpired)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRequestIsApprovedOrDeniedOnce() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestIsApprovedOrDeniedOnce() throws {
   var harness = try AuthorityHarness()
   let (approved, _, _) = try harness.pending()
   _ = try harness.approve(approved)
@@ -443,7 +443,7 @@ struct AuthorityHarness {
   #expect(afterDenial.refusal == .requestNotPending && unknown.refusal == .unknownRequest)
 }
 
-@Test(.timeLimit(.minutes(1))) func approvalRefusesAChainItDoesNotHoldWhole() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func approvalRefusesAChainItDoesNotHoldWhole() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let second = try harness.fleet.successor(of: harness.fleet.roster) { _ in }
@@ -460,7 +460,7 @@ struct AuthorityHarness {
 }
 
 /// The roster moved on since the token was issued.
-@Test(.timeLimit(.minutes(1))) func approvalRefusesAGrantTheRosterNoLongerFits() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func approvalRefusesAGrantTheRosterNoLongerFits() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let phoneKey = harness.fleet.key(Fleet.phone).publicKey.rawRepresentation
@@ -476,7 +476,7 @@ struct AuthorityHarness {
 }
 
 /// An id is never used twice: one held in any roster of the chain, and gone from the head, is refused too.
-@Test(.timeLimit(.minutes(1))) func approvalRefusesAnIDAnyRosterOfTheChainHeld() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func approvalRefusesAnIDAnyRosterOfTheChainHeld() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let phoneKey = harness.fleet.key(Fleet.phone).publicKey.rawRepresentation
@@ -495,7 +495,7 @@ struct AuthorityHarness {
 }
 
 /// Issue refuses a reused id too: one in the head, or in an earlier roster of the chain and gone since.
-@Test(.timeLimit(.minutes(1))) func issuingRefusesAnIDAnyRosterOfTheChainHeld() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func issuingRefusesAnIDAnyRosterOfTheChainHeld() throws {
   var harness = try AuthorityHarness()
   let removed = try harness.fleet.successor(of: harness.genesis) { document in
     document.identities.removeAll { $0.id == Fleet.phone }
@@ -508,7 +508,7 @@ struct AuthorityHarness {
 
 /// Approval extends a chain holding the roster the token was issued under: one at or after it, not one before it
 /// or from another branch.
-@Test(.timeLimit(.minutes(1))) func approvalNeedsTheRosterTheTokenWasIssuedUnder() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func approvalNeedsTheRosterTheTokenWasIssuedUnder() throws {
   var harness = try AuthorityHarness()
   let second = try harness.fleet.successor(of: harness.genesis) { _ in }
   let otherSecond = try harness.fleet.successor(of: harness.genesis) { $0.minimumEngineVersion = "0.1.1" }
@@ -523,7 +523,7 @@ struct AuthorityHarness {
 }
 
 /// Issue and receipt hold a chain whole too: one that does not start at the first roster is refused.
-@Test(.timeLimit(.minutes(1))) func issueAndReceiptRefuseAChainNotFromTheFirstRoster() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func issueAndReceiptRefuseAChainNotFromTheFirstRoster() throws {
   var harness = try AuthorityHarness()
   let second = try harness.fleet.successor(of: harness.genesis) { _ in }
   let pending = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
@@ -534,7 +534,7 @@ struct AuthorityHarness {
 
 /// A chain is whole when each roster names the one before by its content hash, as nodes require; a node may skip
 /// versions, and so may the chain.
-@Test(.timeLimit(.minutes(1))) func aChainMaySkipVersions() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aChainMaySkipVersions() throws {
   var harness = try AuthorityHarness()
   let skipped = try harness.fleet.successor(of: harness.genesis) { $0.version += 1 }
   let (pending, _, _) = try harness.pending()
@@ -543,7 +543,7 @@ struct AuthorityHarness {
 }
 
 /// The identity a token supersedes left the roster before the request came.
-@Test(.timeLimit(.minutes(1))) func receivingRefusesAGrantWhoseSupersededIdentityIsGone() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func receivingRefusesAGrantWhoseSupersededIdentityIsGone() throws {
   var harness = try AuthorityHarness()
   let pending = try harness.device(
     harness.issue(AuthorityFixture.grant(supersedes: Fleet.mac)), replyKey: PrekeyPrivateKey())
@@ -560,7 +560,7 @@ struct AuthorityHarness {
 }
 
 /// The next roster gets every check a node applies: here, a device key already in the roster.
-@Test(.timeLimit(.minutes(1))) func approvalRefusesARosterNodesWouldRefuse() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func approvalRefusesARosterNodesWouldRefuse() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending(key: harness.fleet.key(Fleet.phone))
   let refusal = harness.approving(pending)
@@ -569,7 +569,7 @@ struct AuthorityHarness {
 
 // MARK: - Ceiling
 
-@Test(.timeLimit(.minutes(1))) func theCeilingAppliesToARemoteConfirmationOrASoftwareKey() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCeilingAppliesToARemoteConfirmationOrASoftwareKey() throws {
   var harness = try AuthorityHarness()
   var vault = AuthorityFixture.grant()
   vault.vaultNode = true
@@ -596,7 +596,7 @@ struct AuthorityHarness {
 }
 
 /// A software presence key also brings the ceiling.
-@Test(.timeLimit(.minutes(1))) func aSoftwarePresenceKeyBringsTheCeiling() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSoftwarePresenceKeyBringsTheCeiling() throws {
   var harness = try AuthorityHarness()
   let pending = try harness.device(
     harness.issue(),
@@ -606,7 +606,7 @@ struct AuthorityHarness {
   #expect(try harness.receive(pending).ceilingApplies)
 }
 
-@Test(.timeLimit(.minutes(1))) func theCeilingRefusesTiersAboveTheLowestCeremonyLevel() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCeilingRefusesTiersAboveTheLowestCeremonyLevel() {
   func submitter(
     _ grantTiers: [String]?, binding bindingTiers: [String]?,
     tiers: [RosterTier] = [
@@ -651,7 +651,7 @@ struct AuthorityHarness {
   #expect(!submitter(nil, binding: ["routine"], tiers: lowest))
 }
 
-@Test(.timeLimit(.minutes(1))) func theCeilingRefusesAConsoleAndAVaultNode() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCeilingRefusesAConsoleAndAVaultNode() {
   let roster = Fleet.roles
   let document = RosterDocument(
     fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
@@ -667,7 +667,7 @@ struct AuthorityHarness {
 
 /// A role holding a permission whose floor needs more than no condition, such as `schedule.tuning.write`, which
 /// needs the device, is above the ceiling.
-@Test(.timeLimit(.minutes(1))) func theCeilingRefusesARoleAboveTheLowestFloor() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCeilingRefusesARoleAboveTheLowestFloor() {
   let reader = RosterRole(
     name: "reader", builtin: false,
     grants: [Grant(permission: "policy.read", scope: GrantScope(), condition: .none)])
@@ -687,7 +687,7 @@ struct AuthorityHarness {
 
 /// Which permissions the tier rule covers comes from their floors: a floor set by tier, and only when its lowest
 /// level needs no condition; a permission whose floor does not depend on the tier is judged by that floor alone.
-@Test(.timeLimit(.minutes(1))) func theCeilingReadsTierRulesFromTheFloors() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCeilingReadsTierRulesFromTheFloors() {
   let document = RosterDocument(
     fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
     minimumSuite: 1, tiers: [RosterTier(name: "routine", ceremony: .auto)],
@@ -720,7 +720,7 @@ struct AuthorityHarness {
 
 // MARK: - Narrowing
 
-@Test(.timeLimit(.minutes(1))) func narrowingRules() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func narrowingRules() {
   let token = EnrollmentGrant(
     kind: .node, id: "mac-9", owner: "operator", deviceClass: "mac", labels: ["macos", "gpu"],
     bindings: [
@@ -774,7 +774,7 @@ struct AuthorityHarness {
 
 // MARK: - The authority's own setup
 
-@Test(.timeLimit(.minutes(1))) func theSignerMustFitTheFleetTrust() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSignerMustFitTheFleetTrust() throws {
   let production = try Fleet(trust: .production)
   let development = try Fleet(trust: .development)
   let other = try AuthorityFixture.otherKey.get()
@@ -794,7 +794,7 @@ struct AuthorityHarness {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func thePrekeyLifetimeIsBounded() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func thePrekeyLifetimeIsBounded() throws {
   var harness = try AuthorityHarness()
   for lifetime in [0, AuthorityPrekey.maximumLifetime + 1] {
     let refusal = try harness.publishing(lifetime: lifetime)
@@ -802,7 +802,7 @@ struct AuthorityHarness {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func theAuthorityIsRedacted() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theAuthorityIsRedacted() throws {
   var harness = try AuthorityHarness()
   _ = try harness.pending()
   #expect("\(harness.authority)" == "EnrollmentAuthority(redacted)")
@@ -812,7 +812,7 @@ struct AuthorityHarness {
   #expect(!dump.contains("hash") && !dump.contains("prekey"))
 }
 
-@Test(.timeLimit(.minutes(1))) func authorityErrorReasonsAreStable() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func authorityErrorReasonsAreStable() {
   let reasons: [(EnrollmentAuthorityError, String)] = [
     (.signerNotAuthority, "signer_not_authority"), (.invalidLifetime, "invalid_lifetime"),
     (.invalidGrant, "invalid_grant"), (.bundle(.invalidBundle), "invalid_bundle"),
@@ -840,7 +840,7 @@ extension Result {
 
 /// What is pending, as `receive` answered it, for a later run to approve or deny: never what was answered, nor a
 /// request whose token was swept. What was answered is still held, so a later run does not take it in again.
-@Test(.timeLimit(.minutes(1))) func theAuthorityListsTheRequestsPending() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theAuthorityListsTheRequestsPending() throws {
   var harness = try AuthorityHarness()
   let (first, shown, _) = try harness.pending()
   let (second, _, _) = try harness.pending(

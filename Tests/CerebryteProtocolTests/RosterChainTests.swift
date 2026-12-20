@@ -27,7 +27,7 @@ private struct Chain {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func rostersLongPastTheirExpiryAreAcceptedInChainOrder() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rostersLongPastTheirExpiryAreAcceptedInChainOrder() throws {
   let chain = try Chain()
   let genesis = try chain.signed(chain.fleet.genesis(), after: nil, issuedAt: Fixture.now)
   chain.clock.set(TimeInterval(Fixture.now + RosterFixture.lifetime + 3 * 86_400))
@@ -41,7 +41,7 @@ private struct Chain {
   #expect(third.issuedAt == Fixture.now + 120)
 }
 
-@Test(.timeLimit(.minutes(1))) func aVaultNodeThatExpiredAfterSigningStillVouchesForWhatItSigned() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aVaultNodeThatExpiredAfterSigningStillVouchesForWhatItSigned() throws {
   let chain = try Chain()
   let first = try chain.accept(
     try chain.signed(chain.fleet.genesis(), after: nil, issuedAt: Fixture.now), after: nil)
@@ -58,7 +58,7 @@ private struct Chain {
   #expect(try chain.accept(signedInTime, after: second).document.version == 3)
 }
 
-@Test(.timeLimit(.minutes(1))) func livenessIsJudgedAtTheRostersOwnIssuedAt() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func livenessIsJudgedAtTheRostersOwnIssuedAt() throws {
   let chain = try Chain()
   var genesis = try chain.fleet.genesis()
   genesis.identities[0].expires = Fixture.now + 600
@@ -83,7 +83,7 @@ private struct Chain {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func anAnchorIsJudgedAtTheGenesisRostersIssuedAt() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAnchorIsJudgedAtTheGenesisRostersIssuedAt() throws {
   let chain = try Chain()
   var genesis = try chain.fleet.genesis()
   genesis.identities[1].expires = Fixture.now + 600
@@ -102,7 +102,7 @@ private struct Chain {
   #expect(try chain.accept(encoded, after: nil).document.version == 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func aFutureDatedRosterIsStillNotYetValid() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFutureDatedRosterIsStillNotYetValid() throws {
   let chain = try Chain()
   let encoded = try chain.signed(
     chain.fleet.genesis(), after: nil, issuedAt: Fixture.now + SignedObjectVerifier.clockTolerance + 1)
@@ -110,7 +110,7 @@ private struct Chain {
 }
 
 // The successor of a roster the node never received names a newer roster than it holds.
-@Test(.timeLimit(.minutes(1))) func aGapInTheChainIsAStaleRoster() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aGapInTheChainIsAStaleRoster() throws {
   let chain = try Chain()
   let first = try chain.accept(
     try chain.signed(chain.fleet.genesis(), after: nil, issuedAt: Fixture.now), after: nil)
@@ -121,7 +121,7 @@ private struct Chain {
   #expect(try chain.accept(second.roster.encoded, after: first).document.version == 2)
 }
 
-@Test(.timeLimit(.minutes(1))) func aForkIsRefusedByTheChain() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aForkIsRefusedByTheChain() throws {
   let chain = try Chain()
   let first = try chain.accept(
     try chain.signed(chain.fleet.genesis(), after: nil, issuedAt: Fixture.now), after: nil)
@@ -138,7 +138,7 @@ private struct Chain {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aRePresentedRosterIsReplayedWhileHeldThenRefusedByTheChain() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRePresentedRosterIsReplayedWhileHeldThenRefusedByTheChain() throws {
   let chain = try Chain()
   let genesis = try chain.signed(chain.fleet.genesis(), after: nil, issuedAt: Fixture.now)
   let first = try chain.accept(genesis, after: nil)
@@ -150,7 +150,7 @@ private struct Chain {
   #expect(throws: RosterRejection.notBasedOnCurrentRoster) { try chain.accept(genesis, after: second) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aVerifiedRosterKeepsItsExactBytesAndIssuedAt() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aVerifiedRosterKeepsItsExactBytesAndIssuedAt() throws {
   let chain = try Chain()
   let encoded = try chain.signed(chain.fleet.genesis(), after: nil, issuedAt: Fixture.now - 30)
   let roster = try chain.accept(encoded, after: nil)
@@ -160,7 +160,7 @@ private struct Chain {
 
 // MARK: - Check and commit
 
-@Test(.timeLimit(.minutes(1))) func checkingARosterRecordsNothingUntilItIsCommitted() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func checkingARosterRecordsNothingUntilItIsCommitted() throws {
   let fleet = try RosterFixture()
   let store = InMemoryReplayStore()
   let verifier = try fleet.developmentVerifier(replayStore: store)
@@ -177,7 +177,7 @@ private struct Chain {
   #expect(store.count == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aCheckedRosterIsCommittedOnlyByItsVerifierAndOnlyOnce() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCheckedRosterIsCommittedOnlyByItsVerifierAndOnlyOnce() throws {
   let fleet = try RosterFixture()
   let verifier = try fleet.developmentVerifier()
   let checked = try verifier.check(
@@ -221,7 +221,7 @@ private func reverified(_ stored: [Data], by verifier: RosterVerifier) throws ->
   return current
 }
 
-@Test(.timeLimit(.minutes(1))) func aStoredChainReverifiesThirtyDaysLaterThoughItsReplayRecordsAreHeld()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStoredChainReverifiesThirtyDaysLaterThoughItsReplayRecordsAreHeld()
   throws
 {
   let store = InMemoryReplayStore()
@@ -243,14 +243,14 @@ private func reverified(_ stored: [Data], by verifier: RosterVerifier) throws ->
   #expect(store.count == 3)
 }
 
-@Test(.timeLimit(.minutes(1))) func aStoredChainReverifiesWithTheClockSteppedBack() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStoredChainReverifiesWithTheClockSteppedBack() throws {
   let chain = try Chain()
   let stored = try storedChain(chain).map(\.encoded)
   chain.clock.set(TimeInterval(Fixture.now - 600))
   #expect(try reverified(stored, by: chain.verifier)?.document.version == 3)
 }
 
-@Test(.timeLimit(.minutes(1))) func aStoredChainIsReverifiedAgainstTheConfiguredTrust() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStoredChainIsReverifiedAgainstTheConfiguredTrust() throws {
   let chain = try Chain()
   let stored = try storedChain(chain).map(\.encoded)
   let otherFleet = try RosterFixture(keys: .fresh)
@@ -262,7 +262,7 @@ private func reverified(_ stored: [Data], by verifier: RosterVerifier) throws ->
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aTamperedStoredRosterIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTamperedStoredRosterIsRefused() throws {
   let chain = try Chain()
   var stored = try storedChain(chain).map(\.encoded)
   let parsed = try SignedObject(parsing: stored[1])
@@ -275,7 +275,7 @@ private func reverified(_ stored: [Data], by verifier: RosterVerifier) throws ->
 /// A successor is never issued more than the clock tolerance before the roster it replaces, so a vault node
 /// key cannot date a roster to before its own expiry once a roster issued more than the clock tolerance after
 /// that expiry is current.
-@Test(.timeLimit(.minutes(1))) func aRosterIssuedBeforeItsPredecessorIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterIssuedBeforeItsPredecessorIsRefused() throws {
   let chain = try Chain()
   chain.clock.set(TimeInterval(Fixture.now + 700))
   let first = try chain.accept(

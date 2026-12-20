@@ -9,7 +9,7 @@ import Testing
 /// Recipient selection and the coordinator's placement answer alike: over generated rosters and jobs, the nodes a
 /// job is sealed to (every node holding a valid prekey) are exactly the nodes the queue would ever offer it to. Each
 /// node reports the most a node can, so only its roster caps limit what it is offered.
-@Test(.timeLimit(.minutes(1)), arguments: [1, 2, 3] as [UInt64])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [1, 2, 3] as [UInt64])
 func recipientsAreTheNodesPlacementWouldOfferTheJobTo(seed: UInt64) async throws {
   var generator = RecipientSeededGenerator(state: seed)
   let fleet = try Fleet()

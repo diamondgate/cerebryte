@@ -10,7 +10,7 @@ import Testing
 
 /// Staleness is watched on its own timer: a worker whose heartbeats go unanswered still raises it, and raises
 /// the outage itself.
-@Test(.timeLimit(.minutes(1))) func aWorkerCutOffRaisesStalenessAndTheOutage() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerCutOffRaisesStalenessAndTheOutage() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let running = Task { try? await engine.run() }
@@ -35,7 +35,7 @@ import Testing
 /// `coordinator_unreachable` is raised once per outage, once no heartbeat has been answered for longer than the
 /// coordinator's suspect threshold; the outage's end is logged.
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds, 300])
 func anOutageIsRaisedOnceAndItsEndLogged(threshold: Int64) async throws {
   let setup = try EngineSetup(
@@ -67,7 +67,7 @@ func anOutageIsRaisedOnceAndItsEndLogged(threshold: Int64) async throws {
 
 /// Outages and alert intervals are timed on the worker's own clock: a wall clock that steps neither raises an
 /// outage nor ends one.
-@Test(.timeLimit(.minutes(1))) func aSteppingWallClockRaisesNoOutage() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSteppingWallClockRaisesNoOutage() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   setup.fleet.clock.advance(by: 600)
@@ -82,7 +82,7 @@ func anOutageIsRaisedOnceAndItsEndLogged(threshold: Int64) async throws {
 
 /// Fencing now and then is the coordinator doing its job; three fenced attempts within an hour on one node is
 /// raised, once per hour.
-@Test(.timeLimit(.minutes(1)), arguments: [WorkerAlertThresholds.standard, try customFencing()])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [WorkerAlertThresholds.standard, try customFencing()])
 func repeatedFencingIsRaisedOncePerWindow(thresholds: WorkerAlertThresholds) async throws {
   let setup = try EngineSetup(alertThresholds: thresholds)
   let engine = try await setup.readyEngine()
@@ -98,7 +98,7 @@ func repeatedFencingIsRaisedOncePerWindow(thresholds: WorkerAlertThresholds) asy
 }
 
 /// Fenced attempts further apart than the window are not raised.
-@Test(.timeLimit(.minutes(1)), arguments: [WorkerAlertThresholds.standard, try customFencing()])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [WorkerAlertThresholds.standard, try customFencing()])
 func fencingSpreadBeyondTheWindowIsNotRaised(thresholds: WorkerAlertThresholds) async throws {
   let setup = try EngineSetup(alertThresholds: thresholds)
   let engine = try await setup.readyEngine()
@@ -129,7 +129,7 @@ func customFencing() throws -> WorkerAlertThresholds {
 }
 
 /// Alert thresholds are configurable within bounds: positive, and no larger than is useful.
-@Test(.timeLimit(.minutes(1))) func alertThresholdsAreValidated() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func alertThresholdsAreValidated() throws {
   let standard = WorkerAlertThresholds.standard
   #expect(standard.coordinatorUnreachableAfterSeconds == 60)
   #expect(standard.fencedAttemptsCount == 3)
@@ -186,7 +186,7 @@ func customFencing() throws -> WorkerAlertThresholds {
 }
 
 /// The prekey thresholds take 60 s to a day, both ends included, and a value just outside is refused by name.
-@Test(.timeLimit(.minutes(1))) func prekeyAlertThresholdsAreValidated() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func prekeyAlertThresholdsAreValidated() throws {
   let unpublished = WorkerAlertThresholds.prekeyUnpublishedAfterRange
   let churn = WorkerAlertThresholds.prekeyChurnAlertIntervalRange
   #expect(unpublished == 60...86_400)
@@ -216,7 +216,7 @@ func customFencing() throws -> WorkerAlertThresholds {
 
 /// Only an accepted heartbeat ends an outage: a coordinator that refuses every heartbeat for good sees the node as
 /// suspect all the same, so the outage is raised.
-@Test(.timeLimit(.minutes(1))) func heartbeatsRefusedForGoodAreAnOutage() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func heartbeatsRefusedForGoodAreAnOutage() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   for (status, reason) in [(401, "invalid_signature"), (409, "replayed")] {
@@ -231,7 +231,7 @@ func customFencing() throws -> WorkerAlertThresholds {
 }
 
 /// A node its own roster says is suspended expects its heartbeats refused: that is not an outage.
-@Test(.timeLimit(.minutes(1))) func aSuspendedNodeRaisesNoOutage() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSuspendedNodeRaisesNoOutage() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let suspended = try setup.fleet.successor(of: setup.fleet.roster) { document in
@@ -256,7 +256,7 @@ func customFencing() throws -> WorkerAlertThresholds {
 
 /// A roster entry that expires while the coordinator is out of reach still stops the runs it covers: the watch
 /// applies the roster held, not only a heartbeat.
-@Test(.timeLimit(.minutes(1)), arguments: [Fleet.mac, Fleet.laptop])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [Fleet.mac, Fleet.laptop])
 func anEntryExpiringDuringAnOutageStopsRuns(expiring: String) async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()

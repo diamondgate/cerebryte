@@ -8,7 +8,7 @@ import Testing
 
 // The handshake (docs/spec/session.md, "Handshake"): both sides driven against each other, and every refusal.
 
-@Test(.timeLimit(.minutes(1))) func aHandshakeOpensASessionThatCarriesAnExchangeAndCloses() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHandshakeOpensASessionThatCarriesAnExchangeAndCloses() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
@@ -33,7 +33,7 @@ import Testing
   #expect(responder.end == .peerClosed)
 }
 
-@Test(.timeLimit(.minutes(1))) func theHandshakeMessagesAreSignedObjectsOfTheirTypes() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theHandshakeMessagesAreSignedObjectsOfTheirTypes() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let hello = try SignedObject(parsing: initiator.hello)
@@ -62,7 +62,7 @@ import Testing
 
 /// Replay is kept per (signer, unique id), so a session id taken from the unique id alone could be claimed by
 /// another signer. It is taken from the hello's content hash, which covers the signer.
-@Test(.timeLimit(.minutes(1))) func twoSignersOfOneUniqueIDOpenSessionsOfDifferentIDs() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func twoSignersOfOneUniqueIDOpenSessionsOfDifferentIDs() throws {
   let fleet = try SessionFleet()
   let uniqueID = SignedObjectHeader.newUniqueID()
   let responder = fleet.responder()
@@ -81,7 +81,7 @@ import Testing
 
 /// A session id is 16 opaque bytes, not a UUID: a hash prefix has no version or variant. Its one text form is 32
 /// lowercase hex digits.
-@Test(.timeLimit(.minutes(1))) func aSessionIDIsSixteenBytesWrittenInLowercaseHex() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSessionIDIsSixteenBytesWrittenInLowercaseHex() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let id = initiator.sessionID
@@ -96,7 +96,7 @@ import Testing
   #expect(SessionID(bytes: Data(count: 17)) == nil)
 }
 
-@Test(.timeLimit(.minutes(1))) func theInitiatorLearnsTheResponderClockOffset() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theInitiatorLearnsTheResponderClockOffset() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
@@ -106,7 +106,7 @@ import Testing
 
 // MARK: - The hello, at the responder
 
-@Test(.timeLimit(.minutes(1))) func aReplayedHelloIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplayedHelloIsRefused() throws {
   let fleet = try SessionFleet()
   let responder = fleet.responder()
   let hello = try fleet.initiator().hello
@@ -114,7 +114,7 @@ import Testing
   #expect(throws: SessionRejection.object(.replayed)) { try responder.accept(hello) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aHelloRefusedForItsBodyIsNotRecorded() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloRefusedForItsBodyIsNotRecorded() throws {
   let fleet = try SessionFleet()
   let store = InMemoryReplayStore()
   let hello = try fleet.initiator(to: SessionFleet.worker).hello
@@ -126,7 +126,7 @@ import Testing
 
 /// An unauthenticated or refused hello costs the responder its checks, never a key: Kr is made once the hello is
 /// recorded.
-@Test(.timeLimit(.minutes(1))) func theResponderMakesKrOnlyForARecordedHello() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theResponderMakesKrOnlyForARecordedHello() throws {
   let fleet = try SessionFleet()
   let store = InMemoryReplayStore()
   let responder = fleet.responder(replayStore: store)
@@ -149,20 +149,20 @@ private final class KeysMade {
   var storeCounts: [Int] = []
 }
 
-@Test(.timeLimit(.minutes(1))) func aHelloForAnotherResponderIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloForAnotherResponderIsRefused() throws {
   let fleet = try SessionFleet()
   let hello = try fleet.initiator(to: SessionFleet.worker).hello
   #expect(throws: SessionRejection.responderMismatch) { try fleet.responder().accept(hello) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anExpiredHelloIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredHelloIsRefused() throws {
   let fleet = try SessionFleet()
   let hello = try fleet.initiator().hello
   fleet.clock.advance(by: 241)
   #expect(throws: SessionRejection.object(.expired)) { try fleet.responder().accept(hello) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aHelloLivingLongerThanTheHandshakeLifetimeIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloLivingLongerThanTheHandshakeLifetimeIsRefused() throws {
   let fleet = try SessionFleet()
   let key = try XWingMLKEM768X25519.PrivateKey.generate()
   let hello = try fleet.sign(
@@ -172,7 +172,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.object(.lifetimeTooLong)) { try fleet.responder().accept(hello) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aHelloOfAnotherSuiteOrAudienceIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloOfAnotherSuiteOrAudienceIsRefused() throws {
   let fleet = try SessionFleet()
   let key = try XWingMLKEM768X25519.PrivateKey.generate()
   let body = SessionHelloBody(responder: SessionFleet.responder, publicKey: key.publicKey.rawRepresentation)
@@ -184,7 +184,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.object(.wrongAudience)) { try fleet.responder().accept(workers) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aHelloWithAKeyHPKERefusesIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloWithAKeyHPKERefusesIsRefused() throws {
   let fleet = try SessionFleet()
   let hello = try fleet.sign(
     .sessionHello, SessionHelloBody(responder: SessionFleet.responder, publicKey: Data(count: 1216)),
@@ -193,7 +193,7 @@ private final class KeysMade {
 }
 
 /// A session carries no presence evidence, so no handshake message may hold a presence signature.
-@Test(.timeLimit(.minutes(1))) func aHelloWithAPresenceSignatureIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloWithAPresenceSignatureIsRefused() throws {
   let fleet = try SessionFleet()
   let body = SessionHelloBody(
     responder: SessionFleet.responder,
@@ -204,7 +204,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.signersNotAuthorized) { try fleet.responder().accept(hello) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anyActiveIdentityMayOpenASession() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anyActiveIdentityMayOpenASession() throws {
   let fleet = try SessionFleet()
   for id in [Fleet.mac, Fleet.agent, Fleet.phone, Fleet.console] {
     let initiator = try fleet.initiator(as: id)
@@ -216,7 +216,7 @@ private final class KeysMade {
 // MARK: - The accept, at the initiator
 
 /// Ki is dropped with the first accept that passes, so an initiator opens one session.
-@Test(.timeLimit(.minutes(1))) func anInitiatorTakesOneAccept() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInitiatorTakesOneAccept() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
@@ -225,7 +225,7 @@ private final class KeysMade {
 }
 
 /// A refused accept leaves Ki in place, so whoever can send junk to the initiator cannot end its handshake.
-@Test(.timeLimit(.minutes(1))) func aRefusedAcceptLeavesTheHandshakeOpen() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusedAcceptLeavesTheHandshakeOpen() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
@@ -236,7 +236,7 @@ private final class KeysMade {
   #expect(try pending.finish(finish).sessionID == session.sessionID)
 }
 
-@Test(.timeLimit(.minutes(1))) func anAcceptForAnotherHelloIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAcceptForAnotherHelloIsRefused() throws {
   let fleet = try SessionFleet()
   let first = try fleet.initiator()
   let second = try fleet.initiator()
@@ -244,7 +244,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.transcriptMismatch) { try second.accept(pending.accept) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anAcceptByAnotherNodeThanTheOneNamedIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAcceptByAnotherNodeThanTheOneNamedIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let key = try XWingMLKEM768X25519.PrivateKey.generate()
@@ -257,7 +257,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.responderMismatch) { try initiator.accept(accept) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anAcceptFromANodeWithoutRouteIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAcceptFromANodeWithoutRouteIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator(to: SessionFleet.worker)
   let pending = try fleet.responder(as: SessionFleet.worker).accept(initiator.hello)
@@ -266,7 +266,7 @@ private final class KeysMade {
 
 /// The session relies on the roster for the rest of what routing needs: no verified roster grants `node.route` to
 /// an identity that is no node, or with a condition, which a session could never meet.
-@Test(.timeLimit(.minutes(1))) func noRosterGrantsRouteToANonNodeOrUnderACondition() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func noRosterGrantsRouteToANonNodeOrUnderACondition() throws {
   let fleet = try SessionFleet()
   #expect(throws: RosterRejection.nodeOnlyPermissionBoundToNonNode) {
     try fleet.fleet.successor(of: fleet.roster) { document in
@@ -288,7 +288,7 @@ private final class KeysMade {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func anAcceptFromARouterWhoseBindingExpiredIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAcceptFromARouterWhoseBindingExpiredIsRefused() throws {
   let fleet = try SessionFleet()
   let roster = try fleet.fleet.successor(of: fleet.roster) { document in
     for index in document.identities.indices where document.identities[index].id == SessionFleet.responder {
@@ -309,7 +309,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.responderNotRouting) { try initiator.accept(pending.accept) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anAcceptWithAPresenceSignatureIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAcceptWithAPresenceSignatureIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let body = SessionAcceptBody(
@@ -322,7 +322,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.signersNotAuthorized) { try initiator.accept(accept) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anExpiredAcceptIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredAcceptIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
@@ -330,7 +330,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.object(.expired)) { try initiator.accept(pending.accept) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anAcceptOfAnotherSuiteOrAudienceIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAcceptOfAnotherSuiteOrAudienceIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let key = try XWingMLKEM768X25519.PrivateKey.generate()
@@ -345,7 +345,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.object(.wrongAudience)) { try initiator.accept(coordinator) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anAcceptWithAnEncapsulationHPKERefusesIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAcceptWithAnEncapsulationHPKERefusesIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let key = try XWingMLKEM768X25519.PrivateKey.generate()
@@ -358,7 +358,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.invalidEncapsulation) { try initiator.accept(accept) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anAcceptWithAKeyHPKERefusesIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAcceptWithAKeyHPKERefusesIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let accept = try fleet.sign(
@@ -372,7 +372,7 @@ private final class KeysMade {
 
 // MARK: - The finish, at the responder
 
-@Test(.timeLimit(.minutes(1))) func aFinishWithAWrongTranscriptIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFinishWithAWrongTranscriptIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
@@ -385,7 +385,7 @@ private final class KeysMade {
 
 /// The finish signs the encapsulation that opens the initiator-to-responder context, so a finish moved to a frame
 /// with another encapsulation, or signed without one, does not open the session.
-@Test(.timeLimit(.minutes(1))) func aFinishOverAnotherEncapsulationIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFinishOverAnotherEncapsulationIsRefused() throws {
   let fleet = try SessionFleet()
   for encapsulation in [nil, Data(count: 1120)] {
     let initiator = try fleet.initiator()
@@ -404,7 +404,7 @@ private final class KeysMade {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aFinishWhoseSignatureDoesNotVerifyIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFinishWhoseSignatureDoesNotVerifyIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
@@ -416,7 +416,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.object(.invalidSignature)) { try pending.finish(frame) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aFinishByAnotherIdentityThanTheHellosIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFinishByAnotherIdentityThanTheHellosIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
@@ -427,7 +427,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.initiatorMismatch) { try pending.finish(frame) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aFinishOfAnotherAudienceOrTypeIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFinishOfAnotherAudienceOrTypeIsRefused() throws {
   let fleet = try SessionFleet()
   let body = SessionFinishBody(transcriptHash: Data(count: 32))
   let cases: [(ObjectType, String, SignedObjectRejection)] = [
@@ -442,7 +442,7 @@ private final class KeysMade {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func anExpiredFinishIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredFinishIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
@@ -451,7 +451,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.object(.expired)) { try pending.finish(finish) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aFinishWithAPresenceSignatureIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFinishWithAPresenceSignatureIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
@@ -463,7 +463,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.signersNotAuthorized) { try pending.finish(frame) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aPendingSessionTakesOneFinish() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPendingSessionTakesOneFinish() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)
@@ -478,7 +478,7 @@ private final class KeysMade {
   #expect(throws: SessionRejection.pendingEnded) { try opened.finish(otherFinish) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aFinishFrameThatDoesNotFitTheSessionIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFinishFrameThatDoesNotFitTheSessionIsRefused() throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
   let pending = try fleet.responder().accept(initiator.hello)

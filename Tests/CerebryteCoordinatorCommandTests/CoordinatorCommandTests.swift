@@ -9,26 +9,26 @@ import Testing
 
 private let stateDir = ["--state-dir", "/private/tmp/coordinator"]
 
-@Test(.timeLimit(.minutes(1))) func withoutTheOptionTheEnrollmentAlertWindowIsTheDefault() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func withoutTheOptionTheEnrollmentAlertWindowIsTheDefault() throws {
   let serve = try Serve.parse(stateDir)
   #expect(serve.enrollmentAlertWindowSeconds == JobQueue.defaultEnrollmentLogWindow)
   #expect(serve.enrollmentAlertWindowSeconds == 900)
 }
 
 /// Each end of the range is allowed, and a value between.
-@Test(.timeLimit(.minutes(1)), arguments: [60, 120, 86_400] as [Int64])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [60, 120, 86_400] as [Int64])
 func anEnrollmentAlertWindowInRangeIsTaken(seconds: Int64) throws {
   let serve = try Serve.parse(stateDir + ["--enrollment-alert-window-seconds", "\(seconds)"])
   #expect(serve.enrollmentAlertWindowSeconds == seconds)
 }
 
-@Test(.timeLimit(.minutes(1))) func theEnrollmentAlertWindowIsInTheHelp() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theEnrollmentAlertWindowIsInTheHelp() {
   #expect(Serve.helpMessage(columns: 400).contains("--enrollment-alert-window-seconds"))
 }
 
 /// A window outside its range refuses the command before anything is opened, naming the setting and its
 /// range.
-@Test(.timeLimit(.minutes(1)), arguments: [0, 59, 86_401, -1] as [Int64])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [0, 59, 86_401, -1] as [Int64])
 func anEnrollmentAlertWindowOutOfRangeIsRefused(seconds: Int64) {
   #expect {
     try Serve.parse(stateDir + ["--enrollment-alert-window-seconds=\(seconds)"])
@@ -38,24 +38,24 @@ func anEnrollmentAlertWindowOutOfRangeIsRefused(seconds: Int64) {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func withoutTheOptionTheNodeWithoutPrekeyWaitIsTheDefault() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func withoutTheOptionTheNodeWithoutPrekeyWaitIsTheDefault() throws {
   let serve = try Serve.parse(stateDir)
   #expect(serve.nodeWithoutPrekeyAfterSeconds == JobQueue.defaultNodeWithoutPrekeyAfter)
   #expect(serve.nodeWithoutPrekeyAfterSeconds == 30)
 }
 
 /// Each end of the range is allowed, and a value between.
-@Test(.timeLimit(.minutes(1)), arguments: [30, 60, 3_600] as [Int64])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [30, 60, 3_600] as [Int64])
 func aNodeWithoutPrekeyWaitInRangeIsTaken(seconds: Int64) throws {
   let serve = try Serve.parse(stateDir + ["--node-without-prekey-after-seconds", "\(seconds)"])
   #expect(serve.nodeWithoutPrekeyAfterSeconds == seconds)
 }
 
-@Test(.timeLimit(.minutes(1))) func theNodeWithoutPrekeyWaitIsInTheHelp() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theNodeWithoutPrekeyWaitIsInTheHelp() {
   #expect(Serve.helpMessage(columns: 400).contains("--node-without-prekey-after-seconds"))
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [0, 29, 3_601, -1] as [Int64])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [0, 29, 3_601, -1] as [Int64])
 func aNodeWithoutPrekeyWaitOutOfRangeIsRefused(seconds: Int64) {
   #expect {
     try Serve.parse(stateDir + ["--node-without-prekey-after-seconds=\(seconds)"])
@@ -67,7 +67,7 @@ func aNodeWithoutPrekeyWaitOutOfRangeIsRefused(seconds: Int64) {
 
 // MARK: - listener
 
-@Test(.timeLimit(.minutes(1))) func serveListensOnLoopbackOnly() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func serveListensOnLoopbackOnly() throws {
   #expect(try Serve.parse(stateDir).host == "127.0.0.1")
   #expect(try Serve.parse(stateDir + ["--host", "::1"]).host == "::1")
   for host in ["0.0.0.0", "192.168.1.10", "localhost", "::"] {
@@ -82,7 +82,7 @@ func aNodeWithoutPrekeyWaitOutOfRangeIsRefused(seconds: Int64) {
 
 // MARK: - sessions
 
-@Test(.timeLimit(.minutes(1))) func withoutTheOptionsTheSessionSettingsAreTheDefaults() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func withoutTheOptionsTheSessionSettingsAreTheDefaults() throws {
   #expect(try Serve.parse(stateDir).sessionSettings == SessionSettings())
   let defaults = SessionSettings()
   #expect(
@@ -93,7 +93,7 @@ func aNodeWithoutPrekeyWaitOutOfRangeIsRefused(seconds: Int64) {
 }
 
 /// Each session setting is an option of its name in dashes, taken at each end of its range.
-@Test(.timeLimit(.minutes(1)), arguments: SessionSettings.settings)
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: SessionSettings.settings)
 func aSessionSettingInRangeIsTaken(setting: SessionSettings.Setting) throws {
   let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
   #expect(Serve.helpMessage(columns: 400).contains(option))
@@ -105,7 +105,7 @@ func aSessionSettingInRangeIsTaken(setting: SessionSettings.Setting) throws {
 
 /// A session setting outside its range refuses the command before anything is opened, naming the setting and its
 /// range. The idle and age limits cannot be raised past the decided values.
-@Test(.timeLimit(.minutes(1)), arguments: SessionSettings.settings)
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: SessionSettings.settings)
 func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
   let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
   for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
@@ -120,12 +120,12 @@ func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
 
 // MARK: - enroll
 
-@Test(.timeLimit(.minutes(1))) func enrollIsASubcommand() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func enrollIsASubcommand() {
   #expect(CoordinatorCommand.configuration.subcommands.contains { $0 == Enroll.self })
 }
 
 /// A hardware key and a remote confirmation unless each is asked for otherwise, explicitly; never inferred.
-@Test(.timeLimit(.minutes(1))) func enrollDefaultsToAHardwareKeyAndARemoteConfirmation() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func enrollDefaultsToAHardwareKeyAndARemoteConfirmation() throws {
   let base = stateDir + ["--bundle", "-", "--node-id", "coordinator-1"]
   let plain = try Enroll.parse(base)
   #expect(!plain.softwareKey)
@@ -136,7 +136,7 @@ func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
   #expect(chosen.confirmedAtConsole)
 }
 
-@Test(.timeLimit(.minutes(1))) func enrollRefusesARelativeStateDirectoryOrANodeIDThatIsNotARosterName() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func enrollRefusesARelativeStateDirectoryOrANodeIDThatIsNotARosterName() {
   #expect(throws: (any Error).self) {
     try Enroll.parse(stateDir + ["--bundle", "-", "--node-id", "coordinator 1"])
   }
@@ -150,7 +150,7 @@ func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
 
 /// The handoff carries the bundle without surrounding space, the id, and the key storage and confirmation asked for;
 /// a line that is not a bundle is refused before anything is written.
-@Test(.timeLimit(.minutes(1))) func enrollHandsOverWhatItWasGiven() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func enrollHandsOverWhatItWasGiven() throws {
   let enroll = try Enroll.parse(stateDir + ["--bundle", "-", "--node-id", "coordinator-1", "--software-key"])
   #expect(throws: ValidationError.self) { try enroll.handoff(from: "not a bundle") }
   let bundle = try EnrollmentScene(fleet: try Fleet()).issue(EnrollmentScene.coordinatorGrant()).bundle

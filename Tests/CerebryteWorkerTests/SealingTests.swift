@@ -30,7 +30,7 @@ extension Fleet {
 
 /// A box that names this node and its prekey but does not open under the spec's binding is refused and raised, every
 /// time; one sealed to other nodes is refused without an alert.
-@Test(.timeLimit(.minutes(1))) func aPayloadThatDoesNotOpenIsRefusedAndRaisedEveryTime() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPayloadThatDoesNotOpenIsRefusedAndRaisedEveryTime() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let fleet = setup.fleet
@@ -50,7 +50,7 @@ extension Fleet {
 }
 
 /// A prekey an unfinished attempt was sealed to outlives its deletion time, so the attempt can still be opened.
-@Test(.timeLimit(.minutes(1))) func aPrekeyIsKeptWhileAnAttemptSealedToItIsUnfinished() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyIsKeptWhileAnAttemptSealedToItIsUnfinished() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   #expect(try await engine.admit(try setup.fleet.offer(try setup.fleet.diagnosticSpec())) == .admitted)
@@ -63,7 +63,7 @@ extension Fleet {
 
 /// An attempt told started before a restart opens its stored box again to run; with the prekey gone it cannot, and
 /// ends as an infrastructure failure naming why, never run.
-@Test(.timeLimit(.minutes(1))) func anAttemptWhosePrekeyIsGoneAfterARestartIsNotRun() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAttemptWhosePrekeyIsGoneAfterARestartIsNotRun() async throws {
   let executor = CountingExecutor()
   let setup = try EngineSetup(executor: executor)
   let offer = try await setup.toldStartedBeforeRestart()

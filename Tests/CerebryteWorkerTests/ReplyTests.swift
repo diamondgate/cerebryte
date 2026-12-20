@@ -9,7 +9,7 @@ import Testing
 @testable import CerebryteWorker
 
 /// `started` for an attempt whose start had no answer runs it; `withdrawn` drops one never run.
-@Test(.timeLimit(.minutes(1))) func aReplyStartsOrWithdrawsAnAttemptAskedToStart() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplyStartsOrWithdrawsAnAttemptAskedToStart() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let started = try await setup.startRequested(on: engine)
@@ -27,7 +27,7 @@ import Testing
 }
 
 /// Any stop for an attempt never told started is answered `refused`, whatever its cancel says.
-@Test(.timeLimit(.minutes(1)), arguments: [StopReason.cancelled, .jobExpired, .superseded])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [StopReason.cancelled, .jobExpired, .superseded])
 func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
@@ -45,7 +45,7 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
 
 /// A verified cancel from the job's own submitter stops the run, which reports `cancelled`; its content hash is
 /// kept with that attempt only.
-@Test(.timeLimit(.minutes(1))) func aVerifiedCancelStopsTheRun() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aVerifiedCancelStopsTheRun() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try await setup.running(on: engine)
@@ -64,7 +64,7 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
 
 /// A cancel signed by another identity than the submitter is not obeyed: the run goes on, and the refusal is
 /// raised once however often it is relayed.
-@Test(.timeLimit(.minutes(1))) func aCancelFromAnotherIdentityIsNotObeyed() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelFromAnotherIdentityIsNotObeyed() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try await setup.running(on: engine)
@@ -83,7 +83,7 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
 }
 
 /// The cancel obeyed for attempt 1 is not a cancel for attempt 2: relayed for it, it is a replay, never obeyed.
-@Test(.timeLimit(.minutes(1))) func aCancelObeyedForOneAttemptIsNotTakenForAnother() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelObeyedForOneAttemptIsNotTakenForAnother() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let spec = try setup.fleet.diagnosticSpec(runSeconds: 1_000, maxRuntimeSeconds: 2_000)
@@ -112,7 +112,7 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
 
 /// Two exchanges checking the same cancel at once: the one that finds it already obeyed for this attempt takes it
 /// as obeyed, not as a replay to raise.
-@Test(.timeLimit(.minutes(1))) func aCancelObeyedMeanwhileIsNotRaisedAsRefused() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelObeyedMeanwhileIsNotRaisedAsRefused() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try await setup.running(on: engine)
@@ -130,7 +130,7 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
 
 /// A coordinator relaying cancels that fail cannot flood the alerts: every refusal is counted and logged, but
 /// each attempt raises and records one at most once per interval; the count ends with the attempt.
-@Test(.timeLimit(.minutes(1)), arguments: [WorkerAlertThresholds.standard, try shortCancelInterval()])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [WorkerAlertThresholds.standard, try shortCancelInterval()])
 func refusedCancelsAreRaisedOncePerAttemptPerInterval(thresholds: WorkerAlertThresholds) async throws {
   let setup = try EngineSetup(alertThresholds: thresholds)
   let engine = try await setup.readyEngine()
@@ -165,7 +165,7 @@ func shortCancelInterval() throws -> WorkerAlertThresholds {
 }
 
 /// Fencing stops end the run with no result: the coordinator refuses results for fenced attempts.
-@Test(.timeLimit(.minutes(1)), arguments: [StopReason.superseded, .notAssignedToNode, .unknownAttempt])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [StopReason.superseded, .notAssignedToNode, .unknownAttempt])
 func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
@@ -183,7 +183,7 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
 }
 
 /// `job_expired` is obeyed only once the spec's own expiry is more than 120 s past on the worker's clock.
-@Test(.timeLimit(.minutes(1))) func anExpiryStopIsObeyedOnlyPastTheSpecsExpiry() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiryStopIsObeyedOnlyPastTheSpecsExpiry() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try await setup.running(on: engine, lifetime: 600)
@@ -204,7 +204,7 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
 }
 
 /// Answers for attempts the heartbeat did not list are ignored and logged.
-@Test(.timeLimit(.minutes(1))) func anAnswerForAnAttemptNotListedIsIgnored() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAnswerForAnAttemptNotListedIsIgnored() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
@@ -217,7 +217,7 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
 
 /// A newer roster that suspends the job's submitter stops its run, reported `cancelled` with reason
 /// `submitter_not_active`, and refuses its offers never started.
-@Test(.timeLimit(.minutes(1))) func aSuspendedSubmitterStopsItsWork() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSuspendedSubmitterStopsItsWork() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let running = try await setup.running(on: engine)
@@ -250,7 +250,7 @@ enum NodeRemoval: CaseIterable, Sendable {
 
 /// A newer roster that suspends this node, or no longer lists it, stops claiming and every run; results stay in
 /// the outbox.
-@Test(.timeLimit(.minutes(1)), arguments: NodeRemoval.allCases)
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: NodeRemoval.allCases)
 func aNodeOutOfServiceStopsEverything(removal: NodeRemoval) async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
@@ -280,7 +280,7 @@ func aNodeOutOfServiceStopsEverything(removal: NodeRemoval) async throws {
 }
 
 /// A roster listing this node under another key only stops claims: the run goes on.
-@Test(.timeLimit(.minutes(1))) func aKeyMismatchOnlyStopsClaims() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aKeyMismatchOnlyStopsClaims() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let running = try await setup.running(on: engine)

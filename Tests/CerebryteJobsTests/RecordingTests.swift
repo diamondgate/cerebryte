@@ -36,7 +36,7 @@ private final class Transactions: @unchecked Sendable {
 
 /// The verifier keeps nothing of a commit itself: if the caller's transaction rolls back after the insert
 /// succeeded, the same offer or cancel is checked and recorded again as new.
-@Test(.timeLimit(.minutes(1))) func aTransactionRolledBackAfterTheInsertRecordsNothing() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTransactionRolledBackAfterTheInsertRecordsNothing() throws {
   let fleet = try Fleet()
   let transactions = Transactions()
   let worker = fleet.worker(try fleet.tieredRoster(), replayStore: transactions.store)
@@ -57,7 +57,7 @@ private final class Transactions: @unchecked Sendable {
   #expect(transactions.inserts == 4)
 }
 
-@Test(.timeLimit(.minutes(1))) func aSpecIsRecordedInTheCallersTransaction() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSpecIsRecordedInTheCallersTransaction() throws {
   let fleet = try Fleet()
   let transactions = Transactions()
   let worker = fleet.worker(try fleet.tieredRoster(), replayStore: transactions.store)
@@ -85,7 +85,7 @@ private final class Transactions: @unchecked Sendable {
   expectRefusal(.object(.replayed)) { try worker.commit(second, recording: transactions.insert()) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aCancelIsRecordedInTheCallersTransaction() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelIsRecordedInTheCallersTransaction() throws {
   let fleet = try Fleet()
   let transactions = Transactions()
   let worker = fleet.worker(try fleet.tieredRoster(), replayStore: transactions.store)

@@ -9,7 +9,7 @@ import Testing
 @testable import CerebryteWorker
 
 /// An unavailable coordinator is never a reason to drop a result: it is sent again, unchanged, after `Retry-After`.
-@Test(.timeLimit(.minutes(1))) func aResultIsKeptThroughAnOutage() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultIsKeptThroughAnOutage() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let reference = try await setup.refusedOffer(on: engine)
@@ -27,7 +27,7 @@ import Testing
 }
 
 /// A result that expires before an answer is signed again, same body, and the new bytes are kept.
-@Test(.timeLimit(.minutes(1))) func anExpiredResultIsSignedAgain() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredResultIsSignedAgain() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let reference = try await setup.refusedOffer(on: engine)
@@ -50,7 +50,7 @@ import Testing
 
 /// `stale_attempt` or `outcome_not_allowed`: the coordinator has moved on, whether it recorded an earlier copy or
 /// fenced the attempt; the worker cannot tell which, so it stops, and says so.
-@Test(.timeLimit(.minutes(1)), arguments: ["stale_attempt", "outcome_not_allowed"])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: ["stale_attempt", "outcome_not_allowed"])
 func aResultTheCoordinatorMovedOnFromIsUnconfirmed(reason: String) async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
@@ -69,7 +69,7 @@ func aResultTheCoordinatorMovedOnFromIsUnconfirmed(reason: String) async throws 
 
 /// A node whose grant to report results is withdrawn, or which is itself suspended, keeps its results and tries
 /// again with each heartbeat, so they land if it is restored.
-@Test(.timeLimit(.minutes(1)), arguments: ["permission_not_granted", "signer_not_active"])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: ["permission_not_granted", "signer_not_active"])
 func aResultRefusedForTheNodesStandingIsKept(reason: String) async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
@@ -85,7 +85,7 @@ func aResultRefusedForTheNodesStandingIsKept(reason: String) async throws {
 }
 
 /// Any other refusal is the coordinator's final answer for the result.
-@Test(.timeLimit(.minutes(1))) func aResultRefusedOtherwiseIsAnswered() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultRefusedOtherwiseIsAnswered() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let reference = try await setup.refusedOffer(on: engine)
@@ -118,7 +118,7 @@ extension Connection {
 
 /// A result refused for its time window points at a clock out of step, the worker's or the coordinator's
 /// (cerebryte#23): it is kept and signed again after a slow back-off, and the skew is raised once per episode.
-@Test(.timeLimit(.minutes(1)), arguments: ["expired", "not_yet_valid"])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: ["expired", "not_yet_valid"])
 func aResultRefusedForItsTimeIsKeptAndSignedAgain(reason: String) async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
@@ -144,7 +144,7 @@ func aResultRefusedForItsTimeIsKeptAndSignedAgain(reason: String) async throws {
 
 /// Heartbeats refused for their time window raise the same alert, once per episode; an answered heartbeat ends
 /// the episode.
-@Test(.timeLimit(.minutes(1))) func heartbeatsRefusedForTheirTimeRaiseClockSkewOncePerEpisode() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func heartbeatsRefusedForTheirTimeRaiseClockSkewOncePerEpisode() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   for answer in [
@@ -166,7 +166,7 @@ func aResultRefusedForItsTimeIsKeptAndSignedAgain(reason: String) async throws {
 /// The worker's own sweep prunes results the configured retention, by default 24 hours, after the coordinator
 /// answered them; results still waiting are never pruned, however old.
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [WorkerLimits.standard, try WorkerLimits(answeredResultRetentionSeconds: 3_600)])
 func answeredResultsArePrunedAfterTheirRetention(limits: WorkerLimits) async throws {
   let setup = try EngineSetup(limits: limits)
@@ -191,7 +191,7 @@ func answeredResultsArePrunedAfterTheirRetention(limits: WorkerLimits) async thr
 
 /// The refusal sent for an attempt fenced before it was told started is expected to find the coordinator moved
 /// on: that is not raised.
-@Test(.timeLimit(.minutes(1)), arguments: [StopReason.superseded, .notAssignedToNode, .unknownAttempt])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [StopReason.superseded, .notAssignedToNode, .unknownAttempt])
 func aRefusalForAFencedAttemptIsNotRaisedWhenTheCoordinatorMovedOn(reason: StopReason) async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()

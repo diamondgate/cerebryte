@@ -59,7 +59,7 @@ private func problem(_ status: HTTPResponse.Status, _ reason: String, retryAfter
 private let frameType = "application/vnd.cerebryte.session-frame"
 private let signedType = "application/vnd.cerebryte.signed-object"
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func responderHintIsTheCoordinatorsID() async throws {
   let (carrier, transport) = try carrier(
     .init(
@@ -73,7 +73,7 @@ func responderHintIsTheCoordinatorsID() async throws {
   #expect(transport.requests.map(\.path) == ["/sessions/responder"])
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func unavailableSessionsAreRefusedWithTheirRetryAfter() async throws {
   for reason in ["session_unavailable", "session_capacity"] {
     let (carrier, _) = try carrier(problem(.serviceUnavailable, reason, retryAfter: 7))
@@ -86,7 +86,7 @@ func unavailableSessionsAreRefusedWithTheirRetryAfter() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func helloIsAnsweredWithTheAcceptBytes() async throws {
   let accept = Data((0..<300).map { UInt8($0 % 251) })
   let (carrier, transport) = try carrier(.init(status: .ok, contentType: signedType, body: accept))
@@ -99,14 +99,14 @@ func helloIsAnsweredWithTheAcceptBytes() async throws {
   #expect(transport.requests.first?.body == Data("hello".utf8))
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func anAcceptLargerThanAnyAcceptThrows() async throws {
   let (carrier, _) = try carrier(
     .init(status: .ok, contentType: signedType, body: Data(count: APICarrier<Client>.acceptLimit + 1)))
   await #expect(throws: (any Error).self) { _ = try await carrier.open(Data("hello".utf8)) }
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func helloRefusalsCarryTheirReason() async throws {
   let (carrier, _) = try carrier(problem(.unauthorized, "peer_not_active"))
   guard case .refused(let refusal) = try await carrier.open(Data("hello".utf8)) else {
@@ -116,7 +116,7 @@ func helloRefusalsCarryTheirReason() async throws {
   #expect(refusal == CoordinatorProblem(status: 401, reason: "peer_not_active"))
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func aFrameIsAnsweredWithTheResponseFrame() async throws {
   let response = Data(repeating: 0xA5, count: 120)
   let (carrier, transport) = try carrier(.init(status: .ok, contentType: frameType, body: response))
@@ -128,7 +128,7 @@ func aFrameIsAnsweredWithTheResponseFrame() async throws {
   #expect(transport.requests.map(\.path) == ["/sessions/frames"])
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func finishAndCloseAreAnsweredWithNoFrame() async throws {
   let (carrier, _) = try carrier(.init(status: .noContent))
   guard case .answer(let answered) = try await carrier.exchange(Data("finish".utf8)) else {
@@ -138,14 +138,14 @@ func finishAndCloseAreAnsweredWithNoFrame() async throws {
   #expect(answered == nil)
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func aFrameLargerThanAnyFrameThrows() async throws {
   let (carrier, _) = try carrier(
     .init(status: .ok, contentType: frameType, body: Data(count: Frame.maximumCount + 1)))
   await #expect(throws: (any Error).self) { _ = try await carrier.exchange(Data("frame".utf8)) }
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func frameRefusalsCarryTheirReason() async throws {
   let refusals: [(HTTPResponse.Status, String)] = [
     (.unauthorized, "session_unknown"), (.badRequest, FrameRejection.counterOutOfOrder.rawValue),
@@ -162,7 +162,7 @@ func frameRefusalsCarryTheirReason() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func anAnswerTheOperationDoesNotDefineThrows() async throws {
   // A 200 with JSON where a frame belongs, and a problem under a status below 400.
   let (wrongType, _) = try carrier(.init(status: .ok, contentType: "application/json", body: Data("{}".utf8)))
@@ -174,7 +174,7 @@ func anAnswerTheOperationDoesNotDefineThrows() async throws {
   await #expect(throws: (any Error).self) { _ = try await noReason.open(Data("hello".utf8)) }
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func aCoordinatorsReasonIsUsedOnlyWhenItIsAStableReason() async throws {
   let refused = [
     "", "Session_Unknown", "session unknown", "session_unknown\nlevel=critical", "\u{1B}[2Jcleared",
@@ -196,7 +196,7 @@ func aCoordinatorsReasonIsUsedOnlyWhenItIsAStableReason() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func aDirectoryAnswerDeliversItsRosters() async throws {
   let body = Data(
     #"{"rosters":["AQID"],"roster_version":4,"roster_checkpoint":"BAU=","prekeys":["Bg=="]}"#.utf8)
@@ -210,7 +210,7 @@ func aDirectoryAnswerDeliversItsRosters() async throws {
   #expect(transport.requests.map(\.path) == ["/directory"])
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func anEnrollmentCallThatFailsIsUnreachableAndLogsNothingTheCoordinatorSent() async throws {
   let log = CapturedLog()
   let transport = CannedTransport(
@@ -225,7 +225,7 @@ func anEnrollmentCallThatFailsIsUnreachableAndLogsNothingTheCoordinatorSent() as
   #expect(failures.allSatisfy { !"\($0.metadata)".contains("secret") })
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func theCarrierReachesOnlyALoopbackCoordinator() throws {
   #expect(throws: (any Error).self) { _ = try CoordinatorAddress("http://192.0.2.1:23732") }
   #expect(throws: (any Error).self) { _ = try CoordinatorAddress("https://127.0.0.1:23732") }

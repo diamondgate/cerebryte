@@ -5,7 +5,7 @@ import Testing
 
 @testable import CerebryteEnrollment
 
-@Test(.timeLimit(.minutes(1))) func aProductionAuthorityIsCheckedAgainstTheBundle() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aProductionAuthorityIsCheckedAgainstTheBundle() throws {
   let fixture = try AuthorityFixture()
   let encoded = try fixture.prekeyObject()
   let authority = try AuthorityPrekey.check(
@@ -23,7 +23,7 @@ import Testing
   #expect(authority.recipient.id == Fleet.vault && authority.recipient.prekeyID == authority.prekeyID)
 }
 
-@Test(.timeLimit(.minutes(1))) func theDevelopmentAuthorityHasNoConsole() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDevelopmentAuthorityHasNoConsole() throws {
   let fixture = try AuthorityFixture(trust: .development)
   let authority = try fixture.verifiedAuthority()
   #expect(authority.signer == .developmentKey && authority.isDevelopment)
@@ -32,7 +32,7 @@ import Testing
 }
 
 /// Step 4: the served key must hash to the bundle's, and the prekey must be signed by it.
-@Test(.timeLimit(.minutes(1))) func anotherKeyIsAnAuthorityKeyMismatch() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anotherKeyIsAnAuthorityKeyMismatch() throws {
   let fixture = try AuthorityFixture()
   let other = try AuthorityFixture.otherKey.get()
   let cases: [(object: Data, served: Data)] = [
@@ -51,7 +51,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func theAuthorityPrekeyIsAnEnrollmentPrekeyForThisFleet() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theAuthorityPrekeyIsAnEnrollmentPrekeyForThisFleet() throws {
   let fixture = try AuthorityFixture()
   let now = fixture.now
   let cases: [(Data, SignedObjectRejection)] = [
@@ -80,7 +80,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func theAuthorityPrekeyCarriesOneIdentitySignature() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theAuthorityPrekeyCarriesOneIdentitySignature() throws {
   let fixture = try AuthorityFixture()
   let cases = [
     try fixture.prekeyObject(presence: fixture.fleet.consolePresenceKey),
@@ -95,7 +95,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func theConsoleFieldsMustFitTheSigner() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theConsoleFieldsMustFitTheSigner() throws {
   let production = try AuthorityFixture()
   let development = try AuthorityFixture(trust: .development)
   let xwing = production.prekey.publicKeyRepresentation
@@ -129,7 +129,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func theAuthorityPrekeyBodyIsStrict() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theAuthorityPrekeyBodyIsStrict() throws {
   let fixture = try AuthorityFixture(trust: .development)
   let key = fixture.prekey.publicKeyRepresentation
   var unreduced = key
@@ -151,7 +151,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func authorityReasonsAreStable() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func authorityReasonsAreStable() {
   #expect(AuthorityRejection.authorityKeyMismatch.reason == "authority_key_mismatch")
   #expect(AuthorityRejection.object(.expired).reason == "expired")
   #expect(AuthorityRejection.signersNotAuthorized.reason == "signers_not_authorized")

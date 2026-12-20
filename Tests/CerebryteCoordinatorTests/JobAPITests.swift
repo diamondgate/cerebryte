@@ -11,7 +11,7 @@ import Testing
 @testable import CerebryteCoordinator
 @testable import CerebryteQueue
 
-@Test(.timeLimit(.minutes(1))) func aJobRunsThroughTheAPIWithExactSignedBytes() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobRunsThroughTheAPIWithExactSignedBytes() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let spec = try fleet.jobSpec()
@@ -53,7 +53,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func cancelAndHeartbeatStopsGoThroughTheAPI() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func cancelAndHeartbeatStopsGoThroughTheAPI() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   try await coordinator.application().test(.router) { client in
@@ -76,7 +76,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aClaimWithNoWorkAnswersNoContent() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClaimWithNoWorkAnswersNoContent() async throws {
   let coordinator = try Coordinator()
   try await coordinator.application().test(.router) { client in
     _ = try await client.post("/nodes/heartbeat", try coordinator.fleet.heartbeat())
@@ -85,7 +85,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aLongPollIsAnsweredWhenWorkArrives() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLongPollIsAnsweredWhenWorkArrives() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   try await coordinator.application().test(.router) { client in
@@ -102,7 +102,7 @@ import Testing
 
 // MARK: Refusals and their status codes
 
-@Test(.timeLimit(.minutes(1))) func refusalsCarryTheirStatusAndStableReason() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func refusalsCarryTheirStatusAndStableReason() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let jobID = String(repeating: "a", count: 64)
@@ -140,7 +140,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func anAgentOverItsQueuedLimitIsTooManyRequests() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAgentOverItsQueuedLimitIsTooManyRequests() async throws {
   let coordinator = try Coordinator()
   try await coordinator.application().test(.router) { client in
     for _ in 0..<20 { _ = try await client.post("/jobs", try coordinator.fleet.jobSpec(by: Fleet.agent)) }
@@ -150,7 +150,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func withoutARosterSignedRequestsAreUnavailableWithRetryAfter() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func withoutARosterSignedRequestsAreUnavailableWithRetryAfter() async throws {
   let coordinator = try Coordinator(roster: RosterHolder(fleet: try Fleet().fleetTrust))
   try await coordinator.application().test(.router) { client in
     let response = try await client.post("/jobs", try coordinator.fleet.jobSpec())
@@ -160,7 +160,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func bodiesOverTheLimitAreRefusedBeforeVerification() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func bodiesOverTheLimitAreRefusedBeforeVerification() async throws {
   let coordinator = try Coordinator()
   try await coordinator.application().test(.router) { client in
     let large = try await client.post("/jobs", Data(repeating: 0, count: (1 << 20) + 1))
@@ -174,7 +174,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func otherMediaTypesAreRefused() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func otherMediaTypesAreRefused() async throws {
   let coordinator = try Coordinator()
   try await coordinator.application().test(.router) { client in
     let response = try await client.post(
@@ -188,7 +188,7 @@ import Testing
 
 // MARK: Reads
 
-@Test(.timeLimit(.minutes(1))) func readsWithoutASessionAreRefused() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func readsWithoutASessionAreRefused() async throws {
   let coordinator = try Coordinator()
   try await coordinator.application().test(.router) { client in
     let job = try await client.post("/jobs", try coordinator.fleet.jobSpec()).json(JobBody.self)
@@ -200,7 +200,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func readsAnswerTheSessionsPrincipalOwnJobsOnly() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func readsAnswerTheSessionsPrincipalOwnJobsOnly() async throws {
   let coordinator = try Coordinator()
   let api = CoordinatorAPI(queue: coordinator.queue)
   guard case .created(let mine) = try await coordinator.queue.submit(try coordinator.fleet.jobSpec()),
@@ -225,7 +225,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aRequestTheGrantsDoNotAllowIsForbiddenWithTheDenialReason() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestTheGrantsDoNotAllowIsForbiddenWithTheDenialReason() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   try await coordinator.application().test(.router) { client in
@@ -245,7 +245,7 @@ import Testing
 
 // MARK: Tuning
 
-@Test(.timeLimit(.minutes(1))) func aTuningIsAppliedAndReadThroughTheAPI() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTuningIsAppliedAndReadThroughTheAPI() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let bounded = try fleet.successor(of: fleet.roster) { $0.scheduling = Fleet.schedulingBounds }
@@ -284,7 +284,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func tuningRefusalsCarryTheirStatusAndReason() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func tuningRefusalsCarryTheirStatusAndReason() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   var settings = SchedulingSettings()
@@ -316,7 +316,7 @@ enum CoordinatorTestError: Error {
 
 // MARK: Mapping
 
-@Test(.timeLimit(.minutes(1))) func everyRefusalHasADeliberateStatus() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyRefusalHasADeliberateStatus() {
   for rejection in SignedObjectRejection.allCases {
     let status = APIProblem.queue(.object(rejection)).status
     #expect([400, 401, 403, 409, 500, 503].contains(status), "\(rejection)")
@@ -359,7 +359,7 @@ enum CoordinatorTestError: Error {
 /// A request refused because a roster was adopted between its check and its turn in the queue is logged with
 /// the operation, its object type (`none` for the policy read, which has none) and both versions; other
 /// refusals are not.
-@Test(.timeLimit(.minutes(1))) func aRequestRefusedForARosterChangeIsLogged() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestRefusedForARosterChangeIsLogged() async throws {
   let log = CapturedLog()
   let api = CoordinatorAPI(queue: try Coordinator().queue, logger: Logger(label: "test") { _ in log })
   let refusals: [(String, ObjectType?, APIProblem)] = [
@@ -403,7 +403,7 @@ enum CoordinatorTestError: Error {
     ])
 }
 
-@Test(.timeLimit(.minutes(1))) func theQueueAndTheSpecShareEveryEnumValue() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theQueueAndTheSpecShareEveryEnumValue() throws {
   #expect(Set(JobState.allCases.map(\.rawValue)) == Set(Components.Schemas.JobState.allCases.map(\.rawValue)))
   #expect(
     Set(AttemptState.allCases.map(\.rawValue))
@@ -424,7 +424,7 @@ enum CoordinatorTestError: Error {
 
 // MARK: Live server
 
-@Test(.timeLimit(.minutes(1))) func aLongPollOutlastsTheIdleTimeout() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLongPollOutlastsTheIdleTimeout() async throws {
   let coordinator = try Coordinator(sleeper: ContinuousClock())
   let app = try coordinator.application(.init(port: 0, idleTimeoutSeconds: 1))
   try await app.test(.live) { client in
@@ -441,7 +441,7 @@ enum CoordinatorTestError: Error {
 
 /// A claim waiting for work when the coordinator is stopped is answered with no work at once, so the coordinator
 /// stops without waiting out the claim. The sleeper never moves, so nothing else could end the claim.
-@Test(.timeLimit(.minutes(1))) func stoppingTheCoordinatorEndsWaitingClaimsAtOnce() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func stoppingTheCoordinatorEndsWaitingClaimsAtOnce() async throws {
   let coordinator = try Coordinator()
   let claim = try coordinator.fleet.claim(waitSeconds: 20)
   // Its own client: the test's client is shut down before the coordinator is stopped.
@@ -464,7 +464,7 @@ enum CoordinatorTestError: Error {
 
 /// A claim whose connection has closed is withdrawn at once and is never given an offer. The sleeper never
 /// moves, so only the disconnect can end the wait.
-@Test(.timeLimit(.minutes(1))) func aClaimWhoseConnectionClosedIsWithdrawnAndNeverOffered() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClaimWhoseConnectionClosedIsWithdrawnAndNeverOffered() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   try await coordinator.application(.init(port: 0)).test(.live) { client in

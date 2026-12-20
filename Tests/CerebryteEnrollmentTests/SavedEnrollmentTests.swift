@@ -15,7 +15,7 @@ private func mixing(_ saved: Data, _ other: Data, members: [String]) throws -> D
   return try JSONSerialization.data(withJSONObject: mine, options: [.sortedKeys])
 }
 
-@Test(.timeLimit(.minutes(1))) func aRestoredEnrollmentIsTheRequestSavedAndAdoptsItsAnswer() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoredEnrollmentIsTheRequestSavedAndAdoptsItsAnswer() throws {
   for trust in [Fleet.Trust.production, .development] {
     let fixture = try AdoptionFixture(trust: trust)
     let restored = try PendingEnrollment(restoring: try fixture.pending.saved())
@@ -31,7 +31,7 @@ private func mixing(_ saved: Data, _ other: Data, members: [String]) throws -> D
 }
 
 /// The prekey's time is not checked again: the request was sealed to it while it was valid.
-@Test(.timeLimit(.minutes(1))) func anEnrollmentIsRestoredAfterItsAuthorityPrekeyExpired() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anEnrollmentIsRestoredAfterItsAuthorityPrekeyExpired() throws {
   let fixture = try AdoptionFixture()
   fixture.fleet.clock.advance(
     by: TimeInterval(AuthorityPrekey.maximumLifetime + SignedObjectVerifier.clockTolerance + 1))
@@ -43,7 +43,7 @@ private func mixing(_ saved: Data, _ other: Data, members: [String]) throws -> D
   #expect(try PendingEnrollment(restoring: try fixture.pending.saved()).claim == fixture.pending.claim)
 }
 
-@Test(.timeLimit(.minutes(1))) func aSavedEnrollmentWhosePartsDoNotBelongTogetherIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSavedEnrollmentWhosePartsDoNotBelongTogetherIsRefused() throws {
   let fixture = try AdoptionFixture()
   // The development key is another authority, with another key.
   let saved = try fixture.pending.saved()

@@ -10,7 +10,7 @@ import Testing
 
 /// A run interrupted by the worker's end may have run in part: after a restart it is reported as an
 /// infrastructure failure, never run again.
-@Test(.timeLimit(.minutes(1))) func anInterruptedRunIsReportedAfterARestart() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInterruptedRunIsReportedAfterARestart() async throws {
   let executor = CountingExecutor()
   let setup = try EngineSetup(executor: executor)
   let first = try await setup.readyEngine()
@@ -35,7 +35,7 @@ import Testing
 /// An attempt told started whose run never began runs after a restart, side effects included: the
 /// recorded phase proves it never ran. It is listed first, and runs only once the reply says it is still the
 /// node's, with no stop for it.
-@Test(.timeLimit(.minutes(1))) func anAttemptToldStartedRunsAfterARestartOnceConfirmed() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAttemptToldStartedRunsAfterARestartOnceConfirmed() async throws {
   let executor = CountingExecutor()
   let setup = try EngineSetup(executor: executor)
   let offer = try await setup.toldStartedBeforeRestart()
@@ -57,7 +57,7 @@ import Testing
 }
 
 /// An attempt told started is never run after a restart when the reply stops it.
-@Test(.timeLimit(.minutes(1))) func anAttemptToldStartedAndStoppedIsNotRunAfterARestart() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAttemptToldStartedAndStoppedIsNotRunAfterARestart() async throws {
   let executor = CountingExecutor()
   let setup = try EngineSetup(executor: executor)
   let offer = try await setup.toldStartedBeforeRestart()
@@ -77,7 +77,7 @@ import Testing
 }
 
 /// A cancel obeyed before the restart stays obeyed: the attempt reports `cancelled`, and is not run.
-@Test(.timeLimit(.minutes(1)), arguments: [AttemptPhase.toldStarted, .executing])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [AttemptPhase.toldStarted, .executing])
 func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   let executor = CountingExecutor()
   let setup = try EngineSetup(executor: executor)
@@ -102,7 +102,7 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
 
 /// An attempt admitted whose start was never sent is dropped at restart and not listed; one whose start was sent
 /// is listed, and the reply settles it.
-@Test(.timeLimit(.minutes(1))) func attemptsNeverToldStartedAreSettledAfterARestart() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func attemptsNeverToldStartedAreSettledAfterARestart() async throws {
   let setup = try EngineSetup()
   let first = try await setup.readyEngine()
   let admitted = try setup.fleet.offer(try setup.fleet.diagnosticSpec(memoryBytes: 1 << 20))
@@ -124,7 +124,7 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
 }
 
 /// A result not answered before the restart is delivered after it.
-@Test(.timeLimit(.minutes(1))) func anUnansweredResultIsDeliveredAfterARestart() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anUnansweredResultIsDeliveredAfterARestart() async throws {
   let setup = try EngineSetup()
   let first = try await setup.readyEngine()
   let offer = try setup.fleet.offer(
@@ -180,7 +180,7 @@ final class CountingExecutor: TaskExecutor {
 
 /// A worker that cannot settle what its last process left refuses to start, naming the error: running on could
 /// run an attempt twice or lose a result.
-@Test(.timeLimit(.minutes(1))) func aWorkerThatCannotRecoverRefusesToStart() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerThatCannotRecoverRefusesToStart() async throws {
   let setup = try EngineSetup()
   let first = try await setup.readyEngine()
   for _ in 1...2 { _ = try await setup.running(on: first) }
@@ -205,7 +205,7 @@ final class CountingExecutor: TaskExecutor {
 }
 
 /// Lock contention is retried a few times on the worker's clock; anything else, or contention that lasts, fails.
-@Test(.timeLimit(.minutes(1))) func recoveryRetriesOnlyTransientStoreErrors() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func recoveryRetriesOnlyTransientStoreErrors() async throws {
   let clock = ManualSleepClock()
   let busy = SQLiteError(kind: .busy, code: 5, message: "database is locked")
   // SQLITE_LOCKED is contention too: SQLite reports both as busy.

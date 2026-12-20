@@ -30,7 +30,7 @@ private extension MetricsSnapshot {
 
 @Suite(.timeLimit(.minutes(1)))
 struct MetricRegistryTests {
-  @Test(.timeLimit(.minutes(1))) func countersGaugesAndDurationsRecord() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func countersGaugesAndDurationsRecord() {
     let registry = registry()
     registry.increment(MetricCatalogue.replayRejectsTotal)
     registry.increment(MetricCatalogue.replayRejectsTotal, by: 4)
@@ -46,7 +46,7 @@ struct MetricRegistryTests {
     #expect(duration?.sum == 1)
   }
 
-  @Test(.timeLimit(.minutes(1))) func labelsSplitSeries() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func labelsSplitSeries() {
     let registry = registry()
     registry.increment(MetricCatalogue.handshakesTotal, labels: [LabelValue(HandshakeResult.opened)])
     registry.increment(MetricCatalogue.handshakesTotal, labels: [LabelValue(HandshakeResult.opened)])
@@ -56,7 +56,7 @@ struct MetricRegistryTests {
     #expect(snapshot.value(of: MetricCatalogue.handshakesTotal, ["result": "refused"]) == 1)
   }
 
-  @Test(.timeLimit(.minutes(1))) func theRegistryWritesItsStartTimeBuildInfoAndSeriesCount() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func theRegistryWritesItsStartTimeBuildInfoAndSeriesCount() {
     let snapshot = registry().snapshot(collectedAt: 1_700_000_050)
     #expect(snapshot.value(of: MetricCatalogue.startTimeSeconds) == 1_700_000_000)
     #expect(snapshot.samples(of: MetricCatalogue.buildInfo).map(\.value) == [1])
@@ -66,7 +66,7 @@ struct MetricRegistryTests {
     #expect(snapshot.process.collectedAt == 1_700_000_050)
   }
 
-  @Test(.timeLimit(.minutes(1))) func callersCannotWriteTheRegistrysOwnFamilies() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func callersCannotWriteTheRegistrysOwnFamilies() {
     let registry = registry()
     registry.set(MetricCatalogue.startTimeSeconds, to: 5)
     registry.set(MetricCatalogue.metricsSeries, to: 99)
@@ -77,7 +77,7 @@ struct MetricRegistryTests {
     #expect(snapshot.dropped(MetricCatalogue.startTimeSeconds) == 1)
   }
 
-  @Test(.timeLimit(.minutes(1))) func aSampleThatDoesNotFitItsFamilyIsDroppedAndCounted() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aSampleThatDoesNotFitItsFamilyIsDroppedAndCounted() {
     let registry = registry()
     registry.set(MetricCatalogue.queueJobs, to: 1)  // a label is missing
     // Not an open state
@@ -98,7 +98,7 @@ struct MetricRegistryTests {
     #expect(snapshot.seriesCount == 0)
   }
 
-  @Test(.timeLimit(.minutes(1))) func aValueThatIsNotFiniteOrNegativeIsDropped() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aValueThatIsNotFiniteOrNegativeIsDropped() {
     let registry = registry()
     registry.set(MetricCatalogue.sessionsActive, to: .nan)
     registry.set(MetricCatalogue.sessionsActive, to: .infinity)
@@ -110,7 +110,7 @@ struct MetricRegistryTests {
     #expect(snapshot.seriesCount == 0)
   }
 
-  @Test(.timeLimit(.minutes(1))) func aCounterSaturatesInsteadOfWrapping() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aCounterSaturatesInsteadOfWrapping() {
     let registry = registry()
     registry.increment(MetricCatalogue.replayRejectsTotal, by: .max)
     registry.increment(MetricCatalogue.replayRejectsTotal, by: 5)
@@ -118,7 +118,7 @@ struct MetricRegistryTests {
       registry.snapshot(collectedAt: 1).value(of: MetricCatalogue.replayRejectsTotal) == Double(UInt64.max))
   }
 
-  @Test(.timeLimit(.minutes(1))) func aFamilyHoldsAtMost64DistinctNodesAndTheRestCountUnderOther() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aFamilyHoldsAtMost64DistinctNodesAndTheRestCountUnderOther() {
     let registry = registry()
     let extra = 6
     for index in 0..<(MetricRegistry.maximumNodesPerFamily + extra) {
@@ -138,7 +138,7 @@ struct MetricRegistryTests {
     #expect(snapshot.value(of: MetricCatalogue.nodeOffersLapsedTotal, ["node": "other"]) == Double(extra + 1))
   }
 
-  @Test(.timeLimit(.minutes(1))) func everyOverflowIsCounted() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func everyOverflowIsCounted() {
     let registry = registry()
     for index in 0..<(MetricRegistry.maximumNodesPerFamily + 6) {
       registry.increment(MetricCatalogue.nodeOffersLapsedTotal, labels: [node("worker-\(index)")])
@@ -148,7 +148,7 @@ struct MetricRegistryTests {
     #expect(snapshot.dropped(MetricCatalogue.nodeExclusionsTotal) == 0)
   }
 
-  @Test(.timeLimit(.minutes(1))) func theNodeCapIsPerFamily() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func theNodeCapIsPerFamily() {
     let registry = registry()
     for index in 0..<MetricRegistry.maximumNodesPerFamily {
       registry.increment(MetricCatalogue.nodeOffersLapsedTotal, labels: [node("a-\(index)")])
@@ -159,7 +159,7 @@ struct MetricRegistryTests {
     #expect(snapshot.dropped(MetricCatalogue.nodeExclusionsTotal) == 0)
   }
 
-  @Test(.timeLimit(.minutes(1))) func aProcessHoldsAtMost5000SeriesAndCountsWhatItRefuses() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aProcessHoldsAtMost5000SeriesAndCountsWhatItRefuses() {
     let registry = registry()
     let reasons = Reason.allCases
     var attempted = 0
@@ -189,7 +189,7 @@ struct MetricRegistryTests {
     #expect(snapshot.seriesCount == MetricRegistry.maximumSeries)
   }
 
-  @Test(.timeLimit(.minutes(1))) func theSameRecordsInAnyOrderGiveTheSameBytes() throws {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func theSameRecordsInAnyOrderGiveTheSameBytes() throws {
     var records: [(MetricRegistry) -> Void] = []
     for index in 0..<12 {
       records.append {
@@ -214,7 +214,7 @@ struct MetricRegistryTests {
     #expect(texts.count == 1)
   }
 
-  @Test(.timeLimit(.minutes(1))) func aNodeTheSeriesCapRefusesTakesNoSlot() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeTheSeriesCapRefusesTakesNoSlot() {
     let registry = registry()
     fillTheSeriesCap(registry)
     for index in 0..<(MetricRegistry.maximumNodesPerFamily + 6) {
@@ -228,7 +228,7 @@ struct MetricRegistryTests {
         == Double(MetricRegistry.maximumNodesPerFamily + 6))
   }
 
-  @Test(.timeLimit(.minutes(1))) func aSampleMovedToOtherAndRefusedAtTheSeriesCapCountsOnce() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aSampleMovedToOtherAndRefusedAtTheSeriesCapCountsOnce() {
     let registry = registry()
     for index in 0..<MetricRegistry.maximumNodesPerFamily {
       registry.increment(
@@ -246,7 +246,7 @@ struct MetricRegistryTests {
         == nil)
   }
 
-  @Test(.timeLimit(.minutes(1))) func aSampleMovedToOtherAndAcceptedCountsOnce() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aSampleMovedToOtherAndAcceptedCountsOnce() {
     let registry = registry()
     for index in 0..<(MetricRegistry.maximumNodesPerFamily + 1) {
       registry.increment(MetricCatalogue.nodeOffersLapsedTotal, labels: [node("worker-\(index)")])
@@ -254,7 +254,7 @@ struct MetricRegistryTests {
     #expect(registry.snapshot(collectedAt: 1).dropped(MetricCatalogue.nodeOffersLapsedTotal) == 1)
   }
 
-  @Test(.timeLimit(.minutes(1))) func aDurationWhoseSumOverflowsIsDroppedAndTheEncodingStillWorks() throws {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aDurationWhoseSumOverflowsIsDroppedAndTheEncodingStillWorks() throws {
     let registry = registry()
     registry.observe(MetricCatalogue.handshakeSeconds, seconds: .greatestFiniteMagnitude)
     registry.observe(MetricCatalogue.handshakeSeconds, seconds: .greatestFiniteMagnitude)
@@ -266,13 +266,13 @@ struct MetricRegistryTests {
     _ = try JSONMetricsEncoder.encode(snapshot)
   }
 
-  @Test(.timeLimit(.minutes(1))) func aFirstObservationThatOverflowsStartsNoSeries() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aFirstObservationThatOverflowsStartsNoSeries() {
     let registry = registry()
     registry.observe(MetricCatalogue.handshakeSeconds, seconds: .infinity)
     #expect(registry.snapshot(collectedAt: 1).seriesCount == 0)
   }
 
-  @Test(.timeLimit(.minutes(1))) func manyTasksIncrementingGiveTheirSum() async {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func manyTasksIncrementingGiveTheirSum() async {
     let registry = registry()
     let tasks = 64
     let perTask = 2_000
@@ -294,7 +294,7 @@ struct MetricRegistryTests {
     #expect(lapsed.compactMap(\.value).reduce(0, +) == Double(tasks * perTask))
   }
 
-  @Test(.timeLimit(.minutes(1))) func anySequenceOfIncrementsFromManyTasksYieldsTheirSum() async {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func anySequenceOfIncrementsFromManyTasksYieldsTheirSum() async {
     for seed in 1...5 {
       let registry = registry()
       let amounts = (0..<32).map { task in
@@ -317,7 +317,7 @@ struct MetricRegistryTests {
     }
   }
 
-  @Test(.timeLimit(.minutes(1))) func readingWhileWritingNeverTearsASample() async {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func readingWhileWritingNeverTearsASample() async {
     let registry = registry()
     await withTaskGroup(of: Void.self) { group in
       for _ in 0..<8 {

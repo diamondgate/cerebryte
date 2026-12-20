@@ -11,18 +11,18 @@ import Testing
 // docs/spec/session.md and sharing none of the library's session code, checks the handshake and every step of the
 // `requests` and `responses` cases: those that are accepted or opened.
 
-@Test(.timeLimit(.minutes(1))) func sessionVectorsCheckAsSpecified() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func sessionVectorsCheckAsSpecified() throws {
   let mismatches = try SessionVectorFile.load(SessionVectorFile.name).mismatches()
   #expect(mismatches.isEmpty, "\(mismatches)")
 }
 
-@Test(.timeLimit(.minutes(1))) func sessionVectorsOpenUnderASecondDecoder() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func sessionVectorsOpenUnderASecondDecoder() throws {
   let mismatches = try SessionVectorFile.load(SessionVectorFile.name).decodedIndependently()
   #expect(mismatches.isEmpty, "\(mismatches)")
 }
 
 /// The contexts' `info` and the transcript hash are deterministic, so the library's are compared byte for byte.
-@Test(.timeLimit(.minutes(1))) func theLibraryBindsTheContextsAsTheVectorsDo() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theLibraryBindsTheContextsAsTheVectorsDo() throws {
   let file = try SessionVectorFile.load(SessionVectorFile.name)
   let handshake = file.handshake
   let helloHash = try decodeHex(handshake.helloHash, "hello hash")
@@ -40,7 +40,7 @@ import Testing
 }
 
 /// Every refusal a vector can reach has one.
-@Test(.timeLimit(.minutes(1))) func sessionVectorsCoverEveryReachableRefusal() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func sessionVectorsCoverEveryReachableRefusal() throws {
   let expected = Set(
     try SessionVectorFile.load(SessionVectorFile.name).cases.flatMap { $0.steps.map(\.expect) })
   let handshake: [SessionRejection] = [
@@ -56,7 +56,7 @@ import Testing
   for reason in reasons { #expect(expected.contains(reason), "no vector for \(reason)") }
 }
 
-@Test(.timeLimit(.minutes(1)), .enabled(if: writesVectors)) func writeSessionVectors() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded, .enabled(if: writesVectors)) func writeSessionVectors() throws {
   try SessionVectorGenerator().file().write(to: SessionVectorFile.name)
 }
 

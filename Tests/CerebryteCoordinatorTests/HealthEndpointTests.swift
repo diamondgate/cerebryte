@@ -4,7 +4,7 @@ import Hummingbird
 import HummingbirdTesting
 import Testing
 
-@Test(.timeLimit(.minutes(1))) func healthReportsOkAndVersion() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func healthReportsOkAndVersion() async throws {
   let app = try Coordinator().application()
   try await app.test(.router) { client in
     try await client.execute(uri: "/health", method: .get) { response in

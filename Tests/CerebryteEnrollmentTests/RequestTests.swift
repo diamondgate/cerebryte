@@ -7,7 +7,7 @@ import Testing
 
 // MARK: - Accepted
 
-@Test(.timeLimit(.minutes(1))) func aDevicesRequestOpensAndChecksOutAtTheAuthority() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDevicesRequestOpensAndChecksOutAtTheAuthority() throws {
   for trust in [Fleet.Trust.production, .development] {
     let fixture = try AuthorityFixture(trust: trust)
     let pending = try fixture.pending()
@@ -27,7 +27,7 @@ import Testing
 }
 
 /// The token is hashed into the claim but not kept in it, on either side, so a stored claim cannot spend it.
-@Test(.timeLimit(.minutes(1))) func aClaimKeepsItsHashButNotTheToken() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClaimKeepsItsHashButNotTheToken() throws {
   let fixture = try AuthorityFixture()
   let pending = try fixture.pending()
   let received = try fixture.check(pending.envelope)
@@ -40,7 +40,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aPresenceKeyIsProvedToo() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPresenceKeyIsProvedToo() throws {
   let fixture = try AuthorityFixture()
   let pending = try fixture.pending(kind: .operatorDevice, presence: true, confirmation: .remote)
   let grant = EnrollmentGrant(
@@ -53,7 +53,7 @@ import Testing
 }
 
 /// A replacement shows whether the old identity's key signed the request.
-@Test(.timeLimit(.minutes(1))) func aReplacementIsProvenByTheOldKeyOrMarkedUnavailable() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplacementIsProvenByTheOldKeyOrMarkedUnavailable() throws {
   let fixture = try AuthorityFixture()
   let oldKey = fixture.fleet.key(Fleet.mac)
   let grant = AuthorityFixture.grant(supersedes: Fleet.mac)
@@ -69,7 +69,7 @@ import Testing
 
 // MARK: - Refused before the token is proven
 
-@Test(.timeLimit(.minutes(1))) func aRequestWithoutTheTokenSpendsNothing() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestWithoutTheTokenSpendsNothing() throws {
   let fixture = try AuthorityFixture()
   let other = try fixture.pending(bundle: fixture.bundle(token: EnrollmentToken()))
   #expect(throws: EnrollmentRequestRejection.tokenMismatch) { try fixture.check(other.envelope) }
@@ -77,7 +77,7 @@ import Testing
 }
 
 /// The box is bound to the token's identity and the request id, so it opens for no other.
-@Test(.timeLimit(.minutes(1))) func aBoxMovedToAnotherIdentityOrRequestDoesNotOpen() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBoxMovedToAnotherIdentityOrRequestDoesNotOpen() throws {
   let fixture = try AuthorityFixture()
   let pending = try fixture.pending()
   #expect(throws: EnrollmentRequestRejection.box(.unsealFailed)) {
@@ -94,7 +94,7 @@ import Testing
 }
 
 /// AES-GCM does not commit to its key, so a request box with a second recipient is refused, spending nothing.
-@Test(.timeLimit(.minutes(1))) func aRequestBoxWithTwoRecipientsIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestBoxWithTwoRecipientsIsRefused() throws {
   let fixture = try AuthorityFixture()
   let envelope = try fixture.envelope(
     fixture.request(fixture.claim()), alsoTo: AuthorityFixture.strayRecipient())
@@ -102,7 +102,7 @@ import Testing
   #expect(throws: EnrollmentRequestRejection.box(.invalidSealedPayload)) { try fixture.check(envelope) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anEnvelopeParsesExactly() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anEnvelopeParsesExactly() throws {
   let fixture = try AuthorityFixture()
   let encoded = try fixture.pending().envelope.encoded
   var otherVersion = encoded
@@ -123,7 +123,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aRequestThatDoesNotParseIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestThatDoesNotParseIsRefused() throws {
   let fixture = try AuthorityFixture()
   let request = try fixture.request(fixture.claim())
   let claim = request.claim.encoded
@@ -159,7 +159,7 @@ private func longField(_ data: Data) -> Data {
 
 // MARK: - Refused after the token is proven
 
-@Test(.timeLimit(.minutes(1))) func aClaimMustNameThisFleetAuthorityAndRequest() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClaimMustNameThisFleetAuthorityAndRequest() throws {
   let fixture = try AuthorityFixture()
   let requestID = SignedObjectHeader.newUniqueID()
   let otherKeyHash = EnrollmentBundle.authorityKeyHash(
@@ -184,7 +184,7 @@ private func claimWithAuthorityHash(_ hash: Data, from sent: EncodedClaim) -> En
     confirmation: claim.confirmation, supersedes: claim.supersedes)
 }
 
-@Test(.timeLimit(.minutes(1))) func aClaimMustAskForTheTokensIdentity() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClaimMustAskForTheTokensIdentity() throws {
   let fixture = try AuthorityFixture()
   #expect(throws: EnrollmentRequestRejection.grantMismatch) {
     try fixture.check(fixture.envelope(fixture.request(fixture.claim(kind: .agent))))
@@ -203,7 +203,7 @@ private func claimWithAuthorityHash(_ hash: Data, from sent: EncodedClaim) -> En
   #expect(throws: EnrollmentRequestRejection.grantMismatch) { try fixture.check(fixture.envelope(request)) }
 }
 
-@Test(.timeLimit(.minutes(1))) func everyNewKeyMustBeValidAndDistinct() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyNewKeyMustBeValidAndDistinct() throws {
   let fixture = try AuthorityFixture()
   let device = try AuthorityFixture.deviceKey.get()
   var unreduced = try PrekeyPrivateKey().publicKeyRepresentation
@@ -229,7 +229,7 @@ private func claimWithAuthorityHash(_ hash: Data, from sent: EncodedClaim) -> En
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func eachProofMustBePresentAndByItsOwnKey() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func eachProofMustBePresentAndByItsOwnKey() throws {
   let fixture = try AuthorityFixture()
   let device = try AuthorityFixture.deviceKey.get()
   let presence = try AuthorityFixture.devicePresenceKey.get()
@@ -275,7 +275,7 @@ private func claimWithAuthorityHash(_ hash: Data, from sent: EncodedClaim) -> En
     grant: grant)
 }
 
-@Test(.timeLimit(.minutes(1))) func anOldKeysProofMustBeByTheSupersededIdentity() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOldKeysProofMustBeByTheSupersededIdentity() throws {
   let fixture = try AuthorityFixture()
   let oldKey = fixture.fleet.key(Fleet.mac)
   let grant = AuthorityFixture.grant(supersedes: Fleet.mac)
@@ -300,7 +300,7 @@ private func claimWithAuthorityHash(_ hash: Data, from sent: EncodedClaim) -> En
 
 // MARK: - Preparation
 
-@Test(.timeLimit(.minutes(1))) func theDevicePreparesOnlyAConsistentRequest() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDevicePreparesOnlyAConsistentRequest() throws {
   let fixture = try AuthorityFixture()
   let device = EnrollmentKey(
     signer: try AuthorityFixture.deviceKey.get(), protection: AuthorityFixture.hardware)
@@ -328,7 +328,7 @@ private func claimWithAuthorityHash(_ hash: Data, from sent: EncodedClaim) -> En
 // MARK: - Properties
 
 /// Every single-bit change to an envelope is refused, never trapped on, and never accepted.
-@Test(.timeLimit(.minutes(1))) func everyBitFlipOfARequestIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyBitFlipOfARequestIsRefused() throws {
   let fixture = try AuthorityFixture()
   let encoded = try fixture.pending().envelope.encoded
   var generator = SystemRandomNumberGenerator()
@@ -348,7 +348,7 @@ private func claimWithAuthorityHash(_ hash: Data, from sent: EncodedClaim) -> En
 }
 
 /// A claim survives encoding exactly, with and without each optional field.
-@Test(.timeLimit(.minutes(1))) func claimsRoundTrip() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func claimsRoundTrip() throws {
   let fixture = try AuthorityFixture()
   let presence = RosterPublicKey(publicKey: Data(count: 7), protection: AuthorityFixture.software)
   for claim in [
@@ -361,7 +361,7 @@ private func claimWithAuthorityHash(_ hash: Data, from sent: EncodedClaim) -> En
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func requestReasonsAreStableAndSayWhetherTheTokenIsSpent() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func requestReasonsAreStableAndSayWhetherTheTokenIsSpent() {
   let reasons: [(EnrollmentRequestRejection, String, Bool)] = [
     (.invalidRequest, "invalid_request", false), (.box(.unsealFailed), "payload_unseal_failed", false),
     (.tokenMismatch, "token_mismatch", false), (.requestMismatch, "request_mismatch", true),

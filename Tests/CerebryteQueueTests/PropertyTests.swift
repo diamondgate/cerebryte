@@ -48,21 +48,21 @@ private let allowedPairs: Set<String> = {
 
 private let seeds: [UInt64] = [1, 2, 3]
 
-@Test(.timeLimit(.minutes(1)), arguments: seeds)
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: seeds)
 func randomOperationSequencesKeepTheQueueInvariants(seed: UInt64) async throws {
   _ = try await runRandomSequence(seed: seed)
 }
 
 /// Every run signs with fresh keys, salts and unique ids, so its job ids differ from the last run's; what the
 /// queue does with a seed's operations must not.
-@Test(.timeLimit(.minutes(1)), arguments: seeds)
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: seeds)
 func aSeedReplaysTheSameJobHistories(seed: UInt64) async throws {
   let first = try await runRandomSequence(seed: seed)
   let second = try await runRandomSequence(seed: seed)
   #expect(first.histories == second.histories)
 }
 
-@Test(.timeLimit(.minutes(1))) func theRandomSequencesReachTheInterestingPartsOfTheMachine() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theRandomSequencesReachTheInterestingPartsOfTheMachine() async throws {
   var reached: Set<String> = []
   for seed in seeds { reached.formUnion(try await runRandomSequence(seed: seed).reasons) }
   let wanted: Set<String> = [

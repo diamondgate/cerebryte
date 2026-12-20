@@ -16,7 +16,7 @@ private final class NotingService: Service {
 }
 
 /// The services the application is given run beside the server and the sweep, and stop with them.
-@Test(.timeLimit(.minutes(1))) func theApplicationRunsTheServicesItIsGiven() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theApplicationRunsTheServicesItIsGiven() async throws {
   let coordinator = try Coordinator()
   let noting = NotingService()
   let application = try CoordinatorServer.makeApplication(

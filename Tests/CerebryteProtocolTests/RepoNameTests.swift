@@ -5,7 +5,7 @@ import Testing
 // (docs/spec/job-spec.md, "Payload"; docs/spec/grants.md, "Scopes").
 
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [
     "github.com/acme/app", "gitlab.example.org/team-1/my_repo.git", "a/b/c", "0/1/2", "host/..x/.y",
     "host/owner/-.-_",
@@ -16,7 +16,7 @@ func lowercaseHostOwnerNameIsARepositoryName(name: String) {
 }
 
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [
     "GitHub.com/acme/app", "github.com/acme/App", "github.com/../app", "github.com/acme/..", "../acme/app",
     "github.com/./app", "github.com/acme/.", #"github.com/ac\me/app"#, "github.com/acme/app?x",
@@ -29,13 +29,13 @@ func anythingElseIsNotARepositoryName(name: String) {
 }
 
 @Test(
-  .timeLimit(.minutes(1)), arguments: ["*", "github.com/*", "github.com/acme/*", "github.com/..x/*", "a/b/*"])
+  .timeLimit(.minutes(1)), .diagRecorded, arguments: ["*", "github.com/*", "github.com/acme/*", "github.com/..x/*", "a/b/*"])
 func aStarAloneOrAfterASlashIsAPattern(pattern: String) {
   #expect(RepoName.isValidPattern(pattern))
 }
 
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [
     "GitHub.com/*", "github.com/Acme/*", "github.com/../*", "github.com/./*", "github.com/acme/app/*",
     "github.com//*", "/*", "github.com/a?/*", #"github.com/a\/*"#, "github.com/a%/*", "github.com/a#/*", "**",

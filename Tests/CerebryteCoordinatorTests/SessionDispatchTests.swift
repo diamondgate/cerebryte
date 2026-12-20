@@ -45,7 +45,7 @@ private func call(
 
 /// The rules the coordinator compiles in are the spec's: every operation, its method, path, permission and session
 /// use.
-@Test(.timeLimit(.minutes(1))) func theCompiledSessionRulesAreTheSpecs() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCompiledSessionRulesAreTheSpecs() throws {
   let specURL = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     .appendingPathComponent("Sources/CerebryteAPI/openapi.yaml")
@@ -70,7 +70,7 @@ private func call(
 
 /// A recorded handler answers as the router does: the body, its media type, the path's parameters and the query are
 /// decoded and checked by the same generated code, and a read answers only when a principal is set.
-@Test(.timeLimit(.minutes(1))) func aRecordedHandlerAnswersAsTheRouterDoes() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRecordedHandlerAnswersAsTheRouterDoes() async throws {
   let coordinator = try Coordinator()
   let (router, handlers) = try recorded(coordinator)
   let spec = try coordinator.fleet.jobSpec()
@@ -107,7 +107,7 @@ private func call(
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aRequestMatchesItsOperationByMethodAndPath() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestMatchesItsOperationByMethodAndPath() throws {
   let (_, handlers) = try recorded(try Coordinator())
   func operation(_ method: HTTPRequest.Method, _ path: String) -> String? {
     handlers.match(method, path)?.route.operation
@@ -136,7 +136,7 @@ private func call(
 }
 
 /// An operation the compiled rules do not list is refused as it is registered, so the coordinator does not start.
-@Test(.timeLimit(.minutes(1))) func anOperationWithoutASessionRuleIsNotRegistered() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOperationWithoutASessionRuleIsNotRegistered() throws {
   let router = Router()
   let transport = RecordingTransport(transport: router, recorded: RecordedHandlers())
   #expect(throws: UnlistedOperation.self) {
@@ -146,7 +146,7 @@ private func call(
 
 /// A response whose body is larger than a frame can carry is answered `response_too_large`, not as a failure of its
 /// handler.
-@Test(.timeLimit(.minutes(1))) func aResponseBodyLargerThanAFrameIsAnsweredTooLarge() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResponseBodyLargerThanAFrameIsAnsweredTooLarge() async throws {
   let scene = try SessionScene()
   let handlers = RecordedHandlers()
   try handlers.record(

@@ -19,7 +19,7 @@ private func waitingClaim(_ harness: Harness, by node: String) -> Task<ClaimOutc
   return Task { try await harness.queue.claim(try claim.get()) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aNewerClaimReplacesTheNodesWaitingOne() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNewerClaimReplacesTheNodesWaitingOne() async throws {
   let harness = try Harness()
   try await harness.heartbeat(Fleet.mac)
   try await harness.heartbeat(Fleet.otherMac)
@@ -39,7 +39,7 @@ private func waitingClaim(_ harness: Harness, by node: String) -> Task<ClaimOutc
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func waitingClaimsPerNodeIsTunable() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func waitingClaimsPerNodeIsTunable() async throws {
   let harness = try Harness(policy: try tuned { $0.waitingClaimsPerNode = 2 })
   try await harness.heartbeat(Fleet.mac)
   let first = waitingClaim(harness, by: Fleet.mac)
@@ -49,7 +49,7 @@ private func waitingClaim(_ harness: Harness, by node: String) -> Task<ClaimOutc
   second.cancel()
 }
 
-@Test(.timeLimit(.minutes(1))) func aNodeHoldsNoMoreThanItsUnstartedOfferLimit() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeHoldsNoMoreThanItsUnstartedOfferLimit() async throws {
   let harness = try Harness()
   var small = Fleet.defaultSchedule
   small.resources.memoryBytes = 1 << 20
@@ -62,7 +62,7 @@ private func waitingClaim(_ harness: Harness, by node: String) -> Task<ClaimOutc
   #expect(try await harness.claim() != nil)
 }
 
-@Test(.timeLimit(.minutes(1))) func aNodeThatLetsAJobsOffersLapseIsExcludedFromIt() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeThatLetsAJobsOffersLapseIsExcludedFromIt() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   for attempt in 1...3 {
@@ -76,7 +76,7 @@ private func waitingClaim(_ harness: Harness, by node: String) -> Task<ClaimOutc
   #expect(try await harness.offer(to: Fleet.otherMac).jobID == job.jobID)
 }
 
-@Test(.timeLimit(.minutes(1))) func theExclusionThresholdIsTunable() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theExclusionThresholdIsTunable() async throws {
   let harness = try Harness(policy: try tuned { $0.abandonedOffersBeforeExclusion = 1 })
   _ = try await harness.submit()
   _ = try await harness.offer(to: Fleet.mac)

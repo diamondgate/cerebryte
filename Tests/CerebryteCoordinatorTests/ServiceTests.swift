@@ -8,7 +8,7 @@ import Testing
 @testable import CerebryteCoordinator
 
 /// A tuned sweep interval applies from the next wait: the service reads it before each one.
-@Test(.timeLimit(.minutes(1))) func theSweepServiceReadsTheIntervalBeforeEachWait() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSweepServiceReadsTheIntervalBeforeEachWait() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let queue = coordinator.queue
@@ -38,7 +38,7 @@ import Testing
   try await eventually { try await queue.job(job.jobID, for: Fleet.laptop).state == .queued }
 }
 
-@Test(.timeLimit(.minutes(1))) func queueAlertsAreLoggedAsWarningsWithTheirDetails() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func queueAlertsAreLoggedAsWarningsWithTheirDetails() throws {
   let captured = CapturedLog()
   let log = CoordinatorServer.alertLogger(Logger(label: "test") { _ in captured })
   log(
@@ -55,7 +55,7 @@ import Testing
   #expect(entries.last?.2 == ["roster_version": "4"])
 }
 
-@Test(.timeLimit(.minutes(1))) func aMovedSettingsAlertNamesItsCause() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aMovedSettingsAlertNamesItsCause() throws {
   let captured = CapturedLog()
   let log = CoordinatorServer.alertLogger(Logger(label: "test") { _ in captured })
   let reasons: [SettingMoveReason] = [

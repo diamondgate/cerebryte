@@ -47,7 +47,7 @@ private func suspending(_ id: String, after roster: VerifiedRoster, in harness: 
 
 // MARK: - Loading at start
 
-@Test(.timeLimit(.minutes(1))) func aCheckpointThatFailsAtLoadIsNotHeldAndIsRaised() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCheckpointThatFailsAtLoadIsNotHeldAndIsRaised() async throws {
   let harness = try Harness(published: false)
   let store = RosterStore(database: harness.database, trust: harness.fleet.fleetTrust, clock: harness.clock)
   let held = try #require(store.adopt(sequence: [harness.fleet.roster.encoded], onto: nil).held)
@@ -65,7 +65,7 @@ private func suspending(_ id: String, after roster: VerifiedRoster, in harness: 
 }
 
 /// A stored roster that loads but cannot be applied is reported with the cause, not as an unreadable store.
-@Test(.timeLimit(.minutes(1))) func aRosterThatCannotBeAppliedAtStartIsReportedWithItsCause() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterThatCannotBeAppliedAtStartIsReportedWithItsCause() async throws {
   let harness = try Harness(published: false)
   let store = RosterStore(database: harness.database, trust: harness.fleet.fleetTrust, clock: harness.clock)
   _ = store.adopt(sequence: [harness.fleet.roster.encoded], onto: nil)
@@ -83,7 +83,7 @@ private func suspending(_ id: String, after roster: VerifiedRoster, in harness: 
 
 /// A job accepted under a roster newer than the one loaded (its rows truncated) is left for that roster to
 /// judge, as placement would, though its submitter is suspended in the roster loaded.
-@Test(.timeLimit(.minutes(1))) func theStartLeavesAJobAcceptedUnderANewerRoster() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theStartLeavesAJobAcceptedUnderANewerRoster() async throws {
   let harness = try Harness(published: false)
   let first = harness.fleet.roster
   let suspended = try suspending(Fleet.laptop, after: first, in: harness)
@@ -111,7 +111,7 @@ private func suspending(_ id: String, after roster: VerifiedRoster, in harness: 
 
 // MARK: - Publishing rosters
 
-@Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.development, .production])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [Fleet.Trust.development, .production])
 func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async throws {
   let harness = try Harness(trust: trust, published: false)
   await expectRejection(.rosterUnavailable) { try await harness.queue.submit(try harness.fleet.jobSpec()) }
@@ -131,7 +131,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
       == (trust == .development ? 1 : 0))
 }
 
-@Test(.timeLimit(.minutes(1))) func aSuccessorIsAdoptedAndTheSameBytesAreARepeat() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSuccessorIsAdoptedAndTheSameBytesAreARepeat() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
@@ -144,7 +144,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(try harness.scalar("SELECT count(*) FROM rosters") == 2)
 }
 
-@Test(.timeLimit(.minutes(1))) func concurrentPublishesOfOneRosterAdoptItOnce() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func concurrentPublishesOfOneRosterAdoptItOnce() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish([rosters[0]], to: harness)
@@ -156,7 +156,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(publications.allSatisfy { $0.state.version == 2 })
 }
 
-@Test(.timeLimit(.minutes(1))) func concurrentPublishesOfOneCheckpointKeepItOnce() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func concurrentPublishesOfOneCheckpointKeepItOnce() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 1)
   try await publish(rosters, to: harness)
@@ -171,7 +171,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(harness.alerts.all.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func aGapIsRefusedAndRaised() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aGapIsRefusedAndRaised() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 3)
   try await publish([rosters[0]], to: harness)
@@ -186,7 +186,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   #expect(harness.roster.current?.roster.rosterVersion == 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func aForkIsRefusedAndRaised() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aForkIsRefusedAndRaised() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
@@ -213,7 +213,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 
 /// An older roster at a held version is a fork only when the vault node and a console signed it; any other
 /// identity of the roster can sign such an object, and is only refused.
-@Test(.timeLimit(.minutes(1))) func anOlderRosterAtAHeldVersionIsAForkOnlyFromTheRosterSigners() async throws
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOlderRosterAtAHeldVersionIsAForkOnlyFromTheRosterSigners() async throws
 {
   let harness = try Harness(trust: .production, published: false)
   let rosters = try chain(harness, 2)
@@ -240,7 +240,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 }
 
 /// A vault-signed checkpoint naming another roster at the version held: two rosters share it.
-@Test(.timeLimit(.minutes(1))) func aCheckpointOfAnotherRosterAtTheHeldVersionIsAFork() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCheckpointOfAnotherRosterAtTheHeldVersionIsAFork() async throws {
   let harness = try Harness(trust: .production, published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
@@ -256,7 +256,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
     ])
 }
 
-@Test(.timeLimit(.minutes(1))) func rostersFromTheWrongSignersOrTrustAreRefused() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rostersFromTheWrongSignersOrTrustAreRefused() async throws {
   let harness = try Harness(trust: .production, published: false)
   await expectRejection(.roster(.object(.developmentSignerNotAccepted))) {
     try await harness.queue.publishRoster(try Fleet(keys: .fresh).roster.encoded)
@@ -277,7 +277,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 }
 
 /// Anyone who can reach the API can send objects whose signatures fail: those are counted, not raised.
-@Test(.timeLimit(.minutes(1))) func refusalsBeforeTheSignaturesVerifyRaiseNoAlert() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func refusalsBeforeTheSignaturesVerifyRaiseNoAlert() async throws {
   let harness = try Harness(trust: .production, published: false)
   try await publish([harness.fleet.roster], to: harness)
   let next = try chain(harness, 2)[1]
@@ -317,7 +317,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 
 /// Anyone holding a genuine roster or checkpoint can send a copy (a mirrored ECDSA signature makes new bytes),
 /// or an old checkpoint once expired: refused after the signatures verified, but counted, not raised.
-@Test(.timeLimit(.minutes(1))) func copiesOfGenuineObjectsRaiseNoAlert() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func copiesOfGenuineObjectsRaiseNoAlert() async throws {
   let harness = try Harness(published: false)
   try await publish([harness.fleet.roster], to: harness)
   let checkpoint = try harness.fleet.checkpoint(of: harness.fleet.roster)
@@ -358,7 +358,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 
 /// A key holder who reuses a genuine object's unique id is refused as a replay, but the object is no copy:
 /// raised, and checked for a fork.
-@Test(.timeLimit(.minutes(1))) func aReusedUniqueIDHidesNoFork() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReusedUniqueIDHidesNoFork() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
@@ -392,7 +392,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 /// A checkpoint naming a stored roster at its version and epoch is still no copy when a copy could not be
 /// refused that way, a vault node of that roster did not sign it, or it was issued after the next roster:
 /// each of these is a key holder's doing, and raised.
-@Test(.timeLimit(.minutes(1))) func keyHolderMisuseOfACheckpointIsRaised() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func keyHolderMisuseOfACheckpointIsRaised() async throws {
   let harness = try Harness(trust: .production, published: false)
   let rosters = try chain(harness, 2) { version, document in
     // Lets the vault node's key expire while version 2 is current.
@@ -451,7 +451,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 
 /// A genuine checkpoint of an older roster, issued before the next roster was, is a copy anyone holding it can
 /// send, here one the coordinator never saw: counted, not raised.
-@Test(.timeLimit(.minutes(1))) func aGenuineCheckpointOfAnOlderRosterIsACopy() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aGenuineCheckpointOfAnOlderRosterIsACopy() async throws {
   let harness = try Harness(trust: .production, published: false)
   let rosters = try chain(harness, 2)
   let old = try harness.fleet.checkpoint(of: rosters[0])
@@ -467,7 +467,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 
 /// Under development trust only the development key signs rosters: a vault node and console of the roster
 /// raise no fork.
-@Test(.timeLimit(.minutes(1))) func underDevelopmentTrustAVaultNodeShowsNoFork() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func underDevelopmentTrustAVaultNodeShowsNoFork() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
@@ -496,7 +496,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 }
 
 /// A checkpoint naming the held roster under another epoch is no copy of a genuine one: raised.
-@Test(.timeLimit(.minutes(1))) func aCheckpointUnderAnotherEpochIsNoCopy() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCheckpointUnderAnotherEpochIsNoCopy() async throws {
   let harness = try Harness(published: false)
   try await publish([harness.fleet.roster], to: harness)
   let checkpoint = try signedByDevelopmentKey(
@@ -510,7 +510,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 }
 
 /// Only a vault node's checkpoint can show a fork: any identity of the roster can reuse a unique id of its own.
-@Test(.timeLimit(.minutes(1))) func aReplayedCheckpointByAnotherIdentityIsNoFork() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplayedCheckpointByAnotherIdentityIsNoFork() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
@@ -527,7 +527,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 
 /// Only a vault node of the roster a checkpoint names signs genuine ones: another node's checkpoint of the held
 /// roster, reusing the unique id of its own heartbeat, is no copy and is raised.
-@Test(.timeLimit(.minutes(1))) func aReplayedCheckpointByANodeOutsideTheVaultIsRaised() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplayedCheckpointByANodeOutsideTheVaultIsRaised() async throws {
   let harness = try Harness(trust: .production, published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
@@ -543,7 +543,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
 
 /// Under development trust a vault node signs no checkpoint: reusing the unique id of its own heartbeat, it
 /// raises no fork.
-@Test(.timeLimit(.minutes(1))) func underDevelopmentTrustAVaultNodeCheckpointShowsNoFork() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func underDevelopmentTrustAVaultNodeCheckpointShowsNoFork() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
@@ -577,7 +577,7 @@ private func signedByDevelopmentKey(
 
 /// Anyone holding a genuine roster ahead of the coordinator could repeat it: each object is raised once,
 /// every refusal counted. Forks are raised every time.
-@Test(.timeLimit(.minutes(1))) func aRefusedObjectIsRaisedOnce() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusedObjectIsRaisedOnce() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 3)
   try await publish([rosters[0]], to: harness)
@@ -619,7 +619,7 @@ private func signedByDevelopmentKey(
 }
 
 /// A refusal after the signatures verified means a key the roster names signed it: raised, and counted.
-@Test(.timeLimit(.minutes(1))) func refusalsAfterTheSignaturesVerifyAreRaised() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func refusalsAfterTheSignaturesVerifyAreRaised() async throws {
   let harness = try Harness(trust: .production, published: false)
   try await publish([harness.fleet.roster], to: harness)
   let rosters = try chain(harness, 3)
@@ -649,7 +649,7 @@ private func signedByDevelopmentKey(
 
 // The row commits before the holder changes: a store failure leaves the coordinator on the old roster, and
 // the same roster is accepted when sent again.
-@Test(.timeLimit(.minutes(1))) func aRosterIsHeldOnlyOnceStored() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterIsHeldOnlyOnceStored() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish([rosters[0]], to: harness)
@@ -665,7 +665,7 @@ private func signedByDevelopmentKey(
 
 // MARK: - What adopting a roster does
 
-@Test(.timeLimit(.minutes(1))) func adoptingARosterAppliesItsBoundsAtOnce() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func adoptingARosterAppliesItsBoundsAtOnce() async throws {
   let harness = try Harness(published: false)
   var narrow = Fleet.schedulingBounds
   narrow.offerTimeoutSeconds = TuningBound(min: 30, max: 45)
@@ -685,7 +685,7 @@ private func signedByDevelopmentKey(
   #expect(harness.alerts.all.contains { if case .schedulingSettingChanged = $0 { true } else { false } })
 }
 
-@Test(.timeLimit(.minutes(1))) func adoptingARosterCancelsTheQueuedJobsOfSuspendedSubmitters() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func adoptingARosterCancelsTheQueuedJobsOfSuspendedSubmitters() async throws {
   let harness = try Harness(published: false)
   try await publish([harness.fleet.roster], to: harness)
   let theirs = try await harness.submit(by: Fleet.agent)
@@ -701,7 +701,7 @@ private func signedByDevelopmentKey(
 }
 
 /// A queued job whose spec has expired by the time its submitter is suspended ends as the sweep would end it.
-@Test(.timeLimit(.minutes(1))) func aSuspendedSubmittersExpiredJobEndsExpired() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSuspendedSubmittersExpiredJobEndsExpired() async throws {
   let harness = try Harness(published: false)
   try await publish([harness.fleet.roster], to: harness)
   let theirs = try await harness.submit(by: Fleet.agent, lifetime: 60)
@@ -715,7 +715,7 @@ private func signedByDevelopmentKey(
   #expect(job == "expired spec_expired")
 }
 
-@Test(.timeLimit(.minutes(1))) func aWaitingClaimIsPlacedOnceARosterLetsTheNodeRunTheJob() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWaitingClaimIsPlacedOnceARosterLetsTheNodeRunTheJob() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2) { _, document in
     for index in document.identities.indices where document.identities[index].id == Fleet.mac {
@@ -736,7 +736,7 @@ private func signedByDevelopmentKey(
 
 // MARK: - Checkpoints
 
-@Test(.timeLimit(.minutes(1))) func theNewestCheckpointOfTheCurrentRosterIsKept() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theNewestCheckpointOfTheCurrentRosterIsKept() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   await expectRejection(.rosterUnavailable) {
@@ -773,7 +773,7 @@ private func signedByDevelopmentKey(
     ])
 }
 
-@Test(.timeLimit(.minutes(1))) func staleRostersAreRaisedOncePerBoundCrossed() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func staleRostersAreRaisedOncePerBoundCrossed() async throws {
   let harness = try Harness(published: false)
   try await harness.queue.sweep()
   #expect(harness.alerts.everything.isEmpty)
@@ -798,7 +798,7 @@ private func signedByDevelopmentKey(
 
 // MARK: - Delivery with heartbeats
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatReplyCarriesTheRostersAfterTheNodesOwn() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatReplyCarriesTheRostersAfterTheNodesOwn() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 4)
   try await publish(rosters, to: harness)
@@ -819,7 +819,7 @@ private func signedByDevelopmentKey(
 }
 
 /// A repeat is answered only while its signer is in standing now, not when it signed.
-@Test(.timeLimit(.minutes(1))) func aRepeatIsRefusedOnceItsSignerHasExpired() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatIsRefusedOnceItsSignerHasExpired() async throws {
   let harness = try Harness(published: false)
   try await publish([harness.fleet.roster], to: harness)
   let spec = try harness.fleet.jobSpec()
@@ -840,7 +840,7 @@ private func signedByDevelopmentKey(
 
 /// Only the refusal of a heartbeat or a directory request carries rosters. A directory request refused for its
 /// grants carries none: reading the rosters is what `roster.read` allows.
-@Test(.timeLimit(.minutes(1))) func onlyAHeartbeatsOrDirectoryRequestsRefusalCarriesRosters() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyAHeartbeatsOrDirectoryRequestsRefusalCarriesRosters() async throws {
   let harness = try Harness(published: false)
   try await publish([harness.fleet.roster], to: harness)
   for rejection in [
@@ -864,7 +864,7 @@ private func signedByDevelopmentKey(
 
 /// A node no longer permitted is told why, with the roster that says so; a suspended one, or a heartbeat whose
 /// signatures do not verify, is told the reason alone.
-@Test(.timeLimit(.minutes(1))) func onlyAnAuthenticatedRefusalCarriesRosters() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyAnAuthenticatedRefusalCarriesRosters() async throws {
   let harness = try Harness(published: false)
   try await publish([harness.fleet.roster], to: harness)
   let accepted = try harness.fleet.heartbeat()
@@ -901,7 +901,7 @@ private func signedByDevelopmentKey(
 /// active `node` for a heartbeat, an active holder of `roster.read` for a directory request. A suspended or revoked
 /// one is told the reason alone, under an epoch it has fallen behind too, since the epoch is checked before its
 /// standing; once a roster reinstates it, it catches up.
-@Test(.timeLimit(.minutes(1)), arguments: [IdentityStatus.suspended, .revoked])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [IdentityStatus.suspended, .revoked])
 func aSignerOutOfStandingIsSentNoRosters(status: IdentityStatus) async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 3) { version, document in
@@ -935,7 +935,7 @@ func aSignerOutOfStandingIsSentNoRosters(status: IdentityStatus) async throws {
 
 /// A heartbeat is answered with rosters only for a `node`, and a directory request only for a holder of
 /// `roster.read`, whatever either was refused for.
-@Test(.timeLimit(.minutes(1))) func aRefusalCarriesRostersOnlyToThoseThatMayReadThem() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusalCarriesRostersOnlyToThoseThatMayReadThem() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2) { _, document in
     for index in document.identities.indices where document.identities[index].id == Fleet.agent {
@@ -959,7 +959,7 @@ func aSignerOutOfStandingIsSentNoRosters(status: IdentityStatus) async throws {
 /// A node with no roster signs under version 0 and epoch 0; once the fleet's epoch has risen above that, its
 /// heartbeat is refused as `stale_epoch`, which comes after the signatures verify, so the refusal carries the
 /// chain from version 1 and the node catches up. One whose signatures do not verify is told nothing.
-@Test(.timeLimit(.minutes(1))) func aHeartbeatRefusedForAStaleEpochCarriesTheChain() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatRefusedForAStaleEpochCarriesTheChain() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
@@ -978,7 +978,7 @@ func aSignerOutOfStandingIsSentNoRosters(status: IdentityStatus) async throws {
 
 /// The epoch is checked before the time window, so a refusal carries rosters only for a heartbeat within its
 /// validity on the coordinator's clock: a captured old heartbeat is not a lasting token for fetching rosters.
-@Test(.timeLimit(.minutes(1)), arguments: [QueueRejection.object(.staleEpoch), .object(.signerNotActive)])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [QueueRejection.object(.staleEpoch), .object(.signerNotActive)])
 func aRefusedHeartbeatOutsideItsValidityCarriesNoRosters(rejection: QueueRejection) async throws {
   let harness = try Harness(published: false)
   try await publish(try chain(harness, 2), to: harness)
@@ -1011,7 +1011,7 @@ func aRefusedHeartbeatOutsideItsValidityCarriesNoRosters(rejection: QueueRejecti
 
 /// A heartbeat checked under the roster held before one was adopted is told of the new roster with its refusal,
 /// so the node can apply it before sending the heartbeat again.
-@Test(.timeLimit(.minutes(1))) func aHeartbeatRefusedForARosterChangeCarriesTheNewRoster() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatRefusedForARosterChangeCarriesTheNewRoster() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish([rosters[0]], to: harness)
@@ -1029,7 +1029,7 @@ func aRefusedHeartbeatOutsideItsValidityCarriesNoRosters(rejection: QueueRejecti
 
 /// An ungranted node is told why with its roster; an expired one, which the roster no longer lets read rosters,
 /// is told the reason alone.
-@Test(.timeLimit(.minutes(1))) func anUngrantedNodeIsToldWithItsRosterAndAnExpiredOneIsNot() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anUngrantedNodeIsToldWithItsRosterAndAnExpiredOneIsNot() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 3) { version, document in
     for index in document.identities.indices where document.identities[index].id == Fleet.mac {

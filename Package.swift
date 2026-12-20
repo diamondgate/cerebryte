@@ -70,9 +70,9 @@ var targets: [Target] = [
     ],
     swiftSettings: strict
   ),
-  .testTarget(name: "CerebryteCoreTests", dependencies: ["CerebryteCore"], swiftSettings: strict),
+  .testTarget(name: "CerebryteCoreTests", dependencies: ["CerebryteStorage", "CerebryteCore"], swiftSettings: strict),
   .testTarget(
-    name: "CerebryteMetricsTests", dependencies: ["CerebryteMetrics", "CerebryteCore"], swiftSettings: strict),
+    name: "CerebryteMetricsTests", dependencies: ["CerebryteStorage", "CerebryteMetrics", "CerebryteCore"], swiftSettings: strict),
   .testTarget(
     name: "CerebryteProtocolTests",
     dependencies: [
@@ -83,7 +83,7 @@ var targets: [Target] = [
   ),
   .testTarget(
     name: "CerebryteAPITests",
-    dependencies: ["CerebryteAPI", "CerebryteProtocol", .product(name: "Yams", package: "Yams")],
+    dependencies: ["CerebryteStorage", "CerebryteAPI", "CerebryteProtocol", .product(name: "Yams", package: "Yams")],
     swiftSettings: strict
   ),
   .testTarget(
@@ -93,7 +93,7 @@ var targets: [Target] = [
   ),
   .testTarget(
     name: "CerebryteEnrollmentTests",
-    dependencies: [
+    dependencies: ["CerebryteStorage", 
       "CerebryteEnrollment", "CerebryteProtocol", "CerebryteTestSupport",
       .product(name: "Crypto", package: "swift-crypto"),
     ],
@@ -101,7 +101,7 @@ var targets: [Target] = [
   ),
   .testTarget(
     name: "CerebryteSessionTests",
-    dependencies: [
+    dependencies: ["CerebryteStorage", 
       "CerebryteSession", "CerebryteProtocol", "CerebryteTestSupport",
       .product(name: "Crypto", package: "swift-crypto"),
     ],
@@ -202,7 +202,7 @@ var targets: [Target] = [
     ),
     .testTarget(
       name: "CerebryteSecureEnclaveTests",
-      dependencies: [
+      dependencies: ["CerebryteStorage", 
         "CerebryteSecureEnclave", "CerebryteProtocol", "CerebryteTestSupport",
         .product(name: "Crypto", package: "swift-crypto"),
       ],
@@ -255,7 +255,7 @@ var targets: [Target] = [
     ),
     .testTarget(
       name: "CerebryteWorkerCommandTests",
-      dependencies: [
+      dependencies: ["CerebryteStorage", 
         "cerebryte-worker", "CerebryteDeviceEnrollment", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ],

@@ -7,7 +7,7 @@ import Testing
 private let packageDirectory = URL(fileURLWithPath: #filePath)
   .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-@Test(.timeLimit(.minutes(1))) func onlyTestSupportAndTestsImportTheTestingSPI() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyTestSupportAndTestsImportTheTestingSPI() throws {
   var testSupportImports = 0
   for file in try swiftFiles(under: ["Sources", "Tests"]) {
     let imports = testingSPIImports(in: try String(contentsOf: file, encoding: .utf8))
@@ -21,7 +21,7 @@ private let packageDirectory = URL(fileURLWithPath: #filePath)
   #expect(testSupportImports > 0, "found no Testing SPI import under Sources/CerebryteTestSupport")
 }
 
-@Test(.timeLimit(.minutes(1))) func noEngineSourceRunsBuiltSQL() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func noEngineSourceRunsBuiltSQL() throws {
   let files = try swiftFiles(under: ["Sources"])
   var testSupportCalls = 0
   for file in files {
@@ -37,7 +37,7 @@ private let packageDirectory = URL(fileURLWithPath: #filePath)
   #expect(testSupportCalls > 0, "found no use of built SQL under Sources/CerebryteTestSupport")
 }
 
-@Test(.timeLimit(.minutes(1))) func theGuardsFindEveryFormOfTheImportAndTheCall() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theGuardsFindEveryFormOfTheImportAndTheCall() {
   let imports = """
     @_spi(Testing) import CerebryteStorage
     @_spi( Testing ) @testable import CerebryteStorage

@@ -8,17 +8,17 @@ import Testing
 // values"). The file holds no keys, so it is generated deterministically. Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 
-@Test(.timeLimit(.minutes(1))) func schedulingPolicyVectorsComputeAsSpecified() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func schedulingPolicyVectorsComputeAsSpecified() throws {
   #expect(try SchedulingPolicyVectorFile.load().mismatches() == [])
 }
 
-@Test(.timeLimit(.minutes(1))) func schedulingPolicyVectorsAreTheGeneratorsOutput() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func schedulingPolicyVectorsAreTheGeneratorsOutput() throws {
   #expect(
     try SchedulingPolicyVectorFile.encoded(SchedulingPolicyVectorFile.generated())
       == Data(contentsOf: SchedulingPolicyVectorFile.url))
 }
 
-@Test(.timeLimit(.minutes(1))) func schedulingPolicyVectorsCoverEveryOutcome() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func schedulingPolicyVectorsCoverEveryOutcome() throws {
   let file = try SchedulingPolicyVectorFile.load()
   let applied = Set(file.cases.compactMap(\.apply))
   for outcome in ["accepted", "setting_not_tunable", "tuning_out_of_bounds", "invalid_tuning"] {
@@ -31,7 +31,7 @@ import Testing
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
+  .timeLimit(.minutes(1)), .diagRecorded, .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writeSchedulingPolicyVectors() throws {
   try SchedulingPolicyVectorFile.encoded(SchedulingPolicyVectorFile.generated())

@@ -37,7 +37,15 @@ enum OpenDatabases {
   static func opening<T>(
     _ path: String, _ body: () throws(StorageError) -> T
   ) throws(StorageError) -> (T, Registration) {
-    try opening.withLock { _ throws(StorageError) in
+    let requested = OpenLockDiagnostics.now()
+    OpenLockDiagnostics.lockRequested()
+    return try opening.withLock { _ throws(StorageError) in
+      let acquired = OpenLockDiagnostics.now()
+      OpenLockDiagnostics.lockAcquired()
+      defer {
+        OpenLockDiagnostics.recordOpen(
+          path: path, requested: requested, acquired: acquired, released: OpenLockDiagnostics.now())
+      }
       if let existing = fileID(path), open.withLock({ $0.contains(existing) }) {
         throw .alreadyOpenInThisProcess
       }

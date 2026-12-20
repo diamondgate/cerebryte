@@ -19,7 +19,7 @@ private let sideEffects: Schedule = {
 
 // MARK: What is fenced (docs/spec/job-queue.md, "Fencing")
 
-@Test(.timeLimit(.minutes(1))) func anotherNodesAttemptIsFencedAndLoggedOnTheNodeNotTheJob() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anotherNodesAttemptIsFencedAndLoggedOnTheNodeNotTheJob() async throws {
   let harness = try Harness()
   let mine = try await harness.running(on: Fleet.mac)
   let theirs = try await harness.running(on: Fleet.otherMac, by: Fleet.agent)
@@ -40,7 +40,7 @@ private let sideEffects: Schedule = {
   #expect(try harness.scalar("SELECT count(*) FROM node_events WHERE node_id = 'mac-1'") == 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func aLostAttemptIsLeftAloneUntilANewerAttemptSupersedesIt() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLostAttemptIsLeftAloneUntilANewerAttemptSupersedesIt() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   try await harness.sweep(after: 181)
@@ -56,7 +56,7 @@ private let sideEffects: Schedule = {
   await expectRejection(.staleAttempt) { try await harness.report(offer, .succeeded) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anAttemptOfATerminalJobIsFenced() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAttemptOfATerminalJobIsFenced() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   try await harness.report(offer, .succeeded)
@@ -66,7 +66,7 @@ private let sideEffects: Schedule = {
     ])
 }
 
-@Test(.timeLimit(.minutes(1))) func theAttemptOfAnOutcomeUnknownJobIsNeverStopped() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theAttemptOfAnOutcomeUnknownJobIsNeverStopped() async throws {
   let harness = try Harness()
   let offer = try await harness.running(schedule: sideEffects)
   try await harness.sweep(after: 181)
@@ -76,7 +76,7 @@ private let sideEffects: Schedule = {
 }
 
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [
     (Outcome.succeeded, JobState.succeeded), (.failed, .failed), (.cancelled, .cancelled),
   ])
@@ -98,7 +98,7 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   await expectRejection(.staleAttempt) { try await harness.report(offer, .succeeded) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aLateResultMustBeTheAssignedNodesAndSayWhatHappened() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLateResultMustBeTheAssignedNodesAndSayWhatHappened() async throws {
   let harness = try Harness()
   let offer = try await harness.running(schedule: sideEffects)
   try await harness.sweep(after: 181)
@@ -108,7 +108,7 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   #expect(try await harness.job(offer.jobID).state == .outcomeUnknown)
 }
 
-@Test(.timeLimit(.minutes(1))) func aLateResultIsOnlyForOutcomeUnknownJobs() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLateResultIsOnlyForOutcomeUnknownJobs() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   try await harness.sweep(after: 181)
@@ -118,7 +118,7 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
 
 // MARK: A heartbeat listing an offer (docs/spec/job-queue.md, "Offer, then start")
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatListingALiveOfferStartsIt() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatListingALiveOfferStartsIt() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -130,7 +130,7 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   #expect(try await harness.report(offer, .succeeded).state == .succeeded)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatListingALapsedOfferWithdrawsItAndRequeuesTheJob() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatListingALapsedOfferWithdrawsItAndRequeuesTheJob() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -146,7 +146,7 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   #expect(try harness.scalar("SELECT count(*) FROM node_events") == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatListingASupersededOrCancelledOfferWithdrawsIt() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatListingASupersededOrCancelledOfferWithdrawsIt() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let lapsed = try await harness.offer()
@@ -163,7 +163,7 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
     try harness.scalar("SELECT count(*) FROM job_events WHERE reason = 'fenced_superseded'") == 2)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatListingAnOfferWhoseSpecExpiredExpiresTheJobAndWithdrawsIt()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatListingAnOfferWhoseSpecExpiredExpiresTheJobAndWithdrawsIt()
   async throws
 {
   let harness = try Harness()
@@ -178,7 +178,7 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
 
 // MARK: Bounded work per heartbeat (docs/spec/job-queue.md, "Fencing")
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatsListIsDeduplicatedAndEachFenceLoggedOnce() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatsListIsDeduplicatedAndEachFenceLoggedOnce() async throws {
   let harness = try Harness()
   let theirs = try await harness.running(on: Fleet.otherMac, by: Fleet.agent)
   let finished = try await harness.running(on: Fleet.mac)
@@ -198,7 +198,7 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   #expect(try await harness.job(theirs.jobID, for: Fleet.agent).history.count == 3)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatListingTooManyAttemptsIsRefused() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatListingTooManyAttemptsIsRefused() async throws {
   let harness = try Harness()
   let listed = (1...Int64(QueuePolicy.maximumListedAttempts + 1)).map {
     AttemptReference(jobID: String(repeating: "0", count: 64), attempt: $0)

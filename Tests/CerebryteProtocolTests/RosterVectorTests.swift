@@ -6,7 +6,7 @@ import Testing
 // with no roster; every accepted step becomes the current roster. Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 
-@Test(.timeLimit(.minutes(1))) func rosterVectorsVerifyAsSpecified() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterVectorsVerifyAsSpecified() throws {
   #expect(try RosterVectorFile.load().mismatches() == [])
 }
 
@@ -21,7 +21,7 @@ private let unreachableRosterRejections: [String: String] = [
 
 /// Across the roster and roster chain vectors: roster.json is fixed, so reasons added since are in the chain
 /// file.
-@Test(.timeLimit(.minutes(1))) func rosterVectorsCoverEveryReachableRosterRejection() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterVectorsCoverEveryReachableRosterRejection() throws {
   let expected = Set(
     try RosterVectorFile.load().cases.flatMap { $0.steps.map(\.expect) }
       + RosterChainVectorFile.load().cases.flatMap { $0.steps.map(\.expect) })
@@ -65,7 +65,7 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
+  .timeLimit(.minutes(1)), .diagRecorded, .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writeRosterVectors() throws {
   let existing = try? RosterVectorFile.load()
@@ -76,7 +76,7 @@ func writeRosterVectors() throws {
 
 /// Each group of cases names only its own objects and has an anchor no other group has, so each can be kept or
 /// regenerated alone.
-@Test(.timeLimit(.minutes(1))) func rosterVectorGroupsShareNoAnchorsOrObjects() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterVectorGroupsShareNoAnchorsOrObjects() throws {
   let file = try RosterVectorFile.load()
   let groups = file.groups()
   #expect(groups[0].cases.allSatisfy { $0.genesisAnchor == nil })
@@ -95,7 +95,7 @@ func writeRosterVectors() throws {
 
 /// The writer keeps every group whose cases are unchanged byte for byte, and re-signs only a group that changed
 /// or is new.
-@Test(.timeLimit(.minutes(1))) func theRosterVectorWriterReSignsOnlyGroupsThatChanged() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theRosterVectorWriterReSignsOnlyGroupsThatChanged() throws {
   let file = try RosterVectorFile.load()
   let generated = try RosterVectorGenerator.groups()
   #expect(file.groups().count == generated.count)

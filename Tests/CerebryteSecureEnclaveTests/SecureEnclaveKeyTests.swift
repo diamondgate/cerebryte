@@ -20,7 +20,7 @@ private let hardwareTestsEnabled =
 private let message = Data("cerebryte.test.message".utf8)
 private let context = Data("cerebryte.test.context".utf8)
 
-@Test(.timeLimit(.minutes(1)), .tags(.hardware), .enabled(if: hardwareTestsEnabled))
+@Test(.timeLimit(.minutes(1)), .diagRecorded, .tags(.hardware), .enabled(if: hardwareTestsEnabled))
 func aHardwareKeyIsCreatedReloadedAndSignsUnderTheCompositeVerifier() throws {
   let directory = try TemporaryDirectory()
   let path = directory.file("node-key")
@@ -39,7 +39,7 @@ func aHardwareKeyIsCreatedReloadedAndSignsUnderTheCompositeVerifier() throws {
 }
 
 /// A signed object signed by the hardware key passes the signed-object verifier, which sees only the composite key.
-@Test(.timeLimit(.minutes(1)), .tags(.hardware), .enabled(if: hardwareTestsEnabled))
+@Test(.timeLimit(.minutes(1)), .diagRecorded, .tags(.hardware), .enabled(if: hardwareTestsEnabled))
 func aSignedObjectSignedByAHardwareKeyVerifies() throws {
   let key = try SecureEnclaveCompositeSigningKey()
   let fleetID = UUID()
@@ -73,14 +73,14 @@ private struct OneSigner: SignerDirectory {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .tags(.hardware), .enabled(if: hardwareTestsEnabled))
+@Test(.timeLimit(.minutes(1)), .diagRecorded, .tags(.hardware), .enabled(if: hardwareTestsEnabled))
 func eachHardwareKeyIsNew() throws {
   let first = try SecureEnclaveCompositeSigningKey()
   let second = try SecureEnclaveCompositeSigningKey()
   #expect(first.publicKey.rawRepresentation != second.publicKey.rawRepresentation)
 }
 
-@Test(.timeLimit(.minutes(1)), .tags(.hardware), .enabled(if: hardwareTestsEnabled))
+@Test(.timeLimit(.minutes(1)), .diagRecorded, .tags(.hardware), .enabled(if: hardwareTestsEnabled))
 func aHardwareKeyFileIsNeverReplaced() throws {
   let directory = try TemporaryDirectory()
   let path = directory.file("node-key")
@@ -93,7 +93,7 @@ func aHardwareKeyFileIsNeverReplaced() throws {
 
 /// Any byte changed after the tag is caught by the file's own digest, before the Secure Enclave is given the
 /// blobs: CryptoKit stops the process on some malformed blobs rather than throwing.
-@Test(.timeLimit(.minutes(1)), .tags(.hardware), .enabled(if: hardwareTestsEnabled))
+@Test(.timeLimit(.minutes(1)), .diagRecorded, .tags(.hardware), .enabled(if: hardwareTestsEnabled))
 func aDamagedHardwareKeyFileIsRefusedBeforeItsBlobsAreLoaded() throws {
   let directory = try TemporaryDirectory()
   let path = directory.file("node-key")
@@ -112,7 +112,7 @@ func aDamagedHardwareKeyFileIsRefusedBeforeItsBlobsAreLoaded() throws {
 }
 
 /// Blobs that give back another key than the one recorded beside them are refused, digest or not.
-@Test(.timeLimit(.minutes(1)), .tags(.hardware), .enabled(if: hardwareTestsEnabled))
+@Test(.timeLimit(.minutes(1)), .diagRecorded, .tags(.hardware), .enabled(if: hardwareTestsEnabled))
 func blobsOfAnotherKeyThanTheRecordedOneAreRefused() throws {
   let directory = try TemporaryDirectory()
   let path = directory.file("node-key")
@@ -129,7 +129,7 @@ func blobsOfAnotherKeyThanTheRecordedOneAreRefused() throws {
 // MARK: - Without the Secure Enclave
 
 /// A file with another type tag, such as a software node key, is refused before any of it is read as a blob.
-@Test(.timeLimit(.minutes(1))) func aFileWithAnotherTypeTagIsRefusedBeforeItIsLoaded() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFileWithAnotherTypeTagIsRefusedBeforeItIsLoaded() throws {
   let directory = try TemporaryDirectory()
   let software = directory.file("software-key")
   _ = try NodeKeyFile.create(at: software)
@@ -143,7 +143,7 @@ func blobsOfAnotherKeyThanTheRecordedOneAreRefused() throws {
 }
 
 /// The right tag with a digest that does not match never reaches the Secure Enclave.
-@Test(.timeLimit(.minutes(1))) func aFileWhoseDigestDoesNotMatchIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFileWhoseDigestDoesNotMatchIsRefused() throws {
   let directory = try TemporaryDirectory()
   var contents = SecureEnclaveKeyFile.tag
   for blob in [Data(repeating: 1, count: 40), Data(repeating: 2, count: 30)] {
@@ -159,7 +159,7 @@ func blobsOfAnotherKeyThanTheRecordedOneAreRefused() throws {
   #expect(throws: SecureEnclaveKeyFileError.malformed) { try SecureEnclaveKeyFile.load(at: path) }
 }
 
-@Test(.timeLimit(.minutes(1))) func truncatedAndEmptyFilesAreRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func truncatedAndEmptyFilesAreRefused() throws {
   let directory = try TemporaryDirectory()
   for (name, contents) in [
     ("empty", Data()), ("tag-only", SecureEnclaveKeyFile.tag),
@@ -171,7 +171,7 @@ func blobsOfAnotherKeyThanTheRecordedOneAreRefused() throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aKeyFileOpenToOthersOrMissingIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aKeyFileOpenToOthersOrMissingIsRefused() throws {
   let directory = try TemporaryDirectory()
   let path = directory.file("node-key")
   try writeOwnerOnly(SecureEnclaveKeyFile.tag, to: path)

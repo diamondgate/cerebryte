@@ -10,7 +10,7 @@ import Testing
 
 /// The embedded list is byte for byte the BIP-39 English list: its SHA-256, one word per line with a final newline,
 /// is the published file's.
-@Test(.timeLimit(.minutes(1))) func theWordListIsTheBIP39EnglishList() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theWordListIsTheBIP39EnglishList() {
   let words = FingerprintWords.english
   #expect(words.count == 2048)
   let file = Data((words.joined(separator: "\n") + "\n").utf8)
@@ -27,7 +27,7 @@ import Testing
 // MARK: - Fingerprint
 
 /// Twelve words from the first 132 bits of the digest, 11 bits each, most significant first; four groups of three.
-@Test(.timeLimit(.minutes(1))) func theFingerprintIsTwelveWordsFromTheDigest() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theFingerprintIsTwelveWordsFromTheDigest() throws {
   let fixture = try AuthorityFixture()
   let claim = try fixture.claim().claim
   let fingerprint = claim.fingerprint(
@@ -49,7 +49,7 @@ import Testing
 }
 
 /// The input of docs/spec/enrollment.md, "Fingerprint", byte for byte.
-@Test(.timeLimit(.minutes(1))) func theFingerprintInputIsLaidOutAsSpecified() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theFingerprintInputIsLaidOutAsSpecified() throws {
   let fixture = try AuthorityFixture()
   let presence = try AuthorityFixture.devicePresenceKey.get().publicKey.rawRepresentation
   let claim = try fixture.claim(
@@ -79,7 +79,7 @@ import Testing
 }
 
 /// Changing any one input changes the words; nothing else the claim carries does.
-@Test(.timeLimit(.minutes(1))) func everyInputChangesTheFingerprint() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyInputChangesTheFingerprint() throws {
   let fixture = try AuthorityFixture()
   let authority = fixture.key.publicKey
   let console = fixture.fleet.consolePresenceKey.publicKey
@@ -117,7 +117,7 @@ import Testing
 }
 
 /// Both sides compute the same words: the device from what it sent, the authority from what it opened.
-@Test(.timeLimit(.minutes(1))) func theDeviceAndTheAuthorityShowTheSameWords() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDeviceAndTheAuthorityShowTheSameWords() throws {
   for trust in [Fleet.Trust.production, .development] {
     let fixture = try AuthorityFixture(trust: trust)
     let pending = try fixture.pending()
@@ -130,7 +130,7 @@ import Testing
 }
 
 /// The words are secret until approval: they stay out of logs, string interpolation and dump().
-@Test(.timeLimit(.minutes(1))) func theWordsAreKeptOutOfLogs() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theWordsAreKeptOutOfLogs() throws {
   let fingerprint = try AuthorityFixture().pending().fingerprint
   #expect("\(fingerprint)" == "EnrollmentFingerprint(redacted)")
   #expect(String(reflecting: fingerprint) == "EnrollmentFingerprint(redacted)")
@@ -143,7 +143,7 @@ import Testing
 
 /// The authority shows only the first two groups. The last two, which the operator types from the device, it never
 /// shows: they are not in what it returns.
-@Test(.timeLimit(.minutes(1))) func theAuthorityShowsOnlyTheFirstTwoGroups() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theAuthorityShowsOnlyTheFirstTwoGroups() throws {
   let fingerprint = try AuthorityFixture().pending().fingerprint
   let shown = fingerprint.shownByAuthority
   #expect(AuthorityFingerprint.wordCount == 6)
@@ -153,7 +153,7 @@ import Testing
 
 // MARK: - The typed words
 
-@Test(.timeLimit(.minutes(1))) func theTypedWordsMatchWholeWordsInAnyCaseAndSpacing() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTypedWordsMatchWholeWordsInAnyCaseAndSpacing() throws {
   let fingerprint = try AuthorityFixture().pending().fingerprint
   let last = fingerprint.typedWords
   let joined = last.joined(separator: " ")
@@ -182,7 +182,7 @@ import Testing
 
 /// Whitespace is the Unicode White_Space property of each scalar: a character that only starts with a space, such as
 /// a space with a combining accent, is not whitespace, and neither is a zero-width space.
-@Test(.timeLimit(.minutes(1))) func whitespaceIsEachScalarsWhiteSpaceProperty() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func whitespaceIsEachScalarsWhiteSpaceProperty() {
   let group = ["able", "about", "above"]
   for separator in ["\u{3000}", "\u{0085}", "\u{2028}", "\u{000B}", "\u{1680}", "\r\n"] {
     #expect(EnrollmentFingerprint.matches(["able", "about", "above"].joined(separator: separator), group))
@@ -193,14 +193,14 @@ import Testing
 }
 
 /// Order counts: the same words in another order are another group.
-@Test(.timeLimit(.minutes(1))) func theTypedWordsAreMatchedInOrder() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTypedWordsAreMatchedInOrder() {
   #expect(EnrollmentFingerprint.matches("able about above", ["able", "about", "above"]))
   #expect(!EnrollmentFingerprint.matches("above about able", ["able", "about", "above"]))
 }
 
 /// Only ASCII letters are folded: a character whose Unicode lowercase is an ASCII letter, such as the Kelvin sign,
 /// or a lookalike from another script, does not stand for one.
-@Test(.timeLimit(.minutes(1))) func onlyASCIILettersAreCaseFolded() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyASCIILettersAreCaseFolded() {
   let group = ["kit", "kite", "able"]
   #expect(EnrollmentFingerprint.matches("KIT Kite ABLE", group))
   #expect("\u{212A}it".lowercased() == "kit")

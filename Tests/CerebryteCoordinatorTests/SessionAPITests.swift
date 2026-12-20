@@ -116,7 +116,7 @@ private func signed(_ method: String, _ path: String, _ object: Data) -> Session
 
 /// Until the coordinator holds an identity to answer as, every session operation is unavailable, and says when to
 /// ask again.
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
   let coordinator = try Coordinator()
   let key = coordinator.fleet.key(SessionScene.coordinatorID)
@@ -134,7 +134,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func onceEnrolledTheCoordinatorNamesItselfAsTheResponder() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func onceEnrolledTheCoordinatorNamesItselfAsTheResponder() async throws {
   let scene = try await ServedScene()
   try await scene.application().test(.router) { client in
     let response = try await client.execute(uri: "/sessions/responder", method: .get)
@@ -148,7 +148,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 }
 
 /// A key that is not the one pinned, or a pinned identity the roster no longer lists as current, answers no session.
-@Test(.timeLimit(.minutes(1))) func noSessionIsAnsweredUnderAKeyNotPinnedOrAnIdentityNotCurrent() async throws
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func noSessionIsAnsweredUnderAKeyNotPinnedOrAnIdentityNotCurrent() async throws
 {
   let scene = try await ServedScene()
   let log = CapturedLog()
@@ -169,7 +169,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 }
 
 /// Reads answer inside a session, for its peer: its own jobs only, and only what its grants allow.
-@Test(.timeLimit(.minutes(1))) func readsAnswerInsideASessionForItsPeerOnly() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func readsAnswerInsideASessionForItsPeerOnly() async throws {
   let scene = try await ServedScene()
   let fleet = scene.fleet
   let log = CapturedLog()
@@ -222,7 +222,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 }
 
 /// A signed request inside a session is checked on its own signature, as outside: a session adds nothing to it.
-@Test(.timeLimit(.minutes(1))) func aSignedRequestInsideASessionIsCheckedAsOutsideOne() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSignedRequestInsideASessionIsCheckedAsOutsideOne() async throws {
   let scene = try await ServedScene()
   let fleet = scene.fleet
   try await scene.application().test(.router) { client in
@@ -253,7 +253,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 
 /// Inside a session, the operations that never travel in one are refused, the claim long-poll among them, at once,
 /// without waiting for work; a path the API does not have is not found. The session goes on.
-@Test(.timeLimit(.minutes(1))) func operationsThatNeverTravelInASessionAreRefusedInsideOne() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func operationsThatNeverTravelInASessionAreRefusedInsideOne() async throws {
   let scene = try await ServedScene()
   let fleet = scene.fleet
   try await scene.application().test(.router) { client in
@@ -278,7 +278,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 }
 
 /// A roster that suspends the peer ends its session as it is adopted; the peer then opens none.
-@Test(.timeLimit(.minutes(1))) func suspendingThePeerEndsItsSessionAtAdoption() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func suspendingThePeerEndsItsSessionAtAdoption() async throws {
   let scene = try await ServedScene()
   let log = CapturedLog()
   try await scene.application(log: log).test(.router) { client in
@@ -297,7 +297,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 }
 
 /// A restart ends every session, and the hellos it took stay spent.
-@Test(.timeLimit(.minutes(1))) func aRestartEndsEverySessionAndKeepsItsHellosSpent() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestartEndsEverySessionAndKeepsItsHellosSpent() async throws {
   let scene = try await ServedScene()
   let handshake = try scene.initiator()
   let session = try await scene.application().test(.router) { client in
@@ -321,7 +321,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 }
 
 /// Stopping the coordinator ends each session it holds, pending or open, and logs it.
-@Test(.timeLimit(.minutes(1))) func stoppingTheCoordinatorEndsEverySession() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func stoppingTheCoordinatorEndsEverySession() async throws {
   let scene = try await ServedScene()
   let log = CapturedLog()
   try await scene.application(log: log).test(.router) { client in
@@ -334,7 +334,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
     Set(log.lines("session_closed").compactMap { $0["peer"]?.description }) == [Fleet.laptop, Fleet.agent])
 }
 
-@Test(.timeLimit(.minutes(1))) func framesAndHellosAreRefusedWithTheirReasons() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func framesAndHellosAreRefusedWithTheirReasons() async throws {
   let scene = try await ServedScene()
   var settings = SessionSettings()
   settings.pending = 8
@@ -366,7 +366,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 }
 
 /// Each session setting not at its default is logged as the application is made.
-@Test(.timeLimit(.minutes(1))) func changedSessionSettingsAreLogged() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func changedSessionSettingsAreLogged() throws {
   let coordinator = try Coordinator()
   let log = CapturedLog()
   var settings = SessionSettings()
@@ -382,7 +382,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 
 /// A session setting outside its range is refused as the application is made, naming the setting and its range, so
 /// no store is ever built with one.
-@Test(.timeLimit(.minutes(1)), arguments: SessionSettings.settings)
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: SessionSettings.settings)
 func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSettings.Setting) throws {
   let coordinator = try Coordinator()
   for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
@@ -398,7 +398,7 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
 }
 
 /// A frame of no session held is refused once its header has arrived, without the rest of it being read.
-@Test(.timeLimit(.minutes(1))) func aFrameOfNoSessionHeldIsRefusedFromItsHeader() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFrameOfNoSessionHeldIsRefusedFromItsHeader() async throws {
   let scene = try await ServedScene()
   let elsewhere = try SessionScene()
   let roster = elsewhere.roster
@@ -436,7 +436,7 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
 
 /// Before the coordinator is enrolled, the pin is looked for at most once a second, so asking for sessions costs a
 /// caller who is not enrolled nothing of the store's; once found, it is kept.
-@Test(.timeLimit(.minutes(1))) func thePinIsLookedForAtMostOnceASecondUntilFound() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func thePinIsLookedForAtMostOnceASecondUntilFound() async throws {
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
   _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)
@@ -453,7 +453,7 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
 
 /// A key that cannot sign as the pinned identity is loaded once, not at every request: it stays unusable until the
 /// coordinator restarts.
-@Test(.timeLimit(.minutes(1))) func anUnusableKeyIsLoadedOnce() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anUnusableKeyIsLoadedOnce() async throws {
   let scene = try await ServedScene()
   let loads = Mutex(0)
   let wrong = scene.fleet.key(Fleet.mac)
@@ -472,7 +472,7 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
 }
 
 /// Hellos to a coordinator that cannot answer sessions are logged once per window, not once each.
-@Test(.timeLimit(.minutes(1))) func hellosToACoordinatorNotEnrolledAreLoggedOncePerWindow() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func hellosToACoordinatorNotEnrolledAreLoggedOncePerWindow() async throws {
   let coordinator = try Coordinator()
   let log = CapturedLog()
   let key = coordinator.fleet.key(SessionScene.coordinatorID)
@@ -488,7 +488,7 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
 
 /// A roster carried in a session that changes its own peer's entry is adopted, and ends the session before its answer
 /// is sealed: the answer is the session's refusal, so nothing more travels in a session that has ended.
-@Test(.timeLimit(.minutes(1))) func aRosterThatEndsItsOwnSessionIsAdoptedAndAnsweredClosed() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterThatEndsItsOwnSessionIsAdoptedAndAnsweredClosed() async throws {
   let scene = try await ServedScene()
   let log = CapturedLog()
   try await scene.application(log: log).test(.router) { client in

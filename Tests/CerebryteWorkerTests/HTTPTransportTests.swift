@@ -35,7 +35,7 @@ private func job() throws -> Data {
 }
 
 /// Each request is POSTed as its signed object's exact bytes, to its operation's path.
-@Test(.timeLimit(.minutes(1))) func requestsArePostedAsTheirSignedBytes() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func requestsArePostedAsTheirSignedBytes() async throws {
   let stub = StubCoordinator([
     "/attempts/claim": .init(status: 204),
     "/jobs/\(jobID)/attempts/2/start": .init(status: 200, body: try job()),
@@ -56,7 +56,7 @@ private func job() throws -> Data {
   #expect(requests.map(\.body) == ["claim", "start", "result"].map { Data($0.utf8) })
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatReplyIsReadInFull() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatReplyIsReadInFull() async throws {
   let cancel = Data("cancel".utf8)
   let roster = Data("roster".utf8)
   let checkpoint = Data("checkpoint".utf8)
@@ -94,7 +94,7 @@ private func job() throws -> Data {
   #expect(stub.requests.map(\.path) == ["/nodes/heartbeat"])
 }
 
-@Test(.timeLimit(.minutes(1))) func anOfferIsReadAsItsSignedSpec() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOfferIsReadAsItsSignedSpec() async throws {
   let spec = Data("spec".utf8)
   let stub = StubCoordinator([
     "/attempts/claim": .init(
@@ -111,7 +111,7 @@ private func job() throws -> Data {
 
 /// A refusal keeps its status, reason and `Retry-After`; one for a heartbeat refused after its signatures
 /// verified keeps the rosters it carries.
-@Test(.timeLimit(.minutes(1))) func aRefusalIsReadAsAProblem() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusalIsReadAsAProblem() async throws {
   let roster = Data("roster".utf8)
   let stub = StubCoordinator([
     "/attempts/claim": .init(
@@ -141,7 +141,7 @@ private func job() throws -> Data {
 }
 
 /// No answer, or one the API does not define, is no answer at all: the engine sends again after a back-off.
-@Test(.timeLimit(.minutes(1))) func anythingButAnAnswerTheAPIDefinesIsUnreachable() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anythingButAnAnswerTheAPIDefinesIsUnreachable() async throws {
   let stub = StubCoordinator([
     "/nodes/heartbeat": .init(status: 200, body: Data("{".utf8)),
     "/attempts/claim": .init(status: 200, headers: ["Content-Type": "text/plain"], body: Data("offer".utf8)),
@@ -161,7 +161,7 @@ private func job() throws -> Data {
 
 /// The first request failure of an outage is a warning, with its error; the rest are debug until the coordinator
 /// answers anything again.
-@Test(.timeLimit(.minutes(1))) func theFirstFailureOfEachOutageIsAWarning() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theFirstFailureOfEachOutageIsAWarning() async throws {
   let stub = StubCoordinator([
     "/attempts/claim": .init(status: 403, body: try json(["reason": "out_of_scope"]))
   ])
@@ -178,7 +178,7 @@ private func job() throws -> Data {
 }
 
 /// A stop with no reason, a negative roster version or an unknown status is a malformed reply.
-@Test(.timeLimit(.minutes(1)), arguments: ["stop", "paused"])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: ["stop", "paused"])
 func aMalformedHeartbeatReplyIsUnreachable(status: String) async throws {
   let stub = StubCoordinator([
     "/nodes/heartbeat": .init(
@@ -201,7 +201,7 @@ func aMalformedHeartbeatReplyIsUnreachable(status: String) async throws {
 
 /// A redirect is never followed: it could lead off the worker's host. Against a real server: a stub of the URL
 /// loading system that redirects never completes on some macOS releases once the redirect is refused.
-@Test(.timeLimit(.minutes(1))) func aRedirectIsNotFollowed() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRedirectIsNotFollowed() async throws {
   let server = RedirectingServer()
   try await server.serving(from: "/attempts/claim", to: "/elsewhere") { address in
     let transport = HTTPCoordinatorTransport(
@@ -214,7 +214,7 @@ func aMalformedHeartbeatReplyIsUnreachable(status: String) async throws {
 }
 
 /// A reply larger than any the API sends is cut off, not read into memory.
-@Test(.timeLimit(.minutes(1))) func anOversizedReplyIsUnreachable() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOversizedReplyIsUnreachable() async throws {
   let padding = String(repeating: "a", count: URLSessionClientTransport.responseBodyLimit)
   let stub = StubCoordinator([
     "/jobs/\(jobID)/attempts/1/result": .init(
@@ -226,7 +226,7 @@ func aMalformedHeartbeatReplyIsUnreachable(status: String) async throws {
 }
 
 /// The session keeps nothing between requests and goes through no proxy.
-@Test(.timeLimit(.minutes(1))) func theSessionKeepsNothingAndUsesNoProxy() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSessionKeepsNothingAndUsesNoProxy() {
   let configuration = URLSessionClientTransport.hardened(.default, claimWaitMaximumSeconds: 25)
   #expect(configuration.connectionProxyDictionary?.isEmpty == true)
   #expect(configuration.httpCookieStorage == nil)
@@ -237,7 +237,7 @@ func aMalformedHeartbeatReplyIsUnreachable(status: String) async throws {
 
 /// A request waits 35 s beyond the longest claim wait configured, so a long poll is never cut short.
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: WorkerLimits.claimWaitMaximumRange.lowerBound...WorkerLimits.claimWaitMaximumRange.upperBound)
 func theRequestTimeoutOutlastsTheLongestClaimWait(maximum: Int64) {
   let configuration = URLSessionClientTransport.hardened(.default, claimWaitMaximumSeconds: maximum)
@@ -247,7 +247,7 @@ func theRequestTimeoutOutlastsTheLongestClaimWait(maximum: Int64) {
 
 /// A prekey is PUT as its signed bytes; the answer names the prekey the coordinator holds, and a heartbeat reply's
 /// `prekey_id` is read too.
-@Test(.timeLimit(.minutes(1))) func aPrekeyIsPublishedAndTheHeldOneRead() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyIsPublishedAndTheHeldOneRead() async throws {
   let held = "6f1d3c1e-9a4b-4c55-8e2a-3b7d9f0a1c24"
   let stub = StubCoordinator([
     "/prekeys": .init(
@@ -273,7 +273,7 @@ func theRequestTimeoutOutlastsTheLongestClaimWait(maximum: Int64) {
 }
 
 /// A prekey id that is not one is an answer the API does not define.
-@Test(.timeLimit(.minutes(1))) func aMalformedPrekeyIDIsUnreachable() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aMalformedPrekeyIDIsUnreachable() async throws {
   let stub = StubCoordinator([
     "/prekeys": .init(status: 200, body: try json(["node_id": "mac-1", "prekey_id": "x", "expires_at": 1]))
   ])

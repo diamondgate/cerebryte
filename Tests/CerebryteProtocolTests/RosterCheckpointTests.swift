@@ -44,7 +44,7 @@ private struct Checkpoints {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aCheckpointByAVaultNodeNamingTheCurrentRosterIsAccepted() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCheckpointByAVaultNodeNamingTheCurrentRosterIsAccepted() throws {
   let checkpoints = try Checkpoints()
   let encoded = try checkpoints.signed(issuedAt: Fixture.now - 30)
   let checkpoint = try checkpoints.verify(encoded)
@@ -56,7 +56,7 @@ private struct Checkpoints {
   #expect(throws: RosterCheckpointRejection.object(.replayed)) { try checkpoints.verify(encoded) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aCheckpointIsSignedByAVaultNodesIdentityKeyAlone() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCheckpointIsSignedByAVaultNodesIdentityKeyAlone() throws {
   let checkpoints = try Checkpoints()
   let fleet = checkpoints.fleet
   for signers: [ObjectSigner] in [
@@ -83,7 +83,7 @@ private struct Checkpoints {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aDevelopmentCheckpointIsTheDevelopmentKeyAloneUnderDevelopmentTrust()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDevelopmentCheckpointIsTheDevelopmentKeyAloneUnderDevelopmentTrust()
   throws
 {
   let fleet = try RosterFixture()
@@ -116,7 +116,7 @@ private struct Checkpoints {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aCheckpointMustNameTheCurrentRoster() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCheckpointMustNameTheCurrentRoster() throws {
   let checkpoints = try Checkpoints()
   #expect(throws: RosterCheckpointRejection.rosterNotCurrent) {
     try checkpoints.verify(try checkpoints.signed(naming: checkpoints.first))
@@ -134,7 +134,7 @@ private struct Checkpoints {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aCheckpointLivesAtMostFifteenMinutes() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCheckpointLivesAtMostFifteenMinutes() throws {
   let checkpoints = try Checkpoints()
   _ = try checkpoints.verify(try checkpoints.signed(lifetime: 900))
   #expect(throws: RosterCheckpointRejection.object(.lifetimeTooLong)) {
@@ -145,7 +145,7 @@ private struct Checkpoints {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aCheckpointBodyIsStrict() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCheckpointBodyIsStrict() throws {
   let checkpoints = try Checkpoints()
   let hash = checkpoints.current.contentHash.base64EncodedString()
   #expect(throws: RosterCheckpointRejection.body(.unknownField)) {
@@ -160,7 +160,7 @@ private struct Checkpoints {
 
 // MARK: - Check, commit and reverify
 
-@Test(.timeLimit(.minutes(1))) func aCheckedCheckpointIsCommittedOnlyByItsVerifier() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCheckedCheckpointIsCommittedOnlyByItsVerifier() throws {
   let checkpoints = try Checkpoints()
   let checked = try checkpoints.verifier.check(
     try checkpoints.signed(), current: checkpoints.current, highestEpochSeen: 1)
@@ -170,7 +170,7 @@ private struct Checkpoints {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aStoredCheckpointReverifiesLongAfterItExpired() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStoredCheckpointReverifiesLongAfterItExpired() throws {
   let checkpoints = try Checkpoints()
   let verifier = checkpoints.verifier
   let encoded = try checkpoints.signed()
@@ -187,7 +187,7 @@ private struct Checkpoints {
 
 // MARK: - Which checkpoint a node keeps
 
-@Test(.timeLimit(.minutes(1))) func aNodeKeepsTheNewestCheckpoint() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeKeepsTheNewestCheckpoint() throws {
   let checkpoints = try Checkpoints()
   let older = try checkpoints.verify(try checkpoints.signed(issuedAt: Fixture.now - 60))
   let newer = try checkpoints.verify(try checkpoints.signed())
@@ -199,7 +199,7 @@ private struct Checkpoints {
 
 // MARK: - Staleness
 
-@Test(.timeLimit(.minutes(1))) func stalenessIsMeasuredFromTheCheckpointWithInclusiveBounds() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func stalenessIsMeasuredFromTheCheckpointWithInclusiveBounds() throws {
   let checkpoints = try Checkpoints()
   let checkpoint = try checkpoints.verify(try checkpoints.signed())
   let staleness = RosterStaleness(roster: checkpoints.current, checkpoint: checkpoint)
@@ -214,7 +214,7 @@ private struct Checkpoints {
   #expect(staleness.age(at: Fixture.now - 60) == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRosterIsStaleWithoutACheckpointNamingIt() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterIsStaleWithoutACheckpointNamingIt() throws {
   let checkpoints = try Checkpoints()
   let checkpoint = try checkpoints.verify(try checkpoints.signed())
   // Another roster at the checkpoint's version: a fork, which the checkpoint does not vouch for.

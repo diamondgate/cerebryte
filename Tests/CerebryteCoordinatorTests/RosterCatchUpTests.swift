@@ -102,7 +102,7 @@ private struct Carried: Decodable {
   let roster_checkpoint: Data?
 }
 
-@Test(.timeLimit(.minutes(1))) func anOfflineNodeCatchesUpThroughHeartbeatReplies() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOfflineNodeCatchesUpThroughHeartbeatReplies() async throws {
   let scene = try Scene()
   let fleet = scene.fleet
 

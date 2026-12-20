@@ -5,21 +5,21 @@ import Testing
 
 // MARK: - RFC 10073 vectors
 
-@Test(.timeLimit(.minutes(1))) func rfcVectorWithEmptyContextVerifies() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rfcVectorWithEmptyContextVerifies() throws {
   let vector = try RFC10073Vector.load()
   let key = try CompositePublicKey(rawRepresentation: vector.publicKey)
   try key.verify(vector.signature, for: vector.message, context: Data())
 }
 
 // The published sWithContext carries a high-S ECDSA half; RFC 10073 accepts it, so we do too.
-@Test(.timeLimit(.minutes(1))) func rfcVectorWithContextVerifiesDespiteHighS() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rfcVectorWithContextVerifiesDespiteHighS() throws {
   let vector = try RFC10073Vector.load()
   let key = try CompositePublicKey(rawRepresentation: vector.publicKey)
   #expect(try isHighS(ecdsaHalf(of: vector.signatureWithContext)))
   try key.verify(vector.signatureWithContext, for: vector.message, context: vector.context)
 }
 
-@Test(.timeLimit(.minutes(1))) func rfcVectorsFailUnderTheOtherContext() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rfcVectorsFailUnderTheOtherContext() throws {
   let vector = try RFC10073Vector.load()
   let key = try CompositePublicKey(rawRepresentation: vector.publicKey)
   #expect(throws: CompositeSignatureError.invalidSignature) {
@@ -30,7 +30,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func rfcPublicKeyRoundTripsByteForByte() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rfcPublicKeyRoundTripsByteForByte() throws {
   let vector = try RFC10073Vector.load()
   #expect(try CompositePublicKey(rawRepresentation: vector.publicKey).rawRepresentation == vector.publicKey)
 }
@@ -46,7 +46,7 @@ private let appendixDPreHash = [
 ].joined()
 
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [
     ("", [appendixDPrefixAndLabel, "00", appendixDPreHash].joined()),
     ("0813061205162623", [appendixDPrefixAndLabel, "080813061205162623", appendixDPreHash].joined()),
@@ -59,13 +59,13 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
 
 // MARK: - Sign and verify
 
-@Test(.timeLimit(.minutes(1))) func signedMessageVerifies() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func signedMessageVerifies() throws {
   let key = try SoftwareCompositeSigningKey()
   let signature = try key.signature(for: message, context: context)
   try key.publicKey.verify(signature, for: message, context: context)
 }
 
-@Test(.timeLimit(.minutes(1))) func signatureFailsUnderADifferentContext() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func signatureFailsUnderADifferentContext() throws {
   let key = try SoftwareCompositeSigningKey()
   let signature = try key.signature(for: message, context: context)
   #expect(throws: CompositeSignatureError.invalidSignature) {
@@ -73,7 +73,7 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func signatureFailsForATamperedMessage() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func signatureFailsForATamperedMessage() throws {
   let key = try SoftwareCompositeSigningKey()
   let signature = try key.signature(for: message, context: context)
   var tampered = message
@@ -83,7 +83,7 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func signatureFailsWhenOnlyTheMLDSAHalfIsTampered() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func signatureFailsWhenOnlyTheMLDSAHalfIsTampered() throws {
   let key = try SoftwareCompositeSigningKey()
   var signature = try key.signature(for: message, context: context)
   signature[signature.startIndex] ^= 0x01
@@ -93,7 +93,7 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
 }
 
 // Flipping the last byte changes s without touching the DER structure.
-@Test(.timeLimit(.minutes(1))) func signatureFailsWhenOnlyTheECDSAHalfIsTampered() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func signatureFailsWhenOnlyTheECDSAHalfIsTampered() throws {
   let key = try SoftwareCompositeSigningKey()
   var signature = try key.signature(for: message, context: context)
   signature[signature.index(before: signature.endIndex)] ^= 0x01
@@ -102,20 +102,20 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func signatureFailsUnderAnotherKey() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func signatureFailsUnderAnotherKey() throws {
   let signature = try SoftwareCompositeSigningKey().signature(for: message, context: context)
   #expect(throws: CompositeSignatureError.invalidSignature) {
     try SoftwareCompositeSigningKey().publicKey.verify(signature, for: message, context: context)
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func contextOf255BytesIsAccepted() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func contextOf255BytesIsAccepted() throws {
   let key = try SoftwareCompositeSigningKey()
   let longest = Data(repeating: 0x61, count: 255)
   try key.publicKey.verify(try key.signature(for: message, context: longest), for: message, context: longest)
 }
 
-@Test(.timeLimit(.minutes(1))) func contextOver255BytesIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func contextOver255BytesIsRefused() throws {
   let key = try SoftwareCompositeSigningKey()
   let tooLong = Data(repeating: 0x61, count: 256)
   let signature = try key.signature(for: message, context: context)
@@ -129,7 +129,7 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
 
 // MARK: - Malleability: signature bytes are not unique, so they must never be used as identifiers
 
-@Test(.timeLimit(.minutes(1))) func highSMirrorOfAValidSignatureAlsoVerifies() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func highSMirrorOfAValidSignatureAlsoVerifies() throws {
   let key = try SoftwareCompositeSigningKey()
   let signature = try key.signature(for: message, context: context)
   let ecdsa = ecdsaHalf(of: signature)
@@ -140,7 +140,7 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
 }
 
 // RFC 10073 §9.2.2: halves of two signatures over the same message recombine into a third.
-@Test(.timeLimit(.minutes(1))) func halvesOfTwoSignaturesOverTheSameMessageRecombine() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func halvesOfTwoSignaturesOverTheSameMessageRecombine() throws {
   let key = try SoftwareCompositeSigningKey()
   let first = try key.signature(for: message, context: context)
   let second = try key.signature(for: message, context: context)
@@ -151,7 +151,7 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
 
 // MARK: - Malformed signatures
 
-@Test(.timeLimit(.minutes(1))) func truncatedOrOversizedSignaturesAreMalformed() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func truncatedOrOversizedSignaturesAreMalformed() throws {
   let key = try SoftwareCompositeSigningKey()
   let signature = try key.signature(for: message, context: context)
   let malformed = [
@@ -168,7 +168,7 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func nonCanonicalECDSAEncodingsAreMalformed() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func nonCanonicalECDSAEncodingsAreMalformed() throws {
   let key = try SoftwareCompositeSigningKey()
   let signature = try key.signature(for: message, context: context)
   let canonical = ecdsaHalf(of: signature)
@@ -192,7 +192,7 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
 }
 
 // Canonical DER of a scalar outside [1, n − 1] parses; the ECDSA check must still refuse it.
-@Test(.timeLimit(.minutes(1))) func outOfRangeECDSAScalarsAreRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func outOfRangeECDSAScalarsAreRefused() throws {
   let key = try SoftwareCompositeSigningKey()
   let signature = try key.signature(for: message, context: context)
   let raw = try P256.Signing.ECDSASignature(derRepresentation: ecdsaHalf(of: signature)).rawRepresentation
@@ -212,7 +212,7 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
 
 // MARK: - Public keys
 
-@Test(.timeLimit(.minutes(1))) func publicKeySerializationRoundTrips() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func publicKeySerializationRoundTrips() throws {
   let key = try SoftwareCompositeSigningKey()
   let raw = key.publicKey.rawRepresentation
   #expect(raw.count == 2017)
@@ -221,7 +221,7 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
   try parsed.verify(try key.signature(for: message, context: context), for: message, context: context)
 }
 
-@Test(.timeLimit(.minutes(1))) func malformedPublicKeysAreRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func malformedPublicKeysAreRefused() throws {
   let raw = try SoftwareCompositeSigningKey().publicKey.rawRepresentation
   let mldsa = Data(raw.prefix(1952))
   var offCurve = raw
@@ -245,7 +245,7 @@ func messageRepresentativeMatchesRFCAppendixD(contextHex: String, expectedHex: S
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func privateKeyIsRedactedWhenPrintedOrReflected() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func privateKeyIsRedactedWhenPrintedOrReflected() throws {
   let key = try SoftwareCompositeSigningKey()
   #expect(String(describing: key) == "SoftwareCompositeSigningKey(redacted)")
   #expect(String(reflecting: key) == "SoftwareCompositeSigningKey(redacted)")

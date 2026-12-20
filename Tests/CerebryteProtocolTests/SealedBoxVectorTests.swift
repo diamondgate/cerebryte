@@ -7,11 +7,11 @@ import Testing
 // by opening them with the prekey seeds in the file, never by sealing again. Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 
-@Test(.timeLimit(.minutes(1))) func sealedBoxVectorsOpenAsSpecified() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func sealedBoxVectorsOpenAsSpecified() throws {
   #expect(try SealedBoxVectorFile.load().mismatches() == [])
 }
 
-@Test(.timeLimit(.minutes(1))) func sealedBoxVectorsCoverEveryRejection() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func sealedBoxVectorsCoverEveryRejection() throws {
   let file = try SealedBoxVectorFile.load()
   let expected = Set(file.cases.flatMap { $0.steps.map(\.expect) })
   for reason in SealedBoxRejection.allCases {
@@ -22,13 +22,13 @@ import Testing
 }
 
 /// The binding's bytes are deterministic, so they are compared byte for byte.
-@Test(.timeLimit(.minutes(1))) func sealedBoxVectorBindingEncodingMatches() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func sealedBoxVectorBindingEncodingMatches() throws {
   let opener = try SealedBoxVectorFile.load().opener
   #expect(try opener.binding.binding().encoded?.hex == opener.bindingEncoding)
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
+  .timeLimit(.minutes(1)), .diagRecorded, .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writeSealedBoxVectors() throws {
   try writeVectors(try SealedBoxVectorGenerator().file(), to: SealedBoxVectorFile.url)

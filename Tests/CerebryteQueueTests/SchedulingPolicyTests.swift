@@ -23,7 +23,7 @@ private func effective(
 }
 
 /// The names of the settings table are the wire keys of the tuning body and of the roster's bounds.
-@Test(.timeLimit(.minutes(1))) func theSettingsTableNamesEveryTunableByItsWireKey() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSettingsTableNamesEveryTunableByItsWireKey() throws {
   let settings =
     try JSONSerialization.jsonObject(
       with: try JSONEncoder().encode(QueuePolicy().settings)) as? [String: Any]
@@ -37,7 +37,7 @@ private func effective(
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func withNoBoundsEverySettingIsItsDefaultWhateverTheTuning() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func withNoBoundsEverySettingIsItsDefaultWhateverTheTuning() {
   var tuning = SchedulingSettings()
   tuning.offerTimeoutSeconds = 90
   tuning.retryBackoffSeconds = [10]
@@ -47,7 +47,7 @@ private func effective(
   #expect(effective(SchedulingBounds(queuedLimit: wide), tuning).policy == QueuePolicy())
 }
 
-@Test(.timeLimit(.minutes(1))) func aTunedValueWithinItsBoundsIsUsedAndAnAbsentOneTakesItsDefault() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTunedValueWithinItsBoundsIsUsedAndAnAbsentOneTakesItsDefault() {
   var tuning = SchedulingSettings()
   tuning.offerTimeoutSeconds = 90
   let bounds = SchedulingBounds(
@@ -58,7 +58,7 @@ private func effective(
   #expect(result.livenessFallback == nil)
 }
 
-@Test(.timeLimit(.minutes(1))) func valuesOutsideTheBoundsAreClampedIntoThemFromBothSides() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func valuesOutsideTheBoundsAreClampedIntoThemFromBothSides() {
   let bounds = SchedulingBounds(
     offerTimeoutSeconds: TuningBound(min: 30, max: 45), queuedLimit: TuningBound(min: 40, max: 50))
   var tuning = SchedulingSettings()
@@ -69,12 +69,12 @@ private func effective(
   #expect(result.policy.queuedLimit == 40)
 }
 
-@Test(.timeLimit(.minutes(1))) func retryStepsAreRaisedIntoTheSafetyRangeAfterTheBounds() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func retryStepsAreRaisedIntoTheSafetyRangeAfterTheBounds() {
   let bounds = SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 0, max: 0, maxSteps: 2))
   #expect(effective(bounds, nil).policy.retryBackoff == [1, 1])
 }
 
-@Test(.timeLimit(.minutes(1))) func theSafetyRangeAppliesAfterTheBounds() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSafetyRangeAppliesAfterTheBounds() {
   let bounds = SchedulingBounds(
     offerTimeoutSeconds: TuningBound(min: 1, max: 5),
     runtimeGraceSeconds: TuningBound(min: 100_000, max: 200_000))
@@ -83,7 +83,7 @@ private func effective(
   #expect(result.policy.runtimeGrace == 86_400)
 }
 
-@Test(.timeLimit(.minutes(1))) func retryStepsAreClampedThenTruncatedToTheBoundsSteps() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func retryStepsAreClampedThenTruncatedToTheBoundsSteps() {
   var tuning = SchedulingSettings()
   tuning.retryBackoffSeconds = [30, 120, 7_200]
   let bounds = SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 60, max: 3_600, maxSteps: 2))
@@ -93,7 +93,7 @@ private func effective(
   #expect(effective(none, nil).policy.retryBackoff == [])
 }
 
-@Test(.timeLimit(.minutes(1))) func aBrokenLivenessPairWithBothBoundedRaisesLostJustAboveSuspect() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBrokenLivenessPairWithBothBoundedRaisesLostJustAboveSuspect() {
   let pair = SchedulingBounds(
     nodeSuspectAfterSeconds: TuningBound(min: 30, max: 300),
     nodeLostAfterSeconds: TuningBound(min: 120, max: 900))
@@ -105,7 +105,7 @@ private func effective(
   #expect(result.policy.nodeLostAfter == 201)
 }
 
-@Test(.timeLimit(.minutes(1))) func aBrokenLivenessPairLowersSuspectWhenLostCannotRiseAboveIt() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBrokenLivenessPairLowersSuspectWhenLostCannotRiseAboveIt() {
   let pair = SchedulingBounds(
     nodeSuspectAfterSeconds: TuningBound(min: 30, max: 100),
     nodeLostAfterSeconds: TuningBound(min: 50, max: 60))
@@ -130,7 +130,7 @@ private func effective(
   #expect(raised.policy.nodeLostAfter == 60)
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func aBrokenLivenessPairWithOneBoundedFallsBackToTheBoundedDefaultsThenTheEngines() {
   var tuning = SchedulingSettings()
   tuning.nodeSuspectAfterSeconds = 200
@@ -148,7 +148,7 @@ func aBrokenLivenessPairWithOneBoundedFallsBackToTheBoundedDefaultsThenTheEngine
 
 /// Roster load refuses bounds with no valid pair, so this is for the pure function alone: it still never
 /// returns a pair with lost not after suspect, or one outside the bounds.
-@Test(.timeLimit(.minutes(1))) func boundsWithNoValidPairFallBackToTheEngineDefaults() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func boundsWithNoValidPairFallBackToTheEngineDefaults() {
   let none = SchedulingBounds(
     nodeSuspectAfterSeconds: TuningBound(min: 300, max: 600),
     nodeLostAfterSeconds: TuningBound(min: 120, max: 300))
@@ -158,7 +158,7 @@ func aBrokenLivenessPairWithOneBoundedFallsBackToTheBoundedDefaultsThenTheEngine
   #expect(result.policy.nodeLostAfter == 180)
 }
 
-@Test(.timeLimit(.minutes(1))) func theDefaultsAreTheQueuesBasePolicy() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDefaultsAreTheQueuesBasePolicy() throws {
   var base = QueuePolicy.Tuning()
   base.offerTimeout = 120
   let defaults = try QueuePolicy(base)
@@ -178,7 +178,7 @@ private func check(
 }
 
 /// Each setting at min − 1, min, max and max + 1 of a bound inside its safety range.
-@Test(.timeLimit(.minutes(1)), arguments: QueuePolicy.settings.map(\.wireName))
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: QueuePolicy.settings.map(\.wireName))
 func everySettingIsRefusedJustOutsideItsBoundsAndTakenAtThem(name: String) throws {
   let setting = try #require(QueuePolicy.settings.first { $0.wireName == name })
   let bound = TuningBound(min: setting.safetyRange.lowerBound + 1, max: setting.safetyRange.lowerBound + 3)
@@ -198,7 +198,7 @@ func everySettingIsRefusedJustOutsideItsBoundsAndTakenAtThem(name: String) throw
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aValueInsideTheBoundsButOutsideTheSafetyRangeIsRefused() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aValueInsideTheBoundsButOutsideTheSafetyRangeIsRefused() {
   #expect(throws: QueueRejection.tuningOutOfBounds("offer_timeout_seconds")) {
     try check { $0.offerTimeoutSeconds = 5 }
   }
@@ -215,7 +215,7 @@ func everySettingIsRefusedJustOutsideItsBoundsAndTakenAtThem(name: String) throw
 
 /// Settings are checked in the order of the settings table, with retry back-off last: the first refused is
 /// the one reported.
-@Test(.timeLimit(.minutes(1))) func tunedValuesAreCheckedInAFixedOrderRetryBackOffLast() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func tunedValuesAreCheckedInAFixedOrderRetryBackOffLast() {
   var names = QueuePolicy.settings.map(\.wireName) + [QueuePolicy.retryBackoffWireName]
   #expect(
     names == [
@@ -242,7 +242,7 @@ func everySettingIsRefusedJustOutsideItsBoundsAndTakenAtThem(name: String) throw
   #expect(throws: Never.self) { try tuning.check(against: everyBound, defaults: QueuePolicy()) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aSettingWithoutBoundsIsNotTunable() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSettingWithoutBoundsIsNotTunable() {
   #expect(throws: QueueRejection.settingNotTunable("queued_limit")) {
     try check({ $0.queuedLimit = 20 }, against: SchedulingBounds(offerTimeoutSeconds: wide))
   }
@@ -253,7 +253,7 @@ func everySettingIsRefusedJustOutsideItsBoundsAndTakenAtThem(name: String) throw
   #expect(throws: Never.self) { try check({ _ in }, against: nil) }
 }
 
-@Test(.timeLimit(.minutes(1))) func retryStepsAreRefusedBeyondTheBoundsSteps() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func retryStepsAreRefusedBeyondTheBoundsSteps() {
   let bounds = SchedulingBounds(retryBackoffSeconds: BackoffBound(min: 10, max: 600, maxSteps: 2))
   #expect(throws: Never.self) { try check({ $0.retryBackoffSeconds = [10, 600] }, against: bounds) }
   #expect(throws: Never.self) { try check({ $0.retryBackoffSeconds = [] }, against: bounds) }
@@ -265,7 +265,7 @@ func everySettingIsRefusedJustOutsideItsBoundsAndTakenAtThem(name: String) throw
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aTuningThatLeavesLostNotAfterSuspectIsRefused() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTuningThatLeavesLostNotAfterSuspectIsRefused() {
   let reason = QueueRejection.invalidTuning(
     "node_lost_after_seconds must be greater than node_suspect_after_seconds")
   // Lost is absent, so it takes its default of 180.

@@ -10,7 +10,7 @@ import Testing
 
 // The client's database: its schema, its migrations as shipped, and the identity enrollment pins in it.
 
-@Test(.timeLimit(.minutes(1))) func theClientSchemaIsAsShipped() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientSchemaIsAsShipped() throws {
   let database = try inMemoryClientDatabase()
   let schema = try database.withConnection { connection throws in
     try connection.rows(
@@ -28,7 +28,7 @@ import Testing
 }
 
 /// A shipped migration is never edited; the checksum recorded in every client database must stay this.
-@Test(.timeLimit(.minutes(1))) func theClientMigrationIsAsShipped() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientMigrationIsAsShipped() throws {
   let database = try inMemoryClientDatabase()
   let checksums = try database.withConnection { connection throws in
     try connection.rows(
@@ -46,7 +46,7 @@ import Testing
 private let pinnedClientChecksum = "c04528a09fe1e9dec2ca7a4a2acaf6cc6f5fc6196b7bdaa5f131f85d30b0bcc6"
 private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef096934da063dc49af2b0dca4cc37182"
 
-@Test(.timeLimit(.minutes(1))) func theClientDatabaseIsStampedOwnerOnlyAndReopeningAppliesNothing() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientDatabaseIsStampedOwnerOnlyAndReopeningAppliesNothing() throws {
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start)
@@ -60,7 +60,7 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
 }
 
 /// A state directory open to others is refused before any database in it is opened.
-@Test(.timeLimit(.minutes(1))) func aClientStateDirectoryOpenToOthersIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClientStateDirectoryOpenToOthersIsRefused() throws {
   let directory = try TemporaryDirectory()
   #expect(chmod(directory.path, 0o750) == 0)
   #expect(throws: StorageError.insecurePermissions(path: directory.path)) {
@@ -69,7 +69,7 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
 }
 
 /// A database of another kind under the client's file name is never opened as the client's.
-@Test(.timeLimit(.minutes(1))) func aDatabaseOfAnotherKindIsNotOpenedAsTheClients() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDatabaseOfAnotherKindIsNotOpenedAsTheClients() throws {
   let directory = try TemporaryDirectory()
   let impostor = DatabaseKind(
     name: ClientDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
@@ -83,7 +83,7 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
 /// The client migration runs in one transaction with its ledger row: one that fails part-way leaves nothing, and
 /// the next open runs it again from the start. A database that has history is snapshotted before it migrates, which
 /// is how a rollback restores it.
-@Test(.timeLimit(.minutes(1))) func anInterruptedClientMigrationLeavesNothingAndRunsAgain() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInterruptedClientMigrationLeavesNothingAndRunsAgain() throws {
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
     name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
@@ -121,7 +121,7 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
 /// Client migration 2 adds the record of the jobs submitted. An older client refuses the migrated database as
 /// written by a newer engine, and going back is by the snapshot taken before the migration, which holds everything
 /// the older client kept; migrating again from it starts clean.
-@Test(.timeLimit(.minutes(1))) func theSubmittedJobsMigrationIsUndoneByItsSnapshot() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSubmittedJobsMigrationIsUndoneByItsSnapshot() throws {
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
     name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
@@ -154,7 +154,7 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
   #expect(try ledgerRows(in: again) == 5)
 }
 
-@Test(.timeLimit(.minutes(1))) func thePinnedIdentityIsFixed() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func thePinnedIdentityIsFixed() throws {
   let database = try inMemoryClientDatabase()
   let key = try SoftwareCompositeSigningKey()
   try database.withConnection { try ClientIdentity.pin("laptop-2", publicKey: key.publicKey, in: $0, at: 0) }
@@ -183,7 +183,7 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
 }
 
 /// The stored chain is append-only to a replace too: the chain trigger refuses any roster at or below the newest.
-@Test(.timeLimit(.minutes(1))) func theStoredChainCannotBeReplaced() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theStoredChainCannotBeReplaced() throws {
   let scene = try ClientFleet()
   for version: Int64 in [1, 2] {
     #expect(throws: (any Error).self) {
@@ -200,7 +200,7 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
 }
 
 /// Every append-only table refuses a replace on every key, read from the schema and tried on a row seeded in each.
-@Test(.timeLimit(.minutes(1))) func everyAppendOnlyClientTableRefusesAReplace() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyAppendOnlyClientTableRefusesAReplace() throws {
   let database = try inMemoryClientDatabase()
   try database.withConnection { connection throws in
     try ClientIdentity.pin(
@@ -217,7 +217,7 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
 
 /// Roster migration 2 only adds the replace guard: a client database of the release before keeps its identity, its
 /// rosters and the job specs it submitted, after a snapshot.
-@Test(.timeLimit(.minutes(1))) func theReplaceGuardAppliesToAnExistingClientDatabase() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theReplaceGuardAppliesToAnExistingClientDatabase() throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
   let earlier = DatabaseKind(
@@ -265,7 +265,7 @@ private func clientRows(of database: Database) throws -> [String] {
 }
 
 /// The identity loads only once pinned, and only with the key pinned beside the id.
-@Test(.timeLimit(.minutes(1))) func theIdentityLoadsOnlyWithThePinnedKey() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theIdentityLoadsOnlyWithThePinnedKey() throws {
   let directory = try TemporaryDirectory()
   let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start)
   #expect(throws: NodeIdentityError.notEnrolled) {

@@ -12,7 +12,7 @@ import Testing
 
 // MARK: - Accepted
 
-@Test(.timeLimit(.minutes(1))) func aDiagnosticSpecWithinEveryGrantIsAdmitted() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDiagnosticSpecWithinEveryGrantIsAdmitted() throws {
   let fleet = try Fleet()
   let spec = try fleet.spec()
   let job = try fleet.worker(try fleet.tieredRoster()).admit(spec)
@@ -25,7 +25,7 @@ import Testing
   #expect(!job.isRepeat)
 }
 
-@Test(.timeLimit(.minutes(1))) func anAgentAndAClientDeviceMaySubmit() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAgentAndAClientDeviceMaySubmit() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   for submitter in [Fleet.agent, Fleet.phone] {
@@ -33,14 +33,14 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aProductionRosterAdmitsTheSameSpec() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aProductionRosterAdmitsTheSameSpec() throws {
   let fleet = try Fleet(trust: .production)
   #expect(try !fleet.worker(try fleet.tieredRoster()).admit(try fleet.spec()).isRepeat)
 }
 
 // MARK: - The offer
 
-@Test(.timeLimit(.minutes(1))) func anOfferMustNameTheSpecsContentHash() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOfferMustNameTheSpecsContentHash() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   let spec = try fleet.spec()
@@ -58,7 +58,7 @@ import Testing
 }
 
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [
     (5, false, RetrySafety.idempotent, true), (4, false, .idempotent, false), (3, false, .idempotent, false),
     (5, true, .idempotent, true), (5, true, .checkpointed, true), (5, false, .sideEffects, true),
@@ -75,7 +75,7 @@ func aWorkerTakesOnlyALaterAttemptAndNeverRerunsSideEffects(
 
 // MARK: - Repeats (a later attempt of a spec already recorded)
 
-@Test(.timeLimit(.minutes(1))) func aLaterAttemptOfARecordedSpecIsARepeatCheckedInFull() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLaterAttemptOfARecordedSpecIsARepeatCheckedInFull() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   let spec = try fleet.spec()
@@ -95,7 +95,7 @@ func aWorkerTakesOnlyALaterAttemptAndNeverRerunsSideEffects(
 
 /// A spec passes freshness through the whole of second expiry + 120, so until then it is a repeat, never a first
 /// copy recorded again (cerebryte#21).
-@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [false, true])
 func aSpecOfferedAgainInTheLastSecondItCanPassFreshnessIsARepeat(persistentStore: Bool) throws {
   let fleet = try Fleet()
   let replayStore: any ReplayStore =
@@ -109,7 +109,7 @@ func aSpecOfferedAgainInTheLastSecondItCanPassFreshnessIsARepeat(persistentStore
 }
 
 /// A repeat proves what its own signatures prove: a touched spec meets a `device` grant again on its next attempt.
-@Test(.timeLimit(.minutes(1))) func aRepeatKeepsThePresenceOfItsOwnSignatures() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatKeepsThePresenceOfItsOwnSignatures() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(
     try fleet.tieredRoster { Fleet.condition("jobs.submit", of: "operator-submit", to: .device, in: &$0) })
@@ -120,7 +120,7 @@ func aSpecOfferedAgainInTheLastSecondItCanPassFreshnessIsARepeat(persistentStore
   expectRefusal(.submitterNotPermitted(.presenceRequired)) { try worker.admit(try fleet.spec()) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aSpecWithSideEffectsThatRanHereIsNeverRunAgain() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSpecWithSideEffectsThatRanHereIsNeverRunAgain() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   var schedule = diagnosticSchedule
@@ -136,7 +136,7 @@ func aSpecOfferedAgainInTheLastSecondItCanPassFreshnessIsARepeat(persistentStore
 
 /// A recorded spec this worker has no history of is someone else's object under the same signer and unique id, or
 /// a record it lost; either way it is a replay, never a new job.
-@Test(.timeLimit(.minutes(1))) func aRecordedSpecWithoutHistoryIsAReplay() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRecordedSpecWithoutHistoryIsAReplay() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   let uniqueID = SignedObjectHeader.newUniqueID()
@@ -150,7 +150,7 @@ func aSpecOfferedAgainInTheLastSecondItCanPassFreshnessIsARepeat(persistentStore
   expectRefusal(.object(.replayed)) { try worker.admit(sameKey) }
 }
 
-@Test(.timeLimit(.minutes(1))) func mirroredAndRecombinedSignaturesAreRepeatsNeverNewJobs() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func mirroredAndRecombinedSignaturesAreRepeatsNeverNewJobs() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   let spec = try fleet.spec(touched: true)
@@ -166,7 +166,7 @@ func aSpecOfferedAgainInTheLastSecondItCanPassFreshnessIsARepeat(persistentStore
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aCopyCommittedFirstMakesTheOtherAReplay() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCopyCommittedFirstMakesTheOtherAReplay() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   let spec = try fleet.spec()
@@ -178,7 +178,7 @@ func aSpecOfferedAgainInTheLastSecondItCanPassFreshnessIsARepeat(persistentStore
 
 /// A new roster between check and commit means a new verifier. That refuses nothing: the worker checks the offer
 /// or cancel again under the new roster, instead of reporting a refusal that would exclude it from the job.
-@Test(.timeLimit(.minutes(1))) func aRosterSwapBetweenCheckAndCommitIsCheckedAgain() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterSwapBetweenCheckAndCommitIsCheckedAgain() throws {
   let fleet = try Fleet()
   let store = InMemoryReplayStore()
   let before = fleet.worker(try fleet.tieredRoster(), replayStore: store)
@@ -226,7 +226,7 @@ func aSpecOfferedAgainInTheLastSecondItCanPassFreshnessIsARepeat(persistentStore
 }
 
 /// A repeat is committed only while it and its signer are still within their expiry, as a first copy is.
-@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [false, true])
 func aRepeatIsCommittedOnlyBeforeItOrItsSignerExpires(signerExpires: Bool) throws {
   let fleet = try Fleet()
   let worker = fleet.worker(
@@ -246,7 +246,7 @@ func aRepeatIsCommittedOnlyBeforeItOrItsSignerExpires(signerExpires: Bool) throw
   expectRefusal(.object(signerExpires ? .signerExpired : .expired)) { try worker.commit(repeated) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anotherWorkerCannotCommitWhatThisOneChecked() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anotherWorkerCannotCommitWhatThisOneChecked() throws {
   let fleet = try Fleet()
   let roster = try fleet.tieredRoster()
   let job = try fleet.worker(roster).admit(try fleet.spec())
@@ -255,7 +255,7 @@ func aRepeatIsCommittedOnlyBeforeItOrItsSignerExpires(signerExpires: Bool) throw
 
 // MARK: - The signed object
 
-@Test(.timeLimit(.minutes(1))) func theSignedObjectMustPassEveryCheckAgainstTheWorkersRoster() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSignedObjectMustPassEveryCheckAgainstTheWorkersRoster() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   expectRefusal(.object(.wrongFleet)) { try worker.admit(try fleet.spec(fleetID: Fleet.otherFleetID)) }
@@ -277,7 +277,7 @@ func aRepeatIsCommittedOnlyBeforeItOrItsSignerExpires(signerExpires: Bool) throw
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aSpecFromAnOlderEpochIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSpecFromAnOlderEpochIsRefused() throws {
   let fleet = try Fleet()
   expectRefusal(.object(.staleEpoch)) {
     try fleet.worker(try fleet.tieredRoster(), highestEpochSeen: 2).admit(try fleet.spec())
@@ -285,7 +285,7 @@ func aRepeatIsCommittedOnlyBeforeItOrItsSignerExpires(signerExpires: Bool) throw
 }
 
 /// The worker logs every acceptance under a development roster (docs/spec/signed-object.md), repeats included.
-@Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.development, .production])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [Fleet.Trust.development, .production])
 func everyAcceptanceUnderADevelopmentRosterIsMarked(trust: Fleet.Trust) throws {
   let fleet = try Fleet(trust: trust)
   let worker = fleet.worker(try fleet.tieredRoster())
@@ -307,7 +307,7 @@ func everyAcceptanceUnderADevelopmentRosterIsMarked(trust: Fleet.Trust) throws {
   #expect(again.acceptedUnderDevelopmentKey == (trust == .development))
 }
 
-@Test(.timeLimit(.minutes(1))) func theDevelopmentKeyIsRefusedUnderAProductionRoster() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDevelopmentKeyIsRefusedUnderAProductionRoster() throws {
   let fleet = try Fleet(trust: .production)
   let body = try fleet.encode(
     JobSpecBody(schedule: diagnosticSchedule, payload: try fleet.encode(JobPayload(task: diagnosticTask))))
@@ -316,7 +316,7 @@ func everyAcceptanceUnderADevelopmentRosterIsMarked(trust: Fleet.Trust) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [IdentityStatus.suspended, .revoked])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [IdentityStatus.suspended, .revoked])
 func aSubmitterNoLongerActiveIsRefused(status: IdentityStatus) throws {
   let fleet = try Fleet()
   let roster = try fleet.tieredRoster { document in
@@ -327,7 +327,7 @@ func aSubmitterNoLongerActiveIsRefused(status: IdentityStatus) throws {
   expectRefusal(.object(.signerNotActive)) { try fleet.worker(roster).admit(try fleet.spec()) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aPresenceSignatureByAnotherIdentityIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPresenceSignatureByAnotherIdentityIsRefused() throws {
   let fleet = try Fleet()
   let now = fleet.clock.unixSeconds
   let header = SignedObjectHeader(
@@ -352,7 +352,7 @@ func aSubmitterNoLongerActiveIsRefused(status: IdentityStatus) throws {
 
 /// The worker waits for the newer roster, or for its store, instead of refusing: a refusal would exclude it from
 /// the job for good.
-@Test(.timeLimit(.minutes(1))) func aNewerRosterOrABrokenReplayStoreRefusesNothing() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNewerRosterOrABrokenReplayStoreRefusesNothing() throws {
   let fleet = try Fleet()
   let roster = try fleet.tieredRoster()
   do {
@@ -377,7 +377,7 @@ func aSubmitterNoLongerActiveIsRefused(status: IdentityStatus) throws {
 
 // MARK: - Who signed it
 
-@Test(.timeLimit(.minutes(1)), arguments: [Fleet.mac, Fleet.console])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [Fleet.mac, Fleet.console])
 func onlySubmitterKindsMaySignASpec(signer: String) throws {
   let fleet = try Fleet()
   expectRefusal(.wrongIdentityKind) {
@@ -387,7 +387,7 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
 
 // MARK: - The body
 
-@Test(.timeLimit(.minutes(1))) func theBodyIsHeldToTheCoordinatorsRules() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theBodyIsHeldToTheCoordinatorsRules() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   expectRefusal(.body(.malformedBody)) {
@@ -415,7 +415,7 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
 
 // MARK: - The node's own grant
 
-@Test(.timeLimit(.minutes(1))) func aJobOutsideTheNodesOwnGrantIsRefusedBeforeTheSubmittersIsChecked() throws
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobOutsideTheNodesOwnGrantIsRefusedBeforeTheSubmittersIsChecked() throws
 {
   let fleet = try Fleet()
   let roster = try fleet.tieredRoster { document in
@@ -435,14 +435,14 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
 }
 
 /// The reason is the evaluator's either way; the detail tells an operator whose grant refused.
-@Test(.timeLimit(.minutes(1))) func aGrantRefusalNamesThePermissionThatRefused() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aGrantRefusalNamesThePermissionThatRefused() {
   #expect(WorkerRefusal.nodeNotPermitted(.outOfScope).reason == "out_of_scope")
   #expect(WorkerRefusal.nodeNotPermitted(.outOfScope).detail == "node.jobs.run")
   #expect(WorkerRefusal.submitterNotPermitted(.outOfScope).reason == "out_of_scope")
   #expect(WorkerRefusal.submitterNotPermitted(.outOfScope).detail == "jobs.submit")
 }
 
-@Test(.timeLimit(.minutes(1))) func everyRequestedLabelMustBeOneOfTheNodesRosterLabels() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyRequestedLabelMustBeOneOfTheNodesRosterLabels() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   var schedule = diagnosticSchedule
@@ -455,7 +455,7 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
 
 // MARK: - The submitter's grant
 
-@Test(.timeLimit(.minutes(1))) func tierCeremoniesAreEnforcedOnTheSubmitter() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func tierCeremoniesAreEnforcedOnTheSubmitter() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   func spec(_ tiers: [String], touched: Bool = true) throws -> Data {
@@ -472,7 +472,7 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
   expectRefusal(.leasesUnavailable) { try worker.admit(try spec(["routine"], touched: false)) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aTouchFromASoftwareHeldPresenceKeyProvesNothing() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTouchFromASoftwareHeldPresenceKeyProvesNothing() throws {
   let fleet = try Fleet()
   let roster = try fleet.tieredRoster { document in
     for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
@@ -489,7 +489,7 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
 /// coordinator queued it. The coordinator checks only the signer's kind for submissions; the worker evaluates
 /// `jobs.submit` on the exact bytes it is offered. The same spec under an unrestricted grant reaches the worker's
 /// later checks, so each refusal is for the scope alone.
-@Test(.timeLimit(.minutes(1))) func aSpecOutsideTheSubmittersScopesIsRefusedEvenThoughTheCoordinatorQueuedIt()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSpecOutsideTheSubmittersScopesIsRefusedEvenThoughTheCoordinatorQueuedIt()
   async throws
 {
   let fleet = try Fleet()
@@ -537,7 +537,7 @@ func onlySubmitterKindsMaySignASpec(signer: String) throws {
 
 // MARK: - What this engine runs
 
-@Test(.timeLimit(.minutes(1))) func onlyBuiltInTasksRunAndOnlyAsTheirOwnClass() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyBuiltInTasksRunAndOnlyAsTheirOwnClass() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   var build = diagnosticSchedule

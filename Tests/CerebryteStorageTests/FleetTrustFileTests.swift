@@ -30,7 +30,7 @@ private func production(_ fleet: Fleet, mode: String = "production") throws -> S
     """
 }
 
-@Test(.timeLimit(.minutes(1))) func aDevelopmentTrustFileGivesTheFleetAndItsDevelopmentKey() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDevelopmentTrustFileGivesTheFleetAndItsDevelopmentKey() throws {
   let fleet = try Fleet()
   let directory = try TemporaryDirectory()
   try writeTrust(development(fleet), in: directory)
@@ -45,7 +45,7 @@ private func production(_ fleet: Fleet, mode: String = "production") throws -> S
   #expect(try store.adopt(fleet.roster.encoded, onto: nil).adopted)
 }
 
-@Test(.timeLimit(.minutes(1))) func aProductionTrustFileGivesTheGenesisAnchor() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aProductionTrustFileGivesTheGenesisAnchor() throws {
   let fleet = try Fleet(trust: .production)
   let directory = try TemporaryDirectory()
   try writeTrust(try production(fleet), in: directory)
@@ -62,7 +62,7 @@ private func production(_ fleet: Fleet, mode: String = "production") throws -> S
   #expect(try store.adopt(fleet.roster.encoded, onto: nil).adopted)
 }
 
-@Test(.timeLimit(.minutes(1))) func aMissingOrUnsafeTrustFileIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aMissingOrUnsafeTrustFileIsRefused() throws {
   let fleet = try Fleet()
   let directory = try TemporaryDirectory()
   let path = FleetTrustFile.path(in: directory.path)
@@ -81,7 +81,7 @@ private func production(_ fleet: Fleet, mode: String = "production") throws -> S
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aMalformedTrustFileIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aMalformedTrustFileIsRefused() throws {
   let fleet = try Fleet(trust: .production)
   let directory = try TemporaryDirectory()
   let path = FleetTrustFile.path(in: directory.path)
@@ -112,7 +112,7 @@ private func production(_ fleet: Fleet, mode: String = "production") throws -> S
 
 private enum TrustFileTestError: Error { case wrongMode }
 
-@Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.development, .production])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [Fleet.Trust.development, .production])
 func aCreatedTrustFileLoadsAsWritten(trust: Fleet.Trust) throws {
   let fleet = try Fleet(trust: trust)
   let directory = try TemporaryDirectory()

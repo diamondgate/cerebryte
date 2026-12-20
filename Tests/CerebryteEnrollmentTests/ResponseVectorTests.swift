@@ -8,13 +8,13 @@ import Testing
 // Response vectors (spec/vectors/enrollment-response.json): responses as the device checks them, from the bundle,
 // the served authority key and prekey, the claim it sent and its reply key.
 
-@Test(.timeLimit(.minutes(1))) func responseVectorsCheckAsSpecified() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func responseVectorsCheckAsSpecified() throws {
   let mismatches = try ResponseVectorFile.load(ResponseVectorFile.name).mismatches()
   #expect(mismatches.isEmpty, "\(mismatches)")
 }
 
 /// Every reason a response can be refused for has a vector.
-@Test(.timeLimit(.minutes(1))) func responseVectorsCoverEveryReason() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func responseVectorsCoverEveryReason() throws {
   let expected = Set(try ResponseVectorFile.load(ResponseVectorFile.name).responses.map(\.expect))
   let reasons: [EnrollmentResponseRejection] = [
     .object(.expired), .signerMismatch, .body(.unknownField), .requestMismatch, .box(.unsealFailed),
@@ -26,7 +26,7 @@ import Testing
   for reason in reasons { #expect(expected.contains(reason.reason), "no vector for \(reason.reason)") }
 }
 
-@Test(.timeLimit(.minutes(1)), .enabled(if: writesVectors)) func writeResponseVectors() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded, .enabled(if: writesVectors)) func writeResponseVectors() throws {
   try ResponseVectorGenerator().file().write(to: ResponseVectorFile.name)
 }
 

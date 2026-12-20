@@ -4,7 +4,7 @@ import Testing
 
 @testable import CerebryteQueue
 
-@Test(.timeLimit(.minutes(1))) func aWaitingClaimIsWokenByASubmission() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWaitingClaimIsWokenByASubmission() async throws {
   let harness = try Harness()
   try await harness.heartbeat()
   let claim = try harness.fleet.claim(waitSeconds: 25)
@@ -16,7 +16,7 @@ import Testing
   #expect(await harness.queue.waitingClaims == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aWaitingClaimIsWokenWhenCapacityFrees() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWaitingClaimIsWokenWhenCapacityFrees() async throws {
   let harness = try Harness()
   var large = Fleet.defaultSchedule
   large.resources.memoryBytes = 12 << 30
@@ -28,7 +28,7 @@ import Testing
   guard case .offer = try await value(of: waiting) else { throw HarnessError.noOffer }
 }
 
-@Test(.timeLimit(.minutes(1))) func aWaitingClaimEndsEmptyWhenItsWaitRunsOut() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWaitingClaimEndsEmptyWhenItsWaitRunsOut() async throws {
   let harness = try Harness()
   try await harness.heartbeat()
   let waiting = Task { try await harness.queue.claim(try harness.fleet.claim(waitSeconds: 10)) }
@@ -40,7 +40,7 @@ import Testing
   #expect(await harness.queue.waitingClaims == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aCancelledClaimStopsWaitingAndTakesNoOffer() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelledClaimStopsWaitingAndTakesNoOffer() async throws {
   let harness = try Harness()
   try await harness.heartbeat()
   let waiting = Task { try await harness.queue.claim(try harness.fleet.claim(waitSeconds: 25)) }
@@ -52,7 +52,7 @@ import Testing
   #expect(try harness.scalar("SELECT count(*) FROM attempts") == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aClaimMayNotWaitLongerThanTheMaximum() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClaimMayNotWaitLongerThanTheMaximum() async throws {
   let harness = try Harness()
   try await harness.heartbeat()
   await expectRejection(.invalidBody("wait_seconds must be 0 to 25")) {

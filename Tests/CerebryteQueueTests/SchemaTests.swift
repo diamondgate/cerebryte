@@ -6,7 +6,7 @@ import Testing
 
 @testable import CerebryteQueue
 
-@Test(.timeLimit(.minutes(1))) func theCoordinatorSchemaIsAsShipped() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCoordinatorSchemaIsAsShipped() throws {
   let database = try inMemoryCoordinatorDatabase()
   let schema = try database.withConnection { connection in
     try connection.rows(
@@ -47,7 +47,7 @@ import Testing
 }
 
 /// A shipped migration is never edited; the checksums recorded in every database must stay these.
-@Test(.timeLimit(.minutes(1))) func theQueueMigrationsAreAsShipped() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theQueueMigrationsAreAsShipped() throws {
   let database = try inMemoryCoordinatorDatabase()
   let checksums = try database.withConnection { connection in
     try connection.rows(
@@ -66,7 +66,7 @@ import Testing
     ])
 }
 
-@Test(.timeLimit(.minutes(1))) func theNodeAndDevelopmentKeyLogsAreAppendOnly() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theNodeAndDevelopmentKeyLogsAreAppendOnly() async throws {
   let harness = try Harness()
   let theirs = try await harness.running(on: Fleet.otherMac)
   try await harness.heartbeat(
@@ -90,7 +90,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func anEndedAttemptChangesOnlyToTakeALateResultWhenLost() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anEndedAttemptChangesOnlyToTakeALateResultWhenLost() async throws {
   let harness = try Harness()
   _ = try await harness.running()
   try await harness.sweep(after: 181)
@@ -112,7 +112,7 @@ private func hostNow() -> Int64 { Int64(Date().timeIntervalSince1970) }
 
 private let fourteenDays: Int64 = 14 * 86_400
 
-@Test(.timeLimit(.minutes(1))) func developmentKeyAcceptancesAreKeptFourteenDaysThenPruned() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func developmentKeyAcceptancesAreKeptFourteenDaysThenPruned() async throws {
   let harness = try Harness()
   let now = hostNow()
   try harness.database.withConnection { connection in
@@ -136,7 +136,7 @@ private let fourteenDays: Int64 = 14 * 86_400
 
 /// The tuning tables are added to a database holding jobs and attempts, after a snapshot; the queue then carries
 /// on with them, and reopening applies nothing more.
-@Test(.timeLimit(.minutes(1))) func theTuningMigrationAppliesToAnExistingQueueDatabase() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTuningMigrationAppliesToAnExistingQueueDatabase() async throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
   let secondRelease = DatabaseKind(
@@ -225,7 +225,7 @@ private func schema(of database: Database) throws -> [String] {
 
 /// A third-release coordinator database gains the roster tables and every later queue table, after a snapshot,
 /// with its queue untouched; the queue carries on, and the first roster published is stored.
-@Test(.timeLimit(.minutes(1))) func theRosterMigrationAppliesToAnExistingCoordinatorDatabase() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theRosterMigrationAppliesToAnExistingCoordinatorDatabase() async throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
   let thirdRelease = DatabaseKind(
@@ -274,7 +274,7 @@ private func schema(of database: Database) throws -> [String] {
     try database.withConnection { try Migrator.pending(CoordinatorDatabase.kind.migrations, in: $0) }.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func theRetentionMigrationAppliesToAnExistingQueueDatabase() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theRetentionMigrationAppliesToAnExistingQueueDatabase() throws {
   let directory = try TemporaryDirectory()
   let firstRelease = DatabaseKind(
     name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,

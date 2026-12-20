@@ -8,7 +8,7 @@ import Testing
 
 // MARK: - Tokens
 
-@Test(.timeLimit(.minutes(1))) func aTokenIs128RandomBitsKnownPubliclyByAHashPrefix() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTokenIs128RandomBitsKnownPubliclyByAHashPrefix() throws {
   let token = EnrollmentToken()
   #expect(token.bytes.count == 16)
   #expect(token.bytes != EnrollmentToken().bytes)
@@ -19,7 +19,7 @@ import Testing
   #expect(EnrollmentToken.lifetime == 600)
 }
 
-@Test(.timeLimit(.minutes(1))) func tokensAndBundlesNeverPrintTheToken() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func tokensAndBundlesNeverPrintTheToken() throws {
   let fixture = try AuthorityFixture()
   let bundle = try fixture.bundle()
   let secret = Base64URL.encode(fixture.token.bytes)
@@ -40,7 +40,7 @@ private func dumped(_ value: some Any) -> String {
 
 // MARK: - Bundles
 
-@Test(.timeLimit(.minutes(1))) func aBundleIsOneLineThatParsesBackToItsFields() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBundleIsOneLineThatParsesBackToItsFields() throws {
   let fixture = try AuthorityFixture()
   let bundle = try fixture.bundle()
   let fields = bundle.line.split(separator: ":", maxSplits: 5).map(String.init)
@@ -58,7 +58,7 @@ private func dumped(_ value: some Any) -> String {
   #expect(parsed.addressHint == "127.0.0.1:7600")
 }
 
-@Test(.timeLimit(.minutes(1))) func theAddressHintMustBeAToken() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theAddressHintMustBeAToken() throws {
   let fixture = try AuthorityFixture()
   for hint in ["", "has space", "caf\u{E9}", String(repeating: "a", count: 256)] {
     #expect(throws: EnrollmentBundleError.invalidBundle) {
@@ -68,7 +68,7 @@ private func dumped(_ value: some Any) -> String {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func bundleParsingIsStrict() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func bundleParsingIsStrict() throws {
   let line = try AuthorityFixture().bundle().line
   let fields = line.split(separator: ":", maxSplits: 5).map(String.init)
   func with(_ index: Int, _ value: String) -> String {
@@ -111,7 +111,7 @@ private func dumped(_ value: some Any) -> String {
 
 /// Random edits to a valid bundle never trap, and anything that still parses is canonical: it writes back the same
 /// line.
-@Test(.timeLimit(.minutes(1))) func editedBundlesParseCanonicallyOrNotAtAll() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func editedBundlesParseCanonicallyOrNotAtAll() throws {
   let line = Array(try AuthorityFixture().bundle().line.utf8)
   var generator = SystemRandomNumberGenerator()
   for _ in 0..<2000 {
@@ -127,7 +127,7 @@ private func dumped(_ value: some Any) -> String {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func bundleReasonsAreStable() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func bundleReasonsAreStable() {
   #expect(
     EnrollmentBundleError.allCases.map(\.rawValue) == ["invalid_bundle", "unsupported_protocol_version"])
 }

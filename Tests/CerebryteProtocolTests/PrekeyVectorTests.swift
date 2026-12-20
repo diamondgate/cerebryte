@@ -5,12 +5,12 @@ import Testing
 // Prekey vectors (spec/vectors/prekey.json): a submitter at roster version 2, epoch 2. Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 
-@Test(.timeLimit(.minutes(1))) func prekeyVectorsVerifyAsSpecified() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func prekeyVectorsVerifyAsSpecified() throws {
   #expect(try PrekeyVectorFile.load().mismatches() == [])
 }
 
 /// Every prekey reason a vector can reach has one.
-@Test(.timeLimit(.minutes(1))) func prekeyVectorsCoverEveryReachableRejection() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func prekeyVectorsCoverEveryReachableRejection() throws {
   let expected = Set(try PrekeyVectorFile.load().cases.flatMap { $0.steps.map(\.expect) })
   let reasons: [PrekeyRejection] = [
     .signersNotAuthorized, .invalidPublicKey, .body(.unknownField), .body(.duplicateMemberName),
@@ -22,7 +22,7 @@ import Testing
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
+  .timeLimit(.minutes(1)), .diagRecorded, .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writePrekeyVectors() throws {
   try writeVectors(try PrekeyVectorGenerator().file(), to: PrekeyVectorFile.url)

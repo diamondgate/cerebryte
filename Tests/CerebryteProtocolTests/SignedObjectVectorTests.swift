@@ -8,12 +8,12 @@ import Testing
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 // A file whose cases are unchanged and still verify is left as it is.
 
-@Test(.timeLimit(.minutes(1))) func signedObjectVectorsVerifyAsSpecified() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func signedObjectVectorsVerifyAsSpecified() throws {
   #expect(try VectorFile.load().mismatches() == [])
 }
 
 // The persistent store must give the same results as the in-memory one, replay cases included.
-@Test(.timeLimit(.minutes(1))) func signedObjectVectorsVerifyAsSpecifiedWithTheSQLiteReplayStore() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func signedObjectVectorsVerifyAsSpecifiedWithTheSQLiteReplayStore() throws {
   #expect(try VectorFile.load().mismatches(replayStore: makeSQLiteReplayStore) == [])
 }
 
@@ -26,7 +26,7 @@ func makeSQLiteReplayStore() throws -> any ReplayStore {
 // Every reason a vector can exercise has one. Unreachable through vectors: a suite floor above the only suite,
 // a failing replay store, and two API misuses, not object properties: committing through another verifier,
 // and a repeat check of an object never recorded.
-@Test(.timeLimit(.minutes(1))) func signedObjectVectorsCoverEveryReachableRejection() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func signedObjectVectorsCoverEveryReachableRejection() throws {
   let expected = Set(try VectorFile.load().cases.flatMap { $0.steps.map(\.expect) })
   let unreachable: Set<SignedObjectRejection> = [
     .suiteBelowFloor, .replayStoreUnavailable, .checkedByAnotherVerifier, .notRecorded,
@@ -37,7 +37,7 @@ func makeSQLiteReplayStore() throws -> any ReplayStore {
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
+  .timeLimit(.minutes(1)), .diagRecorded, .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writeSignedObjectVectors() throws {
   try writeVectors(try VectorGenerator().file(), to: VectorFile.url)

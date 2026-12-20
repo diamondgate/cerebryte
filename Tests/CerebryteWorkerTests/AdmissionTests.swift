@@ -10,7 +10,7 @@ import Testing
 
 /// A verified offer is recorded as admitted, with its spec's replay record, and logged; its start is sent, and once
 /// answered the attempt is told started.
-@Test(.timeLimit(.minutes(1))) func aVerifiedOfferIsAdmittedThenStarted() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aVerifiedOfferIsAdmittedThenStarted() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
@@ -33,7 +33,7 @@ import Testing
 }
 
 /// Under a development roster every acceptance is recorded and logged, repeats included.
-@Test(.timeLimit(.minutes(1))) func aSpecAcceptedUnderTheDevelopmentRosterIsRecorded() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSpecAcceptedUnderTheDevelopmentRosterIsRecorded() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
@@ -44,7 +44,7 @@ import Testing
 
 /// A refused offer becomes a signed `refused` result in the outbox, under the job id as offered; an attempt below 1
 /// is only recorded, since no result can name it.
-@Test(.timeLimit(.minutes(1))) func aRefusedOfferQueuesARefusedResult() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusedOfferQueuesARefusedResult() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let unsupported = try setup.fleet.offer(
@@ -68,7 +68,7 @@ import Testing
 }
 
 /// Two offers that fit alone but not together: the second is refused for capacity, counting what the first holds.
-@Test(.timeLimit(.minutes(1))) func offersThatTogetherExceedCapacityAreRefused() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func offersThatTogetherExceedCapacityAreRefused() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let first = try setup.fleet.offer(try setup.fleet.diagnosticSpec(memoryBytes: 5 << 30))
@@ -78,7 +78,7 @@ import Testing
 }
 
 /// A roster with no checkpoint within 24 hours admits nothing: refused, since the offer is in hand.
-@Test(.timeLimit(.minutes(1))) func aStaleRosterRefusesWork() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStaleRosterRefusesWork() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   setup.fleet.clock.advance(by: 86_401)
@@ -87,7 +87,7 @@ import Testing
 }
 
 /// The same offer again, as a resent claim returns it, is ignored: never refused, never recorded twice.
-@Test(.timeLimit(.minutes(1))) func aDuplicateOfferIsIgnored() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDuplicateOfferIsIgnored() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
@@ -99,7 +99,7 @@ import Testing
 
 /// A spec signed under a roster the worker does not hold yet waits for it: the worker heartbeats at once and admits
 /// the offer under the roster it fetched.
-@Test(.timeLimit(.minutes(1))) func aSpecUnderANewerRosterFetchesIt() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSpecUnderANewerRosterFetchesIt() async throws {
   let setup = try EngineSetup()
   let second = try setup.fleet.successor(of: setup.fleet.roster) { $0.identities[0].labels = ["second"] }
   let engine = try await setup.readyEngine()
@@ -117,7 +117,7 @@ import Testing
 
 /// A roster adopted between the check and the record: the record is refused by the verifier it was checked with,
 /// and the offer is checked again under the new roster and admitted.
-@Test(.timeLimit(.minutes(1))) func aRosterAdoptedBeforeTheRecordChecksAgain() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterAdoptedBeforeTheRecordChecksAgain() async throws {
   let setup = try EngineSetup()
   let second = try setup.fleet.successor(of: setup.fleet.roster) { $0.identities[0].labels = ["second"] }
   let engine = try await setup.readyEngine()
@@ -138,7 +138,7 @@ import Testing
 
 /// The spec's replay record and the attempt are written in one transaction: an attempt the job's history no longer
 /// allows leaves no replay record behind, and the offer is checked again.
-@Test(.timeLimit(.minutes(1))) func anAttemptRefusedAtTheRecordLeavesNoReplayRecord() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAttemptRefusedAtTheRecordLeavesNoReplayRecord() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let spec = try setup.fleet.diagnosticSpec()
@@ -159,7 +159,7 @@ import Testing
 
 /// How the coordinator's answer to a start settles the attempt (docs/spec/worker.md, "Start").
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [
     (409, "offer_expired"), (409, "stale_attempt"), (409, "job_expired"), (403, "start_not_permitted"),
     (403, "permission_not_granted"), (409, "over_capacity"), (409, "roster_cap_exceeded"),
@@ -178,7 +178,7 @@ func aStartRefusedDefinitivelyDropsTheAttempt(status: Int, reason: String) async
 }
 
 /// A start with no answer is sent again unchanged while valid, then signed afresh; `roster_changed` resends it.
-@Test(.timeLimit(.minutes(1))) func aStartIsResentUnchangedWhileValid() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartIsResentUnchangedWhileValid() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
@@ -223,7 +223,7 @@ extension EngineSetup {
 
 /// An offer refused, or offered again, is not followed by a claim at once: a coordinator that keeps offering what
 /// the worker refuses gets claims at a backed-off pace.
-@Test(.timeLimit(.minutes(1))) func claimsBackOffAfterAnOfferIsNotAdmitted() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func claimsBackOffAfterAnOfferIsNotAdmitted() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try setup.fleet.offer(
@@ -250,7 +250,7 @@ extension EngineSetup {
 
 /// A claim answered with no offer much sooner than the wait it asked for is a coordinator not holding claims:
 /// the next claim waits under the back-off, which a claim that really waited resets.
-@Test(.timeLimit(.minutes(1))) func claimsBackOffAfterAnEmptyAnswerThatDidNotWait() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func claimsBackOffAfterAnEmptyAnswerThatDidNotWait() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let isClaim = { (request: CoordinatorRequest) -> Bool in

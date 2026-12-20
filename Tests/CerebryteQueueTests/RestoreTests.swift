@@ -60,14 +60,14 @@ private func resubmitAfterRestoring(_ spec: Data, in directory: TemporaryDirecto
   #expect(try database.withConnection { try $0.row("SELECT count(*) FROM jobs") { try $0.integer(0) } } == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRestoreKeepsTheReplayRecordsOfObjectsAcceptedSince() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreKeepsTheReplayRecordsOfObjectsAcceptedSince() async throws {
   let fleet = try Fleet()
   let spec = try fleet.jobSpec()
   let (directory, _) = try await stateDirectoryAfterRunning(spec, fleet: fleet)
   try await resubmitAfterRestoring(spec, in: directory, fleet: fleet)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRestoreKeepsTheReplayRecordsOfEveryObjectTypeNotOnlyJobSpecs()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreKeepsTheReplayRecordsOfEveryObjectTypeNotOnlyJobSpecs()
   async throws
 {
   let fleet = try Fleet()
@@ -77,7 +77,7 @@ private func resubmitAfterRestoring(_ spec: Data, in directory: TemporaryDirecto
   await expectRejection(.object(.replayed)) { try await queue.heartbeat(heartbeat) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aRestoreHoldsEveryJobsUniqueIDEvenWithoutItsReplayRecord() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreHoldsEveryJobsUniqueIDEvenWithoutItsReplayRecord() async throws {
   let fleet = try Fleet()
   let spec = try fleet.jobSpec()
   let (directory, _) = try await stateDirectoryAfterRunning(spec, fleet: fleet) { database in
@@ -87,7 +87,7 @@ private func resubmitAfterRestoring(_ spec: Data, in directory: TemporaryDirecto
   try await resubmitAfterRestoring(spec, in: directory, fleet: fleet)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRestoreHoldsNothingForAJobWhoseSpecHasExpired() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreHoldsNothingForAJobWhoseSpecHasExpired() async throws {
   let fleet = try Fleet()
   let spec = try fleet.jobSpec(lifetime: 300)
   let (directory, _) = try await stateDirectoryAfterRunning(spec, fleet: fleet)
@@ -104,7 +104,7 @@ private func resubmitAfterRestoring(_ spec: Data, in directory: TemporaryDirecto
 }
 
 /// A job's hold lasts through the whole second its spec can last pass freshness, as its replay record would.
-@Test(.timeLimit(.minutes(1)), arguments: [Int64(0), 1])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [Int64(0), 1])
 func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: Int64) async throws {
   let fleet = try Fleet()
   let spec = try fleet.jobSpec(lifetime: 300)
@@ -125,7 +125,7 @@ func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: I
 }
 
 /// A restore forgets the starts acknowledged after its snapshot (docs/operations.md, "Coordinator state").
-@Test(.timeLimit(.minutes(1))) func aResultForAStartTheRestoreForgotIsRefusedAndRaisesAViolation()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultForAStartTheRestoreForgotIsRefusedAndRaisesAViolation()
   async throws
 {
   let fleet = try Fleet()
@@ -161,7 +161,7 @@ func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: I
 }
 
 /// A restore reverts the tuning to the snapshot's chain head; the objects applied since stay spent.
-@Test(.timeLimit(.minutes(1))) func aRestoreRevertsTheTuningToTheSnapshotsChainHead() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreRevertsTheTuningToTheSnapshotsChainHead() async throws {
   let fleet = try Fleet()
   let bounded = try fleet.successor(of: fleet.roster) { $0.scheduling = Fleet.schedulingBounds }
   let roster = RosterHolder(fleet: fleet.fleetTrust, RosterHolder.Trust(roster: bounded, highestEpochSeen: 1))
@@ -195,7 +195,7 @@ func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: I
 
 /// After a restore, the policy is compared with the restored database's last event. A roster whose bounds
 /// differ from that event's, moving nothing, is recorded, so a later default change is logged as such.
-@Test(.timeLimit(.minutes(1))) func aRestoreUnderNewerBoundsRecordsThemAtTheNextRefresh() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreUnderNewerBoundsRecordsThemAtTheNextRefresh() async throws {
   let fleet = try Fleet()
   let narrow = try fleet.successor(of: fleet.roster) {
     $0.scheduling = SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 30, max: 60))
@@ -310,7 +310,7 @@ private struct RosterRestore {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aRestoreCarriesNewerRostersAndTheCheckpointForward() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreCarriesNewerRostersAndTheCheckpointForward() throws {
   let restore = try RosterRestore(trust: .production)
   let carry = try restore.restore()
   #expect(carry == RosterCarry(versions: [3], checkpointCarried: true, stopped: nil))
@@ -320,7 +320,7 @@ private struct RosterRestore {
   #expect(loaded.chainLength == 3)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRestoreStopsCarryingAtARosterThatDoesNotReverify() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreStopsCarryingAtARosterThatDoesNotReverify() throws {
   // Version 3 is tampered with; version 4 after it is genuine, and not carried either.
   let restore = try RosterRestore(newer: 2)
   var tampered = restore.rosters[2].encoded
@@ -338,7 +338,7 @@ private struct RosterRestore {
 
 /// The recovery operations.md gives for a chain that fails at start: restore a snapshot, then publish the
 /// genuine rosters from where carrying stopped. Nothing the restore did not carry stays spent.
-@Test(.timeLimit(.minutes(1))) func theRostersARestoreDidNotCarryCanBePublishedAgain() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theRostersARestoreDidNotCarryCanBePublishedAgain() throws {
   let restore = try RosterRestore(newer: 2)
   var tampered = restore.rosters[2].encoded
   tampered[tampered.count - 10] ^= 0x01
@@ -358,7 +358,7 @@ private struct RosterRestore {
   #expect(held.checkpoint?.rosterVersion == 4)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRestoreReverifiesTheSnapshotsOwnChain() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreReverifiesTheSnapshotsOwnChain() throws {
   let restore = try RosterRestore()
   let elsewhere = try Fleet(keys: .fresh)
   restore.fleet.clock.advance(by: 10)
@@ -381,7 +381,7 @@ private struct RosterRestore {
 
 /// A snapshot from before the roster tables would leave the node with no roster while its rosters' replay
 /// records stay spent: the restore is refused and the current database stays.
-@Test(.timeLimit(.minutes(1))) func aRestoreThatWouldDropTheRostersIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreThatWouldDropTheRostersIsRefused() throws {
   let restore = try RosterRestore()
   let older = try TemporaryDirectory()
   let thirdRelease = DatabaseKind(
@@ -399,7 +399,7 @@ private struct RosterRestore {
   #expect(try restore.load().held?.head.rosterVersion == 3)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRestoreWithNothingNewerCarriesNothing() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreWithNothingNewerCarriesNothing() throws {
   let restore = try RosterRestore()
   _ = try restore.restore()
   // Restoring the snapshot again: the current database now holds what the snapshot holds plus what was carried.

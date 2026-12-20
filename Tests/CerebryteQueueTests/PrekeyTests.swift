@@ -23,7 +23,7 @@ private func heldPrekeyID(of node: String = Fleet.mac, in harness: Harness) asyn
   try await harness.queue.heartbeat(try harness.fleet.heartbeat(by: node)).prekeyID
 }
 
-@Test(.timeLimit(.minutes(1))) func aPublishedPrekeyIsHeldAndNamedInItsNodesHeartbeatReplies() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPublishedPrekeyIsHeldAndNamedInItsNodesHeartbeatReplies() async throws {
   let harness = try Harness()
   let prekey = try harness.fleet.publishedPrekey()
   let publication = try await harness.queue.publishPrekey(prekey)
@@ -38,7 +38,7 @@ private func heldPrekeyID(of node: String = Fleet.mac, in harness: Harness) asyn
 }
 
 /// The same prekey sent again, as a worker does when it cannot tell whether it arrived, is answered the same.
-@Test(.timeLimit(.minutes(1))) func theSamePrekeyPublishedAgainIsAnsweredTheSame() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSamePrekeyPublishedAgainIsAnsweredTheSame() async throws {
   let harness = try Harness()
   let prekey = try harness.fleet.publishedPrekey()
   let first = try await harness.queue.publishPrekey(prekey)
@@ -48,7 +48,7 @@ private func heldPrekeyID(of node: String = Fleet.mac, in harness: Harness) asyn
 }
 
 /// A worker that rotated publishes the newer prekey; an older one arriving late leaves the newer held.
-@Test(.timeLimit(.minutes(1))) func anOlderPrekeyAfterANewerOneLeavesTheNewerHeld() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOlderPrekeyAfterANewerOneLeavesTheNewerHeld() async throws {
   let harness = try Harness()
   let older = try harness.fleet.publishedPrekey(issuedAt: Fleet.start - 60)
   let newer = try harness.fleet.publishedPrekey(issuedAt: Fleet.start)
@@ -62,7 +62,7 @@ private func heldPrekeyID(of node: String = Fleet.mac, in harness: Harness) asyn
   #expect(try await heldPrekeyID(in: harness) == rotated.held.prekeyID)
 }
 
-@Test(.timeLimit(.minutes(1))) func aPrekeyIsRefusedUnlessItsOwnNodeSignedItForTheFleet() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyIsRefusedUnlessItsOwnNodeSignedItForTheFleet() async throws {
   let harness = try Harness()
   let fleet = harness.fleet
   let key = try Fleet.prekeyKey(for: Fleet.mac)
@@ -104,7 +104,7 @@ private func heldPrekeyID(of node: String = Fleet.mac, in harness: Harness) asyn
 
 /// A presence signature proves nothing a prekey needs: refused as every verifier of prekeys refuses it, even from
 /// a node the roster gives a presence key.
-@Test(.timeLimit(.minutes(1))) func aPresenceSignedPrekeyIsRefused() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPresenceSignedPrekeyIsRefused() async throws {
   let harness = try await publishedHarness()
   let fleet = harness.fleet
   let presenceKey = try SoftwareCompositeSigningKey()
@@ -125,7 +125,7 @@ private func heldPrekeyID(of node: String = Fleet.mac, in harness: Harness) asyn
   #expect(try harness.scalar("SELECT count(*) FROM node_prekeys") == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aPrekeyCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
   let harness = try Harness()
   let prekey = try harness.fleet.publishedPrekey()
   let request = try harness.checked(
@@ -145,7 +145,7 @@ private func heldPrekeyID(of node: String = Fleet.mac, in harness: Harness) asyn
 
 /// Served until the end of the second 120 s past its expiry, as a check at receipt takes it; dropped at the next
 /// sweep after.
-@Test(.timeLimit(.minutes(1))) func anExpiredPrekeyIsDroppedAndNoted() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredPrekeyIsDroppedAndNoted() async throws {
   let harness = try Harness()
   let prekey = try harness.fleet.publishedPrekey(lifetime: 3_600)
   let id = try await harness.queue.publishPrekey(prekey).published
@@ -158,7 +158,7 @@ private func heldPrekeyID(of node: String = Fleet.mac, in harness: Harness) asyn
   #expect(try harness.scalar("SELECT count(*) FROM node_prekeys") == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRosterThatRaisesTheEpochDropsEveryPrekey() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterThatRaisesTheEpochDropsEveryPrekey() async throws {
   let harness = try await publishedHarness()
   let mac = try await harness.queue.publishPrekey(try harness.fleet.publishedPrekey()).published
   let linux = try await harness.queue.publishPrekey(try harness.fleet.publishedPrekey(for: Fleet.linux))
@@ -176,7 +176,7 @@ private func heldPrekeyID(of node: String = Fleet.mac, in harness: Harness) asyn
   #expect(try await harness.queue.publishPrekey(renewed).held.epoch == 2)
 }
 
-@Test(.timeLimit(.minutes(1))) func aSuspendedNodesPrekeyIsDropped() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSuspendedNodesPrekeyIsDropped() async throws {
   let harness = try await publishedHarness()
   let mac = try await harness.queue.publishPrekey(try harness.fleet.publishedPrekey()).published
   _ = try await harness.queue.publishPrekey(try harness.fleet.publishedPrekey(for: Fleet.linux))
@@ -191,7 +191,7 @@ private func heldPrekeyID(of node: String = Fleet.mac, in harness: Harness) asyn
 }
 
 /// A node whose identity expires loses its prekey at the next sweep, though the prekey itself is still valid.
-@Test(.timeLimit(.minutes(1))) func aPrekeyIsDroppedWhenItsNodeExpires() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyIsDroppedWhenItsNodeExpires() async throws {
   let harness = try await publishedHarness()
   let expiring = try harness.fleet.successor(of: harness.fleet.roster) { document in
     for index in document.identities.indices where document.identities[index].id == Fleet.mac {
@@ -228,7 +228,7 @@ extension Harness {
 
 /// An alive node that may run jobs and holds no valid prekey for two heartbeat intervals is raised once, and again
 /// only after it held one in between.
-@Test(.timeLimit(.minutes(1))) func anAliveNodeWithoutAPrekeyIsRaisedOnce() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAliveNodeWithoutAPrekeyIsRaisedOnce() async throws {
   let harness = try Harness()
   try await harness.staysAlive(sweepingEvery: 0)
   try await harness.staysAlive(sweepingEvery: 29)
@@ -251,7 +251,7 @@ extension Harness {
 
 /// The time before `node_without_prekey` is the one the queue was opened with: neither the default's 30 s nor a
 /// shorter wait raises it early, and it is raised at exactly the configured wait.
-@Test(.timeLimit(.minutes(1))) func aNodeWithoutAPrekeyIsRaisedAfterTheConfiguredWait() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeWithoutAPrekeyIsRaisedAfterTheConfiguredWait() async throws {
   let harness = try Harness(nodeWithoutPrekeyAfter: 90)
   try await harness.staysAlive(sweepingEvery: 0)
   try await harness.staysAlive(sweepingEvery: 60)
@@ -261,14 +261,14 @@ extension Harness {
   #expect(prekeyAlerts(in: harness) == [.nodeWithoutPrekey(node: Fleet.mac, missingSeconds: 90)])
 }
 
-@Test(.timeLimit(.minutes(1))) func theNodeWithoutPrekeyWaitDefaultsToTwoHeartbeatIntervals() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theNodeWithoutPrekeyWaitDefaultsToTwoHeartbeatIntervals() {
   #expect(JobQueue.defaultNodeWithoutPrekeyAfter == 30)
   #expect(JobQueue.defaultNodeWithoutPrekeyAfter == 2 * JobObjects.heartbeatInterval)
   #expect(JobQueue.nodeWithoutPrekeyAfterRange == 30...3_600)
 }
 
 /// A node that is not alive, or may not run jobs, is never raised.
-@Test(.timeLimit(.minutes(1))) func onlyAliveNodesThatMayRunJobsAreRaisedForAMissingPrekey() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyAliveNodesThatMayRunJobsAreRaisedForAMissingPrekey() async throws {
   let harness = try await publishedHarness()
   let heartbeatOnly = try harness.fleet.successor(of: harness.fleet.roster) { document in
     document.roles.append(
@@ -291,7 +291,7 @@ extension Harness {
 
 /// The coordinator's identity, a node that routes, is never raised for a missing prekey, even were it to heartbeat:
 /// routing is not running jobs.
-@Test(.timeLimit(.minutes(1))) func aNodeThatRoutesIsNeverRaisedForAMissingPrekey() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeThatRoutesIsNeverRaisedForAMissingPrekey() async throws {
   let harness = try await publishedHarness()
   let routing = try harness.fleet.successor(of: harness.fleet.roster) { document in
     document.roles.append(
@@ -324,7 +324,7 @@ private func blockPrekeyDrops(in harness: Harness) throws {
 
 /// A failed sealing check is raised once until it next succeeds, and counted every time. It holds up neither the
 /// sweep's own work nor a roster's adoption; once the store recovers, the next sweep runs it again.
-@Test(.timeLimit(.minutes(1))) func aFailedPrekeyDropHoldsUpNeitherTheSweepNorARoster() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFailedPrekeyDropHoldsUpNeitherTheSweepNorARoster() async throws {
   let harness = try await publishedHarness()
   let id = try await harness.queue.publishPrekey(try harness.fleet.publishedPrekey(lifetime: 3_600)).published
   _ = try await harness.submit()
@@ -353,7 +353,7 @@ private func blockPrekeyDrops(in harness: Harness) throws {
 }
 
 /// A coordinator whose prekey drop fails at start still starts, holding its roster.
-@Test(.timeLimit(.minutes(1))) func aFailedPrekeyDropAtStartDoesNotStopTheCoordinator() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFailedPrekeyDropAtStartDoesNotStopTheCoordinator() async throws {
   let harness = try await publishedHarness()
   _ = try await harness.queue.publishPrekey(try harness.fleet.publishedPrekey(lifetime: 3_600))
   try blockPrekeyDrops(in: harness)
@@ -364,7 +364,7 @@ private func blockPrekeyDrops(in harness: Harness) throws {
 }
 
 /// A submit is answered as committed even if the check that follows it fails.
-@Test(.timeLimit(.minutes(1))) func aCommittedSubmitIsAnsweredWhateverTheCheckAfterIt() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCommittedSubmitIsAnsweredWhateverTheCheckAfterIt() async throws {
   let harness = try await publishedHarness()
   try harness.database.withConnection { connection in
     try connection.run(

@@ -57,7 +57,7 @@ private struct Node {
 
 // MARK: - Migration
 
-@Test(.timeLimit(.minutes(1))) func theRosterMigrationsAreAsShipped() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theRosterMigrationsAreAsShipped() throws {
   let node = try Node()
   let checksums = try node.database.withConnection { connection in
     try connection.rows(
@@ -71,7 +71,7 @@ private struct Node {
     ])
 }
 
-@Test(.timeLimit(.minutes(1))) func reopeningANodeDatabaseAppliesNothingMore() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func reopeningANodeDatabaseAppliesNothingMore() throws {
   let directory = try TemporaryDirectory()
   _ = try StateDatabase.open(rosterNodeKind, in: directory.path, at: Fleet.start)
   let reopened = try StateDatabase.open(rosterNodeKind, in: directory.path, at: Fleet.start + 1)
@@ -79,7 +79,7 @@ private struct Node {
   #expect(try Snapshots.list(rosterNodeKind, in: directory.path).isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func anInterruptedRosterMigrationLeavesNoTraceAndRunsAgain() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInterruptedRosterMigrationLeavesNoTraceAndRunsAgain() throws {
   let connection = try Connection.openInMemory()
   try Migrator.apply(SQLiteReplayStore.migrations, to: connection, at: Fleet.start)
   // Something in the way part-way through: the migration fails after its first statement.
@@ -99,7 +99,7 @@ private struct Node {
   #expect(try Migrator.pending(rosterNodeKind.migrations, in: connection).isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func theStoredChainIsAppendOnlyAndChained() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theStoredChainIsAppendOnlyAndChained() throws {
   let node = try Node()
   let rosters = try node.chain(2)
   try node.adopt(rosters)
@@ -135,7 +135,7 @@ private let storedRosters: StaticString = """
 
 /// A replace is refused on either key: a roster's version, which the chain refuses as well, or its content hash
 /// under the next version, which chains on the head and so only the replace guard stops.
-@Test(.timeLimit(.minutes(1))) func theStoredChainRefusesAReplace() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theStoredChainRefusesAReplace() throws {
   let node = try Node()
   let rosters = try node.chain(3)
   let held = try node.adopt(Array(rosters.prefix(2)))
@@ -168,7 +168,7 @@ private let storedRosters: StaticString = """
 }
 
 /// The stored chain refuses a replace on every key, read from the schema and tried on a stored chain.
-@Test(.timeLimit(.minutes(1))) func everyAppendOnlyRosterTableRefusesAReplace() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyAppendOnlyRosterTableRefusesAReplace() throws {
   let node = try Node()
   try node.adopt(try node.chain(2))
   try node.database.withConnection { connection throws in
@@ -179,7 +179,7 @@ private let storedRosters: StaticString = """
 
 /// Roster migration 2 only adds the replace guard: a chain stored before it is kept, after a snapshot, and loads
 /// again with its checkpoint.
-@Test(.timeLimit(.minutes(1))) func theReplaceGuardAppliesToAStoredChain() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theReplaceGuardAppliesToAStoredChain() throws {
   let fleet = try Fleet()
   let directory = try TemporaryDirectory()
   let firstRelease = DatabaseKind(
@@ -209,7 +209,7 @@ private let storedRosters: StaticString = """
 
 // MARK: - Adopting and loading
 
-@Test(.timeLimit(.minutes(1))) func anAdoptedChainLoadsWithItsCheckpoint() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAdoptedChainLoadsWithItsCheckpoint() throws {
   let node = try Node(trust: .production)
   #expect(try node.store.load().held == nil)
   let rosters = try node.chain(3)
@@ -225,7 +225,7 @@ private let storedRosters: StaticString = """
   #expect(loaded.held?.staleness.age(at: issuedAt + month) == month)
 }
 
-@Test(.timeLimit(.minutes(1))) func onlyTheStoredBytesAgainAreARepeat() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyTheStoredBytesAgainAreARepeat() throws {
   let node = try Node()
   let held = try node.adopt(try node.chain(1))
   #expect(!(try node.store.adopt(node.fleet.roster.encoded, onto: held).adopted))
@@ -245,7 +245,7 @@ private let storedRosters: StaticString = """
 }
 
 // A failure after the replay record and before the row rolls both back: the roster is not spent.
-@Test(.timeLimit(.minutes(1))) func adoptingARosterRecordsItAndStoresItTogether() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func adoptingARosterRecordsItAndStoresItTogether() throws {
   let node = try Node()
   try node.database.withConnection { connection in
     try connection.execute(
@@ -260,7 +260,7 @@ private let storedRosters: StaticString = """
   #expect(try node.scalar("SELECT count(*) FROM replay_entries") == 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func aSequenceStopsAtItsFirstRefusalAndKeepsWhatCameBefore() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSequenceStopsAtItsFirstRefusalAndKeepsWhatCameBefore() throws {
   let node = try Node()
   let rosters = try node.chain(4)
   let adopted = node.store.adopt(
@@ -271,7 +271,7 @@ private let storedRosters: StaticString = """
   #expect(adopted.held?.checkpoint == nil)
 }
 
-@Test(.timeLimit(.minutes(1))) func aNodeKeepsItsNewestCheckpointAndNeverMovesBack() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeKeepsItsNewestCheckpointAndNeverMovesBack() throws {
   let node = try Node()
   let held = try node.adopt(try node.chain(2))
   let newer = try #require(held.checkpoint)
@@ -286,7 +286,7 @@ private let storedRosters: StaticString = """
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func adoptingANewerRosterLeavesTheNodeStaleUntilItsCheckpoint() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func adoptingANewerRosterLeavesTheNodeStaleUntilItsCheckpoint() throws {
   let node = try Node()
   let rosters = try node.chain(3)
   let held = try node.adopt(Array(rosters.prefix(2)))
@@ -298,7 +298,7 @@ private let storedRosters: StaticString = """
   #expect(loaded.checkpointRefusal == nil)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeldRosterKeepsOnlyACheckpointNamingIt() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeldRosterKeepsOnlyACheckpointNamingIt() throws {
   let node = try Node()
   let rosters = try node.chain(2)
   let fork = try node.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
@@ -310,7 +310,7 @@ private let storedRosters: StaticString = """
   #expect(HeldRoster(head: fork, checkpoint: checkpoint).checkpoint == nil)
 }
 
-@Test(.timeLimit(.minutes(1))) func rostersAreDeliveredOldestFirstWithinABudgetAndAtLeastOne() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rostersAreDeliveredOldestFirstWithinABudgetAndAtLeastOne() throws {
   let node = try Node()
   let rosters = try node.chain(4)
   try node.adopt(rosters)
@@ -328,7 +328,7 @@ private let storedRosters: StaticString = """
 
 // MARK: - Tampering, found when the chain is re-verified
 
-@Test(.timeLimit(.minutes(1))) func aTamperedStoredRosterIsRefusedOnLoad() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTamperedStoredRosterIsRefusedOnLoad() throws {
   let node = try Node()
   let rosters = try node.chain(3)
   try node.adopt(rosters)
@@ -340,7 +340,7 @@ private let storedRosters: StaticString = """
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aStoredColumnThatDisagreesWithItsRosterIsRefusedOnLoad() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStoredColumnThatDisagreesWithItsRosterIsRefusedOnLoad() throws {
   let node = try Node()
   try node.adopt(try node.chain(3))
   try node.tamper("UPDATE rosters SET issued_at = issued_at + 1 WHERE version = 3")
@@ -348,7 +348,7 @@ private let storedRosters: StaticString = """
 }
 
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [
     "UPDATE rosters SET previous_hash = zeroblob(32) WHERE version = 3",
     "UPDATE rosters SET epoch = epoch + 1 WHERE version = 3",
@@ -361,7 +361,7 @@ func everyStoredColumnMustAgreeWithItsRoster(tampering: StaticString) throws {
   #expect(throws: RosterLoadError(version: 3, reason: .columnsDisagree)) { try node.store.load() }
 }
 
-@Test(.timeLimit(.minutes(1))) func aRosterRemovedFromTheMiddleIsRefusedOnLoad() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterRemovedFromTheMiddleIsRefusedOnLoad() throws {
   let node = try Node()
   try node.adopt(try node.chain(3))
   try node.tamper("DELETE FROM rosters WHERE version = 2")
@@ -370,7 +370,7 @@ func everyStoredColumnMustAgreeWithItsRoster(tampering: StaticString) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aReplacedGenesisOrAChangedTrustIsRefusedOnLoad() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplacedGenesisOrAChangedTrustIsRefusedOnLoad() throws {
   let node = try Node()
   try node.adopt(try node.chain(2))
   let elsewhere = try Fleet(keys: .fresh)
@@ -388,7 +388,7 @@ func everyStoredColumnMustAgreeWithItsRoster(tampering: StaticString) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aTamperedCheckpointIsDroppedAndTheNodeIsStale() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTamperedCheckpointIsDroppedAndTheNodeIsStale() throws {
   let node = try Node()
   try node.adopt(try node.chain(2))
   try node.database.withConnection { connection in
@@ -405,7 +405,7 @@ func everyStoredColumnMustAgreeWithItsRoster(tampering: StaticString) throws {
 
 // Removing the newest rows is not detectable from the chain; the checkpoint no longer counts, so the node is
 // stale and stops taking work within the bounds.
-@Test(.timeLimit(.minutes(1))) func aTruncatedChainLoadsItsOlderHeadAsStale() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTruncatedChainLoadsItsOlderHeadAsStale() throws {
   let node = try Node()
   try node.adopt(try node.chain(3))
   try node.tamper("DELETE FROM rosters WHERE version = 3")

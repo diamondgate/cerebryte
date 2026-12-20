@@ -6,7 +6,7 @@ import Testing
 /// Any interleaving of genuine, dropped, repeated, altered, truncated, replayed and foreign frames either delivers
 /// each side's messages in order, none skipped or repeated, or ends that side, which then opens nothing. Seeded, so a
 /// failure repeats.
-@Test(.timeLimit(.minutes(1))) func anyInterleavingOfValidAndCorruptedFramesDeliversInOrderOrCloses() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anyInterleavingOfValidAndCorruptedFramesDeliversInOrderOrCloses() throws {
   let fleet = try SessionFleet()
   var random = SplitMix64(state: 0x5E55_10A5_F4A3_E000)
   let (stranger, strangerResponder) = try fleet.open()

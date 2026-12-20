@@ -10,7 +10,7 @@ import Testing
   import Musl
 #endif
 
-@Test(.timeLimit(.minutes(1))) func keyIsCreatedOnFirstRunAndReloadedAfterwards() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func keyIsCreatedOnFirstRunAndReloadedAfterwards() throws {
   try withTemporaryDirectory { directory in
     let path = directory.appendingPathComponent("development-signing-key").path
     let created = try DevelopmentSigningKeyFile.loadOrCreate(at: path)
@@ -26,7 +26,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [0o644, 0o640, 0o604, 0o620, 0o602, 0o700, 0o601] as [mode_t])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [0o644, 0o640, 0o604, 0o620, 0o602, 0o700, 0o601] as [mode_t])
 func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   try withTemporaryDirectory { directory in
     let path = directory.appendingPathComponent("key").path
@@ -42,7 +42,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func symlinkedKeyFileIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func symlinkedKeyFileIsRefused() throws {
   try withTemporaryDirectory { directory in
     let target = directory.appendingPathComponent("real").path
     let link = directory.appendingPathComponent("link").path
@@ -54,7 +54,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func directoryAtTheKeyPathIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func directoryAtTheKeyPathIsRefused() throws {
   try withTemporaryDirectory { directory in
     try FileManager.default.createDirectory(
       at: directory.appendingPathComponent("key"), withIntermediateDirectories: false,
@@ -65,7 +65,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func malformedKeyFilesAreRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func malformedKeyFilesAreRefused() throws {
   try withTemporaryDirectory { directory in
     let path = directory.appendingPathComponent("key").path
     _ = try DevelopmentSigningKeyFile.loadOrCreate(at: path)
@@ -87,7 +87,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func missingParentDirectoryIsAnIOError() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func missingParentDirectoryIsAnIOError() throws {
   try withTemporaryDirectory { directory in
     let path = directory.appendingPathComponent("absent/key").path
     #expect(throws: SigningKeyFileError.io(errno: ENOENT)) {
@@ -100,7 +100,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
 
 /// A node's key is created once, at init, and only loaded afterwards: creating it again never replaces it, and
 /// loading never creates one.
-@Test(.timeLimit(.minutes(1))) func aNodeKeyIsCreatedOnceAndLoadedAfterwards() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeKeyIsCreatedOnceAndLoadedAfterwards() throws {
   try withTemporaryDirectory { directory in
     let path = NodeKeyFile.path(in: directory.path)
     #expect(path == directory.appendingPathComponent("node-key").path)
@@ -117,7 +117,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
 
 /// Each key file carries its own type tag, so the development key is never loaded as a node's key, nor a
 /// node's key as the development key.
-@Test(.timeLimit(.minutes(1))) func aKeyFileOfTheOtherKindIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aKeyFileOfTheOtherKindIsRefused() throws {
   try withTemporaryDirectory { directory in
     let development = directory.appendingPathComponent("development").path
     let node = directory.appendingPathComponent("node").path
@@ -128,7 +128,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aSymlinkedNodeKeyFileIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSymlinkedNodeKeyFileIsRefused() throws {
   try withTemporaryDirectory { directory in
     let target = directory.appendingPathComponent("real").path
     let link = directory.appendingPathComponent("link").path
@@ -142,7 +142,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
 // MARK: - Tagged key file
 
 /// The file keeps any fixed-length secret behind its tag, not only signing keys.
-@Test(.timeLimit(.minutes(1))) func aTaggedKeyFileKeepsAnyFixedLengthSecret() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTaggedKeyFileKeepsAnyFixedLengthSecret() throws {
   try withTemporaryDirectory { directory in
     let path = directory.appendingPathComponent("secret").path
     let file = TaggedKeyFile<FixedSecret>(tag: Data("cerebryte-test-secret-v1\n".utf8))
@@ -160,7 +160,7 @@ func keyFileReadableOrWritableByOthersIsRefused(permissions: mode_t) throws {
 
 /// A prekey's private half is kept as its integrity-checked representation, the seed and the SHA3-256 of its public
 /// key, so a damaged file is refused rather than read as another key.
-@Test(.timeLimit(.minutes(1))) func aPrekeyIsKeptWithItsIntegrityCheck() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyIsKeptWithItsIntegrityCheck() throws {
   try withTemporaryDirectory { directory in
     let path = directory.appendingPathComponent("prekey").path
     let tag = Data("cerebryte-test-prekey-v1\n".utf8)

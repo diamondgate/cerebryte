@@ -15,7 +15,7 @@ private func box(of spec: Data) throws -> Data {
 
 private let task = JobPayload(task: diagnosticTask)
 
-@Test(.timeLimit(.minutes(1))) func aSealedPayloadIsOpenedByEachRecipientAndNoOneElse() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSealedPayloadIsOpenedByEachRecipientAndNoOneElse() throws {
   let fleet = try Fleet()
   let roster = try fleet.tieredRoster()
   let spec = try fleet.spec(sealedTo: [Fleet.mac, Fleet.otherMac])
@@ -28,7 +28,7 @@ private let task = JobPayload(task: diagnosticTask)
 }
 
 /// A cleartext payload, even one that would pass every rule of a payload, is refused, under any trust.
-@Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.development, .production])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [Fleet.Trust.development, .production])
 func aCleartextPayloadIsRefused(trust: Fleet.Trust) throws {
   let fleet = try Fleet(trust: trust)
   let roster = try fleet.tieredRoster()
@@ -41,7 +41,7 @@ func aCleartextPayloadIsRefused(trust: Fleet.Trust) throws {
 }
 
 /// A payload that begins as a box but does not parse exactly, or names a suite this build does not implement.
-@Test(.timeLimit(.minutes(1))) func aBoxThatDoesNotParseIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBoxThatDoesNotParseIsRefused() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   let sealed = try box(of: try fleet.spec())
@@ -59,7 +59,7 @@ func aCleartextPayloadIsRefused(trust: Fleet.Trust) throws {
 }
 
 /// The node no longer holds the prekey the box names for it, or holds another key under that id.
-@Test(.timeLimit(.minutes(1))) func aBoxForAPrekeyNotHeldIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBoxForAPrekeyNotHeldIsRefused() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   let spec = try fleet.spec()
@@ -70,7 +70,7 @@ func aCleartextPayloadIsRefused(trust: Fleet.Trust) throws {
 
 /// A box is bound to the spec that carries it: lifted into another submitter's spec, or into another spec of the
 /// same submitter, it does not open; nor does one whose content was changed.
-@Test(.timeLimit(.minutes(1))) func aBoxLiftedOrChangedDoesNotOpen() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBoxLiftedOrChangedDoesNotOpen() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   let agents = try box(of: try fleet.spec(by: Fleet.agent))
@@ -105,7 +105,7 @@ func aCleartextPayloadIsRefused(trust: Fleet.Trust) throws {
 }
 
 /// The opened payload still meets the payload's rules.
-@Test(.timeLimit(.minutes(1))) func anOpenedPayloadThatBreaksItsRulesIsInvalid() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOpenedPayloadThatBreaksItsRulesIsInvalid() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   let uniqueID = SignedObjectHeader.newUniqueID()
@@ -116,7 +116,7 @@ func aCleartextPayloadIsRefused(trust: Fleet.Trust) throws {
 }
 
 /// The schedule is checked before the payload is opened, so a spec breaking both is refused for its schedule.
-@Test(.timeLimit(.minutes(1))) func theScheduleIsCheckedBeforeThePayloadIsOpened() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theScheduleIsCheckedBeforeThePayloadIsOpened() throws {
   let fleet = try Fleet()
   var schedule = diagnosticSchedule
   schedule.maxRuntimeSeconds = 0
@@ -127,7 +127,7 @@ func aCleartextPayloadIsRefused(trust: Fleet.Trust) throws {
 }
 
 /// A later attempt of a sealed job opens the same box again.
-@Test(.timeLimit(.minutes(1))) func aLaterAttemptOfASealedJobOpensItAgain() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLaterAttemptOfASealedJobOpensItAgain() throws {
   let fleet = try Fleet()
   let worker = fleet.worker(try fleet.tieredRoster())
   let spec = try fleet.spec()
@@ -141,7 +141,7 @@ func aCleartextPayloadIsRefused(trust: Fleet.Trust) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func everySealingRefusalHasItsReason() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func everySealingRefusalHasItsReason() {
   let reasons = [
     WorkerRefusal.sealedPayload(.notSealed), .sealedPayload(.box(.invalidSealedPayload)),
     .sealedPayload(.box(.unknownSuite)), .sealedPayload(.box(.suiteBelowFloor)),

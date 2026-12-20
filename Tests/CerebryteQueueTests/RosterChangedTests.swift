@@ -66,7 +66,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
 
 // MARK: - Refused unspent, then accepted when sent again
 
-@Test(.timeLimit(.minutes(1))) func aSubmissionCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSubmissionCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
   let harness = try Harness()
   let spec = try harness.fleet.jobSpec()
   let request = try submission(spec, in: harness)
@@ -94,7 +94,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(existing.jobID == job.jobID)
 }
 
-@Test(.timeLimit(.minutes(1))) func aCancelCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   let cancel = try harness.fleet.cancel(job.jobID)
@@ -117,7 +117,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(harness.queue.rosterChangedRefusals == [.jobCancel: 2])
 }
 
-@Test(.timeLimit(.minutes(1))) func aClaimCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClaimCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   try await harness.heartbeat()
@@ -140,7 +140,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
 }
 
 /// Refused before it is recorded, a long poll never waits.
-@Test(.timeLimit(.minutes(1))) func aWaitingClaimCheckedUnderAnOlderRosterIsRefusedWithoutWaiting()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWaitingClaimCheckedUnderAnOlderRosterIsRefusedWithoutWaiting()
   async throws
 {
   let harness = try Harness()
@@ -163,7 +163,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(harness.queue.rosterChangedRefusals == [.jobClaim: 1])
 }
 
-@Test(.timeLimit(.minutes(1))) func aStartCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -185,7 +185,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(harness.queue.rosterChangedRefusals == [.attemptStart: 2])
 }
 
-@Test(.timeLimit(.minutes(1))) func aResultCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   let result = try harness.fleet.result(offer.jobID, attempt: offer.attempt, outcome: .succeeded)
@@ -209,7 +209,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
 }
 
 /// Neither the node's liveness nor the offers it lists move: the heartbeat after it, a second later, does that.
-@Test(.timeLimit(.minutes(1))) func aHeartbeatCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -236,7 +236,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
 }
 
 /// Only a key holder sees it: the request's signatures verified.
-@Test(.timeLimit(.minutes(1))) func theRefusalNamesBothRosterVersions() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theRefusalNamesBothRosterVersions() {
   let rejection = QueueRejection.rosterChanged(checked: 4, current: 5)
   #expect(rejection.reason == "roster_changed")
   #expect(
@@ -245,7 +245,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
 
 // MARK: - Sent again, judged under the roster held then
 
-@Test(.timeLimit(.minutes(1))) func aSubmitterSuspendedInBetweenIsRefusedWhenItSendsAgain() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSubmitterSuspendedInBetweenIsRefusedWhenItSendsAgain() async throws {
   let harness = try Harness()
   let spec = try harness.fleet.jobSpec()
   let request = try submission(spec, in: harness)
@@ -258,7 +258,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
 }
 
 /// As any start the grants deny: the offer is abandoned and the job requeued.
-@Test(.timeLimit(.minutes(1))) func aStartScopedAwayInBetweenIsRefusedWhenItIsSentAgain() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartScopedAwayInBetweenIsRefusedWhenItIsSentAgain() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   let offer = try await harness.offer()
@@ -275,7 +275,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(record.attempts.last?.endReason == .startNotPermitted)
 }
 
-@Test(.timeLimit(.minutes(1))) func anOfferScopedAwayInBetweenIsWithdrawnWhenTheHeartbeatIsSentAgain()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOfferScopedAwayInBetweenIsWithdrawnWhenTheHeartbeatIsSentAgain()
   async throws
 {
   let harness = try Harness()
@@ -292,7 +292,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(try await harness.job(job.jobID).attempts.last?.endReason == .startNotPermitted)
 }
 
-@Test(.timeLimit(.minutes(1))) func aResultWhoseGrantIsRevokedInBetweenIsRefusedWhenItIsSentAgain()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultWhoseGrantIsRevokedInBetweenIsRefusedWhenItIsSentAgain()
   async throws
 {
   let harness = try Harness()
@@ -313,7 +313,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
 
 /// A claim is recorded before it waits, so a roster adopted during the wait does not refuse it: each placement
 /// pass judges the node under the roster held then, and a node suspended meanwhile is offered nothing.
-@Test(.timeLimit(.minutes(1))) func aNodeSuspendedWhileItsClaimWaitsIsOfferedNothing() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeSuspendedWhileItsClaimWaitsIsOfferedNothing() async throws {
   let harness = try Harness(published: false)
   _ = try await harness.queue.publishRoster(harness.fleet.roster.encoded)
   try await harness.heartbeat()

@@ -23,7 +23,7 @@ private func storedPropertyNames(of value: Any) -> [String] {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func everyStoredSettingIsListed() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyStoredSettingIsListed() {
   #expect(
     storedPropertyNames(of: WorkerAlertThresholds.standard)
       == WorkerAlertThresholds.standard.settings.map(\.name))
@@ -32,7 +32,7 @@ private func storedPropertyNames(of value: Any) -> [String] {
 
 /// Every safety limit and alert threshold has an option named as it is logged, listed in the help, and each
 /// reaches the settings the worker runs with, changing only its own.
-@Test(.timeLimit(.minutes(1)), arguments: settingNames)
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: settingNames)
 func everySettingHasAnOptionThatReachesTheWorker(name: String) throws {
   let option = "--" + name.replacing("_", with: "-")
   #expect(Run.helpMessage(columns: 400).contains(option))
@@ -49,7 +49,7 @@ func everySettingHasAnOptionThatReachesTheWorker(name: String) throws {
   #expect(try settings(of: run) == expected)
 }
 
-@Test(.timeLimit(.minutes(1))) func theStateDirectoryCoordinatorAndReserveReachTheWorker() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theStateDirectoryCoordinatorAndReserveReachTheWorker() throws {
   let run = try Run.parse([
     "--state-dir", "/private/tmp/worker", "--coordinator", "http://127.0.0.1:24000",
     "--system-reserve-bytes", "8589934592",
@@ -59,7 +59,7 @@ func everySettingHasAnOptionThatReachesTheWorker(name: String) throws {
   #expect(run.systemReserveBytes == 8 << 30)
 }
 
-@Test(.timeLimit(.minutes(1))) func withoutOptionsTheWorkerRunsWithTheDefaults() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func withoutOptionsTheWorkerRunsWithTheDefaults() throws {
   let run = try Run.parse(["--state-dir", "/private/tmp/worker"])
   #expect(try run.coordinatorAddress == CoordinatorAddress(CoordinatorAddress.standard))
   #expect(run.systemReserveBytes == nil)
@@ -70,7 +70,7 @@ func everySettingHasAnOptionThatReachesTheWorker(name: String) throws {
 /// A setting outside its range, a coordinator off this host, or a relative state directory refuses the command
 /// before anything is opened, naming what is wrong.
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [
     (["--fenced-attempts-count", "0"], "fenced_attempts_count is 0; it must be from 1 to 100"),
     (
@@ -90,7 +90,7 @@ func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func theStateDirectoryMustBeAbsolute() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theStateDirectoryMustBeAbsolute() {
   #expect(throws: (any Error).self) { try Run.parse(["--state-dir", "worker"]) }
   #expect(throws: (any Error).self) {
     try Enroll.parse(["--state-dir", "worker", "--bundle", "-", "--node-id", "mac-1"])
@@ -98,7 +98,7 @@ func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
 }
 
 /// A hardware key and a remote confirmation unless each is asked for otherwise, explicitly; never inferred.
-@Test(.timeLimit(.minutes(1))) func enrollDefaultsToAHardwareKeyAndARemoteConfirmation() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func enrollDefaultsToAHardwareKeyAndARemoteConfirmation() throws {
   let base = ["--state-dir", "/private/tmp/worker", "--bundle", "-", "--node-id", "mac-10"]
   let plain = try Enroll.parse(base)
   #expect(!plain.softwareKey)
@@ -109,7 +109,7 @@ func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
   #expect(chosen.confirmedAtConsole)
 }
 
-@Test(.timeLimit(.minutes(1))) func enrollRefusesANodeIdThatIsNotARosterName() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func enrollRefusesANodeIdThatIsNotARosterName() {
   #expect(throws: (any Error).self) {
     try Enroll.parse(["--state-dir", "/private/tmp/worker", "--bundle", "-", "--node-id", "mac 10"])
   }

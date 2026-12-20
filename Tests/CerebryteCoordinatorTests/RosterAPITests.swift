@@ -17,7 +17,7 @@ private struct RosterStateBody: Decodable, Equatable {
   let checkpoint_issued_at: Int64?
 }
 
-@Test(.timeLimit(.minutes(1))) func rostersAndCheckpointsArePublishedOverTheAPI() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rostersAndCheckpointsArePublishedOverTheAPI() async throws {
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
   let next = try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.1.2" }
@@ -38,7 +38,7 @@ private struct RosterStateBody: Decodable, Equatable {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func refusedRostersAnswerTheirStatus() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func refusedRostersAnswerTheirStatus() async throws {
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
   let rosters = try [fleet.roster].reduce(into: [VerifiedRoster]()) { chain, first in
@@ -100,7 +100,7 @@ private struct RosterStateBody: Decodable, Equatable {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func publishedObjectsHaveSizeLimits() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func publishedObjectsHaveSizeLimits() async throws {
   let coordinator = try Coordinator(published: false)
   try await coordinator.application().test(.router) { client in
     let roster = try await client.put("/roster", Data(count: (1 << 20) + 1))
@@ -122,7 +122,7 @@ private struct RosterCarrier: Decodable {
 }
 
 /// A heartbeat's reply carries the rosters; a suspended node's refusal carries its reason alone.
-@Test(.timeLimit(.minutes(1))) func heartbeatsCarryRostersAndASuspendedNodeIsToldOnlyTheReason() async throws
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func heartbeatsCarryRostersAndASuspendedNodeIsToldOnlyTheReason() async throws
 {
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
@@ -162,7 +162,7 @@ private struct RosterCarrier: Decodable {
 
 /// A heartbeat behind an epoch rise is refused `stale_epoch` with the rosters only within its validity; outside it,
 /// it is refused for its time, so a node whose clock is out of step learns that.
-@Test(.timeLimit(.minutes(1))) func aStaleEpochHeartbeatOutsideItsValidityIsRefusedForItsTime() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStaleEpochHeartbeatOutsideItsValidityIsRefusedForItsTime() async throws {
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
   let now = fleet.clock.unixSeconds
@@ -188,7 +188,7 @@ private struct RosterCarrier: Decodable {
 }
 
 /// Every refused publication is logged and counted; only the queue decides which are raised.
-@Test(.timeLimit(.minutes(1))) func refusedPublicationsAreLoggedAndCounted() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func refusedPublicationsAreLoggedAndCounted() async throws {
   let coordinator = try Coordinator()
   let log = CapturedLog()
   try await coordinator.application(log: log).test(.router) { client in

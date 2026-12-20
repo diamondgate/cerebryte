@@ -8,7 +8,7 @@ import Testing
 
 @testable import CerebryteWorker
 
-@Test(.timeLimit(.minutes(1))) func theWorkerSchemaIsAsShipped() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theWorkerSchemaIsAsShipped() throws {
   let database = try inMemoryWorkerDatabase()
   let schema = try database.withConnection { connection throws in
     try connection.rows(
@@ -29,7 +29,7 @@ import Testing
 }
 
 /// A shipped migration is never edited; the checksums recorded in every worker database must stay these.
-@Test(.timeLimit(.minutes(1))) func theWorkerMigrationIsAsShipped() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theWorkerMigrationIsAsShipped() throws {
   let database = try inMemoryWorkerDatabase()
   let checksums = try database.withConnection { connection throws in
     try connection.rows(
@@ -47,7 +47,7 @@ import Testing
     ])
 }
 
-@Test(.timeLimit(.minutes(1))) func theWorkerDatabaseIsStampedAndReopeningAppliesNothing() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theWorkerDatabaseIsStampedAndReopeningAppliesNothing() throws {
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
@@ -62,7 +62,7 @@ import Testing
 }
 
 /// A coordinator database, or any other, under the worker's file name is never opened as the worker's.
-@Test(.timeLimit(.minutes(1))) func aDatabaseOfAnotherKindIsNotOpenedAsTheWorkers() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDatabaseOfAnotherKindIsNotOpenedAsTheWorkers() throws {
   let directory = try TemporaryDirectory()
   let impostor = DatabaseKind(
     name: WorkerDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
@@ -75,7 +75,7 @@ import Testing
 
 /// The worker migration runs in one transaction with its ledger row: one that fails part-way leaves nothing,
 /// and the next open runs it again from the start.
-@Test(.timeLimit(.minutes(1))) func anInterruptedWorkerMigrationLeavesNothingAndRunsAgain() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInterruptedWorkerMigrationLeavesNothingAndRunsAgain() throws {
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
     name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
@@ -107,7 +107,7 @@ import Testing
   #expect(try ledgerRows(in: database) == 5)
 }
 
-@Test(.timeLimit(.minutes(1))) func theEventLogAndThePinnedNodeAreAppendOnly() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theEventLogAndThePinnedNodeAreAppendOnly() throws {
   let database = try inMemoryWorkerDatabase()
   try database.withConnection { connection throws in
     try connection.appendEvent(at: Fleet.start, .admitted, reason: "first")
@@ -126,7 +126,7 @@ import Testing
 }
 
 /// Every append-only table refuses a replace on every key, read from the schema and tried on a row seeded in each.
-@Test(.timeLimit(.minutes(1))) func everyAppendOnlyWorkerTableRefusesAReplace() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyAppendOnlyWorkerTableRefusesAReplace() throws {
   let database = try inMemoryWorkerDatabase()
   try database.withConnection { connection throws in
     try NodeIdentity.pin(
@@ -146,7 +146,7 @@ private let workerEvents: StaticString = """
   SELECT json_array(sequence, at, job_id, attempt, event, reason) FROM worker_events ORDER BY sequence
   """
 
-@Test(.timeLimit(.minutes(1))) func theEventLogRefusesAReplace() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theEventLogRefusesAReplace() throws {
   let database = try inMemoryWorkerDatabase()
   try database.withConnection { connection throws in
     try connection.appendEvent(at: Fleet.start, .admitted, reason: "first")
@@ -167,7 +167,7 @@ private let workerEvents: StaticString = """
 private let pinnedNode: StaticString =
   "SELECT json_array(slot, node_id, hex(public_key), pinned_at) FROM node"
 
-@Test(.timeLimit(.minutes(1))) func thePinnedNodeRefusesAReplace() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func thePinnedNodeRefusesAReplace() throws {
   let database = try inMemoryWorkerDatabase()
   let key = try SoftwareCompositeSigningKey()
   try database.withConnection { try NodeIdentity.pin("mac-1", publicKey: key.publicKey, in: $0, at: 0) }
@@ -185,7 +185,7 @@ private let pinnedNode: StaticString =
 
 /// Roster migration 2 and worker migration 2 only add the replace guards: a worker database of the release before
 /// keeps its pinned node, rosters and events, after a snapshot, and its event log carries on.
-@Test(.timeLimit(.minutes(1))) func theReplaceGuardsApplyToAnExistingWorkerDatabase() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theReplaceGuardsApplyToAnExistingWorkerDatabase() throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
   let earlier = DatabaseKind(
@@ -234,7 +234,7 @@ private let allowedMoves: Set<String> = [
   "finished reported", "refusing reported",
 ]
 
-@Test(.timeLimit(.minutes(1))) func everyPhasePairMatchesTheTable() {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyPhasePairMatchesTheTable() {
   for from in AttemptPhase.allCases {
     for to in AttemptPhase.allCases {
       #expect(
@@ -244,7 +244,7 @@ private let allowedMoves: Set<String> = [
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aPhaseMovesOnlyAlongTheTableAndFromWhereItIs() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPhaseMovesOnlyAlongTheTableAndFromWhereItIs() throws {
   let database = try inMemoryWorkerDatabase()
   let attempt = sampleAttempt()
   try database.withConnection { connection throws in
@@ -271,7 +271,7 @@ private let allowedMoves: Set<String> = [
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func theAttemptRowRefusesImpossibleValues() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theAttemptRowRefusesImpossibleValues() throws {
   let database = try inMemoryWorkerDatabase()
   let refused: [StaticString] = [
     "UPDATE attempts SET phase = 'running'", "UPDATE attempts SET job_id = x'00'",
@@ -289,7 +289,7 @@ private let allowedMoves: Set<String> = [
 /// The insert re-checks the job's history in the transaction it runs in, so two admissions of the same attempt
 /// make one row, and an attempt not above every attempt recorded, or after a side-effects attempt that began
 /// executing here, makes none.
-@Test(.timeLimit(.minutes(1))) func anAttemptIsRecordedOnlyAboveTheJobsHistory() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAttemptIsRecordedOnlyAboveTheJobsHistory() throws {
   let database = try inMemoryWorkerDatabase()
   try database.withConnection { connection throws in
     #expect(try connection.insertAttempt(sampleAttempt(number: 2)))
@@ -321,7 +321,7 @@ private let allowedMoves: Set<String> = [
 
 /// A side-effects attempt not yet ended may still run, so no later attempt of the job is taken while it lasts;
 /// once it ends without having run, a later one may be.
-@Test(.timeLimit(.minutes(1))) func aLiveSideEffectsAttemptBlocksLaterOnes() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLiveSideEffectsAttemptBlocksLaterOnes() throws {
   let moves: [(AttemptPhase, AttemptPhase)] = [(.admitted, .startRequested), (.startRequested, .toldStarted)]
   for live in 0...moves.count {
     let database = try inMemoryWorkerDatabase()
@@ -345,7 +345,7 @@ private let allowedMoves: Set<String> = [
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func resourcesAreHeldUntilAnAttemptEnds() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func resourcesAreHeldUntilAnAttemptEnds() throws {
   let database = try inMemoryWorkerDatabase()
   try database.withConnection { connection throws in
     #expect(
@@ -362,7 +362,7 @@ private let allowedMoves: Set<String> = [
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aResultWaitsInTheOutboxUntilAnswered() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultWaitsInTheOutboxUntilAnswered() throws {
   let database = try inMemoryWorkerDatabase()
   try database.withConnection { connection throws in
     let entry = OutboxEntry(

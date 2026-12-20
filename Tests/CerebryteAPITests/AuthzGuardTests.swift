@@ -112,18 +112,18 @@ struct AuthzGuardTests {
     return Set(try #require(encoded as? [String: Any]).keys)
   }
 
-  @Test(.timeLimit(.minutes(1))) func specHasOperations() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func specHasOperations() {
     #expect(!operations.isEmpty)
   }
 
-  @Test(.timeLimit(.minutes(1))) func everyOperationDeclaresAuthz() throws {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func everyOperationDeclaresAuthz() throws {
     for op in operations {
       let authz = try #require(op.authz, "\(op.id) has no x-cerebryte-authz")
       #expect(Set(authz.keys).isSuperset(of: Self.requiredKeys), "\(op.id) is missing authz keys")
     }
   }
 
-  @Test(.timeLimit(.minutes(1))) func permissionsAreRegistered() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func permissionsAreRegistered() {
     for op in operations {
       let permission = op.authz?["permission"] as? String ?? ""
       #expect(registry.contains(permission), "\(op.id) names unregistered permission \(permission)")
@@ -133,14 +133,14 @@ struct AuthzGuardTests {
   }
 
   /// A heartbeat that lists a standing offer starts it, which is what `node.jobs.run` permits.
-  @Test(.timeLimit(.minutes(1))) func aHeartbeatDeclaresThatItCanStartAnAttempt() throws {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatDeclaresThatItCanStartAnAttempt() throws {
     let heartbeat = try #require(operations.first { $0.id == "reportHeartbeat" })
     #expect(heartbeat.authz?["also_requires"] as? [String] == ["node.jobs.run"])
   }
 
   /// `node.route` carries ciphertext and authorizes nothing (docs/permissions.md): no operation is allowed because
   /// of who routed it, so none names it.
-  @Test(.timeLimit(.minutes(1))) func noOperationRestsOnRouting() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func noOperationRestsOnRouting() {
     for op in operations {
       #expect(op.authz?["permission"] as? String != "node.route", "\(op.id) rests on node.route")
       let also = op.authz?["also_requires"] as? [String] ?? []
@@ -149,12 +149,12 @@ struct AuthzGuardTests {
   }
 
   /// The permissions verifiers evaluate are compiled in; the registry must name exactly those.
-  @Test(.timeLimit(.minutes(1))) func theRegistryIsTheCompiledCatalogue() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func theRegistryIsTheCompiledCatalogue() {
     #expect(registry == Self.reservedPermissions.union(Permission.catalogue.map(\.name)))
   }
 
   /// What an operation declares is what its permission's catalogue entry enforces.
-  @Test(.timeLimit(.minutes(1))) func operationsDeclareTheirPermissionsCatalogueEntry() throws {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func operationsDeclareTheirPermissionsCatalogueEntry() throws {
     for op in operations where !Self.reservedPermissions.contains(op.authz?["permission"] as? String ?? "") {
       let name = op.authz?["permission"] as? String
       let permission = try #require(Permission.catalogue.first { $0.name == name }, "\(op.id)")
@@ -170,7 +170,7 @@ struct AuthzGuardTests {
     }
   }
 
-  @Test(.timeLimit(.minutes(1))) func onlyAllowlistedOperationsArePublic() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyAllowlistedOperationsArePublic() {
     for op in operations where op.authz?["permission"] as? String == "public" {
       #expect(Self.publicOperations.contains(op.id), "\(op.id) is public but not allowlisted")
     }
@@ -178,7 +178,7 @@ struct AuthzGuardTests {
 
   /// Publishing rosters and checkpoints and the enrollment authority's operations, and nothing else, rest on the
   /// object's signature rule alone.
-  @Test(.timeLimit(.minutes(1))) func onlyRosterAndAuthorityOperationsRestOnTheRosterSigners() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyRosterAndAuthorityOperationsRestOnTheRosterSigners() {
     let named = Set(operations.filter { $0.authz?["permission"] as? String == "roster-signers" }.map(\.id))
     #expect(named == Self.rosterSignerOperations)
     for op in operations where Self.rosterSignerOperations.contains(op.id) {
@@ -194,7 +194,7 @@ struct AuthzGuardTests {
 
   /// Publishing a node's own prekey, and nothing else, rests on the node's own signature; the coordinator checks
   /// it, and every submitter checks it again before sealing to it.
-  @Test(.timeLimit(.minutes(1))) func onlyPrekeyPublicationRestsOnTheNodesOwnSignature() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyPrekeyPublicationRestsOnTheNodesOwnSignature() {
     let named = Set(operations.filter { $0.authz?["permission"] as? String == "prekey-signers" }.map(\.id))
     #expect(named == Self.prekeySignerOperations)
     for op in operations where Self.prekeySignerOperations.contains(op.id) {
@@ -207,14 +207,14 @@ struct AuthzGuardTests {
 
   /// Every enrollment operation, and nothing else, is `direct`: the coordinator answers it only on a direct
   /// connection, never through a relay.
-  @Test(.timeLimit(.minutes(1))) func enrollmentIsNeverRelayed() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func enrollmentIsNeverRelayed() {
     let direct = Set(operations.filter { $0.authz?["transport"] as? String == "direct" }.map(\.id))
     #expect(direct == Self.enrollmentOperations)
     let underEnrollment = Set(operations.filter { $0.path.hasPrefix("/enrollment/") }.map(\.id))
     #expect(underEnrollment == Self.enrollmentOperations)
   }
 
-  @Test(.timeLimit(.minutes(1))) func conditionsAndTransportsAreValid() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func conditionsAndTransportsAreValid() {
     for op in operations {
       let condition = op.authz?["condition"] as? String ?? ""
       let transport = op.authz?["transport"] as? String ?? ""
@@ -226,7 +226,7 @@ struct AuthzGuardTests {
     }
   }
 
-  @Test(.timeLimit(.minutes(1))) func scopesNameRosterGrantDimensions() throws {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func scopesNameRosterGrantDimensions() throws {
     let dimensions = try Self.grantScopeDimensions()
     for op in operations {
       let scopes = try #require(op.authz?["scopes"] as? [String], "\(op.id) scopes is not a list")
@@ -234,7 +234,7 @@ struct AuthzGuardTests {
     }
   }
 
-  @Test(.timeLimit(.minutes(1))) func verifiersAreKnownParties() throws {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func verifiersAreKnownParties() throws {
     for op in operations {
       let verifiers = try #require(op.authz?["verifiers"] as? [String], "\(op.id) verifiers is not a list")
       #expect(!verifiers.isEmpty, "\(op.id) names no verifier")
@@ -258,7 +258,7 @@ struct AuthzGuardTests {
     return nil
   }
 
-  @Test(.timeLimit(.minutes(1))) func everyOperationIsFullyEnforced() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func everyOperationIsFullyEnforced() {
     for op in operations {
       let problem = Self.enforcementProblem(op.authz)
       #expect(problem == nil, "\(op.id) \(problem ?? "")")
@@ -266,7 +266,7 @@ struct AuthzGuardTests {
   }
 
   /// The levels short of `full` the spec still defines are refused, with or without a tracking issue.
-  @Test(.timeLimit(.minutes(1))) func anOperationShortOfFullEnforcementIsRefused() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func anOperationShortOfFullEnforcementIsRefused() {
     for level in ["coordinator-grants", "kind-gates-only", ""] {
       #expect(Self.enforcementProblem(["enforced": level, "tracking": "diamondgate/cerebryte#12"]) != nil)
       #expect(Self.enforcementProblem(["enforced": level]) != nil)
@@ -276,7 +276,7 @@ struct AuthzGuardTests {
   }
 
   /// Workers check the job specs and cancels they act on themselves (docs/spec/worker.md).
-  @Test(.timeLimit(.minutes(1))) func workersVerifyJobSpecsAndCancels() throws {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func workersVerifyJobSpecsAndCancels() throws {
     for id in ["submitJob", "cancelJob"] {
       let op = try #require(operations.first { $0.id == id })
       #expect(
@@ -286,14 +286,14 @@ struct AuthzGuardTests {
 
   /// The coordinator verifies every operation but job submission, whose specs the workers and the vault verify.
   /// The coordinator's grant enforcement tests take the others, so none may drop out of them unnoticed.
-  @Test(.timeLimit(.minutes(1))) func onlyJobSubmissionIsLeftToTheWorkers() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyJobSubmissionIsLeftToTheWorkers() {
     let unverified = operations.filter { op in
       (op.authz?["verifiers"] as? [String])?.contains("coordinator") != true
     }
     #expect(unverified.map(\.id) == ["submitJob"])
   }
 
-  @Test(.timeLimit(.minutes(1))) func stateChangingOperationsCarryOneSignedObject() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func stateChangingOperationsCarryOneSignedObject() {
     for op in operations where Self.stateChangingMethods.contains(op.method) {
       let mediaType = Self.unsignedStateChangingOperations[op.id]?.mediaType ?? Self.signedObjectMediaType
       #expect(op.requestMediaTypes == [mediaType], "\(op.id) must take exactly one \(mediaType) body")
@@ -313,7 +313,7 @@ struct AuthzGuardTests {
 
   // MARK: Sessions
 
-  @Test(.timeLimit(.minutes(1))) func everyOperationSaysHowItTravelsInASession() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func everyOperationSaysHowItTravelsInASession() {
     for op in operations {
       let use = op.authz?["session"] as? String ?? ""
       #expect(Self.sessionUses.contains(use), "\(op.id) has unknown session use \(use)")
@@ -321,7 +321,7 @@ struct AuthzGuardTests {
   }
 
   /// A read is not signed, so only the session says who asks: every read but the public ones must travel in one.
-  @Test(.timeLimit(.minutes(1))) func readsMustTravelInASession() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func readsMustTravelInASession() {
     let required = Set(operations.filter { $0.authz?["session"] as? String == "required" }.map(\.id))
     let reads = Set(
       operations.filter { op in
@@ -333,7 +333,7 @@ struct AuthzGuardTests {
 
   /// The handshake and the frames come before a session or are one, enrollment is never relayed, the health check
   /// needs none, and the long-poll stays outside: none travels in a session.
-  @Test(.timeLimit(.minutes(1))) func theHandshakeEnrollmentHealthAndTheLongPollNeverTravelInASession() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func theHandshakeEnrollmentHealthAndTheLongPollNeverTravelInASession() {
     let never = Set(operations.filter { $0.authz?["session"] as? String == "never" }.map(\.id))
     #expect(
       never
@@ -344,7 +344,7 @@ struct AuthzGuardTests {
 
   /// Every other operation is signed by itself, so it may travel in a session or outside it while the coordinator
   /// listens on loopback only.
-  @Test(.timeLimit(.minutes(1))) func signedOperationsMayTravelEitherWay() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func signedOperationsMayTravelEitherWay() {
     for op in operations where op.authz?["session"] as? String == "optional" {
       #expect(op.requestMediaTypes == [Self.signedObjectMediaType], "\(op.id) is optional but not signed")
     }
@@ -354,7 +354,7 @@ struct AuthzGuardTests {
 
   /// The handshake rests on the hello's own signer, any active identity, and the frames on the session's peer; no
   /// other operation names either value, and neither is a grant.
-  @Test(.timeLimit(.minutes(1))) func onlyTheHandshakeAndTheFramesRestOnTheSession() {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyTheHandshakeAndTheFramesRestOnTheSession() {
     func named(_ permission: String) -> Set<String> {
       Set(operations.filter { $0.authz?["permission"] as? String == permission }.map(\.id))
     }
@@ -373,7 +373,7 @@ struct AuthzGuardTests {
   }
 
   /// The hello is one signed object; the accept comes back as one.
-  @Test(.timeLimit(.minutes(1))) func theHandshakeTakesTheHelloAsASignedObject() throws {
+  @Test(.timeLimit(.minutes(1)), .diagRecorded) func theHandshakeTakesTheHelloAsASignedObject() throws {
     let open = try #require(operations.first { $0.id == "openSession" })
     #expect(open.method == "post")
     #expect(open.requestMediaTypes == [Self.signedObjectMediaType])

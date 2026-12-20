@@ -36,7 +36,7 @@ private func elapse(
 
 // MARK: Runtime deadline (docs/spec/job-queue.md, "Runtime deadline")
 
-@Test(.timeLimit(.minutes(1))) func anAttemptPastItsRuntimeAndGraceIsAnInfrastructureFailure() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAttemptPastItsRuntimeAndGraceIsAnInfrastructureFailure() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   // max_runtime_seconds 600 plus the 300 s grace: not yet overdue at exactly 900 s.
@@ -52,7 +52,7 @@ private func elapse(
   #expect(job.attempts.map(\.endReason) == [.runtimeExceeded])
 }
 
-@Test(.timeLimit(.minutes(1))) func theRuntimeGraceIsTunable() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theRuntimeGraceIsTunable() async throws {
   var tuning = QueuePolicy.Tuning()
   tuning.runtimeGrace = 60
   let harness = try Harness(policy: try QueuePolicy(tuning))
@@ -63,7 +63,7 @@ private func elapse(
   #expect(try await harness.job(offer.jobID).stateReason == .runtimeExceeded)
 }
 
-@Test(.timeLimit(.minutes(1))) func anOverdueSideEffectsJobIsOutcomeUnknownUntilItsNodeSaysWhatHappened()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOverdueSideEffectsJobIsOutcomeUnknownUntilItsNodeSaysWhatHappened()
   async throws
 {
   let harness = try Harness()
@@ -82,7 +82,7 @@ private func elapse(
   #expect(resolved.stateReason == .lateResult)
 }
 
-@Test(.timeLimit(.minutes(1))) func anOverdueAttemptIsFencedOnlyOnceANewerAttemptExists() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOverdueAttemptIsFencedOnlyOnceANewerAttemptExists() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   try await elapse(901, in: harness, running: [reference(offer)])
@@ -96,7 +96,7 @@ private func elapse(
       == [AttemptReply(jobID: offer.jobID, attempt: 1, status: .stop(.superseded, cancelObject: nil))])
 }
 
-@Test(.timeLimit(.minutes(1))) func aCancelledJobThatOverrunsIsCancelledNotRetried() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelledJobThatOverrunsIsCancelledNotRetried() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   _ = try await harness.queue.cancel(try harness.fleet.cancel(offer.jobID), jobID: offer.jobID)
@@ -108,7 +108,7 @@ private func elapse(
 
 // MARK: Offers that lapse (docs/spec/job-queue.md, "Offers that lapse")
 
-@Test(.timeLimit(.minutes(1))) func anIdempotentOfferIsRequeuedAsSoonAsItLapses() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anIdempotentOfferIsRequeuedAsSoonAsItLapses() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -116,7 +116,7 @@ private func elapse(
   #expect(try await harness.job(offer.jobID).state == .queued)
 }
 
-@Test(.timeLimit(.minutes(1))) func aLapsedSideEffectsOfferWaitsForItsNodesNextHeartbeat() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLapsedSideEffectsOfferWaitsForItsNodesNextHeartbeat() async throws {
   let harness = try Harness()
   _ = try await harness.submit(schedule: sideEffects)
   let offer = try await harness.offer()
@@ -135,7 +135,7 @@ private func elapse(
   #expect(harness.alerts.all.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeldOfferListedInAHeartbeatIsALateStart() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeldOfferListedInAHeartbeatIsALateStart() async throws {
   let harness = try Harness()
   _ = try await harness.submit(schedule: sideEffects)
   let offer = try await harness.offer()
@@ -154,7 +154,7 @@ private func elapse(
   #expect(harness.alerts.all.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeldOffersNodeLostFirstLeavesTheJobOutcomeUnknown() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeldOffersNodeLostFirstLeavesTheJobOutcomeUnknown() async throws {
   let harness = try Harness()
   _ = try await harness.submit(schedule: sideEffects)
   let offer = try await harness.offer()
@@ -172,7 +172,7 @@ private func elapse(
     harness.alerts.all == [.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
 }
 
-@Test(.timeLimit(.minutes(1))) func aSideEffectsOfferIsHeldWhenItsNodeGoesSuspect() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSideEffectsOfferIsHeldWhenItsNodeGoesSuspect() async throws {
   var tuning = QueuePolicy.Tuning()
   tuning.offerTimeout = 3600
   let harness = try Harness(policy: try QueuePolicy(tuning))
@@ -191,7 +191,7 @@ private func violations(in harness: Harness) throws -> Int64 {
   try harness.scalar("SELECT count(*) FROM node_events WHERE reason = 'started_without_acknowledgement'")
 }
 
-@Test(.timeLimit(.minutes(1))) func aResultForAnOfferNeverStartedIsAViolationAndRefused() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultForAnOfferNeverStartedIsAViolationAndRefused() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -205,7 +205,7 @@ private func violations(in harness: Harness) throws -> Int64 {
   #expect(try await harness.job(offer.jobID).state == .assigned)
 }
 
-@Test(.timeLimit(.minutes(1))) func aResultForAWithdrawnOfferIsAViolationAndStale() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultForAWithdrawnOfferIsAViolationAndStale() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -218,7 +218,7 @@ private func violations(in harness: Harness) throws -> Int64 {
   #expect(try violations(in: harness) == 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRefusalOrAStartedAttemptsResultIsNoViolation() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusalOrAStartedAttemptsResultIsNoViolation() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let refusedLate = try await harness.offer()
@@ -259,7 +259,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   return (cancel, try await harness.queue.cancel(cancel, jobID: offer.jobID))
 }
 
-@Test(.timeLimit(.minutes(1))) func aCancelWhileAnOfferIsHeldWaitsForItsNodesNextHeartbeat() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelWhileAnOfferIsHeldWaitsForItsNodesNextHeartbeat() async throws {
   let harness = try Harness()
   let offer = try await heldOffer(in: harness)
   let (_, requested) = try await cancel(offer, in: harness)
@@ -273,7 +273,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   #expect(job.attempts.map(\.state) == [.cancelled])
 }
 
-@Test(.timeLimit(.minutes(1))) func aCancelWhileTheNodeIsSuspectIsHeldEvenIfTheOfferStands() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelWhileTheNodeIsSuspectIsHeldEvenIfTheOfferStands() async throws {
   var tuning = QueuePolicy.Tuning()
   tuning.offerTimeout = 3600
   let harness = try Harness(policy: try QueuePolicy(tuning))
@@ -285,7 +285,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   #expect(try await harness.job(offer.jobID).state == .cancelled)
 }
 
-@Test(.timeLimit(.minutes(1))) func aCancelOnALiveOfferWhoseNodeIsAliveCancelsAtOnce() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelOnALiveOfferWhoseNodeIsAliveCancelsAtOnce() async throws {
   let harness = try Harness()
   _ = try await harness.submit(schedule: sideEffects)
   let offer = try await harness.offer()
@@ -294,7 +294,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   #expect(job.attempts.map(\.state) == [.cancelled])
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeldOffersExpiryWaitsForItsNodesNextHeartbeat() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeldOffersExpiryWaitsForItsNodesNextHeartbeat() async throws {
   let harness = try Harness()
   let offer = try await heldOfferPastItsExpiry(in: harness)
   #expect(try await harness.heartbeat(Fleet.mac).isEmpty)
@@ -303,7 +303,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   #expect(job.attempts.map(\.state) == [.abandoned])
 }
 
-@Test(.timeLimit(.minutes(1))) func anUnlistedHeldOfferWithACancelAndAnExpiryPendingIsCancelled() async throws
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anUnlistedHeldOfferWithACancelAndAnExpiryPendingIsCancelled() async throws
 {
   let harness = try Harness()
   let offer = try await heldOffer(in: harness, lifetime: 120)
@@ -314,7 +314,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   #expect(try await harness.job(offer.jobID).state == .cancelled)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeldOfferListedWithACancelPendingIsStoppedAndRunsToItsDeadline()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeldOfferListedWithACancelPendingIsStoppedAndRunsToItsDeadline()
   async throws
 {
   let harness = try Harness()
@@ -333,7 +333,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   #expect(overdue.stateReason == .runtimeExceeded)
 }
 
-@Test(.timeLimit(.minutes(1))) func aResultForAStoppedHeldOfferIsAViolation() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultForAStoppedHeldOfferIsAViolation() async throws {
   let harness = try Harness()
   let offer = try await heldOffer(in: harness)
   try await cancel(offer, in: harness)
@@ -344,7 +344,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
     harness.alerts.all == [.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeldOfferListedAfterItsSpecExpiredIsStoppedAsExpired() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeldOfferListedAfterItsSpecExpiredIsStoppedAsExpired() async throws {
   let harness = try Harness()
   let offer = try await heldOfferPastItsExpiry(in: harness)
   let stop = AttemptStatus.stop(.jobExpired, cancelObject: nil)
@@ -356,7 +356,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [stop])
 }
 
-@Test(.timeLimit(.minutes(1))) func aListedHeldOfferWithACancelAndAnExpiryPendingIsStoppedAsCancelled()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aListedHeldOfferWithACancelAndAnExpiryPendingIsStoppedAsCancelled()
   async throws
 {
   let harness = try Harness()
@@ -369,7 +369,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
     ])
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [true, false])
 func aRefusalAnsweringAStopSaysItNeverRanAndEndsTheJob(cancelled: Bool) async throws {
   let harness = try Harness()
   let offer: Offer
@@ -386,7 +386,7 @@ func aRefusalAnsweringAStopSaysItNeverRanAndEndsTheJob(cancelled: Bool) async th
   #expect(harness.alerts.all.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func aStartOnAHeldOfferWithACancelPendingIsStaleAndCancelsTheJob() async throws
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartOnAHeldOfferWithACancelPendingIsStaleAndCancelsTheJob() async throws
 {
   let harness = try Harness()
   let offer = try await heldOffer(in: harness)
@@ -397,7 +397,7 @@ func aRefusalAnsweringAStopSaysItNeverRanAndEndsTheJob(cancelled: Bool) async th
   #expect(job.attempts.map(\.state) == [.cancelled])
 }
 
-@Test(.timeLimit(.minutes(1))) func aRefusalOfAHeldOfferWithACancelPendingCancelsTheJob() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusalOfAHeldOfferWithACancelPendingCancelsTheJob() async throws {
   let harness = try Harness()
   let offer = try await heldOffer(in: harness)
   try await cancel(offer, in: harness)
@@ -406,14 +406,14 @@ func aRefusalAnsweringAStopSaysItNeverRanAndEndsTheJob(cancelled: Bool) async th
   #expect(job.attempts.map(\.state) == [.refused])
 }
 
-@Test(.timeLimit(.minutes(1))) func aStartOnAHeldOfferWhoseSpecExpiredExpiresTheJob() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartOnAHeldOfferWhoseSpecExpiredExpiresTheJob() async throws {
   let harness = try Harness()
   let offer = try await heldOfferPastItsExpiry(in: harness)
   await expectRejection(.jobExpired) { try await harness.start(offer) }
   #expect(try await harness.job(offer.jobID).state == .expired)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeldOfferWithACancelPendingWhoseNodeIsLostIsOutcomeUnknown() async throws
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeldOfferWithACancelPendingWhoseNodeIsLostIsOutcomeUnknown() async throws
 {
   let harness = try Harness()
   let offer = try await heldOffer(in: harness)
@@ -424,7 +424,7 @@ func aRefusalAnsweringAStopSaysItNeverRanAndEndsTheJob(cancelled: Bool) async th
   #expect(job.stateReason == .nodeLost)
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [true, false])
 func aStandingOfferHeldWhileItsNodeIsSuspectWaitsOutItsExpiry(listed: Bool) async throws {
   var tuning = QueuePolicy.Tuning()
   tuning.offerTimeout = 3600
@@ -463,7 +463,7 @@ private func stoppedHeldOffer(in harness: Harness, cancelled: Bool) async throws
   return offer
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [true, false])
 func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(cancelled: Bool) async throws {
   let harness = try Harness()
   let offer = try await stoppedHeldOffer(in: harness, cancelled: cancelled)
@@ -475,7 +475,7 @@ func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(cancelled: Bool) async throw
   #expect(harness.alerts.all.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRepeatedStartOfARunningAttemptIsStillAcknowledged() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatedStartOfARunningAttemptIsStillAcknowledged() async throws {
   let harness = try Harness()
   _ = try await harness.submit(schedule: sideEffects)
   let offer = try await harness.offer()
@@ -486,7 +486,7 @@ func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(cancelled: Bool) async throw
   #expect(try await harness.queue.start(start, jobID: offer.jobID, attempt: 1).state == .cancelRequested)
 }
 
-@Test(.timeLimit(.minutes(1))) func aCancelAfterAnExpiryStopIsKeptAndWins() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelAfterAnExpiryStopIsKeptAndWins() async throws {
   let harness = try Harness()
   let offer = try await stoppedHeldOffer(in: harness, cancelled: false)
   let (cancelObject, requested) = try await cancel(offer, in: harness)
@@ -500,7 +500,7 @@ func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(cancelled: Bool) async throw
   #expect(try await harness.report(offer, .refused).state == .cancelled)
 }
 
-@Test(.timeLimit(.minutes(1))) func aCancelBeforeTheExpiryStopIsTheOneSent() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelBeforeTheExpiryStopIsTheOneSent() async throws {
   let harness = try Harness()
   let offer = try await heldOffer(in: harness, lifetime: 120)
   let (cancelObject, _) = try await cancel(offer, in: harness)
@@ -521,7 +521,7 @@ func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(cancelled: Bool) async throw
 
 // MARK: Late refusals (docs/spec/job-queue.md, "Offers that lapse")
 
-@Test(.timeLimit(.minutes(1))) func aLateRefusalOfAHeldOfferLostWithItsNodeRequeuesTheJobElsewhere()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLateRefusalOfAHeldOfferLostWithItsNodeRequeuesTheJobElsewhere()
   async throws
 {
   let harness = try Harness()
@@ -546,7 +546,7 @@ func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(cancelled: Bool) async throw
   #expect(try await harness.claim(Fleet.otherMac)?.attempt == 2)
 }
 
-@Test(.timeLimit(.minutes(1))) func aLateRefusalWithACancelPendingCancelsTheJob() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLateRefusalWithACancelPendingCancelsTheJob() async throws {
   let harness = try Harness()
   let offer = try await heldOffer(in: harness, lifetime: 120)
   try await cancel(offer, in: harness)
@@ -557,7 +557,7 @@ func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(cancelled: Bool) async throw
   #expect(job.stateReason == .lateRefusal)
 }
 
-@Test(.timeLimit(.minutes(1))) func aLateRefusalAfterTheSpecExpiredExpiresTheJob() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLateRefusalAfterTheSpecExpiredExpiresTheJob() async throws {
   let harness = try Harness()
   let offer = try await heldOfferPastItsExpiry(in: harness)
   try await harness.sweep(after: 90)
@@ -567,7 +567,7 @@ func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(cancelled: Bool) async throw
   #expect(job.stateReason == .lateRefusal)
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [true, false])
 func aLateRefusalOfAStoppedAttemptPastItsDeadlineEndsTheJob(cancelled: Bool) async throws {
   let harness = try Harness()
   let offer = try await stoppedHeldOffer(in: harness, cancelled: cancelled)
@@ -581,7 +581,7 @@ func aLateRefusalOfAStoppedAttemptPastItsDeadlineEndsTheJob(cancelled: Bool) asy
   #expect(harness.alerts.all.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func aLateRefusalFromANodeToldToStartIsNotAllowed() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLateRefusalFromANodeToldToStartIsNotAllowed() async throws {
   let harness = try Harness()
   let offer = try await harness.running(schedule: sideEffects)
   try await harness.sweep(after: 181)

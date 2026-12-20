@@ -66,7 +66,7 @@ private func grant(_ permission: String, _ condition: GrantCondition = .none) ->
 
 // MARK: - Applying a tuning
 
-@Test(.timeLimit(.minutes(1))) func aTuningWithinTheBoundsAppliesToTheNextDecision() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTuningWithinTheBoundsAppliesToTheNextDecision() async throws {
   let harness = try Harness()
   try harness.bound()
   let object = try harness.fleet.tuning(settings { $0.offerTimeoutSeconds = 90 })
@@ -88,7 +88,7 @@ private func grant(_ permission: String, _ condition: GrantCondition = .none) ->
   #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func aTuningReplacesTheWholeTuningAndAbsentSettingsTakeTheirDefaults()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTuningReplacesTheWholeTuningAndAbsentSettingsTakeTheirDefaults()
   async throws
 {
   let harness = try Harness()
@@ -103,7 +103,7 @@ private func grant(_ permission: String, _ condition: GrantCondition = .none) ->
   #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 2)
 }
 
-@Test(.timeLimit(.minutes(1))) func aSettingWithoutBoundsIsNotTunableAndTheObjectIsNotSpent() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSettingWithoutBoundsIsNotTunableAndTheObjectIsNotSpent() async throws {
   let harness = try Harness()
   let object = try harness.fleet.tuning(settings { $0.offerTimeoutSeconds = 90 })
   await expectRejection(.settingNotTunable("offer_timeout_seconds")) { try await harness.queue.tune(object) }
@@ -113,7 +113,7 @@ private func grant(_ permission: String, _ condition: GrantCondition = .none) ->
   #expect(try await harness.queue.tune(object).effective.offerTimeout == 90)
 }
 
-@Test(.timeLimit(.minutes(1))) func valuesOutsideTheBoundsOrTheSafetyRangeAreRefusedNotClamped() async throws
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func valuesOutsideTheBoundsOrTheSafetyRangeAreRefusedNotClamped() async throws
 {
   let harness = try Harness()
   try harness.bound(SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 1, max: 300)))
@@ -132,7 +132,7 @@ private func grant(_ permission: String, _ condition: GrantCondition = .none) ->
   #expect(harness.queue.policy == QueuePolicy())
 }
 
-@Test(.timeLimit(.minutes(1))) func malformedTuningBodiesAreRefused() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func malformedTuningBodiesAreRefused() async throws {
   let harness = try Harness()
   try harness.bound()
   func object(_ body: String) throws -> Data {
@@ -156,7 +156,7 @@ private func grant(_ permission: String, _ condition: GrantCondition = .none) ->
 
 // MARK: - Who may tune
 
-@Test(.timeLimit(.minutes(1))) func aTuningNeedsThePresenceOfItsSigner() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTuningNeedsThePresenceOfItsSigner() async throws {
   let harness = try Harness()
   try harness.bound()
   // The laptop's grant has the condition none: the permission's floor still needs a touch.
@@ -170,7 +170,7 @@ private func grant(_ permission: String, _ condition: GrantCondition = .none) ->
 }
 
 /// The signed-object layer refuses a presence signature by any identity but the signer.
-@Test(.timeLimit(.minutes(1))) func aPresenceSignatureByAnotherIdentityIsRefused() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPresenceSignatureByAnotherIdentityIsRefused() async throws {
   let harness = try Harness()
   let fleet = harness.fleet
   let header = SignedObjectHeader(
@@ -189,7 +189,7 @@ private func grant(_ permission: String, _ condition: GrantCondition = .none) ->
   await expectRejection(.object(.presenceSignerMismatch)) { try await harness.queue.tune(object) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aTuningNeedsTheTuningGrant() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTuningNeedsTheTuningGrant() async throws {
   let harness = try Harness()
   try harness.changeRoster { $0.bind(Fleet.laptop, toRoleWith: [grant("policy.read")]) }
   await expectRejection(.permissionDenied(.permissionNotGranted)) {
@@ -208,7 +208,7 @@ private func grant(_ permission: String, _ condition: GrantCondition = .none) ->
 }
 
 @Test(
-  .timeLimit(.minutes(1)), arguments: [Fleet.agent, Fleet.phone, Fleet.mac, Fleet.console])
+  .timeLimit(.minutes(1)), .diagRecorded, arguments: [Fleet.agent, Fleet.phone, Fleet.mac, Fleet.console])
 func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   let harness = try Harness()
   try harness.bound()
@@ -217,7 +217,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aTuningObjectIsCheckedLikeAnyOther() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTuningObjectIsCheckedLikeAnyOther() async throws {
   let harness = try Harness()
   let fleet = harness.fleet
   let body = try fleet.encode(SchedulingTuningBody(previousHash: nil, settings: SchedulingSettings()))
@@ -236,7 +236,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aTuningAcceptedUnderTheDevelopmentRosterIsLogged() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTuningAcceptedUnderTheDevelopmentRosterIsLogged() async throws {
   let harness = try Harness()
   try await harness.tune()
   #expect(
@@ -246,7 +246,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 // MARK: - The chain
 
-@Test(.timeLimit(.minutes(1))) func anIdenticalRepeatOfTheCurrentTuningIsAnsweredAndAnyOtherRepeatIsReplayed()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anIdenticalRepeatOfTheCurrentTuningIsAnsweredAndAnyOtherRepeatIsReplayed()
   async throws
 {
   let harness = try Harness()
@@ -265,7 +265,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 /// Copies sent at once all pass the signed-object checks before any is recorded: every one is the current tuning
 /// by the time it is decided, so each is answered as a repeat, never refused as a broken chain.
-@Test(.timeLimit(.minutes(1))) func copiesOfATuningSentAtOnceAreAllAnswered() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func copiesOfATuningSentAtOnceAreAllAnswered() async throws {
   let harness = try Harness()
   try harness.bound()
   var previous: Data?
@@ -283,7 +283,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 }
 
 /// A repeat is authorized again: the signer must still hold the grant when it sends the same bytes.
-@Test(.timeLimit(.minutes(1))) func aRepeatOfTheCurrentTuningIsRefusedOnceTheGrantIsRevoked() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatOfTheCurrentTuningIsRefusedOnceTheGrantIsRevoked() async throws {
   let harness = try Harness()
   try harness.bound()
   let object = try harness.fleet.tuning(settings { $0.queuedLimit = 40 })
@@ -295,7 +295,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   await expectRejection(.permissionDenied(.permissionNotGranted)) { try await harness.queue.tune(object) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aTuningMustNameTheTuningItReplaces() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTuningMustNameTheTuningItReplaces() async throws {
   let harness = try Harness()
   try harness.bound()
   await expectRejection(.tuningChainBroken) {
@@ -312,7 +312,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   #expect(harness.queue.policy.queuedLimit == 50)
 }
 
-@Test(.timeLimit(.minutes(1))) func theDatabaseRefusesATuningThatDoesNotReplaceTheCurrentOne() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDatabaseRefusesATuningThatDoesNotReplaceTheCurrentOne() async throws {
   let harness = try Harness()
   try harness.bound()
   _ = try await harness.tune { $0.queuedLimit = 40 }
@@ -328,7 +328,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func theTuningLogsAreAppendOnly() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTuningLogsAreAppendOnly() async throws {
   let harness = try Harness()
   try harness.bound()
   _ = try await harness.tune { $0.queuedLimit = 40 }
@@ -343,7 +343,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aPolicyEventNamesASettingExactlyWhenItMovedOne() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPolicyEventNamesASettingExactlyWhenItMovedOne() throws {
   let harness = try Harness()
   func insert(_ reason: String, setting: String?) throws {
     try harness.database.withConnection { connection in
@@ -368,7 +368,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 /// The grant is checked under the roster the object was verified against and the bounds are the current
 /// roster's, so a roster landing between the two refuses the tuning, unspent, to be sent again.
-@Test(.timeLimit(.minutes(1))) func aTuningCheckedUnderAnOlderRosterIsRefusedToBeSentAgain() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTuningCheckedUnderAnOlderRosterIsRefusedToBeSentAgain() async throws {
   let harness = try Harness()
   try harness.bound()
   let object = try harness.fleet.tuning(settings { $0.offerTimeoutSeconds = 90 })
@@ -388,7 +388,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   #expect(try await harness.queue.tune(object).effective.offerTimeout == 90)
 }
 
-@Test(.timeLimit(.minutes(1))) func theTuningOutlivesARestartOfTheCoordinator() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTuningOutlivesARestartOfTheCoordinator() async throws {
   let harness = try Harness()
   try harness.bound()
   let applied = try await harness.tune { $0.offerTimeoutSeconds = 90 }
@@ -402,7 +402,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 // MARK: - The roster changes under the tuning
 
-@Test(.timeLimit(.minutes(1))) func aRosterThatNarrowsTheBoundsClampsTheTunedValueAndLogsIt() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterThatNarrowsTheBoundsClampsTheTunedValueAndLogsIt() async throws {
   let harness = try Harness()
   try harness.bound()
   let applied = try await harness.tune {
@@ -439,7 +439,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
         reason: .boundsWidened, setting: "offer_timeout_seconds", from: "45", to: "90", rosterVersion: 2))
 }
 
-@Test(.timeLimit(.minutes(1))) func aRosterThatRemovesABoundPinsTheSettingToItsDefault() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterThatRemovesABoundPinsTheSettingToItsDefault() async throws {
   let harness = try Harness()
   try harness.bound()
   _ = try await harness.tune {
@@ -461,7 +461,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 }
 
 /// Fewer retry steps allowed is a clamp and more a widening, even when the steps that remain are unchanged.
-@Test(.timeLimit(.minutes(1))) func aChangeInTheRetryStepsAllowedIsLoggedByItsDirection() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aChangeInTheRetryStepsAllowedIsLoggedByItsDirection() async throws {
   let harness = try Harness()
   try harness.bound()
   _ = try await harness.tune { $0.retryBackoffSeconds = [10, 20, 30] }
@@ -479,7 +479,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 /// A bound that moves the value from one side of the tuned value to the other, no nearer to it, still holds
 /// it away from it: `bounds_clamped`.
-@Test(.timeLimit(.minutes(1))) func aBoundMovingTheValueNoNearerTheTunedValueIsLoggedAsClamped() async throws
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBoundMovingTheValueNoNearerTheTunedValueIsLoggedAsClamped() async throws
 {
   let harness = try Harness()
   try harness.bound()
@@ -499,7 +499,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
     ])
 }
 
-@Test(.timeLimit(.minutes(1))) func aRosterLeavingNoValidLivenessPairFallsBackToTheEngineDefaultsWithAnAlert()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterLeavingNoValidLivenessPairFallsBackToTheEngineDefaultsWithAnAlert()
   async throws
 {
   let harness = try Harness()
@@ -510,7 +510,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   #expect(try harness.policyEvents() == [["baseline", nil, nil, nil]])
 }
 
-@Test(.timeLimit(.minutes(1))) func aRosterBoundingBothLivenessThresholdsGetsAValidPairWithinThem()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterBoundingBothLivenessThresholdsGetsAValidPairWithinThem()
   async throws
 {
   let harness = try Harness()
@@ -524,7 +524,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   #expect(!harness.alerts.all.contains(.livenessThresholdsAtEngineDefaults(rosterVersion: 2)))
 }
 
-@Test(.timeLimit(.minutes(1))) func aDefaultOutsideNewBoundsIsClampedIntoThemAndLogged() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDefaultOutsideNewBoundsIsClampedIntoThemAndLogged() async throws {
   let harness = try Harness()
   try await harness.queue.sweep()
   try harness.bound(SchedulingBounds(queuedLimit: TuningBound(min: 40, max: 50)))
@@ -540,7 +540,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 /// The first time the coordinator computes the policy on a database, there is nothing to compare it with: it
 /// records the values in force and the bounds as a baseline, and raises nothing.
-@Test(.timeLimit(.minutes(1))) func theFirstPolicyOnADatabaseIsRecordedAsABaseline() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theFirstPolicyOnADatabaseIsRecordedAsABaseline() async throws {
   let harness = try Harness()
   try harness.bound(SchedulingBounds(queuedLimit: TuningBound(min: 40, max: 50)))
   try await harness.queue.sweep()
@@ -559,7 +559,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 /// A new engine with other defaults, under the same roster, logs each setting the defaults moved, bounded or
 /// not, as `engine_default_changed`.
-@Test(.timeLimit(.minutes(1))) func aSettingMovedByANewEngineDefaultIsLoggedAsSuch() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSettingMovedByANewEngineDefaultIsLoggedAsSuch() async throws {
   let harness = try Harness()
   try harness.bound(SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 30, max: 300)))
   try await harness.queue.sweep()
@@ -584,7 +584,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 /// A setting that a new default and a narrower bound move together is logged as clamped: the bound is why it
 /// is not at the new default.
-@Test(.timeLimit(.minutes(1))) func aNewDefaultClampedByANarrowerBoundIsLoggedAsClamped() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNewDefaultClampedByANarrowerBoundIsLoggedAsClamped() async throws {
   let harness = try Harness()
   try harness.bound()
   try await harness.queue.sweep()
@@ -603,7 +603,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 /// A roster that changes the bounds without moving any value still records them, so a later default change is
 /// told apart from the bounds by the bounds actually in force.
-@Test(.timeLimit(.minutes(1))) func aRosterThatMovesNothingStillRecordsItsBounds() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterThatMovesNothingStillRecordsItsBounds() async throws {
   let harness = try Harness()
   try harness.bound(SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 30, max: 60)))
   try await harness.queue.sweep()
@@ -615,7 +615,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   #expect(try harness.policyEvents().last == ["engine_default_changed", "offer_timeout_seconds", "60", "70"])
 }
 
-@Test(.timeLimit(.minutes(1))) func aRosterThatDropsABoundWithoutMovingItsValueRecordsTheBounds() async throws
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterThatDropsABoundWithoutMovingItsValueRecordsTheBounds() async throws
 {
   let harness = try Harness()
   try harness.bound(SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 30, max: 60)))
@@ -629,7 +629,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 /// Only the roster in force at a refresh counts; one replaced before any refresh saw it leaves no trace, and a
 /// roster with the same bounds as the last event records nothing.
-@Test(.timeLimit(.minutes(1))) func severalRostersBetweenTwoRefreshesRecordOnlyTheLastBounds() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func severalRostersBetweenTwoRefreshesRecordOnlyTheLastBounds() async throws {
   let harness = try Harness()
   try harness.bound(SchedulingBounds(offerTimeoutSeconds: TuningBound(min: 30, max: 300)))
   try await harness.queue.sweep()
@@ -645,7 +645,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 /// A bound removed while the default changes: a tuned value was held by the bound, so the roster is the cause;
 /// an untuned one is at the new default either way, so the default is.
-@Test(.timeLimit(.minutes(1))) func aBoundRemovedAlongsideADefaultChangeIsLoggedByWhatHeldTheValue()
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBoundRemovedAlongsideADefaultChangeIsLoggedByWhatHeldTheValue()
   async throws
 {
   var withoutOffer = Fleet.schedulingBounds
@@ -666,7 +666,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 // MARK: - When a change takes effect
 
-@Test(.timeLimit(.minutes(1))) func aLowerClaimWaitAppliesToTheNextClaimAndHeartbeatsCarryIt() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLowerClaimWaitAppliesToTheNextClaimAndHeartbeatsCarryIt() async throws {
   let harness = try Harness()
   try harness.bound()
   #expect(try await harness.queue.heartbeat(try harness.fleet.heartbeat()).maximumClaimWait == 25)
@@ -678,14 +678,14 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 }
 
 /// A heartbeat recomputes the policy itself, so its reply carries a limit a new roster has just pinned.
-@Test(.timeLimit(.minutes(1))) func aHeartbeatCarriesTheClaimWaitOfTheRosterItArrivesUnder() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatCarriesTheClaimWaitOfTheRosterItArrivesUnder() async throws {
   let harness = try Harness()
   #expect(try await harness.queue.heartbeat(try harness.fleet.heartbeat()).maximumClaimWait == 25)
   try harness.bound(SchedulingBounds(maximumClaimWaitSeconds: TuningBound(min: 5, max: 5)))
   #expect(try await harness.queue.heartbeat(try harness.fleet.heartbeat()).maximumClaimWait == 5)
 }
 
-@Test(.timeLimit(.minutes(1))) func aClaimIsCheckedAgainstTheLimitOfTheRosterItArrivesUnder() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClaimIsCheckedAgainstTheLimitOfTheRosterItArrivesUnder() async throws {
   let harness = try Harness()
   try await harness.heartbeat()
   // The roster pins the claim wait at 5 before any request has seen it.
@@ -695,7 +695,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aShorterRuntimeGraceTakesBackAnAttemptAtTheNextSweep() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aShorterRuntimeGraceTakesBackAnAttemptAtTheNextSweep() async throws {
   let harness = try Harness()
   try harness.bound()
   let offer = try await harness.running()
@@ -709,7 +709,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   #expect(try await harness.job(offer.jobID).attempts.last?.endReason == .runtimeExceeded)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHigherLimitWakesAWaitingClaim() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHigherLimitWakesAWaitingClaim() async throws {
   let harness = try Harness()
   try harness.bound()
   _ = try await harness.running(by: Fleet.agent)
@@ -729,7 +729,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 
 // MARK: - Reading the policy
 
-@Test(.timeLimit(.minutes(1))) func readingThePolicyNeedsThePolicyReadGrant() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func readingThePolicyNeedsThePolicyReadGrant() async throws {
   let harness = try Harness()
   try harness.bound()
   let state = try await harness.queue.schedulingState(for: Fleet.laptop)
@@ -746,7 +746,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
 /// The grant, the bounds and the values in force all come from one roster: read under a roster no longer held,
 /// the policy is refused, and nothing is computed or logged for the roster held. Only the queue replaces the
 /// roster, so a read through the API never sees this; the refusal is counted with no object type.
-@Test(.timeLimit(.minutes(1))) func thePolicyIsReadUnderOneRoster() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func thePolicyIsReadUnderOneRoster() async throws {
   let harness = try Harness()
   try harness.bound()
   let read = try #require(harness.roster.current?.roster)

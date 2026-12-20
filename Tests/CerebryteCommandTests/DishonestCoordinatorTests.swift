@@ -19,7 +19,7 @@ private func twoJobs(_ scene: CommandScene) async throws -> (served: String, ask
   return jobs.withLock { $0 }
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func aReadAnsweredWithAnotherJobIsRefused() async throws {
   let scene = try await CommandScene()
   let (served, asked) = try await twoJobs(scene)
@@ -38,7 +38,7 @@ func aReadAnsweredWithAnotherJobIsRefused() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func anotherJobsResultRelabeledAsTheJobAskedForIsUnverified() async throws {
   let scene = try await CommandScene()
   let (served, asked) = try await twoJobs(scene)
@@ -62,7 +62,7 @@ func anotherJobsResultRelabeledAsTheJobAskedForIsUnverified() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func aSubmissionOrCancelAnsweredForAnotherJobIsNotTakenAsDone() async throws {
   let scene = try await CommandScene()
   let (served, asked) = try await twoJobs(scene)
@@ -82,7 +82,7 @@ func aSubmissionOrCancelAnsweredForAnotherJobIsNotTakenAsDone() async throws {
 /// A key the schema does not define is printed with --json as the coordinator sent it, so it gets the same care as
 /// the rest: an answer that is not JSON is refused, and every character a terminal would act on inside a string is
 /// escaped.
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func anUnknownKeyCannotDriveTheTerminalWithJSON() async throws {
   let scene = try await CommandScene()
   let (served, _) = try await twoJobs(scene)
@@ -105,7 +105,7 @@ func anUnknownKeyCannotDriveTheTerminalWithJSON() async throws {
 }
 
 /// The client computed the job id itself, so a submission refused names the job, and says it was not submitted.
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func aRefusedSubmissionNamesTheJobNotSubmitted() async throws {
   let scene = try await CommandScene()
   try await serving(scene, making: .corruptsSubmissions) { coordinator in
@@ -122,7 +122,7 @@ func aRefusedSubmissionNamesTheJobNotSubmitted() async throws {
 
 /// A coordinator repeating `job_id` after the genuine one passes a decoder, which keeps the first, but would show a
 /// jq reader, which keeps the last, another job: such an answer is refused with --json, however the key is escaped.
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func anAnswerRepeatingTheJobIDIsRefusedWithJSON() async throws {
   let scene = try await CommandScene()
   let (served, asked) = try await twoJobs(scene)

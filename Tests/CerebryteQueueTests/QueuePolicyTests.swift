@@ -3,7 +3,7 @@ import Testing
 
 @testable import CerebryteQueue
 
-@Test(.timeLimit(.minutes(1))) func theDefaultsAreTheDecidedValuesAndWithinTheSafetyRanges() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDefaultsAreTheDecidedValuesAndWithinTheSafetyRanges() throws {
   let defaults = QueuePolicy()
   #expect(try QueuePolicy(QueuePolicy.Tuning()) == defaults)
   #expect(defaults.retryBackoff == [30, 120])
@@ -43,7 +43,7 @@ private func keyPath(of setting: String) -> WritableKeyPath<QueuePolicy.Tuning, 
 }
 
 @Test(
-  .timeLimit(.minutes(1)),
+  .timeLimit(.minutes(1)), .diagRecorded,
   arguments: [
     "waiting_claims_per_node", "unstarted_offers_per_node", "abandoned_offers_before_exclusion",
     "queued_limit",
@@ -63,7 +63,7 @@ func everyTunableHasAHardSafetyRange(setting: String) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func nodeLivenessThresholdsAreBoundedAndOrdered() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func nodeLivenessThresholdsAreBoundedAndOrdered() throws {
   // A node is never suspect before missing a heartbeat, nor lost before missing three.
   let interval = JobObjects.heartbeatInterval
   #expect(interval == 15)
@@ -92,7 +92,7 @@ func everyTunableHasAHardSafetyRange(setting: String) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func retryBackoffStepsAreBounded() throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func retryBackoffStepsAreBounded() throws {
   #expect(try tuned { $0.retryBackoff = [] }.maximumInfrastructureRetries == 0)
   #expect(throws: QueuePolicyError.self) { try tuned { $0.retryBackoff = [0] } }
   #expect(throws: QueuePolicyError.self) { try tuned { $0.retryBackoff = [30, 86_401] } }

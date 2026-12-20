@@ -144,7 +144,7 @@ private final class Enrolling: @unchecked Sendable {
   }
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func enrollPrintsTheWordsAndLeavesTheClientEnrolled() async throws {
   let enrolling = try Enrolling()
   async let approved = enrolling.approveWhenReceived()
@@ -171,7 +171,7 @@ func enrollPrintsTheWordsAndLeavesTheClientEnrolled() async throws {
   #expect(resumed.error.hasPrefix("cerebryte: already_enrolled: "))
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func enrollPrintsJSONLines() async throws {
   let enrolling = try Enrolling()
   async let approved = enrolling.approveWhenReceived()
@@ -191,7 +191,7 @@ func enrollPrintsJSONLines() async throws {
   #expect(enrolled["roster_version"] as? Int == 2)
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func anEnrollmentTheCoordinatorRefusesEndsWithItsReason() async throws {
   let enrolling = try Enrolling()
   enrolling.coordinator.state.withLock { $0.refusesRequests = "token_spent" }
@@ -207,7 +207,7 @@ func anEnrollmentTheCoordinatorRefusesEndsWithItsReason() async throws {
 
 /// By default the identity key is made in the Secure Enclave; confirmed at the console, a grant above the ceiling is
 /// approved.
-@Test(.timeLimit(.minutes(1)), .tags(.hardware), .enabled(if: hardwareTestsEnabled))
+@Test(.timeLimit(.minutes(1)), .diagRecorded, .tags(.hardware), .enabled(if: hardwareTestsEnabled))
 func enrollMakesTheKeyInTheSecureEnclaveByDefault() async throws {
   let enrolling = try Enrolling(scoped: false)
   async let approved = enrolling.approveWhenReceived()
@@ -222,7 +222,7 @@ func enrollMakesTheKeyInTheSecureEnclaveByDefault() async throws {
 
 /// The bundle holds a single-use token: never a value on the command line, which other users can see; a file
 /// holding it must be the user's own.
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func theBundleComesFromStandardInputOrAnOwnerOnlyFile() async throws {
   let enrolling = try Enrolling()
   let file = enrolling.parent.file("bundle")
@@ -242,7 +242,7 @@ func theBundleComesFromStandardInputOrAnOwnerOnlyFile() async throws {
   #expect(try enrolling.parent.mode(of: enrolling.state) == 0o700)
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .diagRecorded)
 func anEnrollmentNeedsABundleAndTheIDItGrants() async throws {
   let enrolling = try Enrolling()
   let noID = await enrolling.run(["enroll", "--bundle", "-"], input: [enrolling.bundle.line])

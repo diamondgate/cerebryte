@@ -10,7 +10,7 @@ import Testing
 
 /// A worker with no roster signs under version 0 and epoch 0; the refusal carries the chain, and the worker signs
 /// again at once under what it adopted. Every fresh worker starts this way, so the refusal is logged at info.
-@Test(.timeLimit(.minutes(1))) func aWorkerWithNoRosterCatchesUpFromAStaleEpochRefusal() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerWithNoRosterCatchesUpFromAStaleEpochRefusal() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   let round = Task { try await engine.heartbeat() }
@@ -29,7 +29,7 @@ import Testing
 
 /// A worker that holds a roster and is refused as `stale_epoch` with the rosters to catch up from has fallen behind
 /// an epoch rise: it adopts them and signs again, and the refusal is a warning.
-@Test(.timeLimit(.minutes(1))) func aStaleEpochRefusalWithARosterHeldIsAWarning() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStaleEpochRefusalWithARosterHeldIsAWarning() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let raised = try setup.fleet.successor(of: setup.fleet.roster) { $0.epoch = 2 }
@@ -60,7 +60,7 @@ private func refusedHeartbeat(_ engine: WorkerEngine, in setup: EngineSetup, rea
 /// `signer_expired`, or `stale_epoch` carrying no rosters to a worker that holds one. The worker claims nothing,
 /// logs it once, and raises no outage while the refusals go on, since the coordinator answers; once they stop, the
 /// outage is raised as ever. An accepted heartbeat ends it, and the worker claims again.
-@Test(.timeLimit(.minutes(1)), arguments: ["signer_not_active", "signer_expired", "stale_epoch"])
+@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: ["signer_not_active", "signer_expired", "stale_epoch"])
 func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
@@ -92,7 +92,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 }
 
 /// A standing refusal is not acted on: the attempts running go on, and their results are still sent.
-@Test(.timeLimit(.minutes(1))) func aHeartbeatRefusedForStandingStopsNoRunningAttempt() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatRefusedForStandingStopsNoRunningAttempt() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try await setup.running(on: engine)
@@ -103,7 +103,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 }
 
 /// A node the coordinator refuses for its standing is expected to have no prekey there: nothing is raised.
-@Test(.timeLimit(.minutes(1))) func aHeartbeatRefusedForStandingRaisesNoUnpublishedPrekey() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatRefusedForStandingRaisesNoUnpublishedPrekey() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   await engine.coordinatorHolds(nil)
@@ -116,7 +116,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 }
 
 /// A worker with no roster refused as `stale_epoch` is bootstrapping, not out of standing.
-@Test(.timeLimit(.minutes(1))) func aStaleEpochRefusalWithNoRosterHeldIsNoStandingRefusal() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStaleEpochRefusalWithNoRosterHeldIsNoStandingRefusal() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   try await refusedHeartbeat(engine, in: setup, reason: "stale_epoch")
@@ -125,7 +125,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 }
 
 /// A reply that leaves the worker behind the coordinator's roster is followed at once by another heartbeat.
-@Test(.timeLimit(.minutes(1))) func aWorkerBehindAfterAReplyHeartbeatsAgainAtOnce() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerBehindAfterAReplyHeartbeatsAgainAtOnce() async throws {
   let setup = try EngineSetup()
   let second = try setup.fleet.successor(of: setup.fleet.roster) { $0.identities[0].labels = ["second"] }
   let engine = try setup.engine()
@@ -148,7 +148,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 
 /// A lost reply may mean the coordinator took the heartbeat, so the same bytes would be refused as a replay: each
 /// retry is a fresh heartbeat, after a back-off that honors `Retry-After`.
-@Test(.timeLimit(.minutes(1))) func aHeartbeatWithNoAnswerIsSignedAfreshAfterABackOff() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatWithNoAnswerIsSignedAfreshAfterABackOff() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   let round = Task { try await engine.heartbeat() }
@@ -169,7 +169,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 }
 
 /// `roster_changed`: apply the rosters it carries, then send the same bytes again; counted and logged, not raised.
-@Test(.timeLimit(.minutes(1))) func rosterChangedResendsTheSameHeartbeatAfterApplyingItsRosters() async throws
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterChangedResendsTheSameHeartbeatAfterApplyingItsRosters() async throws
 {
   let setup = try EngineSetup()
   let engine = try setup.engine()
@@ -191,7 +191,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 }
 
 /// A definitive refusal ends the round; with no new roster nothing is sent again.
-@Test(.timeLimit(.minutes(1))) func aDefinitiveHeartbeatRefusalEndsTheRound() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDefinitiveHeartbeatRefusalEndsTheRound() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   let round = Task { try await engine.heartbeat() }
@@ -203,7 +203,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 
 /// The heartbeat reports the detected capacity and lists the attempts asked to start, started, or ended with the
 /// result unanswered.
-@Test(.timeLimit(.minutes(1))) func theHeartbeatReportsCapacityAndListsLiveAttempts() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theHeartbeatReportsCapacityAndListsLiveAttempts() async throws {
   let setup = try EngineSetup()
   try setup.database.withConnection { connection throws in
     for (number, phase) in [(1, AttemptPhase.admitted), (2, .startRequested), (3, .startRequested)] {
@@ -230,7 +230,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 
 /// No claim before a heartbeat is answered, or while the roster does not let the node claim; a claim waits no
 /// longer than 25 s or the last reply's maximum.
-@Test(.timeLimit(.minutes(1))) func claimsWaitAsTheReplyAllowsAndOnlyWhenPermitted() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func claimsWaitAsTheReplyAllowsAndOnlyWhenPermitted() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   #expect(try await engine.claim() == .notClaiming)
@@ -259,7 +259,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 
 /// A claim is sent again unchanged after a failure while it is valid, so a lost answer gets the same offer; once
 /// expired it is signed afresh. A definitive refusal ends it.
-@Test(.timeLimit(.minutes(1))) func aClaimIsResentUnchangedWhileValid() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClaimIsResentUnchangedWhileValid() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
@@ -283,7 +283,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
 
 /// Heartbeats go every 15 s on the worker's own clock, whatever the wall clock does; a worker with nothing to
 /// claim yet tries again on the same cadence.
-@Test(.timeLimit(.minutes(1))) func theWorkerHeartbeatsEvery15Seconds() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theWorkerHeartbeatsEvery15Seconds() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   let running = Task { try? await engine.run() }

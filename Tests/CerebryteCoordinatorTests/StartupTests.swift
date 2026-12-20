@@ -50,7 +50,7 @@ private func changedSettings(
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func theNodeWithoutPrekeyWaitReachesTheQueue() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theNodeWithoutPrekeyWaitReachesTheQueue() async throws {
   let fleet = try Fleet()
   let directory = try stateDirectory(fleet, storing: [fleet.roster])
   let queue = try await open(directory, fleet, nodeWithoutPrekeyAfter: 120)
@@ -58,7 +58,7 @@ private func changedSettings(
 }
 
 /// Settings at their defaults, given explicitly or not, log nothing; each other one is a warning naming it.
-@Test(.timeLimit(.minutes(1))) func onlySettingsNotAtTheirDefaultAreLoggedAtStart() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlySettingsNotAtTheirDefaultAreLoggedAtStart() async throws {
   #expect(try await changedSettings().isEmpty)
   #expect(try await changedSettings(enrollmentLogWindow: 900, nodeWithoutPrekeyAfter: 30).isEmpty)
 
@@ -76,7 +76,7 @@ private func changedSettings(
     both.map { $0.1["setting"] } == ["enrollment_alert_window_seconds", "node_without_prekey_after_seconds"])
 }
 
-@Test(.timeLimit(.minutes(1))) func theEnrollmentLogWindowReachesTheQueue() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theEnrollmentLogWindowReachesTheQueue() async throws {
   let fleet = try Fleet()
   let directory = try stateDirectory(fleet, storing: [fleet.roster])
   let queue = try await open(directory, fleet, enrollmentLogWindow: 120)
@@ -87,7 +87,7 @@ private func changedSettings(
   #expect(queue.enrollmentRefusalToLog("malformed") == 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func theCoordinatorStartsOnItsStoredChainsHead() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCoordinatorStartsOnItsStoredChainsHead() async throws {
   let fleet = try Fleet()
   let second = try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.1.2" }
   let directory = try stateDirectory(fleet, storing: [fleet.roster, second])
@@ -100,7 +100,7 @@ private func changedSettings(
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func policyEventsAreLoggedAtStartNotAtTheFirstRequest() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func policyEventsAreLoggedAtStartNotAtTheFirstRequest() async throws {
   let fleet = try Fleet()
   let directory = try stateDirectory(fleet, storing: [fleet.roster])
   _ = try await open(directory, fleet)
@@ -111,14 +111,14 @@ private func changedSettings(
     } == ["baseline"])
 }
 
-@Test(.timeLimit(.minutes(1))) func anEmptyStoreStartsWithNoRoster() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func anEmptyStoreStartsWithNoRoster() async throws {
   let fleet = try Fleet()
   let directory = try stateDirectory(fleet, storing: [])
   let queue = try await open(directory, fleet)
   await #expect(throws: QueueRejection.rosterUnavailable) { try await queue.submit(try fleet.jobSpec()) }
 }
 
-@Test(.timeLimit(.minutes(1))) func theCoordinatorDoesNotStartWithoutItsTrustFile() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCoordinatorDoesNotStartWithoutItsTrustFile() async throws {
   let fleet = try Fleet()
   let directory = try TemporaryDirectory()
   await #expect(
@@ -126,7 +126,7 @@ private func changedSettings(
   ) { try await open(directory, fleet) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aStoredChainThatFailsStopsTheStart() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStoredChainThatFailsStopsTheStart() async throws {
   let fleet = try Fleet()
   let directory = try stateDirectory(fleet, storing: [fleet.roster])
   // The trust file now names another fleet's development key: the stored genesis no longer verifies.
@@ -139,7 +139,7 @@ private func changedSettings(
 }
 
 /// A roster stored before a crash, with its suspension not yet applied: the start applies it.
-@Test(.timeLimit(.minutes(1))) func theStartDropsTheQueuedJobsOfSuspendedSubmitters() async throws {
+@Test(.timeLimit(.minutes(1)), .diagRecorded) func theStartDropsTheQueuedJobsOfSuspendedSubmitters() async throws {
   let fleet = try Fleet()
   let directory = try stateDirectory(fleet, storing: [fleet.roster])
   let queued: JobRecord
