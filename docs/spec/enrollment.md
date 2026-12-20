@@ -1,6 +1,6 @@
 # Enrollment
 
-Status: implemented as a library in `CerebryteEnrollment` (`EnrollmentAuthority` for the authority's side, `PendingEnrollment` for the device's), with test vectors in [`spec/vectors/enrollment-request.json`](../../spec/vectors/enrollment-request.json), [`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) and [`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json). The coordinator routes enrollment messages ([Routing](#routing)). A worker enrolls from a bundle, holding its node key in the Secure Enclave unless told otherwise ([worker.md](worker.md#enrollment)). The development tooling is a development authority: `cerebryte-dev enrollment` issues tokens and approves requests with the development key ([Getting started](../getting-started.md#run-a-worker)). No tool yet approves as a vault node at the console: that path is built and tested in the library only, and its presence signature is not yet a Touch ID approval. Operator devices and agents do not enroll yet.
+Status: implemented as a library in `CerebryteEnrollment` (`EnrollmentAuthority` for the authority's side, `PendingEnrollment` for the device's), with test vectors in [`spec/vectors/enrollment-request.json`](../../spec/vectors/enrollment-request.json), [`spec/vectors/enrollment-fingerprint.json`](../../spec/vectors/enrollment-fingerprint.json) and [`spec/vectors/enrollment-response.json`](../../spec/vectors/enrollment-response.json). The coordinator routes enrollment messages ([Routing](#routing)). A worker and the coordinator itself enroll from a bundle, each holding its node key in the Secure Enclave unless told otherwise, through the device side in `CerebryteDeviceEnrollment` ([worker.md](worker.md#enrollment), [The coordinator](#the-coordinator)). The development tooling is a development authority: `cerebryte-dev enrollment` issues tokens and approves requests with the development key ([Getting started](../getting-started.md#run-a-worker)). No tool yet approves as a vault node at the console: that path is built and tested in the library only, and its presence signature is not yet a Touch ID approval. Operator devices and agents do not enroll yet.
 
 Enrollment is how a device joins a fleet: a new node, an operator's laptop, an agent. The only way an identity enters a roster is an approved enrollment request. The **authority** is whoever signs rosters: in production the vault with its console, and in a development fleet the development key. The **device** creates its own keys and asks to be added. The coordinator only stores and forwards the messages. It can read none of them and decides nothing.
 
@@ -371,6 +371,24 @@ What the coordinator keeps, and for how long:
 | A request with its response | the response's expiry and the clock tolerance, at most an hour |
 
 The sweep deletes each once its time has passed.
+
+## The coordinator
+
+The coordinator enrolls as a node, through the same ceremony as a worker, under an id of its own: never a worker's, even on the same Mac. Its token binds the built-in `coordinator` role, which holds `node.route` and `roster.read` ([permissions.md](../permissions.md#roles)). `node.route` carries ciphertext and authorizes nothing: no operation is allowed because of it, and it satisfies no other permission. Sessions, not built yet, are to check for it by name, so that only an identity holding it can answer as the coordinator. The roster requires capacity caps on every node, so the coordinator's identity has them too, and they mean nothing: without `node.jobs.run` it never claims work, is never a job's recipient and is never raised as `node_without_prekey` ([job-queue.md](job-queue.md#prekeys)).
+
+It enrolls while it serves. `cerebryte-coordinator serve` on a state directory whose queue has pinned no identity logs `awaiting_enrollment` once and serves everything else as before. `cerebryte-coordinator enroll --state-dir <dir> --bundle - --node-id <id>` hands the bundle to it, beside its `fleet-trust.json`, and prints the 12 words once the request is held, with the options and output of `cerebryte-worker enroll` ([worker.md](worker.md#enrollment)). The service makes the node key, never `enroll`, since a Secure Enclave key works only for the kind of process that made it ([worker.md](worker.md#hardware-keys)).
+
+It takes the worker's steps, keeps the same files and ends for the same reasons, with these differences:
+
+- Every call is answered by its own handlers in process: the request goes into its own queue and the authority's response comes out of it, checked as any device checks them.
+- It holds the fleet's trust file before it enrolls, since it verifies the rosters it routes against it, and enrolls only into that trust: a response whose trust is any other is refused as `fleet_trust_mismatch`, which raises `enrollment_response_refused`.
+- To finish, it verifies the adopted chain again from that trust and checks that the newest roster lists its id with the key it made. It then pins the id, its public key and the request id in the queue database (queue migration 6), logs `enrollment_completed` (`node_id`, `request_id`, `roster_version`) and removes the enrollment files, keeping the node key. It stores none of the adopted rosters: the authority published them to it before the response.
+
+A restart at any step resumes the enrollment, as for a worker. A file it cannot read or write, or a queue it cannot reach, never stops it serving: it logs `enrollment_paused` with the error and takes the step again 30 s later.
+
+The pin is made once. The database refuses any change to it, the same identity pinned again is answered as before, and another is refused (`conflicting_resubmission`). A bundle handed to a coordinator that is enrolled is refused as `already_enrolled`, and its key and id stay as they are. How to give a coordinator a new key is not yet specified.
+
+At every start, once enrolled, the coordinator logs `coordinator_identity` (`node_id`, `key_storage`) when its state directory holds the key it pinned, and `coordinator_key_unusable` (`node_id`, `reason`) when it does not. It serves either way: its key will carry sessions, and no signed work depends on it.
 
 ## Test vectors
 

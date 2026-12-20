@@ -45,7 +45,7 @@ Every roster must be replaceable: it must leave at least one active vault node i
 ## Tiers, roles and grants
 
 - **Tier:** `name` (a token without `*`), `ceremony` (`auto`, `touch`, `template` or `deploy`).
-- **Role:** `name` (a token without `*`), `builtin` (true only for `operator-admin`, `operator-submit`, `client`, `agent` and `worker`), `grants`.
+- **Role:** `name` (a token without `*`), `builtin` (true only for `operator-admin`, `operator-submit`, `client`, `agent`, `worker` and `coordinator`), `grants`.
 - **Grant:** `permission` (a token without `*`), `scope`, `condition` (`none`, `device`, `vault` or `console`). There are no deny rules. A grant of a permission in the [catalogue](grants.md#catalogue) may restrict only that permission's scope dimensions (`scope_not_allowed`); a grant of any other permission loads but never matches. A grant of a node-only permission must have the condition `none` (`condition_not_allowed`): nodes act unattended, so no other condition could be met.
 - **Scope:** optional lists `job_classes`, `tiers`, `node_labels`, `repos`, `templates`, `endpoints`, and an optional boolean `own`. An absent list is unrestricted; an empty list is refused. Each entry is an exact value or a prefix pattern ending in a single `*`, never a regular expression. Exact entries in `tiers` must name a tier in the roster. Entries in `repos` must be [repository patterns](grants.md#repository-patterns): a repository name, `*`, or a host or host and owner followed by `/*` (`invalid_pattern`). A `*` that ends a host, owner or name part way is refused, since it also matches look-alike ones. The verifier cannot correct a signed roster, so roster-authoring tooling should suggest the form ending at a `/`, with a warning, before the roster is signed. `own`, when present, must be `true` (`invalid_scope`). How scopes match is specified in [grants.md](grants.md#scopes).
 
@@ -69,7 +69,7 @@ A **key record** is `{"public_key": base64, "protection": {"mldsa": "hardware" o
 
 **Caps** are `{"memory_bytes": integer, "cpu_millis": integer, "gpus"?: 0 or 1, "macos_vm_slots"?: 0 to 2}`: absolute values. `memory_bytes` and `cpu_millis` are required (`missing_capacity_caps`); an absent `gpus` or `macos_vm_slots` leaves that dimension uncapped. Caps beyond what any node can have are refused (`invalid_capacity_caps`).
 
-A role holding a console-only permission may only be bound to an identity of kind `console`. The verifier takes the set of console-only permission names as configuration; nodes and the coordinator configure it from the [catalogue](grants.md#catalogue): the permissions whose floor is the `console` condition, none yet. A role holding a node-only permission (`node.jobs.run`, `node.heartbeat`, `node.results.report`) may only be bound to an identity of kind `node` (`node_only_permission_bound_to_non_node`).
+A role holding a console-only permission may only be bound to an identity of kind `console`. The verifier takes the set of console-only permission names as configuration; nodes and the coordinator configure it from the [catalogue](grants.md#catalogue): the permissions whose floor is the `console` condition, none yet. A role holding a node-only permission (`node.jobs.run`, `node.heartbeat`, `node.results.report`, `node.route`) may only be bound to an identity of kind `node` (`node_only_permission_bound_to_non_node`).
 
 ## Scheduling bounds
 
@@ -94,7 +94,7 @@ A production node accepts its first roster against an anchor it learns at enroll
 
 The first roster must be signed by exactly those keys (vault node identity signature, console presence signature), must list both identities with those keys, the vault node as a `node` and the console as a `console`, and must name the vault node in `vault_nodes`. Both must be active (`anchor_not_active`). After that, signers come only from the current roster.
 
-The 12-word enrollment fingerprint covers both the vault key and the console presence key. The console presence key reaches the node in the vault-signed enrollment prekey before approval, and the anchor in an enrollment response signed by the vault key. The node adopts the anchor only after it has caught up the roster chain from version 1 to the roster that response names, and the chain verifies from the anchor ([enrollment.md](enrollment.md#adoption)). Enrollment is implemented as a library that nothing calls yet.
+The 12-word enrollment fingerprint covers both the vault key and the console presence key. The console presence key reaches the node in the vault-signed enrollment prekey before approval, and the anchor in an enrollment response signed by the vault key. The node adopts the anchor only after it has caught up the roster chain from version 1 to the roster that response names, and the chain verifies from the anchor ([enrollment.md](enrollment.md#adoption)). Worker nodes and the coordinator enroll today only under development trust, approved by the development tooling's authority with no anchor; no tool approves as a vault node at the console yet.
 
 ### The fleet trust file
 
