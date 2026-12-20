@@ -40,24 +40,25 @@ import Testing
 
 @Test(.timeLimit(.minutes(1))) func queueAlertsAreLoggedAsWarningsWithTheirDetails() throws {
   let captured = CapturedLog()
-  let log = CoordinatorServer.alertLogger(Logger(label: "test") { _ in captured })
+  let log = alertSink(Logger(label: "test") { _ in captured }).queueAlerts
   log(
     .schedulingSettingChanged(
       reason: .boundsClamped, setting: "offer_timeout_seconds", from: "90", to: "45", rosterVersion: 3))
   log(.livenessThresholdsAtEngineDefaults(rosterVersion: 4))
   let entries = captured.all
   #expect(entries.map(\.0) == [.warning, .warning])
+  #expect(entries.map(\.1) == ["scheduling_setting_changed", "liveness_thresholds_at_engine_defaults"])
   #expect(
     entries.first?.2 == [
       "reason": "bounds_clamped", "setting": "offer_timeout_seconds", "old_value": "90", "new_value": "45",
-      "roster_version": "3",
+      "roster_version": "3", "alert": "true",
     ])
-  #expect(entries.last?.2 == ["roster_version": "4"])
+  #expect(entries.last?.2 == ["roster_version": "4", "alert": "true"])
 }
 
 @Test(.timeLimit(.minutes(1))) func aMovedSettingsAlertNamesItsCause() throws {
   let captured = CapturedLog()
-  let log = CoordinatorServer.alertLogger(Logger(label: "test") { _ in captured })
+  let log = alertSink(Logger(label: "test") { _ in captured }).queueAlerts
   let reasons: [SettingMoveReason] = [
     .boundsClamped, .boundsWidened, .tuningPinnedByRoster, .engineDefaultChanged,
   ]
@@ -66,11 +67,6 @@ import Testing
       .schedulingSettingChanged(
         reason: reason, setting: "queued_limit", from: "20", to: "40", rosterVersion: 3))
   }
-  #expect(
-    captured.all.map(\.1) == [
-      "a new roster's narrower scheduling bounds moved a setting in force",
-      "a new roster's wider scheduling bounds let a setting in force move back toward its tuned value or default",
-      "a new roster no longer bounds a scheduling setting, so it is back at its default",
-      "a new engine default moved a scheduling setting in force",
-    ])
+  #expect(captured.all.map(\.1) == Array(repeating: "scheduling_setting_changed", count: 4))
+  #expect(captured.all.compactMap { $0.2["reason"].map { "\($0)" } } == reasons.map(\.rawValue))
 }

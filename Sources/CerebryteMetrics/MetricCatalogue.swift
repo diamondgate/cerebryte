@@ -122,7 +122,7 @@ public enum MetricCatalogue {
     labels: [.enumeration("result", HandlingResult.self)])
   public static let sealingChecksFailedTotal = MetricFamily(
     "sealing_checks_failed_total", .counter, "Sealing checks that failed, by check.",
-    labels: [.enumeration("check", Reason.self)])
+    labels: [.enumeration("check", SealingCheckLabel.self)])
 
   // MARK: Sessions and enrollment
 

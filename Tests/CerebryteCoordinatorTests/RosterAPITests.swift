@@ -1,5 +1,6 @@
 import CerebryteCoordinator
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteTestSupport
@@ -204,8 +205,11 @@ private struct RosterCarrier: Decodable {
   #expect(refused.allSatisfy { $0.0 == .info && $0.2["reason"] == "malformed" })
   #expect(log.all.filter { $0.1 == "roster_checkpoint_publication_refused" }.count == 1)
   #expect(
-    coordinator.queue.rosterRejections == [
-      RosterRejectionLabels(objectType: .roster, source: .publish, reason: "malformed"): 100,
-      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "malformed"): 1,
+    coordinator.queue.metrics.series(MetricCatalogue.rosterRejectionsTotal) == [
+      ["source": "publish", "reason": "malformed"]: 100
+    ])
+  #expect(
+    coordinator.queue.metrics.series(MetricCatalogue.rosterCheckpointRejectionsTotal) == [
+      ["source": "publish", "reason": "malformed"]: 1
     ])
 }

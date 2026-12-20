@@ -1,4 +1,5 @@
 import CerebryteEnrollment
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
@@ -287,16 +288,16 @@ extension JobQueue {
   public func submitEnrollmentRequest(_ encoded: Data) throws(QueueRejection) -> EnrollmentReceipt {
     do throws(QueueRejection) {
       let receipt = try receiveEnrollmentRequest(encoded)
-      enrollmentAttemptCounts.withLock { $0[receipt.received ? "received" : "repeated", default: 0] += 1 }
+      metrics.increment(
+        MetricCatalogue.enrollmentAttemptsTotal,
+        labels: [LabelValue(receipt.received ? EnrollmentResult.received : .repeated)])
       return receipt
     } catch {
-      enrollmentAttemptCounts.withLock { $0[error.reason, default: 0] += 1 }
+      metrics.increment(
+        MetricCatalogue.enrollmentAttemptsTotal, labels: [LabelValue(EnrollmentResult.refused)])
       throw error
     }
   }
-
-  /// Enrollment requests since the queue started, by result: `received`, `repeated`, or the reason refused.
-  public nonisolated var enrollmentAttempts: [String: Int] { enrollmentAttemptCounts.withLock { $0 } }
 
   /// Whether a request refused for `reason` is to be logged now: the count of those refused for it and not logged
   /// since the last, or nil when this one is not logged.

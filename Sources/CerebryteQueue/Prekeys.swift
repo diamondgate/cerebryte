@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
@@ -57,7 +58,7 @@ public enum QueueNotice: Equatable, Sendable {
 }
 
 /// One of the queue's sealing checks, which run after the work they follow and never hold it up.
-public enum SealingCheck: String, Sendable {
+public enum SealingCheck: String, Sendable, CaseIterable {
   case dropPrekeys = "drop_prekeys"
   case nodesWithoutPrekey = "nodes_without_prekey"
   case jobsWithoutRecipient = "jobs_without_recipient"
@@ -87,16 +88,17 @@ extension JobQueue {
         throw .prekey(error)
       }
       let publication = try await publishPrekey(request)
-      prekeyPublicationCounts.withLock { $0["held", default: 0] += 1 }
+      metrics.increment(
+        MetricCatalogue.prekeyPublicationsTotal,
+        labels: [LabelValue(HandlingResult.accepted), LabelValue(Reason.none)])
       return publication
     } catch {
-      prekeyPublicationCounts.withLock { $0[error.reason, default: 0] += 1 }
+      metrics.increment(
+        MetricCatalogue.prekeyPublicationsTotal,
+        labels: [LabelValue(HandlingResult.refused), LabelValue(Reason(token: error.reason))])
       throw error
     }
   }
-
-  /// Prekey publications since the queue started, by result: `held` when answered, or the reason refused.
-  public nonisolated var prekeyPublications: [String: Int] { prekeyPublicationCounts.withLock { $0 } }
 
   func publishPrekey(_ request: CheckedRequest<PrekeyBody>) throws(QueueRejection) -> PrekeyPublication {
     try requireCheckedUnderCurrentRoster(request)
@@ -160,16 +162,12 @@ extension JobQueue {
       try body()
       failingSealingChecks.remove(check)
     } catch {
-      sealingCheckFailureCounts.withLock { $0[check, default: 0] += 1 }
+      metrics.increment(
+        MetricCatalogue.sealingChecksFailedTotal, labels: [LabelValue(SealingCheckLabel(check))])
       if failingSealingChecks.insert(check).inserted {
         alerts(.sealingCheckFailed(check: check, reason: error.reason))
       }
     }
-  }
-
-  /// Sealing checks that failed since the queue started, by check.
-  public nonisolated var sealingCheckFailures: [SealingCheck: Int] {
-    sealingCheckFailureCounts.withLock { $0 }
   }
 
   /// Drops every held prekey `roster` no longer allows at `now`, and notes each.

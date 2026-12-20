@@ -1,0 +1,258 @@
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteStorage
+import Foundation
+
+// What the queue counts and gauges (docs/spec/metrics.md, docs/operations.md "Observability"). Counters are
+// recorded where the change is made, and those that ride a database transaction only once it commits. Gauges
+// that come from the database are read by the sweep, so a read of the metrics runs no SQL.
+
+extension JobStateLabel {
+  init(_ state: JobState) {
+    switch state {
+    case .queued: self = .queued
+    case .assigned: self = .assigned
+    case .running: self = .running
+    case .cancelRequested: self = .cancelRequested
+    case .succeeded: self = .succeeded
+    case .failed: self = .failed
+    case .cancelled: self = .cancelled
+    case .expired: self = .expired
+    case .outcomeUnknown: self = .outcomeUnknown
+    }
+  }
+}
+
+extension TransitionReasonLabel {
+  init(_ reason: TransitionReason) { self = TransitionReasonLabel(rawValue: reason.rawValue) ?? .other }
+}
+
+extension ObjectTypeLabel {
+  /// `none` for a request that is not a signed object.
+  init(_ type: ObjectType?) { self = type.flatMap { ObjectTypeLabel(rawValue: $0.name) } ?? .none }
+}
+
+extension RosterSourceLabel {
+  init(_ source: RosterSource) {
+    switch source {
+    case .load: self = .load
+    case .publish: self = .publish
+    }
+  }
+}
+
+extension SealingCheckLabel {
+  init(_ check: SealingCheck) {
+    switch check {
+    case .dropPrekeys: self = .dropPrekeys
+    case .nodesWithoutPrekey: self = .nodesWithoutPrekey
+    case .jobsWithoutRecipient: self = .jobsWithoutRecipient
+    }
+  }
+}
+
+extension LivenessLabel {
+  init(_ liveness: Liveness) {
+    switch liveness {
+    case .alive: self = .alive
+    case .suspect: self = .suspect
+    case .lost: self = .lost
+    }
+  }
+}
+
+extension AuthorizationDecision {
+  /// The labels of `authz_decisions_total` for this decision of the coordinator about `permission`.
+  func labels(for permission: Permission) -> [LabelValue]? {
+    guard let permission = PermissionLabel(rawValue: permission.name) else { return nil }
+    let verifier = LabelValue(VerifierLabel.coordinator)
+    switch self {
+    case .allowed:
+      return [verifier, LabelValue(permission), LabelValue(DecisionResult.allowed), LabelValue(Reason.none)]
+    case .denied(let denial):
+      return [
+        verifier, LabelValue(permission), LabelValue(DecisionResult.denied),
+        LabelValue(Reason(token: denial.rawValue)),
+      ]
+    }
+  }
+}
+
+/// A change the queue makes in a transaction, counted once the transaction commits.
+enum Counted {
+  case transition(to: JobState, reason: TransitionReason)
+  /// An offer ended unstarted: timed out, or its node went suspect.
+  case lapsedOffer(node: String)
+  case overCapacity(node: String)
+  /// The node became excluded from a job.
+  case exclusion(node: String)
+  /// A node's act the coordinator logs on the node, such as running an attempt it was never told to start.
+  case violation(node: String, reason: TransitionReason)
+}
+
+extension JobQueue {
+  /// Counts what the transaction that just committed changed.
+  func countCommitted() {
+    let counted = uncommitted
+    uncommitted.removeAll()
+    for item in counted {
+      switch item {
+      case .transition(let state, let reason):
+        metrics.increment(
+          MetricCatalogue.queueTransitionsTotal,
+          labels: [LabelValue(JobStateLabel(state)), LabelValue(TransitionReasonLabel(reason))])
+      case .lapsedOffer(let node): increment(MetricCatalogue.nodeOffersLapsedTotal, node: node)
+      case .overCapacity(let node): increment(MetricCatalogue.nodeOverCapacityTotal, node: node)
+      case .exclusion(let node): increment(MetricCatalogue.nodeExclusionsTotal, node: node)
+      case .violation(let node, let reason):
+        increment(
+          MetricCatalogue.nodeProtocolViolationsTotal, node: node,
+          then: [LabelValue(Reason(token: reason.rawValue))])
+      }
+    }
+  }
+
+  /// Counts the node events an attempt's end is: an offer lapsed or refused for capacity, and the exclusion that
+  /// follows when it was the one that excluded the node from the job.
+  func countEnd(
+    of attempt: AttemptRow, as state: AttemptState, reason: TransitionReason, in connection: Connection
+  ) throws {
+    switch reason {
+    case .offerTimedOut, .nodeSuspect: uncommitted.append(.lapsedOffer(node: attempt.nodeID))
+    case .overCapacity: uncommitted.append(.overCapacity(node: attempt.nodeID))
+    default: break
+    }
+    guard state == .abandoned, reason != .startNotPermitted else { return }
+    let basis = try connection.exclusionBasis(job: attempt.jobID, node: attempt.nodeID)
+    if !basis.refused, basis.abandoned == policy.abandonedOffersBeforeExclusion {
+      uncommitted.append(.exclusion(node: attempt.nodeID))
+    }
+  }
+
+  /// Records that `node` refused the job, which excludes it from it, counting the exclusion unless the node was
+  /// excluded already.
+  func refuse(_ job: Data, by node: String, at now: Int64, in connection: Connection) throws {
+    let before = try connection.exclusionBasis(job: job, node: node)
+    try connection.recordRefusal(job: job, node: node, at: now)
+    if !before.refused, before.abandoned < policy.abandonedOffersBeforeExclusion {
+      uncommitted.append(.exclusion(node: node))
+    }
+  }
+
+  private nonisolated func increment(
+    _ family: MetricFamily, node: String, then labels: [LabelValue] = []
+  ) {
+    guard let node = MetricNodeID(node) else { return }
+    metrics.increment(family, labels: [LabelValue(node: node)] + labels)
+  }
+
+  // MARK: Gauges
+
+  /// Reads what the database says into the gauges, and drops the series of nodes the roster no longer lists. Run
+  /// with every sweep.
+  func refreshMetrics(at now: Int64) throws(QueueRejection) {
+    let reading = try read { connection in
+      Reading(
+        jobs: try connection.openJobCounts(), oldestQueued: try connection.oldestQueuedJobs(),
+        nodes: try connection.nodes(), pendingEnrollment: try connection.pendingEnrollmentCount(at: now))
+    }
+    for state in OpenJobState.allCases {
+      metrics.set(
+        MetricCatalogue.queueJobs, to: Double(reading.jobs[state.rawValue] ?? 0), labels: [LabelValue(state)])
+    }
+    for band in BandLabel.allCases {
+      let since = reading.oldestQueued[band.rawValue]
+      metrics.set(
+        MetricCatalogue.queueOldestWaitSeconds, to: since.map { Double(max(0, now - $0)) } ?? 0,
+        labels: [LabelValue(band)])
+    }
+    metrics.set(MetricCatalogue.queueJobsWithoutRecipient, to: Double(jobsWithoutRecipient.count))
+    metrics.set(MetricCatalogue.enrollmentPending, to: Double(reading.pendingEnrollment))
+    guard let roster = gate.roster.current?.roster else { return }
+    refreshRosterMetrics(of: roster, at: now)
+    refreshNodeMetrics(reading.nodes, under: roster, at: now)
+  }
+
+  private struct Reading: Sendable {
+    let jobs: [String: Int64]
+    let oldestQueued: [String: Int64]
+    let nodes: [NodeRow]
+    let pendingEnrollment: Int64
+  }
+
+  private func refreshRosterMetrics(of roster: VerifiedRoster, at now: Int64) {
+    let verifier = [LabelValue(VerifierLabel.coordinator)]
+    metrics.set(MetricCatalogue.authzRosterVersion, to: Double(roster.rosterVersion), labels: verifier)
+    if let age = RosterStaleness(roster: roster, checkpoint: checkpoint).age(at: now) {
+      metrics.set(MetricCatalogue.authzRosterAgeSeconds, to: Double(age), labels: verifier)
+    } else {
+      metrics.clear(MetricCatalogue.authzRosterAgeSeconds)
+    }
+  }
+
+  private func refreshNodeMetrics(_ rows: [NodeRow], under roster: VerifiedRoster, at now: Int64) {
+    let listed = Set(roster.document.identities.filter { $0.kind == .node }.map(\.id))
+    metrics.retainNodes(Set(listed.compactMap(MetricNodeID.init)))
+    var counts: [Liveness: Int] = [:]
+    for node in rows where listed.contains(node.nodeID) {
+      counts[node.liveness, default: 0] += 1
+      guard let id = MetricNodeID(node.nodeID) else { continue }
+      let label = [LabelValue(node: id)]
+      metrics.set(
+        MetricCatalogue.nodeHeartbeatAgeSeconds, to: Double(max(0, now - node.lastHeartbeatReceivedAt)),
+        labels: label)
+      metrics.set(
+        MetricCatalogue.nodeCapacityMemoryBytes, to: Double(node.capacity.memoryBytes), labels: label)
+      metrics.set(MetricCatalogue.nodeCapacityCpuMillis, to: Double(node.capacity.cpuMillis), labels: label)
+    }
+    for liveness in [Liveness.alive, .suspect, .lost] {
+      metrics.set(
+        MetricCatalogue.nodes, to: Double(counts[liveness] ?? 0),
+        labels: [LabelValue(LivenessLabel(liveness))])
+    }
+  }
+}
+
+extension Connection {
+  /// Jobs not yet finished, by state.
+  func openJobCounts() throws -> [String: Int64] {
+    Dictionary(
+      uniqueKeysWithValues: try rows(
+        """
+        SELECT state, count(*) FROM jobs
+        WHERE state IN ('queued', 'assigned', 'running', 'cancel_requested', 'outcome_unknown')
+        GROUP BY state
+        """
+      ) { (try $0.text(0), try $0.integer(1)) })
+  }
+
+  /// For each band with a queued job, when its oldest began to wait: its submission, or the end of its retry
+  /// back-off if that came later.
+  func oldestQueuedJobs() throws -> [String: Int64] {
+    Dictionary(
+      uniqueKeysWithValues: try rows(
+        """
+        SELECT band, min(max(submitted_at, not_before)) FROM jobs WHERE state = 'queued' GROUP BY band
+        """
+      ) { (try $0.text(0), try $0.integer(1)) })
+  }
+
+  /// Requests held with no response whose slot has not expired.
+  func pendingEnrollmentCount(at now: Int64) throws -> Int64 {
+    try row(
+      "SELECT count(*) FROM enrollment_requests WHERE response IS NULL AND expires_at >= ?1", [.integer(now)]
+    ) { try $0.integer(0) } ?? 0
+  }
+
+  /// What excludes `node` from the job: whether it refused it, and how many of its offers lapsed.
+  func exclusionBasis(job: Data, node: String) throws -> (refused: Bool, abandoned: Int64) {
+    try row(
+      """
+      SELECT EXISTS (SELECT 1 FROM job_refusals WHERE job_id = ?1 AND node_id = ?2),
+        (SELECT count(*) FROM attempts
+          WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned' AND end_reason IS NOT 'start_not_permitted')
+      """, [.blob(job), .text(node)]
+    ) { (try $0.integer(0) != 0, try $0.integer(1)) } ?? (false, 0)
+  }
+}

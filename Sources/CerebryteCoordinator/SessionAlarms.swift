@@ -1,19 +1,5 @@
 import CerebryteQueue
 
-/// The session counters, under the names reserved for the metrics endpoint (docs/operations.md, "Sessions"), held
-/// until it exports them.
-struct SessionCounters: Equatable, Sendable {
-  /// `handshakes_total{result}`: hellos `refused`, and handshakes whose finish `opened` their session or was refused.
-  var handshakes: [String: Int] = [:]
-  /// `handshake_seconds`: how many handshakes were timed, from hello to finish, and their total time.
-  var handshakesTimed = 0
-  var handshakeTime = Duration.zero
-  /// `envelope_rejects_total{reason}`: hellos, finishes and frames that failed their checks, by reason.
-  var envelopeRejects: [String: Int] = [:]
-  /// `replay_rejects_total`: hellos refused as already seen.
-  var replayRejects = 0
-}
-
 /// When the session alerts are raised (docs/operations.md, "Alerts"). What anyone who can reach the API can cause as
 /// often as they like is raised at most once per window.
 struct SessionAlarms: Sendable {

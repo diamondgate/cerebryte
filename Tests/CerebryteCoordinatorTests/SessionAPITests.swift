@@ -1,3 +1,4 @@
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteSession
@@ -213,15 +214,19 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
     #expect(reads.first?["peer"]?.description == Fleet.laptop)
     #expect(reads[1]["session_id"]?.description == agent.sessionID.description)
     #expect(
-      scene.coordinator.queue.readDecisions == [
-        ReadDecisionLabels(permission: "jobs.status.read", result: "allowed", reason: ""): 3,
-        ReadDecisionLabels(permission: "policy.read", result: "allowed", reason: ""): 1,
-        ReadDecisionLabels(permission: "policy.read", result: "denied", reason: "permission_not_granted"): 1,
+      scene.coordinator.queue.metrics.series(MetricCatalogue.authzDecisionsTotal) == [
+        decision("jobs.status.read", "allowed", "none"): 3,
+        decision("policy.read", "allowed", "none"): 1,
+        decision("policy.read", "denied", "permission_not_granted"): 1,
       ])
   }
 }
 
 /// A signed request inside a session is checked on its own signature, as outside: a session adds nothing to it.
+private func decision(_ permission: String, _ result: String, _ reason: String) -> [String: String] {
+  ["verifier": "coordinator", "permission": permission, "result": result, "reason": reason]
+}
+
 @Test(.timeLimit(.minutes(1))) func aSignedRequestInsideASessionIsCheckedAsOutsideOne() async throws {
   let scene = try await ServedScene()
   let fleet = scene.fleet

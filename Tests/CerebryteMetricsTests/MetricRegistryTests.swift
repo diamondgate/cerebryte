@@ -214,6 +214,53 @@ struct MetricRegistryTests {
     #expect(texts.count == 1)
   }
 
+  @Test(.timeLimit(.minutes(1))) func retainingNodesDropsTheSeriesAndSlotsOfAnyOtherNode() {
+    let registry = registry()
+    for name in ["worker-1", "worker-2", "worker-3"] {
+      registry.increment(MetricCatalogue.nodeOffersLapsedTotal, labels: [node(name)])
+      registry.set(MetricCatalogue.nodeCapacityCpuMillis, to: 4000, labels: [node(name)])
+    }
+    registry.increment(
+      MetricCatalogue.nodeProtocolViolationsTotal, labels: [node("worker-3"), LabelValue(Reason.notOwn)])
+    let kept = ["worker-1", "worker-2"].compactMap(MetricNodeID.init)
+    registry.retainNodes(Set(kept))
+    let snapshot = registry.snapshot(collectedAt: 1)
+    #expect(
+      snapshot.samples(of: MetricCatalogue.nodeOffersLapsedTotal).map(\.labels["node"]).sorted {
+        ($0 ?? "") < ($1 ?? "")
+      }
+        == ["worker-1", "worker-2"])
+    #expect(snapshot.value(of: MetricCatalogue.nodeCapacityCpuMillis, ["node": "worker-3"]) == nil)
+    #expect(snapshot.samples(of: MetricCatalogue.nodeProtocolViolationsTotal).isEmpty)
+    #expect(registry.heldNodes(in: MetricCatalogue.nodeOffersLapsedTotal) == ["worker-1", "worker-2"])
+    #expect(snapshot.seriesCount == 4)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aNodeLeavingTheRosterFreesItsSlotForAnother() {
+    let registry = registry()
+    for index in 0..<MetricRegistry.maximumNodesPerFamily {
+      registry.increment(MetricCatalogue.nodeOffersLapsedTotal, labels: [node("worker-\(index)")])
+    }
+    registry.retainNodes(
+      Set((1..<MetricRegistry.maximumNodesPerFamily).compactMap { MetricNodeID("worker-\($0)") }))
+    registry.increment(MetricCatalogue.nodeOffersLapsedTotal, labels: [node("worker-new")])
+    let snapshot = registry.snapshot(collectedAt: 1)
+    #expect(snapshot.value(of: MetricCatalogue.nodeOffersLapsedTotal, ["node": "worker-new"]) == 1)
+    #expect(snapshot.value(of: MetricCatalogue.nodeOffersLapsedTotal, ["node": "other"]) == nil)
+    #expect(snapshot.dropped(MetricCatalogue.nodeOffersLapsedTotal) == 0)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func retainingNodesKeepsWhatFellUnderOther() {
+    let registry = registry()
+    for index in 0...MetricRegistry.maximumNodesPerFamily {
+      registry.increment(MetricCatalogue.nodeOffersLapsedTotal, labels: [node("worker-\(index)")])
+    }
+    registry.retainNodes([])
+    #expect(
+      registry.snapshot(collectedAt: 1).value(of: MetricCatalogue.nodeOffersLapsedTotal, ["node": "other"])
+        == 1)
+  }
+
   @Test(.timeLimit(.minutes(1))) func aNodeTheSeriesCapRefusesTakesNoSlot() {
     let registry = registry()
     fillTheSeriesCap(registry)

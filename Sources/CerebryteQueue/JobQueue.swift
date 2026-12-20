@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
@@ -22,7 +23,7 @@ public actor JobQueue {
   /// The roster chain and checkpoint, kept in the coordinator database.
   private let rosters: RosterStore
   /// The newest checkpoint naming the current roster, delivered with every heartbeat reply.
-  private var checkpoint: VerifiedCheckpoint?
+  var checkpoint: VerifiedCheckpoint?
   /// The staleness bounds the roster is past, each raised once when crossed.
   private var staleBoundsRaised: Set<Int64> = []
   private let clock: any WallClock
@@ -37,22 +38,13 @@ public actor JobQueue {
   var jobsWithoutRecipient: Set<Data> = []
   /// Jobs `job_without_recipient` was raised for, each once, kept until the job ends.
   var jobsWithoutRecipientRaised: Set<Data> = []
-  private let rejectionCounts = Mutex<[RosterRejectionLabels: Int]>([:])
-  private let rosterChangedCounts = Mutex<[ObjectType?: Int]>([:])
-  /// Prekey publications and directory requests by their result (`held`, `answered` or the refusal reason),
-  /// counted until the metrics endpoint exports them.
-  let prekeyPublicationCounts = Mutex<[String: Int]>([:])
-  let directoryRequestCounts = Mutex<[String: Int]>([:])
-  private let readDecisionCounts = Mutex<[ReadDecisionLabels: Int]>([:])
-  /// Enrollment requests by their result (`received`, `repeated` or the refusal reason), counted until the metrics
-  /// endpoint exports them as `enrollment_attempts_total{result}`.
-  let enrollmentAttemptCounts = Mutex<[String: Int]>([:])
+  /// The process's metrics, injected at composition (docs/spec/metrics.md).
+  public nonisolated let metrics: MetricRegistry
+  /// What the transaction in progress has changed, counted once it commits and dropped if it rolls back.
+  var uncommitted: [Counted] = []
   /// `enrollment_without_token` and each reason `enrollment_request_refused` is logged with, let through once per
   /// window.
   let enrollmentReports: Mutex<EventWindow>
-  /// Sealing checks that failed, by check, counted until the metrics endpoint exports them as
-  /// `sealing_checks_failed_total{check}`.
-  let sealingCheckFailureCounts = Mutex<[SealingCheck: Int]>([:])
   /// The sealing checks whose failure was raised, until each next succeeds.
   var failingSealingChecks: Set<SealingCheck> = []
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
@@ -78,6 +70,7 @@ public actor JobQueue {
   ///   - sleeper: times claim waits.
   ///   - policy: the defaults, which the roster's bounds and the tuning adjust.
   ///   - notices: what the queue did on its own that the operator's log shows, such as a prekey dropped.
+  ///   - metrics: where the queue counts; a registry of its own when none is given.
   ///   - enrollmentLogWindow: seconds between two `enrollment_without_token` alerts, and between two
   ///     `enrollment_request_refused` lines for one reason; what falls between is counted.
   ///   - nodeWithoutPrekeyAfter: seconds an alive node that may run jobs goes without a valid prekey before
@@ -87,6 +80,7 @@ public actor JobQueue {
     policy: QueuePolicy = QueuePolicy(),
     alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
     notices: @escaping @Sendable (QueueNotice) -> Void = { _ in },
+    metrics: MetricRegistry? = nil,
     enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
     nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
   ) {
@@ -97,6 +91,8 @@ public actor JobQueue {
     self.sleeper = sleeper
     self.alerts = alerts
     self.notices = notices
+    self.metrics =
+      metrics ?? MetricRegistry(role: .coordinator, nodeID: nil, startedAt: clock.now().timeIntervalSince1970)
     self.defaults = policy
     self.inForce = Mutex(policy)
     self.enrollmentReports = Mutex(EventWindow(seconds: enrollmentLogWindow))
@@ -167,6 +163,7 @@ public actor JobQueue {
       try connection.insertRecipients(recipients, of: job.id)
       try connection.appendEvent(
         job: job.id, at: now, from: nil, to: .queued, attempt: nil, node: nil, reason: job.stateReason)
+      uncommitted.append(.transition(to: .queued, reason: job.stateReason))
       return .created(try record(job, in: connection))
     }
     guard let outcome else { return try existingJob(request) }
@@ -592,7 +589,7 @@ public actor JobQueue {
         let event: QueueEvent
         if outcome == .refused {
           // It never ran, on its node's signed word: the job goes where it was headed, and never to that node.
-          try connection.recordRefusal(job: job.id, node: attempt.nodeID, at: now)
+          try refuse(job.id, by: attempt.nodeID, at: now, in: connection)
           event =
             job.cancelObject != nil
             ? .lateRefusalCancelled : now > job.expiresAt ? .lateRefusalExpired : .lateRefusal
@@ -611,7 +608,7 @@ public actor JobQueue {
           job.cancelObject == nil ? .neverRanExpired : .neverRanCancelled, to: &job, attempt: attempt.number,
           node: attempt.nodeID, at: now, in: connection)
       } else if outcome == .refused {
-        try connection.recordRefusal(job: job.id, node: attempt.nodeID, at: now)
+        try refuse(job.id, by: attempt.nodeID, at: now, in: connection)
         try end(
           &attempt, as: .refused, reason: .refusedByWorker, at: now, result: request.encoded, in: connection)
         try applyExpected(
@@ -850,6 +847,7 @@ public actor JobQueue {
         node: node, job: attempt.jobID, attempt: attempt.number, reason: .startedWithoutAcknowledgement,
         at: now)
     else { return nil }
+    uncommitted.append(.violation(node: node, reason: .startedWithoutAcknowledgement))
     return .startedWithoutAcknowledgement(
       node: node, jobID: attempt.jobID.lowercaseHex, attempt: attempt.number)
   }
@@ -870,8 +868,11 @@ public actor JobQueue {
     else { return reply(.stop(.unknownAttempt, cancelObject: nil)) }
     guard attempt.nodeID == node else {
       // Logged on the node: another submitter's history is not the place for this node's claims.
-      try connection.recordNodeEvent(
+      if try connection.recordNodeEvent(
         node: node, job: id, attempt: attempt.number, reason: .fencedNotAssignedToNode, at: now)
+      {
+        uncommitted.append(.violation(node: node, reason: .fencedNotAssignedToNode))
+      }
       return reply(.stop(.notAssignedToNode, cancelObject: nil))
     }
     let held =
@@ -921,6 +922,7 @@ public actor JobQueue {
         try connection.appendEvent(
           job: id, at: now, from: job.state, to: job.state, attempt: attempt.number, node: node,
           reason: .fencedSuperseded)
+        uncommitted.append(.transition(to: job.state, reason: .fencedSuperseded))
       }
       return reply(attempt.startedAt == nil ? .withdrawn : .stop(.superseded, cancelObject: nil))
     }
@@ -1112,16 +1114,14 @@ public actor JobQueue {
     return raisedRefusals.withLock { $0.insert(object.contentHash) }
   }
 
-  /// Refused roster and checkpoint publications since the queue started, by their labels.
-  public nonisolated var rosterRejections: [RosterRejectionLabels: Int] { rejectionCounts.withLock { $0 } }
-
   /// Counts a refusal. Only one after the signatures verified, and not of a copy of a genuine object (a
   /// mirrored ECDSA signature makes new bytes), is also raised: anyone who can reach the API can send the rest
   /// (docs/operations.md, "Observability").
   private nonisolated func count(_ objectType: ObjectType, _ source: RosterSource, _ reason: String) {
-    rejectionCounts.withLock {
-      $0[RosterRejectionLabels(objectType: objectType, source: source, reason: reason), default: 0] += 1
-    }
+    metrics.increment(
+      objectType == .roster
+        ? MetricCatalogue.rosterRejectionsTotal : MetricCatalogue.rosterCheckpointRejectionsTotal,
+      labels: [LabelValue(RosterSourceLabel(source)), LabelValue(Reason(token: reason))])
   }
 
   /// Every check of a published checkpoint of `head`; nil for the stored checkpoint again, byte for byte. A
@@ -1250,6 +1250,7 @@ public actor JobQueue {
     if requeued { wakeWaiters() }
     // After the queue's own work, which a failure here must never hold up.
     if let roster = gate.roster.current?.roster { sweepSealing(under: roster, at: now) }
+    try refreshMetrics(at: now)
   }
 
   // MARK: Scheduling policy
@@ -1541,12 +1542,10 @@ public actor JobQueue {
   private func rosterChanged(
     _ objectType: ObjectType?, checked: VerifiedRoster, current: VerifiedRoster
   ) -> QueueRejection {
-    rosterChangedCounts.withLock { $0[objectType, default: 0] += 1 }
+    metrics.increment(
+      MetricCatalogue.queueRosterChangedTotal, labels: [LabelValue(ObjectTypeLabel(objectType))])
     return .rosterChanged(checked: checked.rosterVersion, current: current.rosterVersion)
   }
-
-  /// Requests refused as `roster_changed` since the queue started, by object type; nil counts policy reads.
-  public nonisolated var rosterChangedRefusals: [ObjectType?: Int] { rosterChangedCounts.withLock { $0 } }
 
   /// The requester's grants for `permission` (docs/spec/grants.md), under the roster its request was checked
   /// against, with what its signatures prove. A repeat was checked again in full, so it proves as much as the
@@ -1559,10 +1558,13 @@ public actor JobQueue {
   ) -> AuthorizationDecision {
     let grants = GrantEvaluator(roster: request.trust.roster)
     guard let attributes else {
-      return grants.holds(permission, by: request.signer.id, evidence: request.evidence, at: now)
+      return decided(
+        permission, grants.holds(permission, by: request.signer.id, evidence: request.evidence, at: now))
     }
-    return grants.evaluate(
-      permission, by: request.signer.id, attributes: attributes, evidence: request.evidence, at: now)
+    return decided(
+      permission,
+      grants.evaluate(
+        permission, by: request.signer.id, attributes: attributes, evidence: request.evidence, at: now))
   }
 
   func authorize<Body>(
@@ -1573,14 +1575,13 @@ public actor JobQueue {
     }
   }
 
-  /// Each read's grant decision, counted until the metrics endpoint exports them: one per read, the listing's
-  /// filtering of each job it scans not counted.
-  public nonisolated var readDecisions: [ReadDecisionLabels: Int] { readDecisionCounts.withLock { $0 } }
-
+  /// Counts a grant decision, as `authz_decisions_total` with this verifier `coordinator`.
   private nonisolated func decided(
     _ permission: Permission, _ decision: AuthorizationDecision
   ) -> AuthorizationDecision {
-    readDecisionCounts.withLock { $0[ReadDecisionLabels(permission, decision), default: 0] += 1 }
+    if let labels = decision.labels(for: permission) {
+      metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
+    }
     return decision
   }
 
@@ -1660,6 +1661,7 @@ public actor JobQueue {
     try connection.updateJob(job)
     try connection.appendEvent(
       job: job.id, at: now, from: from, to: next.to, attempt: attempt, node: node, reason: next.reason)
+    uncommitted.append(.transition(to: next.to, reason: next.reason))
   }
 
   private func end(
@@ -1671,6 +1673,7 @@ public actor JobQueue {
     attempt.endReason = reason
     attempt.resultObject = result
     try connection.updateAttempt(attempt)
+    try countEnd(of: attempt, as: state, reason: reason, in: connection)
   }
 
   private func record(_ job: JobRow, in connection: Connection) throws -> JobRecord {
@@ -1696,7 +1699,14 @@ public actor JobQueue {
   /// Database work in one transaction. Queue refusals pass through and roll it back; any other failure is
   /// reported as `store_unavailable`.
   func write<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
-    try read { connection in try connection.transaction { try body(connection) } }
+    do throws(QueueRejection) {
+      let result = try read { connection in try connection.transaction { try body(connection) } }
+      countCommitted()
+      return result
+    } catch {
+      uncommitted.removeAll()
+      throw error
+    }
   }
 
   func read<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {

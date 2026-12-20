@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -338,7 +339,8 @@ private func blockPrekeyDrops(in harness: Harness) throws {
   let raised = try harness.fleet.successor(of: harness.fleet.roster) { $0.epoch = 2 }
   #expect(try await harness.queue.publishRoster(raised.encoded).adopted?.contentHash == raised.contentHash)
   #expect(sealingAlerts(in: harness) == [failed])
-  #expect(harness.queue.sealingCheckFailures == [.dropPrekeys: 2])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.sealingChecksFailedTotal) == [["check": "drop_prekeys"]: 2])
   try harness.database.withConnection { try $0.run("DROP TRIGGER no_drop") }
   try await harness.sweep(after: 1)
   #expect(harness.notices.all.last == .prekeyDropped(node: Fleet.mac, prekeyID: id, reason: .epochRaised))
@@ -349,7 +351,8 @@ private func blockPrekeyDrops(in harness: Harness) throws {
   try blockPrekeyDrops(in: harness)
   try await harness.sweep(after: 3_600 + 121)
   #expect(sealingAlerts(in: harness) == [failed, failed])
-  #expect(harness.queue.sealingCheckFailures == [.dropPrekeys: 3])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.sealingChecksFailedTotal) == [["check": "drop_prekeys"]: 3])
 }
 
 /// A coordinator whose prekey drop fails at start still starts, holding its roster.
@@ -378,5 +381,8 @@ private func blockPrekeyDrops(in harness: Harness) throws {
     sealingAlerts(in: harness) == [
       .sealingCheckFailed(check: .jobsWithoutRecipient, reason: "store_unavailable")
     ])
-  #expect(harness.queue.sealingCheckFailures == [.jobsWithoutRecipient: 1])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.sealingChecksFailedTotal) == [
+      ["check": "jobs_without_recipient"]: 1
+    ])
 }

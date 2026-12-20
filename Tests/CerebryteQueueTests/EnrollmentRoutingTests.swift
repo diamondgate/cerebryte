@@ -1,4 +1,5 @@
 import CerebryteEnrollment
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -252,8 +253,8 @@ private struct Routing {
     try await routing.queue.submitEnrollmentRequest(envelope.dropLast())
   }
   #expect(
-    routing.queue.enrollmentAttempts == [
-      "received": 1, "repeated": 1, "token_used": 1, "conflicting_resubmission": 1, "invalid_request": 1,
+    routing.queue.metrics.series(MetricCatalogue.enrollmentAttemptsTotal) == [
+      ["result": "received"]: 1, ["result": "repeated"]: 1, ["result": "refused"]: 3,
     ])
   #expect(try await routing.queue.pendingEnrollmentCount() == 1)
   #expect(routing.harness.alerts.everything.isEmpty)
@@ -296,7 +297,7 @@ private struct Routing {
   #expect(
     routing.harness.alerts.everything.last
       == .enrollmentWithoutToken(tokenID: guessed.envelope.tokenID.uuidString.lowercased(), suppressed: 5))
-  #expect(routing.queue.enrollmentAttempts == ["token_not_open": 7])
+  #expect(routing.queue.metrics.series(MetricCatalogue.enrollmentAttemptsTotal) == [["result": "refused"]: 7])
   #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_requests") == 0)
 }
 
@@ -326,7 +327,10 @@ private struct Routing {
   try await routing.queue.sweep()
   #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_tokens") == 0)
   #expect(try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded).received == false)
-  #expect(routing.queue.enrollmentAttempts == ["received": 1, "repeated": 1])
+  #expect(
+    routing.queue.metrics.series(MetricCatalogue.enrollmentAttemptsTotal) == [
+      ["result": "received"]: 1, ["result": "repeated"]: 1,
+    ])
   routing.fleet.clock.advance(by: TimeInterval(SignedObjectVerifier.clockTolerance))
   await expectRejection(.tokenNotOpen) {
     try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)

@@ -1,6 +1,7 @@
 import CerebryteAPI
 import CerebryteCore
 import CerebryteEnrollment
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import Foundation
@@ -43,7 +44,7 @@ public struct CoordinatorAPI: APIProtocol {
   }
 
   public func submitJob(_ input: Operations.submitJob.Input) async throws -> Operations.submitJob.Output {
-    await respond(or: Operations.submitJob.Output.default) { () async throws(APIProblem) in
+    await respond(.submitJob, or: Operations.submitJob.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.jobSpecBodyLimit)
       let outcome = try await loggingRosterChange(of: Operations.submitJob.id, objectType: .jobSpec) {
         () async throws(APIProblem) in
@@ -64,7 +65,7 @@ public struct CoordinatorAPI: APIProtocol {
   }
 
   public func listJobs(_ input: Operations.listJobs.Input) async throws -> Operations.listJobs.Output {
-    await respond(or: Operations.listJobs.Output.default) { () async throws(APIProblem) in
+    await respond(.listJobs, or: Operations.listJobs.Output.default) { () async throws(APIProblem) in
       let principal = try RequestPrincipal.required()
       let query = input.query
       let page = try await queued {
@@ -81,7 +82,7 @@ public struct CoordinatorAPI: APIProtocol {
   }
 
   public func getJob(_ input: Operations.getJob.Input) async throws -> Operations.getJob.Output {
-    await respond(or: Operations.getJob.Output.default) { () async throws(APIProblem) in
+    await respond(.getJob, or: Operations.getJob.Output.default) { () async throws(APIProblem) in
       let principal = try RequestPrincipal.required()
       let job = try await queued { try await queue.job(input.path.jobId, for: principal) }
       return .ok(.init(body: .json(try Components.Schemas.Job(job))))
@@ -89,7 +90,7 @@ public struct CoordinatorAPI: APIProtocol {
   }
 
   public func cancelJob(_ input: Operations.cancelJob.Input) async throws -> Operations.cancelJob.Output {
-    await respond(or: Operations.cancelJob.Output.default) { () async throws(APIProblem) in
+    await respond(.cancelJob, or: Operations.cancelJob.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let job = try await loggingRosterChange(of: Operations.cancelJob.id, objectType: .jobCancel) {
         () async throws(APIProblem) in
@@ -100,7 +101,7 @@ public struct CoordinatorAPI: APIProtocol {
   }
 
   public func claimJob(_ input: Operations.claimJob.Input) async throws -> Operations.claimJob.Output {
-    await respond(or: Operations.claimJob.Output.default) { () async throws(APIProblem) in
+    await respond(.claimJob, or: Operations.claimJob.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let outcome = try await loggingRosterChange(of: Operations.claimJob.id, objectType: .jobClaim) {
         () async throws(APIProblem) in
@@ -124,7 +125,7 @@ public struct CoordinatorAPI: APIProtocol {
   public func startAttempt(_ input: Operations.startAttempt.Input) async throws
     -> Operations.startAttempt.Output
   {
-    await respond(or: Operations.startAttempt.Output.default) { () async throws(APIProblem) in
+    await respond(.startAttempt, or: Operations.startAttempt.Output.default) { () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let job = try await loggingRosterChange(of: Operations.startAttempt.id, objectType: .attemptStart) {
         () async throws(APIProblem) in
@@ -139,7 +140,8 @@ public struct CoordinatorAPI: APIProtocol {
   public func reportAttemptResult(
     _ input: Operations.reportAttemptResult.Input
   ) async throws -> Operations.reportAttemptResult.Output {
-    await respond(or: Operations.reportAttemptResult.Output.default) { () async throws(APIProblem) in
+    await respond(.reportAttemptResult, or: Operations.reportAttemptResult.Output.default) {
+      () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let job = try await loggingRosterChange(
         of: Operations.reportAttemptResult.id, objectType: .attemptResult
@@ -156,7 +158,8 @@ public struct CoordinatorAPI: APIProtocol {
   public func reportHeartbeat(
     _ input: Operations.reportHeartbeat.Input
   ) async throws -> Operations.reportHeartbeat.Output {
-    await respond(or: Operations.reportHeartbeat.Output.default) { () async throws(APIProblem) in
+    await respond(.reportHeartbeat, or: Operations.reportHeartbeat.Output.default) {
+      () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let reply = try await loggingRosterChange(of: Operations.reportHeartbeat.id, objectType: .heartbeat) {
         () async throws(APIProblem) in
@@ -180,7 +183,8 @@ public struct CoordinatorAPI: APIProtocol {
   public func getSchedulingTuning(
     _ input: Operations.getSchedulingTuning.Input
   ) async throws -> Operations.getSchedulingTuning.Output {
-    await respond(or: Operations.getSchedulingTuning.Output.default) { () async throws(APIProblem) in
+    await respond(.getSchedulingTuning, or: Operations.getSchedulingTuning.Output.default) {
+      () async throws(APIProblem) in
       let principal = try RequestPrincipal.required()
       let state = try await loggingRosterChange(of: Operations.getSchedulingTuning.id, objectType: nil) {
         () async throws(APIProblem) in
@@ -193,7 +197,8 @@ public struct CoordinatorAPI: APIProtocol {
   public func setSchedulingTuning(
     _ input: Operations.setSchedulingTuning.Input
   ) async throws -> Operations.setSchedulingTuning.Output {
-    await respond(or: Operations.setSchedulingTuning.Output.default) { () async throws(APIProblem) in
+    await respond(.setSchedulingTuning, or: Operations.setSchedulingTuning.Output.default) {
+      () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let state = try await loggingRosterChange(
         of: Operations.setSchedulingTuning.id, objectType: .schedulingTuning
@@ -210,7 +215,8 @@ extension CoordinatorAPI {
   public func publishRoster(_ input: Operations.publishRoster.Input) async throws
     -> Operations.publishRoster.Output
   {
-    await respond(or: Operations.publishRoster.Output.default) { () async throws(APIProblem) in
+    await respond(.publishRoster, or: Operations.publishRoster.Output.default) {
+      () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.rosterBodyLimit)
       let publication = try await logged("roster_publication_refused") { () async throws(APIProblem) in
         try await queued { try await queue.publishRoster(object) }
@@ -233,7 +239,8 @@ extension CoordinatorAPI {
   public func publishRosterCheckpoint(
     _ input: Operations.publishRosterCheckpoint.Input
   ) async throws -> Operations.publishRosterCheckpoint.Output {
-    await respond(or: Operations.publishRosterCheckpoint.Output.default) { () async throws(APIProblem) in
+    await respond(.publishRosterCheckpoint, or: Operations.publishRosterCheckpoint.Output.default) {
+      () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let state = try await logged("roster_checkpoint_publication_refused") { () async throws(APIProblem) in
         try await queued { try await queue.publishCheckpoint(object) }
@@ -247,7 +254,8 @@ extension CoordinatorAPI {
   public func publishPrekey(_ input: Operations.publishPrekey.Input) async throws
     -> Operations.publishPrekey.Output
   {
-    await respond(or: Operations.publishPrekey.Output.default) { () async throws(APIProblem) in
+    await respond(.publishPrekey, or: Operations.publishPrekey.Output.default) {
+      () async throws(APIProblem) in
       let publication = try await logged("prekey_publication_refused") { () async throws(APIProblem) in
         let object = try await collect(input.body, upTo: Self.requestBodyLimit)
         return try await loggingRosterChange(of: Operations.publishPrekey.id, objectType: .prekey) {
@@ -274,7 +282,8 @@ extension CoordinatorAPI {
   public func readDirectory(_ input: Operations.readDirectory.Input) async throws
     -> Operations.readDirectory.Output
   {
-    await respond(or: Operations.readDirectory.Output.default) { () async throws(APIProblem) in
+    await respond(.readDirectory, or: Operations.readDirectory.Output.default) {
+      () async throws(APIProblem) in
       let directory = try await logged("directory_request_refused") { () async throws(APIProblem) in
         let object = try await collect(input.body, upTo: Self.requestBodyLimit)
         return try await loggingRosterChange(of: Operations.readDirectory.id, objectType: .directoryRequest) {
@@ -327,7 +336,8 @@ extension CoordinatorAPI {
   public func getEnrollmentAuthority(
     _ input: Operations.getEnrollmentAuthority.Input
   ) async throws -> Operations.getEnrollmentAuthority.Output {
-    await respond(or: Operations.getEnrollmentAuthority.Output.default) { () async throws(APIProblem) in
+    await respond(.getEnrollmentAuthority, or: Operations.getEnrollmentAuthority.Output.default) {
+      () async throws(APIProblem) in
       guard let authority = try await queued({ try await queue.enrollmentAuthority() }) else {
         throw .queue(.notFound)
       }
@@ -343,7 +353,8 @@ extension CoordinatorAPI {
   public func publishEnrollmentPrekey(
     _ input: Operations.publishEnrollmentPrekey.Input
   ) async throws -> Operations.publishEnrollmentPrekey.Output {
-    await respond(or: Operations.publishEnrollmentPrekey.Output.default) { () async throws(APIProblem) in
+    await respond(.publishEnrollmentPrekey, or: Operations.publishEnrollmentPrekey.Output.default) {
+      () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let held = try await loggingRosterChange(
         of: Operations.publishEnrollmentPrekey.id, objectType: .enrollmentPrekey
@@ -357,7 +368,8 @@ extension CoordinatorAPI {
   public func openEnrollmentToken(
     _ input: Operations.openEnrollmentToken.Input
   ) async throws -> Operations.openEnrollmentToken.Output {
-    await respond(or: Operations.openEnrollmentToken.Output.default) { () async throws(APIProblem) in
+    await respond(.openEnrollmentToken, or: Operations.openEnrollmentToken.Output.default) {
+      () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       guard let tokenID = UUID(path: input.path.tokenId) else { throw .queue(.pathBodyMismatch) }
       let slot = try await loggingRosterChange(
@@ -378,7 +390,8 @@ extension CoordinatorAPI {
   public func submitEnrollmentRequest(
     _ input: Operations.submitEnrollmentRequest.Input
   ) async throws -> Operations.submitEnrollmentRequest.Output {
-    await respond(or: Operations.submitEnrollmentRequest.Output.default) { () async throws(APIProblem) in
+    await respond(.submitEnrollmentRequest, or: Operations.submitEnrollmentRequest.Output.default) {
+      () async throws(APIProblem) in
       let receipt = try await loggedEnrollmentRefusal { () async throws(APIProblem) in
         guard case .application_vnd_period_cerebryte_period_enrollment_hyphen_request(let stream) = input.body
         else { throw .unsupportedMediaType }
@@ -399,7 +412,8 @@ extension CoordinatorAPI {
   public func listPendingEnrollmentRequests(
     _ input: Operations.listPendingEnrollmentRequests.Input
   ) async throws -> Operations.listPendingEnrollmentRequests.Output {
-    await respond(or: Operations.listPendingEnrollmentRequests.Output.default) {
+    await respond(.listPendingEnrollmentRequests, or: Operations.listPendingEnrollmentRequests.Output.default)
+    {
       () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let pending = try await loggingRosterChange(
@@ -414,7 +428,8 @@ extension CoordinatorAPI {
   public func storeEnrollmentResponse(
     _ input: Operations.storeEnrollmentResponse.Input
   ) async throws -> Operations.storeEnrollmentResponse.Output {
-    await respond(or: Operations.storeEnrollmentResponse.Output.default) { () async throws(APIProblem) in
+    await respond(.storeEnrollmentResponse, or: Operations.storeEnrollmentResponse.Output.default) {
+      () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.enrollmentResponseBodyLimit)
       guard let requestID = UUID(path: input.path.requestId) else { throw .queue(.notFound) }
       let storage = try await loggingRosterChange(
@@ -432,7 +447,8 @@ extension CoordinatorAPI {
   public func getEnrollmentResponse(
     _ input: Operations.getEnrollmentResponse.Input
   ) async throws -> Operations.getEnrollmentResponse.Output {
-    await respond(or: Operations.getEnrollmentResponse.Output.default) { () async throws(APIProblem) in
+    await respond(.getEnrollmentResponse, or: Operations.getEnrollmentResponse.Output.default) {
+      () async throws(APIProblem) in
       guard let requestID = UUID(path: input.path.requestId) else { throw .queue(.notFound) }
       switch try await queued({ try await queue.enrollmentResponse(requestID) }) {
       case .waiting:
@@ -478,6 +494,29 @@ extension CoordinatorAPI {
 }
 
 extension CoordinatorAPI {
+  /// Runs `operation`'s handler body; a refusal becomes the operation's `default` response with a `Problem`. Each
+  /// refusal the queue made is counted once, in `queue_rejections_total`.
+  func respond<Output>(
+    _ operation: OperationLabel, or problem: (Int, Components.Responses.Problem) -> Output,
+    _ body: () async throws(APIProblem) -> Output
+  ) async -> Output {
+    do {
+      return try await body()
+    } catch {
+      switch error {
+      case .queue(let rejection), .refusedWithRosters(let rejection, _):
+        queue.metrics.increment(
+          MetricCatalogue.queueRejectionsTotal,
+          labels: [LabelValue(operation), LabelValue(Reason(token: rejection.reason))])
+      default:
+        break
+      }
+      return problem(error.status, error.response)
+    }
+  }
+}
+
+extension CoordinatorAPI {
   /// Logs a request refused because a roster was adopted between its check and its turn in the queue, with
   /// `operation`, its signed object's type (`none` for a read) and both roster versions (docs/operations.md,
   /// "Observability"). The client sends it again.
@@ -501,17 +540,6 @@ extension CoordinatorAPI {
       }
       throw error
     }
-  }
-}
-
-/// Runs a handler body; a refusal becomes the operation's `default` response with a `Problem`.
-func respond<Output>(
-  or problem: (Int, Components.Responses.Problem) -> Output, _ body: () async throws(APIProblem) -> Output
-) async -> Output {
-  do {
-    return try await body()
-  } catch {
-    return problem(error.status, error.response)
   }
 }
 

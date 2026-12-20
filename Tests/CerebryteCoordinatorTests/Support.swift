@@ -1,4 +1,5 @@
 import CerebryteCoordinator
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteTestSupport
@@ -35,6 +36,14 @@ struct Coordinator {
       responderKey: responderKey,
       logger: log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator"))
   }
+}
+
+/// An alert sink that logs to `logger` and counts into `metrics`, or a registry of its own.
+func alertSink(_ logger: Logger, metrics: MetricRegistry? = nil) -> AlertSink {
+  let clock = SystemWallClock()
+  return AlertSink(
+    metrics: metrics ?? MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0), clock: clock,
+    logger: logger)
 }
 
 /// What a test logger was given.

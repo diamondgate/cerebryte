@@ -79,12 +79,13 @@ private struct HeartbeatPrekeyBody: Decodable {
     .prekeyDropped(
       node: Fleet.mac, prekeyID: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)),
       reason: .epochRaised))
-  CoordinatorServer.alertLogger(logger)(.nodeWithoutPrekey(node: Fleet.mac, missingSeconds: 30))
+  alertSink(logger).queueAlerts(.nodeWithoutPrekey(node: Fleet.mac, missingSeconds: 30))
   #expect(log.all.map(\.1) == ["prekey_dropped", "node_without_prekey"])
   #expect(log.all[0].0 == .info)
   #expect(log.all[0].2["reason"] == "epoch_raised")
   #expect(log.all[0].2["prekey_id"] == "00000000-0000-0000-0000-000000000001")
   #expect(log.all[1].0 == .warning)
+  #expect(log.all[1].2["alert"] == "true")
   #expect(log.all[1].2["node_id"] == "\(Fleet.mac)")
   #expect(log.all[1].2["missing_seconds"] == "30")
 }
@@ -170,7 +171,7 @@ private struct ProblemWithRosters: Decodable {
 
 @Test(.timeLimit(.minutes(1))) func aFailedSealingCheckIsLogged() throws {
   let log = CapturedLog()
-  CoordinatorServer.alertLogger(Logger(label: "test") { _ in log })(
+  alertSink(Logger(label: "test") { _ in log }).queueAlerts(
     .sealingCheckFailed(check: .nodesWithoutPrekey, reason: "store_unavailable"))
   #expect(log.all.map(\.1) == ["sealing_check_failed"])
   #expect(log.all[0].0 == .warning)
@@ -180,7 +181,7 @@ private struct ProblemWithRosters: Decodable {
 
 @Test(.timeLimit(.minutes(1))) func aJobWithoutRecipientIsLogged() throws {
   let log = CapturedLog()
-  CoordinatorServer.alertLogger(Logger(label: "test") { _ in log })(.jobWithoutRecipient(jobID: "ab"))
+  alertSink(Logger(label: "test") { _ in log }).queueAlerts(.jobWithoutRecipient(jobID: "ab"))
   #expect(log.all.map(\.1) == ["job_without_recipient"])
   #expect(log.all[0].0 == .warning)
   #expect(log.all[0].2["job_id"] == "ab")

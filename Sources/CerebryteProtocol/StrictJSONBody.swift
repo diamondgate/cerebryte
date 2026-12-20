@@ -1,7 +1,7 @@
 import Foundation
 
 /// Why a signed JSON body was refused. Raw values are stable and match the roster's reasons.
-public enum StrictJSONBodyError: String, Error, Equatable, Sendable {
+public enum StrictJSONBodyError: String, Error, Equatable, Sendable, CaseIterable {
   case malformedBody = "malformed_body"
   case duplicateMemberName = "duplicate_member_name"
   case nonASCIIMemberName = "non_ascii_member_name"

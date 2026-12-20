@@ -1,0 +1,148 @@
+import CerebryteEnrollment
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteSession
+import Foundation
+import Testing
+import Yams
+
+/// The label enums are compiled lists; each of these holds one to the enum or file it is a list of, so a source
+/// that gains a value does not leave the label to fall under `other` unnoticed.
+
+private func raw<E: MetricLabelEnum>(_ type: E.Type) -> Set<String> { Set(E.allCases.map(\.rawValue)) }
+
+private func repositoryFile(_ path: String) -> URL {
+  URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent(path)
+}
+
+private func operationIDs() throws -> Set<String> {
+  let spec = try #require(
+    try Yams.load(
+      yaml: String(contentsOf: repositoryFile("Sources/CerebryteAPI/openapi.yaml"), encoding: .utf8))
+      as? [String: Any])
+  let paths = try #require(spec["paths"] as? [String: [String: Any]])
+  return Set(
+    paths.values.flatMap(\.values).compactMap { ($0 as? [String: Any])?["operationId"] as? String })
+}
+
+@Suite(.timeLimit(.minutes(1)))
+struct MetricLabelTieTests {
+  @Test(.timeLimit(.minutes(1))) func everySourceReasonHasItsOwnLabelValue() {
+    var sources: [String: [String]] = [
+      "SignedObjectRejection": SignedObjectRejection.allCases.map(\.rawValue),
+      "AuthorizationDenial": AuthorizationDenial.allCases.map(\.rawValue),
+      "StrictJSONBodyError": StrictJSONBodyError.allCases.map(\.rawValue),
+      "FrameRejection": FrameRejection.allCases.map(\.rawValue),
+      "SealedBoxRejection": SealedBoxRejection.allCases.map(\.rawValue),
+      "SealingError": SealingError.allCases.map(\.rawValue),
+      "QueueRejection": everyQueueRejection.map(\.reason),
+      "RosterRejection": everyRosterRejection.map(\.reason),
+      "RosterCheckpointRejection": everyCheckpointRejection.map(\.reason),
+      "PrekeyRejection": everyPrekeyRejection.map(\.reason),
+      "AuthorityRejection": everyAuthorityRejection.map(\.reason),
+      "EnrollmentRequestRejection": everyEnrollmentRequestRejection.map(\.reason),
+      "PayloadSealRejection": everyPayloadSealRejection.map(\.reason),
+      "SessionRejection": everySessionRejection.map(\.reason),
+    ]
+    sources["TransitionReason"] = TransitionReason.allCases.map(\.rawValue).filter {
+      Reason(rawValue: $0) != nil
+    }
+    for (source, tokens) in sources {
+      let unmapped = Set(tokens.filter { Reason(rawValue: $0).map { $0 == .other || $0 == .none } ?? true })
+      #expect(unmapped.isEmpty, "\(source) has reasons the label sends to other: \(unmapped.sorted())")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func reasonsOutsideTheLabelCountUnderOther() {
+    #expect(Reason(token: "invalid_signature") == .invalidSignature)
+    #expect(Reason(token: "something_a_request_carried") == .other)
+    #expect(Reason(token: "") == .other)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func everyCaseOfEachListIsListed() {
+    // Held by the exhaustive switches beside the lists: a case they lack does not compile.
+    #expect(Set(everyQueueRejection.map(caseName)).count == everyQueueRejection.count)
+    #expect(Set(everyRosterRejection.map(caseName)).count == everyRosterRejection.count)
+    #expect(Set(everyCheckpointRejection.map(caseName)).count == everyCheckpointRejection.count)
+    #expect(Set(everyPrekeyRejection.map(caseName)).count == everyPrekeyRejection.count)
+    #expect(Set(everyAuthorityRejection.map(caseName)).count == everyAuthorityRejection.count)
+    #expect(Set(everyEnrollmentRequestRejection.map(caseName)).count == everyEnrollmentRequestRejection.count)
+    #expect(Set(everyPayloadSealRejection.map(caseName)).count == everyPayloadSealRejection.count)
+    #expect(Set(everySessionRejection.map(caseName)).count == everySessionRejection.count)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func transitionReasonsAreTheQueuesReasons() {
+    #expect(
+      raw(TransitionReasonLabel.self).subtracting(["other"]) == Set(TransitionReason.allCases.map(\.rawValue))
+    )
+  }
+
+  @Test(.timeLimit(.minutes(1))) func jobStatesAreTheQueuesStates() {
+    let all = Set(JobState.allCases.map(\.rawValue))
+    #expect(raw(JobStateLabel.self) == all)
+    #expect(raw(OpenJobState.self) == Set(JobState.allCases.filter { !$0.isTerminal }.map(\.rawValue)))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func bandsAreTheJobsBands() {
+    #expect(raw(BandLabel.self) == Set(Band.allCases.map(\.rawValue)))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func sealingChecksAreTheQueuesChecks() {
+    #expect(raw(SealingCheckLabel.self) == Set(SealingCheck.allCases.map(\.rawValue)))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func permissionsAreTheCatalogue() {
+    #expect(raw(PermissionLabel.self) == Set(Permission.catalogue.map(\.name)))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func objectTypesAreTheProtocolsTypes() {
+    let types: [ObjectType] = [
+      .roster, .rosterCheckpoint, .enrollmentPrekey, .enrollmentResponse, .enrollmentToken,
+      .enrollmentPending,
+      .jobSpec, .jobCancel, .jobClaim, .attemptStart, .heartbeat, .attemptResult, .schedulingTuning, .prekey,
+      .directoryRequest, .sessionHello, .sessionAccept, .sessionFinish,
+    ]
+    #expect(raw(ObjectTypeLabel.self).subtracting(["none"]) == Set(types.map(\.name)))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func operationsAreTheSpecsOperations() throws {
+    #expect(raw(OperationLabel.self) == (try operationIDs()))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func alertsAreTheDocumentedAlerts() throws {
+    #expect(raw(AlertLabel.self) == (try documentedAlerts()))
+  }
+}
+
+/// The alert tokens of `docs/operations.md`: the first column of each table whose header is `Alert`, and the rows
+/// of the log tables whose level says `(alert)`.
+func documentedAlerts() throws -> Set<String> {
+  let text = try String(contentsOf: repositoryFile("docs/operations.md"), encoding: .utf8)
+  var alerts: Set<String> = []
+  var alertTable = false
+  for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+    guard line.hasPrefix("|") else {
+      alertTable = false
+      continue
+    }
+    let cells = line.split(separator: "|", omittingEmptySubsequences: false).dropFirst().dropLast().map {
+      $0.trimmingCharacters(in: .whitespaces)
+    }
+    guard let first = cells.first else { continue }
+    if first == "Alert" {
+      alertTable = true
+      continue
+    }
+    if first == "Token" || first.hasPrefix("---") {
+      if first == "Token" { alertTable = false }
+      continue
+    }
+    let tokens = first.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces.union(["`"])) }
+    if alertTable || (cells.count > 1 && cells[1].contains("(alert)")) { alerts.formUnion(tokens) }
+  }
+  return alerts
+}

@@ -8,7 +8,7 @@ extension CoordinatorAPI {
   public func getSessionResponder(
     _ input: Operations.getSessionResponder.Input
   ) async throws -> Operations.getSessionResponder.Output {
-    await respond(or: Operations.getSessionResponder.Output.default) {
+    await respond(.getSessionResponder, or: Operations.getSessionResponder.Output.default) {
       () async throws(APIProblem) -> Operations.getSessionResponder.Output in
       guard let sessions else { throw .sessionUnavailable }
       let identity = try await sessions.answeringIdentity()
@@ -20,7 +20,7 @@ extension CoordinatorAPI {
 
   public func openSession(_ input: Operations.openSession.Input) async throws -> Operations.openSession.Output
   {
-    await respond(or: Operations.openSession.Output.default) {
+    await respond(.openSession, or: Operations.openSession.Output.default) {
       () async throws(APIProblem) -> Operations.openSession.Output in
       guard let sessions else { throw .sessionUnavailable }
       let hello = try await collect(input.body, upTo: Self.requestBodyLimit)
@@ -32,7 +32,7 @@ extension CoordinatorAPI {
   public func exchangeSessionFrame(
     _ input: Operations.exchangeSessionFrame.Input
   ) async throws -> Operations.exchangeSessionFrame.Output {
-    await respond(or: Operations.exchangeSessionFrame.Output.default) {
+    await respond(.exchangeSessionFrame, or: Operations.exchangeSessionFrame.Output.default) {
       () async throws(APIProblem) -> Operations.exchangeSessionFrame.Output in
       guard let sessions else { throw .sessionUnavailable }
       guard case .application_vnd_period_cerebryte_period_session_hyphen_frame(let stream) = input.body else {

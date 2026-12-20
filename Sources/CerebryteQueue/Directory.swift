@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import Foundation
 import Synchronization
@@ -27,16 +28,13 @@ extension JobQueue {
         encoded, as: .directoryRequest, from: Self.directoryReaders, body: DirectoryRequestBody.self,
         maximumLifetimes: [.directoryRequest: Self.directoryRequestLifetime])
       let directory = try await readDirectory(request)
-      directoryRequestCounts.withLock { $0["answered", default: 0] += 1 }
+      metrics.increment(MetricCatalogue.directoryRequestsTotal, labels: [LabelValue(HandlingResult.accepted)])
       return directory
     } catch {
-      directoryRequestCounts.withLock { $0[error.reason, default: 0] += 1 }
+      metrics.increment(MetricCatalogue.directoryRequestsTotal, labels: [LabelValue(HandlingResult.refused)])
       throw error
     }
   }
-
-  /// Directory requests since the queue started, by result: `answered`, or the reason refused.
-  public nonisolated var directoryRequests: [String: Int] { directoryRequestCounts.withLock { $0 } }
 
   func readDirectory(_ request: CheckedRequest<DirectoryRequestBody>) throws(QueueRejection) -> Directory {
     try requireCheckedUnderCurrentRoster(request)

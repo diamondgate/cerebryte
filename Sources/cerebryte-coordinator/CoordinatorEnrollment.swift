@@ -14,7 +14,7 @@ enum CoordinatorEnrollment {
   /// Enrolls into `trust`, the trust `queue` loaded unless told otherwise.
   static func make(
     stateDirectory: String, queue: JobQueue, trust: FleetTrust? = nil, wallClock: any WallClock,
-    logger: Logger
+    alerts: AlertSink, logger: Logger
   ) -> DeviceEnrollment {
     DeviceEnrollment(
       stateDirectory: stateDirectory,
@@ -24,10 +24,9 @@ enum CoordinatorEnrollment {
         api: CoordinatorAPI(queue: queue, logger: logger), logger: logger),
       wallClock: wallClock,
       alertResponseRefused: { requestID, reason in
-        // Logged as the coordinator logs its queue alerts.
-        logger.warning(
-          "enrollment_response_refused",
-          metadata: ["request_id": "\(requestID.uuidString.lowercased())", "reason": "\(reason)"])
+        alerts.raise(
+          .enrollmentResponseRefused,
+          ["request_id": "\(requestID.uuidString.lowercased())", "reason": "\(reason)"])
       }, logger: logger)
   }
 }

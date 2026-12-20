@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -381,7 +382,10 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   try harness.landNextRoster { $0.scheduling = narrower }
   await expectRejection(.rosterChanged(checked: 2, current: 3)) { try await harness.queue.tune(request) }
   #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 0)
-  #expect(harness.queue.rosterChangedRefusals == [.schedulingTuning: 1])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [
+      ["object_type": "scheduling-tuning"]: 1
+    ])
   // Sent again, it is checked under the current roster, whose bounds refuse it.
   await expectRejection(.tuningOutOfBounds("offer_timeout_seconds")) { try await harness.queue.tune(object) }
   try harness.bound()
@@ -762,7 +766,8 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
     try await harness.queue.schedulingState(for: Fleet.laptop, under: read)
   }
   #expect(try harness.policyEvents() == events)
-  #expect(harness.queue.rosterChangedRefusals == [nil: 1])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [["object_type": "none"]: 1])
   await expectRejection(.permissionDenied(.permissionNotGranted)) {
     try await harness.queue.schedulingState(for: Fleet.laptop)
   }
