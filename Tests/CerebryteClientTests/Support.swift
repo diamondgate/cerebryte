@@ -192,6 +192,21 @@ final class SessionCoordinator: SessionCarrier {
     var altersNextResponse = false
     /// Carries out the next request and answers it with no frame.
     var dropsNextResponse = false
+    /// Carries out the next request, then throws, as a carrier that lost the answer does.
+    var losesNextAnswer = false
+    /// Carries out the next request, then forgets the session and answers `session_unknown`, as a relay that
+    /// dropped the response and lied about the session could.
+    var answersNextRequestUnknown = false
+    /// Refuses the next request frame with this problem, without opening it.
+    var refusesNextRequest: CoordinatorProblem?
+    /// Answers the next request frame with a `close`, without carrying it out.
+    var closesNextRequest = false
+    /// Refuses the next hello with this reason, without checking it.
+    var refusesNextHello: String?
+    /// Throws on every hello, as a relay that blocks the handshake does.
+    var blocksHellos = false
+    /// Forgets the next accepted hello before its finish arrives, as a restart between them does.
+    var forgetsNextPending = false
   }
 
   let state: Mutex<State>
@@ -233,14 +248,20 @@ final class SessionCoordinator: SessionCarrier {
   }
 
   func open(_ hello: Data) async throws -> CarrierAnswer<Data> {
-    state.withLock { state in
+    try state.withLock { state in
+      guard !state.blocksHellos else { throw Unreachable() }
       state.hellos.append(hello)
+      if let reason = state.refusesNextHello {
+        state.refusesNextHello = nil
+        return .refused(CoordinatorProblem(status: 401, reason: reason))
+      }
       let responder = SessionResponder(
         identity: identity, roster: state.roster, highestEpochSeen: state.roster.document.epoch, clock: clock,
         replayStore: replayStore)
       switch Result(catching: { () throws(SessionRejection) in try responder.accept(hello) }) {
       case .success(let pending):
-        state.pending = pending
+        state.pending = state.forgetsNextPending ? nil : pending
+        state.forgetsNextPending = false
         return .answer(pending.accept)
       case .failure(let rejection):
         return .refused(CoordinatorProblem(status: 401, reason: rejection.reason))
@@ -249,7 +270,7 @@ final class SessionCoordinator: SessionCarrier {
   }
 
   func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
-    state.withLock { state in
+    try state.withLock { state in
       if let pending = state.pending {
         state.pending = nil
         switch Result(catching: { () throws(SessionRejection) in try pending.finish(frame) }) {
@@ -263,6 +284,16 @@ final class SessionCoordinator: SessionCarrier {
       guard let session = state.session else {
         return .refused(CoordinatorProblem(status: 401, reason: "session_unknown"))
       }
+      if let problem = state.refusesNextRequest {
+        state.refusesNextRequest = nil
+        state.session = nil
+        return .refused(problem)
+      }
+      if state.closesNextRequest {
+        state.closesNextRequest = false
+        state.session = nil
+        return .answer(session.close())
+      }
       do {
         switch try session.open(frame) {
         case .closed:
@@ -272,6 +303,15 @@ final class SessionCoordinator: SessionCarrier {
         case .request(let request):
           state.requests.append(request)
           var sealed = try session.seal(Self.answer(request))
+          if state.losesNextAnswer {
+            state.losesNextAnswer = false
+            throw Unreachable()
+          }
+          if state.answersNextRequestUnknown {
+            state.answersNextRequestUnknown = false
+            state.session = nil
+            return .refused(CoordinatorProblem(status: 401, reason: "session_unknown"))
+          }
           if state.dropsNextResponse {
             state.dropsNextResponse = false
             return .answer(nil)
@@ -282,6 +322,8 @@ final class SessionCoordinator: SessionCarrier {
           }
           return .answer(sealed)
         }
+      } catch let lost as Unreachable {
+        throw lost
       } catch {
         state.session = nil
         return .refused(CoordinatorProblem(status: 401, reason: "frame_rejected"))

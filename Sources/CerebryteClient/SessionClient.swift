@@ -49,8 +49,11 @@ public actor SessionClient {
 
   private enum Exchanged {
     case response(SessionResponse)
-    /// The session ended; when it `reopens`, a new session carries the request once more.
-    case ended(ClientSessionEnd, ClientFailure, reopens: Bool)
+    /// The session ended, after the request frame left the client when `sent`; when it `reopens`, a new session
+    /// carries the request once more.
+    case ended(ClientSessionEnd, ClientFailure, reopens: Bool, sent: Bool)
+    /// The request could not be sealed, and nothing changed: the session goes on.
+    case unsealed(ClientFailure)
   }
 
   private let identity: SessionIdentity
@@ -75,20 +78,30 @@ public actor SessionClient {
     self.logger = logger
   }
 
-  /// Sends `request` inside the session, opening one first if none is open, and answers its response.
+  /// Sends `request` inside the session, opening one first if none is open, and answers its response. Once a request
+  /// frame has left the client, any failure is ``ClientFailure/outcomeUnknown(_:)``: only an authenticated response
+  /// says what became of the request.
   public func send(_ request: SessionRequest) async throws(ClientFailure) -> SessionResponse {
     await takeTurn()
     defer { passTurn() }
     guard !isClosed else { throw .closed }
     var reopened = false
+    var sent = false
     while true {
-      let session = try await openSession()
-      switch try await exchange(request, in: session) {
+      let session: OpenSession
+      switch await opened() {
+      case .success(let open): session = open
+      case .failure(let error): throw sent ? .outcomeUnknown(error) : error
+      }
+      switch await exchange(request, in: session) {
       case .response(let response):
         return response
-      case .ended(let reason, let error, let reopens):
+      case .unsealed(let error):
+        throw sent ? .outcomeUnknown(error) : error
+      case .ended(let reason, let error, let reopens, let left):
         await end(session, reason, sendingClose: false)
-        guard reopens, !reopened else { throw error }
+        sent = sent || left
+        guard reopens, !reopened else { throw sent ? .outcomeUnknown(error) : error }
         reopened = true
       }
     }
@@ -137,6 +150,14 @@ public actor SessionClient {
     if entry(of: session.session.responder, in: held) != session.entry { return .rosterEntryChanged }
     if !isRouting(session.session.responder, under: held) { return .responderNotRouting }
     return nil
+  }
+
+  private func opened() async -> Result<OpenSession, ClientFailure> {
+    do {
+      return .success(try await openSession())
+    } catch {
+      return .failure(error)
+    }
   }
 
   private func freshRoster() async -> Result<HeldRoster, ClientFailure> {
@@ -234,34 +255,34 @@ public actor SessionClient {
 
   // MARK: Exchanging
 
-  private func exchange(_ request: SessionRequest, in open: OpenSession) async throws(ClientFailure)
-    -> Exchanged
-  {
+  private func exchange(_ request: SessionRequest, in open: OpenSession) async -> Exchanged {
     let frame: Data
     switch seal(request, in: open) {
     case .success(let sealed): frame = sealed
-    case .failure(.ended(let end)): return .ended(Self.end(end), .frame(.ended(end)), reopens: true)
-    case .failure(let error): throw .frame(error)
+    case .failure(.ended(let end)):
+      return .ended(Self.end(end), .frame(.ended(end)), reopens: true, sent: false)
+    case .failure(let error): return .unsealed(.frame(error))
     }
     guard let answer = try? await carrier.exchange(frame) else {
-      return .ended(.unreachable, .unreachable, reopens: false)
+      return .ended(.unreachable, .unreachable, reopens: false, sent: true)
     }
     switch answer {
     case .answer(let data?):
       switch open.session.openResult(data) {
       case .success(.response(let response)): return .response(response)
-      case .success(.closed): return .ended(.peerClosed, .frame(.ended(.peerClosed)), reopens: true)
-      case .failure(let error): return .ended(.frameRejected, .frame(error), reopens: true)
+      case .success(.closed):
+        return .ended(.peerClosed, .frame(.ended(.peerClosed)), reopens: true, sent: true)
+      case .failure(let error): return .ended(.frameRejected, .frame(error), reopens: true, sent: true)
       }
     case .answer(nil):
       // A request answered with no frame: the two ends are out of step, and the request may have been carried out.
-      return .ended(.unreachable, .unreachable, reopens: false)
+      return .ended(.unreachable, .unreachable, reopens: false, sent: true)
     case .refused(let problem) where problem.reason == ClientSessionEnd.sessionUnknown.rawValue:
-      return .ended(.sessionUnknown, .refused(problem), reopens: true)
+      return .ended(.sessionUnknown, .refused(problem), reopens: true, sent: true)
     case .refused(let problem) where Self.isFrameRefusal(problem):
-      return .ended(.frameRejected, .refused(problem), reopens: true)
+      return .ended(.frameRejected, .refused(problem), reopens: true, sent: true)
     case .refused(let problem):
-      return .ended(.exchangeRefused, .refused(problem), reopens: false)
+      return .ended(.exchangeRefused, .refused(problem), reopens: false, sent: true)
     }
   }
 

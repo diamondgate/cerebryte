@@ -158,20 +158,56 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 @Test(.timeLimit(.minutes(1))) func aRequestAnsweredWithNoFrameIsNotSentAgain() async throws {
   let connected = try Connected()
   connected.coordinator.state.withLock { $0.dropsNextResponse = true }
-  await #expect(throws: ClientFailure.unreachable) { try await connected.client.send(listing) }
+  await #expect(throws: ClientFailure.outcomeUnknown(.unreachable)) {
+    try await connected.client.send(listing)
+  }
   #expect(connected.coordinator.requests.count == 1)
   #expect(try await connected.client.send(listing).status == 200)
   #expect(connected.coordinator.hellos.count == 2)
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["unreachable"])
 }
 
-/// Only once: a coordinator that forgets every session is reported as it answers.
+/// Only once: a coordinator that forgets every session is reported as it answers, as an outcome unknown, since the
+/// request frame left the client each time.
 @Test(.timeLimit(.minutes(1))) func theClientOpensANewSessionOnlyOnce() async throws {
   let connected = try Connected()
   connected.coordinator.state.withLock { $0.forgetsSessions = true }
-  let refusal = await #expect(throws: ClientFailure.self) { try await connected.client.send(listing) }
-  #expect(refusal?.reason == "session_unknown")
+  await #expect(
+    throws: ClientFailure.outcomeUnknown(.refused(CoordinatorProblem(status: 401, reason: "session_unknown")))
+  ) { try await connected.client.send(listing) }
   #expect(connected.coordinator.hellos.count == 2)
+}
+
+/// A request that left the client with no authenticated response back is an outcome unknown, whatever the answer
+/// said: a relay that drops the response, answers `session_unknown` and then blocks the new handshake leaves the
+/// caller knowing only that the request may have run, which it did.
+@Test(.timeLimit(.minutes(1))) func aRequestSentWithNoAuthenticatedResponseIsAnOutcomeUnknown() async throws {
+  let connected = try Connected()
+  #expect(ClientFailure.outcomeUnknown(.unreachable).reason == "outcome_unknown")
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.coordinator.state.withLock {
+    $0.answersNextRequestUnknown = true
+    $0.blocksHellos = true
+  }
+  await #expect(throws: ClientFailure.outcomeUnknown(.unreachable)) {
+    try await connected.client.send(listing)
+  }
+  #expect(connected.coordinator.requests.count == 2)
+  #expect(connected.coordinator.hellos.count == 1)
+
+  let lost = try Connected()
+  lost.coordinator.state.withLock { $0.losesNextAnswer = true }
+  await #expect(throws: ClientFailure.outcomeUnknown(.unreachable)) { try await lost.client.send(listing) }
+  #expect(lost.coordinator.requests.count == 1)
+  #expect(lost.coordinator.hellos.count == 1)
+}
+
+/// Nothing sent is no outcome unknown: a coordinator unreachable before any request frame left is `unreachable`.
+@Test(.timeLimit(.minutes(1))) func aRequestNeverSentIsUnreachable() async throws {
+  let connected = try Connected()
+  connected.coordinator.state.withLock { $0.blocksHellos = true }
+  await #expect(throws: ClientFailure.unreachable) { try await connected.client.send(listing) }
+  #expect(connected.coordinator.requests.isEmpty)
 }
 
 /// The hint names a node its roster does not list as routing: the client refuses it without sending a hello, after

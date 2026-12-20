@@ -41,7 +41,7 @@ extension CarrierAnswer: Equatable where Value: Equatable {}
 
 /// Why the client could not reach the coordinator, or would not trust what it reached. ``reason`` is a stable string
 /// suitable as a log field or metric label.
-public enum ClientFailure: Error, Equatable, Sendable {
+public indirect enum ClientFailure: Error, Equatable, Sendable {
   /// No checkpoint for the roster held is within the bound, even after asking the directory for a newer one.
   case rosterStale
   /// The responder the coordinator names is not an active node holding `node.route` in the client's roster, even
@@ -55,8 +55,12 @@ public enum ClientFailure: Error, Equatable, Sendable {
   case closed
   /// The coordinator refused.
   case refused(CoordinatorProblem)
-  /// No answer the API defines came back.
+  /// No answer the API defines came back. When this follows a request frame, the failure is ``outcomeUnknown(_:)``.
   case unreachable
+  /// A request frame left the client and no authenticated response came back, for the failure wrapped: the request
+  /// may or may not have been carried out. Nothing the client was told outside the session can settle which, since a
+  /// relay can forge it.
+  case outcomeUnknown(ClientFailure)
   /// The client's own database could not be read or written.
   case storeUnavailable
   /// A request could not be signed.
@@ -75,6 +79,7 @@ public enum ClientFailure: Error, Equatable, Sendable {
     case .closed: "client_closed"
     case .refused(let problem): problem.reason
     case .unreachable: "coordinator_unreachable"
+    case .outcomeUnknown: "outcome_unknown"
     case .storeUnavailable: "store_unavailable"
     case .signingFailed: "signing_failed"
     }
