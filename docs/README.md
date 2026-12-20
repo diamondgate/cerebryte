@@ -17,7 +17,7 @@ These documents describe the design of the Cerebryte engine: a dispatch front-en
 
 Setup guides: [Getting started](getting-started.md) and [Deployment](deployment.md). The command-line client: [cli.md](cli.md).
 
-Wire-format specifications: [signed objects](spec/signed-object.md), the [roster document](spec/roster.md), the [job objects](spec/job-spec.md), [sealed boxes and prekeys](spec/sealed-box.md), [enrollment](spec/enrollment.md), and [sessions](spec/session.md). Behavior specifications: the [job queue](spec/job-queue.md), [grant evaluation](spec/grants.md) and the [worker's checks](spec/worker.md).
+Wire-format specifications: [signed objects](spec/signed-object.md), the [roster document](spec/roster.md), the [job objects](spec/job-spec.md), [sealed boxes and prekeys](spec/sealed-box.md), [enrollment](spec/enrollment.md), [sessions](spec/session.md) and [metrics](spec/metrics.md). Behavior specifications: the [job queue](spec/job-queue.md), [grant evaluation](spec/grants.md) and the [worker's checks](spec/worker.md).
 
 ## Glossary
 
