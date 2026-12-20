@@ -70,6 +70,7 @@ A mark far in the future, left by a clock that was ahead and was then corrected,
 | Check | Refusal |
 |---|---|
 | It names this node | `other_node` |
+| No quarantine from an earlier reset is pending. A quarantined node still reports how far its clock is behind its mark | `quarantine_pending` |
 | It replaces the mark this node holds | `mark_mismatch` |
 | Its `issued_at` and this node's raw clock agree within the agreement limit, never wider than `clock_backwards_limit_seconds`: the authority's clock and the node's agree | `clock_disagrees` |
 | The node is `behind` | `not_behind` |

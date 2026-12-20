@@ -619,6 +619,25 @@ struct CorrectedNode {
   #expect(try corrected.node.storedMark() == StoredMarkRow(highWater: corrected.mark, quarantined: false))
 }
 
+/// A quarantined node still says how far behind its mark its clock is, and refuses another reset until the
+/// quarantine is complete, saying so.
+@Test(.timeLimit(.minutes(1))) func aQuarantinedNodeReportsHowFarBehindItIsAndRefusesAnotherReset() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  try corrected.apply(try corrected.reset())
+  corrected.node.pass(100)
+  corrected.node.step(-3600)
+  #expect(
+    corrected.node.clockGuard.status
+      == ClockStatus(state: .quarantined, highWater: corrected.raw + 100, behindSeconds: 3600))
+  let again = try corrected.reset(replaces: corrected.raw + 100, issuedAt: corrected.raw - 3500)
+  #expect(throws: ClockResetRefusal.quarantinePending) { try corrected.apply(again) }
+  try corrected.node.clockGuard.completeQuarantine()
+  #expect(corrected.node.state == .behind)
+  try corrected.apply(again)
+  #expect(corrected.node.state == .quarantined)
+}
+
 /// However wide the agreement limit a caller asks for, the clocks must agree within the backwards limit.
 @Test(.timeLimit(.minutes(1))) func theAgreementLimitIsNeverWiderThanTheBackwardsLimit() throws {
   let directory = try TemporaryDirectory()

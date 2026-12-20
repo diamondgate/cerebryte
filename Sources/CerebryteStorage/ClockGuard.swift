@@ -72,6 +72,8 @@ public enum ClockResetRefusal: String, Error, Equatable, Sendable, CaseIterable 
   case clockDisagrees = "clock_disagrees"
   /// The node is not `behind`.
   case notBehind = "not_behind"
+  /// The node has a quarantine to complete from an earlier reset.
+  case quarantinePending = "quarantine_pending"
   /// This reset, the same bytes, was applied before.
   case alreadyApplied = "already_applied"
   /// It could not be recorded; nothing changed.
@@ -195,6 +197,7 @@ public final class ClockGuard: Sendable {
         _ = observe(&held)
         let reckoning = held.reckoning
         guard reset.nodeID == nodeID else { throw .otherNode }
+        guard !reckoning.quarantined else { throw .quarantinePending }
         guard reset.replacesHighWater == reckoning.mark else { throw .markMismatch }
         // D15: never wider than the backwards limit, whatever the caller asks.
         let limit = min(agreementLimit, .seconds(reckoning.backwardsLimit))
