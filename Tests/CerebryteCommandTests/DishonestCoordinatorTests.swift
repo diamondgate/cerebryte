@@ -51,8 +51,9 @@ func anotherJobsResultRelabeledAsTheJobAskedForIsUnverified() async throws {
 
     let json = await scene.run(["status", asked, "--json"], at: coordinator)
     #expect(json.status == 0)
-    #expect(json.error.contains("unverified (result_job_mismatch)"))
-    #expect(!json.error.contains("result: verified"))
+    let verdict = try #require(try json.errorJSON.first?["result"] as? [String: Any])
+    #expect(verdict["verdict"] as? String == "unverified")
+    #expect(verdict["reason"] as? String == "result_job_mismatch")
 
     let waited = await scene.run(["submit", "--wait"], at: coordinator)
     #expect(waited.status == 0)
@@ -100,5 +101,21 @@ func anUnknownKeyCannotDriveTheTerminalWithJSON() async throws {
       json.output.contains(#""x_note":"\u000d\u000a\u2028\u2028\u2029\udb40\udc41\u0378""#), "\(json.output)")
     #expect(
       !json.output.unicodeScalars.contains { ["\u{2028}", "\u{2029}", "\u{E0041}", "\u{0378}"].contains($0) })
+  }
+}
+
+/// The client computed the job id itself, so a submission refused names the job, and says it was not submitted.
+@Test(.timeLimit(.minutes(1)))
+func aRefusedSubmissionNamesTheJobNotSubmitted() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene, making: .corruptsSubmissions) { coordinator in
+    for arguments in [["submit"], ["submit", "--wait", "--json"]] {
+      let refused = await scene.run(arguments, at: coordinator)
+      #expect(refused.status == 1, "\(arguments)")
+      #expect(refused.output.isEmpty, "\(arguments)")
+      let id = try jobID(inFailure: refused.error)
+      #expect(refused.error.contains("job \(id) was not submitted"), "\(arguments)")
+    }
+    #expect(await scene.run(["jobs"], at: coordinator).output == "no jobs\n")
   }
 }

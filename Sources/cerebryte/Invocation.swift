@@ -32,15 +32,26 @@ enum Failure: Error {
   case unreachable
   case outcomeUnknown(String)
   case local(String)
+  /// `submit --wait` gave up on job `jobID`, which had not ended by `deadline`, when it could no longer be running.
+  case waitEnded(jobID: String, deadline: Int64)
+  /// `failure`, with what became of the job it concerned.
+  indirect case noted(Failure, String)
 
   var status: ExitStatus {
     switch self {
     case .usage: .usage
     case .refused: .refused
     case .unreachable: .unreachable
-    case .outcomeUnknown: .outcomeUnknown
+    case .outcomeUnknown, .waitEnded: .outcomeUnknown
     case .local: .local
+    case .noted(let failure, _): failure.status
     }
+  }
+
+  /// This failure, with `note` on what became of the job it concerned; one that says so already is kept.
+  func noting(_ note: String) -> Failure {
+    if case .waitEnded = self { return self }
+    return .noted(self, note)
   }
 
   /// - Parameter coordinator: the address the command was given.
@@ -55,6 +66,12 @@ enum Failure: Error {
       "outcome_unknown (\(reason)): no answer came back, so the request may have run; check with "
         + "`cerebryte jobs`"
     case .local(let message): message
+    case .waitEnded(let jobID, let deadline):
+      "wait_ended: job \(jobID) was submitted, but had not ended by \(Text.time(deadline)), when it could no "
+        + "longer be running; see it with `cerebryte status \(jobID)`"
+    case .noted(.outcomeUnknown(let reason), let note):
+      "outcome_unknown (\(reason)): no answer came back, so the request may have run; \(note)"
+    case .noted(let failure, let note): "\(failure.message(coordinator: coordinator)); \(note)"
     }
   }
 
@@ -292,6 +309,16 @@ struct Invocation {
   }
 
   func warn(_ text: String) { environment.terminal.write("cerebryte: \(text)\n", to: .error) }
+
+  /// Writes `value` to standard error as one line of JSON, for a machine to read beside the API's JSON.
+  func writeLine(json value: some Encodable) throws(Failure) {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    guard let encoded = try? encoder.encode(value), let safe = Text.terminalSafe(json: encoded) else {
+      throw .local("the line for standard error does not encode as JSON")
+    }
+    environment.terminal.write(safe, to: .error)
+  }
 }
 
 /// Keeps the body of the last answer the generated client received, as it came, for `--json`.

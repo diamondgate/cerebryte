@@ -38,9 +38,11 @@ Every command takes `--help`. `cerebryte help <command>` shows the same.
 | 2 | Usage: an option or argument the command does not take, a job the job rules refuse, or a bundle that does not parse. Nothing was sent. | the problem; for an option or argument, also the usage line |
 | 3 | The coordinator could not be reached. Nothing was carried out. | `cerebryte: coordinator_unreachable: no answer from <url>; nothing was carried out` |
 | 4 | The client's own state or trust: the state directory is unusable or not enrolled, the identity key cannot sign, the roster held is too old even after asking the coordinator for a newer one, or the coordinator's identity is not one the roster lets route. | `cerebryte: <reason>: <what to do>` |
-| 5 | Outcome unknown: a request left this Mac inside the session, but no authenticated answer came back. It may have been carried out. | `` cerebryte: outcome_unknown (<reason>): no answer came back, so the request may have run; check with `cerebryte jobs` `` |
+| 5 | Outcome unknown: a request left this Mac inside the session, but no authenticated answer came back. It may have been carried out. Also `submit --wait` giving up on a job that had not ended by the time it could no longer be running (`wait_ended`). | `` cerebryte: outcome_unknown (<reason>): no answer came back, so the request may have run; check with `cerebryte jobs` `` |
 
 Only exit code 5 leaves the result open. Before running a `submit` or `cancel` again after it, look for the job with `cerebryte jobs` or `cerebryte status`: `submit` signs a new job spec each time, so running it again submits a second job.
+
+`submit` computes the job id itself, so every failure once the job is signed ends by naming it and saying what became of it: `job <id> was not submitted` (refused, or nothing reached the coordinator), ``job <id> may have been submitted: check with `cerebryte status <id>` `` (exit code 5), or, for a failure while it reports or waits, ``job <id> was submitted; see it with `cerebryte status <id>` ``.
 
 A reason the coordinator sends is printed only when it is 1 to 64 lowercase letters, digits and underscores, starting with a letter; any other is printed as `unrecognized_reason`. The problem's `detail` is never printed.
 
@@ -92,6 +94,9 @@ The device has no presence key, so its grants are used without a touch. A reques
 | `--retry-safety` | `idempotent` | `idempotent`, `side_effects` or `checkpointed` ([failure-and-retries.md](failure-and-retries.md)) |
 | `--band` | `batch` | `interactive`, `ci`, `batch` or `background`. `urgent` is assigned by job class and never asked for |
 | `--wait` | off | Poll the job every 2 s until it succeeds, fails, is cancelled, expires or has an unknown outcome, then print it as `status` does |
+| `--poll-retries` | 3 | While waiting, how many times in a row a poll that got no answer, or did not reach the coordinator, is asked again, 2 s apart, 0 to 10. A read changes nothing, so asking again is safe; the job is never signed or sent again |
+
+`--wait` gives up once the job could no longer be running: past its spec's expiry (an hour after it is signed), its maximum runtime and 600 s more, the coordinator's runtime grace and as long again for its sweep and the worker's report. It then ends with exit code 5 and ``wait_ended: job <id> was submitted, but had not ended by <time>, when it could no longer be running; see it with `cerebryte status <id>` ``. A wait stopped some other way ends with `wait_stopped`, naming the job too.
 
 The job is sealed before it is signed, so that only the nodes that may run it can read its payload ([sealed-box.md](spec/sealed-box.md)):
 
@@ -178,7 +183,12 @@ cerebryte: clock_offset: the coordinator's clock is <n> s from this one, more th
 
 ## Output
 
-Text output is for people; scripts should use `--json`, which prints the API's JSON answer as the coordinator sent it, as described in `Sources/CerebryteAPI/openapi.yaml`. `whoami` and `enroll` make no API read, so their JSON is the client's own, with the fields of the text output. `status --json` prints the job's JSON on standard output and the `result:` verdict on standard error. `submit --json --wait` prints only the job's final JSON.
+Text output is for people; scripts should use `--json`, which prints the API's JSON answer as the coordinator sent it, as described in `Sources/CerebryteAPI/openapi.yaml`. `whoami` and `enroll` make no API read, so their JSON is the client's own, with the fields of the text output. Beside the API's JSON on standard output, `submit` and `status` write what only the client knows to standard error, each as one line of JSON:
+
+- `submit --json`, once the job is submitted and before any wait: `{"job_id": "<id>", "left_out": [{"node": "<node>", "reason": "<reason>"}], "prekey_refused": [{"node": "<node> or null", "reason": "<reason>"}], "sealed_to": ["<node>"], "submitted": true}`. The job id is the one the client computed.
+- `status --json`, and `submit --json --wait` once the job ends: the verdict on its result, `{"result": null}` when it has none, `{"result": {"verdict": "verified", "node": "<node>", "attempt": 1, "outcome": "succeeded", "exit_code": 0}}` (with `reason` when the worker gave one), or `{"result": {"verdict": "unverified", "reason": "<reason>"}}`.
+
+`submit --json --wait` prints only the job's final JSON on standard output.
 
 Everything the coordinator sends is printed with every character a terminal would act on replaced: control and format characters, the line and paragraph separators, and code points not yet assigned. They become `?` in text, and `\u` escapes inside JSON strings, keys the schema does not define included, so no answer can move the cursor, rewrite earlier output, forge a line or hide text. An answer that is not JSON in UTF-8, such as one with a raw line break inside a string, is not printed: it is refused as `invalid_response` (exit code 5).
 

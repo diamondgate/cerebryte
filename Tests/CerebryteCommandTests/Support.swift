@@ -55,6 +55,15 @@ struct Ran {
   var json: [String: Any] {
     get throws { try #require(try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]) }
   }
+
+  /// Each line of standard error, as a JSON object.
+  var errorJSON: [[String: Any]] {
+    get throws {
+      try error.split(separator: "\n").map { line in
+        try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+      }
+    }
+  }
 }
 
 /// What a test logger was given.
@@ -287,6 +296,12 @@ private func accepts(_ host: String, port: Int) -> Bool {
 }
 
 /// The 64-hex job id on a `job_id:` line.
+/// The job id a failure message names, as in "job <id> was submitted".
+func jobID(inFailure error: String) throws -> String {
+  let range = try #require(error.firstMatch(of: #/job ([0-9a-f]{64}) /#))
+  return String(range.output.1)
+}
+
 func jobID(in output: String) throws -> String {
   let line = try #require(output.split(separator: "\n").first { $0.hasPrefix("job_id: ") })
   return String(line.dropFirst("job_id: ".count))

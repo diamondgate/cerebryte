@@ -15,8 +15,10 @@ struct Submit: Command {
       Reads the directory through the session, checks every node's prekey against the client's own roster, seals \
       the payload to each node whose grant covers the job, signs the job spec and submits it. Prints the job id, \
       the nodes it is sealed to and any left out. With no node to seal to, nothing is signed or sent. With --wait, \
-      polls the job until it ends or its outcome is unknown, then prints it as status does. The exit status says \
-      whether the command ran, not how the job ended.
+      polls the job until it ends or its outcome is unknown, then prints it as status does; it gives up once the \
+      job could no longer be running. The exit status says whether the command ran, not how the job ended. With \
+      --json, what the client knows of the submission is written to standard error as a line of JSON, before any \
+      wait.
       """)
 
   @OptionGroup var global: GlobalOptions
@@ -42,21 +44,68 @@ struct Submit: Command {
   @Flag(help: "Wait for the job to end, then print it as status does.")
   var wait = false
 
+  @Option(help: "While waiting, how many times in a row a poll that failed is asked again, 0 to 10.")
+  var pollRetries = 3
+
+  /// How long past the job's expiry and maximum runtime --wait goes on: the coordinator's runtime grace, and as long
+  /// again for its sweep and the worker's report.
+  static let waitGraceSeconds: Int64 = 600
+
+  func validate() throws {
+    guard (0...10).contains(pollRetries) else { throw ValidationError("--poll-retries must be 0 to 10.") }
+  }
+
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     try await Invocation.run(global, in: environment, logger: logger) {
       (invocation) async throws(Failure) -> Void in
       let job = try await sealedJob(invocation)
       try record(job, invocation)
+      let submitted = try await submitted(job, invocation)
+      do throws(Failure) {
+        try await follow(job, submitted, invocation)
+      } catch {
+        throw error.noting("job \(job.jobID) was submitted; see it with `cerebryte status \(job.jobID)`")
+      }
+    }
+  }
+
+  /// Sends `job`, and once more if the roster changed under it; a failure names the job and says whether it was
+  /// submitted.
+  private func submitted(_ job: SealedJob, _ invocation: Invocation) async throws(Failure)
+    -> Components.Schemas.Job
+  {
+    do {
       let submitted = try await invocation.sendingAgainOnRosterChange { () async throws(Failure) in
         try await submit(job.signed, invocation)
       }
       try JobView.require(submitted, is: job.jobID)
-      if !global.json || !wait {
-        try report(job, submitted, invocation)
-      }
-      guard wait else { return }
-      try await JobView.await(job.jobID, invocation)
+      return submitted
+    } catch {
+      guard case .outcomeUnknown = error else { throw error.noting("job \(job.jobID) was not submitted") }
+      throw error.noting(
+        "job \(job.jobID) may have been submitted: check with `cerebryte status \(job.jobID)`")
     }
+  }
+
+  /// Reports the job submitted, then waits for it if asked.
+  private func follow(_ job: SealedJob, _ submitted: Components.Schemas.Job, _ invocation: Invocation)
+    async throws(Failure)
+  {
+    if global.json { try invocation.writeLine(json: SubmissionLine(job)) }
+    if !global.json || !wait {
+      try report(job, submitted, invocation)
+    }
+    guard wait else { return }
+    try await JobView.await(
+      job.jobID, until: try waitDeadline(job), retrying: pollRetries, invocation)
+  }
+
+  /// When the job could no longer be running, by its own spec: its expiry, its maximum runtime and the grace.
+  private func waitDeadline(_ job: SealedJob) throws(Failure) -> Int64 {
+    guard let header = try? SignedObject(parsing: job.signed).header else {
+      throw .local("the job signed does not parse")
+    }
+    return header.expiresAt + maxRuntimeSeconds + Self.waitGraceSeconds
   }
 
   /// Records `job`'s spec before it is sent, so its result can be judged against it (``SubmittedJobs``).
@@ -121,7 +170,7 @@ struct Status: Command {
       attempt the job lists as that node's, from a node the client's own record of the job spec says the job was \
       sealed to, whose grant and labels covered the spec's class and labels. Otherwise it is marked unverified, \
       with the reason, and is not to be trusted; so is the result of a job this client holds no spec of. With \
-      --json the API's JSON is printed and the verdict is written to standard error.
+      --json the API's JSON is printed and the verdict is written to standard error as a line of JSON.
       """)
 
   @OptionGroup var global: GlobalOptions
@@ -250,18 +299,53 @@ enum JobView {
     guard job.job_id == jobID else { throw .outcomeUnknown("invalid_response") }
   }
 
-  /// Polls the job until it ends, or waits on its operator, then shows it.
-  static func await(_ jobID: String, _ invocation: Invocation) async throws(Failure) {
-    var job = try await job(jobID, invocation)
+  /// Polls the job until it ends, or waits on its operator, then shows it; gives up at `deadline`, in Unix seconds.
+  /// A poll that failed is asked again, up to `retries` times in a row: a read changes nothing.
+  static func await(
+    _ jobID: String, until deadline: Int64, retrying retries: Int, _ invocation: Invocation
+  ) async throws(Failure) {
+    var job = try await polled(jobID, retrying: retries, invocation)
     while !isSettled(job.state) {
-      do {
-        try await invocation.environment.sleeper.sleep(for: invocation.environment.pollInterval)
-      } catch {
-        throw .local("wait_stopped: the job goes on; see it with `cerebryte status \(jobID)`")
+      try await pause(invocation)
+      guard wholeSeconds(invocation.environment.wallClock.now()) < deadline else {
+        throw .waitEnded(jobID: jobID, deadline: deadline)
       }
-      job = try await self.job(jobID, invocation)
+      job = try await polled(jobID, retrying: retries, invocation)
     }
     try await show(job, of: jobID, invocation)
+  }
+
+  /// Job `jobID`, asked again after a pause when no answer came back or the coordinator was not reached. An answer
+  /// that came back but is not the job's (`invalid_response`) is not asked again.
+  private static func polled(_ jobID: String, retrying retries: Int, _ invocation: Invocation)
+    async throws(Failure) -> Components.Schemas.Job
+  {
+    var failures = 0
+    while true {
+      do {
+        return try await job(jobID, invocation)
+      } catch {
+        failures += 1
+        guard failures <= retries, isTransient(error) else { throw error }
+      }
+      try await pause(invocation)
+    }
+  }
+
+  private static func isTransient(_ failure: Failure) -> Bool {
+    switch failure {
+    case .unreachable: true
+    case .outcomeUnknown(let reason): reason != "invalid_response"
+    default: false
+    }
+  }
+
+  private static func pause(_ invocation: Invocation) async throws(Failure) {
+    do {
+      try await invocation.environment.sleeper.sleep(for: invocation.environment.pollInterval)
+    } catch {
+      throw .local("wait_stopped: the wait was stopped; the job goes on")
+    }
   }
 
   private static func isSettled(_ state: Components.Schemas.JobState) -> Bool {
@@ -278,7 +362,7 @@ enum JobView {
     let verdict = try await verdict(on: job, of: jobID, invocation)
     if let answer {
       try invocation.printAnswer(answer)
-      if let verdict { invocation.environment.terminal.write("result: \(verdict.text)\n", to: .error) }
+      try invocation.writeLine(json: VerdictLine(verdict))
       return
     }
     var lines = [
@@ -322,6 +406,76 @@ enum JobView {
       on: result, of: jobID, spec: spec, submitter: invocation.identity.id, attempts: attempts,
       under: invocation.roster.held)
   }
+}
+
+/// What `submit --json` writes to standard error once the job is submitted: what the client itself knows of it.
+private struct SubmissionLine: Encodable {
+  struct LeftOut: Encodable {
+    let node: String
+    let reason: String
+  }
+
+  struct Refused: Encodable {
+    let node: String?
+    let reason: String
+
+    func encode(to encoder: any Encoder) throws {
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      try container.encode(node, forKey: .node)
+      try container.encode(reason, forKey: .reason)
+    }
+
+    private enum CodingKeys: String, CodingKey { case node, reason }
+  }
+
+  let job_id: String
+  let submitted = true
+  let sealed_to: [String]
+  let left_out: [LeftOut]
+  let prekey_refused: [Refused]
+
+  init(_ job: SealedJob) {
+    job_id = job.jobID
+    sealed_to = job.recipients
+    left_out = job.leftOut.map { LeftOut(node: $0.node, reason: $0.reason.rawValue) }
+    prekey_refused = job.refused.map { Refused(node: $0.node, reason: $0.reason) }
+  }
+}
+
+/// What `status --json` writes to standard error: the client's verdict on the job's result, null when it has none.
+private struct VerdictLine: Encodable {
+  struct Result: Encodable {
+    let verdict: String
+    let node: String?
+    let attempt: Int64?
+    let outcome: String?
+    let exit_code: Int64?
+    /// Why it is unverified; for a verified result, the worker's own reason, if it gave one.
+    let reason: String?
+  }
+
+  let result: Result?
+
+  init(_ verdict: ResultVerdict?) {
+    switch verdict {
+    case .verified(let body, let node)?:
+      result = Result(
+        verdict: "verified", node: node, attempt: body.attempt, outcome: body.outcome.rawValue,
+        exit_code: body.exitCode, reason: body.reason)
+    case .unverified(let reason)?:
+      result = Result(
+        verdict: "unverified", node: nil, attempt: nil, outcome: nil, exit_code: nil, reason: reason)
+    case nil:
+      result = nil
+    }
+  }
+
+  func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(result, forKey: .result)
+  }
+
+  private enum CodingKeys: String, CodingKey { case result }
 }
 
 extension ResultVerdict {

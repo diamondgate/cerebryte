@@ -114,6 +114,7 @@ func statusCallsAResultVerifiedOnlyOnceTheWorkersSignatureChecksOut() async thro
     #expect(queued.status == 0)
     #expect(queued.output.contains("state: queued"))
     #expect(queued.output.contains("result: none"))
+    #expect(await scene.run(["status", id, "--json"], at: coordinator).error == "{\"result\":null}\n")
     try await scene.work()
 
     let text = await scene.run(["status", id], at: coordinator)
@@ -126,7 +127,13 @@ func statusCallsAResultVerifiedOnlyOnceTheWorkersSignatureChecksOut() async thro
     #expect(json.status == 0)
     let object = try json.json
     #expect(object["result_object"] is String)
-    #expect(json.error.hasPrefix("result: verified, signed by mac-1"))
+    let verdict = try #require(try json.errorJSON.first?["result"] as? [String: Any])
+    #expect(verdict["verdict"] as? String == "verified")
+    #expect(verdict["node"] as? String == Fleet.mac)
+    #expect(verdict["attempt"] as? Int == 1)
+    #expect(verdict["outcome"] as? String == "succeeded")
+    #expect(verdict["exit_code"] as? Int == 0)
+    #expect(try json.errorJSON.count == 1)
   }
 }
 
@@ -156,7 +163,9 @@ func statusMarksAResultThatDoesNotVerifyUnverified() async throws {
 
     let json = await scene.run(["status", id, "--json"], at: coordinator)
     #expect(json.status == 0)
-    #expect(json.error.hasPrefix("result: unverified (invalid_signature)"))
+    let verdict = try #require(try json.errorJSON.first?["result"] as? [String: Any])
+    #expect(verdict["verdict"] as? String == "unverified")
+    #expect(verdict["reason"] as? String == "invalid_signature")
   }
 }
 
@@ -374,15 +383,16 @@ func aCoordinatorThatDoesNotAnswerIsUnreachableAndNothingIsCarriedOut() async th
       == "cerebryte: coordinator_unreachable: no answer from http://127.0.0.1:1; nothing was carried out\n")
 }
 
-/// Carries every call to the coordinator, but loses the answer to one frame once the coordinator took it.
+/// Carries every call to the coordinator, but loses the answer to some frames once the coordinator took them.
 private final class LosingCarrier: SessionCarrier, EnrollmentTransport {
   private let inner: APICarrier<Client>
-  private let losing: Int
+  private let losing: Set<Int>
   private let exchanges = Mutex(0)
 
-  init(_ address: CoordinatorAddress, losingExchange losing: Int) {
+  /// - Parameter losing: the exchanges whose answers are lost, counted from 1.
+  init(_ address: CoordinatorAddress, losingExchange losing: Int...) {
     inner = APICarrier(address: address, logger: Logger(label: "test"))
-    self.losing = losing
+    self.losing = Set(losing)
   }
 
   func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
@@ -398,7 +408,7 @@ private final class LosingCarrier: SessionCarrier, EnrollmentTransport {
       count += 1
       return count
     }
-    if number == losing { throw URLError(.networkConnectionLost) }
+    if losing.contains(number) { throw URLError(.networkConnectionLost) }
     return answer
   }
 
@@ -416,12 +426,109 @@ func aLostAnswerIsAnUnknownOutcome() async throws {
       ["submit"], at: coordinator, carrier: { address, _ in LosingCarrier(address, losingExchange: 3) })
     #expect(ran.status == 5)
     #expect(ran.output.isEmpty)
+    let listed = await scene.run(["jobs"], at: coordinator)
+    #expect(listed.output.split(separator: "\n").count == 1)
+    let id = try #require(listed.output.split(separator: " ").first.map(String.init))
     #expect(
       ran.error
         == "cerebryte: outcome_unknown (coordinator_unreachable): no answer came back, so the request may have "
-        + "run; check with `cerebryte jobs`\n")
-    let listed = await scene.run(["jobs"], at: coordinator)
-    #expect(listed.output.split(separator: "\n").count == 1)
+        + "run; job \(id) may have been submitted: check with `cerebryte status \(id)`\n")
+  }
+}
+
+/// The client computed the job id itself, so a failure once the job was submitted names it, and says so.
+@Test(.timeLimit(.minutes(1)))
+func aFailedWaitNamesTheJobSubmitted() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    // The one poll lost, with no retry: the job was submitted all the same.
+    let waited = await scene.run(
+      ["submit", "--wait", "--poll-retries", "0"], at: coordinator,
+      carrier: { address, _ in LosingCarrier(address, losingExchange: 4) })
+    #expect(waited.status == 5)
+    let submitted = try jobID(inFailure: waited.error)
+    #expect(waited.output.contains("job_id: \(submitted)"))
+    #expect(waited.error.contains("job \(submitted) was submitted"))
+  }
+}
+
+/// A poll whose answer is lost is asked again, up to --poll-retries times, in a new session; the job is never
+/// signed or sent again.
+@Test(.timeLimit(.minutes(1)))
+func submitWaitAsksAgainWhenAPollIsLost() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    async let worked: Void = {
+      while (try? await scene.work()) == nil { try await Task.sleep(for: .milliseconds(20)) }
+    }()
+    // The finish, the directory request, the submission, then two polls lost in a row.
+    let waited = await scene.run(
+      ["submit", "--wait", "--poll-retries", "2"], at: coordinator,
+      carrier: { address, _ in LosingCarrier(address, losingExchange: 4, 6) })
+    try await worked
+    #expect(waited.status == 0, "\(waited.error)")
+    #expect(waited.output.contains("result: verified, signed by mac-1"))
+    #expect(await scene.run(["jobs"], at: coordinator).output.split(separator: "\n").count == 1)
+  }
+  for retries in ["-1", "11"] {
+    #expect(await scene.run(["submit", "--wait", "--poll-retries", retries], at: nil).status == 2)
+  }
+}
+
+/// --wait ends once the job could no longer be running: past its expiry, its maximum runtime and a grace period.
+@Test(.timeLimit(.minutes(1)))
+func submitWaitEndsOnceTheJobCouldNoLongerBeRunning() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let waited = await scene.run(
+      ["submit", "--wait", "--max-runtime-seconds", "60"], at: coordinator,
+      carrier: { address, _ in
+        HookedCarrier(address, after: 4) {
+          scene.clock.advance(by: TimeInterval(JobRequests.jobLifetime + 60 + Submit.waitGraceSeconds + 1))
+        }
+      })
+    #expect(waited.status == 5)
+    let id = try jobID(inFailure: waited.error)
+    #expect(waited.error.contains("wait_ended"))
+    #expect(waited.error.contains("job \(id) was submitted"))
+  }
+}
+
+/// With --json, standard output is the API's JSON alone, and what the client knows of the submission, its job id
+/// first, is a JSON line on standard error, written before any wait.
+@Test(.timeLimit(.minutes(1)))
+func submitWithJSONWritesTheSubmissionToStandardErrorBeforeWaiting() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let lost = await scene.run(
+      ["submit", "--wait", "--json", "--poll-retries", "0"], at: coordinator,
+      carrier: { address, _ in LosingCarrier(address, losingExchange: 4) })
+    #expect(lost.status == 5)
+    #expect(lost.output.isEmpty)
+    let first = try #require(lost.error.split(separator: "\n").first)
+    let submission = try #require(try JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any])
+    let id = try #require(submission["job_id"] as? String)
+    #expect(submission["submitted"] as? Bool == true)
+    #expect(submission["sealed_to"] as? [String] == [Fleet.mac])
+    let leftOut = try #require(submission["left_out"] as? [[String: String]])
+    #expect(leftOut.contains(["node": Fleet.otherMac, "reason": "no_valid_prekey"]))
+    #expect((submission["prekey_refused"] as? [Any])?.isEmpty == true)
+    #expect(lost.error.contains("job \(id) was submitted"))
+    // The job submitted first is the one the worker would take first.
+    try await scene.work()
+
+    async let worked: Void = {
+      while (try? await scene.work()) == nil { try await Task.sleep(for: .milliseconds(20)) }
+    }()
+    let waited = await scene.run(["submit", "--wait", "--json"], at: coordinator)
+    try await worked
+    #expect(waited.status == 0, "\(waited.error)")
+    #expect(try waited.json["state"] as? String == "succeeded")
+    let lines = try waited.errorJSON
+    #expect(lines.count == 2)
+    let finalID = try waited.json["job_id"] as? String
+    #expect(lines.first?["job_id"] as? String == finalID)
+    #expect((lines.last?["result"] as? [String: Any])?["verdict"] as? String == "verified")
   }
 }
 

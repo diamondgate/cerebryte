@@ -20,6 +20,8 @@ enum Substitution: Sendable {
   /// A read of a job answers with its record, with a key the schema does not define holding `value`, written into
   /// the JSON as raw bytes, escaped or not.
   case readsWithUnknownKey(value: String)
+  /// A submission reaches the queue with its last byte changed, which breaks its signature.
+  case corruptsSubmissions
 }
 
 extension CommandScene {
@@ -83,6 +85,13 @@ private struct SubstitutingTransport: ServerTransport {
       return { request, body, metadata in
         let (response, answer) = try await handler(request, body, metadata)
         return (response, try await relabeled(answer, as: named))
+      }
+    case (.corruptsSubmissions, .post, "/jobs"):
+      return { request, body, metadata in
+        guard let body else { return try await handler(request, nil, metadata) }
+        var bytes = try await Data(collecting: body, upTo: 1 << 24)
+        if let last = bytes.indices.last { bytes[last] ^= 0x01 }
+        return try await handler(request, HTTPBody(bytes), metadata)
       }
     case (.readsWithUnknownKey(let value), .get, "/jobs/{jobId}"):
       return { request, body, metadata in
