@@ -45,7 +45,7 @@ public enum JobRequestError: Error, Equatable, Sendable {
 
 /// The signed requests a client makes (docs/spec/job-spec.md), each by its own identity key under the roster it holds:
 /// reading the prekey directory, submitting a job sealed to the nodes the directory offers prekeys for, checked
-/// against the client's roster and never on the coordinator's word, and cancelling a job. The client holds no presence
+/// against the client's roster and never on the coordinator's word, and canceling a job. The client holds no presence
 /// key, so a request its grant allows only with a touch is refused here, before anything is signed.
 public struct JobRequests: Sendable {
   /// How long a job spec stays valid: an hour to be placed and run.
