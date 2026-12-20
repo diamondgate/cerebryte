@@ -14,7 +14,7 @@ import Testing
 private let fifthRelease = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
   migrations: SQLiteReplayStore.migrations + Array(CoordinatorDatabase.queueMigrations.prefix(4))
-    + RosterStore.migrations)
+    + Array(RosterStore.migrations.prefix(1)))
 
 /// What queue migration 5 adds, as `objects(of:)` lists it.
 let addedByEnrollment = [
@@ -64,8 +64,8 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    #expect(
-      after.filter { !before.contains($0) && !addedByCoordinatorIdentity.contains($0) } == addedByEnrollment)
+    let later = addedByCoordinatorIdentity + addedByReplaceRefusal
+    #expect(after.filter { !before.contains($0) && !later.contains($0) } == addedByEnrollment)
 
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,

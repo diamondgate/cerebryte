@@ -13,7 +13,7 @@ import Testing
 private let sixthRelease = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
   migrations: SQLiteReplayStore.migrations + Array(CoordinatorDatabase.queueMigrations.prefix(5))
-    + RosterStore.migrations)
+    + Array(RosterStore.migrations.prefix(1)))
 
 /// What queue migration 6 adds, as `objects(of:)` lists it.
 let addedByCoordinatorIdentity = [
@@ -64,7 +64,9 @@ private let requestID = UUID(
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    #expect(after.filter { !before.contains($0) } == addedByCoordinatorIdentity)
+    #expect(
+      after.filter { !before.contains($0) && !addedByReplaceRefusal.contains($0) }
+        == addedByCoordinatorIdentity)
 
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,

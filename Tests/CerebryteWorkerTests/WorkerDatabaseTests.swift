@@ -20,14 +20,15 @@ import Testing
       "index attempts_open", "index outbox_pending", "index replay_entries_by_retain_until",
       "table attempts", "table node", "table outbox", "table replay_entries", "table roster_checkpoint",
       "table rosters", "table schema_migrations", "table worker_events",
-      "trigger attempts_ended_are_final", "trigger node_no_delete", "trigger node_no_update",
-      "trigger outbox_answers_are_final",
-      "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_update",
-      "trigger worker_events_no_delete", "trigger worker_events_no_update",
+      "trigger attempts_ended_are_final", "trigger node_no_delete", "trigger node_no_replace",
+      "trigger node_no_update", "trigger outbox_answers_are_final",
+      "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_replace",
+      "trigger rosters_no_update", "trigger worker_events_no_delete", "trigger worker_events_no_replace",
+      "trigger worker_events_no_update",
     ])
 }
 
-/// A shipped migration is never edited; the checksum recorded in every worker database must stay this.
+/// A shipped migration is never edited; the checksums recorded in every worker database must stay these.
 @Test(.timeLimit(.minutes(1))) func theWorkerMigrationIsAsShipped() throws {
   let database = try inMemoryWorkerDatabase()
   let checksums = try database.withConnection { connection throws in
@@ -35,10 +36,14 @@ import Testing
       "SELECT version, lower(hex(checksum)) FROM schema_migrations WHERE component = 'worker' ORDER BY version"
     ) { "\(try $0.integer(0)) \(try $0.text(1))" }
   }
-  #expect(checksums == ["1 4946006b9d6ea418a3fbcf57d2dfc67ef9e9165e677b0ed9d4619aac661fba38"])
+  #expect(
+    checksums == [
+      "1 4946006b9d6ea418a3fbcf57d2dfc67ef9e9165e677b0ed9d4619aac661fba38",
+      "2 919828df80386ac68485be6c8cc0ed13be41d0449c7cb25cc4360daf91e5667a",
+    ])
   #expect(
     WorkerDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
-      "replay 1", "roster 1", "worker 1",
+      "replay 1", "roster 1", "roster 2", "worker 1", "worker 2",
     ])
 }
 
@@ -46,11 +51,11 @@ import Testing
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
-    #expect(try ledgerRows(in: database) == 3)
+    #expect(try ledgerRows(in: database) == 5)
     try database.withConnection { try $0.appendEvent(at: Fleet.start, .admitted, reason: "kept") }
   }
   let reopened = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 5)
-  #expect(try ledgerRows(in: reopened) == 3)
+  #expect(try ledgerRows(in: reopened) == 5)
   #expect(try reopened.withConnection { try $0.events() }.map(\.reason) == ["kept"])
   #expect(try Snapshots.list(WorkerDatabase.kind, in: directory.path).isEmpty)
   #expect(WorkerDatabase.applicationID == 0x4342_574B)
@@ -74,6 +79,11 @@ import Testing
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
     name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1)))
+  // Roster migration 2 runs before the worker's and commits on its own, so the earlier engine refuses the
+  // database left, which is read here as one with every roster migration.
+  let beforeWorker = DatabaseKind(
+    name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
     migrations: SQLiteReplayStore.migrations + RosterStore.migrations)
   do {
     let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
@@ -83,15 +93,18 @@ import Testing
   #expect(throws: (any Error).self) {
     try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 1)
   }
+  #expect(throws: StorageError.self) {
+    try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
+  }
   do {
-    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
+    let database = try StateDatabase.open(beforeWorker, in: directory.path, at: Fleet.start + 2)
     #expect(try tableCount("attempts", in: database) == 0)
-    #expect(try ledgerRows(in: database) == 2)
+    #expect(try ledgerRows(in: database) == 3)
     try database.withConnection { try $0.execute("DROP TABLE worker_events") }
   }
   let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 3)
   #expect(try tableCount("attempts", in: database) == 1)
-  #expect(try ledgerRows(in: database) == 3)
+  #expect(try ledgerRows(in: database) == 5)
 }
 
 @Test(.timeLimit(.minutes(1))) func theEventLogAndThePinnedNodeAreAppendOnly() throws {
@@ -110,6 +123,106 @@ import Testing
     #expect(throws: (any Error).self) { try database.withConnection(change) }
   }
   #expect(try database.withConnection { try $0.events() }.map(\.reason) == ["first"])
+}
+
+/// Every append-only table refuses a replace on every key, read from the schema and tried on a row seeded in each.
+@Test(.timeLimit(.minutes(1))) func everyAppendOnlyWorkerTableRefusesAReplace() throws {
+  let database = try inMemoryWorkerDatabase()
+  try database.withConnection { connection throws in
+    try NodeIdentity.pin(
+      Fleet.mac, publicKey: try SoftwareCompositeSigningKey().publicKey, in: connection, at: 0)
+    try connection.appendEvent(at: Fleet.start, .admitted, reason: "seeded")
+    try connection.execute(
+      """
+      INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
+      VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0)
+      """)
+    #expect(try appendOnlyTables(in: connection) == ["node", "rosters", "worker_events"])
+    #expect(try checkReplaceGuards(in: connection) == .passed)
+  }
+}
+
+private let workerEvents: StaticString = """
+  SELECT json_array(sequence, at, job_id, attempt, event, reason) FROM worker_events ORDER BY sequence
+  """
+
+@Test(.timeLimit(.minutes(1))) func theEventLogRefusesAReplace() throws {
+  let database = try inMemoryWorkerDatabase()
+  try database.withConnection { connection throws in
+    try connection.appendEvent(at: Fleet.start, .admitted, reason: "first")
+  }
+  for replace: StaticString in [
+    "INSERT OR REPLACE INTO worker_events (sequence, at, event, reason) VALUES (1, 0, 'admitted', 'replaced')",
+    "REPLACE INTO worker_events (sequence, at, event, reason) VALUES (1, 0, 'admitted', 'replaced')",
+  ] {
+    #expect(
+      try outcome(of: replace, in: database, rows: workerEvents) == .refused("worker_events is append-only"))
+  }
+  try database.withConnection { connection throws in
+    try connection.appendEvent(at: Fleet.start + 1, .admitted, reason: "second")
+  }
+  #expect(try database.withConnection { try $0.events() }.map(\.reason) == ["first", "second"])
+}
+
+private let pinnedNode: StaticString =
+  "SELECT json_array(slot, node_id, hex(public_key), pinned_at) FROM node"
+
+@Test(.timeLimit(.minutes(1))) func thePinnedNodeRefusesAReplace() throws {
+  let database = try inMemoryWorkerDatabase()
+  let key = try SoftwareCompositeSigningKey()
+  try database.withConnection { try NodeIdentity.pin("mac-1", publicKey: key.publicKey, in: $0, at: 0) }
+  for replace: StaticString in [
+    "INSERT OR REPLACE INTO node (slot, node_id, public_key, pinned_at) VALUES (1, 'mac-2', x'00', 0)",
+    "REPLACE INTO node (slot, node_id, public_key, pinned_at) VALUES (1, 'mac-2', x'00', 0)",
+  ] {
+    #expect(try outcome(of: replace, in: database, rows: pinnedNode) == .refused("the node id is pinned"))
+  }
+  #expect(throws: (any Error).self) {
+    try database.withConnection { try NodeIdentity.pin("mac-2", publicKey: key.publicKey, in: $0, at: 0) }
+  }
+  #expect(try NodeIdentity.pinnedNode(in: database)?.nodeID == "mac-1")
+}
+
+/// Roster migration 2 and worker migration 2 only add the replace guards: a worker database of the release before
+/// keeps its pinned node, rosters and events, after a snapshot, and its event log carries on.
+@Test(.timeLimit(.minutes(1))) func theReplaceGuardsApplyToAnExistingWorkerDatabase() throws {
+  let directory = try TemporaryDirectory()
+  let fleet = try Fleet()
+  let earlier = DatabaseKind(
+    name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1))
+      + Array(WorkerDatabase.workerMigrations.prefix(1)))
+  let key = try SoftwareCompositeSigningKey()
+  let kept: [String]
+  do {
+    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
+    try database.withConnection { connection throws in
+      try NodeIdentity.pin(Fleet.mac, publicKey: key.publicKey, in: connection, at: 0)
+      try connection.appendEvent(at: Fleet.start, .admitted, reason: "kept")
+    }
+    #expect(
+      try RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock)
+        .adopt(fleet.roster.encoded, onto: nil).adopted)
+    kept = try workerRows(of: database)
+  }
+  let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 10)
+  #expect(try Snapshots.list(WorkerDatabase.kind, in: directory.path).count == 1)
+  #expect(try workerRows(of: database) == kept)
+  #expect(try database.withConnection { try keysOpenToReplace(in: $0) } == [])
+  try database.withConnection { try $0.appendEvent(at: Fleet.start + 10, .admitted, reason: "after") }
+  #expect(try database.withConnection { try $0.events() }.map(\.reason) == ["kept", "after"])
+  #expect(
+    try RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock).load().chainLength == 1)
+}
+
+/// Every row of the pinned node, the event log and the roster chain.
+private func workerRows(of database: Database) throws -> [String] {
+  try database.withConnection { connection throws in
+    try connection.rows(pinnedNode) { try $0.text(0) } + connection.rows(workerEvents) { try $0.text(0) }
+      + connection.rows("SELECT json_array(version, hex(object)) FROM rosters ORDER BY version") {
+        try $0.text(0)
+      }
+  }
 }
 
 /// The phase table of docs/spec/worker.md, written out independently of the code.

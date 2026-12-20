@@ -12,8 +12,9 @@ public enum SQLiteValue: Sendable, Equatable {
 
 /// One SQLite connection. Not thread-safe: share it through ``Database``.
 ///
-/// SQL is accepted only as `StaticString`, so statement text is always a compile-time constant and values can
-/// only arrive by binding.
+/// The engine's SQL is accepted only as `StaticString`, so statement text is always a compile-time constant and
+/// values can only arrive by binding. The one entry point for SQL built at run time is `Testing` SPI, for test
+/// support alone.
 public final class Connection {
   /// SQLite 3.37, the first release with STRICT tables.
   public static let minimumVersionNumber: Int32 = 3_037_000
@@ -88,6 +89,12 @@ public final class Connection {
   /// from an integer, so nothing but digits reaches the statement.
   func setPragma(_ name: StaticString, to value: Int64) throws(SQLiteError) {
     try execute(text: "PRAGMA \(name) = \(value)")
+  }
+
+  /// Runs `sql`, built at run time, with no bound values. Test support alone imports this SPI, to try a statement
+  /// on each table a schema lists; a test in CerebryteStorageTests fails if an engine source reaches it.
+  @_spi(Testing) public func execute(built sql: String) throws(SQLiteError) {
+    try execute(text: sql)
   }
 
   private func execute(text: String) throws(SQLiteError) {

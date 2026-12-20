@@ -23,7 +23,7 @@ import Testing
       "table roster_checkpoint", "table rosters", "table schema_migrations", "table submitted_jobs",
       "trigger identity_no_delete",
       "trigger identity_no_replace", "trigger identity_no_update", "trigger rosters_chain",
-      "trigger rosters_no_delete", "trigger rosters_no_update",
+      "trigger rosters_no_delete", "trigger rosters_no_replace", "trigger rosters_no_update",
     ])
 }
 
@@ -38,7 +38,7 @@ import Testing
   #expect(checksums == ["1 \(pinnedClientChecksum)", "2 \(pinnedSubmittedJobsChecksum)"])
   #expect(
     ClientDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
-      "replay 1", "roster 1", "client 1", "client 2",
+      "replay 1", "roster 1", "roster 2", "client 1", "client 2",
     ])
 }
 
@@ -50,11 +50,11 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start)
-    #expect(try ledgerRows(in: database) == 4)
+    #expect(try ledgerRows(in: database) == 5)
   }
   #expect(try directory.mode(of: directory.file("client.sqlite")) == 0o600)
   let reopened = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 5)
-  #expect(try ledgerRows(in: reopened) == 4)
+  #expect(try ledgerRows(in: reopened) == 5)
   #expect(try Snapshots.list(ClientDatabase.kind, in: directory.path).isEmpty)
   #expect(ClientDatabase.applicationID == 0x4342_434C)
 }
@@ -87,6 +87,11 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
     name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1)))
+  // Roster migration 2 runs before the client's and commits on its own, so the earlier engine refuses the
+  // database left, which is read here as one with every roster migration.
+  let beforeClient = DatabaseKind(
+    name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
     migrations: SQLiteReplayStore.migrations + RosterStore.migrations)
   do {
     let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
@@ -99,15 +104,18 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
     try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 1)
   }
   #expect(try Snapshots.list(ClientDatabase.kind, in: directory.path).count == 1)
+  #expect(throws: StorageError.self) {
+    try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
+  }
   do {
-    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
+    let database = try StateDatabase.open(beforeClient, in: directory.path, at: Fleet.start + 2)
     #expect(try tableCount("identity", in: database) == 0)
-    #expect(try ledgerRows(in: database) == 2)
+    #expect(try ledgerRows(in: database) == 3)
     try database.withConnection { try $0.execute("DROP TRIGGER identity_no_delete") }
   }
   let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 3)
   #expect(try tableCount("identity", in: database) == 1)
-  #expect(try ledgerRows(in: database) == 4)
+  #expect(try ledgerRows(in: database) == 5)
 }
 
 /// Client migration 2 adds the record of the jobs submitted. An older client refuses the migrated database as
@@ -117,7 +125,8 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
     name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
-    migrations: Array(ClientDatabase.kind.migrations.dropLast()))
+    migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1))
+      + Array(ClientDatabase.clientMigrations.prefix(1)))
   let key = try SoftwareCompositeSigningKey()
   do {
     let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
@@ -142,7 +151,7 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
   }
   let again = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 5)
   #expect(try tableCount("submitted_jobs", in: again) == 1)
-  #expect(try ledgerRows(in: again) == 4)
+  #expect(try ledgerRows(in: again) == 5)
 }
 
 @Test(.timeLimit(.minutes(1))) func thePinnedIdentityIsFixed() throws {
@@ -188,6 +197,71 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
     try connection.rows("SELECT version, object FROM rosters ORDER BY version") { try $0.blob(1) }
   }
   #expect(stored == [scene.fleet.roster.encoded, scene.roster.encoded])
+}
+
+/// Every append-only table refuses a replace on every key, read from the schema and tried on a row seeded in each.
+@Test(.timeLimit(.minutes(1))) func everyAppendOnlyClientTableRefusesAReplace() throws {
+  let database = try inMemoryClientDatabase()
+  try database.withConnection { connection throws in
+    try ClientIdentity.pin(
+      "laptop-2", publicKey: try SoftwareCompositeSigningKey().publicKey, in: connection, at: 0)
+    try connection.execute(
+      """
+      INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
+      VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0)
+      """)
+    #expect(try appendOnlyTables(in: connection) == ["identity", "rosters"])
+    #expect(try checkReplaceGuards(in: connection) == .passed)
+  }
+}
+
+/// Roster migration 2 only adds the replace guard: a client database of the release before keeps its identity, its
+/// rosters and the job specs it submitted, after a snapshot.
+@Test(.timeLimit(.minutes(1))) func theReplaceGuardAppliesToAnExistingClientDatabase() throws {
+  let directory = try TemporaryDirectory()
+  let fleet = try Fleet()
+  let earlier = DatabaseKind(
+    name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1))
+      + ClientDatabase.clientMigrations)
+  let key = try SoftwareCompositeSigningKey()
+  let jobID = String(repeating: "ab", count: 32)
+  let kept: [String]
+  do {
+    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
+    try database.withConnection { connection throws in
+      try ClientIdentity.pin("laptop-2", publicKey: key.publicKey, in: connection, at: 0)
+      try connection.run(
+        "INSERT INTO submitted_jobs (job_id, job_spec, recorded_at) VALUES (?1, x'01', 0)", .text(jobID))
+    }
+    #expect(
+      try RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock)
+        .adopt(fleet.roster.encoded, onto: nil).adopted)
+    kept = try clientRows(of: database)
+  }
+  let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 10)
+  #expect(try Snapshots.list(ClientDatabase.kind, in: directory.path).count == 1)
+  #expect(try clientRows(of: database) == kept)
+  #expect(try database.withConnection { try keysOpenToReplace(in: $0) } == [])
+  #expect(try ClientIdentity.pinned(in: database)?.id == "laptop-2")
+  #expect(try SubmittedJobs(database: database).spec(of: jobID) == Data([1]))
+  #expect(
+    try RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock).load().chainLength == 1)
+}
+
+/// Every row of the identity, the roster chain and the job specs submitted.
+private func clientRows(of database: Database) throws -> [String] {
+  try database.withConnection { connection throws in
+    try connection.rows("SELECT json_array(slot, identity_id, hex(public_key), pinned_at) FROM identity") {
+      try $0.text(0)
+    }
+      + connection.rows("SELECT json_array(version, hex(object)) FROM rosters ORDER BY version") {
+        try $0.text(0)
+      }
+      + connection.rows("SELECT json_array(job_id, hex(job_spec), recorded_at) FROM submitted_jobs") {
+        try $0.text(0)
+      }
+  }
 }
 
 /// The identity loads only once pinned, and only with the key pinned beside the id.

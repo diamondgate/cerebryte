@@ -8,6 +8,8 @@ let strict: [SwiftSetting] = [.treatAllWarnings(as: .error)]
 var products: [Product] = []
 var targets: [Target] = [
   .target(name: "CerebryteCore", swiftSettings: strict),
+  // Counters, gauges and durations of a closed catalogue, and their JSON and Prometheus text encoders.
+  .target(name: "CerebryteMetrics", dependencies: ["CerebryteCore"], swiftSettings: strict),
   .target(
     name: "CerebryteProtocol",
     dependencies: ["CerebryteCore", .product(name: "Crypto", package: "swift-crypto")],
@@ -69,6 +71,8 @@ var targets: [Target] = [
     swiftSettings: strict
   ),
   .testTarget(name: "CerebryteCoreTests", dependencies: ["CerebryteCore"], swiftSettings: strict),
+  .testTarget(
+    name: "CerebryteMetricsTests", dependencies: ["CerebryteMetrics", "CerebryteCore"], swiftSettings: strict),
   .testTarget(
     name: "CerebryteProtocolTests",
     dependencies: [

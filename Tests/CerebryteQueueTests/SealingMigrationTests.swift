@@ -14,7 +14,7 @@ import Testing
 private let fourthRelease = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
   migrations: SQLiteReplayStore.migrations + Array(CoordinatorDatabase.queueMigrations.prefix(3))
-    + RosterStore.migrations)
+    + Array(RosterStore.migrations.prefix(1)))
 
 private func objects(of database: Database) throws -> [String] {
   try database.withConnection { connection in
@@ -74,7 +74,7 @@ private let addedBySealing = [
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    let later = addedByEnrollment + addedByCoordinatorIdentity
+    let later = addedByEnrollment + addedByCoordinatorIdentity + addedByReplaceRefusal
     #expect(after.filter { !before.contains($0) && !later.contains($0) } == addedBySealing)
 
     let queue = JobQueue(

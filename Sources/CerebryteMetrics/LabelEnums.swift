@@ -1,0 +1,277 @@
+/// The values of one label, from a compiled enum. A label value is never built from a string a request carries:
+/// a value that is not a case of its enum cannot be made.
+public protocol MetricLabelEnum: RawRepresentable, CaseIterable, Sendable where RawValue == String {}
+
+/// A reason a request, object or frame was refused, drawn from the stable reasons the engine's verifiers and
+/// the queue already use. Anything else counts as `other`; `none` is for a decision that carries no reason.
+public enum Reason: String, MetricLabelEnum {
+  case none
+  case other
+  case malformedFrame = "malformed_frame"
+  case wrongSession = "wrong_session"
+  case unexpectedFrameType = "unexpected_frame_type"
+  case counterOutOfOrder = "counter_out_of_order"
+  case frameUnsealFailed = "frame_unseal_failed"
+  case invalidPadding = "invalid_padding"
+  case invalidMessage = "invalid_message"
+  case malformedBody = "malformed_body"
+  case duplicateMemberName = "duplicate_member_name"
+  case nonAsciiMemberName = "non_ascii_member_name"
+  case nonIntegerNumber = "non_integer_number"
+  case unknownField = "unknown_field"
+  case evidenceRosterMismatch = "evidence_roster_mismatch"
+  case conditionNotSupported = "condition_not_supported"
+  case unknownTier = "unknown_tier"
+  case unknownSubject = "unknown_subject"
+  case subjectNotActive = "subject_not_active"
+  case permissionNotGranted = "permission_not_granted"
+  case bindingExpired = "binding_expired"
+  case outOfScope = "out_of_scope"
+  case templateRequired = "template_required"
+  case presenceRequired = "presence_required"
+  case presenceKeyNotHardware = "presence_key_not_hardware"
+  case vaultApprovalRequired = "vault_approval_required"
+  case consoleRequired = "console_required"
+  case malformed
+  case unsupportedProtocolVersion = "unsupported_protocol_version"
+  case protocolVersionBelowFloor = "protocol_version_below_floor"
+  case signerListMismatch = "signer_list_mismatch"
+  case unknownSuite = "unknown_suite"
+  case suiteBelowFloor = "suite_below_floor"
+  case unexpectedObjectType = "unexpected_object_type"
+  case presenceSignerMismatch = "presence_signer_mismatch"
+  case unsupportedSignerReference = "unsupported_signer_reference"
+  case developmentSignerNotAccepted = "development_signer_not_accepted"
+  case unknownSigner = "unknown_signer"
+  case invalidSignature = "invalid_signature"
+  case bodyDigestMismatch = "body_digest_mismatch"
+  case wrongFleet = "wrong_fleet"
+  case wrongAudience = "wrong_audience"
+  case staleEpoch = "stale_epoch"
+  case lifetimeTooLong = "lifetime_too_long"
+  case notYetValid = "not_yet_valid"
+  case expired
+  case replayed
+  case replayStoreUnavailable = "replay_store_unavailable"
+  case notRecorded = "not_recorded"
+  case rosterStale = "roster_stale"
+  case signerNotActive = "signer_not_active"
+  case signerExpired = "signer_expired"
+  case checkedByAnotherVerifier = "checked_by_another_verifier"
+  case invalidSealedPayload = "invalid_sealed_payload"
+  case payloadNotForThisNode = "payload_not_for_this_node"
+  case prekeyNotHeld = "prekey_not_held"
+  case payloadUnsealFailed = "payload_unseal_failed"
+  case invalidPayload = "invalid_payload"
+  case noRecipients = "no_recipients"
+  case tooManyRecipients = "too_many_recipients"
+  case duplicateRecipient = "duplicate_recipient"
+  case payloadTooLarge = "payload_too_large"
+  case invalidBinding = "invalid_binding"
+  case sealingFailed = "sealing_failed"
+  case invalidBody = "invalid_body"
+  case pathBodyMismatch = "path_body_mismatch"
+  case bandNotAllowed = "band_not_allowed"
+  case quotaExceeded = "quota_exceeded"
+  case wrongIdentityKind = "wrong_identity_kind"
+  case overCapacity = "over_capacity"
+  case rosterCapExceeded = "roster_cap_exceeded"
+  case notOwn = "not_own"
+  case notFound = "not_found"
+  case conflictingResubmission = "conflicting_resubmission"
+  case alreadyTerminal = "already_terminal"
+  case staleAttempt = "stale_attempt"
+  case offerExpired = "offer_expired"
+  case jobExpired = "job_expired"
+  case outcomeNotAllowed = "outcome_not_allowed"
+  case heartbeatRequired = "heartbeat_required"
+  case staleHeartbeat = "stale_heartbeat"
+  case rosterUnavailable = "roster_unavailable"
+  case storeUnavailable = "store_unavailable"
+  case invalidQuery = "invalid_query"
+  case settingNotTunable = "setting_not_tunable"
+  case tuningOutOfBounds = "tuning_out_of_bounds"
+  case invalidTuning = "invalid_tuning"
+  case tuningChainBroken = "tuning_chain_broken"
+  case rosterChanged = "roster_changed"
+  case signersNotAuthorized = "signers_not_authorized"
+  case tokenNotOpen = "token_not_open"
+  case tokenUsed = "token_used"
+}
+
+/// Why a job changed state or an attempt was acted on (the queue's `TransitionReason`).
+public enum TransitionReasonLabel: String, MetricLabelEnum {
+  case submitted
+  case submittedUnderDevelopmentKey = "submitted_under_development_key"
+  case offered, started
+  case startedByHeartbeat = "started_by_heartbeat"
+  case specExpired = "spec_expired"
+  case cancelledBySubmitter = "cancelled_by_submitter"
+  case cancelRequested = "cancel_requested"
+  case cancelledByWorker = "cancelled_by_worker"
+  case submitterNotActive = "submitter_not_active"
+  case offerTimedOut = "offer_timed_out"
+  case nodeSuspect = "node_suspect"
+  case startNotPermitted = "start_not_permitted"
+  case overCapacity = "over_capacity"
+  case refusedByWorker = "refused_by_worker"
+  case succeeded
+  case jobFailed = "job_failed"
+  case infrastructureFailure = "infrastructure_failure"
+  case nodeLost = "node_lost"
+  case retriesExhausted = "retries_exhausted"
+  case expiredBeforeRetry = "expired_before_retry"
+  case runtimeExceeded = "runtime_exceeded"
+  case startedWithoutAcknowledgement = "started_without_acknowledgement"
+  case lateResult = "late_result"
+  case lateRefusal = "late_refusal"
+  case fencedSuperseded = "fenced_superseded"
+  case fencedNotAssignedToNode = "fenced_not_assigned_to_node"
+  case other
+}
+
+/// A job's state.
+public enum JobStateLabel: String, MetricLabelEnum {
+  case queued, assigned, running
+  case cancelRequested = "cancel_requested"
+  case succeeded, failed, cancelled, expired
+  case outcomeUnknown = "outcome_unknown"
+}
+
+/// The states a job holds while it is not finished.
+public enum OpenJobState: String, MetricLabelEnum {
+  case queued, assigned, running
+  case cancelRequested = "cancel_requested"
+  case outcomeUnknown = "outcome_unknown"
+}
+
+/// A priority band.
+public enum BandLabel: String, MetricLabelEnum {
+  case urgent, interactive, ci, batch, background
+}
+
+/// A node's liveness as the coordinator judges it.
+public enum LivenessLabel: String, MetricLabelEnum {
+  case alive, suspect, lost
+}
+
+/// Which process checked a request or an object.
+public enum VerifierLabel: String, MetricLabelEnum {
+  case coordinator, worker
+}
+
+/// Where a roster or checkpoint came from.
+public enum RosterSourceLabel: String, MetricLabelEnum {
+  case load, publish, heartbeat
+}
+
+/// A signed object's type.
+public enum ObjectTypeLabel: String, MetricLabelEnum {
+  case attemptResult = "attempt-result"
+  case attemptStart = "attempt-start"
+  case directoryRequest = "directory-request"
+  case enrollmentPending = "enrollment-pending"
+  case enrollmentPrekey = "enrollment-prekey"
+  case enrollmentResponse = "enrollment-response"
+  case enrollmentToken = "enrollment-token"
+  case heartbeat
+  case jobCancel = "job-cancel"
+  case jobClaim = "job-claim"
+  case jobSpec = "job-spec"
+  case prekey
+  case roster
+  case rosterCheckpoint = "roster-checkpoint"
+  case schedulingTuning = "scheduling-tuning"
+  case sessionAccept = "session-accept"
+  case sessionFinish = "session-finish"
+  case sessionHello = "session-hello"
+}
+
+/// A control API operation, by its operation id.
+public enum OperationLabel: String, MetricLabelEnum {
+  case getHealth, submitJob, listJobs, getJob, cancelJob, claimJob, startAttempt, reportAttemptResult
+  case reportHeartbeat, getSchedulingTuning, setSchedulingTuning, readDirectory, publishRoster
+  case publishRosterCheckpoint, publishPrekey, getEnrollmentAuthority, publishEnrollmentPrekey
+  case openEnrollmentToken, submitEnrollmentRequest, listPendingEnrollmentRequests
+  case storeEnrollmentResponse, getEnrollmentResponse, getSessionResponder, openSession
+  case exchangeSessionFrame
+}
+
+/// A permission of the compiled catalogue.
+public enum PermissionLabel: String, MetricLabelEnum {
+  case jobsSubmit = "jobs.submit"
+  case jobsStatusRead = "jobs.status.read"
+  case jobsCancel = "jobs.cancel"
+  case nodeJobsRun = "node.jobs.run"
+  case nodeHeartbeat = "node.heartbeat"
+  case nodeResultsReport = "node.results.report"
+  case nodeRoute = "node.route"
+  case scheduleTuningWrite = "schedule.tuning.write"
+  case policyRead = "policy.read"
+  case rosterRead = "roster.read"
+}
+
+/// The outcome of a grant decision.
+public enum DecisionResult: String, MetricLabelEnum {
+  case allowed, denied
+}
+
+/// The outcome of a request the coordinator either handles or refuses.
+public enum HandlingResult: String, MetricLabelEnum {
+  case accepted, refused
+}
+
+/// The outcome of a session handshake.
+public enum HandshakeResult: String, MetricLabelEnum {
+  case opened, refused
+}
+
+/// The outcome of an enrollment request; a refusal's reason is logged, not labeled.
+public enum EnrollmentResult: String, MetricLabelEnum {
+  case received, repeated, refused
+}
+
+/// The outcome of an offer a worker was given.
+public enum OfferResult: String, MetricLabelEnum {
+  case admitted, refused
+}
+
+/// The host's memory-pressure level.
+public enum MemoryLevel: String, MetricLabelEnum {
+  case warning, critical
+}
+
+/// What a worker settled at start from its previous run.
+public enum RecoveryKind: String, MetricLabelEnum {
+  case droppedAttempt = "dropped_attempt"
+  case deliveredResult = "delivered_result"
+  case confirmedStart = "confirmed_start"
+}
+
+/// The alerts the engine raises, by their log token.
+public enum AlertLabel: String, MetricLabelEnum {
+  case rosterRefused = "roster_refused"
+  case rosterCheckpointRefused = "roster_checkpoint_refused"
+  case rosterForkDetected = "roster_fork_detected"
+  case rosterStale = "roster_stale"
+  case sealingCheckFailed = "sealing_check_failed"
+  case nodeWithoutPrekey = "node_without_prekey"
+  case jobWithoutRecipient = "job_without_recipient"
+  case coordinatorUnreachable = "coordinator_unreachable"
+  case attemptsFencedRepeatedly = "attempts_fenced_repeatedly"
+  case clockSkewSuspected = "clock_skew_suspected"
+  case cancelRefused = "cancel_refused"
+  case resultDeliveryUnconfirmed = "result_delivery_unconfirmed"
+  case prekeyUnpublished = "prekey_unpublished"
+  case prekeyChurn = "prekey_churn"
+  case payloadUnsealFailed = "payload_unseal_failed"
+  case sessionFrameRejected = "session_frame_rejected"
+  case sessionHandshakeRefusals = "session_handshake_refusals"
+  case sessionCapacityReached = "session_capacity_reached"
+  case sessionSuiteBelowFloor = "session_suite_below_floor"
+  case enrollmentResponseRefused = "enrollment_response_refused"
+  case enrollmentWithoutToken = "enrollment_without_token"
+  case startedWithoutAcknowledgement = "started_without_acknowledgement"
+  case schedulingSettingChanged = "scheduling_setting_changed"
+  case livenessThresholdsAtEngineDefaults = "liveness_thresholds_at_engine_defaults"
+}

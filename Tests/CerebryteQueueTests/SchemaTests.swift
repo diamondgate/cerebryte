@@ -30,15 +30,19 @@ import Testing
       "trigger attempts_ended_are_final", "trigger coordinator_identity_no_delete",
       "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update",
       "trigger development_key_acceptances_kept_14_days",
+      "trigger development_key_acceptances_no_replace",
       "trigger development_key_acceptances_no_update", "trigger enrollment_requests_keep_their_envelope",
-      "trigger job_events_no_delete",
+      "trigger job_events_no_delete", "trigger job_events_no_replace",
       "trigger job_events_no_update", "trigger job_recipients_no_update",
       "trigger jobs_terminal_states_are_final",
-      "trigger node_events_no_delete",
+      "trigger node_events_no_delete", "trigger node_events_no_replace",
       "trigger node_events_no_update", "trigger rosters_chain", "trigger rosters_no_delete",
+      "trigger rosters_no_replace",
       "trigger rosters_no_update", "trigger scheduling_policy_events_no_delete",
+      "trigger scheduling_policy_events_no_replace",
       "trigger scheduling_policy_events_no_update", "trigger scheduling_tunings_chain",
-      "trigger scheduling_tunings_no_delete", "trigger scheduling_tunings_no_update",
+      "trigger scheduling_tunings_no_delete", "trigger scheduling_tunings_no_replace",
+      "trigger scheduling_tunings_no_update",
     ])
 }
 
@@ -58,6 +62,7 @@ import Testing
       "4 e584f497d6d0f6434c8f4521244e75a8484a9a2ff05121bb122b97f4e9405d27",
       "5 1a6543515377d9e9257cf3c660a383ce434412eafa8e44475d79c80eeae8f74e",
       "6 3a963a67a2320b4f599c730855d2b4a0cbdf78ecc3807ba13a522ad0d6dbb9af",
+      "7 cfff2ad3df53455bc1af8cbc0d842566de0ed950fdf5db45dc9ae284969e3048",
     ])
 }
 
@@ -137,8 +142,8 @@ private let fourteenDays: Int64 = 14 * 86_400
   let secondRelease = DatabaseKind(
     name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
     migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations.prefix(2))
-  // The queue data of a second-release database: written by this engine, then the tuning and roster tables and
-  // their ledger entries taken out. Both migrations only add, so what is left is exactly that release's schema.
+  // The queue data of a second-release database: written by this engine, then what every later migration added
+  // and their ledger entries taken out. Each only adds, so what is left is exactly that release's schema.
   let running: JobRecord
   let queued: JobRecord
   do {
@@ -161,7 +166,8 @@ private let fourteenDays: Int64 = 14 * 86_400
         DROP TABLE scheduling_policy_events; DROP TABLE scheduling_tunings;
         DROP TABLE roster_checkpoint; DROP TABLE rosters; DROP TABLE job_recipients; DROP TABLE node_prekeys;
         DROP TABLE enrollment_prekey; DROP TABLE enrollment_tokens; DROP TABLE enrollment_requests;
-        DROP TABLE coordinator_identity
+        DROP TABLE coordinator_identity; DROP TRIGGER job_events_no_replace; DROP TRIGGER node_events_no_replace;
+        DROP TRIGGER development_key_acceptances_no_replace
         """)
       try connection.run(
         "DELETE FROM schema_migrations WHERE (component = 'queue' AND version >= 3) OR component = 'roster'")
@@ -248,11 +254,14 @@ private func schema(of database: Database) throws -> [String] {
         "table enrollment_requests", "table enrollment_tokens", "table job_recipients", "table node_prekeys",
         "table roster_checkpoint", "table rosters", "trigger coordinator_identity_no_delete",
         "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update",
-        "trigger enrollment_requests_keep_their_envelope",
-        "trigger job_recipients_no_update",
-        "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_update", "queue 4",
-        "queue 5", "queue 6",
-        "roster 1",
+        "trigger development_key_acceptances_no_replace",
+        "trigger enrollment_requests_keep_their_envelope", "trigger job_events_no_replace",
+        "trigger job_recipients_no_update", "trigger node_events_no_replace",
+        "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_replace",
+        "trigger rosters_no_update", "trigger scheduling_policy_events_no_replace",
+        "trigger scheduling_tunings_no_replace", "queue 4",
+        "queue 5", "queue 6", "queue 7",
+        "roster 1", "roster 2",
       ])
   let queue = JobQueue(
     database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
