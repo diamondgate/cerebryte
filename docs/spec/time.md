@@ -51,7 +51,7 @@ A step made while a node was stopped across a reboot is therefore adopted once i
 
 ## The mark
 
-The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log. Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)).
+The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log. Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)). In such a database it seeds the mark from the latest time a migration was applied there, a time the node's clock has shown, so even the first start after the upgrade has a mark: one whose system clock is further ahead of it than `clock_backwards_limit_seconds` starts `unconfirmed` ([At start](#at-start)).
 
 Reading guarded time never touches the database. The mark is written:
 
@@ -86,7 +86,7 @@ Applying a reset records the object's exact bytes and its content hash in `clock
 
 | `event` | Also |
 |---|---|
-| `started` | `to_state`; `seconds`, the system clock less the stored mark, absent when no mark was stored |
+| `started` | `to_state`; `seconds`, the system clock less the stored mark, absent when no mark was stored or seeded |
 | `state_changed` | `from_state`, `to_state`; `seconds`, how far the system clock is behind the mark |
 | `stepped_forward` | `seconds`, the size of the step |
 | `reset_applied` | `from_state` (`behind`), `to_state` (`quarantined`), `replaced_high_water`, `reset_object`, `reset_hash` |

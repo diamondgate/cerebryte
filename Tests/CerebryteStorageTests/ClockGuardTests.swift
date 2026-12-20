@@ -477,7 +477,8 @@ func theMarkIsWrittenAtMostOncePerIntervalButAtEveryStateChangeAndAtShutdown(int
   let seconds = interval.components.seconds
   let directory = try TemporaryDirectory()
   let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start), markWriteInterval: interval)
-  #expect(try node.storedMark() == nil)
+  // Seeded by the migration, from the replay store's migration just before it.
+  #expect(try node.storedMark() == StoredMarkRow(highWater: Fleet.start, quarantined: false))
   #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started])
   #expect(try node.storedMark()?.highWater == Fleet.start)
   node.pass(seconds - 1)

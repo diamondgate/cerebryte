@@ -45,6 +45,11 @@ public struct ClockMarkStore: Sendable {
           CHECK ((reset_object IS NULL) = (replaced_high_water IS NULL))
         ) STRICT;
 
+        -- A database with history starts from the latest time a migration was applied to it: a time this node's
+        -- clock has shown.
+        INSERT INTO clock_mark (slot, high_water, quarantined, written_at_ms)
+        SELECT 1, max(applied_at), 0, max(applied_at) * 1000 FROM schema_migrations HAVING count(*) > 0;
+
         CREATE TRIGGER clock_events_no_update BEFORE UPDATE ON clock_events
         BEGIN SELECT RAISE(ABORT, 'clock_events is append-only'); END;
 

@@ -13,11 +13,12 @@ import Testing
       try $0.text(0)
     }
   }
-  #expect(checksum == "13156a7966b68f164a7e16e5f3dfe7c7059d0a91e43da713ea6a81abb62460aa")
+  #expect(checksum == "58b1de9a7e812805bb9d5761a2a0db6d63dbfcdbb742239d378c698c01ca9aa2")
 }
 
 /// A database from before the clock component gains its tables after a snapshot, with its other state untouched,
-/// and its guard starts with no mark; opening it again applies nothing more.
+/// and a mark seeded from the latest time a migration was applied to it, a time this node's clock has shown;
+/// opening it again applies nothing more.
 @Test(.timeLimit(.minutes(1))) func theClockMigrationAppliesToADatabaseWithoutItAfterASnapshot() throws {
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
@@ -37,11 +38,13 @@ import Testing
     #expect(
       try Snapshots.list(clockNodeKind, in: directory.path) == ["node-001800000010-pre-migration.sqlite"])
     #expect(try SQLiteReplayStore(database: node.database).contains(key, at: at(Fleet.start + 10)))
-    #expect(try node.storedMark() == nil)
-    let started = try #require(try node.clockGuard.flush().first)
-    #expect(started.kind == .started)
-    #expect(started.seconds == nil)
-    #expect(node.state == .ok)
+    #expect(try node.storedMark() == StoredMarkRow(highWater: Fleet.start, quarantined: false))
+    // Nothing says how much of the gap since then passed while the node was stopped.
+    #expect(node.state == .unconfirmed)
+    #expect(node.now == Fleet.start)
+    let events = try node.clockGuard.flush()
+    #expect(events.map(\.kind) == [.started, .startUnconfirmed])
+    #expect(events.map(\.seconds) == [10, 10])
   }
   let reopened = try StateDatabase.open(clockNodeKind, in: directory.path, at: Fleet.start + 20)
   #expect(try reopened.withConnection { try Migrator.pending(clockNodeKind.migrations, in: $0) }.isEmpty)
