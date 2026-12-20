@@ -2,11 +2,12 @@ import CerebryteEnrollment
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
-import CerebryteQueue
 import CerebryteSession
 import Foundation
 import Testing
 import Yams
+
+@testable import CerebryteQueue
 
 /// The label enums are compiled lists; each of these holds one to the enum or file it is a list of, so a source
 /// that gains a value does not leave the label to fall under `other` unnoticed.
@@ -32,7 +33,7 @@ private func operationIDs() throws -> Set<String> {
 @Suite(.timeLimit(.minutes(1)))
 struct MetricLabelTieTests {
   @Test(.timeLimit(.minutes(1))) func everySourceReasonHasItsOwnLabelValue() {
-    var sources: [String: [String]] = [
+    let sources: [String: [String]] = [
       "SignedObjectRejection": SignedObjectRejection.allCases.map(\.rawValue),
       "AuthorizationDenial": AuthorizationDenial.allCases.map(\.rawValue),
       "StrictJSONBodyError": StrictJSONBodyError.allCases.map(\.rawValue),
@@ -48,9 +49,6 @@ struct MetricLabelTieTests {
       "PayloadSealRejection": everyPayloadSealRejection.map(\.reason),
       "SessionRejection": everySessionRejection.map(\.reason),
     ]
-    sources["TransitionReason"] = TransitionReason.allCases.map(\.rawValue).filter {
-      Reason(rawValue: $0) != nil
-    }
     for (source, tokens) in sources {
       let unmapped = Set(tokens.filter { Reason(rawValue: $0).map { $0 == .other || $0 == .none } ?? true })
       #expect(unmapped.isEmpty, "\(source) has reasons the label sends to other: \(unmapped.sorted())")
@@ -81,6 +79,25 @@ struct MetricLabelTieTests {
     )
   }
 
+  @Test(.timeLimit(.minutes(1))) func everyTransitionReasonIsCountedUnderItsOwnValue() {
+    for reason in TransitionReason.allCases {
+      #expect(TransitionReasonLabel(reason).rawValue == reason.rawValue, "\(reason.rawValue)")
+    }
+  }
+
+  /// The reasons of the protocol violations the queue counts per node are `TransitionReason`s, labeled as `Reason`s.
+  @Test(.timeLimit(.minutes(1))) func theCountedViolationsHaveTheirOwnReasonValue() {
+    for reason in [TransitionReason.startedWithoutAcknowledgement, .fencedNotAssignedToNode] {
+      #expect(Reason(token: reason.rawValue).rawValue == reason.rawValue)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func objectTypesAreLabeledByName() throws {
+    #expect(ObjectTypeLabel(nil) == .none)
+    #expect(ObjectTypeLabel(.jobSpec) == .jobSpec)
+    #expect(ObjectTypeLabel(try ObjectType("something-new")) == .other)
+  }
+
   @Test(.timeLimit(.minutes(1))) func jobStatesAreTheQueuesStates() {
     let all = Set(JobState.allCases.map(\.rawValue))
     #expect(raw(JobStateLabel.self) == all)
@@ -99,14 +116,17 @@ struct MetricLabelTieTests {
     #expect(raw(PermissionLabel.self) == Set(Permission.catalogue.map(\.name)))
   }
 
-  @Test(.timeLimit(.minutes(1))) func objectTypesAreTheProtocolsTypes() {
-    let types: [ObjectType] = [
-      .roster, .rosterCheckpoint, .enrollmentPrekey, .enrollmentResponse, .enrollmentToken,
-      .enrollmentPending,
-      .jobSpec, .jobCancel, .jobClaim, .attemptStart, .heartbeat, .attemptResult, .schedulingTuning, .prekey,
-      .directoryRequest, .sessionHello, .sessionAccept, .sessionFinish,
-    ]
-    #expect(raw(ObjectTypeLabel.self).subtracting(["none"]) == Set(types.map(\.name)))
+  /// The types are statics of a struct, so they are read from the file that declares them.
+  @Test(.timeLimit(.minutes(1))) func objectTypesAreTheProtocolsTypes() throws {
+    let source = try String(
+      contentsOf: repositoryFile("Sources/CerebryteProtocol/SignedObject.swift"), encoding: .utf8)
+    let marker = "ObjectType(unchecked: \""
+    let declared = Set(
+      source.components(separatedBy: marker).dropFirst().compactMap {
+        $0.split(separator: "\"", maxSplits: 1).first.map(String.init)
+      })
+    #expect(declared.count > 10)
+    #expect(raw(ObjectTypeLabel.self).subtracting(["none", "other"]) == declared)
   }
 
   @Test(.timeLimit(.minutes(1))) func operationsAreTheSpecsOperations() throws {

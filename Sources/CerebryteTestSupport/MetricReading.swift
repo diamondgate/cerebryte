@@ -1,6 +1,11 @@
 import CerebryteMetrics
 
 extension MetricRegistry {
+  /// A coordinator's registry, for a test that has no use for the one it would be given.
+  public static func forTests() -> MetricRegistry {
+    MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0)
+  }
+
   /// The value of the series of `family` with exactly these labels, or nil when it holds none.
   public func value(_ family: MetricFamily, _ labels: [String: String] = [:]) -> Double? {
     series(family)[labels]

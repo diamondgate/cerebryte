@@ -94,7 +94,7 @@ final class SessionStore: Sendable {
 
   init(
     settings: SessionSettings, clock: any WallClock, roster: @escaping @Sendable () -> RosterHolder.Trust?,
-    replayStore: any ReplayStore, metrics: MetricRegistry? = nil, alerts: AlertSink? = nil, logger: Logger,
+    replayStore: any ReplayStore, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
     interleaving: Interleaving = Interleaving()
   ) {
     self.settings = settings
@@ -102,10 +102,8 @@ final class SessionStore: Sendable {
     self.roster = roster
     self.replayStore = replayStore
     self.logger = logger
-    let metrics =
-      metrics ?? MetricRegistry(role: .coordinator, nodeID: nil, startedAt: clock.now().timeIntervalSince1970)
     self.metrics = metrics
-    self.alerts = alerts ?? AlertSink(metrics: metrics, clock: clock, logger: logger)
+    self.alerts = alerts
     self.interleaving = interleaving
     alarms = Mutex(SessionAlarms(settings))
   }
@@ -579,7 +577,8 @@ final class SessionStore: Sendable {
     metrics.increment(MetricCatalogue.envelopeRejectsTotal, labels: [LabelValue(Reason(token: reason))])
   }
 
-  /// `sessions_active`: the sessions open now, pending ones not counted.
+  /// `sessions_active`: the sessions open now, pending ones not counted. The count is read and then set, so it can
+  /// lag a change made between the two; every sweep sets it again.
   private func publishActive() {
     metrics.set(MetricCatalogue.sessionsActive, to: Double(activeCount))
   }

@@ -37,7 +37,7 @@ private func sixthReleaseDatabase(in directory: String, fleet: Fleet) async thro
   let database = try StateDatabase.open(sixthRelease, in: directory, at: Fleet.start)
   let queue = JobQueue(
     database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-    sleeper: ManualSleepClock())
+    sleeper: ManualSleepClock(), metrics: .forTests())
   _ = try await queue.publishRoster(fleet.roster.encoded)
   _ = try await queue.publishPrekey(try fleet.publishedPrekey())
   _ = try await queue.publishEnrollmentPrekey(try EnrollmentScene(fleet: fleet).prekeyObject)
@@ -70,7 +70,7 @@ private let requestID = UUID(
 
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-      sleeper: ManualSleepClock())
+      sleeper: ManualSleepClock(), metrics: .forTests())
     #expect(try await queue.loadRoster().held?.head.rosterVersion == 1)
     #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
     #expect(try await queue.enrollmentAuthority() != nil)
@@ -130,7 +130,7 @@ private let requestID = UUID(
     let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-      sleeper: ManualSleepClock())
+      sleeper: ManualSleepClock(), metrics: .forTests())
     _ = try await queue.loadRoster()
     #expect(
       isPinned(
@@ -147,7 +147,7 @@ private let requestID = UUID(
   #expect(try objects(of: restored) == before)
   let queue = JobQueue(
     database: restored, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-    sleeper: ManualSleepClock())
+    sleeper: ManualSleepClock(), metrics: .forTests())
   #expect(try await queue.loadRoster().held?.head.rosterVersion == 1)
   #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
 }

@@ -69,13 +69,12 @@ public enum CoordinatorServer {
   ///   - clock: wall time for sessions' lifetimes; the queue's own clock is passed to the queue.
   ///   - sessionSettings: refused when one is outside its range; each one not at its default is logged as
   ///     `coordinator_setting_changed`.
-  ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well. With none, one on the queue's
-  ///     metrics.
+  ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
   public static func makeApplication(
-    queue: JobQueue, configuration: Configuration = Configuration(), clock: any WallClock = SystemWallClock(),
-    sessionSettings: SessionSettings = SessionSettings(), alerts: AlertSink? = nil,
+    queue: JobQueue, alerts: AlertSink, configuration: Configuration = Configuration(),
+    clock: any WallClock = SystemWallClock(), sessionSettings: SessionSettings = SessionSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     logger: Logger = Logger(label: "cerebryte-coordinator"), services: [any Service] = [],
     onServerRunning: @escaping @Sendable () async -> Void = {}

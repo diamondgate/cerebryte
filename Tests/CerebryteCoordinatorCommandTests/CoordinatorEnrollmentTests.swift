@@ -48,7 +48,7 @@ private struct CoordinatorEnrolling {
       CoordinatorDatabase.kind, in: directory, at: fleet.clock.unixSeconds)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-      sleeper: ManualSleepClock())
+      sleeper: ManualSleepClock(), metrics: .forTests())
     _ = try await queue.loadRoster()
     return queue
   }

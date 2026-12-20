@@ -291,7 +291,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
   let bounded = try fleet.successor(of: fleet.roster) { $0.scheduling = Fleet.schedulingBounds }
   let queue = JobQueue(
     database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-    sleeper: ManualSleepClock())
+    sleeper: ManualSleepClock(), metrics: .forTests())
   _ = try await queue.publishRoster(fleet.roster.encoded)
   _ = try await queue.publishRoster(bounded.encoded)
   _ = try await queue.publishPrekey(try fleet.publishedPrekey())
@@ -341,7 +341,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
 
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-      sleeper: ManualSleepClock())
+      sleeper: ManualSleepClock(), metrics: .forTests())
     #expect(try await queue.loadRoster().held?.head.rosterVersion == 2)
     #expect(try await queue.job(job.jobID, for: Fleet.laptop).state == .assigned)
     #expect(try await queue.schedulingState(for: Fleet.laptop).effective.offerTimeout == 90)
@@ -407,7 +407,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
   #expect(back.rows == before.rows)
   let queue = JobQueue(
     database: restored, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-    sleeper: ManualSleepClock())
+    sleeper: ManualSleepClock(), metrics: .forTests())
   #expect(try await queue.loadRoster().held?.head.rosterVersion == 2)
   #expect(try await queue.job(job.jobID, for: Fleet.laptop).state == .assigned)
 }

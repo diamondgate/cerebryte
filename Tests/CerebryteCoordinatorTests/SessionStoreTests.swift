@@ -19,9 +19,11 @@ private func store(
   interleaving: SessionStore.Interleaving = SessionStore.Interleaving()
 ) -> SessionStore {
   let roster = scene.roster
+  let logger = Logger(label: "test") { _ in log }
+  let instruments = sessionInstruments(logger)
   return SessionStore(
     settings: settings, clock: scene.clock, roster: { roster.current }, replayStore: replayStore,
-    logger: Logger(label: "test") { _ in log }, interleaving: interleaving)
+    metrics: instruments.metrics, alerts: instruments.alerts, logger: logger, interleaving: interleaving)
 }
 
 /// A whole handshake by `id` through `store`: the client's open session.
@@ -103,9 +105,11 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 @Test(.timeLimit(.minutes(1))) func withoutARosterNoSessionOpens() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
+  let logger = Logger(label: "test") { _ in log }
+  let instruments = sessionInstruments(logger)
   let sessions = SessionStore(
     settings: SessionSettings(), clock: scene.clock, roster: { nil }, replayStore: InMemoryReplayStore(),
-    logger: Logger(label: "test") { _ in log })
+    metrics: instruments.metrics, alerts: instruments.alerts, logger: logger)
   #expect(throws: SessionRefusal.rosterUnavailable) {
     try sessions.open(try scene.initiator().hello, as: scene.identity)
   }

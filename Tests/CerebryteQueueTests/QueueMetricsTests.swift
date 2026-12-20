@@ -156,6 +156,64 @@ private extension Harness {
     ])
 }
 
+// MARK: Counting never fails a request
+
+@Test(.timeLimit(.minutes(1))) func anExclusionTheStoreCannotSayIsNotCountedAndTheRequestStillSucceeds()
+  async throws
+{
+  var tuning = QueuePolicy.Tuning()
+  tuning.abandonedOffersBeforeExclusion = 1
+  let harness = try Harness(policy: try QueuePolicy(tuning))
+  let job = try await harness.submit()
+  _ = try await harness.offer()
+  try harness.database.withConnection {
+    try $0.run("ALTER TABLE job_refusals RENAME TO job_refusals_unreadable")
+  }
+  try await harness.sweep(after: 61)
+  #expect(try await harness.job(job.jobID).state == .queued)
+  #expect(harness.counted(MetricCatalogue.nodeOffersLapsedTotal) == [node(Fleet.mac): 1])
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal).isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func anExclusionIsCountedOnlyWhereTheLapseCrossesTheThreshold() async throws {
+  var tuning = QueuePolicy.Tuning()
+  tuning.abandonedOffersBeforeExclusion = 2
+  let harness = try Harness(policy: try QueuePolicy(tuning))
+  _ = try await harness.submit()
+  _ = try await harness.offer()
+  try await harness.sweep(after: 61)
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal).isEmpty)
+  try await harness.heartbeat()
+  _ = try await harness.claim()
+  try await harness.sweep(after: 61)
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
+  // The offer is lapsed by the other node too: its own count of one is below the threshold.
+  _ = try await harness.offer(to: Fleet.otherMac)
+  try await harness.sweep(after: 61)
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
+}
+
+@Test(.timeLimit(.minutes(1))) func aSweepWhoseMetricsCannotBeReadStillSweepsAndLeavesTheGaugesAsTheyWere()
+  async throws
+{
+  let harness = try Harness()
+  _ = try await harness.submit()
+  try await harness.queue.sweep()
+  #expect(harness.counted(MetricCatalogue.queueJobs)[["state": "queued"]] == 1)
+  _ = try await harness.submit(by: Fleet.agent)
+  try harness.database.withConnection {
+    try $0.run("ALTER TABLE enrollment_requests RENAME COLUMN response TO response_unreadable")
+  }
+  try await harness.sweep(after: 1)
+  #expect(harness.counted(MetricCatalogue.queueJobs)[["state": "queued"]] == 1)
+  #expect(harness.notices.all.count == 1)
+  guard case .metricsRefreshFailed(let reason)? = harness.notices.all.first else {
+    Issue.record("no notice of the failed refresh")
+    return
+  }
+  #expect(reason == "store_unavailable")
+}
+
 // MARK: Authorization
 
 @Test(.timeLimit(.minutes(1))) func everyGrantDecisionIsCountedWithItsPermissionAndResult() async throws {
@@ -275,4 +333,41 @@ private extension Harness {
   harness.clock.advance(by: 25)
   try await harness.queue.sweep()
   #expect(harness.counted(MetricCatalogue.authzRosterAgeSeconds) == [["verifier": "coordinator"]: 25])
+}
+
+/// The decision to let a node run a job it lists is made inside the heartbeat's transaction.
+@Test(.timeLimit(.minutes(1)))
+func aDecisionInATransactionThatRollsBackIsCountedOnlyOnceItCommits() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit()
+  let offer = try await harness.offer()
+  let low = Capacity(memoryBytes: 1 << 20, cpuMillis: 8000, gpus: 1, macosVMSlots: 2)
+  let running = [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)]
+  let allowed = [
+    "verifier": "coordinator", "permission": "node.jobs.run", "result": "allowed", "reason": "none",
+  ]
+  // The claim that made the offer was one decision of its own.
+  let before = harness.counted(MetricCatalogue.authzDecisionsTotal)[allowed]
+  try harness.database.withConnection {
+    try $0.run("CREATE TRIGGER refuse_ends BEFORE UPDATE ON attempts BEGIN SELECT RAISE(ABORT, 'no'); END")
+  }
+  await expectRejection(.storeUnavailable) { try await harness.heartbeat(capacity: low, running: running) }
+  #expect(harness.counted(MetricCatalogue.authzDecisionsTotal)[allowed] == before)
+  try harness.database.withConnection { try $0.run("DROP TRIGGER refuse_ends") }
+  try await harness.heartbeat(capacity: low, running: running)
+  #expect(harness.counted(MetricCatalogue.authzDecisionsTotal)[allowed] == (before ?? 0) + 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aDenialInATransactionIsCountedOnceEvenThoughTheRequestIsRefused()
+  async throws
+{
+  let harness = try Harness()
+  try await harness.heartbeat()
+  try harness.changeRoster { $0.bind(Fleet.mac, toRoleWith: []) }
+  await expectRejection(.permissionDenied(.permissionNotGranted)) { try await harness.heartbeat() }
+  let denied = [
+    "verifier": "coordinator", "permission": "node.heartbeat", "result": "denied",
+    "reason": "permission_not_granted",
+  ]
+  #expect(harness.counted(MetricCatalogue.authzDecisionsTotal)[denied] == 1)
 }

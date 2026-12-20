@@ -407,9 +407,11 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
   let scene = try await ServedScene()
   let elsewhere = try SessionScene()
   let roster = elsewhere.roster
+  let instruments = sessionInstruments(Logger(label: "test"))
   let otherStore = SessionStore(
     settings: SessionSettings(), clock: elsewhere.clock, roster: { roster.current },
-    replayStore: InMemoryReplayStore(), logger: Logger(label: "test"))
+    replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
+    logger: Logger(label: "test"))
   let handshake = try elsewhere.initiator()
   let (session, finish) = try handshake.accept(try otherStore.open(handshake.hello, as: elsewhere.identity))
   _ = try otherStore.receive(finish)
@@ -423,7 +425,8 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
   let sessions = SessionService(
     store: SessionStore(
       settings: SessionSettings(), clock: scene.fleet.clock, roster: { queue.heldRoster },
-      replayStore: queue.replayStore, logger: Logger(label: "test")),
+      replayStore: queue.replayStore, metrics: queue.metrics,
+      alerts: alertSink(Logger(label: "test"), metrics: queue.metrics), logger: Logger(label: "test")),
     responder: ResponderIdentity(queue: queue, loadKey: { _ in key }, clock: scene.fleet.clock),
     handlers: RecordedHandlers(),
     logger: Logger(label: "test"))

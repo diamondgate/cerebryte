@@ -229,7 +229,10 @@ public enum RosterSourceLabel: String, MetricLabelEnum {
 
 /// A signed object's type; `none` for a request that is not a signed object, such as a read.
 public enum ObjectTypeLabel: String, MetricLabelEnum {
+  /// A request that is not a signed object, such as a policy read.
   case none
+  /// A signed object type this list does not name.
+  case other
   case attemptResult = "attempt-result"
   case attemptStart = "attempt-start"
   case directoryRequest = "directory-request"

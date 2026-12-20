@@ -336,7 +336,8 @@ func aLostNodesRetryableJobIsRetriedAfterBackOff(safety: RetrySafety) async thro
     let database = try StateDatabase.open(
       CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
     let queue = JobQueue(
-      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: sleeper)
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: sleeper,
+      metrics: .forTests())
     _ = try await queue.submit(try fleet.jobSpec())
     _ = try await queue.heartbeat(try fleet.heartbeat())
     guard case .offer(let made) = try await queue.claim(try fleet.claim()) else { throw HarnessError.noOffer }
@@ -348,7 +349,8 @@ func aLostNodesRetryableJobIsRetriedAfterBackOff(safety: RetrySafety) async thro
   let database = try StateDatabase.open(
     CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
   let restarted = JobQueue(
-    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: sleeper)
+    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: sleeper,
+    metrics: .forTests())
   try await restarted.sweep()
   #expect(try await restarted.job(offer.jobID, for: Fleet.laptop).state == .running)
   fleet.clock.advance(by: 30)

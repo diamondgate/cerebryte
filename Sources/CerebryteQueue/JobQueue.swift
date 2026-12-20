@@ -42,6 +42,8 @@ public actor JobQueue {
   public nonisolated let metrics: MetricRegistry
   /// What the transaction in progress has changed, counted once it commits and dropped if it rolls back.
   var uncommitted: [Counted] = []
+  /// Whether a transaction is open, so that what is decided inside it waits to be counted.
+  var writing = false
   /// `enrollment_without_token` and each reason `enrollment_request_refused` is logged with, let through once per
   /// window.
   let enrollmentReports: Mutex<EventWindow>
@@ -70,17 +72,16 @@ public actor JobQueue {
   ///   - sleeper: times claim waits.
   ///   - policy: the defaults, which the roster's bounds and the tuning adjust.
   ///   - notices: what the queue did on its own that the operator's log shows, such as a prekey dropped.
-  ///   - metrics: where the queue counts; a registry of its own when none is given.
+  ///   - metrics: where the queue counts.
   ///   - enrollmentLogWindow: seconds between two `enrollment_without_token` alerts, and between two
   ///     `enrollment_request_refused` lines for one reason; what falls between is counted.
   ///   - nodeWithoutPrekeyAfter: seconds an alive node that may run jobs goes without a valid prekey before
   ///     `node_without_prekey` is raised.
   public init(
     database: Database, roster: RosterHolder, clock: any WallClock, sleeper: any Clock<Duration>,
-    policy: QueuePolicy = QueuePolicy(),
+    metrics: MetricRegistry, policy: QueuePolicy = QueuePolicy(),
     alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
     notices: @escaping @Sendable (QueueNotice) -> Void = { _ in },
-    metrics: MetricRegistry? = nil,
     enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
     nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
   ) {
@@ -91,8 +92,7 @@ public actor JobQueue {
     self.sleeper = sleeper
     self.alerts = alerts
     self.notices = notices
-    self.metrics =
-      metrics ?? MetricRegistry(role: .coordinator, nodeID: nil, startedAt: clock.now().timeIntervalSince1970)
+    self.metrics = metrics
     self.defaults = policy
     self.inForce = Mutex(policy)
     self.enrollmentReports = Mutex(EventWindow(seconds: enrollmentLogWindow))
@@ -1250,7 +1250,7 @@ public actor JobQueue {
     if requeued { wakeWaiters() }
     // After the queue's own work, which a failure here must never hold up.
     if let roster = gate.roster.current?.roster { sweepSealing(under: roster, at: now) }
-    try refreshMetrics(at: now)
+    refreshMetrics(at: now)
   }
 
   // MARK: Scheduling policy
@@ -1576,10 +1576,15 @@ public actor JobQueue {
   }
 
   /// Counts a grant decision, as `authz_decisions_total` with this verifier `coordinator`.
-  private nonisolated func decided(
+  /// Inside a transaction, an allowed decision is counted once it commits; a denial is the answer given, and is
+  /// counted whether or not the transaction is.
+  private func decided(
     _ permission: Permission, _ decision: AuthorizationDecision
   ) -> AuthorizationDecision {
-    if let labels = decision.labels(for: permission) {
+    guard let labels = decision.labels(for: permission) else { return decision }
+    if writing {
+      uncommitted.append(.decision(labels: labels, denied: decision != .allowed))
+    } else {
       metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
     }
     return decision
@@ -1673,7 +1678,7 @@ public actor JobQueue {
     attempt.endReason = reason
     attempt.resultObject = result
     try connection.updateAttempt(attempt)
-    try countEnd(of: attempt, as: state, reason: reason, in: connection)
+    countEnd(of: attempt, as: state, reason: reason, in: connection)
   }
 
   private func record(_ job: JobRow, in connection: Connection) throws -> JobRecord {
@@ -1699,12 +1704,14 @@ public actor JobQueue {
   /// Database work in one transaction. Queue refusals pass through and roll it back; any other failure is
   /// reported as `store_unavailable`.
   func write<T: Sendable>(_ body: (Connection) throws -> T) throws(QueueRejection) -> T {
+    writing = true
+    defer { writing = false }
     do throws(QueueRejection) {
       let result = try read { connection in try connection.transaction { try body(connection) } }
       countCommitted()
       return result
     } catch {
-      uncommitted.removeAll()
+      countDenials()
       throw error
     }
   }

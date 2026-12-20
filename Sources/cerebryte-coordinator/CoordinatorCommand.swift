@@ -141,7 +141,7 @@ struct Serve: AsyncParsableCommand {
     let alerts = AlertSink(metrics: metrics, clock: clock, logger: logger)
     let queue = try await CoordinatorServer.openQueue(
       stateDirectory: state.stateDir, clock: clock, sleeper: ContinuousClock(),
-      alerts: alerts.queueAlerts, logger: logger, metrics: metrics,
+      alerts: alerts.queueAlerts, metrics: metrics, logger: logger,
       enrollmentLogWindow: enrollmentAlertWindowSeconds, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds
     )
     await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)
@@ -151,8 +151,8 @@ struct Serve: AsyncParsableCommand {
       sleeper: ContinuousClock(), logger: logger)
     let stateDirectory = state.stateDir
     try await CoordinatorServer.makeApplication(
-      queue: queue, configuration: .init(host: host, port: port), clock: clock,
-      sessionSettings: sessionSettings, alerts: alerts,
+      queue: queue, alerts: alerts, configuration: .init(host: host, port: port), clock: clock,
+      sessionSettings: sessionSettings,
       responderKey: { _ in try NodeKey.load(in: stateDirectory) }, logger: logger, services: [enrollment]
     ).runService()
   }

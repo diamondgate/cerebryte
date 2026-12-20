@@ -41,7 +41,7 @@ extension Harness {
     var tuning = QueuePolicy.Tuning()
     change(&tuning)
     return JobQueue(
-      database: database, roster: roster, clock: clock, sleeper: ManualSleepClock(),
+      database: database, roster: roster, clock: clock, sleeper: ManualSleepClock(), metrics: .forTests(),
       policy: try QueuePolicy(tuning), alerts: alerts.record)
   }
 
@@ -397,7 +397,8 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   try harness.bound()
   let applied = try await harness.tune { $0.offerTimeoutSeconds = 90 }
   let restarted = JobQueue(
-    database: harness.database, roster: harness.roster, clock: harness.clock, sleeper: ManualSleepClock())
+    database: harness.database, roster: harness.roster, clock: harness.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests())
   #expect(try await restarted.schedulingState(for: Fleet.laptop) == applied)
   #expect(restarted.policy.offerTimeout == 90)
   // Nothing moved, so nothing more is logged.
@@ -572,6 +573,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   tuning.liveAttemptLimit = 3
   let restarted = JobQueue(
     database: harness.database, roster: harness.roster, clock: harness.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests(),
     policy: try QueuePolicy(tuning), alerts: harness.alerts.record)
   try await restarted.sweep()
   #expect(
@@ -599,6 +601,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   tuning.offerTimeout = 70
   let restarted = JobQueue(
     database: harness.database, roster: harness.roster, clock: harness.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests(),
     policy: try QueuePolicy(tuning), alerts: harness.alerts.record)
   try await restarted.sweep()
   #expect(restarted.policy.offerTimeout == 65)

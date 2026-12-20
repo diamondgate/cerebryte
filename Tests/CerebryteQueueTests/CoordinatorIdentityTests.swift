@@ -162,13 +162,15 @@ private let listed = Fleet.mac
   do {
     let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start)
     let queue = JobQueue(
-      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+      metrics: .forTests())
     pinned = try await queue.pinCoordinatorIdentity(
       nodeID: listed, publicKey: key.publicKey, requestID: requestID)
   }
   let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
   let queue = JobQueue(
-    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests())
   #expect(try await queue.coordinatorIdentity().map(CoordinatorPinning.pinned) == pinned)
 }
 

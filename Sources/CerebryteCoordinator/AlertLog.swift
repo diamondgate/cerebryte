@@ -47,13 +47,15 @@ extension CoordinatorServer {
           metadata: [
             "node_id": "\(node)", "prekey_id": "\(prekeyID.lowercased)", "reason": "\(reason.rawValue)",
           ])
+      case .metricsRefreshFailed(let reason):
+        logger.warning("metrics_refresh_failed", metadata: ["reason": "\(reason)"])
       }
     }
   }
 }
 
 extension QueueAlert {
-  fileprivate var token: AlertLabel {
+  var token: AlertLabel {
     switch self {
     case .startedWithoutAcknowledgement: .startedWithoutAcknowledgement
     case .schedulingSettingChanged: .schedulingSettingChanged

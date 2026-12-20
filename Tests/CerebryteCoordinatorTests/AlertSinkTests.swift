@@ -11,21 +11,35 @@ import Testing
 // Every alert of the coordinator goes through one sink (docs/operations.md, "Observability"): a warning whose message
 // is the token, with `alert` `true`, counted once per raise.
 
-/// One alert of each kind the queue raises.
-private let everyQueueAlert: [QueueAlert] = [
-  .startedWithoutAcknowledgement(node: Fleet.mac, jobID: "ab", attempt: 1),
-  .schedulingSettingChanged(
-    reason: .boundsClamped, setting: "queued_limit", from: "20", to: "40", rosterVersion: 3),
-  .livenessThresholdsAtEngineDefaults(rosterVersion: 4),
-  .rosterCheckpointRefused(reason: "malformed", source: .publish),
-  .rosterRefused(reason: "malformed", source: .publish, claimedVersion: nil),
-  .rosterForkDetected(version: 2, held: "aa", published: "bb"),
-  .rosterStale(ageSeconds: nil, boundSeconds: 300),
-  .nodeWithoutPrekey(node: Fleet.mac, missingSeconds: 60),
-  .jobWithoutRecipient(jobID: "cd"),
-  .sealingCheckFailed(check: .dropPrekeys, reason: "store_unavailable"),
-  .enrollmentWithoutToken(tokenID: "ef", suppressed: 0),
-]
+/// An alert of the queue under each token, or nil for a token the queue does not raise. The switch has no default, so
+/// a token added to `AlertLabel` is answered here, and a `QueueAlert` that gains a case needs a token to be logged
+/// under (see `QueueAlert.token`), which then needs an answer here.
+private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
+  switch token {
+  case .startedWithoutAcknowledgement:
+    .startedWithoutAcknowledgement(node: Fleet.mac, jobID: "ab", attempt: 1)
+  case .schedulingSettingChanged:
+    .schedulingSettingChanged(
+      reason: .boundsClamped, setting: "queued_limit", from: "20", to: "40", rosterVersion: 3)
+  case .livenessThresholdsAtEngineDefaults: .livenessThresholdsAtEngineDefaults(rosterVersion: 4)
+  case .rosterCheckpointRefused: .rosterCheckpointRefused(reason: "malformed", source: .publish)
+  case .rosterRefused: .rosterRefused(reason: "malformed", source: .publish, claimedVersion: nil)
+  case .rosterForkDetected: .rosterForkDetected(version: 2, held: "aa", published: "bb")
+  case .rosterStale: .rosterStale(ageSeconds: nil, boundSeconds: 300)
+  case .nodeWithoutPrekey: .nodeWithoutPrekey(node: Fleet.mac, missingSeconds: 60)
+  case .jobWithoutRecipient: .jobWithoutRecipient(jobID: "cd")
+  case .sealingCheckFailed: .sealingCheckFailed(check: .dropPrekeys, reason: "store_unavailable")
+  case .enrollmentWithoutToken: .enrollmentWithoutToken(tokenID: "ef", suppressed: 0)
+  case .coordinatorUnreachable, .attemptsFencedRepeatedly, .clockSkewSuspected, .identityKeyMismatch,
+    .cancelRefused, .resultDeliveryUnconfirmed, .prekeyUnpublished, .prekeyChurn, .payloadUnsealFailed,
+    .sessionFrameRejected, .sessionHandshakeRefusals, .sessionCapacityReached, .sessionSuiteBelowFloor,
+    .enrollmentResponseRefused:
+    nil
+  }
+}
+
+/// One alert of each kind the queue raises, in the order of the tokens.
+private let everyQueueAlert: [QueueAlert] = AlertLabel.allCases.compactMap(queueAlert)
 
 private func sink(_ log: CapturedLog, _ metrics: MetricRegistry, at time: TimeInterval = 1_000) -> AlertSink {
   AlertSink(
@@ -40,19 +54,19 @@ private struct FixedWallClock: WallClock {
 
 private func registry() -> MetricRegistry { MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0) }
 
+@Test(.timeLimit(.minutes(1))) func eachQueueAlertIsLoggedUnderTheTokenItWasListedBy() {
+  for token in AlertLabel.allCases {
+    if let alert = queueAlert(token) { #expect(alert.token == token) }
+  }
+  #expect(everyQueueAlert.count == 11)
+}
+
 @Test(.timeLimit(.minutes(1))) func eachQueueAlertIsLoggedUnderItsTokenWithAlertTrue() {
   let log = CapturedLog()
   let alerts = sink(log, registry())
   for alert in everyQueueAlert { alerts.queueAlerts(alert) }
   #expect(log.all.map(\.0) == Array(repeating: Logger.Level.warning, count: everyQueueAlert.count))
-  #expect(
-    log.all.map(\.1) == [
-      "started_without_acknowledgement", "scheduling_setting_changed",
-      "liveness_thresholds_at_engine_defaults",
-      "roster_checkpoint_refused", "roster_refused", "roster_fork_detected", "roster_stale",
-      "node_without_prekey",
-      "job_without_recipient", "sealing_check_failed", "enrollment_without_token",
-    ])
+  #expect(log.all.map(\.1) == AlertLabel.allCases.filter { queueAlert($0) != nil }.map(\.rawValue))
   #expect(log.all.allSatisfy { $0.2["alert"] == "true" })
 }
 
@@ -93,9 +107,11 @@ private func registry() -> MetricRegistry { MetricRegistry(role: .coordinator, n
 @Test(.timeLimit(.minutes(1))) func theThreeSettingAlertsKeepTheirDetails() {
   let log = CapturedLog()
   let alerts = sink(log, registry())
-  alerts.queueAlerts(everyQueueAlert[0])
-  alerts.queueAlerts(everyQueueAlert[1])
-  alerts.queueAlerts(everyQueueAlert[2])
+  for token in [
+    AlertLabel.startedWithoutAcknowledgement, .schedulingSettingChanged, .livenessThresholdsAtEngineDefaults,
+  ] {
+    if let alert = queueAlert(token) { alerts.queueAlerts(alert) }
+  }
   #expect(
     log.all.map(\.2) == [
       ["node_id": "\(Fleet.mac)", "job_id": "ab", "attempt": "1", "alert": "true"],

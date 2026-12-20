@@ -29,8 +29,14 @@ extension TransitionReasonLabel {
 }
 
 extension ObjectTypeLabel {
-  /// `none` for a request that is not a signed object.
-  init(_ type: ObjectType?) { self = type.flatMap { ObjectTypeLabel(rawValue: $0.name) } ?? .none }
+  /// `none` for a request that is not a signed object, `other` for a type the label does not name.
+  init(_ type: ObjectType?) {
+    guard let type else {
+      self = .none
+      return
+    }
+    self = ObjectTypeLabel(rawValue: type.name) ?? .other
+  }
 }
 
 extension RosterSourceLabel {
@@ -89,6 +95,8 @@ enum Counted {
   case exclusion(node: String)
   /// A node's act the coordinator logs on the node, such as running an attempt it was never told to start.
   case violation(node: String, reason: TransitionReason)
+  /// A grant decision made inside the transaction.
+  case decision(labels: [LabelValue], denied: Bool)
 }
 
 extension JobQueue {
@@ -105,6 +113,7 @@ extension JobQueue {
       case .lapsedOffer(let node): increment(MetricCatalogue.nodeOffersLapsedTotal, node: node)
       case .overCapacity(let node): increment(MetricCatalogue.nodeOverCapacityTotal, node: node)
       case .exclusion(let node): increment(MetricCatalogue.nodeExclusionsTotal, node: node)
+      case .decision(let labels, _): metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
       case .violation(let node, let reason):
         increment(
           MetricCatalogue.nodeProtocolViolationsTotal, node: node,
@@ -113,31 +122,43 @@ extension JobQueue {
     }
   }
 
+  /// Counts the denials among what a transaction that did not commit decided, and forgets the rest.
+  func countDenials() {
+    for case .decision(let labels, true) in uncommitted {
+      metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
+    }
+    uncommitted.removeAll()
+  }
+
   /// Counts the node events an attempt's end is: an offer lapsed or refused for capacity, and the exclusion that
-  /// follows when it was the one that excluded the node from the job.
+  /// follows when it was the one that excluded the node from the job. Counting never fails the request: when the
+  /// store cannot say, the exclusion is not counted.
   func countEnd(
     of attempt: AttemptRow, as state: AttemptState, reason: TransitionReason, in connection: Connection
-  ) throws {
+  ) {
     switch reason {
     case .offerTimedOut, .nodeSuspect: uncommitted.append(.lapsedOffer(node: attempt.nodeID))
     case .overCapacity: uncommitted.append(.overCapacity(node: attempt.nodeID))
     default: break
     }
-    guard state == .abandoned, reason != .startNotPermitted else { return }
-    let basis = try connection.exclusionBasis(job: attempt.jobID, node: attempt.nodeID)
-    if !basis.refused, basis.abandoned == policy.abandonedOffersBeforeExclusion {
-      uncommitted.append(.exclusion(node: attempt.nodeID))
-    }
+    guard state == .abandoned, reason != .startNotPermitted,
+      let basis = try? connection.exclusionBasis(job: attempt.jobID, node: attempt.nodeID),
+      !basis.refused, basis.abandoned >= policy.abandonedOffersBeforeExclusion,
+      basis.abandoned - 1 < policy.abandonedOffersBeforeExclusion
+    else { return }
+    uncommitted.append(.exclusion(node: attempt.nodeID))
   }
 
-  /// Records that `node` refused the job, which excludes it from it, counting the exclusion unless the node was
-  /// excluded already.
+  /// Records that `node` refused the job, which excludes it from it, counting the exclusion when this refusal is
+  /// the one that excludes it: not a repeat, and not after its abandoned offers had. Counting never fails the
+  /// request: when the store cannot say, the exclusion is not counted.
   func refuse(_ job: Data, by node: String, at now: Int64, in connection: Connection) throws {
-    let before = try connection.exclusionBasis(job: job, node: node)
     try connection.recordRefusal(job: job, node: node, at: now)
-    if !before.refused, before.abandoned < policy.abandonedOffersBeforeExclusion {
-      uncommitted.append(.exclusion(node: node))
-    }
+    guard connection.changes > 0,
+      let abandoned = try? connection.abandonedOffers(job: job, node: node),
+      abandoned < policy.abandonedOffersBeforeExclusion
+    else { return }
+    uncommitted.append(.exclusion(node: node))
   }
 
   private nonisolated func increment(
@@ -151,11 +172,19 @@ extension JobQueue {
 
   /// Reads what the database says into the gauges, and drops the series of nodes the roster no longer lists. Run
   /// with every sweep.
-  func refreshMetrics(at now: Int64) throws(QueueRejection) {
-    let reading = try read { connection in
-      Reading(
-        jobs: try connection.openJobCounts(), oldestQueued: try connection.oldestQueuedJobs(),
-        nodes: try connection.nodes(), pendingEnrollment: try connection.pendingEnrollmentCount(at: now))
+  /// A sweep never fails for it: when the database cannot be read the gauges keep their last values, and the
+  /// failure is noticed.
+  func refreshMetrics(at now: Int64) {
+    let reading: Reading
+    do {
+      reading = try read { connection in
+        Reading(
+          jobs: try connection.openJobCounts(), oldestQueued: try connection.oldestQueuedJobs(),
+          nodes: try connection.nodes(), pendingEnrollment: try connection.pendingEnrollmentCount(at: now))
+      }
+    } catch {
+      notices(.metricsRefreshFailed(reason: error.reason))
+      return
     }
     for state in OpenJobState.allCases {
       metrics.set(
@@ -254,5 +283,15 @@ extension Connection {
           WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned' AND end_reason IS NOT 'start_not_permitted')
       """, [.blob(job), .text(node)]
     ) { (try $0.integer(0) != 0, try $0.integer(1)) } ?? (false, 0)
+  }
+
+  /// How many of `node`'s offers of the job lapsed.
+  func abandonedOffers(job: Data, node: String) throws -> Int64 {
+    try row(
+      """
+      SELECT count(*) FROM attempts
+      WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned' AND end_reason IS NOT 'start_not_permitted'
+      """, [.blob(job), .text(node)]
+    ) { try $0.integer(0) } ?? 0
   }
 }

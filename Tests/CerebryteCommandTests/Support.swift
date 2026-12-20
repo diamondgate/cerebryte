@@ -133,7 +133,7 @@ final class CommandScene: @unchecked Sendable {
     coordinatorDatabase = try inMemoryCoordinatorDatabase()
     queue = JobQueue(
       database: coordinatorDatabase, roster: RosterHolder(fleet: fleet.fleetTrust),
-      clock: coordinatorClock, sleeper: ManualSleepClock())
+      clock: coordinatorClock, sleeper: ManualSleepClock(), metrics: .forTests())
     current = Mutex(reading)
     for roster in [fleet.roster, enrolled, reading] { _ = try await queue.publishRoster(roster.encoded) }
     _ = try await queue.publishCheckpoint(try fleet.checkpoint(of: reading))
@@ -191,8 +191,8 @@ final class CommandScene: @unchecked Sendable {
   func application() throws -> some ApplicationProtocol {
     let key = coordinatorKey
     return try CoordinatorServer.makeApplication(
-      queue: queue, configuration: .init(port: 0), clock: coordinatorClock, responderKey: { _ in key },
-      logger: log.logger)
+      queue: queue, alerts: AlertSink(metrics: queue.metrics, clock: coordinatorClock, logger: log.logger),
+      configuration: .init(port: 0), clock: coordinatorClock, responderKey: { _ in key }, logger: log.logger)
   }
 
   /// Publishes the successor of the roster held, with `change` applied, and a checkpoint for it.

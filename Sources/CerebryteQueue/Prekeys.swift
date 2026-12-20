@@ -55,6 +55,8 @@ public enum PrekeyDropReason: String, Equatable, Sendable {
 /// Something the queue did on its own that the operator's log should show, but that is no alert.
 public enum QueueNotice: Equatable, Sendable {
   case prekeyDropped(node: String, prekeyID: UUID, reason: PrekeyDropReason)
+  /// The sweep could not read the database to refresh the metrics' gauges, which keep their last values.
+  case metricsRefreshFailed(reason: String)
 }
 
 /// One of the queue's sealing checks, which run after the work they follow and never hold it up.

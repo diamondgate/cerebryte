@@ -33,7 +33,7 @@ extension CoordinatorServer {
   public static func openQueue(
     stateDirectory: String, clock: any WallClock, sleeper: any Clock<Duration>,
     alerts: @escaping @Sendable (QueueAlert) -> Void,
-    logger: Logger = Logger(label: "cerebryte-coordinator"), metrics: MetricRegistry? = nil,
+    metrics: MetricRegistry, logger: Logger = Logger(label: "cerebryte-coordinator"),
     enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
     nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
   ) async throws(CoordinatorStartupError) -> JobQueue {
@@ -51,8 +51,9 @@ extension CoordinatorServer {
       throw .storage(error)
     }
     let queue = JobQueue(
-      database: database, roster: RosterHolder(fleet: trust), clock: clock, sleeper: sleeper, alerts: alerts,
-      notices: noticeLogger(logger), metrics: metrics, enrollmentLogWindow: enrollmentLogWindow,
+      database: database, roster: RosterHolder(fleet: trust), clock: clock, sleeper: sleeper,
+      metrics: metrics,
+      alerts: alerts, notices: noticeLogger(logger), enrollmentLogWindow: enrollmentLogWindow,
       nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter)
     warnOfChangedSettings(
       [

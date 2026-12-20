@@ -31,7 +31,8 @@ private func open(
 ) async throws(CoordinatorStartupError) -> JobQueue {
   try await CoordinatorServer.openQueue(
     stateDirectory: directory.path, clock: fleet.clock, sleeper: ManualSleepClock(), alerts: { _ in },
-    logger: logger, enrollmentLogWindow: enrollmentLogWindow, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter)
+    metrics: .forTests(), logger: logger, enrollmentLogWindow: enrollmentLogWindow,
+    nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter)
 }
 
 /// The settings logged as changed at start.
