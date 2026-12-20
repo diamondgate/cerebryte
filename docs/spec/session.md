@@ -68,6 +68,8 @@ The initiator checks the accept under its own roster, in this order:
 | `public_key` is an X-Wing public key HPKE will encapsulate to | `invalid_public_key` |
 | HPKE takes `encapsulation` to set up the responder-to-initiator context with Ki | `invalid_encapsulation` |
 
+The permission catalogue does not list `node.route` yet, so the library checks the grant by its name; once the catalogue lists it, the check goes through grant evaluation.
+
 An accept is not recorded because it is bound to one hello by its hash and opens a context only with Ki, which exists for that hello alone. The initiator takes one accept, the first that passes; any accept after it is `pending_ended`. The accept's `issued_at` minus the initiator's clock is the **clock offset**, which the initiator can show its user.
 
 The initiator then opens its sending context to Kr, signs the finish and seals it in the `finish` frame. The session is open on the initiator's side.
@@ -203,6 +205,33 @@ A session ends for one of these reasons, and stays ended: every later frame, sea
 
 Session state lives in memory only. A responder that restarts has ended all its sessions, and there is no resumption.
 
+### Roster changes
+
+The parties also end a session when the roster moves under it. The library carries no roster past the handshake, so the responder and the client do this; neither is built yet.
+
+- On each frame, the responder compares the initiator's roster entry and the epoch with those it checked the hello under, and closes the session on any change: `roster_entry_changed` or `epoch_changed`. Each read inside the session still evaluates the initiator's grants against the current roster.
+- Each time the responder adopts a roster, it sweeps its open sessions in the same way, so a count of open sessions never includes one whose peer was suspended or revoked.
+- The client compares the responder's roster entry and the epoch in the same way.
+- At the limit of sessions per identity, the responder ends that identity's longest-idle session to make room, so a client that ended without a `close` does not lock its owner out.
+
+How quickly a revocation ends a session is therefore how quickly the roster reaches the parties.
+
+## Use
+
+What travels in a session:
+
+- **Reads** must travel inside a session.
+- **Signed operations** may travel inside a session or outside it, while the coordinator listens on loopback only. Each is signed by itself either way.
+- **The handshake, enrollment and the health check** never travel in a session: they come before one, or need none.
+- **The command-line client** sends everything through its session.
+- **Workers** reach the coordinator as they do today, outside sessions.
+
+Once the coordinator listens beyond loopback, everything except the handshake, enrollment and the health check must travel inside a session.
+
+### The initiator's roster
+
+The initiator checks the accept under its own roster, so that roster must be current. The client holds it to the compiled bound that workers apply to work without secrets, measured the same way, by the age of its newest roster checkpoint ([permissions.md](../permissions.md#roster-staleness)): it refreshes its roster through the signed directory, and opens no session once it is past that bound.
+
 ## Test vectors
 
 [`spec/vectors/session.json`](../../spec/vectors/session.json) holds:
@@ -236,9 +265,3 @@ The properties a formal model of the handshake and frames must show:
 5. **One use.** A hello opens at most one session at the responder, and a finish opens at most the pending session of its own hello.
 6. **Order.** Each side opens exactly the other's frames, each once, in the order sealed. Any frame dropped, repeated, reordered, reflected, altered or from another session ends the session before it is opened.
 7. **Ending.** Only a party to the session can end it with a close; once ended, a session opens and seals nothing more.
-
-## Open questions
-
-- Which operations must travel inside a session.
-- How a session ends when either party's roster entry or the epoch changes.
-- How current the initiator's roster must be before it opens a session.
