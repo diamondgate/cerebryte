@@ -115,21 +115,12 @@ public final class SessionInitiator: Sendable {
     return (session, frame)
   }
 
-  /// Whether `id` is an active `node` with a live binding to a role granting `node.route` with no condition.
+  /// Whether `id` holds `node.route` now: an active, unexpired identity with a live binding to it. A session
+  /// carries no evidence beyond its signer. A verified roster grants `node.route` only to nodes and only with no
+  /// condition, so this is an active node's unconditioned grant.
   private func isRouting(_ id: String) -> Bool {
-    let document = verifier.roster.document
-    let now = wholeSeconds(verifier.clock.now())
-    guard let identity = document.identities.first(where: { $0.id == id }), identity.kind == .node,
-      identity.status == .active, identity.expires.map({ now <= $0 }) ?? true
-    else { return false }
-    return identity.bindings.contains { binding in
-      guard binding.expires.map({ now <= $0 }) ?? true,
-        let role = document.roles.first(where: { $0.name == binding.role })
-      else { return false }
-      return role.grants.contains {
-        $0.permission == SessionHandshake.routePermission && $0.condition == .none
-      }
-    }
+    GrantEvaluator(roster: verifier.roster).holds(
+      .nodeRoute, by: id, evidence: .none, at: wholeSeconds(verifier.clock.now())) == .allowed
   }
 }
 

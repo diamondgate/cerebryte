@@ -247,11 +247,28 @@ private final class KeysMade {
   #expect(throws: SessionRejection.responderNotRouting) { try initiator.accept(pending.accept) }
 }
 
-@Test(.timeLimit(.minutes(1))) func anAcceptFromARoutingIdentityThatIsNoNodeIsRefused() throws {
+/// The session relies on the roster for the rest of what routing needs: no verified roster grants `node.route` to
+/// an identity that is no node, or with a condition, which a session could never meet.
+@Test(.timeLimit(.minutes(1))) func noRosterGrantsRouteToANonNodeOrUnderACondition() throws {
   let fleet = try SessionFleet()
-  let initiator = try fleet.initiator(to: SessionFleet.routingAgent)
-  let pending = try fleet.responder(as: SessionFleet.routingAgent).accept(initiator.hello)
-  #expect(throws: SessionRejection.responderNotRouting) { try initiator.accept(pending.accept) }
+  #expect(throws: RosterRejection.nodeOnlyPermissionBoundToNonNode) {
+    try fleet.fleet.successor(of: fleet.roster) { document in
+      for index in document.identities.indices where document.identities[index].id == Fleet.agent {
+        document.identities[index].bindings.append(RoleBinding(role: "router", scope: nil, expires: nil))
+      }
+    }
+  }
+  for condition in [GrantCondition.device, .vault, .console] {
+    #expect(throws: RosterRejection.conditionNotAllowed) {
+      try fleet.fleet.successor(of: fleet.roster) { document in
+        for index in document.roles.indices where document.roles[index].name == "router" {
+          document.roles[index].grants = [
+            Grant(permission: "node.route", scope: GrantScope(), condition: condition)
+          ]
+        }
+      }
+    }
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func anAcceptFromARouterWhoseBindingExpiredIsRefused() throws {
@@ -286,27 +303,6 @@ private final class KeysMade {
     .sessionAccept, body, by: SessionFleet.responder, audience: SessionFleet.initiator,
     presenceKey: SessionFleet.responderPresenceKey)
   #expect(throws: SessionRejection.signersNotAuthorized) { try initiator.accept(accept) }
-}
-
-/// A route grant with a condition is not one a responder can satisfy by routing, so it does not count.
-@Test(.timeLimit(.minutes(1)), arguments: [GrantCondition.device, .vault, .console])
-func anAcceptFromARouterWhoseGrantHasAConditionIsRefused(condition: GrantCondition) throws {
-  let fleet = try SessionFleet()
-  let roster = try fleet.fleet.successor(of: fleet.roster) { document in
-    for index in document.roles.indices where document.roles[index].name == "router" {
-      document.roles[index].grants = [
-        Grant(permission: "node.route", scope: GrantScope(), condition: condition)
-      ]
-    }
-  }
-  let initiator = try SessionInitiator(
-    identity: fleet.identity(SessionFleet.initiator), responder: SessionFleet.responder, roster: roster,
-    highestEpochSeen: 1, clock: fleet.clock)
-  let responder = SessionResponder(
-    identity: fleet.identity(SessionFleet.responder), roster: roster, highestEpochSeen: 1, clock: fleet.clock,
-    replayStore: InMemoryReplayStore())
-  let pending = try responder.accept(initiator.hello)
-  #expect(throws: SessionRejection.responderNotRouting) { try initiator.accept(pending.accept) }
 }
 
 @Test(.timeLimit(.minutes(1))) func anExpiredAcceptIsRefused() throws {

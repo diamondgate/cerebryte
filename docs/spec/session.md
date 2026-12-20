@@ -62,13 +62,11 @@ The initiator checks the accept under its own roster, in this order:
 | It carries no presence signature | `signers_not_authorized` |
 | It is signed by the responder the hello named | `responder_mismatch` |
 | Its suite is the hello's | `suite_mismatch` |
-| The responder is an active, unexpired `node` identity with a live binding to a role that grants `node.route` with no condition | `responder_not_routing` |
+| The responder holds `node.route` ([grants.md](grants.md)): an active, unexpired identity with a live binding to a role that grants it. A verified roster grants `node.route` only to `node` identities and only with no condition | `responder_not_routing` |
 | The body is strict I-JSON with exactly its three members | the body reasons |
 | `hello_hash` is the hello's content hash | `transcript_mismatch` |
 | `public_key` is an X-Wing public key HPKE will encapsulate to | `invalid_public_key` |
 | HPKE takes `encapsulation` to set up the responder-to-initiator context with Ki | `invalid_encapsulation` |
-
-The permission catalogue does not list `node.route` yet, so the library checks the grant by its name; once the catalogue lists it, the check goes through grant evaluation.
 
 An accept is not recorded because it is bound to one hello by its hash and opens a context only with Ki, which exists for that hello alone. The initiator takes one accept, the first that passes; any accept after it is `pending_ended`. The accept's `issued_at` minus the initiator's clock is the **clock offset**, which the initiator can show its user.
 

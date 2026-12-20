@@ -10,9 +10,6 @@ public enum SessionHandshake {
   /// The longest each handshake message may live, and the lifetime each is signed with: like every request
   /// answered at once.
   public static let lifetime: Int64 = 120
-  /// The permission a responder must hold, a node-only permission that satisfies no operation. It is checked by
-  /// name.
-  static let routePermission = "node.route"
 
   static let maximumLifetimes: [ObjectType: Int64] = [
     .sessionHello: lifetime, .sessionAccept: lifetime, .sessionFinish: lifetime,

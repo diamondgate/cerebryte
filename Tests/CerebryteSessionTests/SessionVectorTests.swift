@@ -933,7 +933,6 @@ struct SessionVectorGenerator {
     }
     let otherHello = try hello(to: SessionFleet.responder)
     let toWorker = try hello(to: SessionFleet.worker)
-    let toAgent = try hello(to: SessionFleet.routingAgent)
     return [
       SessionVectorCase(
         "accept", "The handshake's accept.", .accept, [SessionVectorStep(accept, "accepted")]),
@@ -948,13 +947,6 @@ struct SessionVectorGenerator {
         "accept-by-a-node-without-route", "The hello names mac-1, a node without node.route, which accepts.",
         hello: add("hello-to-mac-1", toWorker.helloObject.encoded),
         add("accept-by-mac-1", try fleet.responder(as: SessionFleet.worker).accept(toWorker.hello).accept),
-        "responder_not_routing"),
-      refused(
-        "accept-by-an-agent-with-route", "The hello names agent-1, which holds node.route but is no node.",
-        hello: add("hello-to-agent-1", toAgent.helloObject.encoded),
-        add(
-          "accept-by-agent-1", try fleet.responder(as: SessionFleet.routingAgent).accept(toAgent.hello).accept
-        ),
         "responder_not_routing"),
       refused(
         "accept-expired", "Issued 241 s before now.", try signed("accept-expired", issuedAt: now - 241),

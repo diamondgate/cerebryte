@@ -6,15 +6,13 @@ import Foundation
 @testable import CerebryteSession
 
 /// The test fleet at roster version 2, which adds a `router` role granting `node.route` and binds it to
-/// ``responder``, a node, and to ``routingAgent``, which is no node. ``initiator`` is the operator's laptop. The
+/// ``responder``, a node. ``initiator`` is the operator's laptop. The
 /// responder also has a presence key, ``responderPresenceKey``, so that a presence signature by it verifies.
 struct SessionFleet {
   static let initiator = Fleet.laptop
   static let responder = Fleet.otherMac
   /// A node without `node.route`.
   static let worker = Fleet.mac
-  /// Holds `node.route` but is an agent.
-  static let routingAgent = Fleet.agent
 
   let fleet: Fleet
   let roster: VerifiedRoster
@@ -33,11 +31,8 @@ struct SessionFleet {
         RosterRole(
           name: "router", builtin: false,
           grants: [Grant(permission: "node.route", scope: GrantScope(), condition: .none)]))
-      for index in document.identities.indices
-      where [responder, routingAgent].contains(document.identities[index].id) {
-        document.identities[index].bindings.append(RoleBinding(role: "router", scope: nil, expires: nil))
-      }
       for index in document.identities.indices where document.identities[index].id == responder {
+        document.identities[index].bindings.append(RoleBinding(role: "router", scope: nil, expires: nil))
         document.identities[index].presenceKey = RosterPublicKey(
           publicKey: presence.publicKey.rawRepresentation,
           protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware))
