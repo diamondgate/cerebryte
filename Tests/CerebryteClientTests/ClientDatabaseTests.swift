@@ -191,11 +191,19 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
   #expect(stored == [scene.fleet.roster.encoded, scene.roster.encoded])
 }
 
+/// Every append-only table refuses a replace on every key, read from the schema and tried on a row seeded in each.
 @Test(.timeLimit(.minutes(1))) func everyAppendOnlyClientTableRefusesAReplace() throws {
   let database = try inMemoryClientDatabase()
   try database.withConnection { connection throws in
+    try ClientIdentity.pin(
+      "laptop-2", publicKey: try SoftwareCompositeSigningKey().publicKey, in: connection, at: 0)
+    try connection.execute(
+      """
+      INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
+      VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0)
+      """)
     #expect(try appendOnlyTables(in: connection) == ["identity", "rosters"])
-    #expect(try keysOpenToReplace(in: connection) == [])
+    #expect(try checkReplaceGuards(in: connection) == .passed)
   }
 }
 

@@ -117,11 +117,20 @@ import Testing
   #expect(try database.withConnection { try $0.events() }.map(\.reason) == ["first"])
 }
 
+/// Every append-only table refuses a replace on every key, read from the schema and tried on a row seeded in each.
 @Test(.timeLimit(.minutes(1))) func everyAppendOnlyWorkerTableRefusesAReplace() throws {
   let database = try inMemoryWorkerDatabase()
   try database.withConnection { connection throws in
+    try NodeIdentity.pin(
+      Fleet.mac, publicKey: try SoftwareCompositeSigningKey().publicKey, in: connection, at: 0)
+    try connection.appendEvent(at: Fleet.start, .admitted, reason: "seeded")
+    try connection.execute(
+      """
+      INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
+      VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0)
+      """)
     #expect(try appendOnlyTables(in: connection) == ["node", "rosters", "worker_events"])
-    #expect(try keysOpenToReplace(in: connection) == [])
+    #expect(try checkReplaceGuards(in: connection) == .passed)
   }
 }
 

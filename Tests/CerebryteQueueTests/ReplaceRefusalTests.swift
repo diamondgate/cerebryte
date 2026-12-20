@@ -20,15 +20,24 @@ let addedByReplaceRefusal = [
   "trigger scheduling_tunings_no_replace", "queue 7", "roster 2",
 ]
 
-@Test(.timeLimit(.minutes(1))) func everyAppendOnlyCoordinatorTableRefusesAReplace() throws {
-  let database = try inMemoryCoordinatorDatabase()
-  try database.withConnection { connection throws in
+/// Every append-only table refuses a replace on every key, read from the schema and tried on a row of each: the
+/// queue's logs as the queue writes them, and a pinned identity and a stored roster seeded as rows.
+@Test(.timeLimit(.minutes(1))) func everyAppendOnlyCoordinatorTableRefusesAReplace() async throws {
+  let harness = try await filledHarness()
+  try harness.database.withConnection { connection throws in
+    try connection.execute(
+      """
+      INSERT INTO coordinator_identity (slot, node_id, public_key, request_id, pinned_at)
+      VALUES (1, 'coordinator-1', x'00', zeroblob(16), 0);
+      INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
+      VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0)
+      """)
     #expect(
       try appendOnlyTables(in: connection) == [
         "coordinator_identity", "development_key_acceptances", "job_events", "node_events", "rosters",
         "scheduling_policy_events", "scheduling_tunings",
       ])
-    #expect(try keysOpenToReplace(in: connection) == [])
+    #expect(try checkReplaceGuards(in: connection) == .passed)
   }
 }
 

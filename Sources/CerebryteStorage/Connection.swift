@@ -90,6 +90,12 @@ public final class Connection {
     try execute(text: "PRAGMA \(name) = \(value)")
   }
 
+  /// Runs `sql`, built at run time, with no bound values. Only test support in this package uses it, to try a
+  /// statement on each table a schema lists; the engine runs literal SQL alone.
+  package func execute(built sql: String) throws(SQLiteError) {
+    try execute(text: sql)
+  }
+
   private func execute(text: String) throws(SQLiteError) {
     var errorMessage: UnsafeMutablePointer<CChar>?
     let result = sqlite3_exec(handle, text, nil, nil, &errorMessage)

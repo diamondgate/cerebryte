@@ -167,11 +167,13 @@ private let storedRosters: StaticString = """
   #expect(try node.store.load().chainLength == 3)
 }
 
+/// The stored chain refuses a replace on every key, read from the schema and tried on a stored chain.
 @Test(.timeLimit(.minutes(1))) func everyAppendOnlyRosterTableRefusesAReplace() throws {
   let node = try Node()
+  try node.adopt(try node.chain(2))
   try node.database.withConnection { connection throws in
     #expect(try appendOnlyTables(in: connection) == ["rosters"])
-    #expect(try keysOpenToReplace(in: connection) == [])
+    #expect(try checkReplaceGuards(in: connection) == .passed)
   }
 }
 
