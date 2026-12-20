@@ -485,3 +485,22 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
   #expect(log.lines("session_refused").map { $0["reason"]?.description } == ["not_enrolled"])
   #expect(log.lines("session_refused").first?["suppressed"]?.description == "0")
 }
+
+/// A roster carried in a session that changes its own peer's entry is adopted, and ends the session before its answer
+/// is sealed: the answer is the session's refusal, so nothing more travels in a session that has ended.
+@Test(.timeLimit(.minutes(1))) func aRosterThatEndsItsOwnSessionIsAdoptedAndAnsweredClosed() async throws {
+  let scene = try await ServedScene()
+  let log = CapturedLog()
+  try await scene.application(log: log).test(.router) { client in
+    let session = try await client.openSession(try scene.initiator())
+    let before = try scene.held.roster.rosterVersion
+    let suspending = try scene.setting(Fleet.laptop, to: .suspended)
+    let answer = try await client.post(
+      "/sessions/frames", try session.seal(signed("PUT", "/roster", suspending)),
+      mediaType: sessionFrameMediaType)
+    #expect(answer.status == .unauthorized)
+    #expect(answer.problem?.reason == "session_unknown")
+    #expect(try scene.held.roster.rosterVersion == before + 1)
+    #expect(log.closeReasons == ["roster_entry_changed"])
+  }
+}

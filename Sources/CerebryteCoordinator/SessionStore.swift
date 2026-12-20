@@ -401,7 +401,7 @@ final class SessionStore: Sendable {
   }
 
   /// Seals `response` to the request in flight; `fallback` instead when `response` does not fit a frame or breaks
-  /// the message rules.
+  /// the message rules. A session ended meanwhile is answered `session_unknown`.
   func respond(
     _ response: SessionResponse, to exchange: SessionExchange, fallback: SessionResponse
   ) throws(SessionRefusal) -> Data {
@@ -418,9 +418,17 @@ final class SessionStore: Sendable {
       throw .unknown
     }
     let now = self.now
-    state.withLock { state in
+    // The session may have ended while its request was answered, by that very request when it carried a roster that
+    // changes its peer's entry: nothing more is sent in a session that has ended.
+    let held = state.withLock { state -> Bool in
+      guard state.open[exchange.sessionID] != nil else { return false }
       state.open[exchange.sessionID]?.lastFrameAt = now
       state.open[exchange.sessionID]?.framesOut += 1
+      return true
+    }
+    guard held else {
+      countUnknown()
+      throw .unknown
     }
     return frame
   }
