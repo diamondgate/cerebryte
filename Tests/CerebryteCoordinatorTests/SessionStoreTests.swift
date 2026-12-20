@@ -4,6 +4,7 @@ import CerebryteSession
 import CerebryteTestSupport
 import Foundation
 import Logging
+import Synchronization
 import Testing
 
 @testable import CerebryteCoordinator
@@ -13,12 +14,13 @@ import Testing
 
 private func store(
   _ scene: SessionScene, _ settings: SessionSettings = SessionSettings(), log: CapturedLog,
-  replayStore: any ReplayStore = InMemoryReplayStore()
+  replayStore: any ReplayStore = InMemoryReplayStore(),
+  interleaving: SessionStore.Interleaving = SessionStore.Interleaving()
 ) -> SessionStore {
   let roster = scene.roster
   return SessionStore(
     settings: settings, clock: scene.clock, roster: { roster.current }, replayStore: replayStore,
-    logger: Logger(label: "test") { _ in log })
+    logger: Logger(label: "test") { _ in log }, interleaving: interleaving)
 }
 
 /// A whole handshake by `id` through `store`: the client's open session.
@@ -571,4 +573,63 @@ extension CapturedLog {
   _ = try openSession(sessions, scene)
   _ = try openSession(sessions, scene)
   #expect(log.closeReasons == ["evicted"])
+}
+
+/// A hello refused for capacity ends none of its signer's sessions: eviction makes room only for a hello that is
+/// then held.
+@Test(.timeLimit(.minutes(1))) func aHelloRefusedForCapacityEvictsNothing() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 1
+  settings.pending = 2
+  let sessions = store(scene, settings, log: log)
+  let laptop = try openSession(sessions, scene)
+  for id in [Fleet.agent, Fleet.otherAgent] {
+    _ = try sessions.open(try scene.initiator(as: id).hello, as: scene.identity)
+  }
+  #expect(throws: SessionRefusal.capacity) {
+    try sessions.open(try scene.initiator().hello, as: scene.identity)
+  }
+  #expect(log.closeReasons.isEmpty)
+  #expect(try exchange(sessions, laptop) == .response(SessionResponse(status: 200)))
+}
+
+/// A replay store that holds nothing, so the same hello verifies twice.
+private final class ForgetfulReplayStore: ReplayStore {
+  func contains(_ key: ReplayKey, at now: Date) throws -> Bool { false }
+  func insert(_ key: ReplayKey, retainUntil: Date, at now: Date) throws -> Bool { true }
+}
+
+/// Should a hello's session id ever be held already, the hello is refused, and the session held is untouched.
+@Test(.timeLimit(.minutes(1))) func aHelloForASessionIdHeldAlreadyIsRefused() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log, replayStore: ForgetfulReplayStore())
+  let handshake = try scene.initiator()
+  let accept = try sessions.open(handshake.hello, as: scene.identity)
+  #expect(throws: SessionRefusal.handshake(.object(.replayed))) {
+    try sessions.open(handshake.hello, as: scene.identity)
+  }
+  let (session, finish) = try handshake.accept(accept)
+  guard case .opened = try sessions.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  #expect(try exchange(sessions, session) == .response(SessionResponse(status: 200)))
+}
+
+/// A hello's sweep is made under the roster held when it runs, not the one the hello was checked under.
+@Test(.timeLimit(.minutes(1))) func aHellosSweepIsMadeUnderTheCurrentRoster() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let suspendAgent = Mutex(false)
+  let sessions = store(
+    scene, log: log,
+    interleaving: SessionStore.Interleaving(afterHelloChecked: {
+      guard suspendAgent.withLock({ $0 }) else { return }
+      try? scene.set(Fleet.agent, to: .suspended)
+    }))
+  _ = try openSession(sessions, scene, as: Fleet.agent)
+  suspendAgent.withLock { $0 = true }
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+  #expect(log.closeReasons == ["roster_entry_changed"])
+  #expect(log.lines("session_closed").first?["peer"]?.description == Fleet.agent)
 }

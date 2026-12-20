@@ -8,7 +8,7 @@ import Logging
 
 /// The test fleet with a coordinator identity: roster version 2 binds ``coordinatorID``, a node, to the built-in
 /// `coordinator` role in place of `worker`. The laptop, an operator device, opens sessions.
-struct SessionScene {
+struct SessionScene: Sendable {
   static let coordinatorID = Fleet.otherMac
 
   let fleet: Fleet

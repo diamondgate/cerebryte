@@ -78,16 +78,25 @@ final class SessionStore: Sendable {
   private let logger: Logger
   private let state = Mutex(State())
   private let watch: Mutex<(counters: SessionCounters, alarms: SessionAlarms)>
+  private let interleaving: Interleaving
+
+  /// Points where a test runs something of its own, to fix the order of what would otherwise race. Each runs outside
+  /// the store's lock; nothing outside the tests sets one.
+  struct Interleaving: Sendable {
+    /// After a hello verified, before the store holds it.
+    var afterHelloChecked: @Sendable () -> Void = {}
+  }
 
   init(
     settings: SessionSettings, clock: any WallClock, roster: @escaping @Sendable () -> RosterHolder.Trust?,
-    replayStore: any ReplayStore, logger: Logger
+    replayStore: any ReplayStore, logger: Logger, interleaving: Interleaving = Interleaving()
   ) {
     self.settings = settings
     self.clock = clock
     self.roster = roster
     self.replayStore = replayStore
     self.logger = logger
+    self.interleaving = interleaving
     watch = Mutex((SessionCounters(), SessionAlarms(settings)))
   }
 
@@ -163,7 +172,8 @@ final class SessionStore: Sendable {
   // MARK: Handshake
 
   /// Checks `hello` as `identity` under the current roster and holds the session pending, answering the accept. At
-  /// the hello's signer's own limit, its longest-idle session is ended to make room.
+  /// the hello's signer's own limit, its longest-idle session is ended to make room, but only for a hello that is then
+  /// held: one refused at the total or pending limit ends nothing.
   func open(_ hello: Data, as identity: SessionIdentity) throws(SessionRefusal) -> Data {
     let started = ContinuousClock.now
     guard let trust = roster() else {
@@ -185,35 +195,64 @@ final class SessionStore: Sendable {
     let peer = Peer(
       id: pending.initiator, entry: document.identities.first { $0.id == pending.initiator },
       epoch: document.epoch, rosterVersion: trust.roster.rosterVersion)
+    interleaving.afterHelloChecked()
     let now = self.now
-    let (full, ended) = state.withLock { state -> (SessionSettings.Setting?, [Ended]) in
-      var ended = sweep(&state, at: now, under: trust)
-      ended += evict(from: &state, toHoldOneMoreOf: peer.id)
-      guard state.pending.count < Int(settings.pending) else { return (SessionSettings.pendingLimit, ended) }
-      guard state.pending.count + state.open.count < Int(settings.total) else {
-        return (SessionSettings.totalLimit, ended)
+    // The roster held now, which may have moved on since the hello was checked.
+    let current = roster()
+    let (admission, ended) = state.withLock { state -> (Admission, [Ended]) in
+      var ended = sweep(&state, at: now, under: current)
+      // A session id names one hello, which replay protection lets through once; this never overwrites a session.
+      guard state.pending[pending.sessionID] == nil, state.open[pending.sessionID] == nil else {
+        return (.duplicate, ended)
       }
+      let evicting = evictions(in: state, toHoldOneMoreOf: peer.id)
+      let pendingEvicted = evicting.count { state.pending[$0] != nil }
+      // The limits as they will be once the evictions are made, which are made only if the hello is then held.
+      guard state.pending.count - pendingEvicted < Int(settings.pending) else {
+        return (.full(SessionSettings.pendingLimit), ended)
+      }
+      guard state.pending.count + state.open.count - evicting.count < Int(settings.total) else {
+        return (.full(SessionSettings.totalLimit), ended)
+      }
+      ended += evict(evicting, from: &state)
       state.pending[pending.sessionID] = Pending(
         pending: pending, peer: peer, acceptedAt: now, started: started)
-      return (nil, ended)
+      return (.held, ended)
     }
     log(ended)
-    if let full {
-      refusedForCapacity(full, peer: peer.id)
+    switch admission {
+    case .held:
+      watch.withLock { $0.alarms.held() }
+      return pending.accept
+    case .full(let limit):
+      refusedForCapacity(limit, peer: peer.id)
       throw .capacity
+    case .duplicate:
+      let rejection = SessionRejection.object(.replayed)
+      rejected(rejection, peer: peer.id)
+      throw .handshake(rejection)
     }
-    watch.withLock { $0.alarms.held() }
-    return pending.accept
   }
 
-  /// Ends the longest-idle sessions of `peer` until it holds fewer than its limit.
-  private func evict(from state: inout State, toHoldOneMoreOf peer: String) -> [Ended] {
-    var held = state.held(by: peer)
+  private enum Admission {
+    case held
+    case full(SessionSettings.Setting)
+    case duplicate
+  }
+
+  /// The longest-idle sessions of `peer` to end so that it holds fewer than its limit, oldest last frame first; the
+  /// session id settles a tie, so the choice never depends on dictionary order.
+  private func evictions(in state: State, toHoldOneMoreOf peer: String) -> [SessionID] {
+    let held = state.held(by: peer).sorted {
+      ($0.lastFrameAt, $0.id.description) < ($1.lastFrameAt, $1.id.description)
+    }
+    let excess = held.count - Int(settings.perIdentity) + 1
+    return excess > 0 ? held.prefix(excess).map(\.id) : []
+  }
+
+  private func evict(_ ids: [SessionID], from state: inout State) -> [Ended] {
     var ended: [Ended] = []
-    while held.count >= Int(settings.perIdentity), !held.isEmpty {
-      // Oldest last frame first; the session id settles a tie, so the choice never depends on dictionary order.
-      held.sort { ($0.lastFrameAt, $0.id.description) < ($1.lastFrameAt, $1.id.description) }
-      let id = held.removeFirst().id
+    for id in ids {
       if let pending = state.pending.removeValue(forKey: id) { ended.append(Ended(id, pending, .evicted)) }
       if let open = state.open.removeValue(forKey: id) { ended.append(Ended(id, open, .evicted)) }
     }
