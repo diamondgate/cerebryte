@@ -156,7 +156,7 @@ Otherwise the line reads `result: unverified (<reason>): the worker's signature 
 
 `cancel <job id>` signs a cancel, valid 5 minutes, and sends it. A queued or offered job is cancelled at once. A running job moves to `cancel_requested`, and its worker, which checks the cancel itself, stops it. It prints the job's id and state.
 
-A request refused because the roster changed while it was sent (`roster_changed`) is signed under the newer roster and sent once more.
+A job or cancel refused because the roster changed while it was sent (`roster_changed`) is sent once more, as the same signed bytes, which the coordinator then checks under the roster it holds now; a job sent again keeps its job id. A directory read refused so is signed again under the roster the client holds and sent once more: a read changes nothing.
 
 ## Fleet
 
