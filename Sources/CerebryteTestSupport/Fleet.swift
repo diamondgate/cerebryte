@@ -52,6 +52,8 @@ public struct Fleet: Sendable {
     case shared
     /// Keys no other fleet holds, for a test that needs a fleet its subject has never seen.
     case fresh
+    /// Keys fixed by `label`, so that what they hash to is the same in every run. Made for each fleet.
+    case fixed(String)
   }
 
   /// What a fleet is built from: its keys and the genesis roster they sign.
@@ -62,16 +64,19 @@ public struct Fleet: Sendable {
     let keys: [String: SoftwareCompositeSigningKey]
     let roster: VerifiedRoster
 
-    init(trust: Trust, clock: ManualClock) throws {
-      developmentKey = try SoftwareCompositeSigningKey()
-      consolePresenceKey = try SoftwareCompositeSigningKey()
-      laptopPresenceKey = try SoftwareCompositeSigningKey()
+    init(trust: Trust, clock: ManualClock, fixedBy label: String? = nil) throws {
+      func newKey(_ name: String) throws -> SoftwareCompositeSigningKey {
+        try label.map { try .fixed("\($0)/\(name)") } ?? SoftwareCompositeSigningKey()
+      }
+      developmentKey = try newKey("development")
+      consolePresenceKey = try newKey("console-presence")
+      laptopPresenceKey = try newKey("laptop-presence")
       var keys: [String: SoftwareCompositeSigningKey] = [:]
       for id in [
         Fleet.vault, Fleet.console, Fleet.mac, Fleet.otherMac, Fleet.linux, Fleet.laptop, Fleet.agent,
         Fleet.otherAgent, Fleet.phone,
       ] {
-        keys[id] = try SoftwareCompositeSigningKey()
+        keys[id] = try newKey(id)
       }
       self.keys = keys
       roster = try Fleet.verify(
@@ -91,6 +96,7 @@ public struct Fleet: Sendable {
     let origin: Origin
     switch (source, trust) {
     case (.fresh, _): origin = try Origin(trust: trust, clock: clock)
+    case (.fixed(let label), _): origin = try Origin(trust: trust, clock: clock, fixedBy: label)
     case (.shared, .development): origin = try Self.sharedDevelopment.get()
     case (.shared, .production): origin = try Self.sharedProduction.get()
     }

@@ -85,11 +85,20 @@ private struct Enrolling {
   let bundle: EnrollmentBundle
   let grant: EnrollmentGrant
 
-  init(trust: Fleet.Trust = .development, grant: EnrollmentGrant = EnrollmentScene.nodeGrant()) throws {
+  /// With `fixedKeys`, the fleet's keys and the node's are the same in every run, so the words of the fingerprint
+  /// are too. The node key is left as a step cut short by a restart leaves it, which the enrollment takes up again.
+  init(
+    trust: Fleet.Trust = .development, grant: EnrollmentGrant = EnrollmentScene.nodeGrant(),
+    fixedKeys: String? = nil
+  ) throws {
     self.grant = grant
-    fleet = try Fleet(trust: trust)
+    fleet = try Fleet(trust: trust, keys: fixedKeys.map { .fixed($0) } ?? .shared)
     scene = try EnrollmentScene(fleet: fleet)
     directory = try TemporaryDirectory()
+    if let fixedKeys {
+      try SoftwareCompositeSigningKey.fixed("\(fixedKeys)/node").writeAsNodeKey(in: directory.path)
+      try EnrollmentFiles(stateDirectory: directory.path).markTakenUp(at: fleet.clock.unixSeconds)
+    }
     database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
     bundle = try scene.issue(grant).bundle
     let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
@@ -182,11 +191,16 @@ private struct Enrolling {
   #expect(try !WorkerEnrollment.isNeeded(stateDirectory: trusted.path, database: other))
 }
 
+/// Fixes the keys, and so the fingerprint words, of the test below, so that no run draws a word the enrollment
+/// logs as a value (`true`, a reason, a source). Another label gives other words: that test says so if one is such
+/// a value, and a label whose words are none is to be found for it.
+private let fingerprintKeys = "words-0"
+
 @Test(.timeLimit(.minutes(1))) func aWorkerEnrollsFromABundleAndWritesOnlyOnceEverythingVerifies()
   async throws
 {
   for trust in [Fleet.Trust.production, .development] {
-    let enrolling = try Enrolling(trust: trust)
+    let enrolling = try Enrolling(trust: trust, fixedKeys: fingerprintKeys)
     try enrolling.handOff()
     var enrollment = enrolling.enrollment()
     #expect(try await enrolling.settle(&enrollment) == .wait)
@@ -241,6 +255,13 @@ private struct Enrolling {
     // The token and the words are never logged.
     let logged = enrolling.log.all.map { "\($0.message) \($0.metadata)" }.joined()
     #expect(!logged.contains(enrolling.bundle.line))
+    let collisions = CapturedLog.found(
+      pending.fingerprint.words,
+      in: enrolling.log.all.map { (level: $0.level, message: "", metadata: $0.metadata) })
+    #expect(
+      collisions.isEmpty,
+      "\(trust) fingerprint words logged as metadata values: \(collisions.sorted()). Either one leaked, or the engine now logs a fixed value that is one of the words of the fixed keys \"\(fingerprintKeys)\": choose other keys."
+    )
     #expect(enrolling.log.logged(anyOf: pending.fingerprint.words).isEmpty)
     #expect(enrolling.alerts.all.isEmpty)
     // The enrolled worker loads as any other.
