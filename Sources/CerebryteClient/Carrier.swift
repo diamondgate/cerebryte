@@ -64,7 +64,7 @@ public enum ClientFailure: Error, Equatable, Sendable {
 
   public var reason: String {
     switch self {
-    case .rosterStale: "roster_stale"
+    case .rosterStale: "client_roster_stale"
     case .responderNotRouting: "responder_not_routing"
     case .handshake(let rejection): rejection.reason
     case .frame(.rejected(let rejection)): rejection.rawValue

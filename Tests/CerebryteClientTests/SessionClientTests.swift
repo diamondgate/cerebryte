@@ -208,7 +208,8 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   await #expect(throws: ClientFailure.rosterStale) { try await connected.client.send(listing) }
   #expect(connected.coordinator.hints == 0)
   #expect(connected.coordinator.hellos.isEmpty)
-  #expect(connected.log.entries("session_refused").first?.metadata["reason"] == "roster_stale")
+  // Its own reason: not the handshake's `roster_stale`, nor the coordinator's.
+  #expect(connected.log.entries("session_refused").first?.metadata["reason"] == "client_roster_stale")
 }
 
 /// An accept signed under a newer roster than the client's is refused as `roster_stale` by the client's own check:
