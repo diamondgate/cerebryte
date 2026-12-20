@@ -1,19 +1,123 @@
+import CerebryteCoordinator
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteSession
 import CerebryteTestSupport
 import Foundation
 import Hummingbird
 import HummingbirdTesting
+import Logging
 import Testing
 
-@testable import CerebryteCoordinator
+// Sessions served by the coordinator (docs/spec/session.md, "Use"; docs/spec/job-queue.md): the handshake and the
+// frames over the API, each request a frame carries answered by its own operation for the session's peer.
 
 let sessionFrameMediaType = "application/vnd.cerebryte.session-frame"
+
+/// A coordinator enrolled as ``SessionScene/coordinatorID``: the genesis roster and the one binding it to the
+/// coordinator role published, and its id pinned.
+private struct ServedScene {
+  let coordinator: Coordinator
+  var fleet: Fleet { coordinator.fleet }
+
+  init() async throws {
+    coordinator = try Coordinator(published: false)
+    let fleet = coordinator.fleet
+    _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)
+    _ = try await coordinator.queue.publishRoster(try SessionScene.routing(fleet).encoded)
+    let pinning = try await coordinator.queue.pinCoordinatorIdentity(
+      nodeID: SessionScene.coordinatorID, publicKey: fleet.key(SessionScene.coordinatorID).publicKey,
+      requestID: UUID())
+    guard case .pinned = pinning else { throw SessionSceneError.unexpected("not pinned") }
+  }
+
+  func application(
+    log: CapturedLog? = nil, sessionSettings: SessionSettings = SessionSettings(),
+    key: (any CompositeSigningKey)? = nil
+  ) throws -> some ApplicationProtocol {
+    let key = key ?? fleet.key(SessionScene.coordinatorID)
+    return try coordinator.application(log: log, sessionSettings: sessionSettings, responderKey: { _ in key })
+  }
+
+  var held: RosterHolder.Trust {
+    get throws {
+      guard let held = coordinator.queue.heldRoster else { throw SessionSceneError.noRoster }
+      return held
+    }
+  }
+
+  func initiator(as id: String = Fleet.laptop) throws -> SessionInitiator {
+    let trust = try held
+    return try SessionInitiator(
+      identity: SessionIdentity(id: id, key: fleet.key(id)), responder: SessionScene.coordinatorID,
+      roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: fleet.clock)
+  }
+
+  /// The successor of the roster held, with `change` applied, signed to publish.
+  func successor(_ change: (inout RosterDocument) -> Void) throws -> Data {
+    try fleet.successor(of: try held.roster, change).encoded
+  }
+
+  func setting(_ id: String, to status: IdentityStatus) throws -> Data {
+    try successor { document in
+      for index in document.identities.indices where document.identities[index].id == id {
+        document.identities[index].status = status
+      }
+    }
+  }
+}
+
+extension TestClientProtocol {
+  /// A whole handshake through the API.
+  fileprivate func openSession(_ handshake: SessionInitiator) async throws -> InitiatorSession {
+    let accepted = try await post("/sessions", handshake.hello)
+    guard accepted.status == .ok else { throw SessionSceneError.unexpected("hello: \(accepted.status)") }
+    let (session, finish) = try handshake.accept(Data(buffer: accepted.body))
+    let finished = try await post("/sessions/frames", finish, mediaType: sessionFrameMediaType)
+    guard finished.status == .noContent else {
+      throw SessionSceneError.unexpected("finish: \(finished.status)")
+    }
+    return session
+  }
+
+  /// One request through `session`: the response, or nil when the coordinator closed the session instead.
+  fileprivate func send(_ request: SessionRequest, in session: InitiatorSession) async throws
+    -> SessionResponse?
+  {
+    let answer = try await post(
+      "/sessions/frames", try session.seal(request), mediaType: sessionFrameMediaType)
+    guard answer.status == .ok else { throw SessionSceneError.unexpected("frame: \(answer.status)") }
+    switch try session.open(Data(buffer: answer.body)) {
+    case .response(let response): return response
+    case .closed: return nil
+    }
+  }
+
+  fileprivate func read(_ path: String, in session: InitiatorSession) async throws -> SessionResponse? {
+    try await send(SessionRequest(method: "GET", path: path), in: session)
+  }
+}
+
+extension SessionResponse {
+  fileprivate var reason: String? { (try? JSONDecoder().decode(Problem.self, from: body))?.reason }
+
+  fileprivate func json<T: Decodable>(_ type: T.Type = T.self) throws -> T {
+    try JSONDecoder().decode(T.self, from: body)
+  }
+}
+
+/// A signed object as a session's request carries it.
+private func signed(_ method: String, _ path: String, _ object: Data) -> SessionRequest {
+  SessionRequest(method: method, path: path, contentType: signedObjectMediaType, body: object)
+}
 
 /// Until the coordinator holds an identity to answer as, every session operation is unavailable, and says when to
 /// ask again.
 @Test(.timeLimit(.minutes(1)))
 func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
   let coordinator = try Coordinator()
-  try await coordinator.application().test(.router) { client in
+  let key = coordinator.fleet.key(SessionScene.coordinatorID)
+  try await coordinator.application(responderKey: { _ in key }).test(.router) { client in
     let responses = [
       try await client.execute(uri: "/sessions/responder", method: .get),
       try await client.post("/sessions", Data("hello".utf8)),
@@ -25,4 +129,217 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
       #expect(response.headers[.retryAfter] == "5")
     }
   }
+}
+
+@Test(.timeLimit(.minutes(1))) func onceEnrolledTheCoordinatorNamesItselfAsTheResponder() async throws {
+  let scene = try await ServedScene()
+  try await scene.application().test(.router) { client in
+    let response = try await client.execute(uri: "/sessions/responder", method: .get)
+    #expect(response.status == .ok)
+    struct Responder: Decodable, Equatable {
+      let responder: String
+      let suite: Int64
+    }
+    #expect(try response.json(Responder.self) == Responder(responder: SessionScene.coordinatorID, suite: 1))
+  }
+}
+
+/// A key that is not the one pinned, or a pinned identity the roster no longer lists as current, answers no session.
+@Test(.timeLimit(.minutes(1))) func noSessionIsAnsweredUnderAKeyNotPinnedOrAnIdentityNotCurrent() async throws
+{
+  let scene = try await ServedScene()
+  let log = CapturedLog()
+  try await scene.application(log: log, key: scene.fleet.key(Fleet.mac)).test(.router) { client in
+    let response = try await client.post("/sessions", try scene.initiator().hello)
+    #expect(response.status == .serviceUnavailable)
+    #expect(response.problem?.reason == "session_unavailable")
+  }
+  try await scene.application(log: log).test(.router) { client in
+    #expect(
+      try await client.put("/roster", try scene.setting(SessionScene.coordinatorID, to: .suspended)).status
+        == .ok)
+    let response = try await client.post("/sessions", try scene.initiator().hello)
+    #expect(response.status == .serviceUnavailable)
+  }
+  #expect(
+    log.lines("session_refused").map { $0["reason"]?.description } == ["key_unusable", "identity_not_active"])
+}
+
+/// Reads answer inside a session, for its peer: its own jobs only, and only what its grants allow.
+@Test(.timeLimit(.minutes(1))) func readsAnswerInsideASessionForItsPeerOnly() async throws {
+  let scene = try await ServedScene()
+  let fleet = scene.fleet
+  try await scene.application().test(.router) { client in
+    let mine = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self)
+    let theirs = try await client.post("/jobs", try fleet.jobSpec(by: Fleet.agent)).json(JobBody.self)
+    let laptop = try await client.openSession(try scene.initiator())
+    let agent = try await client.openSession(try scene.initiator(as: Fleet.agent))
+
+    struct Page: Decodable { let jobs: [JobBody] }
+    let listed = try #require(try await client.read("/jobs", in: laptop))
+    #expect(listed.status == 200)
+    #expect(try listed.json(Page.self).jobs.map(\.job_id) == [mine.job_id])
+    let agentsListing = try #require(try await client.read("/jobs?limit=10", in: agent))
+    #expect(try agentsListing.json(Page.self).jobs.map(\.job_id) == [theirs.job_id])
+    let own = try #require(try await client.read("/jobs/\(mine.job_id)", in: laptop))
+    #expect(own.status == 200)
+    #expect(own.contentType == "application/json; charset=utf-8")
+    #expect(try own.json(JobBody.self).submitter == Fleet.laptop)
+    let other = try #require(try await client.read("/jobs/\(theirs.job_id)", in: laptop))
+    #expect(other.status == 404)
+    #expect(other.reason == "not_found")
+
+    // The laptop holds policy.read; the agent's role does not.
+    #expect(try await client.read("/scheduling/tuning", in: laptop)?.status == 200)
+    let denied = try #require(try await client.read("/scheduling/tuning", in: agent))
+    #expect(denied.status == 403)
+    #expect(denied.reason == "permission_not_granted")
+    let badLimit = try #require(try await client.read("/jobs?limit=0", in: laptop))
+    #expect(badLimit.status == 400)
+  }
+}
+
+/// A signed request inside a session is checked on its own signature, as outside: a session adds nothing to it.
+@Test(.timeLimit(.minutes(1))) func aSignedRequestInsideASessionIsCheckedAsOutsideOne() async throws {
+  let scene = try await ServedScene()
+  let fleet = scene.fleet
+  try await scene.application().test(.router) { client in
+    let laptop = try await client.openSession(try scene.initiator())
+    // The agent's job, carried in the laptop's session, is the agent's.
+    let submitted = try #require(
+      try await client.send(signed("POST", "/jobs", try fleet.jobSpec(by: Fleet.agent)), in: laptop))
+    #expect(submitted.status == 201)
+    let job = try submitted.json(JobBody.self)
+    #expect(job.submitter == Fleet.agent)
+    // The laptop cannot cancel it by carrying the agent's job in its session; and it is refused as outside.
+    let cancel = try fleet.cancel(job.job_id)
+    let inside = try #require(
+      try await client.send(signed("POST", "/jobs/\(job.job_id)/cancel", cancel), in: laptop))
+    let outside = try await client.post("/jobs/\(job.job_id)/cancel", cancel)
+    #expect(inside.status == 404)
+    #expect(inside.status == Int(outside.status.code))
+    #expect(inside.body == Data(buffer: outside.body))
+    var forged = try fleet.jobSpec()
+    forged[forged.count - 1] ^= 1
+    let refused = try #require(try await client.send(signed("POST", "/jobs", forged), in: laptop))
+    let refusedOutside = try await client.post("/jobs", forged)
+    #expect(refused.status == Int(refusedOutside.status.code))
+    #expect(refused.reason == refusedOutside.problem?.reason)
+    #expect(refused.reason == "invalid_signature")
+  }
+}
+
+/// Inside a session, the operations that never travel in one are refused, the claim long-poll among them, at once,
+/// without waiting for work; a path the API does not have is not found. The session goes on.
+@Test(.timeLimit(.minutes(1))) func operationsThatNeverTravelInASessionAreRefusedInsideOne() async throws {
+  let scene = try await ServedScene()
+  let fleet = scene.fleet
+  try await scene.application().test(.router) { client in
+    let session = try await client.openSession(try scene.initiator())
+    let refused = [
+      signed("POST", "/attempts/claim", try fleet.claim(waitSeconds: 25)),
+      SessionRequest(method: "GET", path: "/health"),
+      SessionRequest(method: "GET", path: "/enrollment/authority"),
+      SessionRequest(method: "GET", path: "/sessions/responder"),
+      signed("POST", "/sessions", try scene.initiator().hello),
+    ]
+    for request in refused {
+      let response = try #require(try await client.send(request, in: session))
+      #expect(response.status == 400, "\(request.path)")
+      #expect(response.reason == "session_not_allowed", "\(request.path)")
+    }
+    let unknown = try #require(try await client.read("/nowhere", in: session))
+    #expect(unknown.status == 404)
+    #expect(unknown.reason == "not_found")
+    #expect(try await client.read("/jobs", in: session)?.status == 200)
+  }
+}
+
+/// A roster that suspends the peer ends its session as it is adopted; the peer then opens none.
+@Test(.timeLimit(.minutes(1))) func suspendingThePeerEndsItsSessionAtAdoption() async throws {
+  let scene = try await ServedScene()
+  let log = CapturedLog()
+  try await scene.application(log: log).test(.router) { client in
+    let session = try await client.openSession(try scene.initiator())
+    #expect(try await client.put("/roster", try scene.setting(Fleet.laptop, to: .suspended)).status == .ok)
+    #expect(log.closeReasons == ["roster_entry_changed"])
+    let frame = try await client.post(
+      "/sessions/frames", try session.seal(SessionRequest(method: "GET", path: "/jobs")),
+      mediaType: sessionFrameMediaType)
+    #expect(frame.status == .unauthorized)
+    #expect(frame.problem?.reason == "session_unknown")
+    let hello = try await client.post("/sessions", try scene.initiator().hello)
+    #expect(hello.status == .forbidden)
+    #expect(hello.problem?.reason == "signer_not_active")
+  }
+}
+
+/// A restart ends every session, and the hellos it took stay spent.
+@Test(.timeLimit(.minutes(1))) func aRestartEndsEverySessionAndKeepsItsHellosSpent() async throws {
+  let scene = try await ServedScene()
+  let handshake = try scene.initiator()
+  let session = try await scene.application().test(.router) { client in
+    let session = try await client.openSession(handshake)
+    let replayed = try await client.post("/sessions", handshake.hello)
+    #expect(replayed.status == .conflict)
+    #expect(replayed.problem?.reason == "replayed")
+    return session
+  }
+  try await scene.application().test(.router) { client in
+    let frame = try await client.post(
+      "/sessions/frames", try session.seal(SessionRequest(method: "GET", path: "/jobs")),
+      mediaType: sessionFrameMediaType)
+    #expect(frame.status == .unauthorized)
+    #expect(frame.problem?.reason == "session_unknown")
+    let replayed = try await client.post("/sessions", handshake.hello)
+    #expect(replayed.status == .conflict)
+    #expect(replayed.problem?.reason == "replayed")
+    _ = try await client.openSession(try scene.initiator())
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func framesAndHellosAreRefusedWithTheirReasons() async throws {
+  let scene = try await ServedScene()
+  var settings = SessionSettings()
+  settings.pending = 8
+  // Above the pending limit, so the laptop's own limit evicts none of its pending sessions.
+  settings.perIdentity = 16
+  try await scene.application(sessionSettings: settings).test(.router) { client in
+    let malformed = try await client.post(
+      "/sessions/frames", Data([0, 1, 2]), mediaType: sessionFrameMediaType)
+    #expect(malformed.status == .badRequest)
+    #expect(malformed.problem?.reason == "malformed_frame")
+    let otherMediaType = try await client.post("/sessions/frames", Data([0, 1, 2]))
+    #expect(otherMediaType.status == .unsupportedMediaType)
+    let session = try await client.openSession(try scene.initiator())
+    var altered = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
+    altered[altered.count - 1] ^= 1
+    let rejected = try await client.post("/sessions/frames", altered, mediaType: sessionFrameMediaType)
+    #expect(rejected.status == .badRequest)
+    #expect(rejected.problem?.reason == "frame_unseal_failed")
+
+    let junk = try await client.post("/sessions", Data("hello".utf8))
+    #expect(junk.status == .badRequest)
+    #expect(junk.problem?.reason == "malformed")
+    for _ in 0..<8 { #expect(try await client.post("/sessions", try scene.initiator().hello).status == .ok) }
+    let full = try await client.post("/sessions", try scene.initiator().hello)
+    #expect(full.status == .serviceUnavailable)
+    #expect(full.problem?.reason == "session_capacity")
+    #expect(full.headers[.retryAfter] == "5")
+  }
+}
+
+/// Each session setting not at its default is logged as the application is made.
+@Test(.timeLimit(.minutes(1))) func changedSessionSettingsAreLogged() throws {
+  let coordinator = try Coordinator()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.idleSeconds = 600
+  settings.total = 32
+  _ = try coordinator.application(log: log, sessionSettings: settings)
+  #expect(
+    log.lines("coordinator_setting_changed").map { $0["setting"]?.description }
+      == ["session_idle_seconds", "sessions_total"])
+  #expect(log.lines("coordinator_setting_changed").first?["value"]?.description == "600")
+  #expect(log.lines("coordinator_setting_changed").first?["default"]?.description == "3600")
 }

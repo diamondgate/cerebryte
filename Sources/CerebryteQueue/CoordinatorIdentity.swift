@@ -38,6 +38,14 @@ extension JobQueue {
   /// The fleet trust the queue was opened under, which every roster it holds verifies from.
   public nonisolated var fleetTrust: FleetTrust { gate.roster.fleet }
 
+  /// The roster signed requests are checked against now; nil until the first is loaded or published. A session's
+  /// hello is checked against it too.
+  public nonisolated var heldRoster: RosterHolder.Trust? { gate.roster.current }
+
+  /// Where signed requests are recorded against replay, in the coordinator database, so a restart keeps every
+  /// record. A session's hello is recorded there too.
+  public nonisolated var replayStore: any ReplayStore { gate.replayStore }
+
   /// The identity the coordinator enrolled as; nil until its enrollment pinned one.
   public func coordinatorIdentity() throws(QueueRejection) -> CoordinatorIdentity? {
     try read { try $0.coordinatorIdentity() }

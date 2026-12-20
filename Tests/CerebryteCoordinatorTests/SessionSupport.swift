@@ -14,13 +14,18 @@ struct SessionScene {
   let fleet: Fleet
   let roster: RosterHolder
 
-  init() throws {
-    fleet = try Fleet()
-    let routing = try fleet.successor(of: fleet.roster) { document in
+  /// The genesis roster's successor that binds ``coordinatorID`` to the coordinator role alone.
+  static func routing(_ fleet: Fleet) throws -> VerifiedRoster {
+    try fleet.successor(of: fleet.roster) { document in
       for index in document.identities.indices where document.identities[index].id == Self.coordinatorID {
         document.identities[index].bindings = [RoleBinding(role: "coordinator", scope: nil, expires: nil)]
       }
     }
+  }
+
+  init() throws {
+    fleet = try Fleet()
+    let routing = try Self.routing(fleet)
     roster = RosterHolder(
       fleet: fleet.fleetTrust, RosterHolder.Trust(roster: routing, highestEpochSeen: routing.document.epoch))
   }

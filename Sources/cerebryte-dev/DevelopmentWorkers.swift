@@ -102,12 +102,13 @@ extension DevelopmentFleet {
         name: "operator-submit", builtin: true,
         grants: [
           grant("jobs.submit"), grant("jobs.status.read", GrantScope(own: true)),
-          grant("jobs.cancel", GrantScope(own: true)), grant("roster.read"),
+          grant("jobs.cancel", GrantScope(own: true)), grant("roster.read"), grant("policy.read"),
         ]),
     ]
   }()
 
-  /// The development submitter: an operator device that may submit, read and cancel its own diagnostic jobs.
+  /// The development submitter: an operator device that may submit, read and cancel its own diagnostic jobs, and read
+  /// the scheduling policy.
   static func developmentSubmitter(_ key: CompositePublicKey) -> RosterIdentity {
     RosterIdentity(
       id: submitterID, kind: .operatorDevice, owner: "operator",

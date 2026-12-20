@@ -1,0 +1,114 @@
+import CerebryteAPI
+import CerebryteProtocol
+import CerebryteSession
+import Foundation
+import HTTPTypes
+import Logging
+import OpenAPIRuntime
+
+/// The coordinator's side of sessions (docs/spec/session.md): the responder's hint, the handshake and the frames, each
+/// request a frame carries answered through its operation's own handler for the session's peer.
+final class SessionService: Sendable {
+  let store: SessionStore
+  private let responder: ResponderIdentity
+  private let dispatcher: SessionDispatcher
+  private let logger: Logger
+
+  init(store: SessionStore, responder: ResponderIdentity, handlers: RecordedHandlers, logger: Logger) {
+    self.store = store
+    self.responder = responder
+    dispatcher = SessionDispatcher(handlers: handlers)
+    self.logger = logger
+  }
+
+  /// The identity sessions are answered as.
+  func hint() async throws(APIProblem) -> SessionIdentity {
+    do {
+      return try await responder.current()
+    } catch {
+      throw .sessionUnavailable
+    }
+  }
+
+  /// Checks `hello` and answers the accept.
+  func open(_ hello: Data) async throws(APIProblem) -> Data {
+    let identity: SessionIdentity
+    do {
+      identity = try await responder.current()
+    } catch {
+      logger.notice("session_refused", metadata: ["reason": "\(error.reason)"])
+      throw .sessionUnavailable
+    }
+    do {
+      return try store.open(hello, as: identity)
+    } catch {
+      throw APIProblem(error)
+    }
+  }
+
+  /// Takes one frame and answers the frame to send back; nil when there is none, after a finish or a close.
+  func exchange(_ frame: Data) async throws(APIProblem) -> Data? {
+    _ = try await hint()
+    let outcome: FrameOutcome
+    do {
+      outcome = try store.receive(frame)
+    } catch {
+      throw APIProblem(error)
+    }
+    switch outcome {
+    case .opened, .closed:
+      return nil
+    case .ending(let close):
+      return close
+    case .request(let request, let exchange):
+      // Answered within this request: nothing of it runs on once the frame is answered.
+      let response = await dispatcher.answer(request, from: exchange.peer)
+      do {
+        return try store.respond(
+          response, to: exchange, fallback: SessionDispatcher.problem(.responseTooLarge))
+      } catch {
+        throw APIProblem(error)
+      }
+    }
+  }
+}
+
+/// Answers a session's request through the recorded handler of the operation it names, with the session's peer as
+/// the request's principal for as long as the handler runs. The handler makes every check it makes outside a
+/// session; a signed request is checked on its own signature, and the session adds nothing to it.
+struct SessionDispatcher: Sendable {
+  let handlers: RecordedHandlers
+
+  func answer(_ request: SessionRequest, from peer: String) async -> SessionResponse {
+    guard let method = HTTPRequest.Method(request.method), let match = handlers.match(method, request.path)
+    else {
+      return Self.problem(.queue(.notFound))
+    }
+    guard match.route.use != .never else { return Self.problem(.sessionNotAllowed) }
+    var fields = HTTPFields()
+    if let contentType = request.contentType { fields[.contentType] = contentType }
+    let http = HTTPRequest(
+      method: method, scheme: nil, authority: nil, path: request.path, headerFields: fields)
+    let body = request.contentType.map { _ in HTTPBody(request.body) }
+    do {
+      return try await RequestPrincipal.$current.withValue(peer) {
+        let (response, responseBody) = try await match.handler(http, body, match.metadata)
+        var bytes = Data()
+        if let responseBody { bytes = try await Data(collecting: responseBody, upTo: Frame.maximumCount) }
+        return SessionResponse(
+          status: response.status.code, contentType: response.headerFields[.contentType], body: bytes)
+      }
+    } catch {
+      return Self.problem(.unrepresentable)
+    }
+  }
+
+  /// `problem` as the API answers it.
+  static func problem(_ problem: APIProblem) -> SessionResponse {
+    guard case .json(let body) = problem.response.body, let encoded = try? JSONEncoder().encode(body) else {
+      return SessionResponse(status: problem.status)
+    }
+    return SessionResponse(
+      status: problem.status, contentType: "application/json; charset=utf-8", body: encoded)
+  }
+}

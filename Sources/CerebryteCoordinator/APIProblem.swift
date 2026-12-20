@@ -2,6 +2,7 @@ import CerebryteAPI
 import CerebryteEnrollment
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteSession
 import OpenAPIRuntime
 
 /// Why the API refused a request: the queue's reasons, plus what only the HTTP layer can tell.
@@ -14,6 +15,18 @@ enum APIProblem: Error {
   case sessionRequired
   /// The coordinator has no identity to answer sessions as.
   case sessionUnavailable
+  /// A frame of a session the coordinator does not hold.
+  case sessionUnknown
+  /// As many sessions are held as the coordinator allows, or as many pending.
+  case sessionCapacity
+  /// An operation that never travels in a session, asked inside one.
+  case sessionNotAllowed
+  /// A hello or a finish refused, for the reason of the check it failed.
+  case handshake(SessionRejection)
+  /// A frame refused; its session has ended.
+  case frame(FrameRejection)
+  /// A session's response too large for a frame.
+  case responseTooLarge
   case bodyTooLarge
   case bodyUnreadable
   case unsupportedMediaType
@@ -28,6 +41,12 @@ enum APIProblem: Error {
     case .queue(let rejection), .refusedWithRosters(let rejection, _): rejection.reason
     case .sessionRequired: "session_required"
     case .sessionUnavailable: "session_unavailable"
+    case .sessionUnknown: "session_unknown"
+    case .sessionCapacity: "session_capacity"
+    case .sessionNotAllowed: "session_not_allowed"
+    case .handshake(let rejection): rejection.reason
+    case .frame(let rejection): rejection.rawValue
+    case .responseTooLarge: "response_too_large"
     case .bodyTooLarge: "body_too_large"
     case .bodyUnreadable: "body_unreadable"
     case .unsupportedMediaType: "unsupported_media_type"
@@ -47,9 +66,10 @@ enum APIProblem: Error {
     case .queue(.body), .queue(.invalidBody), .queue(.sealedPayload), .queue(.pathBodyMismatch),
       .queue(.bandNotAllowed),
       .queue(.invalidQuery), .queue(.settingNotTunable), .queue(.tuningOutOfBounds), .queue(.invalidTuning),
-      .queue(.enrollmentRequest), .bodyUnreadable:
+      .queue(.enrollmentRequest), .bodyUnreadable, .sessionNotAllowed, .frame:
       400
-    case .sessionRequired: 401
+    case .handshake(let rejection): Self.status(of: rejection)
+    case .sessionRequired, .sessionUnknown: 401
     case .queue(.wrongIdentityKind), .queue(.notOwn), .queue(.permissionDenied),
       .queue(.signersNotAuthorized),
       .queue(.tokenNotOpen):
@@ -64,8 +84,19 @@ enum APIProblem: Error {
     case .bodyTooLarge: 413
     case .unsupportedMediaType: 415
     case .queue(.quotaExceeded): 429
-    case .queue(.rosterUnavailable), .queue(.storeUnavailable), .sessionUnavailable: 503
-    case .unrepresentable: 500
+    case .queue(.rosterUnavailable), .queue(.storeUnavailable), .sessionUnavailable, .sessionCapacity: 503
+    case .unrepresentable, .responseTooLarge: 500
+    }
+  }
+
+  /// A handshake message's own checks as a signed request's; its body and the transcript 400; who signed it 403.
+  private static func status(of rejection: SessionRejection) -> Int {
+    switch rejection {
+    case .object(let rejection): status(of: rejection)
+    case .body, .invalidPublicKey, .invalidEncapsulation, .frame, .transcriptMismatch, .suiteMismatch: 400
+    case .signersNotAuthorized, .responderMismatch, .responderNotRouting, .initiatorMismatch: 403
+    case .pendingEnded: 401
+    case .keyGenerationFailed, .signingFailed, .sealingFailed: 500
     }
   }
 
@@ -129,6 +160,16 @@ enum APIProblem: Error {
     case .replayed, .notRecorded: 409
     case .rosterStale, .replayStoreUnavailable: 503
     case .checkedByAnotherVerifier: 500
+    }
+  }
+
+  init(_ refusal: SessionRefusal) {
+    switch refusal {
+    case .rosterUnavailable: self = .queue(.rosterUnavailable)
+    case .capacity: self = .sessionCapacity
+    case .handshake(let rejection): self = .handshake(rejection)
+    case .unknown: self = .sessionUnknown
+    case .frame(let rejection): self = .frame(rejection)
     }
   }
 

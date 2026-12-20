@@ -1,4 +1,5 @@
 import ArgumentParser
+import CerebryteCoordinator
 import CerebryteDeviceEnrollment
 import CerebryteQueue
 import CerebryteTestSupport
@@ -61,6 +62,59 @@ func aNodeWithoutPrekeyWaitOutOfRangeIsRefused(seconds: Int64) {
   } throws: { error in
     Serve.message(for: error)
       == "node_without_prekey_after_seconds is \(seconds); it must be from 30 to 3600"
+  }
+}
+
+// MARK: - listener
+
+@Test(.timeLimit(.minutes(1))) func serveListensOnLoopbackOnly() throws {
+  #expect(try Serve.parse(stateDir).host == "127.0.0.1")
+  #expect(try Serve.parse(stateDir + ["--host", "::1"]).host == "::1")
+  for host in ["0.0.0.0", "192.168.1.10", "localhost", "::"] {
+    #expect {
+      try Serve.parse(stateDir + ["--host", host])
+    } throws: { error in
+      Serve.message(for: error)
+        == "--host is \(host); the coordinator listens on a loopback address only, such as 127.0.0.1 or ::1"
+    }
+  }
+}
+
+// MARK: - sessions
+
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionsTheSessionSettingsAreTheDefaults() throws {
+  #expect(try Serve.parse(stateDir).sessionSettings == SessionSettings())
+  let defaults = SessionSettings()
+  #expect(
+    [
+      defaults.pendingSeconds, defaults.idleSeconds, defaults.maximumAgeSeconds, defaults.perIdentity,
+      defaults.total, defaults.pending, defaults.refusalAlertThreshold, defaults.refusalAlertWindowSeconds,
+    ] == [30, 3_600, 43_200, 4, 256, 64, 20, 60])
+}
+
+/// Each session setting is an option of its name in dashes, taken at each end of its range.
+@Test(.timeLimit(.minutes(1)), arguments: SessionSettings.settings)
+func aSessionSettingInRangeIsTaken(setting: SessionSettings.Setting) throws {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  #expect(Serve.helpMessage(columns: 400).contains(option))
+  for value in [setting.range.lowerBound, setting.range.upperBound] {
+    let serve = try Serve.parse(stateDir + [option, "\(value)"])
+    #expect(serve.sessionSettings[keyPath: setting.keyPath] == value)
+  }
+}
+
+/// A session setting outside its range refuses the command before anything is opened, naming the setting and its
+/// range. The idle and age limits cannot be raised past the decided values.
+@Test(.timeLimit(.minutes(1)), arguments: SessionSettings.settings)
+func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
+    #expect {
+      try Serve.parse(stateDir + ["\(option)=\(value)"])
+    } throws: { error in
+      Serve.message(for: error)
+        == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
+    }
   }
 }
 
