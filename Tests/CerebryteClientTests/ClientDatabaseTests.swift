@@ -1,0 +1,174 @@
+import CerebryteDeviceEnrollment
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteClient
+
+// The client's database: its schema, its migrations as shipped, and the identity enrollment pins in it.
+
+@Test(.timeLimit(.minutes(1))) func theClientSchemaIsAsShipped() throws {
+  let database = try inMemoryClientDatabase()
+  let schema = try database.withConnection { connection throws in
+    try connection.rows(
+      "SELECT type || ' ' || name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    ) { try $0.text(0) }
+  }
+  #expect(
+    schema == [
+      "index replay_entries_by_retain_until", "table identity", "table replay_entries",
+      "table roster_checkpoint",
+      "table rosters", "table schema_migrations", "trigger identity_no_delete", "trigger identity_no_update",
+      "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_update",
+    ])
+}
+
+/// A shipped migration is never edited; the checksum recorded in every client database must stay this.
+@Test(.timeLimit(.minutes(1))) func theClientMigrationIsAsShipped() throws {
+  let database = try inMemoryClientDatabase()
+  let checksums = try database.withConnection { connection throws in
+    try connection.rows(
+      "SELECT version, lower(hex(checksum)) FROM schema_migrations WHERE component = 'client' ORDER BY version"
+    ) { "\(try $0.integer(0)) \(try $0.text(1))" }
+  }
+  #expect(checksums == ["1 \(pinnedClientChecksum)"])
+  #expect(
+    ClientDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
+      "replay 1", "roster 1", "client 1",
+    ])
+}
+
+/// Recorded when the migration shipped.
+private let pinnedClientChecksum = "3f8b6d6650b49a57f44353197e81fd62d1372363d5eba162cd6b609a422095a9"
+
+@Test(.timeLimit(.minutes(1))) func theClientDatabaseIsStampedOwnerOnlyAndReopeningAppliesNothing() throws {
+  let directory = try TemporaryDirectory()
+  do {
+    let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start)
+    #expect(try ledgerRows(in: database) == 3)
+  }
+  #expect(try directory.mode(of: directory.file("client.sqlite")) == 0o600)
+  let reopened = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 5)
+  #expect(try ledgerRows(in: reopened) == 3)
+  #expect(try Snapshots.list(ClientDatabase.kind, in: directory.path).isEmpty)
+  #expect(ClientDatabase.applicationID == 0x4342_434C)
+}
+
+/// A state directory open to others is refused before any database in it is opened.
+@Test(.timeLimit(.minutes(1))) func aClientStateDirectoryOpenToOthersIsRefused() throws {
+  let directory = try TemporaryDirectory()
+  #expect(chmod(directory.path, 0o750) == 0)
+  #expect(throws: StorageError.insecurePermissions(path: directory.path)) {
+    try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start)
+  }
+}
+
+/// A database of another kind under the client's file name is never opened as the client's.
+@Test(.timeLimit(.minutes(1))) func aDatabaseOfAnotherKindIsNotOpenedAsTheClients() throws {
+  let directory = try TemporaryDirectory()
+  let impostor = DatabaseKind(
+    name: ClientDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
+    migrations: CoordinatorDatabase.kind.migrations)
+  _ = try StateDatabase.open(impostor, in: directory.path, at: Fleet.start)
+  #expect(throws: StorageError.foreignDatabase) {
+    try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start)
+  }
+}
+
+/// The client migration runs in one transaction with its ledger row: one that fails part-way leaves nothing, and
+/// the next open runs it again from the start. A database that has history is snapshotted before it migrates, which
+/// is how a rollback restores it.
+@Test(.timeLimit(.minutes(1))) func anInterruptedClientMigrationLeavesNothingAndRunsAgain() throws {
+  let directory = try TemporaryDirectory()
+  let earlier = DatabaseKind(
+    name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + RosterStore.migrations)
+  do {
+    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
+    // A trigger name in the way makes the migration fail after it has created the table before it.
+    try database.withConnection {
+      try $0.execute("CREATE TRIGGER identity_no_delete BEFORE DELETE ON rosters BEGIN SELECT 1; END")
+    }
+  }
+  #expect(throws: (any Error).self) {
+    try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 1)
+  }
+  #expect(try Snapshots.list(ClientDatabase.kind, in: directory.path).count == 1)
+  do {
+    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
+    #expect(try tableCount("identity", in: database) == 0)
+    #expect(try ledgerRows(in: database) == 2)
+    try database.withConnection { try $0.execute("DROP TRIGGER identity_no_delete") }
+  }
+  let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 3)
+  #expect(try tableCount("identity", in: database) == 1)
+  #expect(try ledgerRows(in: database) == 3)
+}
+
+@Test(.timeLimit(.minutes(1))) func thePinnedIdentityIsFixed() throws {
+  let database = try inMemoryClientDatabase()
+  let key = try SoftwareCompositeSigningKey()
+  try database.withConnection { try ClientIdentity.pin("laptop-2", publicKey: key.publicKey, in: $0, at: 0) }
+  let refused: [(Connection) throws -> Void] = [
+    { try $0.run("UPDATE identity SET identity_id = 'laptop-3'") }, { try $0.run("DELETE FROM identity") },
+    { try ClientIdentity.pin("laptop-3", publicKey: key.publicKey, in: $0, at: 0) },
+    {
+      try $0.run("INSERT INTO identity (slot, identity_id, public_key, pinned_at) VALUES (2, 'x', x'00', 0)")
+    },
+  ]
+  for change in refused {
+    #expect(throws: (any Error).self) { try database.withConnection(change) }
+  }
+  #expect(try ClientIdentity.pinned(in: database)?.id == "laptop-2")
+}
+
+/// The identity loads only once pinned, and only with the key pinned beside the id.
+@Test(.timeLimit(.minutes(1))) func theIdentityLoadsOnlyWithThePinnedKey() throws {
+  let directory = try TemporaryDirectory()
+  let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start)
+  #expect(throws: NodeIdentityError.notEnrolled) {
+    try ClientIdentity.load(stateDirectory: directory.path, database: database)
+  }
+  let key = try NodeKeyFile.create(at: NodeKeyFile.path(in: directory.path))
+  let other = try SoftwareCompositeSigningKey()
+  try database.withConnection {
+    try ClientIdentity.pin("laptop-2", publicKey: other.publicKey, in: $0, at: 0)
+  }
+  #expect(throws: NodeIdentityError.keyNotPinned) {
+    try ClientIdentity.load(stateDirectory: directory.path, database: database)
+  }
+  let pinned = try TemporaryDirectory()
+  let pinnedDatabase = try StateDatabase.open(ClientDatabase.kind, in: pinned.path, at: Fleet.start)
+  let pinnedKey = try NodeKeyFile.create(at: NodeKeyFile.path(in: pinned.path))
+  try pinnedDatabase.withConnection {
+    try ClientIdentity.pin("laptop-2", publicKey: pinnedKey.publicKey, in: $0, at: 0)
+  }
+  let identity = try ClientIdentity.load(stateDirectory: pinned.path, database: pinnedDatabase)
+  #expect(identity.id == "laptop-2")
+  #expect(identity.key.publicKey.rawRepresentation == pinnedKey.publicKey.rawRepresentation)
+  #expect(key.publicKey.rawRepresentation != pinnedKey.publicKey.rawRepresentation)
+}
+
+func inMemoryClientDatabase() throws -> Database {
+  let connection = try Connection.openInMemory()
+  let pending = try Migrator.pending(ClientDatabase.kind.migrations, in: connection)
+  try Migrator.apply(pending, to: connection, at: Fleet.start)
+  return Database(connection)
+}
+
+private func ledgerRows(in database: Database) throws -> Int64 {
+  try database.withConnection {
+    try $0.row("SELECT count(*) FROM schema_migrations") { try $0.integer(0) } ?? 0
+  }
+}
+
+private func tableCount(_ name: String, in database: Database) throws -> Int64 {
+  try database.withConnection {
+    try $0.row("SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = ?1", [.text(name)]) {
+      try $0.integer(0)
+    } ?? 0
+  }
+}
