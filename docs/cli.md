@@ -1,0 +1,184 @@
+# The `cerebryte` command-line client
+
+Status: implemented at M0 for an enrolled operator device on a Mac, reaching a coordinator on the same Mac over loopback. The commands below are all it has: `logs`, `drain`, `seal` and `unseal` do not exist yet.
+
+`cerebryte` is how an operator works with a fleet from their own Mac. It enrolls the Mac as an `operator-device` identity, then submits, lists, reads and cancels that identity's jobs and reads the scheduling policy. It holds no authority of its own: every job and cancel it sends is signed by the device's key and checked by the workers that act on it ([architecture.md](architecture.md#principle-the-coordinator-holds-no-authority)), and every read is answered under the grants the roster gives the device ([permissions.md](permissions.md)).
+
+Build it with the rest of the engine ([Getting started](getting-started.md#clone-and-build)) and run it as `swift run cerebryte <command>`, or as `.build/debug/cerebryte`. It runs on macOS only.
+
+## Commands
+
+| Command | Does | API |
+|---|---|---|
+| `enroll --bundle <file or ->` | Makes the identity key, sends the enrollment request, prints the 12 words, waits for the answer and adopts it | enrollment operations, outside a session |
+| `whoami` | The device's id, kind, key protection, roster version and checkpoint age, and the clock offset from one handshake | the session handshake only |
+| `submit` | Reads the prekey directory, seals a diagnostic job's payload to the nodes that may run it, signs and submits it; `--wait` follows it to the end | `readDirectory`, `submitJob` |
+| `status <job id>` | One of the device's jobs, with its result verified or marked unverified | `getJob` |
+| `jobs` | The device's jobs, a page at a time, with `--state`, `--band`, `--limit` and `--cursor` | `listJobs` |
+| `cancel <job id>` | Signs a cancel and sends it | `cancelJob` |
+| `policy` | Every scheduling setting in force, its bounds and the tuning applied | `getSchedulingTuning` |
+
+Every command takes `--help`. `cerebryte help <command>` shows the same.
+
+### Options every command takes
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--state-directory <path>` | `$CEREBRYTE_STATE_DIRECTORY`, else `~/Library/Application Support/cerebryte` | The client's state directory ([below](#state-directory)). An absolute path. |
+| `--coordinator <url>` | `http://127.0.0.1:23732` | The coordinator: plain HTTP to a loopback address literal on this Mac, such as `http://127.0.0.1:<port>` or `http://[::1]:<port>`. Names, including `localhost`, other addresses and `https` are refused before anything is sent. |
+| `--json` | off | Print the API's JSON answer, unchanged, instead of text ([Output](#output)). |
+| `--verbose` | off | Log the client's session and roster events to standard error ([Logging](#logging)). |
+
+## Exit codes
+
+| Code | Meaning | Standard error |
+|---|---|---|
+| 0 | Done. For `submit --wait`, the job ended; how it ended is in the output, not the exit code. | nothing, or a warning |
+| 1 | Refused, by the coordinator or before anything was signed, such as `presence_required` or `no_recipients`. | `cerebryte: refused: <reason> (HTTP <status>)`, or `cerebryte: refused: <reason>` for a local refusal |
+| 2 | Usage: an option or argument the command does not take, a job the job rules refuse, or a bundle that does not parse. Nothing was sent. | the problem; for an option or argument, also the usage line |
+| 3 | The coordinator could not be reached. Nothing was carried out. | `cerebryte: coordinator_unreachable: no answer from <url>; nothing was carried out` |
+| 4 | The client's own state or trust: the state directory is unusable or not enrolled, the identity key cannot sign, the roster held is too old even after asking the coordinator for a newer one, or the coordinator's identity is not one the roster lets route. | `cerebryte: <reason>: <what to do>` |
+| 5 | Outcome unknown: a request left this Mac inside the session, but no authenticated answer came back. It may have been carried out. | `` cerebryte: outcome_unknown (<reason>): no answer came back, so the request may have run; check with `cerebryte jobs` `` |
+
+Only exit code 5 leaves the result open. Before running a `submit` or `cancel` again after it, look for the job with `cerebryte jobs` or `cerebryte status`: `submit` signs a new job spec each time, so running it again submits a second job.
+
+A reason the coordinator sends is printed only when it is 1 to 64 lowercase letters, digits and underscores, starting with a letter; any other is printed as `unrecognized_reason`. The problem's `detail` is never printed.
+
+## State directory
+
+The client keeps everything in one state directory, for one fleet ([session.md](spec/session.md#the-client)):
+
+- `client.sqlite`: the identity pinned at enrollment, the roster chain from version 1, the newest checkpoint and the replay records of its rosters. Mode 0600.
+- `fleet-trust.json`: the fleet's trust file, written by enrollment ([roster.md](spec/roster.md#the-fleet-trust-file)).
+- `node-hardware-key`, or `node-key` with `--software-key`: the identity key, mode 0600 ([enrollment.md](spec/enrollment.md#operator-devices)). `node-hardware-key` holds blobs only this Mac's Secure Enclave can use; `node-key` is a software key readable by this user.
+- While it enrolls, the enrollment files a worker keeps, removed when enrollment completes or ends ([operations.md](operations.md#client-state)).
+
+It is chosen by `--state-directory`, else by `CEREBRYTE_STATE_DIRECTORY` when that is set and not empty, else `~/Library/Application Support/cerebryte`. A relative path is refused. The directory must be owned by this user, mode 0700, with no symbolic link in its path. `enroll` creates it, mode 0700, if it is missing; every other command needs it enrolled, and on a directory that holds no client database it stops with `not_enrolled` and writes nothing. Nothing of a session is written to it. Never edit its files or copy them to another Mac: to move to a new Mac, or from a software key to the Secure Enclave, enroll a new directory under a new id that supersedes the old ([enrollment.md](spec/enrollment.md#replacement)).
+
+## Enrollment
+
+The device enrolls through the same ceremony as a node ([enrollment.md](spec/enrollment.md#operator-devices)). The authority issues a single-use token for an `operator-device`, and its bundle is handed to `enroll`, which never takes the bundle itself on the command line, where other users' process listings would show it:
+
+```sh
+cerebryte enroll --bundle - --id <id> < bundle-from-the-authority   # or --bundle <owner-only file>
+```
+
+`--id` is the id the token grants. `enroll` makes the identity key in this Mac's Secure Enclave, with no access condition, unless given `--software-key`. It reports the words as compared remotely unless given `--confirmed-at-console`. Either a software key or a remote confirmation keeps the approval under the [ceiling](spec/enrollment.md#ceiling), so in a development fleet issue the token with `--tier routine`. Once the coordinator holds the request, `enroll` prints:
+
+```text
+Request <request id> is waiting for approval. Compare these words with the authority's:
+
+  <12 words, in four groups of three>
+
+If the first six match, type the last six at the authority to approve.
+```
+
+It then waits. Once the request is approved it checks the answer, adopts the fleet's rosters and exits with `Enrolled as <id>, an operator device, at roster version <n>.` A denied, expired or refused request ends with exit code 1 and the reason. If `enroll` is stopped while it waits, run `cerebryte enroll` again with no `--bundle` to resume it. A directory that is enrolled refuses another bundle (`already_enrolled`).
+
+With `--json`, `enroll` prints `{"request_id": ..., "words": [[...], ...]}` once the request is held and `{"identity_id": ..., "roster_version": ...}` once enrolled, one line each.
+
+The device has no presence key, so its grants are used without a touch. A request the roster allows only with Touch ID is refused before anything is signed (`presence_required`, exit code 1).
+
+## Jobs
+
+`submit` sends a `cerebryte.diagnostic` job, the built-in task that waits and then reports an exit code:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--run-seconds` | 5 | How long the task waits, 0 to 86 400 |
+| `--exit-code` | 0 | The exit code it reports, 0 to 255 |
+| `--max-runtime-seconds` | 60 | Past this, the worker stops the job as failed (`max_runtime_exceeded`) |
+| `--memory-bytes` | 1 GiB | The memory the job asks for |
+| `--retry-safety` | `idempotent` | `idempotent`, `side_effects` or `checkpointed` ([failure-and-retries.md](failure-and-retries.md)) |
+| `--band` | `batch` | `interactive`, `ci`, `batch` or `background`. `urgent` is assigned by job class and never asked for |
+| `--wait` | off | Poll the job every 2 s until it succeeds, fails, is cancelled, expires or has an unknown outcome, then print it as `status` does |
+
+The job is sealed before it is signed, so that only the nodes that may run it can read its payload ([sealed-box.md](spec/sealed-box.md)):
+
+```mermaid
+flowchart TD
+  A["cerebryte submit"] --> B["open a session<br/>with the coordinator"]
+  B --> C["read the prekey directory<br/>(a signed request)"]
+  C --> D["adopt the rosters it delivers<br/>that verify from the trust file"]
+  D --> E{"does the roster allow<br/>the job without a touch?"}
+  E -- "no" --> F["refused: presence_required<br/>nothing signed or sent"]
+  E -- "yes" --> G["check each prekey<br/>against the client's roster"]
+  G --> H{"any node whose grant<br/>covers the job?"}
+  H -- "no" --> I["refused: no_recipients<br/>nothing signed or sent"]
+  H -- "yes" --> J["seal the payload<br/>to those nodes"]
+  J --> K["sign the job spec"]
+  K --> L["submit it"]
+  L --> M["print the job id,<br/>sealed_to and left_out"]
+  M --> N["close the session"]
+```
+
+Every step after the first travels inside the encrypted session. The directory and the rosters it delivers are checked against the client's own roster chain, never taken on the coordinator's word. `submit` prints:
+
+```text
+job_id: <64 hex digits>
+state: queued
+sealed_to: <node>, <node>
+left_out: <node> (<reason>)
+prekey_refused: <node> (<reason>)
+```
+
+`left_out` and `prekey_refused` lines appear only for nodes that were not sealed to. A node joined since the last directory read is not among the recipients; submit again to include it.
+
+`status <job id>` prints the job:
+
+```text
+job_id: <job id>
+state: succeeded (succeeded)
+class: cerebryte.diagnostic
+band: batch
+submitter: <id>
+submitted_at: <time>
+expires_at: <time>
+attempt 1: <node> succeeded (succeeded) ended <time>
+result: verified, signed by <node> for attempt 1: succeeded, exit code 0
+```
+
+The state is the coordinator's word, which is advisory. The result is the worker's own signed `attempt-result`. It is called verified only once its signature checks out against the client's roster, as of its signing time, by a node allowed to report results, for this job and for an attempt the job lists as that node's. Otherwise the line reads `result: unverified (<reason>): the worker's signature does not check out; do not trust this result`. A result that does not verify is checked once more if a read of the directory brings a newer roster, as for a node enrolled since the client's roster. A node suspended or revoked since it signed leaves its results unverified (`signer_not_active`). Times are UTC.
+
+`jobs` lists the device's jobs, oldest submission first, one per line: `<job id>  <state>  <band>  <class>  <submitted at>`. It prints `no jobs` for an empty page and a `next_cursor: <cursor>` line when there are more; give that to `--cursor` for the next page. `--limit` takes 1 to 100.
+
+`cancel <job id>` signs a cancel, valid 5 minutes, and sends it. A queued or offered job is cancelled at once. A running job moves to `cancel_requested`, and its worker, which checks the cancel itself, stops it. It prints the job's id and state.
+
+A request refused because the roster changed while it was sent (`roster_changed`) is signed under the newer roster and sent once more.
+
+## Fleet
+
+`whoami` opens a session, sending no request, and prints:
+
+```text
+identity_id: <id>
+kind: operator-device
+status: active
+key_protection: mldsa hardware, ecdsa hardware
+roster_version: <n>
+roster_checkpoint: <n> s old, bound 86400 s
+coordinator: <the coordinator's id>
+clock_offset_seconds: <n>
+```
+
+The clock offset is the coordinator's clock less this one's, from the handshake. When it is further off than `--clock-offset-warning-seconds` (30 by default, 1 to 120), `whoami` warns on standard error, since every signed request carries its time and verifiers refuse those too far from their own:
+
+```text
+cerebryte: clock_offset: the coordinator's clock is <n> s from this one, more than <bound> s; check both clocks
+```
+
+`policy` prints the roster version, the tuning applied (`tuning: none; every setting is its default`, or its signer, time and content hash), and each setting with the value in force and its bounds, or `(not tunable)`. It needs `policy.read`, which the built-in `operator-submit` role holds ([job-queue.md](spec/job-queue.md#tunable-values)).
+
+## Output
+
+Text output is for people; scripts should use `--json`, which prints the API's JSON answer as the coordinator sent it, as described in `Sources/CerebryteAPI/openapi.yaml`. `whoami` and `enroll` make no API read, so their JSON is the client's own, with the fields of the text output. `status --json` prints the job's JSON on standard output and the `result:` verdict on standard error. `submit --json --wait` prints only the job's final JSON.
+
+Everything the coordinator sends is printed with control and format characters replaced: by `?` in text, and as `\u` escapes in JSON, so no answer can move the cursor, rewrite earlier output or hide text.
+
+## Sessions
+
+Every command but `enroll` opens one encrypted session with the coordinator ([session.md](spec/session.md#the-client)), sends everything through it, and closes it at exit, whatever the outcome. Before the handshake it checks that its roster is fresh, catching up through the directory when it is not, and that its roster lists the coordinator as an active node that may route. Nothing of a session is written to disk. A coordinator restarted while a command runs costs one new handshake; the request is sent again only when the coordinator's answer shows it was not carried out.
+
+## Logging
+
+With `--verbose`, the client logs to standard error, one event per line: `<level> <token> <key>=<value> ...`. Without it, only warnings and errors appear. The tokens are in [operations.md](operations.md#client-log). The client never logs a key, a frame's plaintext, a bundle or a fingerprint word.

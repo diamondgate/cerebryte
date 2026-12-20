@@ -2,7 +2,7 @@
 
 These documents describe the design of the Cerebryte engine: a dispatch front-end and orchestration engine for a small fleet of Apple silicon Macs.
 
-**Status: designed; implementation at M0.** Implemented so far: signed objects; roster verification, storage, catch-up and checkpoints; sealed boxes and prekeys, with every job payload sealed by its submitter to the nodes that may run it ([sealed-box.md](spec/sealed-box.md)); enrollment of worker nodes through the coordinator, with node keys in the Secure Enclave, approved for now by the development tooling's authority ([enrollment.md](spec/enrollment.md)); the coordinator's job queue and API, which stores published rosters and delivers them with heartbeats, serves the nodes' prekeys, routes enrollment messages, offers each job only to its recipients and answers reads inside encrypted sessions ([session.md](spec/session.md#over-the-api)) (spec in `Sources/CerebryteAPI/openapi.yaml`); and the worker agent, which enrolls, heartbeats, publishes its prekeys, claims, verifies, opens and runs diagnostic jobs, reaching a coordinator on its own Mac over loopback ([worker.md](spec/worker.md)). Each page's status line says what of it is implemented; the rest describes decided design, not shipped behavior. Numeric defaults are starting values to be tuned with real runtime data, and items still undecided are listed in an "Open questions" section in the relevant document.
+**Status: designed; implementation at M0.** Implemented so far: signed objects; roster verification, storage, catch-up and checkpoints; sealed boxes and prekeys, with every job payload sealed by its submitter to the nodes that may run it ([sealed-box.md](spec/sealed-box.md)); enrollment of worker nodes, the coordinator and operator devices through the coordinator, with keys in the Secure Enclave, approved for now by the development tooling's authority ([enrollment.md](spec/enrollment.md)); the coordinator's job queue and API, which stores published rosters and delivers them with heartbeats, serves the nodes' prekeys, routes enrollment messages, offers each job only to its recipients and answers reads inside encrypted sessions ([session.md](spec/session.md#over-the-api)) (spec in `Sources/CerebryteAPI/openapi.yaml`); the worker agent, which enrolls, heartbeats, publishes its prekeys, claims, verifies, opens and runs diagnostic jobs, reaching a coordinator on its own Mac over loopback ([worker.md](spec/worker.md)); and the `cerebryte` command-line client, which enrolls an operator device and submits, lists, reads and cancels its jobs and reads the scheduling policy inside encrypted sessions, verifying each result the worker signed ([cli.md](cli.md)). Each page's status line says what of it is implemented; the rest describes decided design, not shipped behavior. Numeric defaults are starting values to be tuned with real runtime data, and items still undecided are listed in an "Open questions" section in the relevant document.
 
 ## Reading order
 
@@ -15,7 +15,7 @@ These documents describe the design of the Cerebryte engine: a dispatch front-en
 7. [data-lifecycle.md](data-lifecycle.md): outputs, retention, caches, exports, logs.
 8. [operations.md](operations.md): prerequisites, bootstrap, hardening, observability.
 
-Setup guides: [Getting started](getting-started.md) and [Deployment](deployment.md).
+Setup guides: [Getting started](getting-started.md) and [Deployment](deployment.md). The command-line client: [cli.md](cli.md).
 
 Wire-format specifications: [signed objects](spec/signed-object.md), the [roster document](spec/roster.md), the [job objects](spec/job-spec.md), [sealed boxes and prekeys](spec/sealed-box.md), [enrollment](spec/enrollment.md), and [sessions](spec/session.md). Behavior specifications: the [job queue](spec/job-queue.md), [grant evaluation](spec/grants.md) and the [worker's checks](spec/worker.md).
 
@@ -27,6 +27,7 @@ Wire-format specifications: [signed objects](spec/signed-object.md), the [roster
 | Worker | Role that runs jobs. Workers pull work; they are never pushed to. |
 | Vault | Role that holds secrets, issues leases and keeps the identity roster. Rooted in the Secure Enclave. |
 | Verifier | Whoever acts on a signed request (a worker or the vault) and checks it before acting. |
+| Operator device | An operator's Mac, enrolled as a client identity of kind `operator-device`. It submits, reads and cancels jobs with `cerebryte`, and runs none. |
 | Roster | Signed list of enrolled identities, their grants and roles, release keys and version floors. |
 | Grant | One permission plus a scope and a condition, listed in the roster. Verifiers check grants, never role names. |
 | Ceremony level | What approval a secret tier requires: `auto`, `touch`, `template` or `deploy`. |
@@ -35,6 +36,7 @@ Wire-format specifications: [signed objects](spec/signed-object.md), the [roster
 | Session | Either an encrypted protocol session (two HPKE contexts from a signed handshake) or a supervised agent session. Context says which. |
 | Band | One of five fixed scheduling priority levels. |
 | Attempt | One offer of a job to one node, numbered per job. Fencing works on attempt numbers. |
+| Outcome unknown | Something that may or may not have run, and so is never retried blindly: a `side_effects` job whose run was interrupted, which waits for the operator, or a client's request that got no answer. |
 | Claim | A node's signed request for work, held open while it waits (long-poll). |
 | Reservation | The single primitive behind gang runs and whole-node model services. |
 | Epoch | Counter started by every vault promotion; nodes refuse leases from older epochs. |
