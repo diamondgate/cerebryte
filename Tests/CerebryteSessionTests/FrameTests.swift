@@ -48,6 +48,23 @@ private func sealRaw(
   #expect(responder.end == nil)
 }
 
+/// A responder reads the session id a frame names before it opens the frame, and nothing from a header that does not
+/// parse.
+@Test(.timeLimit(.minutes(1))) func aFramesSessionIDIsReadFromItsHeader() throws {
+  let (initiator, _) = try SessionFleet().open()
+  let frame = try initiator.seal(request)
+  #expect(Frame.sessionID(of: frame) == initiator.sessionID)
+  #expect(Frame.sessionID(of: Data(frame.prefix(FrameHeader.count))) == initiator.sessionID)
+  #expect(Frame.sessionID(of: Data(frame.prefix(FrameHeader.count - 5))) == nil)
+  var otherVersion = frame
+  otherVersion[1] = 2
+  #expect(Frame.sessionID(of: otherVersion) == nil)
+  var unknownType = frame
+  unknownType[2] = 9
+  #expect(Frame.sessionID(of: unknownType) == nil)
+  #expect(Frame.sessionID(of: Data()) == nil)
+}
+
 @Test(.timeLimit(.minutes(1))) func aReplayedFrameEndsTheSession() throws {
   let (initiator, responder) = try SessionFleet().open()
   let frame = try initiator.seal(request)
@@ -339,4 +356,9 @@ private func sealRaw(
   #expect(try #require(response.encoded).hex == responseFields.joined())
   #expect(SessionRequest(parsing: try #require(request.encoded)) == request)
   #expect(SessionResponse(parsing: try #require(response.encoded)) == response)
+}
+
+/// A transport reads this many bytes to learn a frame's session.
+@Test(.timeLimit(.minutes(1))) func aFramesHeaderLengthIsPublished() {
+  #expect(Frame.headerCount == FrameHeader.count)
 }

@@ -60,7 +60,7 @@ mkdir -m 700 "$HOME/cerebryte-state"
 swift run cerebryte-dev fleet init --dir "$HOME/cerebryte-dev-fleet" --coordinator-state-dir "$HOME/cerebryte-state"
 ```
 
-This writes, in `$HOME/cerebryte-dev-fleet`, the development key (mode 0600), roster version 1 as an editable document (`roster-1.json`) and signed (`roster-1.cbo`), and a checkpoint for it (`checkpoint-1.cbo`, valid 10 minutes), and writes `fleet-trust.json` into the state directory. Roster 1 holds the built-in `worker`, `coordinator` and `operator-submit` roles and a development submitter, `operator-1`, which may submit and cancel only `cerebryte.diagnostic` jobs; its key is created beside the development key (`operator-1-key`, mode 0600). If any of them exists already, or either directory exists but is open to anyone else, it writes nothing; if a later step fails, it removes what it wrote, so it can simply be run again. Then start the coordinator and publish the roster and its checkpoint:
+This writes, in `$HOME/cerebryte-dev-fleet`, the development key (mode 0600), roster version 1 as an editable document (`roster-1.json`) and signed (`roster-1.cbo`), and a checkpoint for it (`checkpoint-1.cbo`, valid 10 minutes), and writes `fleet-trust.json` into the state directory. Roster 1 holds the built-in `worker`, `coordinator` and `operator-submit` roles and a development submitter, `operator-1`, which may submit and cancel only `cerebryte.diagnostic` jobs, and read them and the scheduling policy inside a session; its key is created beside the development key (`operator-1-key`, mode 0600). If any of them exists already, or either directory exists but is open to anyone else, it writes nothing; if a later step fails, it removes what it wrote, so it can simply be run again. Then start the coordinator and publish the roster and its checkpoint:
 
 ```sh
 swift run cerebryte-coordinator --state-dir "$HOME/cerebryte-state"   # listens on 127.0.0.1:23732 (CEREB on a phone keypad)
@@ -82,7 +82,7 @@ swift run cerebryte-dev checkpoint sign --dir "$F" --roster "$F/roster-2.cbo" --
 
 A checkpoint is valid for 10 minutes after signing, so sign it just before publishing it. Without a current checkpoint, the coordinator logs `roster_stale` warnings; it still serves requests.
 
-The coordinator listens on the loopback address by default. Use `--host` and `--port` to change that. The state directory's rules, the trust file and restoring from a snapshot are in [Operations](operations.md#coordinator-state).
+The coordinator listens on the loopback address by default, and on loopback only: `--host` takes another loopback address, such as `::1`, and `--port` another port. The state directory's rules, the trust file and restoring from a snapshot are in [Operations](operations.md#coordinator-state).
 
 The job API is described by `Sources/CerebryteAPI/openapi.yaml` and specified in [the job queue](spec/job-queue.md). Until a roster is published, every job endpoint answers HTTP 503 `roster_unavailable`. Job requests must be signed by identities in the roster; the tests exercise them with a generated throwaway fleet.
 
@@ -149,11 +149,11 @@ curl -X POST -H 'Content-Type: application/vnd.cerebryte.signed-object' \
   --data-binary @"$F/cancel-1.cbo" http://127.0.0.1:23732/jobs/<job id>/cancel
 ```
 
-The coordinator relays the cancel with the worker's next heartbeat reply; the worker checks it was signed by the job's submitter, stops the task and reports it `cancelled`. Reading a job back (`GET /jobs/<job id>`) needs an encrypted session, which does not exist yet, so follow a job in the worker's log and in the coordinator's answers to the requests above.
+The coordinator relays the cancel with the worker's next heartbeat reply; the worker checks it was signed by the job's submitter, stops the task and reports it `cancelled`. Reading a job back (`GET /jobs/<job id>`) needs an encrypted session with the enrolled coordinator (below). The coordinator serves sessions, but no command-line client opens one yet, so follow a job in the worker's log and in the coordinator's answers to the requests above.
 
 ## Enroll the coordinator
 
-The coordinator enrolls too, as a node of its own bound to the built-in `coordinator` role, under an id that is not a worker's ([enrollment.md](spec/enrollment.md#the-coordinator)). Nothing needs its identity yet: encrypted sessions, not built yet, will. Until it is enrolled it logs `awaiting_enrollment` at start and serves as above. With it running and the authority's prekey published (above), issue a token for it and hand the bundle to the coordinator, on its own state directory:
+The coordinator enrolls too, as a node of its own bound to the built-in `coordinator` role, under an id that is not a worker's ([enrollment.md](spec/enrollment.md#the-coordinator)). Encrypted sessions need its identity: until it is enrolled, every session operation answers `session_unavailable`. Until it is enrolled it logs `awaiting_enrollment` at start and serves as above. With it running and the authority's prekey published (above), issue a token for it and hand the bundle to the coordinator, on its own state directory:
 
 ```sh
 swift run cerebryte-dev enrollment token --dir "$F" --id coordinator-1 --role coordinator --send \

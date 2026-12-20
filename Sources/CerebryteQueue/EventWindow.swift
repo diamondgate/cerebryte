@@ -1,15 +1,15 @@
 /// Lets one event of each kind through per window and counts the rest: for what an unauthenticated caller can make
 /// the coordinator report as often as it likes, so a flood costs a count, not a log line or an alert each.
-struct EventWindow: Sendable {
+package struct EventWindow: Sendable {
   /// Seconds between two events of one kind let through.
   let seconds: Int64
   private var kinds: [String: (lastLetThrough: Int64, suppressed: Int)] = [:]
 
-  init(seconds: Int64) { self.seconds = seconds }
+  package init(seconds: Int64) { self.seconds = seconds }
 
   /// The number of `kind` suppressed since the last let through, when this one is let through at `now`; nil when it
   /// is suppressed. The kinds are a fixed set of names, so what is kept is bounded.
-  mutating func admit(_ kind: String, at now: Int64) -> Int? {
+  package mutating func admit(_ kind: String, at now: Int64) -> Int? {
     guard let held = kinds[kind], now - held.lastLetThrough < seconds else {
       let suppressed = kinds[kind]?.suppressed ?? 0
       kinds[kind] = (now, 0)

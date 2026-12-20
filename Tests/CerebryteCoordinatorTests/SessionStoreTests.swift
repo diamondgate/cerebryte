@@ -1,0 +1,724 @@
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteSession
+import CerebryteTestSupport
+import Foundation
+import Logging
+import Synchronization
+import Testing
+
+@testable import CerebryteCoordinator
+
+// The coordinator's sessions (docs/spec/session.md, "Ending"; docs/operations.md, "Sessions"): limits, and every way
+// a session ends, each logged with its reason.
+
+private func store(
+  _ scene: SessionScene, _ settings: SessionSettings = SessionSettings(), log: CapturedLog,
+  replayStore: any ReplayStore = InMemoryReplayStore(),
+  interleaving: SessionStore.Interleaving = SessionStore.Interleaving()
+) -> SessionStore {
+  let roster = scene.roster
+  return SessionStore(
+    settings: settings, clock: scene.clock, roster: { roster.current }, replayStore: replayStore,
+    logger: Logger(label: "test") { _ in log }, interleaving: interleaving)
+}
+
+/// A whole handshake by `id` through `store`: the client's open session.
+private func openSession(
+  _ store: SessionStore, _ scene: SessionScene, as id: String = Fleet.laptop
+) throws -> InitiatorSession {
+  let handshake = try scene.initiator(as: id)
+  let (session, finish) = try handshake.accept(try store.open(handshake.hello, as: scene.identity))
+  guard case .opened = try store.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  return session
+}
+
+/// One exchange of a read, answered `status` by the store: what the client opened.
+private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws -> InitiatorEvent {
+  switch try store.receive(try session.seal(SessionRequest(method: "GET", path: "/jobs"))) {
+  case .request(let request, let exchange):
+    #expect(request == SessionRequest(method: "GET", path: "/jobs"))
+    let answer = try store.respond(
+      SessionResponse(status: 200), to: exchange, fallback: SessionResponse(status: 500))
+    return try session.open(answer)
+  case .ending(let close):
+    return try session.open(close)
+  case .opened, .closed:
+    throw SessionSceneError.unexpected("no answer")
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aSessionOpensCarriesRequestsAndCloses() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let session = try openSession(sessions, scene)
+  for _ in 0..<3 { #expect(try exchange(sessions, session) == .response(SessionResponse(status: 200))) }
+  let opened = try #require(log.lines("session_opened").first)
+  #expect(opened["session_id"]?.description == session.sessionID.description)
+  #expect(opened["peer"]?.description == Fleet.laptop)
+  #expect(opened["kind"]?.description == "operator-device")
+  #expect(opened["roster_version"]?.description == "2")
+  #expect(opened["handshake_ms"] != nil)
+
+  guard case .closed = try sessions.receive(try #require(session.close())) else {
+    throw SessionSceneError.unexpected("not closed")
+  }
+  let closed = try #require(log.lines("session_closed").first)
+  #expect(closed["reason"]?.description == "peer_closed")
+  #expect(closed["frames_in"]?.description == "5")
+  #expect(closed["frames_out"]?.description == "3")
+  #expect(closed["age_seconds"]?.description == "0")
+}
+
+/// A hello is taken once: a copy is refused under the verifier's reason, whatever store sees it, as a restarted
+/// coordinator would with its replay records.
+@Test(.timeLimit(.minutes(1))) func aReplayedHelloIsRefused() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let replay = InMemoryReplayStore()
+  let handshake = try scene.initiator()
+  _ = try store(scene, log: log, replayStore: replay).open(handshake.hello, as: scene.identity)
+  for sessions in [store(scene, log: log, replayStore: replay), store(scene, log: log, replayStore: replay)] {
+    #expect(throws: SessionRefusal.handshake(.object(.replayed))) {
+      try sessions.open(handshake.hello, as: scene.identity)
+    }
+  }
+  #expect(log.lines("session_refused").map { $0["reason"]?.description } == ["replayed", "replayed"])
+}
+
+@Test(.timeLimit(.minutes(1))) func aHelloForAnotherResponderIsRefused() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let handshake = try scene.initiator()
+  let other = SessionIdentity(id: Fleet.mac, key: scene.fleet.key(Fleet.mac))
+  #expect(throws: SessionRefusal.handshake(.responderMismatch)) {
+    try store(scene, log: log).open(handshake.hello, as: other)
+  }
+  #expect(log.lines("session_refused").first?["reason"]?.description == "responder_mismatch")
+  #expect(log.lines("session_refused").first?["peer"] == nil)
+}
+
+@Test(.timeLimit(.minutes(1))) func withoutARosterNoSessionOpens() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = SessionStore(
+    settings: SessionSettings(), clock: scene.clock, roster: { nil }, replayStore: InMemoryReplayStore(),
+    logger: Logger(label: "test") { _ in log })
+  #expect(throws: SessionRefusal.rosterUnavailable) {
+    try sessions.open(try scene.initiator().hello, as: scene.identity)
+  }
+}
+
+/// A finish that does not verify is refused, under the peer, and its pending session is gone.
+@Test(.timeLimit(.minutes(1))) func aRefusedFinishEndsItsPendingSession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let handshake = try scene.initiator()
+  let (_, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  var altered = finish
+  altered[altered.count - 1] ^= 1
+  #expect(throws: SessionRefusal.handshake(.frame(.unsealFailed))) { try sessions.receive(altered) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(finish) }
+  let refused = try #require(log.lines("session_refused").first)
+  #expect(refused["reason"]?.description == "frame_unseal_failed")
+  #expect(refused["peer"]?.description == Fleet.laptop)
+}
+
+@Test(.timeLimit(.minutes(1))) func framesOfNoSessionHeldAreUnknownAndMalformedOnesRefused() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let other = store(scene, log: log)
+  let session = try openSession(other, scene)
+  let frame = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
+  #expect(throws: SessionRefusal.unknown) { try store(scene, log: log).receive(frame) }
+  #expect(throws: SessionRefusal.frame(.malformed)) { try other.receive(Data([0, 1])) }
+}
+
+// MARK: Lifetimes
+
+/// A pending session waits for its finish as long as the setting says, through that second, and no longer.
+@Test(.timeLimit(.minutes(1))) func aPendingSessionWaitsForItsFinishThroughItsLimit() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let onTime = try scene.initiator()
+  let late = try scene.initiator()
+  let (_, onTimeFinish) = try onTime.accept(try sessions.open(onTime.hello, as: scene.identity))
+  let (_, lateFinish) = try late.accept(try sessions.open(late.hello, as: scene.identity))
+  scene.clock.advance(by: 30)
+  guard case .opened = try sessions.receive(onTimeFinish) else { throw SessionSceneError.unexpected("") }
+  scene.clock.advance(by: 1)
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(lateFinish) }
+  #expect(log.closeReasons == ["pending_expired"])
+}
+
+@Test(.timeLimit(.minutes(1))) func aSweepEndsAPendingSessionPastItsLimit() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.pendingSeconds = 5
+  let sessions = store(scene, settings, log: log)
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+  scene.clock.advance(by: 5)
+  sessions.sweep()
+  #expect(log.closeReasons.isEmpty)
+  scene.clock.advance(by: 1)
+  sessions.sweep()
+  #expect(log.closeReasons == ["pending_expired"])
+}
+
+/// A session idle through its limit goes on; one idle longer is closed with a close frame its peer opens.
+@Test(.timeLimit(.minutes(1))) func anIdleSessionEndsAfterItsLimit() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.idleSeconds = 60
+  let sessions = store(scene, settings, log: log)
+  let session = try openSession(sessions, scene)
+  scene.clock.advance(by: 60)
+  #expect(try exchange(sessions, session) == .response(SessionResponse(status: 200)))
+  scene.clock.advance(by: 61)
+  #expect(try exchange(sessions, session) == .closed)
+  #expect(log.closeReasons == ["idle"])
+  #expect(log.lines("session_closed").first?["frames_out"]?.description == "2")
+}
+
+/// However busy, a session ends once older than the total-age limit.
+@Test(.timeLimit(.minutes(1))) func aSessionEndsPastItsTotalAge() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.idleSeconds = 60
+  settings.maximumAgeSeconds = 300
+  let sessions = store(scene, settings, log: log)
+  let session = try openSession(sessions, scene)
+  for _ in 0..<5 {
+    scene.clock.advance(by: 60)
+    #expect(try exchange(sessions, session) == .response(SessionResponse(status: 200)))
+  }
+  scene.clock.advance(by: 1)
+  #expect(try exchange(sessions, session) == .closed)
+  #expect(log.closeReasons == ["max_age"])
+  #expect(log.lines("session_closed").first?["age_seconds"]?.description == "301")
+}
+
+@Test(.timeLimit(.minutes(1))) func aSweepEndsIdleAndOldSessions() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.idleSeconds = 60
+  settings.maximumAgeSeconds = 300
+  let sessions = store(scene, settings, log: log)
+  let idle = try openSession(sessions, scene)
+  let busy = try openSession(sessions, scene)
+  for _ in 0..<5 {
+    scene.clock.advance(by: 50)
+    #expect(try exchange(sessions, busy) == .response(SessionResponse(status: 200)))
+    sessions.sweep()
+  }
+  #expect(log.closeReasons == ["idle"])
+  #expect(throws: SessionRefusal.unknown) {
+    try sessions.receive(try idle.seal(SessionRequest(method: "GET", path: "/")))
+  }
+  scene.clock.advance(by: 51)
+  sessions.sweep()
+  #expect(log.closeReasons == ["idle", "max_age"])
+}
+
+// MARK: Roster changes
+
+/// Suspending the peer ends its session at its next frame, and a sweep ends it at once.
+@Test(.timeLimit(.minutes(1))) func aChangeToThePeersEntryEndsItsSession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let atNextFrame = try openSession(sessions, scene)
+  let atSweep = try openSession(sessions, scene)
+  let agents = try openSession(sessions, scene, as: Fleet.agent)
+  try scene.set(Fleet.laptop, to: .suspended)
+  #expect(try exchange(sessions, atNextFrame) == .closed)
+  #expect(log.closeReasons == ["roster_entry_changed"])
+  sessions.sweep()
+  #expect(log.closeReasons == ["roster_entry_changed", "roster_entry_changed"])
+  #expect(throws: SessionRefusal.unknown) {
+    try sessions.receive(try atSweep.seal(SessionRequest(method: "GET", path: "/jobs")))
+  }
+  // Another identity's session goes on: its entry did not change.
+  #expect(try exchange(sessions, agents) == .response(SessionResponse(status: 200)))
+}
+
+/// Any change to the peer's entry ends its session, not only its status: here its labels.
+@Test(.timeLimit(.minutes(1))) func anyChangeToThePeersEntryEndsItsSession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let session = try openSession(sessions, scene)
+  try scene.adopt { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
+      document.identities[index].labels.append("gpu")
+    }
+  }
+  #expect(try exchange(sessions, session) == .closed)
+  #expect(log.closeReasons == ["roster_entry_changed"])
+}
+
+@Test(.timeLimit(.minutes(1))) func aNewEpochEndsEverySession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let session = try openSession(sessions, scene)
+  let pending = try scene.initiator(as: Fleet.agent)
+  let (_, finish) = try pending.accept(try sessions.open(pending.hello, as: scene.identity))
+  try scene.adopt { $0.epoch += 1 }
+  #expect(try exchange(sessions, session) == .closed)
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(finish) }
+  #expect(log.closeReasons == ["epoch_changed", "epoch_changed"])
+}
+
+/// A roster that leaves the peer's entry and the epoch as they were leaves its session open.
+@Test(.timeLimit(.minutes(1))) func aRosterThatChangesNeitherLeavesTheSessionOpen() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let session = try openSession(sessions, scene)
+  try scene.set(Fleet.phone, to: .suspended)
+  sessions.sweep()
+  #expect(try exchange(sessions, session) == .response(SessionResponse(status: 200)))
+  #expect(log.closeReasons.isEmpty)
+}
+
+// MARK: Frames
+
+/// A frame that does not open ends its session, which then knows nothing more.
+@Test(.timeLimit(.minutes(1))) func aRefusedFrameEndsTheSession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let session = try openSession(sessions, scene)
+  var frame = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
+  frame[frame.count - 1] ^= 1
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(frame) }
+  #expect(log.closeReasons == ["frame_rejected"])
+  frame[frame.count - 1] ^= 1
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(frame) }
+}
+
+/// A response too large for a frame is answered with the fallback instead, and the session goes on.
+@Test(.timeLimit(.minutes(1))) func aResponseTooLargeForAFrameIsAnsweredWithTheFallback() throws {
+  let scene = try SessionScene()
+  let sessions = store(scene, log: CapturedLog())
+  let session = try openSession(sessions, scene)
+  guard
+    case .request(_, let inFlight) = try sessions.receive(
+      try session.seal(SessionRequest(method: "GET", path: "/")))
+  else { throw SessionSceneError.unexpected("no request") }
+  let huge = SessionResponse(status: 200, contentType: "application/json", body: Data(count: 4 << 20))
+  let answer = try sessions.respond(huge, to: inFlight, fallback: SessionResponse(status: 500))
+  #expect(try session.open(answer) == .response(SessionResponse(status: 500)))
+  #expect(try exchange(sessions, session) == .response(SessionResponse(status: 200)))
+}
+
+// MARK: Limits
+
+/// At its own limit, an identity's longest-idle session is ended to make room, whether pending or open.
+@Test(.timeLimit(.minutes(1))) func atItsLimitAnIdentitysLongestIdleSessionIsEvicted() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 2
+  let sessions = store(scene, settings, log: log)
+  let oldest = try openSession(sessions, scene)
+  scene.clock.advance(by: 1)
+  let used = try openSession(sessions, scene)
+  scene.clock.advance(by: 1)
+  #expect(try exchange(sessions, used) == .response(SessionResponse(status: 200)))
+  _ = try openSession(sessions, scene)
+  #expect(log.closeReasons == ["evicted"])
+  #expect(throws: SessionRefusal.unknown) {
+    try sessions.receive(try oldest.seal(SessionRequest(method: "GET", path: "/jobs")))
+  }
+  #expect(try exchange(sessions, used) == .response(SessionResponse(status: 200)))
+  // Another identity is not held to the laptop's limit.
+  _ = try openSession(sessions, scene, as: Fleet.agent)
+  _ = try openSession(sessions, scene, as: Fleet.agent)
+  #expect(log.closeReasons == ["evicted"])
+}
+
+/// No more sessions are held than the total limit, pending ones included, nor more pending than their own limit.
+@Test(.timeLimit(.minutes(1))) func helloesBeyondTheTotalOrPendingLimitAreRefused() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 16
+  settings.total = 16
+  settings.pending = 16
+  let sessions = store(scene, settings, log: log)
+  // The total limit alone: eight open and eight pending, with room for more pending.
+  for _ in 0..<8 { _ = try openSession(sessions, scene) }
+  for _ in 0..<8 { _ = try sessions.open(try scene.initiator(as: Fleet.agent).hello, as: scene.identity) }
+  #expect(throws: SessionRefusal.capacity) {
+    try sessions.open(try scene.initiator(as: Fleet.otherAgent).hello, as: scene.identity)
+  }
+  #expect(log.lines("session_capacity_reached").map { $0["limit"]?.description } == ["sessions_total"])
+  // Once the pending ones lapse, there is room again.
+  scene.clock.advance(by: 31)
+  _ = try sessions.open(try scene.initiator(as: Fleet.otherAgent).hello, as: scene.identity)
+
+  // The pending limit alone, with room in the total.
+  let pendingLog = CapturedLog()
+  settings.total = 256
+  settings.pending = 8
+  let pendingOnly = store(scene, settings, log: pendingLog)
+  for _ in 0..<8 { _ = try pendingOnly.open(try scene.initiator().hello, as: scene.identity) }
+  #expect(throws: SessionRefusal.capacity) {
+    try pendingOnly.open(try scene.initiator(as: Fleet.phone).hello, as: scene.identity)
+  }
+  #expect(
+    pendingLog.lines("session_capacity_reached").map { $0["limit"]?.description } == ["sessions_pending"])
+  #expect(log.lines("session_refused").map { $0["reason"]?.description } == ["capacity"])
+  #expect(pendingLog.lines("session_refused").last?["peer"]?.description == Fleet.phone)
+}
+
+/// A stop ends every session, each logged.
+@Test(.timeLimit(.minutes(1))) func closingAllEndsEverySession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let open = try openSession(sessions, scene)
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+  sessions.closeAll(.shutdown)
+  #expect(log.closeReasons == ["shutdown", "shutdown"])
+  #expect(throws: SessionRefusal.unknown) {
+    try sessions.receive(try open.seal(SessionRequest(method: "GET", path: "/jobs")))
+  }
+}
+
+// MARK: Settings
+
+/// The idle and total-age limits are the decided ceilings: configuration can only tighten them.
+@Test(.timeLimit(.minutes(1))) func theIdleAndAgeLimitsAreCeilings() {
+  let defaults = SessionSettings()
+  for setting in SessionSettings.settings {
+    #expect(setting.range.contains(defaults[keyPath: setting.keyPath]), "\(setting.name)")
+  }
+  let ceilings = SessionSettings.settings.filter {
+    ["session_idle_seconds", "session_max_age_seconds"].contains($0.name)
+  }
+  #expect(ceilings.map(\.range.upperBound) == [3_600, 43_200])
+  #expect(ceilings.map { defaults[keyPath: $0.keyPath] } == [3_600, 43_200])
+}
+
+// MARK: Observability
+
+/// The alerts raised, as `(message, metadata)`: what the coordinator logs at warning.
+extension CapturedLog {
+  fileprivate func alerts(_ message: String) -> [Logger.Metadata] {
+    all.filter { $0.0 == .warning && $0.1 == message }.map(\.2)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func handshakesAndRejectsAreCounted() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  #expect(sessions.counters == SessionCounters())
+  #expect(sessions.activeCount == 0)
+  let handshake = try scene.initiator()
+  let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  #expect(sessions.activeCount == 0)
+  _ = try sessions.receive(finish)
+  _ = try openSession(sessions, scene, as: Fleet.agent)
+  #expect(sessions.activeCount == 2)
+  #expect(throws: SessionRefusal.self) { try sessions.open(handshake.hello, as: scene.identity) }
+  #expect(throws: SessionRefusal.self) { try sessions.receive(Data([1, 2, 3])) }
+  var altered = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
+  altered[altered.count - 1] ^= 1
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+  #expect(sessions.activeCount == 1)
+
+  let counters = sessions.counters
+  #expect(counters.handshakes == ["opened": 2, "refused": 1])
+  #expect(counters.handshakesTimed == 2)
+  #expect(counters.envelopeRejects == ["replayed": 1, "malformed_frame": 1, "frame_unseal_failed": 1])
+  #expect(counters.replayRejects == 1)
+}
+
+/// A frame that does not open in an open session is raised, with the session it ended; a frame of no session is
+/// not, as anyone can send one.
+@Test(.timeLimit(.minutes(1))) func aFrameRejectedInAnOpenSessionIsRaised() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let session = try openSession(sessions, scene)
+  #expect(throws: SessionRefusal.self) { try sessions.receive(Data([1, 2, 3])) }
+  #expect(log.alerts("session_frame_rejected").isEmpty)
+  var altered = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
+  altered[altered.count - 1] ^= 1
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+  let raised = try #require(log.alerts("session_frame_rejected").first)
+  #expect(raised["session_id"]?.description == session.sessionID.description)
+  #expect(raised["peer"]?.description == Fleet.laptop)
+  #expect(raised["reason"]?.description == "frame_unseal_failed")
+  #expect(log.alerts("session_frame_rejected").count == 1)
+}
+
+/// More refused handshakes than the threshold within the window raise one alert per window.
+@Test(.timeLimit(.minutes(1))) func handshakeRefusalsPastTheThresholdInTheWindowAreRaisedOncePerWindow()
+  throws
+{
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.refusalAlertThreshold = 5
+  settings.refusalAlertWindowSeconds = 60
+  let sessions = store(scene, settings, log: log)
+  func refuse(_ count: Int) {
+    for _ in 0..<count {
+      #expect(throws: SessionRefusal.self) { try sessions.open(Data("hello".utf8), as: scene.identity) }
+    }
+  }
+  refuse(5)
+  #expect(log.alerts("session_handshake_refusals").isEmpty)
+  refuse(1)
+  let raised = try #require(log.alerts("session_handshake_refusals").first)
+  #expect(raised["threshold"]?.description == "5")
+  #expect(raised["window_seconds"]?.description == "60")
+  refuse(20)
+  #expect(log.alerts("session_handshake_refusals").count == 1)
+  // A window on, the refusals are counted afresh, so only as many as the threshold raise nothing.
+  scene.clock.advance(by: 61)
+  refuse(5)
+  #expect(log.alerts("session_handshake_refusals").count == 1)
+  refuse(1)
+  #expect(log.alerts("session_handshake_refusals").count == 2)
+  // Spread thinner than the threshold per window, refusals raise nothing more.
+  for _ in 0..<10 {
+    scene.clock.advance(by: 15)
+    refuse(1)
+  }
+  #expect(log.alerts("session_handshake_refusals").count == 2)
+}
+
+/// Reaching the limit of sessions held is raised once, and again only after a hello is held once more.
+@Test(.timeLimit(.minutes(1))) func reachingTheSessionLimitIsRaisedOnceUntilThereIsRoomAgain() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.pending = 8
+  settings.perIdentity = 16
+  let sessions = store(scene, settings, log: log)
+  for _ in 0..<8 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity) }
+  for _ in 0..<3 {
+    #expect(throws: SessionRefusal.capacity) {
+      try sessions.open(try scene.initiator().hello, as: scene.identity)
+    }
+  }
+  let raised = try #require(log.alerts("session_capacity_reached").first)
+  #expect(raised["limit"]?.description == "sessions_pending")
+  #expect(raised["value"]?.description == "8")
+  #expect(log.alerts("session_capacity_reached").count == 1)
+  scene.clock.advance(by: 31)
+  sessions.sweep()
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+  for _ in 0..<7 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity) }
+  #expect(throws: SessionRefusal.capacity) {
+    try sessions.open(try scene.initiator().hello, as: scene.identity)
+  }
+  #expect(log.alerts("session_capacity_reached").count == 2)
+}
+
+/// A hello signed under a suite below the roster's floor is raised once per refusal window, with the number
+/// suppressed since: the refusal is checked before the signature, so anyone can cause it. No roster sets a floor above
+/// the one suite supported yet, so the alarm is checked alone.
+@Test(.timeLimit(.minutes(1))) func aHelloBelowTheSuiteFloorIsRaisedOncePerWindow() {
+  var alarms = SessionAlarms(SessionSettings())
+  #expect(alarms.suiteBelowFloor(at: 100) == 0)
+  #expect(alarms.suiteBelowFloor(at: 120) == nil)
+  #expect(alarms.suiteBelowFloor(at: 159) == nil)
+  #expect(alarms.suiteBelowFloor(at: 160) == 2)
+  #expect(alarms.suiteBelowFloor(at: 161) == nil)
+}
+
+/// No session line carries a key, a frame's plaintext or anything but the fields documented.
+@Test(.timeLimit(.minutes(1))) func sessionLinesCarryOnlyTheirFields() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let session = try openSession(sessions, scene)
+  _ = try exchange(sessions, session)
+  _ = try sessions.receive(try #require(session.close()))
+  #expect(throws: SessionRefusal.self) { try sessions.open(Data("hello".utf8), as: scene.identity) }
+  let fields: [String: Set<String>] = [
+    "session_opened": ["session_id", "peer", "kind", "roster_version", "handshake_ms"],
+    "session_closed": ["session_id", "peer", "reason", "frames_in", "frames_out", "age_seconds"],
+    "session_refused": ["reason", "peer", "suppressed"],
+  ]
+  #expect(Set(log.all.map(\.1)) == Set(fields.keys))
+  for (level, message, metadata) in log.all {
+    #expect(Set(metadata.keys).isSubset(of: fields[message] ?? []), "\(message)")
+    #expect(level == (message == "session_refused" ? .notice : .info), "\(message)")
+  }
+}
+
+/// A store given a per-identity limit of none, which no application allows, still never traps: it ends every
+/// session of the signer to make room, and holds the new one.
+@Test(.timeLimit(.minutes(1))) func aPerIdentityLimitOfNoneDoesNotTrap() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 0
+  let sessions = store(scene, settings, log: log)
+  _ = try openSession(sessions, scene)
+  _ = try openSession(sessions, scene)
+  #expect(log.closeReasons == ["evicted"])
+}
+
+/// A hello refused for capacity ends none of its signer's sessions: eviction makes room only for a hello that is
+/// then held.
+@Test(.timeLimit(.minutes(1))) func aHelloRefusedForCapacityEvictsNothing() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 1
+  settings.pending = 2
+  let sessions = store(scene, settings, log: log)
+  let laptop = try openSession(sessions, scene)
+  for id in [Fleet.agent, Fleet.otherAgent] {
+    _ = try sessions.open(try scene.initiator(as: id).hello, as: scene.identity)
+  }
+  #expect(throws: SessionRefusal.capacity) {
+    try sessions.open(try scene.initiator().hello, as: scene.identity)
+  }
+  #expect(log.closeReasons.isEmpty)
+  #expect(try exchange(sessions, laptop) == .response(SessionResponse(status: 200)))
+}
+
+/// A replay store that holds nothing, so the same hello verifies twice.
+private final class ForgetfulReplayStore: ReplayStore {
+  func contains(_ key: ReplayKey, at now: Date) throws -> Bool { false }
+  func insert(_ key: ReplayKey, retainUntil: Date, at now: Date) throws -> Bool { true }
+}
+
+/// Should a hello's session id ever be held already, the hello is refused, and the session held is untouched.
+@Test(.timeLimit(.minutes(1))) func aHelloForASessionIdHeldAlreadyIsRefused() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log, replayStore: ForgetfulReplayStore())
+  let handshake = try scene.initiator()
+  let accept = try sessions.open(handshake.hello, as: scene.identity)
+  #expect(throws: SessionRefusal.handshake(.object(.replayed))) {
+    try sessions.open(handshake.hello, as: scene.identity)
+  }
+  let (session, finish) = try handshake.accept(accept)
+  guard case .opened = try sessions.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  #expect(try exchange(sessions, session) == .response(SessionResponse(status: 200)))
+}
+
+/// A hello's sweep is made under the roster held when it runs, not the one the hello was checked under.
+@Test(.timeLimit(.minutes(1))) func aHellosSweepIsMadeUnderTheCurrentRoster() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let suspendAgent = Mutex(false)
+  let sessions = store(
+    scene, log: log,
+    interleaving: SessionStore.Interleaving(afterHelloChecked: {
+      guard suspendAgent.withLock({ $0 }) else { return }
+      try? scene.set(Fleet.agent, to: .suspended)
+    }))
+  _ = try openSession(sessions, scene, as: Fleet.agent)
+  suspendAgent.withLock { $0 = true }
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+  #expect(log.closeReasons == ["roster_entry_changed"])
+  #expect(log.lines("session_closed").first?["peer"]?.description == Fleet.agent)
+}
+
+/// A pending session ended while its finish is being checked, by a stop or by its signer's next hello, stays ended:
+/// the finish is answered as for a session not held, and nothing is opened.
+@Test(.timeLimit(.minutes(1))) func aFinishRacingTheEndOfItsPendingSessionOpensNothing() throws {
+  for ending in ["closeAll", "eviction"] {
+    let scene = try SessionScene()
+    let log = CapturedLog()
+    var settings = SessionSettings()
+    settings.perIdentity = 1
+    let held = Mutex<SessionStore?>(nil)
+    let sessions = store(
+      scene, settings, log: log,
+      interleaving: SessionStore.Interleaving(afterFinishOpened: {
+        guard let sessions = held.withLock({ $0 }) else { return }
+        if ending == "closeAll" {
+          sessions.closeAll(.shutdown)
+        } else {
+          _ = try? sessions.open(try scene.initiator().hello, as: scene.identity)
+        }
+      }))
+    held.withLock { $0 = sessions }
+    let handshake = try scene.initiator()
+    let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+    #expect(throws: SessionRefusal.unknown, "\(ending)") { try sessions.receive(finish) }
+    #expect(sessions.activeCount == 0, "\(ending)")
+    #expect(log.lines("session_opened").isEmpty, "\(ending)")
+    #expect(log.closeReasons == [ending == "closeAll" ? "shutdown" : "evicted"], "\(ending)")
+    #expect(throws: SessionRefusal.unknown, "\(ending)") {
+      try sessions.receive(try session.seal(SessionRequest(method: "GET", path: "/jobs")))
+    }
+  }
+}
+
+/// A frame of no session held is counted, whether only its header was screened or the whole frame taken.
+@Test(.timeLimit(.minutes(1))) func framesOfNoSessionHeldAreCounted() throws {
+  let scene = try SessionScene()
+  let sessions = store(scene, log: CapturedLog())
+  let other = try openSession(store(scene, log: CapturedLog()), scene)
+  let frame = try other.seal(SessionRequest(method: "GET", path: "/jobs"))
+  #expect(throws: SessionRefusal.unknown) { try sessions.screen(Data(frame.prefix(Frame.headerCount))) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(frame) }
+  #expect(throws: SessionRefusal.frame(.malformed)) { try sessions.screen(Data([0, 1])) }
+  #expect(sessions.counters.envelopeRejects == ["session_unknown": 2, "malformed_frame": 1])
+  // A frame of a session held passes.
+  let held = try openSession(sessions, scene)
+  try sessions.screen(try held.seal(SessionRequest(method: "GET", path: "/jobs")))
+}
+
+/// Refusals anyone can cause, before a signature verifies, are logged once per reason per refusal window, with the
+/// number not logged since; each is still counted. Refusals after a signature verified are logged each time.
+@Test(.timeLimit(.minutes(1))) func refusalsBeforeASignatureVerifiesAreLoggedOncePerWindow() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  for _ in 0..<5 {
+    #expect(throws: SessionRefusal.self) { try sessions.open(Data("hello".utf8), as: scene.identity) }
+  }
+  #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0"])
+  scene.clock.advance(by: 60)
+  #expect(throws: SessionRefusal.self) { try sessions.open(Data("hello".utf8), as: scene.identity) }
+  #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0", "4"])
+  #expect(sessions.counters.envelopeRejects["malformed"] == 6)
+
+  // A replayed hello verified its signature first: each is logged, with its signer.
+  let handshake = try scene.initiator()
+  _ = try sessions.open(handshake.hello, as: scene.identity)
+  for _ in 0..<3 {
+    #expect(throws: SessionRefusal.self) { try sessions.open(handshake.hello, as: scene.identity) }
+  }
+  let replayed = log.lines("session_refused").filter { $0["reason"]?.description == "replayed" }
+  #expect(replayed.count == 3)
+  #expect(replayed.allSatisfy { $0["peer"] == nil && $0["suppressed"] == nil })
+}
+
+/// A finish that does not open is a frame anyone holding the session id can send: logged once per window.
+@Test(.timeLimit(.minutes(1))) func refusedFinishesAreLoggedOncePerWindow() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  for _ in 0..<3 {
+    let handshake = try scene.initiator()
+    var (_, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+    finish[finish.count - 1] ^= 1
+    #expect(throws: SessionRefusal.self) { try sessions.receive(finish) }
+  }
+  let refused = log.lines("session_refused").filter { $0["reason"]?.description == "frame_unseal_failed" }
+  #expect(refused.count == 1)
+  #expect(refused.first?["peer"]?.description == Fleet.laptop)
+}

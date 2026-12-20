@@ -1,4 +1,5 @@
 import CerebryteCoordinator
+import CerebryteProtocol
 import CerebryteQueue
 import CerebryteTestSupport
 import Foundation
@@ -25,10 +26,13 @@ struct Coordinator {
   }
 
   func application(
-    _ configuration: CoordinatorServer.Configuration = .init(), log: CapturedLog? = nil
+    _ configuration: CoordinatorServer.Configuration = .init(), log: CapturedLog? = nil,
+    sessionSettings: SessionSettings = SessionSettings(),
+    responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil
   ) throws -> some ApplicationProtocol {
     try CoordinatorServer.makeApplication(
-      queue: queue, configuration: configuration,
+      queue: queue, configuration: configuration, clock: fleet.clock, sessionSettings: sessionSettings,
+      responderKey: responderKey,
       logger: log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator"))
   }
 }

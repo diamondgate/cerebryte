@@ -47,7 +47,7 @@ struct Serve: AsyncParsableCommand {
 
   @OptionGroup var state: StateDirectoryOption
 
-  @Option(help: "Address to listen on.")
+  @Option(help: "Address to listen on: a loopback address only, in 127.0.0.0/8 or ::1.")
   var host = CoordinatorServer.defaultHost
 
   @Option(help: "Port to listen on.")
@@ -66,12 +66,59 @@ struct Serve: AsyncParsableCommand {
       """)
   var nodeWithoutPrekeyAfterSeconds = JobQueue.defaultNodeWithoutPrekeyAfter
 
+  @Option(help: "Seconds a pending session waits for its finish.")
+  var sessionPendingSeconds = SessionSettings().pendingSeconds
+
+  @Option(help: "Seconds a session stays open with no frame either way; at most the default.")
+  var sessionIdleSeconds = SessionSettings().idleSeconds
+
+  @Option(help: "Seconds a session stays open at most; at most the default.")
+  var sessionMaxAgeSeconds = SessionSettings().maximumAgeSeconds
+
+  @Option(help: "Sessions one identity holds at most; at the limit its longest-idle one is ended.")
+  var sessionsPerIdentity = SessionSettings().perIdentity
+
+  @Option(help: "Sessions held at most, pending ones included.")
+  var sessionsTotal = SessionSettings().total
+
+  @Option(help: "Pending sessions held at most.")
+  var sessionsPending = SessionSettings().pending
+
+  @Option(
+    help: "Raise session_handshake_refusals once more handshakes than this are refused within the window.")
+  var sessionRefusalAlertThreshold = SessionSettings().refusalAlertThreshold
+
+  @Option(help: "The window of session_refusal_alert_threshold, in seconds.")
+  var sessionRefusalAlertWindowSeconds = SessionSettings().refusalAlertWindowSeconds
+
+  /// The session settings as given.
+  var sessionSettings: SessionSettings {
+    var settings = SessionSettings()
+    settings.pendingSeconds = sessionPendingSeconds
+    settings.idleSeconds = sessionIdleSeconds
+    settings.maximumAgeSeconds = sessionMaxAgeSeconds
+    settings.perIdentity = sessionsPerIdentity
+    settings.total = sessionsTotal
+    settings.pending = sessionsPending
+    settings.refusalAlertThreshold = sessionRefusalAlertThreshold
+    settings.refusalAlertWindowSeconds = sessionRefusalAlertWindowSeconds
+    return settings
+  }
+
   func validate() throws {
+    guard CoordinatorServer.isLoopback(host) else {
+      throw ValidationError(CoordinatorServer.NonLoopbackHost(host: host).description)
+    }
     try Self.check(
       "enrollment_alert_window_seconds", enrollmentAlertWindowSeconds, JobQueue.enrollmentLogWindowRange)
     try Self.check(
       "node_without_prekey_after_seconds", nodeWithoutPrekeyAfterSeconds, JobQueue.nodeWithoutPrekeyAfterRange
     )
+    do {
+      try sessionSettings.validate()
+    } catch {
+      throw ValidationError(error.description)
+    }
   }
 
   private static func check(_ name: String, _ seconds: Int64, _ allowed: ClosedRange<Int64>) throws {
@@ -98,8 +145,11 @@ struct Serve: AsyncParsableCommand {
       enrollment: CoordinatorEnrollment.make(
         stateDirectory: state.stateDir, queue: queue, wallClock: clock, logger: logger),
       sleeper: ContinuousClock(), logger: logger)
+    let stateDirectory = state.stateDir
     try await CoordinatorServer.makeApplication(
-      queue: queue, configuration: .init(host: host, port: port), logger: logger, services: [enrollment]
+      queue: queue, configuration: .init(host: host, port: port), clock: clock,
+      sessionSettings: sessionSettings,
+      responderKey: { _ in try NodeKey.load(in: stateDirectory) }, logger: logger, services: [enrollment]
     ).runService()
   }
 }

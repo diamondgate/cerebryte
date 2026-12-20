@@ -1,0 +1,161 @@
+import CerebryteAPI
+import CerebryteProtocol
+import CerebryteSession
+import Foundation
+import HTTPTypes
+import Logging
+import OpenAPIRuntime
+
+/// The coordinator's side of sessions (docs/spec/session.md): the responder's hint, the handshake and the frames, each
+/// request a frame carries answered through its operation's own handler for the session's peer.
+final class SessionService: Sendable {
+  let store: SessionStore
+  private let responder: ResponderIdentity
+  private let dispatcher: SessionDispatcher
+
+  init(store: SessionStore, responder: ResponderIdentity, handlers: RecordedHandlers, logger: Logger) {
+    self.store = store
+    self.responder = responder
+    dispatcher = SessionDispatcher(handlers: handlers, logger: logger)
+  }
+
+  /// The identity sessions are answered as; `session_unavailable` while there is none. A frame is taken only while
+  /// there is one, as is a hello.
+  func answeringIdentity() async throws(APIProblem) -> SessionIdentity {
+    do {
+      return try await responder.current()
+    } catch {
+      throw .sessionUnavailable
+    }
+  }
+
+  /// Checks `hello` and answers the accept.
+  func open(_ hello: Data) async throws(APIProblem) -> Data {
+    let identity: SessionIdentity
+    do {
+      identity = try await responder.current()
+    } catch {
+      store.refused(error.reason, afterSignature: false)
+      throw .sessionUnavailable
+    }
+    do {
+      return try store.open(hello, as: identity)
+    } catch {
+      throw APIProblem(error)
+    }
+  }
+
+  /// Refuses a frame from its header unless it names a session held.
+  func screen(_ header: Data) throws(APIProblem) {
+    do {
+      try store.screen(header)
+    } catch {
+      throw APIProblem(error)
+    }
+  }
+
+  /// Takes one frame and answers the frame to send back; nil when there is none, after a finish or a close.
+  func exchange(_ frame: Data) async throws(APIProblem) -> Data? {
+    let outcome: FrameOutcome
+    do {
+      outcome = try store.receive(frame)
+    } catch {
+      throw APIProblem(error)
+    }
+    switch outcome {
+    case .opened, .closed:
+      return nil
+    case .ending(let close):
+      return close
+    case .request(let request, let exchange):
+      // Answered within this request: nothing of it runs on once the frame is answered.
+      let response = await dispatcher.answer(request, in: exchange)
+      do {
+        return try store.respond(
+          response, to: exchange, fallback: SessionDispatcher.problem(.responseTooLarge))
+      } catch {
+        throw APIProblem(error)
+      }
+    }
+  }
+}
+
+/// Answers a session's request through the recorded handler of the operation it names, with the session's peer as
+/// the request's principal for as long as the handler runs. The handler makes every check it makes outside a
+/// session; a signed request is checked on its own signature, and the session adds nothing to it.
+struct SessionDispatcher: Sendable {
+  let handlers: RecordedHandlers
+  let logger: Logger
+
+  /// Answers `request` for the session's peer, logging each read as `session_read`.
+  func answer(_ request: SessionRequest, in exchange: SessionExchange) async -> SessionResponse {
+    guard let method = HTTPRequest.Method(request.method), let match = handlers.match(method, request.path)
+    else {
+      return Self.problem(.queue(.notFound))
+    }
+    guard match.route.use != .never else { return Self.problem(.sessionNotAllowed) }
+    let response = await answer(request, method: method, to: match, from: exchange.peer)
+    if match.route.use == .required {
+      var metadata: Logger.Metadata = [
+        "session_id": "\(exchange.sessionID)", "peer": "\(exchange.peer)",
+        "operation": "\(match.route.operation)",
+        "status": "\(response.status)",
+      ]
+      if let reason = response.reason { metadata["reason"] = "\(reason)" }
+      logger.info("session_read", metadata: metadata)
+    }
+    return response
+  }
+
+  private func answer(
+    _ request: SessionRequest, method: HTTPRequest.Method, to match: RecordedHandlers.Match, from peer: String
+  ) async -> SessionResponse {
+    var fields = HTTPFields()
+    if let contentType = request.contentType { fields[.contentType] = contentType }
+    let http = HTTPRequest(
+      method: method, scheme: nil, authority: nil, path: request.path, headerFields: fields)
+    let body = request.contentType.map { _ in HTTPBody(request.body) }
+    do {
+      return try await RequestPrincipal.$current.withValue(peer) {
+        let (response, responseBody) = try await match.handler(http, body, match.metadata)
+        guard let bytes = try await Self.collect(responseBody) else { return Self.problem(.responseTooLarge) }
+        return SessionResponse(
+          status: response.status.code, contentType: response.headerFields[.contentType], body: bytes)
+      }
+    } catch {
+      return Self.problem(.unrepresentable)
+    }
+  }
+
+  /// The bytes of `body`; nil once they pass what a frame can carry.
+  private static func collect(_ body: HTTPBody?) async throws -> Data? {
+    var bytes = Data()
+    guard let body else { return bytes }
+    for try await chunk in body {
+      guard bytes.count + chunk.count <= Frame.maximumPlaintextCount else { return nil }
+      bytes.append(contentsOf: chunk)
+    }
+    return bytes
+  }
+
+  /// `problem` as the API answers it.
+  static func problem(_ problem: APIProblem) -> SessionResponse {
+    guard case .json(let body) = problem.response.body, let encoded = try? JSONEncoder().encode(body) else {
+      return SessionResponse(status: problem.status)
+    }
+    return SessionResponse(
+      status: problem.status, contentType: "application/json; charset=utf-8", body: encoded)
+  }
+}
+
+extension SessionResponse {
+  /// The problem's reason, when the response is one.
+  fileprivate var reason: String? {
+    guard !(200..<300).contains(status) else { return nil }
+    return (try? JSONDecoder().decode(ProblemReason.self, from: body))?.reason
+  }
+}
+
+private struct ProblemReason: Decodable {
+  let reason: String
+}

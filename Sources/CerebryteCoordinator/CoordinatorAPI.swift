@@ -21,10 +21,18 @@ public struct CoordinatorAPI: APIProtocol {
   static let defaultPageSize: Int64 = 50
 
   let queue: JobQueue
+  /// Nil when nothing serves sessions: the session operations answer `session_unavailable`. Weak, as the session
+  /// service holds the handlers made of this API; the application holds it (``SessionShutdown``).
+  weak var sessions: SessionService?
   let logger: Logger
 
   public init(queue: JobQueue, logger: Logger = Logger(label: "cerebryte-coordinator")) {
+    self.init(queue: queue, sessions: nil, logger: logger)
+  }
+
+  init(queue: JobQueue, sessions: SessionService?, logger: Logger) {
     self.queue = queue
+    self.sessions = sessions
     self.logger = logger
   }
 
@@ -215,6 +223,8 @@ extension CoordinatorAPI {
             "content_hash": "\(roster.contentHash.lowercaseHex)", "source": "publish",
             "development": "\(roster.acceptedUnderDevelopmentKey)",
           ])
+        // Sessions whose peer's entry or the epoch this roster changed end now, not at their next frame.
+        sessions?.store.sweep()
       }
       return .ok(.init(body: .json(Components.Schemas.RosterState(publication.state))))
     }
@@ -495,7 +505,7 @@ extension CoordinatorAPI {
 }
 
 /// Runs a handler body; a refusal becomes the operation's `default` response with a `Problem`.
-private func respond<Output>(
+func respond<Output>(
   or problem: (Int, Components.Responses.Problem) -> Output, _ body: () async throws(APIProblem) -> Output
 ) async -> Output {
   do {
@@ -517,7 +527,7 @@ private func queued<T>(_ body: () async throws -> T) async throws(APIProblem) ->
 }
 
 /// The exact bytes of a signed-object body, refused once it exceeds `limit`.
-private func collect(_ body: Components.RequestBodies.SignedObject, upTo limit: Int) async throws(APIProblem)
+func collect(_ body: Components.RequestBodies.SignedObject, upTo limit: Int) async throws(APIProblem)
   -> Data
 {
   guard case .application_vnd_period_cerebryte_period_signed_hyphen_object(let stream) = body else {
@@ -527,7 +537,7 @@ private func collect(_ body: Components.RequestBodies.SignedObject, upTo limit: 
 }
 
 /// The exact bytes of a body, refused once they exceed `limit`.
-private func collect(_ stream: HTTPBody, upTo limit: Int) async throws(APIProblem) -> Data {
+func collect(_ stream: HTTPBody, upTo limit: Int) async throws(APIProblem) -> Data {
   var bytes = Data()
   do {
     for try await chunk in stream {

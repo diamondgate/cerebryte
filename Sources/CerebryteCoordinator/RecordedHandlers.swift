@@ -1,0 +1,171 @@
+import HTTPTypes
+import OpenAPIRuntime
+import Synchronization
+
+/// How an operation travels in a session: its `x-cerebryte-authz` `session` (docs/permissions.md).
+enum SessionUse: String, Sendable {
+  /// Only inside a session: a read, which the session's peer asks.
+  case required
+  /// Inside a session or outside it: a signed request, which authenticates itself either way.
+  case optional
+  /// Never inside a session: the session operations, enrollment, the health check and the long-poll.
+  case never
+}
+
+/// An operation of the API as a session sees it.
+struct SessionRoute: Equatable, Sendable {
+  let operation: String
+  /// The permission its `x-cerebryte-authz` names.
+  let permission: String
+  let use: SessionUse
+}
+
+/// The generated handlers, exactly as the HTTP router was given them, by method and path template: what a session's
+/// request is dispatched to, so no operation has a second copy (docs/spec/session.md, "Use").
+final class RecordedHandlers: Sendable {
+  typealias Handler =
+    @Sendable (HTTPRequest, HTTPBody?, ServerRequestMetadata) async throws -> (
+      HTTPResponse, HTTPBody?
+    )
+
+  /// An operation's method and path template, such as `/jobs/{jobId}`.
+  struct Route: Hashable, Sendable {
+    let method: HTTPRequest.Method
+    let path: String
+  }
+
+  /// A request's operation, its handler and the values of its path's parameters.
+  struct Match: Sendable {
+    let route: SessionRoute
+    let handler: Handler
+    let metadata: ServerRequestMetadata
+  }
+
+  private struct Recorded: Sendable {
+    let route: SessionRoute
+    let handler: Handler
+    let segments: [Substring]
+  }
+
+  private let recorded = Mutex<[Route: Recorded]>([:])
+
+  /// Every operation of the API by method and path template, with how it travels in a session. A test holds it equal
+  /// to the spec, and an operation it does not list cannot be registered, so none is dispatched without a rule.
+  static let routes: [Route: SessionRoute] = {
+    func route(
+      _ method: HTTPRequest.Method, _ path: String, _ operation: String, _ permission: String,
+      _ use: SessionUse
+    ) -> (Route, SessionRoute) {
+      (
+        Route(method: method, path: path),
+        SessionRoute(operation: operation, permission: permission, use: use)
+      )
+    }
+    return Dictionary(
+      uniqueKeysWithValues: [
+        route(.get, "/health", "getHealth", "public", .never),
+        route(.post, "/jobs", "submitJob", "jobs.submit", .optional),
+        route(.get, "/jobs", "listJobs", "jobs.status.read", .required),
+        route(.get, "/jobs/{jobId}", "getJob", "jobs.status.read", .required),
+        route(.post, "/jobs/{jobId}/cancel", "cancelJob", "jobs.cancel", .optional),
+        route(.post, "/attempts/claim", "claimJob", "node.jobs.run", .never),
+        route(.post, "/jobs/{jobId}/attempts/{attempt}/start", "startAttempt", "node.jobs.run", .optional),
+        route(
+          .post, "/jobs/{jobId}/attempts/{attempt}/result", "reportAttemptResult", "node.results.report",
+          .optional),
+        route(.post, "/nodes/heartbeat", "reportHeartbeat", "node.heartbeat", .optional),
+        route(.get, "/scheduling/tuning", "getSchedulingTuning", "policy.read", .required),
+        route(.put, "/scheduling/tuning", "setSchedulingTuning", "schedule.tuning.write", .optional),
+        route(.post, "/directory", "readDirectory", "roster.read", .optional),
+        route(.put, "/roster", "publishRoster", "roster-signers", .optional),
+        route(.put, "/roster/checkpoint", "publishRosterCheckpoint", "roster-signers", .optional),
+        route(.put, "/prekeys", "publishPrekey", "prekey-signers", .optional),
+        route(.get, "/enrollment/authority", "getEnrollmentAuthority", "public", .never),
+        route(.put, "/enrollment/authority", "publishEnrollmentPrekey", "roster-signers", .never),
+        route(.put, "/enrollment/tokens/{tokenId}", "openEnrollmentToken", "roster-signers", .never),
+        route(.post, "/enrollment/requests", "submitEnrollmentRequest", "public", .never),
+        route(
+          .post, "/enrollment/requests/pending", "listPendingEnrollmentRequests", "roster-signers", .never),
+        route(
+          .put, "/enrollment/requests/{requestId}/response", "storeEnrollmentResponse", "roster-signers",
+          .never),
+        route(.get, "/enrollment/requests/{requestId}/response", "getEnrollmentResponse", "public", .never),
+        route(.get, "/sessions/responder", "getSessionResponder", "public", .never),
+        route(.post, "/sessions", "openSession", "handshake-signers", .never),
+        route(.post, "/sessions/frames", "exchangeSessionFrame", "session-peer", .never),
+      ])
+  }()
+
+  /// Records `handler` for `route`, refused when ``routes`` does not list it.
+  func record(_ handler: @escaping Handler, for route: Route) throws(UnlistedOperation) {
+    guard let session = Self.routes[route] else { throw UnlistedOperation(route: route) }
+    let recorded = Recorded(route: session, handler: handler, segments: Self.segments(of: route.path))
+    self.recorded.withLock { $0[route] = recorded }
+  }
+
+  /// The operation `method` and `path` name: the path, without its query, matched segment by segment against each
+  /// template, a `{name}` segment taking any one segment as that parameter, as the HTTP router does. A segment
+  /// matched exactly wins over a parameter. Nil when no operation is registered there.
+  func match(_ method: HTTPRequest.Method, _ path: String) -> Match? {
+    let segments = Self.segments(of: String(path.prefix { $0 != "?" }))
+    let candidates = recorded.withLock { recorded in
+      recorded.filter { $0.key.method == method && $0.value.segments.count == segments.count }.map(\.value)
+    }
+    var best: (recorded: Recorded, parameters: [String: Substring], exact: Int)?
+    for candidate in candidates {
+      guard let (parameters, exact) = Self.parameters(of: segments, in: candidate.segments) else { continue }
+      if exact > best?.exact ?? -1 { best = (candidate, parameters, exact) }
+    }
+    return best.map {
+      Match(
+        route: $0.recorded.route, handler: $0.recorded.handler, metadata: .init(pathParameters: $0.parameters)
+      )
+    }
+  }
+
+  private static func segments(of path: String) -> [Substring] {
+    path.split(separator: "/", omittingEmptySubsequences: false)
+  }
+
+  /// The parameters `segments` give `template`, and how many segments matched exactly; nil when they do not match.
+  private static func parameters(
+    of segments: [Substring], in template: [Substring]
+  ) -> (parameters: [String: Substring], exact: Int)? {
+    var parameters: [String: Substring] = [:]
+    var exact = 0
+    for (segment, pattern) in zip(segments, template) {
+      if pattern.hasPrefix("{"), pattern.hasSuffix("}") {
+        guard !segment.isEmpty else { return nil }
+        parameters[String(pattern.dropFirst().dropLast())] = segment
+      } else {
+        guard segment == pattern else { return nil }
+        exact += 1
+      }
+    }
+    return (parameters, exact)
+  }
+}
+
+/// An operation registered that ``RecordedHandlers/routes`` does not list: a build defect, refused at start.
+struct UnlistedOperation: Error, CustomStringConvertible {
+  let route: RecordedHandlers.Route
+
+  var description: String { "\(route.method) \(route.path) has no session rule" }
+}
+
+/// Registers each handler with `transport`, the HTTP router, and records it as it was given.
+struct RecordingTransport: ServerTransport {
+  let transport: any ServerTransport
+  let recorded: RecordedHandlers
+
+  func register(
+    _ handler:
+      @Sendable @escaping (HTTPRequest, HTTPBody?, ServerRequestMetadata) async throws -> (
+        HTTPResponse, HTTPBody?
+      ),
+    method: HTTPRequest.Method, path: String
+  ) throws {
+    try recorded.record(handler, for: RecordedHandlers.Route(method: method, path: path))
+    try transport.register(handler, method: method, path: path)
+  }
+}

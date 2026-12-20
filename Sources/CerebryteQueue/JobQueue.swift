@@ -43,6 +43,7 @@ public actor JobQueue {
   /// counted until the metrics endpoint exports them.
   let prekeyPublicationCounts = Mutex<[String: Int]>([:])
   let directoryRequestCounts = Mutex<[String: Int]>([:])
+  private let readDecisionCounts = Mutex<[ReadDecisionLabels: Int]>([:])
   /// Enrollment requests by their result (`received`, `repeated` or the refusal reason), counted until the metrics
   /// endpoint exports them as `enrollment_attempts_total{result}`.
   let enrollmentAttemptCounts = Mutex<[String: Int]>([:])
@@ -1319,7 +1320,9 @@ public actor JobQueue {
     for principal: String, under roster: VerifiedRoster
   ) throws(QueueRejection) -> SchedulingState {
     let grants = GrantEvaluator(roster: roster)
-    if case .denied(let denial) = grants.holds(.policyRead, by: principal, evidence: .none, at: now) {
+    if case .denied(let denial) = decided(
+      .policyRead, grants.holds(.policyRead, by: principal, evidence: .none, at: now))
+    {
       throw .permissionDenied(denial)
     }
     try refreshPolicy(expected: roster)
@@ -1462,8 +1465,10 @@ public actor JobQueue {
       guard let job = try connection.job(try ownJobID(jobID)), job.submitter == principal else {
         throw QueueRejection.notFound
       }
-      if case .denied(let denial) = grants.evaluate(
-        .jobsStatusRead, by: principal, attributes: Self.readAttributes(of: job), evidence: .none, at: now)
+      if case .denied(let denial) = decided(
+        .jobsStatusRead,
+        grants.evaluate(
+          .jobsStatusRead, by: principal, attributes: Self.readAttributes(of: job), evidence: .none, at: now))
       {
         throw QueueRejection.permissionDenied(denial)
       }
@@ -1484,7 +1489,9 @@ public actor JobQueue {
     let position = try cursor.map(Self.position(of:)) ?? (submittedAt: Int64.min, jobID: Data())
     let grants = try readGrants()
     let now = self.now
-    if case .denied(let denial) = grants.holds(.jobsStatusRead, by: principal, evidence: .none, at: now) {
+    if case .denied(let denial) = decided(
+      .jobsStatusRead, grants.holds(.jobsStatusRead, by: principal, evidence: .none, at: now))
+    {
       throw .permissionDenied(denial)
     }
     return try read { connection in
@@ -1564,6 +1571,17 @@ public actor JobQueue {
     if case .denied(let denial) = decision(permission, request, attributes: attributes) {
       throw .permissionDenied(denial)
     }
+  }
+
+  /// Each read's grant decision, counted until the metrics endpoint exports them: one per read, the listing's
+  /// filtering of each job it scans not counted.
+  public nonisolated var readDecisions: [ReadDecisionLabels: Int] { readDecisionCounts.withLock { $0 } }
+
+  private nonisolated func decided(
+    _ permission: Permission, _ decision: AuthorizationDecision
+  ) -> AuthorizationDecision {
+    readDecisionCounts.withLock { $0[ReadDecisionLabels(permission, decision), default: 0] += 1 }
+    return decision
   }
 
   /// Reads are not signed; they are evaluated against the current roster, with no presence.

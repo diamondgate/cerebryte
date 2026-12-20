@@ -9,7 +9,7 @@ import Yams
 struct AuthzGuardTests {
   static let httpMethods: Set<String> = ["get", "put", "post", "delete", "patch", "head", "options", "trace"]
   static let requiredKeys: Set<String> = [
-    "permission", "scopes", "condition", "verifiers", "transport", "audit", "enforced",
+    "permission", "scopes", "condition", "verifiers", "transport", "audit", "enforced", "session",
   ]
   /// Levels short of `full` an operation may declare while a verifier it lists does not evaluate its grants yet,
   /// each naming the issue that completes it. The spec's description defines `coordinator-grants` and
@@ -17,10 +17,13 @@ struct AuthzGuardTests {
   static let partialEnforcementLevels: Set<String> = []
   static let conditions: Set<String> = ["none", "device", "vault", "console", "by-tier"]
   static let transports: Set<String> = ["any", "vault-local", "direct"]
+  /// How an operation travels in an encrypted session (docs/spec/session.md, "Use").
+  static let sessionUses: Set<String> = ["required", "optional", "never"]
   /// Operations allowed to be unauthenticated. Keep this list short and reviewed: the liveness check, and the
   /// enrollment operations a device makes before it holds a key the fleet knows, whose answers check themselves.
   static let publicOperations: Set<String> = [
     "getHealth", "getEnrollmentAuthority", "submitEnrollmentRequest", "getEnrollmentResponse",
+    "getSessionResponder",
   ]
   /// Operations whose authority is the signed object's own signature rule (docs/spec/roster.md,
   /// docs/spec/enrollment.md), not a grant.
@@ -36,15 +39,23 @@ struct AuthzGuardTests {
     "getEnrollmentAuthority", "publishEnrollmentPrekey", "openEnrollmentToken", "submitEnrollmentRequest",
     "listPendingEnrollmentRequests", "storeEnrollmentResponse", "getEnrollmentResponse",
   ]
-  /// The one state-changing operation whose body is not a signed object: a device's enrollment request, sealed to
-  /// the authority, sent before the device holds a key the fleet knows.
-  static let unsignedStateChangingOperations: [String: String] = [
-    "submitEnrollmentRequest": "application/vnd.cerebryte.enrollment-request"
+  /// The state-changing operations whose body is not a signed object, with their media type and permission: a
+  /// device's enrollment request, sealed to the authority, sent before the device holds a key the fleet knows; and a
+  /// session's frame, sealed in the session, whose request is checked as its own operation.
+  static let unsignedStateChangingOperations: [String: (mediaType: String, permission: String)] = [
+    "submitEnrollmentRequest": ("application/vnd.cerebryte.enrollment-request", "public"),
+    "exchangeSessionFrame": ("application/vnd.cerebryte.session-frame", "session-peer"),
   ]
+  /// The session operations (docs/spec/session.md): the responder's hint, the handshake and the frames.
+  static let sessionOperations: Set<String> = ["getSessionResponder", "openSession", "exchangeSessionFrame"]
+  /// The long-poll: worker traffic, which stays outside sessions, and whose wait would hold a session's one exchange.
+  static let longPollOperations: Set<String> = ["claimJob"]
   /// Operations any active node may make on its own signature for itself alone (docs/spec/sealed-box.md).
   static let prekeySignerOperations: Set<String> = ["publishPrekey"]
   /// Registry values that are not catalogue permissions.
-  static let reservedPermissions: Set<String> = ["public", "roster-signers", "prekey-signers"]
+  static let reservedPermissions: Set<String> = [
+    "public", "roster-signers", "prekey-signers", "handshake-signers", "session-peer",
+  ]
   /// Parties that act on a request (docs/permissions.md); clients route by this list.
   static let verifiers: Set<String> = ["coordinator", "worker", "vault", "session-proxy"]
   /// State-changing requests are individually signed (docs/protocol.md), whatever the transport.
@@ -284,16 +295,89 @@ struct AuthzGuardTests {
 
   @Test(.timeLimit(.minutes(1))) func stateChangingOperationsCarryOneSignedObject() {
     for op in operations where Self.stateChangingMethods.contains(op.method) {
-      let mediaType = Self.unsignedStateChangingOperations[op.id] ?? Self.signedObjectMediaType
+      let mediaType = Self.unsignedStateChangingOperations[op.id]?.mediaType ?? Self.signedObjectMediaType
       #expect(op.requestMediaTypes == [mediaType], "\(op.id) must take exactly one \(mediaType) body")
     }
-    // The allowlist names exactly operations that exist and are public, so none is left behind unnoticed.
-    for (id, _) in Self.unsignedStateChangingOperations {
+    // The allowlist names exactly operations that exist, each under its permission, so none is left behind
+    // unnoticed.
+    for (id, allowed) in Self.unsignedStateChangingOperations {
       let op = operations.first { $0.id == id }
-      #expect(op?.authz?["permission"] as? String == "public", "\(id) is allowlisted but not public")
+      #expect(
+        op?.authz?["permission"] as? String == allowed.permission,
+        "\(id) is allowlisted but not \(allowed.permission)")
     }
     for op in operations where !Self.stateChangingMethods.contains(op.method) {
       #expect(op.requestMediaTypes == nil, "\(op.id) is a read and must not take a body")
     }
+  }
+
+  // MARK: Sessions
+
+  @Test(.timeLimit(.minutes(1))) func everyOperationSaysHowItTravelsInASession() {
+    for op in operations {
+      let use = op.authz?["session"] as? String ?? ""
+      #expect(Self.sessionUses.contains(use), "\(op.id) has unknown session use \(use)")
+    }
+  }
+
+  /// A read is not signed, so only the session says who asks: every read but the public ones must travel in one.
+  @Test(.timeLimit(.minutes(1))) func readsMustTravelInASession() {
+    let required = Set(operations.filter { $0.authz?["session"] as? String == "required" }.map(\.id))
+    let reads = Set(
+      operations.filter { op in
+        !Self.stateChangingMethods.contains(op.method) && op.authz?["permission"] as? String != "public"
+      }.map(\.id))
+    #expect(required == reads)
+    #expect(required == ["getJob", "listJobs", "getSchedulingTuning"])
+  }
+
+  /// The handshake and the frames come before a session or are one, enrollment is never relayed, the health check
+  /// needs none, and the long-poll stays outside: none travels in a session.
+  @Test(.timeLimit(.minutes(1))) func theHandshakeEnrollmentHealthAndTheLongPollNeverTravelInASession() {
+    let never = Set(operations.filter { $0.authz?["session"] as? String == "never" }.map(\.id))
+    #expect(
+      never
+        == Self.sessionOperations.union(Self.enrollmentOperations).union(Self.longPollOperations).union([
+          "getHealth"
+        ]))
+  }
+
+  /// Every other operation is signed by itself, so it may travel in a session or outside it while the coordinator
+  /// listens on loopback only.
+  @Test(.timeLimit(.minutes(1))) func signedOperationsMayTravelEitherWay() {
+    for op in operations where op.authz?["session"] as? String == "optional" {
+      #expect(op.requestMediaTypes == [Self.signedObjectMediaType], "\(op.id) is optional but not signed")
+    }
+    let optional = operations.filter { $0.authz?["session"] as? String == "optional" }
+    #expect(!optional.isEmpty)
+  }
+
+  /// The handshake rests on the hello's own signer, any active identity, and the frames on the session's peer; no
+  /// other operation names either value, and neither is a grant.
+  @Test(.timeLimit(.minutes(1))) func onlyTheHandshakeAndTheFramesRestOnTheSession() {
+    func named(_ permission: String) -> Set<String> {
+      Set(operations.filter { $0.authz?["permission"] as? String == permission }.map(\.id))
+    }
+    #expect(named("handshake-signers") == ["openSession"])
+    #expect(named("session-peer") == ["exchangeSessionFrame"])
+    for op in operations where Self.sessionOperations.contains(op.id) {
+      #expect(op.path.hasPrefix("/sessions"), "\(op.id) is not under /sessions")
+      #expect(op.authz?["scopes"] as? [String] == [], "\(op.id) names scopes")
+      #expect(op.authz?["condition"] as? String == "none", "\(op.id) names a condition")
+      #expect(op.authz?["verifiers"] as? [String] == ["coordinator"], "\(op.id) lists other verifiers")
+      // The relay will carry the handshake and the frames as they are.
+      #expect(op.authz?["transport"] as? String == "any", "\(op.id) is not offered on every transport")
+    }
+    let underSessions = Set(operations.filter { $0.path.hasPrefix("/sessions") }.map(\.id))
+    #expect(underSessions == Self.sessionOperations)
+  }
+
+  /// The hello is one signed object; the accept comes back as one.
+  @Test(.timeLimit(.minutes(1))) func theHandshakeTakesTheHelloAsASignedObject() throws {
+    let open = try #require(operations.first { $0.id == "openSession" })
+    #expect(open.method == "post")
+    #expect(open.requestMediaTypes == [Self.signedObjectMediaType])
+    let exchange = try #require(operations.first { $0.id == "exchangeSessionFrame" })
+    #expect(exchange.method == "post")
   }
 }

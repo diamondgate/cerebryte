@@ -17,7 +17,7 @@ A role is a named list of grants.
 | Role | Notes |
 |---|---|
 | operator-admin | Built in. |
-| operator-submit | Built in. Additional operators get submit-level roles only. |
+| operator-submit | Built in. Additional operators get submit-level roles only. A development fleet's holds `jobs.submit`, `jobs.status.read` and `jobs.cancel` on its own jobs, `roster.read` and `policy.read`. |
 | client | Built in. |
 | agent | Built in. Coding agents and the MCP server get their own identity, limited to job classes without secrets. |
 | worker | Built in. The node permissions (`node.jobs.run`, `node.heartbeat`, `node.results.report`), bound only to nodes and narrowed per node by job class and labels, and `roster.read`. |
@@ -107,13 +107,15 @@ A session certificate names the fleet, the session, the session type (registered
 
 ## `x-cerebryte-authz`
 
-Every operation in the OpenAPI spec (`Sources/CerebryteAPI/openapi.yaml`) declares its required permission with the `x-cerebryte-authz` extension: the permission, the grant scopes it is checked against, the strictest condition, the transport (`any`: answered alike on a direct connection or through the end-to-end-encrypted relay; `direct`: never offered through a relay, as for every enrollment operation) and audit requirements, which roles verify it, and what is enforced today (`enforced`: `full` when every listed verifier that exists evaluates grants, `coordinator-grants` when the coordinator does and another listed verifier does not yet, or `kind-gates-only` for the signer's identity kind alone). A guard test refuses an operation without one, a permission missing from the spec's registry, a registry that differs from the compiled [catalogue](spec/grants.md#catalogue), scopes or a condition that differ from the permission's catalogue entry, and a state-changing operation whose request is not a signed object, other than the enrollment request, a sealed box a device sends before it holds a key the fleet knows. The enforcement table and the permissions reference are to be generated from the spec.
+Every operation in the OpenAPI spec (`Sources/CerebryteAPI/openapi.yaml`) declares its required permission with the `x-cerebryte-authz` extension: the permission, the grant scopes it is checked against, the strictest condition, the transport (`any`: answered alike on a direct connection or through the end-to-end-encrypted relay; `direct`: never offered through a relay, as for every enrollment operation), how it travels in an encrypted session (`session`: `required`, only inside one, for every read; `optional`, inside one or outside, for every other signed operation; `never`, for the session operations, enrollment, the health check and the claim long-poll; [session.md](spec/session.md#use)) and audit requirements, which roles verify it, and what is enforced today (`enforced`: `full` when every listed verifier that exists evaluates grants, `coordinator-grants` when the coordinator does and another listed verifier does not yet, or `kind-gates-only` for the signer's identity kind alone). A guard test refuses an operation without one, a permission missing from the spec's registry, a registry that differs from the compiled [catalogue](spec/grants.md#catalogue), scopes or a condition that differ from the permission's catalogue entry, a state-changing operation whose request is not a signed object, other than the enrollment request, a sealed box a device sends before it holds a key the fleet knows, and a session frame, sealed in its session; and a `session` use other than the one its kind of operation takes. The enforcement table and the permissions reference are to be generated from the spec.
 
 Permissions in the registry so far:
 
 | Permission | Operations | Verified by |
 |---|---|---|
-| `public` | health | |
+| `public` | health, the session responder hint | |
+| `handshake-signers` | open a session: authorized by the hello's own signer, any active identity, not a grant ([session.md](spec/session.md#handshake)) | coordinator |
+| `session-peer` | send a session frame: sealed in a session its peer opened; each request it carries is checked as its own operation | coordinator |
 | `roster-signers` | publish a roster or a roster checkpoint: authorised by the object's own signers, not a grant ([roster.md](spec/roster.md#checkpoints)); workers verify each roster and checkpoint themselves when a heartbeat reply brings it | coordinator |
 | `prekey-signers` | publish a node's prekey: authorised by the object's own signer, an active `node` identity, not a grant ([job-queue.md](spec/job-queue.md#prekeys)); submitters check each prekey against their own roster before they seal to it | coordinator |
 | `jobs.submit` | submit a job | worker, vault |

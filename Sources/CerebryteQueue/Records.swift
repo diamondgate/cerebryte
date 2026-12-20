@@ -178,6 +178,28 @@ public struct RosterRejectionLabels: Hashable, Sendable {
   }
 }
 
+/// The labels of `authz_decisions_total` for the coordinator's reads (docs/operations.md): the permission, `allowed`
+/// or `denied`, and the denial's reason, empty when allowed.
+public struct ReadDecisionLabels: Hashable, Sendable {
+  public let permission: String
+  public let result: String
+  public let reason: String
+
+  public init(permission: String, result: String, reason: String) {
+    self.permission = permission
+    self.result = result
+    self.reason = reason
+  }
+
+  init(_ permission: Permission, _ decision: AuthorizationDecision) {
+    switch decision {
+    case .allowed: self.init(permission: permission.name, result: "allowed", reason: "")
+    case .denied(let denial):
+      self.init(permission: permission.name, result: "denied", reason: denial.rawValue)
+    }
+  }
+}
+
 /// Where a roster or checkpoint came from.
 public enum RosterSource: String, Equatable, Sendable {
   /// The coordinator's own store, at start.

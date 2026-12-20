@@ -16,12 +16,26 @@ info:
     Authentication. Every state-changing request body is one signed object
     (docs/spec/signed-object.md), media type
     `application/vnd.cerebryte.signed-object`, so it authenticates itself on any
-    transport. The one exception is an enrollment request, which a device sends
+    transport. The exceptions are an enrollment request, which a device sends
     before it holds any key the fleet knows: a sealed box only the enrollment
-    authority opens. Reads are answered only to a peer authenticated by an
-    encrypted session; until sessions exist they answer 401 `session_required`.
-    The enrollment reads are public: what they serve checks itself against the
-    device's bundle or reply key.
+    authority opens; and a session frame, sealed in its session. Reads are
+    answered only to the peer of an encrypted session (docs/spec/session.md);
+    outside one they answer 401 `session_required`. The enrollment reads are
+    public: what they serve checks itself against the device's bundle or reply
+    key.
+
+    Sessions. `openSession` and `exchangeSessionFrame` carry any other
+    operation, sealed end to end: its request travels in a frame and is
+    answered by the same handler, with every check it makes outside a session.
+    The session says who asks a read, and adds no authority to anything else.
+    Each operation's `session` says how it travels: `required` for reads;
+    `optional` for signed requests, which authenticate themselves either way
+    while the coordinator listens on loopback only; `never` for the session
+    operations, enrollment, the health check and the claim long-poll, which
+    a session refuses with 400 `session_not_allowed`. A response too large
+    for a frame is answered 500 `response_too_large`. Only a request's method,
+    path with query, content type and body travel, and a response's status,
+    content type and body: no other header.
 
     Transport. `any` operations may be reached through a relay; `vault-local`
     ones only on the vault node; `direct` ones only by a direct connection to
@@ -35,16 +49,20 @@ info:
 
     Errors carry a `Problem` with a stable `reason`. Status codes: 400 malformed
     or out-of-policy requests (including `expired` and `not_yet_valid`); 401
-    signatures and signers the roster cannot resolve, and reads without a
-    session; 403 signers or requests outside what the coordinator accepts from
+    signatures and signers the roster cannot resolve, reads without a
+    session, and frames of a session the coordinator does not hold
+    (`session_unknown`); 403 signers or requests outside what the coordinator accepts from
     them, including requests the requester's grants do not allow, whose
     `reason` is the evaluator's denial reason; 404 unknown jobs, including jobs
     of another submitter; 409 replays, conflicts and stale attempts; 413
     bodies over the size limit (1 MiB for a job spec or a roster, 4 MiB for an
-    enrollment response, 64 KiB otherwise); 415 other media types; 429
+    enrollment response, a session frame's largest size for a frame, 64 KiB
+    otherwise); 415 other media types; 429
     per-identity limits; 503 with
     `Retry-After` when the coordinator has no roster, a stale roster or an
-    unavailable store.
+    unavailable store, has no identity to answer sessions as
+    (`session_unavailable`), or holds as many sessions as it allows
+    (`session_capacity`).
 
     A signed request is checked against the roster held when it arrives and
     applied under the roster held when the queue takes it. If a roster was
@@ -60,12 +78,17 @@ info:
 # authority is the object's own signature rule (docs/spec/roster.md,
 # docs/spec/enrollment.md), not a grant, and `prekey-signers` for publishing a
 # node's own prekey, which any active node may do on its own signature
-# (docs/spec/sealed-box.md). All three are restricted by a guard test. No
-# operation names `node.route`, which carries ciphertext and authorizes nothing.
+# (docs/spec/sealed-box.md), `handshake-signers` for opening a session, which
+# any active identity may do on its hello's own signature, and `session-peer`
+# for a session's frames, which only its peer can seal (docs/spec/session.md).
+# All five are restricted by a guard test. No operation names `node.route`,
+# which carries ciphertext and authorizes nothing.
 x-cerebryte-permissions:
   - public
   - roster-signers
   - prekey-signers
+  - handshake-signers
+  - session-peer
   - jobs.submit
   - jobs.status.read
   - jobs.cancel
@@ -90,6 +113,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: never
       responses:
         "200":
           description: The process is up.
@@ -120,6 +144,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: optional
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -149,6 +174,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: required
       parameters:
         - name: state
           in: query
@@ -195,6 +221,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: required
       parameters:
         - $ref: "#/components/parameters/JobID"
       responses:
@@ -228,6 +255,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: optional
       parameters:
         - $ref: "#/components/parameters/JobID"
       requestBody:
@@ -262,6 +290,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: never
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -297,6 +326,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: optional
       parameters:
         - $ref: "#/components/parameters/JobID"
         - $ref: "#/components/parameters/Attempt"
@@ -329,6 +359,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: optional
       parameters:
         - $ref: "#/components/parameters/JobID"
         - $ref: "#/components/parameters/Attempt"
@@ -388,6 +419,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: optional
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -415,6 +447,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: required
       responses:
         "200":
           description: The scheduling policy.
@@ -445,6 +478,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: optional
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -485,6 +519,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: optional
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -530,6 +565,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: optional
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -564,6 +600,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: optional
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -603,6 +640,7 @@ paths:
         transport: any
         audit: log
         enforced: full
+        session: optional
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -635,6 +673,7 @@ paths:
         transport: direct
         audit: log
         enforced: full
+        session: never
       responses:
         "200":
           description: The authority's key and prekey.
@@ -666,6 +705,7 @@ paths:
         transport: direct
         audit: log
         enforced: full
+        session: never
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -698,6 +738,7 @@ paths:
         transport: direct
         audit: log
         enforced: full
+        session: never
       parameters:
         - $ref: "#/components/parameters/TokenID"
       requestBody:
@@ -738,6 +779,7 @@ paths:
         transport: direct
         audit: log
         enforced: full
+        session: never
       requestBody:
         $ref: "#/components/requestBodies/EnrollmentRequest"
       responses:
@@ -774,6 +816,7 @@ paths:
         transport: direct
         audit: log
         enforced: full
+        session: never
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -807,6 +850,7 @@ paths:
         transport: direct
         audit: log
         enforced: full
+        session: never
       parameters:
         - $ref: "#/components/parameters/RequestID"
       requestBody:
@@ -841,6 +885,7 @@ paths:
         transport: direct
         audit: log
         enforced: full
+        session: never
       parameters:
         - $ref: "#/components/parameters/RequestID"
       responses:
@@ -853,6 +898,124 @@ paths:
                 contentEncoding: binary
         "204":
           description: No response yet.
+        default:
+          $ref: "#/components/responses/Problem"
+  /sessions/responder:
+    get:
+      operationId: getSessionResponder
+      summary: Name the session responder
+      description: |
+        The coordinator's roster id and the signature suite it signs its
+        `session-accept` with (docs/spec/session.md): a hint the client checks
+        against its own roster before it signs a hello, never trusted alone.
+        503 `session_unavailable` while the coordinator has no identity to
+        answer sessions as: not enrolled yet, its key not usable, or its
+        identity not active, unexpired and under that key in the current
+        roster.
+      x-cerebryte-authz:
+        permission: public
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+        session: never
+      responses:
+        "200":
+          description: The responder.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionResponder"
+        default:
+          $ref: "#/components/responses/Problem"
+  /sessions:
+    post:
+      operationId: openSession
+      summary: Open a session
+      description: |
+        Takes a signed `session-hello` (docs/spec/session.md, "The hello"), at
+        most 64 KiB, and answers the coordinator's signed `session-accept`,
+        exact bytes. The hello is checked as a signed request from any active
+        identity of any kind, on its own signature (`handshake-signers`), and
+        recorded against replay, so each hello is taken once: a copy is 409
+        `replayed`, also after a restart. A refused hello carries the reason of
+        the check it failed. The session is pending until its finish frame
+        arrives through `exchangeSessionFrame`, within the pending limit. 503
+        `session_capacity` when the coordinator holds as many sessions as it
+        allows, or as many pending; at an identity's own limit its longest-idle
+        session is ended instead (docs/operations.md, "Coordinator settings").
+        503 `session_unavailable` as for `getSessionResponder`.
+      x-cerebryte-authz:
+        permission: handshake-signers
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+        session: never
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: The accept.
+          content:
+            application/vnd.cerebryte.signed-object:
+              schema:
+                type: string
+                contentEncoding: binary
+        default:
+          $ref: "#/components/responses/Problem"
+  /sessions/frames:
+    post:
+      operationId: exchangeSessionFrame
+      summary: Exchange a session frame
+      description: |
+        Takes one frame of a pending or open session (docs/spec/session.md,
+        "Frames"), at most 4 195 471 bytes, media type
+        `application/vnd.cerebryte.session-frame`; the frame's header names
+        the session. A `finish` frame opens its pending session and a `close`
+        frame ends its session: both are answered 204. A `request` frame
+        carries one API request, which the coordinator answers through the
+        operation it names, for the session's peer (`session-peer`), with
+        every check that operation makes outside a session; the answer is a
+        `response` frame. When the session ends as the frame arrives, because
+        it was idle too long or is too old, or its peer's roster entry or the
+        roster's epoch changed since the hello, the answer is a `close` frame.
+        401 `session_unknown` for a session the coordinator does not hold:
+        never opened, ended, or held before a restart; open a new one. A frame
+        that is refused ends its session: 400 with the frame's reason
+        (docs/spec/session.md, "Opening a frame"), or the reason a finish was
+        refused for. 503 `session_unavailable` as for `getSessionResponder`.
+      x-cerebryte-authz:
+        permission: session-peer
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+        session: never
+      requestBody:
+        required: true
+        description: One session frame, exact bytes.
+        content:
+          application/vnd.cerebryte.session-frame:
+            schema:
+              type: string
+              contentEncoding: binary
+      responses:
+        "200":
+          description: The coordinator's frame.
+          content:
+            application/vnd.cerebryte.session-frame:
+              schema:
+                type: string
+                contentEncoding: binary
+        "204":
+          description: The finish opened the session, or the close ended it.
         default:
           $ref: "#/components/responses/Problem"
 components:
@@ -920,6 +1083,19 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
   schemas:
+    SessionResponder:
+      type: object
+      required: [responder, suite]
+      properties:
+        responder:
+          type: string
+          description: The coordinator's roster id.
+        suite:
+          type: integer
+          format: int64
+          description: |
+            The signature suite the coordinator signs its accept with
+            (docs/spec/signed-object.md), which must be the hello's.
     Health:
       type: object
       required: [status, version]

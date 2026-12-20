@@ -1,3 +1,4 @@
+import CerebryteProtocol
 import CerebryteQueue
 import Hummingbird
 import Logging
@@ -12,6 +13,32 @@ public enum CoordinatorServer {
   public static let defaultHost = "127.0.0.1"
   /// 23732 spells CEREB on a phone keypad.
   public static let defaultPort = 23732
+
+  /// A host the coordinator will not listen on: it listens on loopback only until it has a direct listener.
+  public struct NonLoopbackHost: Error, Equatable, CustomStringConvertible {
+    public let host: String
+
+    public init(host: String) { self.host = host }
+
+    public var description: String {
+      "--host is \(host); the coordinator listens on a loopback address only, such as 127.0.0.1 or ::1"
+    }
+  }
+
+  /// Whether `host` is a loopback address written literally: `::1`, or `127.` and three more parts in plain decimal
+  /// from 0 to 255 without leading zeros. A name, `localhost` among them, is not: what it resolves to is not this
+  /// check's to know.
+  public static func isLoopback(_ host: String) -> Bool {
+    if host == "::1" { return true }
+    let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 4, parts[0] == "127" else { return false }
+    return parts.allSatisfy { part in
+      guard !part.isEmpty, part.count <= 3, part.allSatisfy({ ("0"..."9").contains($0) }),
+        part == "0" || part.first != "0", let value = Int(part)
+      else { return false }
+      return value <= 255
+    }
+  }
 
   public struct Configuration: Sendable {
     public var host: String
@@ -36,27 +63,59 @@ public enum CoordinatorServer {
   /// The coordinator's HTTP application over `queue`, running `services` beside the server and the queue's sweep.
   /// `onServerRunning` is called once the server has bound its address and listens; a run that cannot bind it throws
   /// instead.
+  ///
+  /// - Parameters:
+  ///   - clock: wall time for sessions' lifetimes; the queue's own clock is passed to the queue.
+  ///   - sessionSettings: refused when one is outside its range; each one not at its default is logged as
+  ///     `coordinator_setting_changed`.
+  ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
+  ///     with none, the session operations answer `session_unavailable`.
   public static func makeApplication(
-    queue: JobQueue, configuration: Configuration = Configuration(),
+    queue: JobQueue, configuration: Configuration = Configuration(), clock: any WallClock = SystemWallClock(),
+    sessionSettings: SessionSettings = SessionSettings(),
+    responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     logger: Logger = Logger(label: "cerebryte-coordinator"), services: [any Service] = [],
     onServerRunning: @escaping @Sendable () async -> Void = {}
   ) throws -> some ApplicationProtocol {
+    guard isLoopback(configuration.host) else { throw NonLoopbackHost(host: configuration.host) }
+    try sessionSettings.validate()
+    warnOfChangedSettings(sessionSettings.values, logger: logger)
+    let handlers = RecordedHandlers()
+    let store = SessionStore(
+      settings: sessionSettings, clock: clock, roster: { queue.heldRoster }, replayStore: queue.replayStore,
+      logger: logger)
+    let sessions = SessionService(
+      store: store, responder: ResponderIdentity(queue: queue, loadKey: responderKey, clock: clock),
+      handlers: handlers,
+      logger: logger)
     let router = Router()
     router.add(middleware: WithdrawOnDisconnectMiddleware(path: claimPath))
     // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
-    // their 4xx status instead of a 500.
-    try CoordinatorAPI(queue: queue, logger: logger).registerHandlers(
-      on: router, middlewares: [ErrorHandlingMiddleware()])
-    let sweep: any Service = SweepService(queue: queue, sleeper: ContinuousClock(), logger: logger)
+    // their 4xx status instead of a 500. Each handler is also recorded, for a session's requests.
+    try CoordinatorAPI(queue: queue, sessions: sessions, logger: logger).registerHandlers(
+      on: RecordingTransport(transport: router, recorded: handlers), middlewares: [ErrorHandlingMiddleware()])
+    let sweep: any Service = SweepService(
+      queue: queue, sessions: store, sleeper: ContinuousClock(), logger: logger)
     return Application(
       router: router,
       server: .http1(configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds))),
       configuration: .init(
         address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator"),
-      services: [sweep] + services,
+      services: [sweep, SessionShutdown(sessions: sessions)] + services,
       onServerRunning: { _ in await onServerRunning() },
       logger: logger
     )
+  }
+}
+
+/// Ends every session as the coordinator stops, logging each: none survives a restart. It is what holds the session
+/// service, for as long as the application runs.
+struct SessionShutdown: Service {
+  let sessions: SessionService
+
+  func run() async {
+    try? await gracefulShutdown()
+    sessions.store.closeAll(.shutdown)
   }
 }
 

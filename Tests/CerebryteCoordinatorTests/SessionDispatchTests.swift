@@ -1,0 +1,171 @@
+import CerebryteAPI
+import CerebryteProtocol
+import CerebryteSession
+import CerebryteTestSupport
+import Foundation
+import HTTPTypes
+import Hummingbird
+import HummingbirdTesting
+import Logging
+import OpenAPIRuntime
+import Testing
+import Yams
+
+@testable import CerebryteCoordinator
+
+// A session's request goes to the generated handler the HTTP router calls, recorded as it is registered
+// (docs/spec/session.md, "Use").
+
+/// The coordinator's handlers registered on a router, each recorded.
+private func recorded(_ coordinator: Coordinator) throws -> (
+  router: Router<BasicRequestContext>, handlers: RecordedHandlers
+) {
+  let router = Router()
+  let handlers = RecordedHandlers()
+  try CoordinatorAPI(queue: coordinator.queue).registerHandlers(
+    on: RecordingTransport(transport: router, recorded: handlers), middlewares: [ErrorHandlingMiddleware()])
+  return (router, handlers)
+}
+
+/// Calls the recorded handler `method` and `path` match, as a session's request would reach it.
+private func call(
+  _ handlers: RecordedHandlers, _ method: HTTPRequest.Method, _ path: String, contentType: String? = nil,
+  body: Data? = nil
+) async throws -> (status: Int, body: Data) {
+  let match = try #require(handlers.match(method, path), "\(method) \(path)")
+  var fields = HTTPFields()
+  if let contentType { fields[.contentType] = contentType }
+  let (response, responseBody) = try await match.handler(
+    HTTPRequest(method: method, scheme: nil, authority: nil, path: path, headerFields: fields),
+    body.map { HTTPBody($0) }, match.metadata)
+  var bytes = Data()
+  if let responseBody { bytes = try await Data(collecting: responseBody, upTo: 1 << 20) }
+  return (response.status.code, bytes)
+}
+
+/// The rules the coordinator compiles in are the spec's: every operation, its method, path, permission and session
+/// use.
+@Test(.timeLimit(.minutes(1))) func theCompiledSessionRulesAreTheSpecs() throws {
+  let specURL = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("Sources/CerebryteAPI/openapi.yaml")
+  let spec = try #require(try Yams.load(yaml: String(contentsOf: specURL, encoding: .utf8)) as? [String: Any])
+  let paths = try #require(spec["paths"] as? [String: [String: Any]])
+  var declared: [RecordedHandlers.Route: SessionRoute] = [:]
+  for (path, item) in paths {
+    for (method, value) in item {
+      guard let operation = value as? [String: Any], let id = operation["operationId"] as? String else {
+        continue
+      }
+      let authz = try #require(operation["x-cerebryte-authz"] as? [String: Any], "\(id)")
+      let use = try #require(SessionUse(rawValue: authz["session"] as? String ?? ""), "\(id)")
+      let route = RecordedHandlers.Route(
+        method: try #require(HTTPRequest.Method(method.uppercased())), path: path)
+      declared[route] = SessionRoute(
+        operation: id, permission: try #require(authz["permission"] as? String), use: use)
+    }
+  }
+  #expect(declared == RecordedHandlers.routes)
+}
+
+/// A recorded handler answers as the router does: the body, its media type, the path's parameters and the query are
+/// decoded and checked by the same generated code, and a read answers only when a principal is set.
+@Test(.timeLimit(.minutes(1))) func aRecordedHandlerAnswersAsTheRouterDoes() async throws {
+  let coordinator = try Coordinator()
+  let (router, handlers) = try recorded(coordinator)
+  let spec = try coordinator.fleet.jobSpec()
+  let submitted = try await call(handlers, .post, "/jobs", contentType: signedObjectMediaType, body: spec)
+  #expect(submitted.status == 201)
+  let job = try JSONDecoder().decode(JobBody.self, from: submitted.body)
+  let read = try await RequestPrincipal.$current.withValue(Fleet.laptop) {
+    try await call(handlers, .get, "/jobs/\(job.job_id)")
+  }
+  #expect(read.status == 200)
+  #expect(try JSONDecoder().decode(JobBody.self, from: read.body).job_id == job.job_id)
+  let listed = try await RequestPrincipal.$current.withValue(Fleet.laptop) {
+    try await call(handlers, .get, "/jobs?limit=1")
+  }
+  #expect(listed.status == 200)
+
+  try await Application(router: router).test(.router) { client in
+    let cases: [(HTTPRequest.Method, String, String?, Data?)] = [
+      (.post, "/jobs", signedObjectMediaType, spec),
+      (.post, "/jobs", "text/plain", spec),
+      (.get, "/jobs/\(job.job_id)", nil, nil),
+      (.get, "/jobs?limit=0", nil, nil),
+      (.get, "/jobs/not-a-job-id", nil, nil),
+    ]
+    for (method, path, contentType, body) in cases {
+      let direct = try await call(handlers, method, path, contentType: contentType, body: body)
+      var headers = HTTPFields()
+      if let contentType { headers[.contentType] = contentType }
+      let routed = try await client.execute(
+        uri: path, method: method, headers: headers, body: body.map { ByteBuffer(bytes: $0) })
+      #expect(direct.status == Int(routed.status.code), "\(method) \(path)")
+      #expect(direct.body == Data(buffer: routed.body), "\(method) \(path)")
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aRequestMatchesItsOperationByMethodAndPath() throws {
+  let (_, handlers) = try recorded(try Coordinator())
+  func operation(_ method: HTTPRequest.Method, _ path: String) -> String? {
+    handlers.match(method, path)?.route.operation
+  }
+  #expect(operation(.get, "/jobs") == "listJobs")
+  #expect(operation(.get, "/jobs?state=queued&limit=2") == "listJobs")
+  #expect(operation(.post, "/jobs") == "submitJob")
+  #expect(operation(.get, "/jobs/abc") == "getJob")
+  #expect(handlers.match(.get, "/jobs/abc")?.metadata.pathParameters == ["jobId": "abc"])
+  #expect(operation(.post, "/jobs/abc/attempts/2/start") == "startAttempt")
+  #expect(
+    handlers.match(.post, "/jobs/abc/attempts/2/start")?.metadata.pathParameters == [
+      "jobId": "abc", "attempt": "2",
+    ])
+  #expect(operation(.post, "/enrollment/requests/pending") == "listPendingEnrollmentRequests")
+  #expect(operation(.get, "/enrollment/requests/pending/response") == "getEnrollmentResponse")
+  #expect(operation(.post, "/sessions") == "openSession")
+  #expect(operation(.post, "/sessions/frames") == "exchangeSessionFrame")
+  for (method, path) in [
+    (HTTPRequest.Method.delete, "/jobs"), (.get, "/jobs/"), (.get, "/jobs/abc/def"), (.get, "/nowhere"),
+    (.get, ""),
+    (.get, "jobs"), (.get, "/jobs//cancel"), (.post, "/jobs//cancel"),
+  ] {
+    #expect(operation(method, path) == nil, "\(method) \(path)")
+  }
+}
+
+/// An operation the compiled rules do not list is refused as it is registered, so the coordinator does not start.
+@Test(.timeLimit(.minutes(1))) func anOperationWithoutASessionRuleIsNotRegistered() throws {
+  let router = Router()
+  let transport = RecordingTransport(transport: router, recorded: RecordedHandlers())
+  #expect(throws: UnlistedOperation.self) {
+    try transport.register({ _, _, _ in (HTTPResponse(status: .ok), nil) }, method: .get, path: "/unlisted")
+  }
+}
+
+/// A response whose body is larger than a frame can carry is answered `response_too_large`, not as a failure of its
+/// handler.
+@Test(.timeLimit(.minutes(1))) func aResponseBodyLargerThanAFrameIsAnsweredTooLarge() async throws {
+  let scene = try SessionScene()
+  let handlers = RecordedHandlers()
+  try handlers.record(
+    { _, _, _ in
+      (HTTPResponse(status: .ok), HTTPBody(Data(count: Frame.maximumPlaintextCount + 1)))
+    }, for: RecordedHandlers.Route(method: .get, path: "/jobs"))
+  let roster = scene.roster
+  let sessions = SessionStore(
+    settings: SessionSettings(), clock: scene.clock, roster: { roster.current },
+    replayStore: InMemoryReplayStore(), logger: Logger(label: "test"))
+  let handshake = try scene.initiator()
+  let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  _ = try sessions.receive(finish)
+  guard
+    case .request(let request, let exchange) = try sessions.receive(
+      try session.seal(SessionRequest(method: "GET", path: "/jobs")))
+  else { throw SessionSceneError.unexpected("no request") }
+  let response = await SessionDispatcher(handlers: handlers, logger: Logger(label: "test")).answer(
+    request, in: exchange)
+  #expect(response.status == 500)
+  #expect(try JSONDecoder().decode(Problem.self, from: response.body).reason == "response_too_large")
+}

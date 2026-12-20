@@ -83,7 +83,7 @@ extension CoordinatorServer {
 
 extension CoordinatorServer {
   /// Warns of each setting not at its default, so a change to one is seen in the log.
-  private static func warnOfChangedSettings(
+  static func warnOfChangedSettings(
     _ settings: [(name: String, value: Int64, standard: Int64)], logger: Logger
   ) {
     for setting in settings where setting.value != setting.standard {
