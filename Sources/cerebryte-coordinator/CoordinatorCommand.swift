@@ -192,7 +192,11 @@ enum EnrollError: Error, CustomStringConvertible {
   var description: String {
     switch self {
     case .ended:
-      "the coordinator ended the enrollment: see enrollment_failed in its log (already_enrolled if it is enrolled)"
+      """
+      the coordinator ended the enrollment: see enrollment_failed in its log (already_enrolled if it is enrolled; \
+      node_key_not_pinned if its state directory holds a node key no pinned id has, which it keeps: see \
+      docs/operations.md, "The coordinator's identity")
+      """
     case .notTakenUp:
       """
       no coordinator took the bundle up: start `cerebryte-coordinator serve` on this state directory; it takes \

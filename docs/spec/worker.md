@@ -43,6 +43,7 @@ Any other refusal ends the enrollment. The worker removes every enrollment file,
 - `enrollment_expired`, past the window above;
 - `adoption_too_large`: the rosters to adopt are larger than `enrollment-adopted.json` may be, 256 MiB, about 192 rosters at their largest;
 - `hardware_key_unavailable`: this Mac has no Secure Enclave, or one that cannot make the key;
+- `node_key_not_pinned`: a node key file is in the directory before the bundle is taken up, with no id pinned. The enrollment did not make it, so it neither uses nor removes it: the key stays for the operator;
 - `key_storage_conflict`: a software key was asked for, and a Secure Enclave key file is in the directory;
 - `enrollment_state_malformed`: an enrollment file that does not parse, or a reply key file that is not one by its tag or length;
 - `invalid_answer`: an answer the API does not define;

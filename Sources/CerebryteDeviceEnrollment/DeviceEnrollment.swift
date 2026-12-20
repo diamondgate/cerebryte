@@ -42,8 +42,9 @@ package protocol EnrollmentPin: Sendable {
 /// Why an enrollment step stopped.
 package enum EnrollmentStop: Error {
   /// A definitive refusal: the enrollment ends, what it made is removed, and the device waits for another bundle.
-  /// `responseRefused` when the authority's answer failed its checks, which raises an alert.
-  case refused(reason: String, responseRefused: Bool = false)
+  /// `responseRefused` when the authority's answer failed its checks, which raises an alert. `keepsNodeKey` when a
+  /// node key is there that the enrollment did not make, which it never removes.
+  case refused(reason: String, responseRefused: Bool = false, keepsNodeKey: Bool = false)
   /// A local failure: the device stops, and resumes where it was at its next start.
   case local(DeviceEnrollmentError)
 }
@@ -121,8 +122,8 @@ package struct DeviceEnrollment {
       if try await isPinned() { return .enrolled }
     } catch {
       switch error {
-      case .refused(let reason, let responseRefused):
-        try await end(reason: reason, responseRefused: responseRefused)
+      case .refused(let reason, let responseRefused, let keepsNodeKey):
+        try await end(reason: reason, responseRefused: responseRefused, keepsNodeKey: keepsNodeKey)
         return .advanced
       case .local(let error):
         throw error
@@ -144,6 +145,13 @@ package struct DeviceEnrollment {
   {
     // A coordinator holds its trust file once enrolled, so only its pinned id refuses a bundle handed over later.
     if try await isPinned() { throw .refused(reason: "already_enrolled") }
+    // The enrollment makes its key only after it took the bundle up. A key there before is no key of its own: one
+    // whose pinned id is gone, as when a restored snapshot takes the pin back. It is neither used nor removed.
+    if try fileStep(files.takenUpAt()) == nil {
+      let software = try fileStep(files.exists(NodeKeyFile.name))
+      let hardware = try fileStep(files.exists(HardwareNodeKey.name))
+      if software || hardware { throw .refused(reason: "node_key_not_pinned", keepsNodeKey: true) }
+    }
     let now = wholeSeconds(wallClock.now())
     let takenUpAt = try takenUp(at: now)
     if !startLogged {
@@ -466,7 +474,9 @@ package struct DeviceEnrollment {
   // MARK: Ending
 
   /// Ends a refused enrollment: removes everything it made, node key included, since it never pinned it.
-  private mutating func end(reason: String, responseRefused: Bool) async throws(DeviceEnrollmentError) {
+  private mutating func end(
+    reason: String, responseRefused: Bool, keepsNodeKey: Bool
+  ) async throws(DeviceEnrollmentError) {
     let requestID = (try? files.request()).flatMap { try? PendingEnrollment(restoring: $0) }?.requestID
     if responseRefused, let requestID {
       alertResponseRefused(requestID, reason)
@@ -474,7 +484,7 @@ package struct DeviceEnrollment {
     // A pinned id keeps its key whatever happens to the files around it.
     let pinned = try await pin.isPinned()
     do {
-      try files.removeAll(nodeKeys: !pinned)
+      try files.removeAll(nodeKeys: !pinned && !keepsNodeKey)
     } catch {
       throw .enrollment(error)
     }

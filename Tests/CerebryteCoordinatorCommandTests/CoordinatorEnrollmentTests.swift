@@ -395,6 +395,25 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
   #expect(raised.metadata["reason"] == "fleet_trust_mismatch")
 }
 
+/// A node key the enrollment did not make, here one whose pinned id a restored snapshot took back, is neither used
+/// nor removed: the enrollment ends before any request is made, and the key stays for the operator.
+@Test(.timeLimit(.minutes(1))) func aNodeKeyNoIdIsPinnedForIsKeptAndRefused() async throws {
+  for name in [NodeKeyFile.name, HardwareNodeKey.name] {
+    let enrolling = try await CoordinatorEnrolling()
+    let path = enrolling.directory.file(name)
+    try OwnerOnlyPath.writeNew(path, contents: Data("a node key".utf8))
+    try enrolling.handOff()
+    let queue = try await enrolling.openQueue()
+    var enrollment = enrolling.enrollment(queue)
+    #expect(try await enrolling.settle(&enrollment) == .wait)
+    #expect(enrolling.reason(of: "enrollment_failed") == "node_key_not_pinned")
+    #expect(try enrolling.names == [FleetTrustFile.name, name])
+    #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == Data("a node key".utf8))
+    #expect(try await queue.pendingEnrollmentCount() == 0)
+    #expect(try await queue.coordinatorIdentity() == nil)
+  }
+}
+
 /// A bundle handed to a coordinator enrolled already is refused, and its key and id stay as they are.
 @Test(.timeLimit(.minutes(1))) func aBundleForACoordinatorEnrolledAlreadyIsRefused() async throws {
   let enrolling = try await CoordinatorEnrolling()
