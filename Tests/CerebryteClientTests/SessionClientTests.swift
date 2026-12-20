@@ -426,3 +426,82 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(try await connected.client.send(listing).status == 200)
   #expect(connected.coordinator.hellos.count == 1)
 }
+
+// MARK: Retries and refreshes
+
+/// A request frame the coordinator refuses as `frame_rejected`, or for a frame's own reason, ends the session: the
+/// client opens a new one once and sends the request again.
+@Test(.timeLimit(.minutes(1))) func aRefusedFrameIsSentAgainInANewSession() async throws {
+  for reason in [
+    "frame_rejected", FrameRejection.counterOutOfOrder.rawValue, FrameRejection.unsealFailed.rawValue,
+  ] {
+    let connected = try Connected()
+    connected.coordinator.state.withLock {
+      $0.refusesNextRequest = CoordinatorProblem(status: 401, reason: reason)
+    }
+    #expect(try await connected.client.send(listing).status == 200)
+    #expect(connected.coordinator.hellos.count == 2)
+    #expect(connected.coordinator.requests.count == 1)
+    #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["frame_rejected"])
+  }
+}
+
+/// A refusal that is no frame's, such as an unavailable coordinator, ends the session and is not sent again: the
+/// request frame left, so the outcome is unknown.
+@Test(.timeLimit(.minutes(1))) func aRefusalOfAnotherKindIsNotSentAgain() async throws {
+  let unavailable = CoordinatorProblem(status: 503, reason: "unavailable", retryAfterSeconds: 5)
+  let connected = try Connected()
+  connected.coordinator.state.withLock { $0.refusesNextRequest = unavailable }
+  await #expect(throws: ClientFailure.outcomeUnknown(.refused(unavailable))) {
+    try await connected.client.send(listing)
+  }
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["exchange_refused"])
+}
+
+/// A `close` in answer to a request ends the session: the client opens a new one once and sends the request again.
+@Test(.timeLimit(.minutes(1))) func aCloseInAnswerToARequestIsSentAgainInANewSession() async throws {
+  let connected = try Connected()
+  connected.coordinator.state.withLock { $0.closesNextRequest = true }
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+  #expect(connected.coordinator.requests.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["peer_closed"])
+}
+
+/// A hello refused as `stale_epoch`, from a coordinator that moved to a new epoch the client has not seen, makes
+/// the client catch up through the directory and shake hands again under the new epoch.
+@Test(.timeLimit(.minutes(1))) func aHelloUnderAnOldEpochIsCaughtUpFromOnce() async throws {
+  let scene = try ClientFleet()
+  let connected = try Connected(scene: scene)
+  let version3 = try scene.successor(of: scene.roster) { $0.epoch = 2 }
+  connected.coordinator.adopt(version3, checkpoint: try scene.fleet.checkpoint(of: version3))
+  connected.coordinator.state.withLock { $0.refusesNextHello = "stale_epoch" }
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.map(\.header.epoch) == [1, 2])
+  #expect(connected.roster.held.head.rosterVersion == 3)
+}
+
+/// A hint that only a newer roster lists as routing is followed only once that roster is fresh too: one the
+/// directory serves with no checkpoint for it leaves the client stale, and it sends no hello.
+@Test(.timeLimit(.minutes(1))) func aHintListedOnlyInAnUncheckpointedRosterIsRefusedAsStale() async throws {
+  let scene = try ClientFleet()
+  let connected = try Connected(scene: scene)
+  let routerKey = try SoftwareCompositeSigningKey()
+  let version3 = try scene.successor(of: scene.roster) { document in
+    document.identities.append(
+      RosterIdentity(
+        id: "router-2", kind: .node, owner: "operator",
+        identityKey: RosterPublicKey(
+          publicKey: routerKey.publicKey.rawRepresentation,
+          protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware)),
+        presenceKey: nil, deviceClass: "mac", labels: [],
+        bindings: [RoleBinding(role: "coordinator", scope: nil, expires: nil)], status: .active, expires: nil,
+        capacityCaps: Fleet.defaultCaps))
+  }
+  connected.coordinator.directory.publish(version3, checkpoint: nil)
+  connected.coordinator.state.withLock { $0.hint = "router-2" }
+  await #expect(throws: ClientFailure.rosterStale) { try await connected.client.send(listing) }
+  #expect(connected.roster.held.head.rosterVersion == 3)
+  #expect(connected.coordinator.hellos.isEmpty)
+}
