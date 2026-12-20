@@ -16,6 +16,9 @@ public struct ClockGuardSettings: Equatable, Sendable {
   public var backwardsLimitSeconds: Int64 = 5
   /// Seconds a forward step beyond the backwards limit must hold before its time is adopted.
   public var stepSettleSeconds: Int64 = 120
+  /// Parts per million of monotonic time by which the mark may run ahead of the monotonic clock without counting
+  /// toward a creeping step: what a time service may slew. 500, the most an NTP service slews, by default.
+  public var driftDrainPPM: Int64 = 500
 
   public init() {}
 
@@ -24,6 +27,7 @@ public struct ClockGuardSettings: Equatable, Sendable {
   public static let settings: [Setting] = [
     Setting(name: "clock_backwards_limit_seconds", range: 1...60, keyPath: \.backwardsLimitSeconds),
     Setting(name: "clock_step_settle_seconds", range: 30...3_600, keyPath: \.stepSettleSeconds),
+    Setting(name: "clock_drift_drain_ppm", range: 100...1_000, keyPath: \.driftDrainPPM),
   ]
 
   /// A setting outside its range.
@@ -287,7 +291,7 @@ public final class ClockGuard: Sendable {
 
   /// The system clock of the latest reading, with the boot clock read now, as close to it as the lock allows.
   private func reading(of reckoning: ClockReckoning) -> MarkReading {
-    MarkReading(system: reckoning.systemTime, boot: boot.now())
+    MarkReading(system: reckoning.systemTime, boot: boot.now(), drift: reckoning.drift)
   }
 
   private func observe(_ held: inout Held) -> TimeInterval {

@@ -49,6 +49,16 @@ A node that was stopped has no monotonic history of its own, so its mark is writ
 
 A step made while a node was stopped across a reboot is therefore adopted once it settles, unseen by the node itself. For a worker, the planned measurement of its offset against the coordinator closes that gap; the coordinator has nothing to compare with, so for it the gap remains.
 
+### Creeping steps
+
+Forward steps each smaller than the limit would each be adopted at once, so many of them could move the mark far ahead without any one settling. A drift bucket catches them. Every reading adds to it how far the mark moved beyond the monotonic clock's own advance, and it drains at `clock_drift_drain_ppm` of monotonic time. Once it holds `clock_backwards_limit_seconds` or more, the node records `drift_detected` and goes `unconfirmed`: the reading that filled it is not adopted, and the new time settles exactly as after one large step, judged against the old timeline without the creep. Once the step settles or is undone, the bucket empties. A system clock that falls behind the mark and comes back adds only what it moves past the mark, so a clock that wavers about the mark does not fill it.
+
+The default drain, 500 parts per million, is the most an NTP service slews a clock, so a slew never fills the bucket. On Linux the monotonic clock is slewed with the system clock, so a slew adds nothing at all; on Darwin it is not, so a slew adds at its own rate, and drains as fast. Steps of 4.9 s at every 64 s poll are caught at the second.
+
+The bucket is stored with the mark. A restart within one boot drains it by the time the boot clock says passed. After a reboot nothing says how long the node was stopped, so it is kept undrained, and the time the start adopts, under the limit, counts into it: the start is the more likely to settle first, never the less.
+
+A clock that runs ahead more slowly than the drain is never caught: the mark can creep about the drain rate times the time, about 43 s a day at 500 parts per million. For a worker, the planned measurement of its offset against the coordinator bounds that drift, and while the coordinator disputes a worker's clock the worker's guarded time is to advance only at its monotonic clock's pace. The coordinator has no clock to compare with, so for it this drift remains.
+
 ## The mark
 
 The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log. Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)). In such a database it seeds the mark from the latest time a migration was applied there, a time the node's clock has shown, so even the first start after the upgrade has a mark: one whose system clock is `clock_backwards_limit_seconds` or more ahead of it starts `unconfirmed` ([At start](#at-start)).
@@ -93,9 +103,10 @@ Applying a reset records the object's exact bytes and its content hash in `clock
 | `quarantine_completed` | `from_state` (`quarantined`), `to_state` |
 | `start_unconfirmed` | `seconds`, how far the system clock is ahead of the stored mark at a start that cannot tell a step from time that passed ([Forward steps](#forward-steps)) |
 | `restored` | `seconds`, how far the restore raised the mark above the snapshot's ([The mark](#the-mark)) |
-| `step_vetoed`, `drift_detected` | Reserved for checks not yet built; nothing writes them |
+| `drift_detected` | `seconds`, how far the mark had crept ahead of the monotonic clock ([Creeping steps](#creeping-steps)) |
+| `step_vetoed` | Reserved for a check not yet built; nothing writes it |
 
-The kinds are a closed list, checked by the database, so a mistaken write is refused. It already holds the kinds the planned clock-offset checks may need, because widening it later would mean rebuilding an append-only table.
+The kinds are a closed list, checked by the database, so a mistaken write is refused. It already holds the kind the planned clock-offset checks may need, because widening it later would mean rebuilding an append-only table.
 
 ## Settings
 
@@ -105,5 +116,6 @@ Each is refused outside its range before the guard starts.
 |---|---|---|
 | `clock_backwards_limit_seconds` | 5 | 1 to 60 |
 | `clock_step_settle_seconds` | 120 | 30 to 3 600 |
+| `clock_drift_drain_ppm` | 500 | 100 to 1 000 |
 
-The backwards limit's range stays under the 120 s tolerance, so no setting can loosen what the protocol accepts.
+The backwards limit's range stays under the 120 s tolerance, so no setting can loosen what the protocol accepts. The drain's range keeps it above a clock oscillator's own error, tens of parts per million, which a Darwin node's monotonic clock shows against a disciplined system clock, and low enough that a day's undetected creep, 86 s at 1 000, stays under that tolerance.

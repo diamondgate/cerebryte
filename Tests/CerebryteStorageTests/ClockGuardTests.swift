@@ -43,6 +43,21 @@ struct GuardedNode {
     _ = clockGuard.clock.now()
   }
 
+  /// The system clock runs `ppm` parts per million fast for `seconds` of monotonic time, as a time service slews
+  /// it, and the node reads its clock.
+  func slew(_ seconds: Int64, ppm: Double) {
+    system.advance(by: TimeInterval(seconds) * (1 + ppm / 1_000_000))
+    boot.advance(by: .seconds(seconds))
+    monotonic.advance(by: .seconds(seconds))
+    _ = clockGuard.clock.now()
+  }
+
+  /// The system clock is stepped by a fraction of a second or more: it alone moves, and the node reads its clock.
+  func step(seconds: TimeInterval) {
+    system.advance(by: seconds)
+    _ = clockGuard.clock.now()
+  }
+
   /// The system clock is stepped: it alone moves, and the node reads its clock.
   func step(_ seconds: Int64) {
     system.advance(by: TimeInterval(seconds))
@@ -449,6 +464,116 @@ func aForwardStepIsAdoptedOnlyAfterSettling(settle: Int64) throws {
   #expect(written?.2 == 1_007_000)
 }
 
+// MARK: - Creeping forward steps
+
+/// Forward steps each under the limit are caught once together they reach it: 4.9 s every 64 s, a step at each
+/// poll of a time service, at the second. The second step is not adopted, and the new time settles as after one
+/// large step.
+@Test(.timeLimit(.minutes(1))) func creepingStepsUnderTheLimitAreCaughtOnceTheyAddUpToIt() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(64)
+  node.step(seconds: 4.9)
+  #expect(node.state == .ok)
+  #expect(node.now == Fleet.start + 68)
+  node.pass(64)
+  node.step(seconds: 4.9)
+  #expect(node.state == .unconfirmed)
+  #expect(node.now == Fleet.start + 132)
+  let events = try node.clockGuard.flush()
+  #expect(events.map(\.kind) == [.started, .driftDetected, .stateChanged])
+  #expect(events.dropFirst().first?.seconds == 9)
+  node.pass(119)
+  #expect(node.state == .unconfirmed)
+  #expect(node.now == Fleet.start + 247)
+  node.pass(1)
+  #expect(node.state == .ok)
+  #expect(node.now == Fleet.start + 257)
+}
+
+/// Steps of exactly the limit, back to back, are caught at the first: 720 of them, an hour, never move the mark.
+@Test(.timeLimit(.minutes(1))) func backToBackStepsOfTheLimitNeverMoveTheMark() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(100)
+  for _ in 0..<720 {
+    node.step(5)
+    #expect(node.state == .unconfirmed)
+  }
+  #expect(node.now == Fleet.start + 100)
+  node.pass(120)
+  #expect(node.state == .ok)
+  #expect(node.now == Fleet.start + 3820)
+}
+
+/// A time service slewing the clock at the drain rate, the most an NTP service slews, for a whole day, never trips
+/// the bucket.
+@Test(.timeLimit(.minutes(1))) func aClockSlewedAtTheDrainRateForADayIsNeverCaught() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  var caught = false
+  for _ in 0..<8640 where !caught {
+    node.slew(10, ppm: 500)
+    caught = node.state != .ok
+  }
+  #expect(!caught)
+  #expect(node.now == Fleet.start + 86_443)
+}
+
+/// A clock running faster than the drain rate is caught once its lead over the monotonic clock, less what drained,
+/// reaches the limit: at 600 ppm against 500, after about 50 000 s.
+@Test(.timeLimit(.minutes(1))) func aClockRunningFasterThanTheDrainRateIsCaught() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  var caughtAfter: Int64?
+  for reading in 1...8640 as ClosedRange<Int64> where caughtAfter == nil {
+    node.slew(10, ppm: 600)
+    if node.state == .unconfirmed { caughtAfter = reading * 10 }
+  }
+  let after = try #require(caughtAfter)
+  #expect((49_000...51_000).contains(after))
+}
+
+/// Within one boot, the bucket outlives a restart, drained only by the time the boot clock says passed.
+@Test(.timeLimit(.minutes(1))) func theDriftBucketOutlivesARestartWithinOneBoot() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    node.pass(64)
+    node.step(seconds: 4.9)
+    _ = try node.clockGuard.flush()
+  }
+  system.advance(by: 10)
+  boot.advance(by: .seconds(10))
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == .ok)
+  node.pass(54)
+  node.step(seconds: 4.9)
+  #expect(node.state == .unconfirmed)
+}
+
+/// After a reboot nothing says how long the node was stopped, so the bucket is kept as it was, undrained, and the
+/// time the start adopts counts into it.
+@Test(.timeLimit(.minutes(1))) func afterARebootTheDriftBucketIsKeptUndrained() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    node.pass(64)
+    node.step(seconds: 4.9)
+    _ = try node.clockGuard.flush()
+  }
+  system.advance(by: 1)
+  boot.reboot()
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == .unconfirmed)
+  #expect(node.now == Fleet.start + 68)
+  #expect(try node.clockGuard.flush().map(\.kind) == [.started, .driftDetected])
+}
+
 // MARK: - Persistence
 
 @Test(.timeLimit(.minutes(1))) func theMarkSurvivesAStopAndAStart() throws {
@@ -760,31 +885,33 @@ func anAppliedResetLowersTheMarkAndQuarantinesTheNodeUntilItsQuarantineIsComplet
 // MARK: - Settings
 
 @Test(.timeLimit(.minutes(1))) func clockSettingsOutsideTheirRangesAreRefusedBeforeTheGuardStarts() throws {
-  #expect(ClockGuardSettings.defaults == clockSettings(limit: 5, settle: 120))
-  for (limit, settle) in [(1, 30), (60, 3600)] as [(Int64, Int64)] {
-    try clockSettings(limit: limit, settle: settle).validate()
+  #expect(ClockGuardSettings.defaults == clockSettings(limit: 5, settle: 120, drain: 500))
+  for (limit, settle, drain) in [(1, 30, 100), (60, 3600, 1000)] as [(Int64, Int64, Int64)] {
+    try clockSettings(limit: limit, settle: settle, drain: drain).validate()
   }
-  let refused: [(Int64, Int64, ClockGuardSettings.OutOfRange)] = [
-    (0, 120, .init(name: "clock_backwards_limit_seconds", value: 0, range: 1...60)),
-    (61, 120, .init(name: "clock_backwards_limit_seconds", value: 61, range: 1...60)),
-    (5, 29, .init(name: "clock_step_settle_seconds", value: 29, range: 30...3600)),
-    (5, 3601, .init(name: "clock_step_settle_seconds", value: 3601, range: 30...3600)),
+  let refused: [(Int64, Int64, Int64, ClockGuardSettings.OutOfRange)] = [
+    (0, 120, 500, .init(name: "clock_backwards_limit_seconds", value: 0, range: 1...60)),
+    (61, 120, 500, .init(name: "clock_backwards_limit_seconds", value: 61, range: 1...60)),
+    (5, 29, 500, .init(name: "clock_step_settle_seconds", value: 29, range: 30...3600)),
+    (5, 3601, 500, .init(name: "clock_step_settle_seconds", value: 3601, range: 30...3600)),
+    (5, 120, 99, .init(name: "clock_drift_drain_ppm", value: 99, range: 100...1000)),
+    (5, 120, 1001, .init(name: "clock_drift_drain_ppm", value: 1001, range: 100...1000)),
   ]
   let directory = try TemporaryDirectory()
-  for (limit, settle, refusal) in refused {
-    #expect(throws: refusal) { try clockSettings(limit: limit, settle: settle).validate() }
+  for (limit, settle, drain, refusal) in refused {
+    let settings = clockSettings(limit: limit, settle: settle, drain: drain)
+    #expect(throws: refusal) { try settings.validate() }
     #expect(throws: refusal) {
-      try GuardedNode(
-        in: directory, system: ManualClock(Fleet.start), settings: clockSettings(limit: limit, settle: settle)
-      )
+      try GuardedNode(in: directory, system: ManualClock(Fleet.start), settings: settings)
     }
   }
 }
 
-func clockSettings(limit: Int64, settle: Int64) -> ClockGuardSettings {
+func clockSettings(limit: Int64, settle: Int64, drain: Int64 = 500) -> ClockGuardSettings {
   var settings = ClockGuardSettings()
   settings.backwardsLimitSeconds = limit
   settings.stepSettleSeconds = settle
+  settings.driftDrainPPM = drain
   return settings
 }
 

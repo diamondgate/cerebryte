@@ -13,7 +13,7 @@ import Testing
       try $0.text(0)
     }
   }
-  #expect(checksum == "58b1de9a7e812805bb9d5761a2a0db6d63dbfcdbb742239d378c698c01ca9aa2")
+  #expect(checksum == "c281e0973945c4c132ad095dc45e23220278443ce19998a150b526ae2e263757")
 }
 
 /// A database from before the clock component gains its tables after a snapshot, with its other state untouched,
@@ -126,7 +126,8 @@ import Testing
   node.pass(100)
   _ = try node.clockGuard.flush()
   try ClockMarkStore(database: node.database).record(
-    [], raisingMarkTo: Fleet.start + 50, at: MarkReading(system: TimeInterval(Fleet.start + 50), boot: nil))
+    [], raisingMarkTo: Fleet.start + 50,
+    at: MarkReading(system: TimeInterval(Fleet.start + 50), boot: nil, drift: 0))
   #expect(try node.storedMark()?.highWater == Fleet.start + 100)
 }
 
@@ -148,7 +149,8 @@ import Testing
     ),
     ("INSERT INTO clock_events (at, event, high_water, seconds) VALUES (0, 'restored', 0, 0)", true),
     ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'step_vetoed', 0)", true),
-    ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'drift_detected', 0)", true),
+    ("INSERT INTO clock_events (at, event, high_water, seconds) VALUES (0, 'drift_detected', 0, 5)", true),
+    ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'drift_detected', 0)", false),
     ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'clock_moved', 0)", false),
     ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'started', 0)", false),
     ("INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'restored', 0, 'ok')", false),

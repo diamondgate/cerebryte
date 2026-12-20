@@ -18,6 +18,7 @@ public struct ClockMarkStore: Sendable {
           written_at_ms   INTEGER NOT NULL,
           boot_id         TEXT,
           boot_elapsed_ms INTEGER CHECK (boot_elapsed_ms >= 0),
+          drift_ms        INTEGER NOT NULL DEFAULT 0 CHECK (drift_ms >= 0),
           CHECK ((boot_id IS NULL) = (boot_elapsed_ms IS NULL))
         ) STRICT;
 
@@ -37,8 +38,9 @@ public struct ClockMarkStore: Sendable {
           CHECK (event NOT IN ('started', 'state_changed', 'reset_applied', 'quarantine_completed')
             OR to_state IS NOT NULL),
           CHECK (event NOT IN ('state_changed', 'reset_applied', 'quarantine_completed') OR from_state IS NOT NULL),
-          CHECK (event NOT IN ('started', 'stepped_forward', 'start_unconfirmed', 'restored') OR from_state IS NULL),
-          CHECK (event NOT IN ('stepped_forward', 'start_unconfirmed', 'restored')
+          CHECK (event NOT IN ('started', 'stepped_forward', 'start_unconfirmed', 'restored', 'drift_detected')
+            OR from_state IS NULL),
+          CHECK (event NOT IN ('stepped_forward', 'start_unconfirmed', 'restored', 'drift_detected')
             OR (to_state IS NULL AND seconds IS NOT NULL)),
           CHECK ((event = 'reset_applied') = (reset_object IS NOT NULL)),
           CHECK ((reset_object IS NULL) = (reset_hash IS NULL)),
@@ -95,14 +97,18 @@ public struct ClockMarkStore: Sendable {
 
   private static func load(in connection: Connection) throws -> StoredMark? {
     try connection.row(
-      "SELECT high_water, quarantined, written_at_ms, boot_id, boot_elapsed_ms FROM clock_mark WHERE slot = 1"
+      """
+      SELECT high_water, quarantined, written_at_ms, boot_id, boot_elapsed_ms, drift_ms FROM clock_mark
+      WHERE slot = 1
+      """
     ) { row in
       let boot = try row.optionalText(3).flatMap { id in
         try row.optionalInteger(4).map { BootReading(bootID: id, elapsed: .milliseconds($0)) }
       }
       return StoredMark(
         highWater: try row.integer(0), quarantined: try row.integer(1) == 1,
-        writtenAt: MarkReading(systemMilliseconds: try row.integer(2), boot: boot))
+        writtenAt: MarkReading(
+          systemMilliseconds: try row.integer(2), boot: boot, driftMilliseconds: try row.integer(5)))
     }
   }
 
@@ -157,15 +163,18 @@ public struct ClockMarkStore: Sendable {
     let elapsed = reading.boot.map { SQLiteValue.integer(milliseconds($0.elapsed)) } ?? .null
     try connection.run(
       """
-      UPDATE clock_mark SET high_water = max(high_water, ?1), written_at_ms = ?2, boot_id = ?3, boot_elapsed_ms = ?4
+      UPDATE clock_mark SET high_water = max(high_water, ?1), written_at_ms = ?2, boot_id = ?3, boot_elapsed_ms = ?4,
+        drift_ms = ?5
       WHERE slot = 1
-      """, .integer(highWater), .integer(reading.systemMilliseconds), boot, elapsed)
+      """, .integer(highWater), .integer(reading.systemMilliseconds), boot, elapsed,
+      .integer(reading.driftMilliseconds))
     guard connection.changes == 0 else { return }
     try connection.run(
       """
-      INSERT INTO clock_mark (slot, high_water, quarantined, written_at_ms, boot_id, boot_elapsed_ms)
-      VALUES (1, ?1, 0, ?2, ?3, ?4)
-      """, .integer(highWater), .integer(reading.systemMilliseconds), boot, elapsed)
+      INSERT INTO clock_mark (slot, high_water, quarantined, written_at_ms, boot_id, boot_elapsed_ms, drift_ms)
+      VALUES (1, ?1, 0, ?2, ?3, ?4, ?5)
+      """, .integer(highWater), .integer(reading.systemMilliseconds), boot, elapsed,
+      .integer(reading.driftMilliseconds))
   }
 
   /// The mark of the database a restore replaces, read before the snapshot is copied over it; nil when it has
@@ -188,7 +197,10 @@ public struct ClockMarkStore: Sendable {
         kind: .restored, at: now, highWater: highWater, from: nil, to: nil,
         seconds: difference(highWater, restored?.highWater ?? highWater), replacedHighWater: nil),
       object: nil, hash: nil, in: connection)
-    try raise(to: highWater, at: MarkReading(system: TimeInterval(now), boot: nil), in: connection)
+    let drift = max(live.writtenAt.driftMilliseconds, restored?.writtenAt.driftMilliseconds ?? 0)
+    try raise(
+      to: highWater, at: MarkReading(systemMilliseconds: now * 1000, boot: nil, driftMilliseconds: drift),
+      in: connection)
     if live.quarantined {
       try connection.run("UPDATE clock_mark SET quarantined = 1 WHERE slot = 1")
     }
@@ -234,18 +246,24 @@ struct StoredMark: Equatable {
   let writtenAt: MarkReading
 }
 
-/// The system clock and the boot clock, read together.
+/// What is written beside the mark: the system clock and the boot clock, read together, and how far the mark has
+/// crept ahead of the monotonic clock.
 struct MarkReading: Equatable, Sendable {
   let systemMilliseconds: Int64
   let boot: BootReading?
+  /// The drift bucket's level, rounded up.
+  let driftMilliseconds: Int64
 
-  init(systemMilliseconds: Int64, boot: BootReading?) {
+  init(systemMilliseconds: Int64, boot: BootReading?, driftMilliseconds: Int64) {
     self.systemMilliseconds = systemMilliseconds
     self.boot = boot
+    self.driftMilliseconds = driftMilliseconds
   }
 
-  init(system: TimeInterval, boot: BootReading?) {
-    self.init(systemMilliseconds: wholeSeconds(Date(timeIntervalSince1970: system * 1000)), boot: boot)
+  init(system: TimeInterval, boot: BootReading?, drift: TimeInterval) {
+    self.init(
+      systemMilliseconds: wholeSeconds(Date(timeIntervalSince1970: system * 1000)), boot: boot,
+      driftMilliseconds: Int64(exactly: (drift * 1000).rounded(.up)) ?? .max)
   }
 }
 
