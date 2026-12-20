@@ -1,0 +1,98 @@
+import CerebryteProtocol
+import CerebryteStorage
+import Foundation
+
+#if canImport(CryptoKit)
+  import CerebryteSecureEnclave
+#endif
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#elseif canImport(Musl)
+  import Musl
+#endif
+
+/// The node key a device that enrolled as a node signs with, in its state directory: `node-hardware-key` when
+/// enrollment made the key in the Secure Enclave, `node-key` otherwise.
+public enum NodeKey {
+  /// The node key in `stateDirectory`: the Secure Enclave key when its file is there, `node-key` otherwise.
+  public static func load(in stateDirectory: String) throws(NodeIdentityError) -> any CompositeSigningKey {
+    guard storage(in: stateDirectory) == .software else {
+      return try HardwareNodeKey.load(at: HardwareNodeKey.path(in: stateDirectory))
+    }
+    do {
+      return try NodeKeyFile.load(at: NodeKeyFile.path(in: stateDirectory))
+    } catch {
+      throw .keyFile(error)
+    }
+  }
+
+  /// Where `load` takes the node key from: the Secure Enclave when anything is at its file's path, a link included.
+  package static func storage(in stateDirectory: String) -> KeyStorage {
+    var info = stat()
+    return lstat(HardwareNodeKey.path(in: stateDirectory), &info) == 0 ? .hardware : .software
+  }
+}
+
+/// Why a node's identity could not be loaded.
+public enum NodeIdentityError: Error, Equatable, Sendable {
+  /// No node id is pinned in this state directory: it was never enrolled.
+  case notEnrolled
+  /// The key file's public key is not the one pinned with the node id.
+  case keyNotPinned
+  case keyFile(SigningKeyFileError)
+  /// The node key file made in the Secure Enclave could not be used: the detail says why.
+  case hardwareKeyFile(String)
+  /// The Secure Enclave made a node key, and its file could not be written or read back.
+  case hardwareKeyStorage(StorageError)
+  case storage(String)
+}
+
+/// `node-hardware-key`: the node key enrollment creates in this Mac's Secure Enclave unless told to use a software
+/// key. The service that enrolls creates it itself, since a Secure Enclave key works only for the kind of process that
+/// created it.
+package enum HardwareNodeKey {
+  package static let name = "node-hardware-key"
+
+  package static func path(in stateDirectory: String) -> String { "\(stateDirectory)/\(name)" }
+
+  /// Whether this host can hold a node key in a Secure Enclave.
+  package static var isAvailable: Bool {
+    #if canImport(CryptoKit)
+      SecureEnclaveCompositeSigningKey.isAvailable
+    #else
+      false
+    #endif
+  }
+
+  package static func load(at path: String) throws(NodeIdentityError) -> any CompositeSigningKey {
+    #if canImport(CryptoKit)
+      do {
+        return try SecureEnclaveKeyFile.load(at: path)
+      } catch {
+        throw .hardwareKeyFile("\(error)")
+      }
+    #else
+      throw .hardwareKeyFile("this host has no Secure Enclave")
+    #endif
+  }
+
+  /// The key at `path`, created in the Secure Enclave when there is none yet.
+  package static func loadOrCreate(at path: String) throws(NodeIdentityError) -> any CompositeSigningKey {
+    #if canImport(CryptoKit)
+      do {
+        do {
+          return try SecureEnclaveKeyFile.create(at: path)
+        } catch .alreadyExists {
+          return try SecureEnclaveKeyFile.load(at: path)
+        }
+      } catch {
+        if case .storage(let storage) = error { throw .hardwareKeyStorage(storage) }
+        throw .hardwareKeyFile("\(error)")
+      }
+    #else
+      throw .hardwareKeyFile("this host has no Secure Enclave")
+    #endif
+  }
+}

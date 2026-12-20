@@ -48,7 +48,16 @@ private struct Made {
   let roster = try rosters.verify(try fleet.read(fleet.made.roster), current: nil, highestEpochSeen: 0)
   #expect(roster.rosterVersion == 1)
   // The built-in roles a node is enrolled under, and the development submitter with the key beside it.
-  #expect(roster.document.roles.filter(\.builtin).map(\.name).sorted() == ["operator-submit", "worker"])
+  #expect(
+    roster.document.roles.filter(\.builtin).map(\.name).sorted() == [
+      "coordinator", "operator-submit", "worker",
+    ])
+  let coordinator = try #require(roster.document.roles.first { $0.name == "coordinator" })
+  #expect(
+    coordinator.grants
+      == ["node.route", "roster.read"].map {
+        Grant(permission: $0, scope: GrantScope(), condition: .none)
+      })
   let submitter = try #require(roster.document.identities.first { $0.id == DevelopmentFleet.submitterID })
   #expect(submitter.kind == .operatorDevice)
   #expect(

@@ -1,5 +1,6 @@
 import ArgumentParser
 import CerebryteCore
+import CerebryteDeviceEnrollment
 import CerebryteEnrollment
 import CerebryteProtocol
 import CerebryteWorker
@@ -114,7 +115,11 @@ enum EnrollError: Error, CustomStringConvertible {
 
   var description: String {
     switch self {
-    case .ended: "the worker ended the enrollment: see enrollment_failed in its log"
+    case .ended:
+      """
+      the worker ended the enrollment: see enrollment_failed in its log (node_key_not_pinned if its state \
+      directory holds a node key no pinned id has, which it keeps)
+      """
     case .notTakenUp:
       """
       no worker took the bundle up: start `cerebryte-worker run` on this state directory; it takes the bundle \

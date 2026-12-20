@@ -22,11 +22,12 @@ A verifier asks one question: may this subject do this, on this, with this evide
 | `node.jobs.run` | `job_classes`, `node_labels` | none | nodes only |
 | `node.heartbeat` | none | none | nodes only |
 | `node.results.report` | none | none | nodes only |
+| `node.route` | none | none | nodes only |
 | `schedule.tuning.write` | none | `device` | anyone |
 | `policy.read` | none | none | anyone |
 | `roster.read` | none | none | anyone |
 
-The floor is the condition the permission needs whatever the roster says. A floor set by tier ceremony depends on the tiers the request names ([Tier ceremonies](#tier-ceremonies)).
+The floor is the condition the permission needs whatever the roster says. A floor set by tier ceremony depends on the tiers the request names ([Tier ceremonies](#tier-ceremonies)). `node.route` is held by the coordinator's identity and satisfies no operation: it carries ciphertext and authorizes nothing ([permissions.md](../permissions.md#roles)).
 
 ### Tier ceremonies
 

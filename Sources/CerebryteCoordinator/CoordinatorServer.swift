@@ -3,6 +3,7 @@ import Hummingbird
 import Logging
 import OpenAPIHummingbird
 import OpenAPIRuntime
+import ServiceLifecycle
 
 /// Builds the coordinator's HTTP application.
 public enum CoordinatorServer {
@@ -32,11 +33,12 @@ public enum CoordinatorServer {
   /// The long-poll claim's path, from the API description.
   private static let claimPath = "/attempts/claim"
 
-  /// The coordinator's HTTP application over `queue`. `onServerRunning` is called once the server has bound its
-  /// address and listens; a run that cannot bind it throws instead.
+  /// The coordinator's HTTP application over `queue`, running `services` beside the server and the queue's sweep.
+  /// `onServerRunning` is called once the server has bound its address and listens; a run that cannot bind it throws
+  /// instead.
   public static func makeApplication(
     queue: JobQueue, configuration: Configuration = Configuration(),
-    logger: Logger = Logger(label: "cerebryte-coordinator"),
+    logger: Logger = Logger(label: "cerebryte-coordinator"), services: [any Service] = [],
     onServerRunning: @escaping @Sendable () async -> Void = {}
   ) throws -> some ApplicationProtocol {
     let router = Router()
@@ -45,12 +47,13 @@ public enum CoordinatorServer {
     // their 4xx status instead of a 500.
     try CoordinatorAPI(queue: queue, logger: logger).registerHandlers(
       on: router, middlewares: [ErrorHandlingMiddleware()])
+    let sweep: any Service = SweepService(queue: queue, sleeper: ContinuousClock(), logger: logger)
     return Application(
       router: router,
       server: .http1(configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds))),
       configuration: .init(
         address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator"),
-      services: [SweepService(queue: queue, sleeper: ContinuousClock(), logger: logger)],
+      services: [sweep] + services,
       onServerRunning: { _ in await onServerRunning() },
       logger: logger
     )

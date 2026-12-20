@@ -1,3 +1,4 @@
+import CerebryteDeviceEnrollment
 import CerebryteJobs
 import Foundation
 
@@ -112,29 +113,4 @@ public enum StopReason: String, Equatable, Sendable {
     case .cancelled, .jobExpired: false
     }
   }
-}
-
-/// A refusal: the HTTP status, the stable reason, and what a heartbeat refused after its signatures verified
-/// carries.
-public struct CoordinatorProblem: Equatable, Sendable {
-  public let status: Int
-  public let reason: String
-  /// Seconds, on a 503.
-  public let retryAfterSeconds: Int64?
-  public let rosters: DeliveredRosters?
-
-  public init(status: Int, reason: String, retryAfterSeconds: Int64? = nil, rosters: DeliveredRosters? = nil)
-  {
-    self.status = status
-    self.reason = reason
-    self.retryAfterSeconds = retryAfterSeconds
-    self.rosters = rosters
-  }
-
-  /// A request checked under a roster replaced before it was applied: send the same bytes again.
-  public var isRosterChanged: Bool { status == 409 && reason == "roster_changed" }
-
-  /// Worth sending again: the coordinator is unavailable or failed, or the roster changed under the request. Any
-  /// other answer is definitive.
-  public var isRetryable: Bool { status >= 500 || isRosterChanged }
 }
