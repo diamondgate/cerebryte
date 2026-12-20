@@ -17,7 +17,7 @@ public struct ClockGuardSettings: Equatable, Sendable {
   /// Seconds a forward step beyond the backwards limit must hold before its time is adopted.
   public var stepSettleSeconds: Int64 = 120
   /// Parts per million of monotonic time by which the mark may run ahead of the monotonic clock without counting
-  /// toward a creeping step: what a time service may slew. 500, the most an NTP service slews, by default.
+  /// toward a creeping step. 500 by default, the kernel's limit on an NTP frequency correction.
   public var driftDrainPPM: Int64 = 500
 
   public init() {}

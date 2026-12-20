@@ -555,8 +555,8 @@ func aForwardStepIsAdoptedOnlyAfterSettling(settle: Int64) throws {
   #expect(node.now == Fleet.start + 3820)
 }
 
-/// A time service slewing the clock at the drain rate, the most an NTP service slews, for a whole day, never trips
-/// the bucket.
+/// A time service slewing the clock at the drain rate, the kernel's limit on an NTP frequency correction, for a
+/// whole day, never trips the bucket.
 @Test(.timeLimit(.minutes(1))) func aClockSlewedAtTheDrainRateForADayIsNeverCaught() throws {
   let directory = try TemporaryDirectory()
   let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
