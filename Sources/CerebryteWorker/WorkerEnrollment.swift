@@ -19,7 +19,8 @@ struct WorkerEnrollment {
   ) {
     enrollment = DeviceEnrollment(
       stateDirectory: stateDirectory,
-      pin: WorkerPin(database: database, wallClock: wallClock, logger: logger),
+      pin: WorkerPin(
+        stateDirectory: stateDirectory, database: database, wallClock: wallClock, logger: logger),
       transport: transport, wallClock: wallClock,
       alertResponseRefused: { alerts(.enrollmentResponseRefused(requestID: $0, reason: $1)) }, logger: logger,
       adoptionLimit: adoptionLimit)
@@ -67,6 +68,7 @@ struct WorkerEnrollment {
 
 /// Where a worker pins its node id: `worker.sqlite`, with the chain it adopted.
 private struct WorkerPin: EnrollmentPin {
+  let stateDirectory: String
   let database: Database
   let wallClock: any WallClock
   let logger: Logger
@@ -76,6 +78,17 @@ private struct WorkerPin: EnrollmentPin {
       return try NodeIdentity.pinnedNode(in: database) != nil
     } catch {
       throw .identity(error)
+    }
+  }
+
+  /// The trust file, once enrollment wrote it.
+  func heldTrust() throws(DeviceEnrollmentError) -> FleetTrust? {
+    do {
+      return try FleetTrustFile.load(from: stateDirectory)
+    } catch .missing(path: _) {
+      return nil
+    } catch {
+      throw .trust(error)
     }
   }
 

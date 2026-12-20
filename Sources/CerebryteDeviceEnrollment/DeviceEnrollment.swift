@@ -32,6 +32,9 @@ public enum DeviceEnrollmentError: Error, Equatable, Sendable {
 package protocol EnrollmentPin: Sendable {
   /// Whether an id is pinned.
   func isPinned() async throws(DeviceEnrollmentError) -> Bool
+  /// The fleet trust the device holds already, the only trust it enrolls into; nil while it holds none, and the
+  /// enrollment writes the trust it adopts.
+  func heldTrust() throws(DeviceEnrollmentError) -> FleetTrust?
   /// Pins the adopted id with `key`, together with whatever else the device keeps of the adoption. Called only
   /// while no id is pinned. A refusal ends the enrollment, as any other does: the identity adopted is not one this
   /// device may be.
@@ -382,16 +385,9 @@ package struct DeviceEnrollment {
     return .advanced
   }
 
-  /// A device that holds a trust file already, as a coordinator does, enrolls only into that trust.
+  /// A device that holds a trust already, as a coordinator does, enrolls only into that trust.
   private func requireHeldTrust(is adopted: Data) throws(EnrollmentStop) {
-    let held: FleetTrust
-    do {
-      held = try FleetTrustFile.load(from: stateDirectory)
-    } catch .missing(path: _) {
-      return
-    } catch {
-      throw .local(.trust(error))
-    }
+    guard let held = try heldTrust() else { return }
     guard (try? FleetTrustFile.encode(held)) == adopted else {
       throw .refused(reason: "fleet_trust_mismatch", responseRefused: true)
     }
@@ -426,6 +422,14 @@ package struct DeviceEnrollment {
     }
   }
 
+  private func heldTrust() throws(EnrollmentStop) -> FleetTrust? {
+    do {
+      return try pin.heldTrust()
+    } catch {
+      throw .local(error)
+    }
+  }
+
   private func isPinned() async throws(EnrollmentStop) -> Bool {
     do {
       return try await pin.isPinned()
@@ -435,7 +439,8 @@ package struct DeviceEnrollment {
   }
 
   /// Writes what the checks passed, in order: the pinned id with what the device keeps of the adoption, then the
-  /// trust file, then removes the enrollment's files. Each write is skipped when a restart finds it done.
+  /// trust file unless the device holds its trust already, then removes the enrollment's files. Each write is skipped
+  /// when a restart finds it done.
   private func finish(_ adopted: AdoptedEnrollment) async throws(EnrollmentStop) -> EnrollmentProgress {
     let trust: FleetTrust
     do {
@@ -447,18 +452,13 @@ package struct DeviceEnrollment {
       try await pin.pin(adopted, key: try enrollingKey(), under: trust)
       return .advanced
     }
-    let held: FleetTrust
-    do {
-      held = try FleetTrustFile.load(from: stateDirectory)
-    } catch .missing(path: _) {
+    guard let held = try heldTrust() else {
       do {
         try FleetTrustFile.create(trust, in: stateDirectory)
       } catch {
         throw .local(.trust(error))
       }
       return .advanced
-    } catch {
-      throw .local(.trust(error))
     }
     guard (try? FleetTrustFile.encode(held)) == adopted.trust else {
       throw .local(

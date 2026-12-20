@@ -372,9 +372,36 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
   }
 }
 
-/// The coordinator enrolls only into the trust it holds: an answer under any other is refused, and raised, before
-/// anything is pinned.
-@Test(.timeLimit(.minutes(1))) func anAdoptionUnderAnotherTrustThanTheCoordinatorsIsRefused() async throws {
+/// The coordinator enrolls only into the trust its queue loaded at start: an answer under any other is refused, and
+/// raised, before anything is pinned.
+@Test(.timeLimit(.minutes(1))) func anAdoptionUnderAnotherTrustThanTheQueuesIsRefused() async throws {
+  let enrolling = try await CoordinatorEnrolling()
+  try enrolling.handOff()
+  let queue = try await enrolling.openQueue()
+  let logger = enrolling.log.logger
+  let other = FleetTrust(
+    fleetID: Fleet.fleetID,
+    rosters: .insecureDevelopment(developmentKey: try SoftwareCompositeSigningKey().publicKey))
+  let raised = Mutex<[String]>([])
+  var enrollment = DeviceEnrollment(
+    stateDirectory: enrolling.directory.path,
+    pin: CoordinatorPin(queue: queue, trust: other, wallClock: enrolling.fleet.clock, logger: logger),
+    transport: InProcessEnrollmentTransport(
+      api: CoordinatorAPI(queue: queue, logger: logger), logger: logger),
+    wallClock: enrolling.fleet.clock,
+    alertResponseRefused: { _, reason in raised.withLock { $0.append(reason) } },
+    logger: logger)
+  try await enrolling.settle(&enrollment)
+  try await enrolling.approve(on: queue)
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  try await expectNothingKept(
+    enrolling, on: queue, reason: "fleet_trust_mismatch", trust: try enrolling.trustFile)
+  #expect(raised.withLock { $0 } == ["fleet_trust_mismatch"])
+}
+
+/// The trust file on disk is not what the coordinator enrolls into: one changed while it runs neither refuses the
+/// answer nor is written, and the coordinator pins its id under the trust its queue loaded.
+@Test(.timeLimit(.minutes(1))) func theTrustFileOnDiskIsNotTheTrustTheCoordinatorEnrollsInto() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
@@ -387,12 +414,11 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
       fleetID: Fleet.fleetID,
       rosters: .insecureDevelopment(developmentKey: try SoftwareCompositeSigningKey().publicKey)),
     in: enrolling.directory.path)
-  let other = try enrolling.trustFile
-  #expect(try await enrolling.settle(&enrollment) == .wait)
-  try await expectNothingKept(enrolling, on: queue, reason: "fleet_trust_mismatch", trust: other)
-  let raised = try #require(enrolling.log.entries("enrollment_response_refused").first)
-  #expect(raised.level == .warning)
-  #expect(raised.metadata["reason"] == "fleet_trust_mismatch")
+  let changed = try enrolling.trustFile
+  #expect(try await enrolling.settle(&enrollment) == .enrolled)
+  #expect(try await queue.coordinatorIdentity()?.nodeID == "coordinator-1")
+  #expect(try enrolling.trustFile == changed)
+  #expect(enrolling.log.entries("enrollment_response_refused").isEmpty)
 }
 
 /// A node key the enrollment did not make, here one whose pinned id a restored snapshot took back, is neither used
@@ -501,6 +527,8 @@ private final class FailingPin: EnrollmentPin, Sendable {
     return try await pin.isPinned()
   }
 
+  func heldTrust() -> FleetTrust? { pin.heldTrust() }
+
   func pin(_ adopted: AdoptedEnrollment, key: any CompositeSigningKey, under trust: FleetTrust)
     async throws(EnrollmentStop)
   {
@@ -514,7 +542,8 @@ private final class FailingPin: EnrollmentPin, Sendable {
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
   let logger = enrolling.log.logger
-  let pin = FailingPin(CoordinatorPin(queue: queue, wallClock: enrolling.fleet.clock, logger: logger))
+  let pin = FailingPin(
+    CoordinatorPin(queue: queue, trust: queue.fleetTrust, wallClock: enrolling.fleet.clock, logger: logger))
   let enrollment = DeviceEnrollment(
     stateDirectory: enrolling.directory.path, pin: pin,
     transport: InProcessEnrollmentTransport(

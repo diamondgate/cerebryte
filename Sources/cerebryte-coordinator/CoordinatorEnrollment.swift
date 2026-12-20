@@ -15,7 +15,8 @@ enum CoordinatorEnrollment {
     stateDirectory: String, queue: JobQueue, wallClock: any WallClock, logger: Logger
   ) -> DeviceEnrollment {
     DeviceEnrollment(
-      stateDirectory: stateDirectory, pin: CoordinatorPin(queue: queue, wallClock: wallClock, logger: logger),
+      stateDirectory: stateDirectory,
+      pin: CoordinatorPin(queue: queue, trust: queue.fleetTrust, wallClock: wallClock, logger: logger),
       transport: InProcessEnrollmentTransport(
         api: CoordinatorAPI(queue: queue, logger: logger), logger: logger),
       wallClock: wallClock,
@@ -50,6 +51,9 @@ struct InProcessEnrollmentTransport: EnrollmentTransport {
 /// revoked since the adoption is never pinned.
 struct CoordinatorPin: EnrollmentPin {
   let queue: JobQueue
+  /// The trust the queue loaded at start, which every roster it serves verifies from: the only trust the coordinator
+  /// enrolls into. The trust file on disk is never consulted again, nor written.
+  let trust: FleetTrust
   let wallClock: any WallClock
   let logger: Logger
 
@@ -61,9 +65,16 @@ struct CoordinatorPin: EnrollmentPin {
     }
   }
 
-  func pin(_ adopted: AdoptedEnrollment, key: any CompositeSigningKey, under trust: FleetTrust)
+  func heldTrust() -> FleetTrust? { trust }
+
+  /// Pins under the trust the queue loaded, whatever trust the adoption kept names: one kept under any other, as after
+  /// the file was changed, is refused as the adoption is.
+  func pin(_ adopted: AdoptedEnrollment, key: any CompositeSigningKey, under _: FleetTrust)
     async throws(EnrollmentStop)
   {
+    guard (try? FleetTrustFile.encode(trust)) == adopted.trust else {
+      throw .refused(reason: "fleet_trust_mismatch", responseRefused: true)
+    }
     let verifier = trust.rosterVerifier(clock: wallClock, replayStore: InMemoryReplayStore())
     var head: VerifiedRoster?
     do {

@@ -35,6 +35,9 @@ public enum CoordinatorPinning: Equatable, Sendable {
 }
 
 extension JobQueue {
+  /// The fleet trust the queue was opened under, which every roster it holds verifies from.
+  public nonisolated var fleetTrust: FleetTrust { gate.roster.fleet }
+
   /// The identity the coordinator enrolled as; nil until its enrollment pinned one.
   public func coordinatorIdentity() throws(QueueRejection) -> CoordinatorIdentity? {
     try read { try $0.coordinatorIdentity() }
