@@ -1,0 +1,140 @@
+import CerebryteMetrics
+import Foundation
+import Testing
+
+private func isValidName(_ name: String) -> Bool { name.wholeMatch(of: /[a-z][a-z0-9_]*/) != nil }
+
+@Suite(.timeLimit(.minutes(1)))
+struct CatalogueTests {
+  @Test(.timeLimit(.minutes(1))) func everyFamilyNameIsUnique() {
+    let names = MetricCatalogue.all.map(\.name)
+    #expect(Set(names).count == names.count)
+    #expect(Set(MetricCatalogue.all.map(\.exportedName)).count == names.count)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func everyNameAndLabelNameIsValid() {
+    for family in MetricCatalogue.all {
+      #expect(isValidName(family.name), "\(family.name)")
+      #expect(!family.name.hasPrefix("cerebryte_"), "\(family.name) carries the namespace twice")
+      #expect(family.exportedName.hasPrefix("cerebryte_"))
+      let labelNames = family.labels.map(\.name)
+      #expect(Set(labelNames).count == labelNames.count, "\(family.name) repeats a label")
+      for label in labelNames {
+        #expect(isValidName(label), "\(family.name){\(label)}")
+        #expect(
+          !label.hasPrefix("__") && label != "le" && label != "quantile",
+          "\(family.name){\(label)} is reserved")
+      }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func counterNamesEndInTotalAndNoOtherKindDoes() {
+    for family in MetricCatalogue.all {
+      #expect(
+        (family.kind == .counter) == family.name.hasSuffix("_total"), "\(family.name) is a \(family.kind)")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aFamilysNameSaysItsUnit() {
+    for family in MetricCatalogue.all where family.unit != .none {
+      #expect(
+        family.name.contains("_\(family.unit.rawValue)"),
+        "\(family.name) has the unit \(family.unit.rawValue)")
+    }
+    for family in MetricCatalogue.all where family.unit == .none {
+      for unit in ["seconds", "bytes", "millis"] {
+        #expect(!family.name.hasSuffix("_\(unit)"), "\(family.name) names a unit it does not declare")
+      }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func everyFamilyHasOneLineOfHelp() {
+    for family in MetricCatalogue.all {
+      #expect(!family.help.isEmpty && !family.help.contains("\n"), "\(family.name)")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func familyNamedFindsEachFamilyAndNoOther() {
+    for family in MetricCatalogue.all { #expect(MetricCatalogue.family(named: family.name) == family) }
+    #expect(MetricCatalogue.family(named: "cerebryte_queue_jobs") == nil)
+    #expect(MetricCatalogue.family(named: "invented") == nil)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func nodeIDsRefuseWhatCannotBeANodeOrIsReserved() {
+    #expect(MetricNodeID("node-1") != nil)
+    #expect(MetricNodeID("") == nil)
+    #expect(MetricNodeID("other") == nil)
+    #expect(MetricNodeID("a\nb") == nil)
+    #expect(MetricNodeID(String(repeating: "a", count: MetricNodeID.maximumLength)) != nil)
+    #expect(MetricNodeID(String(repeating: "a", count: MetricNodeID.maximumLength + 1)) == nil)
+  }
+
+  /// The reserved names of docs/operations.md, spelled without the namespace, and the family each maps to.
+  /// `suite_in_use` and `clock_offset_seconds` are reserved there too but have no family until they are counted.
+  private static let reservedNames = [
+    "authz_roster_version", "authz_roster_age_seconds", "roster_epoch", "roster_chain_length",
+    "roster_load_seconds", "roster_adoptions_total", "roster_rejections_total",
+    "roster_checkpoint_rejections_total", "roster_delivered_total", "roster_delivery_bytes",
+    "queue_roster_changed_total",
+    "worker_system_reserve_bytes", "worker_memory_pressure_events_total", "worker_swap_used_bytes",
+    "worker_requests_resent_total",
+    "prekey_age_seconds", "prekey_publications_total", "prekeys_held", "sealed_payload_rejects_total",
+    "seal_recipients", "queue_jobs_without_recipient", "directory_requests_total",
+    "sealing_checks_failed_total",
+    "handshakes_total", "handshake_seconds", "sessions_active", "envelope_rejects_total",
+    "replay_rejects_total", "authz_decisions_total",
+    "enrollment_attempts_total", "enrollment_pending",
+  ]
+
+  @Test(.timeLimit(.minutes(1))) func everyReservedNameOfTheOperationsGuideHasAFamily() throws {
+    let guide = try String(contentsOf: Self.operationsGuide, encoding: .utf8)
+    for name in Self.reservedNames {
+      #expect(guide.contains("`\(name)"), "\(name) is not in docs/operations.md")
+      #expect(MetricCatalogue.family(named: name) != nil, "\(name) has no family")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func theReservedLabelsMatchTheGuide() throws {
+    let expected: [String: [String]] = [
+      "authz_decisions_total": ["verifier", "permission", "result", "reason"],
+      "roster_adoptions_total": ["source"],
+      "roster_rejections_total": ["source", "reason"],
+      "roster_checkpoint_rejections_total": ["source", "reason"],
+      "queue_roster_changed_total": ["object_type"],
+      "worker_memory_pressure_events_total": ["level"],
+      "worker_requests_resent_total": ["object_type", "reason"],
+      "prekey_age_seconds": ["node"],
+      "prekey_publications_total": ["result", "reason"],
+      "sealed_payload_rejects_total": ["verifier", "reason"],
+      "directory_requests_total": ["result"],
+      "sealing_checks_failed_total": ["check"],
+      "handshakes_total": ["result"],
+      "envelope_rejects_total": ["reason"],
+      "enrollment_attempts_total": ["result"],
+      "authz_roster_version": ["verifier"],
+      "authz_roster_age_seconds": ["verifier"],
+    ]
+    for (name, labels) in expected {
+      #expect(MetricCatalogue.family(named: name)?.labels.map(\.name) == labels, "\(name)")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func theMetricsPlanFamiliesAreAllThere() {
+    let planned = [
+      "queue_jobs", "queue_transitions_total", "queue_rejections_total", "queue_oldest_wait_seconds",
+      "nodes", "node_heartbeat_age_seconds", "node_offers_lapsed_total", "node_over_capacity_total",
+      "node_exclusions_total", "node_protocol_violations_total", "node_capacity_memory_bytes",
+      "node_capacity_cpu_millis", "alerts_total", "alert_last_raised_timestamp_seconds",
+      "worker_offers_total", "worker_verification_failures_total", "worker_outbox_results",
+      "worker_outbox_retries_total", "worker_restart_recoveries_total", "worker_attempts_running",
+      "worker_capacity_memory_bytes", "worker_capacity_cpu_millis", "worker_coordinator_unanswered_seconds",
+      "start_time_seconds", "build_info", "metrics_series", "metrics_series_dropped_total",
+    ]
+    for name in planned { #expect(MetricCatalogue.family(named: name) != nil, "\(name)") }
+  }
+
+  private static var operationsGuide: URL {
+    URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("docs/operations.md")
+  }
+}

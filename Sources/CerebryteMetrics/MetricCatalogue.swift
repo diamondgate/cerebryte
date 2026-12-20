@@ -1,0 +1,217 @@
+import CerebryteCore
+
+/// Every metric the engine exports, compiled in (docs/spec/metrics.md). A name outside it cannot be recorded.
+/// Each family's labels say the values they may take; the families' names are the reserved names of
+/// `docs/operations.md`, spelled without the exported namespace.
+public enum MetricCatalogue {
+  // MARK: Process
+
+  public static let startTimeSeconds = MetricFamily(
+    "start_time_seconds", .gauge, unit: .seconds,
+    "Unix time the process started; counters restart from zero then.")
+  public static let buildInfo = MetricFamily(
+    "build_info", .gauge, "Always 1; the engine version is its label.",
+    labels: [LabelSpec(name: "version", domain: .values([CerebryteVersion.current]))])
+  public static let metricsSeries = MetricFamily(
+    "metrics_series", .gauge, "Series held by this process's registry, beyond its own bookkeeping.")
+  public static let metricsSeriesDroppedTotal = MetricFamily(
+    "metrics_series_dropped_total", .counter,
+    "Samples dropped or moved to node other: past a cap, or with a label value outside its set.",
+    labels: [.family])
+
+  // MARK: Queue
+
+  public static let queueJobs = MetricFamily(
+    "queue_jobs", .gauge, "Jobs not yet finished, by state.",
+    labels: [.enumeration("state", OpenJobState.self)])
+  public static let queueTransitionsTotal = MetricFamily(
+    "queue_transitions_total", .counter, "Job state changes, by the state entered and the stable reason.",
+    labels: [.enumeration("to", JobStateLabel.self), .enumeration("reason", TransitionReasonLabel.self)])
+  public static let queueRejectionsTotal = MetricFamily(
+    "queue_rejections_total", .counter, "Requests the queue refused, by operation and reason.",
+    labels: [.enumeration("operation", OperationLabel.self), .enumeration("reason", Reason.self)])
+  public static let queueOldestWaitSeconds = MetricFamily(
+    "queue_oldest_wait_seconds", .gauge, unit: .seconds,
+    "How long the oldest queued job of a band has waited.",
+    labels: [.enumeration("band", BandLabel.self)])
+  public static let queueJobsWithoutRecipient = MetricFamily(
+    "queue_jobs_without_recipient", .gauge, "Queued jobs none of whose recipients could be offered the job.")
+  public static let queueRosterChangedTotal = MetricFamily(
+    "queue_roster_changed_total", .counter,
+    "Requests refused because a roster was adopted while they were checked.",
+    labels: [.enumeration("object_type", ObjectTypeLabel.self)])
+
+  // MARK: Nodes
+
+  public static let nodes = MetricFamily(
+    "nodes", .gauge, "Nodes of the roster, by liveness.",
+    labels: [.enumeration("liveness", LivenessLabel.self)])
+  public static let nodeHeartbeatAgeSeconds = MetricFamily(
+    "node_heartbeat_age_seconds", .gauge, unit: .seconds, "Time since the node's last accepted heartbeat.",
+    labels: [.node])
+  public static let nodeOffersLapsedTotal = MetricFamily(
+    "node_offers_lapsed_total", .counter, "Offers to the node that lapsed unstarted.", labels: [.node])
+  public static let nodeOverCapacityTotal = MetricFamily(
+    "node_over_capacity_total", .counter, "Starts refused because the node's attempts exceeded its capacity.",
+    labels: [.node])
+  public static let nodeExclusionsTotal = MetricFamily(
+    "node_exclusions_total", .counter, "Jobs the node was excluded from after repeated refusals.",
+    labels: [.node])
+  public static let nodeProtocolViolationsTotal = MetricFamily(
+    "node_protocol_violations_total", .counter, "Requests of the node that broke the protocol, by reason.",
+    labels: [.node, .enumeration("reason", Reason.self)])
+  public static let nodeCapacityMemoryBytes = MetricFamily(
+    "node_capacity_memory_bytes", .gauge, unit: .bytes,
+    "Memory the node last reported it can use for attempts.",
+    labels: [.node])
+  public static let nodeCapacityCpuMillis = MetricFamily(
+    "node_capacity_cpu_millis", .gauge, unit: .millis,
+    "CPU, in thousandths of a core, the node last reported.",
+    labels: [.node])
+
+  // MARK: Authorization and roster
+
+  public static let authzDecisionsTotal = MetricFamily(
+    "authz_decisions_total", .counter, "Grant decisions, by verifier, permission, result and denial reason.",
+    labels: [
+      .enumeration("verifier", VerifierLabel.self), .enumeration("permission", PermissionLabel.self),
+      .enumeration("result", DecisionResult.self), .enumeration("reason", Reason.self),
+    ])
+  public static let authzRosterVersion = MetricFamily(
+    "authz_roster_version", .gauge, "Version of the roster the verifier holds.",
+    labels: [.enumeration("verifier", VerifierLabel.self)])
+  public static let authzRosterAgeSeconds = MetricFamily(
+    "authz_roster_age_seconds", .gauge, unit: .seconds, "Age of the verifier's newest roster checkpoint.",
+    labels: [.enumeration("verifier", VerifierLabel.self)])
+  public static let rosterEpoch = MetricFamily("roster_epoch", .gauge, "Epoch of the roster held.")
+  public static let rosterChainLength = MetricFamily(
+    "roster_chain_length", .gauge, "Rosters in the held chain.")
+  public static let rosterLoadSeconds = MetricFamily(
+    "roster_load_seconds", .gauge, unit: .seconds,
+    "How long the last load and verification of the chain took.")
+  public static let rosterAdoptionsTotal = MetricFamily(
+    "roster_adoptions_total", .counter, "Rosters adopted, by where they came from.",
+    labels: [.enumeration("source", RosterSourceLabel.self)])
+  public static let rosterRejectionsTotal = MetricFamily(
+    "roster_rejections_total", .counter, "Rosters refused, by source and reason.",
+    labels: [.enumeration("source", RosterSourceLabel.self), .enumeration("reason", Reason.self)])
+  public static let rosterCheckpointRejectionsTotal = MetricFamily(
+    "roster_checkpoint_rejections_total", .counter, "Roster checkpoints refused, by source and reason.",
+    labels: [.enumeration("source", RosterSourceLabel.self), .enumeration("reason", Reason.self)])
+  public static let rosterDeliveredTotal = MetricFamily(
+    "roster_delivered_total", .counter, "Rosters sent to nodes with heartbeat replies.")
+  public static let rosterDeliveryBytes = MetricFamily(
+    "roster_delivery_bytes", .gauge, unit: .bytes, "Size of the last roster delivery.")
+
+  // MARK: Sealing
+
+  public static let prekeyAgeSeconds = MetricFamily(
+    "prekey_age_seconds", .gauge, unit: .seconds, "Age of the newest valid prekey held for the node.",
+    labels: [.node])
+  public static let prekeyPublicationsTotal = MetricFamily(
+    "prekey_publications_total", .counter, "Prekey publications, by result and refusal reason.",
+    labels: [.enumeration("result", HandlingResult.self), .enumeration("reason", Reason.self)])
+  public static let prekeysHeld = MetricFamily("prekeys_held", .gauge, "Valid prekeys held.")
+  public static let sealedPayloadRejectsTotal = MetricFamily(
+    "sealed_payload_rejects_total", .counter, "Sealed payloads refused, by verifier and reason.",
+    labels: [.enumeration("verifier", VerifierLabel.self), .enumeration("reason", Reason.self)])
+  public static let sealRecipients = MetricFamily(
+    "seal_recipients", .gauge, "Nodes a job's payload could be sealed to, at the last submission.")
+  public static let directoryRequestsTotal = MetricFamily(
+    "directory_requests_total", .counter, "Directory requests, by result.",
+    labels: [.enumeration("result", HandlingResult.self)])
+  public static let sealingChecksFailedTotal = MetricFamily(
+    "sealing_checks_failed_total", .counter, "Sealing checks that failed, by check.",
+    labels: [.enumeration("check", Reason.self)])
+
+  // MARK: Sessions and enrollment
+
+  public static let handshakesTotal = MetricFamily(
+    "handshakes_total", .counter, "Session handshakes, by result.",
+    labels: [.enumeration("result", HandshakeResult.self)])
+  public static let handshakeSeconds = MetricFamily(
+    "handshake_seconds", .summary, unit: .seconds, "Time to open a session, as a count and a sum.")
+  public static let sessionsActive = MetricFamily("sessions_active", .gauge, "Open sessions.")
+  public static let envelopeRejectsTotal = MetricFamily(
+    "envelope_rejects_total", .counter, "Hellos, finishes and frames that failed their checks, by reason.",
+    labels: [.enumeration("reason", Reason.self)])
+  public static let replayRejectsTotal = MetricFamily(
+    "replay_rejects_total", .counter, "Session objects refused as replays.")
+  public static let enrollmentAttemptsTotal = MetricFamily(
+    "enrollment_attempts_total", .counter, "Enrollment requests, by result.",
+    labels: [.enumeration("result", EnrollmentResult.self)])
+  public static let enrollmentPending = MetricFamily(
+    "enrollment_pending", .gauge, "Enrollment requests held with no response whose slot has not expired.")
+
+  // MARK: Alerts
+
+  public static let alertsTotal = MetricFamily(
+    "alerts_total", .counter, "Alerts raised, by token.", labels: [.enumeration("alert", AlertLabel.self)])
+  public static let alertLastRaisedTimestampSeconds = MetricFamily(
+    "alert_last_raised_timestamp_seconds", .gauge, unit: .seconds, "Unix time each alert was last raised.",
+    labels: [.enumeration("alert", AlertLabel.self)])
+
+  // MARK: Worker
+
+  public static let workerSystemReserveBytes = MetricFamily(
+    "worker_system_reserve_bytes", .gauge, unit: .bytes, "Memory the worker keeps for the host.")
+  public static let workerMemoryPressureEventsTotal = MetricFamily(
+    "worker_memory_pressure_events_total", .counter, "Memory-pressure events while attempts ran, by level.",
+    labels: [.enumeration("level", MemoryLevel.self)])
+  public static let workerSwapUsedBytes = MetricFamily(
+    "worker_swap_used_bytes", .gauge, unit: .bytes, "Swap in use when last read while attempts ran.")
+  public static let workerRequestsResentTotal = MetricFamily(
+    "worker_requests_resent_total", .counter,
+    "Requests signed again after a refusal, by object type and reason.",
+    labels: [.enumeration("object_type", ObjectTypeLabel.self), .enumeration("reason", Reason.self)])
+  public static let workerOffersTotal = MetricFamily(
+    "worker_offers_total", .counter, "Offers the worker was given, by result and refusal reason.",
+    labels: [.enumeration("result", OfferResult.self), .enumeration("reason", Reason.self)])
+  public static let workerVerificationFailuresTotal = MetricFamily(
+    "worker_verification_failures_total", .counter,
+    "Objects the worker refused to act on, by type and reason.",
+    labels: [.enumeration("object_type", ObjectTypeLabel.self), .enumeration("reason", Reason.self)])
+  public static let workerOutboxResults = MetricFamily(
+    "worker_outbox_results", .gauge, "Results waiting in the outbox.")
+  public static let workerOutboxRetriesTotal = MetricFamily(
+    "worker_outbox_retries_total", .counter,
+    "Results sent again, by the reason the last send did not settle.",
+    labels: [.enumeration("reason", Reason.self)])
+  public static let workerRestartRecoveriesTotal = MetricFamily(
+    "worker_restart_recoveries_total", .counter, "Work settled at start from the previous run, by kind.",
+    labels: [.enumeration("kind", RecoveryKind.self)])
+  public static let workerAttemptsRunning = MetricFamily(
+    "worker_attempts_running", .gauge, "Attempts running now.")
+  public static let workerCapacityMemoryBytes = MetricFamily(
+    "worker_capacity_memory_bytes", .gauge, unit: .bytes, "Memory the worker reports it can use for attempts."
+  )
+  public static let workerCapacityCpuMillis = MetricFamily(
+    "worker_capacity_cpu_millis", .gauge, unit: .millis, "CPU, in thousandths of a core, the worker reports.")
+  public static let workerCoordinatorUnansweredSeconds = MetricFamily(
+    "worker_coordinator_unanswered_seconds", .gauge, unit: .seconds,
+    "Time since the coordinator last accepted a heartbeat.")
+
+  /// Every family, in the order above.
+  public static let all: [MetricFamily] = [
+    startTimeSeconds, buildInfo, metricsSeries, metricsSeriesDroppedTotal,
+    queueJobs, queueTransitionsTotal, queueRejectionsTotal, queueOldestWaitSeconds, queueJobsWithoutRecipient,
+    queueRosterChangedTotal,
+    nodes, nodeHeartbeatAgeSeconds, nodeOffersLapsedTotal, nodeOverCapacityTotal, nodeExclusionsTotal,
+    nodeProtocolViolationsTotal, nodeCapacityMemoryBytes, nodeCapacityCpuMillis,
+    authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
+    rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,
+    rosterDeliveredTotal, rosterDeliveryBytes,
+    prekeyAgeSeconds, prekeyPublicationsTotal, prekeysHeld, sealedPayloadRejectsTotal, sealRecipients,
+    directoryRequestsTotal, sealingChecksFailedTotal,
+    handshakesTotal, handshakeSeconds, sessionsActive, envelopeRejectsTotal, replayRejectsTotal,
+    enrollmentAttemptsTotal, enrollmentPending,
+    alertsTotal, alertLastRaisedTimestampSeconds,
+    workerSystemReserveBytes, workerMemoryPressureEventsTotal, workerSwapUsedBytes, workerRequestsResentTotal,
+    workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,
+    workerRestartRecoveriesTotal, workerAttemptsRunning, workerCapacityMemoryBytes, workerCapacityCpuMillis,
+    workerCoordinatorUnansweredSeconds,
+  ]
+
+  /// The family with this name (without the namespace), if the catalogue has it.
+  public static func family(named name: String) -> MetricFamily? { all.first { $0.name == name } }
+}
