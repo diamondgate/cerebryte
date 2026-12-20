@@ -39,6 +39,39 @@ final class CapturedLog: LogHandler, @unchecked Sendable {
     all.filter { $0.message == message }
   }
 
+  /// Which of these words were logged, in a message or a metadata value; metadata keys are fixed names, so a word
+  /// that is also a key (`source`) is not a leak.
+  func logged(anyOf words: [String]) -> Set<String> {
+    CapturedLog.found(words, in: all)
+  }
+
+  /// A word is found when a message or a value is that word, or holds it as a whole token: set off by anything
+  /// but a letter, a digit or an underscore, so that `roster_version` holds no `version`.
+  static func found(
+    _ words: [String], in entries: [(level: Logger.Level, message: String, metadata: Logger.Metadata)]
+  ) -> Set<String> {
+    let wanted = Set(words)
+    var found: Set<String> = []
+    func scan(_ text: String) {
+      found.formUnion(wanted.intersection([text]))
+      let tokens = text.split { !($0.isLetter || $0.isNumber || $0 == "_") }
+      found.formUnion(wanted.intersection(tokens.map(String.init)))
+    }
+    func scan(_ value: Logger.Metadata.Value) {
+      switch value {
+      case .string(let string): scan(string)
+      case .stringConvertible(let convertible): scan(convertible.description)
+      case .array(let values): values.forEach { scan($0) }
+      case .dictionary(let values): values.values.forEach { scan($0) }
+      }
+    }
+    for entry in entries {
+      scan(entry.message)
+      entry.metadata.values.forEach { scan($0) }
+    }
+    return found
+  }
+
   subscript(metadataKey key: String) -> Logger.Metadata.Value? {
     get { metadata[key] }
     set { metadata[key] = newValue }
