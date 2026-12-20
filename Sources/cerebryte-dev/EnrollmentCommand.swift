@@ -33,49 +33,73 @@ struct EnrollmentCommand: ParsableCommand {
 
   struct Token: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-      abstract: "Issue a single-use token for a worker node and print its bundle.",
+      abstract: "Issue a single-use token for a node or an operator device and print its bundle.",
       discussion: """
         Writes the token's announcement, enrollment-token-<token id>.cbo, and publishes a new authority prekey \
         first if one is needed. Publish both (PUT /enrollment/authority, then PUT /enrollment/tokens/<token id>), \
         or use --send, before the device uses the bundle. The bundle is the only line on standard output, for \
-        `cerebryte-worker enroll --bundle -`: it is a secret until used, and is never written. A token is valid \
-        for \(EnrollmentToken.lifetime) s.
+        the device's enrollment, such as `cerebryte-worker enroll --bundle -` on a node: it is a secret until \
+        used, and is never written. A token is valid for \(EnrollmentToken.lifetime) s. A node is bound to the \
+        worker role with capacity caps unless told otherwise; an operator device to operator-submit, with none.
         """)
 
     @OptionGroup var fleet: FleetDirectoryOption
 
-    @Option(help: "The node's id in the roster: a new id, never one a roster held.")
+    @Option(help: "The kind of identity: node or operator-device.")
+    var kind = IdentityKind.node
+
+    @Option(help: "The device's id in the roster: a new id, never one a roster held.")
     var id: String
 
-    @Option(help: "Who owns the node.")
+    @Option(help: "Who owns the device.")
     var owner = "operator"
 
-    @Option(help: "The node's device class.")
+    @Option(help: "The device's device class.")
     var deviceClass = "mac"
 
-    @Option(help: "A label of the node; repeat for more.")
+    @Option(help: "A label of the device; repeat for more.")
     var label: [String] = []
 
-    @Option(help: "A role the node is bound to; repeat for more.")
-    var role: [String] = ["worker"]
+    @Option(help: "A role the device is bound to; repeat for more. Default: worker, or operator-submit.")
+    var role: [String] = []
 
-    @Option(help: "The most memory the coordinator assumes the node has, in bytes.")
-    var memoryCapBytes: Int64 = 64 << 30
+    @Option(help: "The most memory the coordinator assumes a node has, in bytes. Default: 64 GiB.")
+    var memoryCapBytes: Int64?
 
-    @Option(help: "The most CPU the coordinator assumes the node has, in thousandths of a core.")
-    var cpuCapMillis: Int64 = 16_000
+    @Option(
+      help: "The most CPU the coordinator assumes a node has, in thousandths of a core. Default: 16000.")
+    var cpuCapMillis: Int64?
 
-    @Option(help: "The id this node replaces: approval revokes it in the same roster version.")
+    @Option(help: "The id this device replaces: approval revokes it in the same roster version.")
     var supersedes: String?
 
     @OptionGroup var sending: SendOptions
 
-    func run() async throws {
-      let grant = EnrollmentGrant(
-        kind: .node, id: id, owner: owner, deviceClass: deviceClass, labels: label,
-        bindings: role.map { RoleBinding(role: $0, scope: nil, expires: nil) },
-        capacityCaps: CapacityCaps(memoryBytes: memoryCapBytes, cpuMillis: cpuCapMillis),
+    func validate() throws {
+      guard Self.kinds.contains(kind) else {
+        throw ValidationError("--kind must be node or operator-device.")
+      }
+      guard kind == .node || (memoryCapBytes == nil && cpuCapMillis == nil) else {
+        throw ValidationError("only a node has capacity caps.")
+      }
+    }
+
+    /// The kinds a token is issued for here: those that enroll.
+    static let kinds: [IdentityKind] = [.node, .operatorDevice]
+
+    /// What the token grants.
+    func grant() -> EnrollmentGrant {
+      let roles = role.isEmpty ? [kind == .node ? "worker" : "operator-submit"] : role
+      return EnrollmentGrant(
+        kind: kind, id: id, owner: owner, deviceClass: deviceClass, labels: label,
+        bindings: roles.map { RoleBinding(role: $0, scope: nil, expires: nil) },
+        capacityCaps: kind == .node
+          ? CapacityCaps(memoryBytes: memoryCapBytes ?? 64 << 30, cpuMillis: cpuCapMillis ?? 16_000) : nil,
         supersedes: supersedes)
+    }
+
+    func run() async throws {
+      let grant = grant()
       let issued = try DevelopmentFleet.issueToken(
         fleetDirectory: fleet.dir, grant: grant, addressHint: sending.coordinator, clock: SystemWallClock())
       let tokenID = issued.bundle.token.id.uuidString.lowercased()

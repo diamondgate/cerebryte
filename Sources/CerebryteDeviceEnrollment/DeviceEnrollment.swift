@@ -52,11 +52,12 @@ package enum EnrollmentStop: Error {
   case local(DeviceEnrollmentError)
 }
 
-/// A node enrolling from a bundle handed over to its service (docs/spec/worker.md, "Enrollment"). It waits for the
-/// bundle, checks the authority against it, creates the node key itself (in the Secure Enclave unless told
-/// otherwise), sends the request, waits for the answer, catches up the roster chain and checks it, and only then pins
-/// its id and writes the trust file. Each step leaves files that say how far it got, so a restart resumes it; a
-/// refusal removes them, and nothing of the enrollment stays.
+/// A node enrolling from a bundle handed over to its service (docs/spec/worker.md, "Enrollment"), or an operator
+/// device enrolling as a client, which holds its identity key in a node key file too. It waits for the bundle, checks
+/// the authority against it, creates the node key itself (in the Secure Enclave unless told otherwise), sends the
+/// request, waits for the answer, catches up the roster chain and checks it, and only then pins its id and writes the
+/// trust file. Each step leaves files that say how far it got, so a restart resumes it; a refusal removes them, and
+/// nothing of the enrollment stays.
 package struct DeviceEnrollment {
   /// How often the device looks for a bundle, a response or a reachable coordinator.
   package static let pollInterval = Duration.seconds(2)
@@ -67,6 +68,8 @@ package struct DeviceEnrollment {
   package static let tokenWindow = EnrollmentToken.lifetime + 2 * SignedObjectVerifier.clockTolerance
 
   let stateDirectory: String
+  /// The kind of identity the request claims: a node, or an operator device enrolling as a client.
+  let kind: IdentityKind
   let pin: any EnrollmentPin
   let transport: any EnrollmentTransport
   let wallClock: any WallClock
@@ -85,12 +88,13 @@ package struct DeviceEnrollment {
   private var catchUp: (response: OpenedEnrollmentResponse, rosters: [Data])?
 
   package init(
-    stateDirectory: String, pin: any EnrollmentPin, transport: any EnrollmentTransport,
-    wallClock: any WallClock,
+    stateDirectory: String, kind: IdentityKind = .node, pin: any EnrollmentPin,
+    transport: any EnrollmentTransport, wallClock: any WallClock,
     alertResponseRefused: @escaping @Sendable (UUID, String) -> Void, logger: Logger,
     adoptionLimit: Int = EnrollmentFiles.adoptionLimit
   ) {
     self.stateDirectory = stateDirectory
+    self.kind = kind
     self.pin = pin
     self.transport = transport
     self.wallClock = wallClock
@@ -195,7 +199,7 @@ package struct DeviceEnrollment {
     let pending: PendingEnrollment
     do {
       pending = try PendingEnrollment(
-        bundle: bundle, authority: authority, kind: .node, id: handoff.nodeID,
+        bundle: bundle, authority: authority, kind: kind, id: handoff.nodeID,
         identityKey: EnrollmentKey(
           signer: key,
           protection: KeyProtection(mldsa: handoff.keyStorage, ecdsa: handoff.keyStorage)),

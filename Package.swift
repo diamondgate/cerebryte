@@ -179,7 +179,8 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteClientTests",
       dependencies: [
-        "CerebryteClient", "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteJobs",
+        "CerebryteClient", "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
+        "CerebryteJobs",
         "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteStorage", "CerebryteTestSupport",
         .product(name: "Logging", package: "swift-log"),
         .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
