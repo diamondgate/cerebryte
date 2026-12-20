@@ -12,7 +12,7 @@ A process keeps one registry of counters, gauges and durations. Every metric is 
 | Gauge | A value that moves both ways. | `gauge` |
 | Duration | A count and a sum of seconds, with no buckets, until a dashboard needs quantiles. | `summary`, with `_sum` and `_count` lines |
 
-A value that is not finite is dropped, and so is a negative duration. A counter saturates at the largest count instead of wrapping.
+A value that is not finite is dropped, and so is a negative duration, or one that would make the sum overflow. A dropped sample is counted like any other (see below). Counters are kept as exact integers but exported as floating point, so a count above 2^53 loses precision in the export. A counter saturates at the largest count instead of wrapping.
 
 ## Names
 
@@ -29,13 +29,17 @@ A label's values are either the cases of a compiled enum (states, reasons, resul
 
 | Limit | Value | When exceeded |
 |---|---|---|
-| Distinct `node` values in one family | 64 | The sample counts under `node="other"`. A node id cannot be `other`. |
+| Distinct `node` values in one family | 64 | The sample counts under `node="other"`. A node id is a roster token (1 to 255 bytes of printable ASCII without spaces), and cannot be `other`. |
 | Series in one process | 5 000 | A sample that would start a new series is dropped. Existing series still count. |
 | A sample that does not fit its family (wrong type, label count or label value) | none | The sample is dropped. |
 
-Every sample dropped or moved to `other` increments `metrics_series_dropped_total{family}`. That counter and the other bookkeeping families sit outside the series cap, so a full registry can still say what it dropped.
+A node's slot is taken when its first series is created and is never given back, so a family keeps its 64 nodes until the process restarts; it is not tied to the roster yet. A gauge counted under `other` holds the last value written by any node past the cap. A sample refused at the series cap takes no slot.
+
+Each sample counts at most once, however many limits it meets: a sample moved to `other` and then refused at the series cap is one drop. Every sample dropped or moved to `other` increments `metrics_series_dropped_total{family}`. That counter and the other bookkeeping families sit outside the series cap, so a full registry can still say what it dropped.
 
 An unlabeled family appears in the export once it has been recorded to.
+
+A sample that does not fit its family is dropped and counted in every build. Reporting it as an error in debug builds, as the metrics plan proposed, is not done, so the drop path can be tested.
 
 ## Formats
 
@@ -46,4 +50,4 @@ One snapshot of the registry, two encoders. Both order the output by name, so th
 
 ## Tests
 
-The catalogue's tests hold every name unique and valid, every counter's name to `_total`, and every reserved name of `operations.md` to a family. The encoders are tested against a parser written from the text grammar. The registry's tests cover the caps, the overflow counting and concurrent recording.
+The catalogue's tests hold every name unique and valid, every counter's name to `_total`, and every reserved name of `operations.md` to a family. The encoders are tested against a parser written from the text grammar. The registry's tests cover the output order, the caps, the overflow counting and concurrent recording.

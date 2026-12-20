@@ -60,13 +60,28 @@ struct CatalogueTests {
     #expect(MetricCatalogue.family(named: "invented") == nil)
   }
 
-  @Test(.timeLimit(.minutes(1))) func nodeIDsRefuseWhatCannotBeANodeOrIsReserved() {
+  @Test(.timeLimit(.minutes(1))) func nodeIDsFollowTheRostersTokenRule() {
     #expect(MetricNodeID("node-1") != nil)
-    #expect(MetricNodeID("") == nil)
-    #expect(MetricNodeID("other") == nil)
-    #expect(MetricNodeID("a\nb") == nil)
+    #expect(MetricNodeID("Worker_1.a:b") != nil)
     #expect(MetricNodeID(String(repeating: "a", count: MetricNodeID.maximumLength)) != nil)
     #expect(MetricNodeID(String(repeating: "a", count: MetricNodeID.maximumLength + 1)) == nil)
+    #expect(MetricNodeID.maximumLength == 255)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func nodeIDsRefuseWhatIsNotPrintableASCIIWithoutSpaces() {
+    let refused = [
+      "", "other", "a b", " a", "a\n", "a\rb", "a\0b", "a\tb", "a\u{7F}",
+      "a\u{2028}b", "a\u{2029}b", "a\u{202E}b", "a\u{200B}b", "a\u{E000}b", "a\u{0378}b",
+      "caf\u{E9}", "cafe\u{301}",
+      String(repeating: "\u{E9}", count: MetricNodeID.maximumLength / 2),
+    ]
+    for text in refused { #expect(MetricNodeID(text) == nil, "\(text.unicodeScalars.map(\.value))") }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aMultibyteIDAtTheByteLimitIsStillRefused() {
+    let id = String(repeating: "a", count: MetricNodeID.maximumLength - 2) + "\u{E9}"
+    #expect(id.utf8.count == MetricNodeID.maximumLength)
+    #expect(MetricNodeID(id) == nil)
   }
 
   /// The reserved names of docs/operations.md, spelled without the namespace, and the family each maps to.

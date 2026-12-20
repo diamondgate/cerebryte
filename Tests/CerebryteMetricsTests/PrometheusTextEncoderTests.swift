@@ -217,6 +217,12 @@ struct PrometheusTextEncoderTests {
     #expect(PrometheusTextEncoder.formatValue(-7) == "-7")
     #expect(PrometheusTextEncoder.formatValue(0.5) == "0.5")
     #expect(PrometheusTextEncoder.formatValue(1_700_000_000.25) == "1700000000.25")
+    #expect(PrometheusTextEncoder.formatValue(-0.0) == "0")
+    #expect(PrometheusTextEncoder.formatValue(999_999_999_999_999) == "999999999999999")
+    #expect(PrometheusTextEncoder.formatValue(-999_999_999_999_999) == "-999999999999999")
+    for boundary in [1e15, -1e15, 1e15.nextDown, 1e15.nextUp] as [Double] {
+      #expect(Double(PrometheusTextEncoder.formatValue(boundary)) == boundary)
+    }
     for value in [1e20, 1e-7, 123_456_789_012_345_680] as [Double] {
       let written = PrometheusTextEncoder.formatValue(value)
       #expect(Double(written) == value, "\(written)")

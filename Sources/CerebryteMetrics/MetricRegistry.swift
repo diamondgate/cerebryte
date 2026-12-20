@@ -52,17 +52,21 @@ public final class MetricRegistry: Sendable {
     record(family, expecting: .counter, labels: labels) { value in
       guard case .counter(let count)? = value else {
         value = .counter(amount)
-        return
+        return true
       }
       let (sum, overflowed) = count.addingReportingOverflow(amount)
       value = .counter(overflowed ? .max : sum)
+      return true
     }
   }
 
   /// Sets a gauge. A value that is not finite is dropped.
   public func set(_ family: MetricFamily, to number: Double, labels: [LabelValue] = []) {
     guard number.isFinite else { return drop(family) }
-    record(family, expecting: .gauge, labels: labels) { $0 = .gauge(number) }
+    record(family, expecting: .gauge, labels: labels) {
+      $0 = .gauge(number)
+      return true
+    }
   }
 
   /// Adds one observation of a duration, in seconds. A value that is negative or not finite is dropped.
@@ -71,19 +75,24 @@ public final class MetricRegistry: Sendable {
     record(family, expecting: .summary, labels: labels) { value in
       guard case .summary(let count, let sum)? = value else {
         value = .summary(count: 1, sum: seconds)
-        return
+        return true
       }
-      value = .summary(count: count &+ 1, sum: sum + seconds)
+      let total = sum + seconds
+      guard total.isFinite else { return false }
+      value = .summary(count: count &+ 1, sum: total)
+      return true
     }
   }
 
-  /// A copy of every series, with the series count refreshed. `collectedAt` is Unix seconds.
+  /// A copy of every series, with the series count refreshed, in a fixed order: families by exported name and
+  /// samples by their label values. `collectedAt` is Unix seconds.
   public func snapshot(collectedAt: Double) -> MetricsSnapshot {
     let (series, capped) = state.withLock { ($0.series, $0.cappedSeries) }
-    var samples: [String: [MetricsSnapshot.Sample]] = [
-      MetricCatalogue.metricsSeries.name: [MetricsSnapshot.Sample(labels: [:], value: Double(capped))]
-    ]
-    for (key, value) in series {
+    let seriesGauge = Key(family: MetricCatalogue.metricsSeries.name, labels: [])
+    var ordered = series.sorted { $0.key.labels.lexicographicallyPrecedes($1.key.labels) }
+    ordered.append((seriesGauge, .gauge(Double(capped))))
+    var samples: [String: [MetricsSnapshot.Sample]] = [:]
+    for (key, value) in ordered {
       guard let family = MetricCatalogue.family(named: key.family) else { continue }
       let labels = Dictionary(uniqueKeysWithValues: zip(family.labels.map(\.name), key.labels))
       switch value {
@@ -94,7 +103,8 @@ public final class MetricRegistry: Sendable {
         samples[key.family, default: []].append(.init(labels: labels, count: count, sum: sum))
       }
     }
-    let families = MetricCatalogue.all.compactMap { family -> MetricsSnapshot.Family? in
+    let families = MetricCatalogue.all.sorted { $0.exportedName < $1.exportedName }.compactMap {
+      family -> MetricsSnapshot.Family? in
       guard let found = samples[family.name] else { return nil }
       return MetricsSnapshot.Family(
         name: family.exportedName, type: family.kind, help: family.help,
@@ -107,45 +117,57 @@ public final class MetricRegistry: Sendable {
       families: families)
   }
 
+  /// The node values a family holds a slot for. Read by tests, which cannot see a slot that has no series.
+  func heldNodes(in family: MetricFamily) -> Set<String> {
+    state.withLock { $0.nodesByFamily[family.name] ?? [] }
+  }
+
   private func drop(_ family: MetricFamily) {
     state.withLock { Self.countDropped(family, in: &$0) }
   }
 
+  /// `update` changes the series' value and returns false to refuse the sample, which then counts as dropped.
   private func record(
-    _ family: MetricFamily, expecting kind: MetricKind, labels: [LabelValue], update: (inout Value?) -> Void
+    _ family: MetricFamily, expecting kind: MetricKind, labels: [LabelValue], update: (inout Value?) -> Bool
   ) {
     state.withLock { state in
-      guard family.kind == kind, !Self.isRegistryOwned(family),
+      guard family.kind == kind, !Self.registryOwned.contains(family.name),
         let accepted = Self.checked(labels, against: family)
       else { return Self.countDropped(family, in: &state) }
       var values = accepted
+      var newNode: String?
+      var movedToOther = false
       if let index = family.labels.firstIndex(where: \.isNode) {
         let known = state.nodesByFamily[family.name, default: []]
         if !known.contains(values[index]) {
           if known.count < Self.maximumNodesPerFamily {
-            state.nodesByFamily[family.name, default: []].insert(values[index])
+            newNode = values[index]
           } else {
             values[index] = MetricNodeID.overflow.text
-            Self.countDropped(family, in: &state)
+            movedToOther = true
           }
         }
       }
       let key = Key(family: family.name, labels: values)
-      if state.series[key] == nil {
+      var value = state.series[key]
+      let isNewSeries = value == nil
+      guard update(&value) else { return Self.countDropped(family, in: &state) }
+      if isNewSeries {
         guard state.cappedSeries < Self.maximumSeries else { return Self.countDropped(family, in: &state) }
         state.cappedSeries += 1
       }
-      update(&state.series[key])
+      // A node takes its slot only once its series exists, so a refused sample holds none.
+      if let newNode { state.nodesByFamily[family.name, default: []].insert(newNode) }
+      state.series[key] = value
+      if movedToOther { Self.countDropped(family, in: &state) }
     }
   }
 
   /// The families the registry writes itself, which no caller may record.
-  private static func isRegistryOwned(_ family: MetricFamily) -> Bool {
-    [
-      MetricCatalogue.startTimeSeconds, MetricCatalogue.buildInfo, MetricCatalogue.metricsSeries,
-      MetricCatalogue.metricsSeriesDroppedTotal,
-    ].contains(family)
-  }
+  private static let registryOwned: Set<String> = [
+    MetricCatalogue.startTimeSeconds.name, MetricCatalogue.buildInfo.name, MetricCatalogue.metricsSeries.name,
+    MetricCatalogue.metricsSeriesDroppedTotal.name,
+  ]
 
   /// The label values as text if they fit the family's labels, in order.
   private static func checked(_ labels: [LabelValue], against family: MetricFamily) -> [String]? {

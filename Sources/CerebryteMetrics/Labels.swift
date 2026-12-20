@@ -1,17 +1,19 @@
 /// A node id used as a label value. Only a node of the roster is named this way; `other` is reserved for the
 /// samples that fall past a family's cap on distinct nodes.
 public struct MetricNodeID: Hashable, Sendable {
-  public static let maximumLength = 128
+  /// The roster's token length limit.
+  public static let maximumLength = 255
 
   /// The value samples are counted under once a family holds its maximum of distinct nodes.
   static let overflow = MetricNodeID(unchecked: "other")
 
   public let text: String
 
-  /// Nil for an empty id, one over ``maximumLength`` bytes, one with a control character, and `other`.
+  /// Nil unless `text` is a roster token (1 to 255 bytes of printable ASCII without spaces; the rule of
+  /// `Token` in `CerebryteProtocol`, which this target does not depend on), and not `other`.
   public init?(_ text: String) {
-    guard !text.isEmpty, text.utf8.count <= Self.maximumLength, text != "other",
-      !text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+    guard (1...Self.maximumLength).contains(text.utf8.count), text != "other",
+      text.utf8.allSatisfy({ (0x21...0x7E).contains($0) })
     else { return nil }
     self.text = text
   }

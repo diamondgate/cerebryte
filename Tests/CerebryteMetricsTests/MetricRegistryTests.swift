@@ -1,6 +1,7 @@
-import CerebryteMetrics
 import Foundation
 import Testing
+
+@testable import CerebryteMetrics
 
 private func node(_ text: String) -> LabelValue {
   guard let id = MetricNodeID(text) else { preconditionFailure("not a node id: \(text)") }
@@ -188,6 +189,89 @@ struct MetricRegistryTests {
     #expect(snapshot.seriesCount == MetricRegistry.maximumSeries)
   }
 
+  @Test(.timeLimit(.minutes(1))) func theSameRecordsInAnyOrderGiveTheSameBytes() throws {
+    var records: [(MetricRegistry) -> Void] = []
+    for index in 0..<12 {
+      records.append {
+        $0.increment(MetricCatalogue.nodeOffersLapsedTotal, labels: [node("worker-\(index)")])
+      }
+    }
+    for band in BandLabel.allCases {
+      records.append { $0.set(MetricCatalogue.queueOldestWaitSeconds, to: 2, labels: [LabelValue(band)]) }
+    }
+    records.append { $0.observe(MetricCatalogue.handshakeSeconds, seconds: 0.5) }
+    var generator = SeededGenerator(seed: 7)
+    var encodings: Set<Data> = []
+    var texts: Set<String> = []
+    for _ in 0..<12 {
+      let registry = registry()
+      for record in records.shuffled(using: &generator) { record(registry) }
+      let snapshot = registry.snapshot(collectedAt: 1)
+      encodings.insert(try JSONMetricsEncoder.encode(snapshot))
+      texts.insert(PrometheusTextEncoder.encode(snapshot))
+    }
+    #expect(encodings.count == 1)
+    #expect(texts.count == 1)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aNodeTheSeriesCapRefusesTakesNoSlot() {
+    let registry = registry()
+    fillTheSeriesCap(registry)
+    for index in 0..<(MetricRegistry.maximumNodesPerFamily + 6) {
+      registry.increment(MetricCatalogue.nodeOffersLapsedTotal, labels: [node("worker-\(index)")])
+    }
+    let snapshot = registry.snapshot(collectedAt: 1)
+    #expect(registry.heldNodes(in: MetricCatalogue.nodeOffersLapsedTotal).isEmpty)
+    #expect(snapshot.samples(of: MetricCatalogue.nodeOffersLapsedTotal).isEmpty)
+    #expect(
+      snapshot.dropped(MetricCatalogue.nodeOffersLapsedTotal)
+        == Double(MetricRegistry.maximumNodesPerFamily + 6))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aSampleMovedToOtherAndRefusedAtTheSeriesCapCountsOnce() {
+    let registry = registry()
+    for index in 0..<MetricRegistry.maximumNodesPerFamily {
+      registry.increment(
+        MetricCatalogue.nodeProtocolViolationsTotal,
+        labels: [node("worker-\(index)"), LabelValue(Reason.none)])
+    }
+    fillTheSeriesCap(registry)
+    let before = registry.snapshot(collectedAt: 1).dropped(MetricCatalogue.nodeProtocolViolationsTotal)
+    registry.increment(
+      MetricCatalogue.nodeProtocolViolationsTotal, labels: [node("late"), LabelValue(Reason.expired)])
+    let snapshot = registry.snapshot(collectedAt: 2)
+    #expect(snapshot.dropped(MetricCatalogue.nodeProtocolViolationsTotal) == before + 1)
+    #expect(
+      snapshot.value(of: MetricCatalogue.nodeProtocolViolationsTotal, ["node": "other", "reason": "expired"])
+        == nil)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aSampleMovedToOtherAndAcceptedCountsOnce() {
+    let registry = registry()
+    for index in 0..<(MetricRegistry.maximumNodesPerFamily + 1) {
+      registry.increment(MetricCatalogue.nodeOffersLapsedTotal, labels: [node("worker-\(index)")])
+    }
+    #expect(registry.snapshot(collectedAt: 1).dropped(MetricCatalogue.nodeOffersLapsedTotal) == 1)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aDurationWhoseSumOverflowsIsDroppedAndTheEncodingStillWorks() throws {
+    let registry = registry()
+    registry.observe(MetricCatalogue.handshakeSeconds, seconds: .greatestFiniteMagnitude)
+    registry.observe(MetricCatalogue.handshakeSeconds, seconds: .greatestFiniteMagnitude)
+    let snapshot = registry.snapshot(collectedAt: 1)
+    let sample = snapshot.samples(of: MetricCatalogue.handshakeSeconds).first
+    #expect(sample?.count == 1)
+    #expect(sample?.sum == .greatestFiniteMagnitude)
+    #expect(snapshot.dropped(MetricCatalogue.handshakeSeconds) == 1)
+    _ = try JSONMetricsEncoder.encode(snapshot)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aFirstObservationThatOverflowsStartsNoSeries() {
+    let registry = registry()
+    registry.observe(MetricCatalogue.handshakeSeconds, seconds: .infinity)
+    #expect(registry.snapshot(collectedAt: 1).seriesCount == 0)
+  }
+
   @Test(.timeLimit(.minutes(1))) func manyTasksIncrementingGiveTheirSum() async {
     let registry = registry()
     let tasks = 64
@@ -253,5 +337,38 @@ struct MetricRegistryTests {
     }
     #expect(
       registry.snapshot(collectedAt: 1).samples(of: MetricCatalogue.handshakeSeconds).first?.count == 4_000)
+  }
+}
+
+/// Records enough series in other families that the process is at its series cap.
+private func fillTheSeriesCap(_ registry: MetricRegistry) {
+  for operation in OperationLabel.allCases {
+    for reason in Reason.allCases {
+      registry.increment(
+        MetricCatalogue.queueRejectionsTotal, labels: [LabelValue(operation), LabelValue(reason)])
+    }
+  }
+  for verifier in VerifierLabel.allCases {
+    for permission in PermissionLabel.allCases {
+      for result in DecisionResult.allCases {
+        for reason in Reason.allCases {
+          registry.increment(
+            MetricCatalogue.authzDecisionsTotal,
+            labels: [LabelValue(verifier), LabelValue(permission), LabelValue(result), LabelValue(reason)])
+        }
+      }
+    }
+  }
+}
+
+/// A repeatable shuffle.
+private struct SeededGenerator: RandomNumberGenerator {
+  var state: UInt64
+
+  init(seed: UInt64) { state = seed }
+
+  mutating func next() -> UInt64 {
+    state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+    return state
   }
 }
