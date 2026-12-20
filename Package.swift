@@ -168,7 +168,7 @@ var targets: [Target] = [
     .target(
       name: "CerebryteClient",
       dependencies: [
-        "CerebryteDeviceEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteSession",
+        "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteSession",
         "CerebryteStorage",
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),

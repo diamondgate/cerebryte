@@ -38,6 +38,8 @@ public enum EnrollmentAnswer: Equatable, Sendable {
 /// carries.
 public struct CoordinatorProblem: Equatable, Sendable {
   public let status: Int
+  /// The coordinator's reason once it is one a reason can be (``ProblemReason``), and
+  /// ``ProblemReason/unrecognized`` otherwise, so it is safe to log, print and use as a metric label.
   public let reason: String
   /// Seconds, on a 503.
   public let retryAfterSeconds: Int64?
@@ -46,7 +48,7 @@ public struct CoordinatorProblem: Equatable, Sendable {
   public init(status: Int, reason: String, retryAfterSeconds: Int64? = nil, rosters: DeliveredRosters? = nil)
   {
     self.status = status
-    self.reason = reason
+    self.reason = ProblemReason.checked(reason)
     self.retryAfterSeconds = retryAfterSeconds
     self.rosters = rosters
   }
@@ -57,6 +59,34 @@ public struct CoordinatorProblem: Equatable, Sendable {
   /// Worth sending again: the coordinator is unavailable or failed, or the roster changed under the request. Any
   /// other answer is definitive.
   public var isRetryable: Bool { status >= 500 || isRosterChanged }
+}
+
+/// What a reason the coordinator sends may be before anything logs, prints or compares it: every reason the API
+/// defines is lowercase snake case, so anything else, such as text with control characters or line breaks that could
+/// forge a log line or drive a terminal, is not a reason.
+public enum ProblemReason {
+  /// Stands in for a reason that is not one.
+  public static let unrecognized = "unrecognized_reason"
+  /// Longer than any reason the API defines.
+  public static let maximumLength = 64
+
+  /// `reason` when it is 1 to ``maximumLength`` characters of lowercase ASCII letters, digits and underscores,
+  /// starting with a letter; ``unrecognized`` otherwise.
+  public static func checked(_ reason: String) -> String {
+    let bytes = Array(reason.utf8)
+    guard (1...maximumLength).contains(bytes.count), let first = bytes.first, isLetter(first),
+      bytes.allSatisfy({ isLetter($0) || isDigit($0) || $0 == UInt8(ascii: "_") })
+    else { return unrecognized }
+    return reason
+  }
+
+  private static func isLetter(_ byte: UInt8) -> Bool {
+    (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+  }
+
+  private static func isDigit(_ byte: UInt8) -> Bool {
+    (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+  }
 }
 
 /// Rosters as a heartbeat reply, or a heartbeat refused after its signatures verified, carries them.
