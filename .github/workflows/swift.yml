@@ -45,7 +45,7 @@ jobs:
     if: needs.changes.outputs.swift == 'true'
     runs-on: macos-26
     # Runs take 2-3 minutes warm; a cold build of the server dependencies takes longer.
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
@@ -60,8 +60,23 @@ jobs:
         run: for i in 1 2 3; do swift package resolve && exit 0; sleep $((i * 15)); done; exit 1
       - name: Build
         run: swift build
-      - name: Test
-        run: swift test
+      # DIAGNOSTIC ONLY (branch diag/open-lock-timing, never merged): CPU theory for cerebryte#59.
+      - name: Runner hardware
+        run: sysctl -n hw.ncpu hw.physicalcpu hw.memsize
+      - name: Test (C code at -O0, as now)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          /usr/bin/time -l swift test 2>&1 | tee test-o0.log
+          grep -E "passed after|failed after" test-o0.log | grep -v "Test run" | sed -E 's/^. Test (.*) (passed|failed) after ([0-9.]+) seconds.*/\3 \1/' | sort -rn | head -20
+      - name: Build (C code at -O2)
+        run: /usr/bin/time -l swift build --build-tests -Xcc -O2
+      - name: Test (C code at -O2)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          /usr/bin/time -l swift test -Xcc -O2 2>&1 | tee test-o2.log
+          grep -E "passed after|failed after" test-o2.log | grep -v "Test run" | sed -E 's/^. Test (.*) (passed|failed) after ([0-9.]+) seconds.*/\3 \1/' | sort -rn | head -20
 
   linux:
     name: linux (portable core)
