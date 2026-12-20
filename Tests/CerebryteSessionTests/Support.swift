@@ -1,0 +1,105 @@
+import CerebryteProtocol
+import CerebryteTestSupport
+import Crypto
+import Foundation
+
+@testable import CerebryteSession
+
+/// The test fleet at roster version 2, which adds a `router` role granting `node.route` and binds it to
+/// ``responder``, a node, and to ``routingAgent``, which is no node. ``initiator`` is the operator's laptop.
+struct SessionFleet {
+  static let initiator = Fleet.laptop
+  static let responder = Fleet.otherMac
+  /// A node without `node.route`.
+  static let worker = Fleet.mac
+  /// Holds `node.route` but is an agent.
+  static let routingAgent = Fleet.agent
+
+  let fleet: Fleet
+  let roster: VerifiedRoster
+  var clock: ManualClock { fleet.clock }
+
+  private static let routingRoster = Result {
+    let fleet = try Fleet()
+    return try fleet.successor(of: fleet.roster) { document in
+      document.roles.append(
+        RosterRole(
+          name: "router", builtin: false,
+          grants: [Grant(permission: "node.route", scope: GrantScope(), condition: .none)]))
+      for index in document.identities.indices
+      where [responder, routingAgent].contains(document.identities[index].id) {
+        document.identities[index].bindings.append(RoleBinding(role: "router", scope: nil, expires: nil))
+      }
+    }
+  }
+
+  init() throws {
+    fleet = try Fleet()
+    roster = try Self.routingRoster.get()
+  }
+
+  func identity(_ id: String) -> SessionIdentity { SessionIdentity(id: id, key: fleet.key(id)) }
+
+  func initiator(
+    as id: String = SessionFleet.initiator, to responder: String = SessionFleet.responder
+  ) throws -> SessionInitiator {
+    try SessionInitiator(
+      identity: identity(id), responder: responder, roster: roster, highestEpochSeen: 1, clock: clock)
+  }
+
+  func responder(
+    as id: String = SessionFleet.responder, replayStore: any ReplayStore = InMemoryReplayStore()
+  ) -> SessionResponder {
+    SessionResponder(
+      identity: identity(id), roster: roster, highestEpochSeen: 1, clock: clock, replayStore: replayStore)
+  }
+
+  /// A whole handshake between ``initiator`` and ``responder``.
+  func open() throws -> (initiator: InitiatorSession, responder: ResponderSession) {
+    let handshake = try initiator()
+    let pending = try responder().accept(handshake.hello)
+    let (session, finish) = try handshake.accept(pending.accept)
+    return (session, try pending.finish(finish))
+  }
+
+  /// Signs a handshake message with chosen fields, as an attacker or a broken peer might.
+  func sign(
+    _ type: ObjectType, _ body: some Encodable, by signer: String, audience: String,
+    issuedAt: Int64? = nil, lifetime: Int64 = SessionHandshake.lifetime,
+    signingKey: SoftwareCompositeSigningKey? = nil, suite: SignatureSuite = .compositeMLDSA65ECDSAP256
+  ) throws -> Data {
+    let issued = issuedAt ?? clock.unixSeconds
+    let header = SignedObjectHeader(
+      protocolVersion: .current, suite: suite, objectType: type, fleetID: Fleet.fleetID,
+      uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued, expiresAt: issued + lifetime,
+      epoch: 1, rosterVersion: roster.rosterVersion, signer: .rosterKey(signer), audience: audience)
+    return try SignedObject.sign(
+      header: header, body: JSONEncoder().encode(body),
+      signers: [.identity(.rosterKey(signer), signingKey ?? fleet.key(signer))]
+    ).encoded
+  }
+
+  /// A `finish` frame for `accept` that carries `finish`, sealed as the initiator would seal one.
+  func finishFrame(answering accept: Data, to hello: SessionInitiator, carrying finish: Data) throws -> Data {
+    let acceptObject = try SignedObject(parsing: accept)
+    let body = try JSONDecoder().decode(SessionAcceptBody.self, from: acceptObject.body)
+    var sender = try HPKE.Sender(
+      recipientKey: XWingMLKEM768X25519.PublicKey(rawRepresentation: body.publicKey),
+      ciphersuite: SealedBox.ciphersuite,
+      info: Transcript.i2rInfo(helloHash: hello.helloObject.contentHash, acceptHash: acceptObject.contentHash)
+    )
+    return try Frame.seal(
+      finish, header: FrameHeader(type: .finish, sessionID: hello.sessionID, counter: 0),
+      encapsulation: sender.encapsulatedKey, with: &sender)
+  }
+
+  /// The transcript hash a genuine finish carries.
+  func transcriptHash(of hello: SessionInitiator, _ accept: Data) throws -> Data {
+    Transcript.finishHash(
+      helloHash: hello.helloObject.contentHash, acceptHash: try SignedObject(parsing: accept).contentHash)
+  }
+}
+
+extension Data {
+  var hex: String { map { String(format: "%02x", $0) }.joined() }
+}
