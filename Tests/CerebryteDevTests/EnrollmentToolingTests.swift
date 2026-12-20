@@ -270,7 +270,7 @@ private struct Authority {
     #expect(throws: DevelopmentFleetError.approvalUnfinished(id)) { try fleet.issue("mac-2") }
     #expect(throws: DevelopmentFleetError.approvalUnfinished(id)) {
       try DevelopmentFleet.setStatus(
-        fleetDirectory: fleet.fleetDirectory, id: DevelopmentFleet.submitterID, status: .suspended,
+        fleetDirectory: fleet.fleetDirectory, id: "vault-1", status: .suspended,
         at: Fleet.start)
     }
     #expect(throws: DevelopmentFleetError.approvalUnfinished(id)) {

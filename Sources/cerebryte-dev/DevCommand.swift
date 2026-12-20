@@ -1,6 +1,5 @@
 import ArgumentParser
 import CerebryteCore
-import CerebryteJobs
 import CerebryteProtocol
 import Foundation
 
@@ -10,8 +9,7 @@ struct DevCommand: AsyncParsableCommand {
     commandName: "cerebryte-dev",
     abstract:
       "Insecure development tooling: sign rosters and checkpoints with the development key, set identities' "
-      + "status, read the prekey directory, sign sealed diagnostic jobs and their cancels as a development submitter, "
-      + "and issue enrollment tokens and approve enrollments as the development authority.",
+      + "status, and issue enrollment tokens and approve enrollments as the development authority.",
     discussion: """
       Everything this signs is accepted only by a node whose fleet-trust.json is in development mode. It \
       writes files; publish them with curl, or with --send where offered, to a loopback coordinator only. Never \
@@ -19,8 +17,7 @@ struct DevCommand: AsyncParsableCommand {
       """,
     version: CerebryteVersion.current,
     subcommands: [
-      FleetCommand.self, RosterCommand.self, CheckpointCommand.self, DirectoryCommand.self, JobCommand.self,
-      EnrollmentCommand.self,
+      FleetCommand.self, RosterCommand.self, CheckpointCommand.self, EnrollmentCommand.self,
     ]
   )
 }
@@ -112,9 +109,9 @@ struct FleetCommand: ParsableCommand {
       abstract:
         "Create the development key, roster version 1, its checkpoint and the coordinator's trust file.",
       discussion: """
-        Roster 1 holds the built-in worker, coordinator and operator-submit roles and the development submitter \
-        \(DevelopmentFleet.submitterID), which may submit and cancel only cerebryte.diagnostic jobs; its key is \
-        created in the fleet directory. Worker nodes and the coordinator join by enrollment (`enrollment token`).
+        Roster 1 holds the built-in worker, coordinator and operator-submit roles. The coordinator, worker nodes \
+        and operator devices join by enrollment (`enrollment token`); an operator device submits jobs with \
+        `cerebryte`.
         """)
 
     @OptionGroup var fleet: FleetDirectoryOption
@@ -138,7 +135,6 @@ struct FleetCommand: ParsableCommand {
         Roster document: \(made.document)
         Signed roster:   \(made.roster)
         Checkpoint:      \(made.checkpoint) (valid \(DevelopmentFleet.checkpointLifetime) s)
-        Submitter key:   \(made.submitterKey) (\(DevelopmentFleet.submitterID), development only)
         Trust file:      \(made.trust)
         """)
     }
@@ -199,143 +195,6 @@ struct CheckpointCommand: ParsableCommand {
     }
   }
 }
-
-struct DirectoryCommand: ParsableCommand {
-  static let configuration = CommandConfiguration(
-    commandName: "directory", abstract: "Read the prekey directory as the development submitter.",
-    subcommands: [Request.self])
-
-  struct Request: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
-      abstract: "Sign a directory request under the newest signed roster.",
-      discussion: """
-        Send it with POST /directory, or with --send, and save the answer for `job sign --directory`. A request \
-        is valid for \(DevelopmentFleet.directoryRequestLifetime) s and is accepted once.
-        """)
-
-    @OptionGroup var fleet: FleetDirectoryOption
-
-    @Option(help: "Where to write the signed request. Never replaced.")
-    var output: String
-
-    @Option(help: "Where to write the coordinator's answer, with --send. Never replaced.")
-    var reply: String?
-
-    @OptionGroup var sending: SendOptions
-
-    func validate() throws {
-      guard sending.send == (reply != nil) else {
-        throw ValidationError("--reply is where --send writes the answer: give both or neither.")
-      }
-    }
-
-    func run() async throws {
-      let request = try DevelopmentFleet.signDirectoryRequest(
-        fleetDirectory: fleet.dir, at: wholeSeconds(SystemWallClock().now()))
-      try DevelopmentFleet.writeNew(request, to: output)
-      print("Directory request: \(output) (valid \(DevelopmentFleet.directoryRequestLifetime) s)")
-      guard let coordinator = try sending.target(), let reply else { return }
-      let answer = try await coordinator.send(request, to: "/directory")
-      print("Sent to \(coordinator.url.absoluteString)/directory: \(answer.status)")
-      guard answer.status == 200 else {
-        print(String(decoding: answer.body, as: UTF8.self))
-        throw ExitCode.failure
-      }
-      try DevelopmentFleet.writeNew(answer.body, to: reply)
-      print("Directory:         \(reply)")
-    }
-  }
-}
-
-struct JobCommand: ParsableCommand {
-  static let configuration = CommandConfiguration(
-    commandName: "job",
-    abstract: "Sign sealed diagnostic jobs and their cancels as the development submitter.",
-    subcommands: [Sign.self, Cancel.self])
-
-  struct Sign: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
-      abstract: "Sign a cerebryte.diagnostic job spec, its payload sealed, under the newest signed roster.",
-      discussion: """
-        The payload is sealed to every node whose grant covers the job and whose prekey in the directory answer \
-        passes its checks against the fleet's signed rosters; nodes left out are listed. With no such node \
-        nothing is signed: a job is never sent in cleartext. Submit it with POST /jobs, or with --send; the \
-        job id printed is the one to cancel.
-        """)
-
-    @OptionGroup var fleet: FleetDirectoryOption
-
-    @Option(help: "The coordinator's answer to a directory request, as `directory request --send` saved it.")
-    var directory: String
-
-    @Option(help: "How long the task waits before it reports, 0 to 86400.")
-    var runSeconds: Int64 = 5
-
-    @Option(help: "The exit code the task reports, 0 to 255.")
-    var exitCode: Int64 = 0
-
-    @Option(help: "The job's maximum runtime; past it the worker stops it as failed.")
-    var maxRuntimeSeconds: Int64 = 60
-
-    @Option(help: "The memory the job asks for, in bytes.")
-    var memoryBytes: Int64 = 1 << 30
-
-    @Option(help: "idempotent, side_effects or checkpointed.")
-    var retrySafety = RetrySafety.idempotent
-
-    @Option(help: "Where to write the signed job spec. Never replaced.")
-    var output: String
-
-    @OptionGroup var sending: SendOptions
-
-    func run() async throws {
-      let job = try DevelopmentFleet.signJob(
-        fleetDirectory: fleet.dir,
-        job: DevelopmentFleet.DiagnosticJob(
-          runSeconds: runSeconds, exitCode: exitCode, maxRuntimeSeconds: maxRuntimeSeconds,
-          memoryBytes: memoryBytes, retrySafety: retrySafety),
-        directory: try DevelopmentFleet.readAnswer(at: directory),
-        at: wholeSeconds(SystemWallClock().now()))
-      try DevelopmentFleet.writeNew(job.signed, to: output)
-      var lines = [
-        "Job spec:   \(output) (valid \(DevelopmentFleet.jobLifetime) s)",
-        "Job id:     \(job.jobID)",
-        "Sealed to:  \(job.recipients.joined(separator: ", "))",
-      ]
-      lines += job.leftOut.map { "Left out:   \($0.node) (\($0.reason.rawValue))" }
-      lines += job.refused.map { "Refused:    a prekey of \($0.node ?? "an unknown signer") (\($0.reason))" }
-      print(lines.joined(separator: "\n"))
-      guard let coordinator = try sending.target() else { return }
-      let answer = try await coordinator.send(job.signed, to: "/jobs")
-      print("Sent to \(coordinator.url.absoluteString)/jobs: \(answer.status)")
-      print(String(decoding: answer.body, as: UTF8.self))
-      guard (200..<300).contains(answer.status) else { throw ExitCode.failure }
-    }
-  }
-
-  struct Cancel: ParsableCommand {
-    static let configuration = CommandConfiguration(
-      abstract: "Sign a cancel of a job under the newest signed roster.",
-      discussion: "Send it with POST /jobs/<job id>/cancel.")
-
-    @OptionGroup var fleet: FleetDirectoryOption
-
-    @Option(help: "The job id `job sign` printed.")
-    var jobID: String
-
-    @Option(help: "Where to write the signed cancel. Never replaced.")
-    var output: String
-
-    func run() throws {
-      let cancel = try DevelopmentFleet.signCancel(
-        fleetDirectory: fleet.dir, jobID: jobID, at: wholeSeconds(SystemWallClock().now()))
-      try DevelopmentFleet.writeNew(cancel, to: output)
-      print("Job cancel: \(output) (valid \(DevelopmentFleet.cancelLifetime) s)")
-    }
-  }
-}
-
-extension RetrySafety: ExpressibleByArgument {}
 
 extension IdentityStatus: ExpressibleByArgument {}
 

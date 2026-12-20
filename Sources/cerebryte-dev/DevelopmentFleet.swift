@@ -15,13 +15,12 @@ enum DevelopmentFleet {
     let document: String
     let roster: String
     let checkpoint: String
-    let submitterKey: String
     let trust: String
   }
 
-  /// Creates the development key in `fleetDirectory` (mode 0600), the development submitter's key beside it, a
-  /// version 1 roster document with the built-in roles, throwaway vault-node and console public keys and the
-  /// submitter, the roster signed, its checkpoint, and `fleet-trust.json` in the coordinator's state directory.
+  /// Creates the development key in `fleetDirectory` (mode 0600), a version 1 roster document with the built-in roles
+  /// and throwaway vault-node and console public keys, the roster signed, its checkpoint, and `fleet-trust.json` in
+  /// the coordinator's state directory.
   /// Refuses, before writing anything, if any of them exists or the state directory, or the fleet directory if it
   /// exists, is not owner-only; takes back what it wrote if a later step fails.
   static func initialize(
@@ -32,11 +31,10 @@ enum DevelopmentFleet {
     let paths = Initialized(
       fleetID: fleetID, document: "\(fleetDirectory)/roster-1.json", roster: "\(fleetDirectory)/roster-1.cbo",
       checkpoint: "\(fleetDirectory)/checkpoint-1.cbo",
-      submitterKey: "\(fleetDirectory)/\(submitterKeyFileName)",
       trust: FleetTrustFile.path(in: coordinatorStateDirectory))
     try OwnerOnlyPath.checkDirectory(coordinatorStateDirectory)
     if try exists(fleetDirectory) { try OwnerOnlyPath.checkDirectory(fleetDirectory) }
-    for path in [paths.trust, keyPath, paths.submitterKey, paths.document, paths.roster, paths.checkpoint]
+    for path in [paths.trust, keyPath, paths.document, paths.roster, paths.checkpoint]
     where try exists(path) {
       throw DevelopmentFleetError.exists(path)
     }
@@ -47,9 +45,7 @@ enum DevelopmentFleet {
     do {
       let key = try DevelopmentSigningKeyFile.loadOrCreate(at: keyPath)
       written.append(keyPath)
-      let submitter = try submitterKeyFile.create(at: paths.submitterKey)
-      written.append(paths.submitterKey)
-      let body = try encoded(try genesis(fleetID: fleetID, submitter: submitter.publicKey))
+      let body = try encoded(try genesis(fleetID: fleetID))
       let roster = try signRoster(body, previous: nil, key: key, at: now)
       let checkpoint = try signCheckpoint(of: roster, key: key, at: now)
       for (contents, path) in [
@@ -141,9 +137,9 @@ enum DevelopmentFleet {
   }
 
   /// Version 1: the built-in roles; a vault node and a console, each with throwaway public keys whose private halves
-  /// are discarded, since under development trust the development key signs everything that follows; and the
-  /// development submitter.
-  private static func genesis(fleetID: UUID, submitter: CompositePublicKey) throws -> RosterDocument {
+  /// are discarded, since under development trust the development key signs everything that follows. Every other
+  /// identity, the operator's devices among them, joins by enrollment.
+  private static func genesis(fleetID: UUID) throws -> RosterDocument {
     let software = KeyProtection(mldsa: .software, ecdsa: .software)
     func throwaway() throws -> RosterPublicKey {
       RosterPublicKey(
@@ -162,7 +158,6 @@ enum DevelopmentFleet {
           id: "console-1", kind: .console, owner: "operator", identityKey: try throwaway(),
           presenceKey: try throwaway(), deviceClass: "mac", labels: [], bindings: [], status: .active,
           expires: nil, capacityCaps: nil),
-        developmentSubmitter(submitter),
       ],
       vaultNodes: ["vault-1"], releaseKeys: [], recoveryKey: nil)
   }
@@ -179,15 +174,8 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case exists(String)
   case unreadable(String, errno: Int32)
   case noKey(String)
-  case noSubmitterKey(String)
-  case submitterNotListed(rosterVersion: UInt64)
-  case submitterKeyNotListed(rosterVersion: UInt64)
   case noRoster(String)
   case misnamedRoster(String)
-  case invalidJob(String)
-  case invalidJobID(String)
-  case malformedDirectoryReply
-  case notSealed(SealingError)
   case coordinatorNotLoopback(String)
   case answerTooLarge(String)
   case malformedLedger(String)
@@ -210,22 +198,8 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
     case .exists(let path): "\(path) exists already; nothing was written"
     case .unreadable(let path, let code): "cannot look up \(path): \(String(cString: strerror(code)))"
     case .noKey(let path): "no development key at \(path); run `cerebryte-dev fleet init` first"
-    case .noSubmitterKey(let path):
-      "no development submitter key at \(path); `cerebryte-dev fleet init` creates it with the fleet"
-    case .submitterNotListed(let version):
-      "the newest signed roster (version \(version)) does not list \(DevelopmentFleet.submitterID)"
-    case .submitterKeyNotListed(let version):
-      "the newest signed roster (version \(version)) does not list the key in "
-        + "\(DevelopmentFleet.submitterKeyFileName) for \(DevelopmentFleet.submitterID)"
     case .noRoster(let directory): "no signed roster (roster-<version>.cbo) in \(directory)"
     case .misnamedRoster(let path): "\(path) holds another roster version than its name says"
-    case .invalidJob(let detail): "a worker would refuse this job: \(detail)"
-    case .invalidJobID(let id): "\(id) is not a job id: 64 lowercase hex digits"
-    case .malformedDirectoryReply: "the directory reply is not the JSON `POST /directory` answers"
-    case .notSealed(.noRecipients):
-      "no node may run this job and holds a valid prekey in the directory reply; nothing was signed, and a job "
-        + "is never sent in cleartext"
-    case .notSealed(let error): "the payload could not be sealed (\(error.rawValue)); nothing was signed"
     case .coordinatorNotLoopback(let address):
       "\(address) is not a loopback coordinator: --send reaches only a loopback address literal, such as "
         + "http://127.0.0.1 or http://[::1], with a port"
