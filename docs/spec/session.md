@@ -34,7 +34,7 @@ The three messages are signed objects ([signed-object.md](signed-object.md)), so
 
 The session id is the first 16 bytes of the hello's content hash. Replay is kept per signer and unique id, so another identity could sign a hello with the same unique id; the content hash covers the signer, so it cannot take the same session id. Ki and Kr are 1216-byte X-Wing public keys and the encapsulation is 1120 bytes. Hashes of handshake messages are their **content hashes** ([signed-object.md](signed-object.md#identity-replay-and-hashing)), which never cover signature bytes: a mirrored or recombined signature changes no hash.
 
-Ki and Kr are software keys, made fresh for one session and held in memory only. The responder drops Kr when its pending session takes a frame; the initiator drops Ki with its handshake state once the accept is checked. Each context keeps only the keys HPKE derived. Identity keys only sign, so they can stay in secure hardware.
+Ki and Kr are software keys, made fresh for one session and held in memory only. The responder drops Kr when its pending session takes a frame. The initiator drops Ki once an accept passes; a refused accept leaves it, so a forged accept cannot end the handshake. Each context keeps only the keys HPKE derived. Identity keys only sign, so they can stay in secure hardware.
 
 ### The hello
 
@@ -67,7 +67,7 @@ The initiator checks the accept under its own roster, in this order:
 | `public_key` is an X-Wing public key HPKE will encapsulate to | `invalid_public_key` |
 | HPKE takes `encapsulation` to set up the responder-to-initiator context with Ki | `invalid_encapsulation` |
 
-An accept is not recorded because it is bound to one hello by its hash and opens a context only with Ki, which exists for that hello alone. The accept's `issued_at` minus the initiator's clock is the **clock offset**, which the initiator can show its user.
+An accept is not recorded because it is bound to one hello by its hash and opens a context only with Ki, which exists for that hello alone. The initiator takes one accept, the first that passes; any accept after it is `pending_ended`. The accept's `issued_at` minus the initiator's clock is the **clock offset**, which the initiator can show its user.
 
 The initiator then opens its sending context to Kr, signs the finish and seals it in the `finish` frame. The session is open on the initiator's side.
 

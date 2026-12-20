@@ -186,6 +186,27 @@ private final class KeysMade {
 
 // MARK: - The accept, at the initiator
 
+/// Ki is dropped with the first accept that passes, so an initiator opens one session.
+@Test(.timeLimit(.minutes(1))) func anInitiatorTakesOneAccept() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.responder().accept(initiator.hello)
+  _ = try initiator.accept(pending.accept)
+  #expect(throws: SessionRejection.pendingEnded) { try initiator.accept(pending.accept) }
+}
+
+/// A refused accept leaves Ki in place, so whoever can send junk to the initiator cannot end its handshake.
+@Test(.timeLimit(.minutes(1))) func aRefusedAcceptLeavesTheHandshakeOpen() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.responder().accept(initiator.hello)
+  let otherAccept = try fleet.responder().accept(fleet.initiator().hello).accept
+  #expect(throws: SessionRejection.transcriptMismatch) { try initiator.accept(otherAccept) }
+  #expect(throws: SessionRejection.object(.malformed)) { try initiator.accept(Data([1, 2, 3])) }
+  let (session, finish) = try initiator.accept(pending.accept)
+  #expect(try pending.finish(finish).sessionID == session.sessionID)
+}
+
 @Test(.timeLimit(.minutes(1))) func anAcceptForAnotherHelloIsRefused() throws {
   let fleet = try SessionFleet()
   let first = try fleet.initiator()

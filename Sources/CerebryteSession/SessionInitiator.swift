@@ -1,11 +1,12 @@
 import CerebryteProtocol
 import Crypto
 import Foundation
+import Synchronization
 
 /// The initiator's side of the handshake (docs/spec/session.md, "Handshake"): it signs a `session-hello` with a
 /// fresh key Ki, then checks the responder's `session-accept` under its own roster and answers with the `finish`
-/// frame.
-public struct SessionInitiator: Sendable {
+/// frame. It takes one accept: the first that passes. A refused accept leaves the handshake as it was.
+public final class SessionInitiator: Sendable {
   /// The signed `session-hello`, to send as it is.
   public let hello: Data
   /// The first 16 bytes of the hello's content hash.
@@ -15,10 +16,11 @@ public struct SessionInitiator: Sendable {
   let helloObject: SignedObject
   let identity: SessionIdentity
   let verifier: HandshakeVerifier
-  let ephemeral: XWingMLKEM768X25519.PrivateKey
+  /// Ki, until an accept passes.
+  private let ephemeral: Mutex<XWingMLKEM768X25519.PrivateKey?>
 
   /// - Parameter highestEpochSeen: raise it only from vault-signed rosters, never from other objects.
-  public init(
+  public convenience init(
     identity: SessionIdentity, responder: String, roster: VerifiedRoster, highestEpochSeen: UInt64,
     clock: any WallClock
   ) throws(SessionRejection) {
@@ -42,13 +44,28 @@ public struct SessionInitiator: Sendable {
     self.responder = responder
     self.identity = identity
     self.verifier = verifier
-    self.ephemeral = ephemeral
+    self.ephemeral = Mutex(ephemeral)
   }
 
   /// Checks `accept`: every signed-object check under the initiator's roster, addressed to the initiator; signed
   /// by the responder named, with the hello's suite; that responder an active `node` holding `node.route`; then
-  /// the hello's hash, Kr and the encapsulation. Answers with the open session and the `finish` frame to send.
+  /// the hello's hash, Kr and the encapsulation. Answers with the open session and the `finish` frame to send,
+  /// and drops Ki. Once an accept has passed, every later one is `pendingEnded`.
   public func accept(_ encoded: Data) throws(SessionRejection) -> (session: InitiatorSession, finish: Data) {
+    try ephemeral.withLock {
+      (held: inout XWingMLKEM768X25519.PrivateKey?) throws(SessionRejection) -> (
+        session: InitiatorSession, finish: Data
+      ) in
+      guard let key = held else { throw .pendingEnded }
+      let opened = try accept(encoded, with: key)
+      held = nil
+      return opened
+    }
+  }
+
+  private func accept(
+    _ encoded: Data, with ki: XWingMLKEM768X25519.PrivateKey
+  ) throws(SessionRejection) -> (session: InitiatorSession, finish: Data) {
     let accept = try verifier.check(encoded, as: .sessionAccept, audience: identity.id)
     guard accept.header.signer == .rosterKey(responder) else { throw .responderMismatch }
     guard accept.header.suite == helloObject.header.suite else { throw .suiteMismatch }
@@ -61,7 +78,7 @@ public struct SessionInitiator: Sendable {
     let recipient: HPKE.Recipient
     do {
       recipient = try HPKE.Recipient(
-        privateKey: ephemeral, ciphersuite: SealedBox.ciphersuite,
+        privateKey: ki, ciphersuite: SealedBox.ciphersuite,
         info: Transcript.r2iInfo(helloHash: helloHash, responderKey: body.publicKey),
         encapsulatedKey: body.encapsulation)
     } catch {

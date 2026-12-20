@@ -99,7 +99,7 @@ public enum SessionRejection: Error, Equatable, Sendable {
   case invalidEncapsulation
   /// The frame carrying the finish was refused.
   case frame(FrameRejection)
-  /// The pending session was already finished, or refused a finish.
+  /// The pending session was already finished or refused a finish, or the initiator already took an accept.
   case pendingEnded
   case keyGenerationFailed
   case signingFailed
