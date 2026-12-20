@@ -225,11 +225,10 @@ struct MetricRegistryTests {
     let kept = ["worker-1", "worker-2"].compactMap(MetricNodeID.init)
     registry.retainNodes(Set(kept))
     let snapshot = registry.snapshot(collectedAt: 1)
-    #expect(
-      snapshot.samples(of: MetricCatalogue.nodeOffersLapsedTotal).map(\.labels["node"]).sorted {
-        ($0 ?? "") < ($1 ?? "")
-      }
-        == ["worker-1", "worker-2"])
+    let lapsedNodes: [String] = snapshot.samples(of: MetricCatalogue.nodeOffersLapsedTotal)
+      .compactMap { $0.labels["node"] }
+      .sorted()
+    #expect(lapsedNodes == ["worker-1", "worker-2"])
     #expect(snapshot.value(of: MetricCatalogue.nodeCapacityCpuMillis, ["node": "worker-3"]) == nil)
     #expect(snapshot.samples(of: MetricCatalogue.nodeProtocolViolationsTotal).isEmpty)
     #expect(registry.heldNodes(in: MetricCatalogue.nodeOffersLapsedTotal) == ["worker-1", "worker-2"])
