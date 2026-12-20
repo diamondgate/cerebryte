@@ -16,13 +16,13 @@ struct JSONMetricsEncoderTests {
     return registry
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func theSnapshotRoundTripsThroughItsTypes() throws {
+  @Test(.timeLimit(.minutes(1))) func theSnapshotRoundTripsThroughItsTypes() throws {
     let snapshot = try populated().snapshot(collectedAt: 250)
     let data = try JSONMetricsEncoder.encode(snapshot)
     #expect(try JSONDecoder().decode(MetricsSnapshot.self, from: data) == snapshot)
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func theDocumentHasTheDocumentedShape() throws {
+  @Test(.timeLimit(.minutes(1))) func theDocumentHasTheDocumentedShape() throws {
     let data = try JSONMetricsEncoder.encode(try populated().snapshot(collectedAt: 250))
     let root = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     #expect(Set(root.keys) == ["process", "families"])
@@ -48,12 +48,12 @@ struct JSONMetricsEncoderTests {
     #expect(Set(observed.keys) == ["labels", "count", "sum"])
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func sameSnapshotSameBytes() throws {
+  @Test(.timeLimit(.minutes(1))) func sameSnapshotSameBytes() throws {
     let snapshot = try populated().snapshot(collectedAt: 250)
     #expect(try JSONMetricsEncoder.encode(snapshot) == JSONMetricsEncoder.encode(snapshot))
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aValueThatIsNotFiniteIsRefusedNotWritten() {
+  @Test(.timeLimit(.minutes(1))) func aValueThatIsNotFiniteIsRefusedNotWritten() {
     let snapshot = MetricsSnapshot(
       process: .init(role: .worker, nodeID: nil, version: "0", startedAt: 0, collectedAt: 0),
       families: [

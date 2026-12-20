@@ -9,7 +9,7 @@ import Testing
 @testable import CerebryteWorker
 
 /// The safety limits are configurable within bounds that keep each one a limit.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func safetyLimitsDefaultToTheirCompiledValues() throws {
+@Test(.timeLimit(.minutes(1))) func safetyLimitsDefaultToTheirCompiledValues() throws {
   let standard = WorkerLimits.standard
   #expect(standard.answeredResultRetentionSeconds == 86_400)
   #expect(standard.retryAfterCeilingSeconds == 300)
@@ -21,7 +21,7 @@ import Testing
   #expect(try WorkerLimits() == standard)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theUnknownPrekeyReplacementIntervalIsHeldToItsRange() {
+@Test(.timeLimit(.minutes(1))) func theUnknownPrekeyReplacementIntervalIsHeldToItsRange() {
   let range = WorkerLimits.unknownPrekeyReplacementIntervalRange
   #expect(range == 60...86_400)
   for value in [range.lowerBound, range.upperBound] {
@@ -37,7 +37,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func safetyLimitsAcceptBothEdgesOfTheirRanges() throws {
+@Test(.timeLimit(.minutes(1))) func safetyLimitsAcceptBothEdgesOfTheirRanges() throws {
   for value: Int64 in [3_600, 2_592_000] {
     #expect(try WorkerLimits(answeredResultRetentionSeconds: value).answeredResultRetentionSeconds == value)
   }
@@ -63,7 +63,7 @@ import Testing
   #expect(equalBackoff.clockSkewBackoffFloorSeconds == equalBackoff.clockSkewBackoffCapSeconds)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func safetyLimitsOutsideTheirRangesAreRefusedByName() {
+@Test(.timeLimit(.minutes(1))) func safetyLimitsOutsideTheirRangesAreRefusedByName() {
   for value: Int64 in [0, -1, 3_599, 2_592_001] {
     #expect(
       throws: WorkerLimitError(
@@ -103,7 +103,7 @@ import Testing
 }
 
 /// The clock-skew floor is no higher than its cap: the floor is refused, with the range the cap leaves it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClockSkewFloorIsNoHigherThanItsCap() {
+@Test(.timeLimit(.minutes(1))) func theClockSkewFloorIsNoHigherThanItsCap() {
   #expect(
     throws: WorkerLimitError(name: "clock_skew_backoff_floor_seconds", value: 61, allowed: 10...60)
   ) { try WorkerLimits(clockSkewBackoffFloorSeconds: 61, clockSkewBackoffCapSeconds: 60) }
@@ -114,7 +114,7 @@ import Testing
 
 /// A `Retry-After` is honored up to the configured ceiling, however long the coordinator asks for.
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded, arguments: [WorkerLimits.standard, try WorkerLimits(retryAfterCeilingSeconds: 30)])
+  .timeLimit(.minutes(1)), arguments: [WorkerLimits.standard, try WorkerLimits(retryAfterCeilingSeconds: 30)])
 func aRetryAfterIsHonouredUpToItsCeiling(limits: WorkerLimits) async throws {
   let setup = try EngineSetup(limits: limits)
   let engine = try setup.engine()
@@ -130,7 +130,7 @@ func aRetryAfterIsHonouredUpToItsCeiling(limits: WorkerLimits) async throws {
 }
 
 /// The coordinator's maximum claim wait is held to the configured bounds.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClaimWaitIsHeldToTheConfiguredBounds() async throws {
+@Test(.timeLimit(.minutes(1))) func theClaimWaitIsHeldToTheConfiguredBounds() async throws {
   let setup = try EngineSetup(
     limits: try WorkerLimits(claimWaitMinimumSeconds: 5, claimWaitMaximumSeconds: 10))
   let engine = try setup.engine()
@@ -146,7 +146,7 @@ func aRetryAfterIsHonouredUpToItsCeiling(limits: WorkerLimits) async throws {
 }
 
 /// The configured maximum is the only ceiling: a claim asks for as long as both it and the coordinator allow.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theConfiguredMaximumIsTheClaimWaitCeiling() async throws {
+@Test(.timeLimit(.minutes(1))) func theConfiguredMaximumIsTheClaimWaitCeiling() async throws {
   let setup = try EngineSetup(limits: try WorkerLimits(claimWaitMaximumSeconds: 55))
   let engine = try setup.engine()
   try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
@@ -162,7 +162,7 @@ func aRetryAfterIsHonouredUpToItsCeiling(limits: WorkerLimits) async throws {
 
 /// A result refused for its time is sent again after the configured clock-skew back-off: from the floor,
 /// doubling.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultRefusedForItsTimeWaitsTheConfiguredBackOff() async throws {
+@Test(.timeLimit(.minutes(1))) func aResultRefusedForItsTimeWaitsTheConfiguredBackOff() async throws {
   let setup = try EngineSetup(
     limits: try WorkerLimits(clockSkewBackoffFloorSeconds: 10, clockSkewBackoffCapSeconds: 60))
   let engine = try await setup.readyEngine()
@@ -179,7 +179,7 @@ func aRetryAfterIsHonouredUpToItsCeiling(limits: WorkerLimits) async throws {
 
 /// A worker started with a limit or alert threshold other than its default warns once for each, so the change is
 /// seen in its log.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func settingsChangedFromTheirDefaultsAreWarnedOfAtStart() async throws {
+@Test(.timeLimit(.minutes(1))) func settingsChangedFromTheirDefaultsAreWarnedOfAtStart() async throws {
   let setup = try EngineSetup(
     alertThresholds: try WorkerAlertThresholds(fencedAttemptsCount: 5),
     limits: try WorkerLimits(retryAfterCeilingSeconds: 60, clockSkewBackoffFloorSeconds: 10))
@@ -194,7 +194,7 @@ func aRetryAfterIsHonouredUpToItsCeiling(limits: WorkerLimits) async throws {
 }
 
 /// Every setting is named in the warning; none is warned of while it has its default, even when given explicitly.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everySettingIsWarnedOfOnlyWhenChanged() async throws {
+@Test(.timeLimit(.minutes(1))) func everySettingIsWarnedOfOnlyWhenChanged() async throws {
   let defaults = try EngineSetup(
     alertThresholds: try WorkerAlertThresholds(coordinatorUnreachableAfterSeconds: 60),
     limits: try WorkerLimits(answeredResultRetentionSeconds: 86_400))

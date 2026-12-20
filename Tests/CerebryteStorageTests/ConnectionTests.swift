@@ -2,13 +2,13 @@ import CerebryteStorage
 import Foundation
 import Testing
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func libraryMeetsTheVersionFloorAndOlderOnesAreRefused() throws {
+@Test(.timeLimit(.minutes(1))) func libraryMeetsTheVersionFloorAndOlderOnesAreRefused() throws {
   try Connection.checkLibraryVersion()
   let error = #expect(throws: SQLiteError.self) { try Connection.checkLibraryVersion(3_036_999) }
   #expect(error?.kind == .unsupportedVersion)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func foreignKeysAreOnAndDoubleQuotedStringsAreRefused() throws {
+@Test(.timeLimit(.minutes(1))) func foreignKeysAreOnAndDoubleQuotedStringsAreRefused() throws {
   let connection = try Connection.openInMemory()
   try connection.execute(
     """
@@ -20,7 +20,7 @@ import Testing
   #expect(throws: SQLiteError.self) { try connection.row("SELECT \"nope\"") { try $0.text(0) } }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func valuesRoundTripExactlyThroughBinding() throws {
+@Test(.timeLimit(.minutes(1))) func valuesRoundTripExactlyThroughBinding() throws {
   let connection = try Connection.openInMemory()
   try connection.execute("CREATE TABLE t (i INTEGER, s TEXT, b BLOB, n INTEGER) STRICT")
   let hostile = "x'); DROP TABLE t; -- \"quoted\" \u{0} null and ünïcødé"
@@ -42,25 +42,25 @@ import Testing
   #expect(try connection.row("SELECT count(*) FROM t") { try $0.integer(0) } == 3)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func readingTheWrongStorageClassIsAnError() throws {
+@Test(.timeLimit(.minutes(1))) func readingTheWrongStorageClassIsAnError() throws {
   let connection = try Connection.openInMemory()
   #expect(throws: SQLiteError.self) { try connection.row("SELECT 'text'") { try $0.integer(0) } }
   #expect(throws: SQLiteError.self) { try connection.row("SELECT NULL") { try $0.blob(0) } }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func bindingTheWrongNumberOfValuesIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func bindingTheWrongNumberOfValuesIsRefused() throws {
   let connection = try Connection.openInMemory()
   let error = #expect(throws: SQLiteError.self) { try connection.run("SELECT ?1, ?2", .integer(1)) }
   #expect(error?.kind == .misuse)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func prepareTakesExactlyOneStatement() throws {
+@Test(.timeLimit(.minutes(1))) func prepareTakesExactlyOneStatement() throws {
   let connection = try Connection.openInMemory()
   let error = #expect(throws: SQLiteError.self) { try connection.run("SELECT 1; SELECT 2") }
   #expect(error?.kind == .misuse)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func transactionsCommitRollBackOnErrorAndDoNotNest() throws {
+@Test(.timeLimit(.minutes(1))) func transactionsCommitRollBackOnErrorAndDoNotNest() throws {
   let connection = try Connection.openInMemory()
   try connection.execute("CREATE TABLE t (v INTEGER NOT NULL UNIQUE) STRICT")
   try connection.transaction { try connection.run("INSERT INTO t (v) VALUES (1)") }
@@ -84,14 +84,14 @@ import Testing
   #expect(try connection.rows("SELECT v FROM t ORDER BY v") { try $0.integer(0) } == [1])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func constraintViolationsAreReportedAsConstraints() throws {
+@Test(.timeLimit(.minutes(1))) func constraintViolationsAreReportedAsConstraints() throws {
   let connection = try Connection.openInMemory()
   try connection.execute("CREATE TABLE t (v INTEGER NOT NULL CHECK (v > 0)) STRICT")
   let error = #expect(throws: SQLiteError.self) { try connection.run("INSERT INTO t (v) VALUES (0)") }
   #expect(error?.kind == .constraint)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func cachedStatementsAreResetBetweenUses() throws {
+@Test(.timeLimit(.minutes(1))) func cachedStatementsAreResetBetweenUses() throws {
   let connection = try Connection.openInMemory()
   for value in 1...3 {
     #expect(

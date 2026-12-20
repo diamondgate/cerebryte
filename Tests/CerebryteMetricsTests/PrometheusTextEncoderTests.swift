@@ -142,7 +142,7 @@ private func snapshot(_ families: [MetricsSnapshot.Family]) -> MetricsSnapshot {
 
 @Suite(.timeLimit(.minutes(1)))
 struct PrometheusTextEncoderTests {
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func labelValuesEscapeBackslashQuoteAndNewline() throws {
+  @Test(.timeLimit(.minutes(1))) func labelValuesEscapeBackslashQuoteAndNewline() throws {
     let awkward = "back\\slash \"quoted\" line\nbreak"
     let text = PrometheusTextEncoder.encode(
       snapshot([
@@ -155,14 +155,14 @@ struct PrometheusTextEncoderTests {
     #expect(parsed.samples.first?.labels["reason"] == awkward)
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func helpEscapesBackslashAndNewlineButNotQuotes() throws {
+  @Test(.timeLimit(.minutes(1))) func helpEscapesBackslashAndNewlineButNotQuotes() throws {
     let text = PrometheusTextEncoder.encode(
       snapshot([.init(name: "cerebryte_x", type: .gauge, help: "a \\ b\nc \"d\"", unit: nil, samples: [])]))
     #expect(text.contains(#"# HELP cerebryte_x a \\ b\nc "d""#))
     #expect(try ParsedExposition(parsing: text).help["cerebryte_x"] == "a \\ b\nc \"d\"")
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func eachFamilyHasOneHelpThenOneTypeThenItsSamples() throws {
+  @Test(.timeLimit(.minutes(1))) func eachFamilyHasOneHelpThenOneTypeThenItsSamples() throws {
     let registry = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 100)
     registry.increment(
       MetricCatalogue.queueRejectionsTotal,
@@ -183,7 +183,7 @@ struct PrometheusTextEncoderTests {
     #expect(parsed.samples.filter { $0.name == "cerebryte_queue_rejections_total" }.count == 2)
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aSummaryWritesItsSumAndCountWithoutBuckets() throws {
+  @Test(.timeLimit(.minutes(1))) func aSummaryWritesItsSumAndCountWithoutBuckets() throws {
     let registry = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0)
     registry.observe(MetricCatalogue.handshakeSeconds, seconds: 0.5)
     registry.observe(MetricCatalogue.handshakeSeconds, seconds: 1.5)
@@ -194,7 +194,7 @@ struct PrometheusTextEncoderTests {
     #expect(!text.contains("quantile"))
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func familiesAndSamplesComeOutInAStableOrder() throws {
+  @Test(.timeLimit(.minutes(1))) func familiesAndSamplesComeOutInAStableOrder() throws {
     let registry = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0)
     for band in [BandLabel.batch, .urgent, .ci] {
       registry.set(MetricCatalogue.queueOldestWaitSeconds, to: 1, labels: [LabelValue(band)])
@@ -208,7 +208,7 @@ struct PrometheusTextEncoderTests {
     #expect(bands == ["batch", "ci", "urgent"])
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func valuesAreWrittenAsTheFormatReadsThem() throws {
+  @Test(.timeLimit(.minutes(1))) func valuesAreWrittenAsTheFormatReadsThem() throws {
     #expect(PrometheusTextEncoder.formatValue(.nan) == "NaN")
     #expect(PrometheusTextEncoder.formatValue(.infinity) == "+Inf")
     #expect(PrometheusTextEncoder.formatValue(-.infinity) == "-Inf")
@@ -243,7 +243,7 @@ struct PrometheusTextEncoderTests {
     #expect(parsed.samples[2].value == -.infinity)
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aCompleteRegistryParsesUnderTheGrammar() throws {
+  @Test(.timeLimit(.minutes(1))) func aCompleteRegistryParsesUnderTheGrammar() throws {
     let registry = MetricRegistry(role: .worker, nodeID: MetricNodeID("worker-1"), startedAt: 1_700_000_000)
     registry.increment(
       MetricCatalogue.workerOffersTotal,
@@ -260,7 +260,7 @@ struct PrometheusTextEncoderTests {
     #expect(parsed.samples.contains { $0.name == "cerebryte_metrics_series" })
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func anEmptySnapshotIsEmptyText() {
+  @Test(.timeLimit(.minutes(1))) func anEmptySnapshotIsEmptyText() {
     #expect(PrometheusTextEncoder.encode(snapshot([])).isEmpty)
   }
 }

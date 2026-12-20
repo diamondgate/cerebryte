@@ -457,7 +457,7 @@ private func listening(on port: Int) throws -> Int32 {
 
 /// A port taken between being picked and the coordinator binding it is replaced, while the worker has not been
 /// given it yet.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCoordinatorPortTakenBeforeTheWorkerStartsIsReplaced() async throws {
+@Test(.timeLimit(.minutes(1))) func aCoordinatorPortTakenBeforeTheWorkerStartsIsReplaced() async throws {
   let pair = try await EndToEnd()
   let taken = pair.port
   let listener = try listening(on: taken)
@@ -474,7 +474,7 @@ private func listening(on port: Int) throws -> Int32 {
   await pair.stop()
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobRunsToSuccessOverHTTP() async throws {
+@Test(.timeLimit(.minutes(1))) func aJobRunsToSuccessOverHTTP() async throws {
   try await EndToEnd.scenario { pair in
     let job = try await pair.submit(runSeconds: 5)
     try await pair.until { try await pair.state(job) == .succeeded }
@@ -484,7 +484,7 @@ private func listening(on port: Int) throws -> Int32 {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobThatExitsNonZeroFails() async throws {
+@Test(.timeLimit(.minutes(1))) func aJobThatExitsNonZeroFails() async throws {
   try await EndToEnd.scenario { pair in
     let job = try await pair.submit(runSeconds: 5, exitCode: 3)
     try await pair.until { try await pair.state(job) == .failed }
@@ -493,7 +493,7 @@ private func listening(on port: Int) throws -> Int32 {
 }
 
 /// The coordinator relays the submitter's cancel with a heartbeat reply; the worker verifies it and stops.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelStopsARunningJob() async throws {
+@Test(.timeLimit(.minutes(1))) func aCancelStopsARunningJob() async throws {
   try await EndToEnd.scenario { pair in
     let job = try await pair.submit(runSeconds: 86_400)
     try await pair.until { try await pair.isRunning(job) }
@@ -506,7 +506,7 @@ private func listening(on port: Int) throws -> Int32 {
 
 /// A cancel that expired before the worker heard of it is refused there and the job runs on; a newer cancel the
 /// coordinator holds instead stops it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNewerCancelReplacesOneThatExpiredWhileHeld() async throws {
+@Test(.timeLimit(.minutes(1))) func aNewerCancelReplacesOneThatExpiredWhileHeld() async throws {
   try await EndToEnd.scenario { pair in
     let job = try await pair.submit(runSeconds: 86_400)
     try await pair.until { try await pair.isRunning(job) }
@@ -525,7 +525,7 @@ private func listening(on port: Int) throws -> Int32 {
 }
 
 /// A cancel by anyone but the submitter is refused at the coordinator and never reaches the worker.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelByAnotherIdentityIsRefusedAndTheJobRunsOn() async throws {
+@Test(.timeLimit(.minutes(1))) func aCancelByAnotherIdentityIsRefusedAndTheJobRunsOn() async throws {
   try await EndToEnd.scenario { pair in
     let job = try await pair.submit(runSeconds: 60)
     try await pair.until { try await pair.isRunning(job) }
@@ -535,7 +535,7 @@ private func listening(on port: Int) throws -> Int32 {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobPastItsMaximumRuntimeIsStoppedAsFailed() async throws {
+@Test(.timeLimit(.minutes(1))) func aJobPastItsMaximumRuntimeIsStoppedAsFailed() async throws {
   try await EndToEnd.scenario { pair in
     let job = try await pair.submit(runSeconds: 600, maxRuntimeSeconds: 30)
     try await pair.until { try await pair.state(job) == .failed }
@@ -547,7 +547,7 @@ private func listening(on port: Int) throws -> Int32 {
 
 /// A result finished while the coordinator is down waits in the outbox, and is delivered once it serves again
 /// from the same database.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultFinishedWhileTheCoordinatorIsDownIsDeliveredAfterItRestarts()
+@Test(.timeLimit(.minutes(1))) func aResultFinishedWhileTheCoordinatorIsDownIsDeliveredAfterItRestarts()
   async throws
 {
   try await EndToEnd.scenario { pair in
@@ -566,7 +566,7 @@ private func listening(on port: Int) throws -> Int32 {
 
 /// An attempt that was executing when the worker stopped is reported as an infrastructure failure after its
 /// restart, never run again, and the coordinator retries the job as a new attempt.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAttemptCutShortByAWorkerRestartIsRetried() async throws {
+@Test(.timeLimit(.minutes(1))) func anAttemptCutShortByAWorkerRestartIsRetried() async throws {
   try await EndToEnd.scenario { pair in
     let job = try await pair.submit(runSeconds: 300)
     try await pair.until { try await pair.isRunning(job) }
@@ -592,7 +592,7 @@ private func listening(on port: Int) throws -> Int32 {
 /// A job its submitter's grant does not cover is queued by the coordinator, which checks only who may submit at
 /// all, and refused by the worker; the coordinator does not offer it to that node again, even once a roster
 /// widens the grant.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSpecOutsideTheSubmittersScopeIsRefusedAndTheNodeExcluded() async throws {
+@Test(.timeLimit(.minutes(1))) func aSpecOutsideTheSubmittersScopeIsRefusedAndTheNodeExcluded() async throws {
   try await EndToEnd.scenario { pair in
     let job = try await pair.submit(runSeconds: 5, by: Fleet.agent)
     try await pair.until { try await pair.events().contains { $0.event == .refused } }
@@ -614,7 +614,7 @@ private func listening(on port: Int) throws -> Int32 {
 
 /// A job naming a tier whose ceremony is `touch` needs its submitter's presence signature; with it, the worker
 /// still refuses, since it holds no leases for any tier.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTouchTierNeedsPresenceAndThenLeases() async throws {
+@Test(.timeLimit(.minutes(1))) func aTouchTierNeedsPresenceAndThenLeases() async throws {
   try await EndToEnd.scenario { pair in
     let untouched = try await pair.submit(runSeconds: 5, tiers: ["guarded"])
     try await pair.until { try await pair.job(untouched).attempts.first?.state == .refused }
@@ -629,7 +629,7 @@ private func listening(on port: Int) throws -> Int32 {
 
 /// A roster that suspends a running job's submitter reaches the worker with a heartbeat reply; the worker stops
 /// the job and reports it cancelled.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterSuspendingTheSubmitterStopsItsRunningJob() async throws {
+@Test(.timeLimit(.minutes(1))) func aRosterSuspendingTheSubmitterStopsItsRunningJob() async throws {
   try await EndToEnd.scenario { pair in
     let job = try await pair.submit(runSeconds: 86_400)
     try await pair.until { try await pair.isRunning(job) }
@@ -658,7 +658,7 @@ private func listening(on port: Int) throws -> Int32 {
 
 /// Two nodes hold prekeys. A job sealed to the other node alone is never offered to this worker, however often it
 /// claims, and goes to its recipient; one sealed to this worker alone runs here.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSealedJobIsOfferedOnlyToItsRecipient() async throws {
+@Test(.timeLimit(.minutes(1))) func aSealedJobIsOfferedOnlyToItsRecipient() async throws {
   try await EndToEnd.scenario { pair in
     let fleet = pair.fleet
     #expect(try await pair.send("PUT", "/prekeys", fleet.publishedPrekey(for: Fleet.otherMac)) == 200)
@@ -679,7 +679,7 @@ private func listening(on port: Int) throws -> Int32 {
 
 /// A coordinator restored to a snapshot taken before the worker published its prekey holds none; the worker sees
 /// that in its next heartbeat reply, publishes the same prekey again, and sealed jobs run.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoredCoordinatorIsGivenThePrekeyAgain() async throws {
+@Test(.timeLimit(.minutes(1))) func aRestoredCoordinatorIsGivenThePrekeyAgain() async throws {
   let pair = try await EndToEnd()
   do {
     try await pair.startCoordinator()
@@ -758,7 +758,7 @@ private func approveEnrollment(
 
 /// A worker started on an empty state directory waits for a bundle, enrolls through the coordinator over HTTP once
 /// the operator approves, adopts the roster that lists it, publishes its prekey, and runs a job sealed to it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerEnrollsAndRunsASealedJobOverHTTP() async throws {
+@Test(.timeLimit(.minutes(1))) func aWorkerEnrollsAndRunsASealedJobOverHTTP() async throws {
   let pair = try await EndToEnd(enrolling: true)
   do {
     try await pair.startCoordinator()

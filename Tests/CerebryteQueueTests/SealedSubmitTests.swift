@@ -12,7 +12,7 @@ import Testing
 
 /// A cleartext payload is refused as `payload_not_sealed`, and a payload that begins as a box but does not parse as
 /// `invalid_sealed_payload`. Nothing is queued and the object is not spent: once sealed, the same unique id goes in.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPayloadThatIsNotASealedBoxIsRefusedAtSubmit() async throws {
+@Test(.timeLimit(.minutes(1))) func aPayloadThatIsNotASealedBoxIsRefusedAtSubmit() async throws {
   let harness = try Harness()
   let fleet = harness.fleet
   await expectRejection(.sealedPayload(.notSealed)) {
@@ -45,7 +45,7 @@ import Testing
 
 /// A job none of whose recipients could be offered it raises `job_without_recipient` once and is counted while it
 /// waits; a job one recipient could take raises nothing.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobNobodyCanOpenIsAcceptedCountedAndRaisedOnce() async throws {
+@Test(.timeLimit(.minutes(1))) func aJobNobodyCanOpenIsAcceptedCountedAndRaisedOnce() async throws {
   let harness = try Harness(published: false)
   _ = try await harness.queue.publishRoster(harness.fleet.roster.encoded)
   _ = try await harness.queue.publishRoster(
@@ -68,7 +68,7 @@ import Testing
 /// A box naming only identities that are not nodes, as a hostile submitter might seal one, is never offered: it is
 /// raised as `job_without_recipient` at submit. A roster cannot give such an identity capacity caps or
 /// `node.jobs.run`, and eligibility asks for the kind as well.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobSealedOnlyToIdentitiesThatAreNotNodesIsRaised() async throws {
+@Test(.timeLimit(.minutes(1))) func aJobSealedOnlyToIdentitiesThatAreNotNodesIsRaised() async throws {
   let harness = try Harness()
   let fleet = harness.fleet
   let key = try fleet.standingPrekey(for: Fleet.mac).recipient
@@ -92,7 +92,7 @@ import Testing
 }
 
 /// A job whose only recipient refused it, and so is excluded from it, is raised once the sweep finds it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobItsOnlyRecipientRefusedIsRaised() async throws {
+@Test(.timeLimit(.minutes(1))) func aJobItsOnlyRecipientRefusedIsRaised() async throws {
   let harness = try Harness()
   _ = try await harness.submit(try harness.fleet.jobSpec(sealedTo: [Fleet.mac]))
   let offer = try await harness.offer(to: Fleet.mac)
@@ -103,7 +103,7 @@ import Testing
 }
 
 /// Whether placement could offer a job to a recipient follows the roster: activity, kind, caps, labels and grant.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRecipientCouldBeOfferedTheJobOnlyAsPlacementWould() async throws {
+@Test(.timeLimit(.minutes(1))) func aRecipientCouldBeOfferedTheJobOnlyAsPlacementWould() async throws {
   let harness = try Harness()
   let job = try await harness.submit(
     try harness.fleet.jobSpec(

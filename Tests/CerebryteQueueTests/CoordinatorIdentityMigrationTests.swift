@@ -52,7 +52,7 @@ private let requestID = UUID(
 
 /// Queue 6 applies after a snapshot, leaves everything there as it was, and the queue carries on with no identity
 /// pinned until the coordinator enrolls; opening again applies nothing and takes no snapshot.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theIdentityMigrationAppliesToAnExistingCoordinatorDatabase() async throws
+@Test(.timeLimit(.minutes(1))) func theIdentityMigrationAppliesToAnExistingCoordinatorDatabase() async throws
 {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
@@ -87,7 +87,7 @@ private let requestID = UUID(
 }
 
 /// A migration that fails part way leaves no table and no ledger entry, and applies in full when retried.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInterruptedIdentityMigrationLeavesNoTraceAndAppliesWhenRetried()
+@Test(.timeLimit(.minutes(1))) func anInterruptedIdentityMigrationLeavesNoTraceAndAppliesWhenRetried()
   async throws
 {
   let directory = try TemporaryDirectory()
@@ -121,7 +121,7 @@ private let requestID = UUID(
 /// Going back: the release before refuses the migrated database as written by a newer engine, and opens the
 /// snapshot taken before the migration once it is restored, with its jobs and rosters as they were. The identity
 /// pinned since is not in it: the coordinator enrolls again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func restoringThePreIdentitySnapshotGoesBackToTheReleaseBefore() async throws {
+@Test(.timeLimit(.minutes(1))) func restoringThePreIdentitySnapshotGoesBackToTheReleaseBefore() async throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
   let queued = try await sixthReleaseDatabase(in: directory.path, fleet: fleet)

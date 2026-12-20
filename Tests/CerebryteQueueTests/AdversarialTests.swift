@@ -9,7 +9,7 @@ import Testing
 
 // MARK: Double claims
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func concurrentClaimsForOneJobYieldExactlyOneOffer() async throws {
+@Test(.timeLimit(.minutes(1))) func concurrentClaimsForOneJobYieldExactlyOneOffer() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let nodes = [Fleet.mac, Fleet.otherMac, Fleet.vault]
@@ -23,7 +23,7 @@ import Testing
   #expect(try harness.scalar("SELECT count(*) FROM attempts") == 1)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatedClaimReturnsTheSameOfferNeverASecondAttempt() async throws {
+@Test(.timeLimit(.minutes(1))) func aRepeatedClaimReturnsTheSameOfferNeverASecondAttempt() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   _ = try await harness.submit()
@@ -35,7 +35,7 @@ import Testing
   #expect(try harness.scalar("SELECT count(*) FROM attempts") == 1)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatedClaimAfterItsOfferEndedIsAReplay() async throws {
+@Test(.timeLimit(.minutes(1))) func aRepeatedClaimAfterItsOfferEndedIsAReplay() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   try await harness.heartbeat()
@@ -45,7 +45,7 @@ import Testing
   await expectRejection(.object(.replayed)) { try await harness.queue.claim(claim) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClaimWithNoWorkCannotBeReplayed() async throws {
+@Test(.timeLimit(.minutes(1))) func aClaimWithNoWorkCannotBeReplayed() async throws {
   let harness = try Harness()
   try await harness.heartbeat()
   let claim = try harness.fleet.claim()
@@ -55,7 +55,7 @@ import Testing
 
 // A claim passes freshness through the whole of second expiry + 120; its replay record must last as long
 // (cerebryte#21).
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClaimCannotBeReplayedInTheLastSecondItCanPassFreshness() async throws {
+@Test(.timeLimit(.minutes(1))) func aClaimCannotBeReplayedInTheLastSecondItCanPassFreshness() async throws {
   let harness = try Harness()
   try await harness.heartbeat()
   let claim = try harness.fleet.claim()
@@ -66,7 +66,7 @@ import Testing
   await expectRejection(.object(.replayed)) { try await harness.queue.claim(claim) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeWithoutAHeartbeatGetsNoWork() async throws {
+@Test(.timeLimit(.minutes(1))) func aNodeWithoutAHeartbeatGetsNoWork() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   await expectRejection(.heartbeatRequired) { try await harness.claim() }
@@ -74,7 +74,7 @@ import Testing
 
 // MARK: Heartbeats
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStaleHeartbeatChangesNothing() async throws {
+@Test(.timeLimit(.minutes(1))) func aStaleHeartbeatChangesNothing() async throws {
   let harness = try Harness()
   let now = harness.clock.unixSeconds
   _ = try await harness.queue.heartbeat(try harness.fleet.heartbeat(issuedAt: now))
@@ -86,7 +86,7 @@ import Testing
   #expect(try harness.scalar("SELECT count(*) FROM replay_entries") == 1)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplayedOrMirroredHeartbeatIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func aReplayedOrMirroredHeartbeatIsRefused() async throws {
   let harness = try Harness()
   let heartbeat = try harness.fleet.heartbeat()
   _ = try await harness.queue.heartbeat(heartbeat)
@@ -96,7 +96,7 @@ import Testing
 
 // MARK: Submission replays
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplayedOrMirroredSubmitReturnsTheSameJob() async throws {
+@Test(.timeLimit(.minutes(1))) func aReplayedOrMirroredSubmitReturnsTheSameJob() async throws {
   let harness = try Harness()
   let spec = try harness.fleet.jobSpec()
   let job = try await harness.submit(spec)
@@ -105,7 +105,7 @@ import Testing
   #expect(try harness.scalar("SELECT count(*) FROM jobs") == 1)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func concurrentIdenticalSubmitsQueueOneJob() async throws {
+@Test(.timeLimit(.minutes(1))) func concurrentIdenticalSubmitsQueueOneJob() async throws {
   let harness = try Harness()
   let spec = try harness.fleet.jobSpec()
   let outcomes = try await withThrowingTaskGroup(of: SubmitOutcome.self) { group in
@@ -123,7 +123,7 @@ import Testing
   #expect(try harness.scalar("SELECT count(*) FROM jobs") == 1)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSameUniqueIDWithADifferentBodyIsAConflict() async throws {
+@Test(.timeLimit(.minutes(1))) func theSameUniqueIDWithADifferentBodyIsAConflict() async throws {
   let harness = try Harness()
   let uniqueID = SignedObjectHeader.newUniqueID()
   _ = try await harness.submit(try harness.fleet.jobSpec(uniqueID: uniqueID))
@@ -134,7 +134,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSubmitWhoseReplayRecordOutlivedItsJobIsRefusedAndAFreshOneIsAccepted()
+@Test(.timeLimit(.minutes(1))) func aSubmitWhoseReplayRecordOutlivedItsJobIsRefusedAndAFreshOneIsAccepted()
   async throws
 {
   let harness = try Harness()
@@ -152,7 +152,7 @@ import Testing
   _ = try await harness.submit(try harness.fleet.jobSpec())
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func resubmittingAfterARestartIsStillIdempotent() async throws {
+@Test(.timeLimit(.minutes(1))) func resubmittingAfterARestartIsStillIdempotent() async throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
   let spec = try fleet.jobSpec()
@@ -172,7 +172,7 @@ import Testing
 
 // MARK: Stale and fenced attempts
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func startOrResultForAnAbandonedAttemptIsStale() async throws {
+@Test(.timeLimit(.minutes(1))) func startOrResultForAnAbandonedAttemptIsStale() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -182,7 +182,7 @@ import Testing
   #expect(try await harness.job(offer.jobID).state == .queued)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultForALostAttemptIsStaleAndChangesNothing() async throws {
+@Test(.timeLimit(.minutes(1))) func aResultForALostAttemptIsStaleAndChangesNothing() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   try await harness.sweep(after: 181)
@@ -191,7 +191,7 @@ import Testing
   #expect(try await harness.job(offer.jobID) == before)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func outcomesMustFitTheAttempt() async throws {
+@Test(.timeLimit(.minutes(1))) func outcomesMustFitTheAttempt() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -200,7 +200,7 @@ import Testing
   await expectRejection(.outcomeNotAllowed) { try await harness.report(offer, .refused) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultIsAcceptedOnceAndItsRepeatAnswersTheSame() async throws {
+@Test(.timeLimit(.minutes(1))) func aResultIsAcceptedOnceAndItsRepeatAnswersTheSame() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   let result = try harness.fleet.result(offer.jobID, attempt: offer.attempt, outcome: .succeeded)
@@ -211,7 +211,7 @@ import Testing
   await expectRejection(.staleAttempt) { try await harness.report(offer, .failed) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func startingTwiceAnswersWithTheRunningJob() async throws {
+@Test(.timeLimit(.minutes(1))) func startingTwiceAnswersWithTheRunningJob() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -222,7 +222,7 @@ import Testing
 
 // MARK: Wrong identity, path and body
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [Fleet.mac, Fleet.console])
+@Test(.timeLimit(.minutes(1)), arguments: [Fleet.mac, Fleet.console])
 func submitsSignedByNodesOrConsolesAreRefused(signer: String) async throws {
   let harness = try Harness()
   await expectRejection(.wrongIdentityKind) {
@@ -230,7 +230,7 @@ func submitsSignedByNodesOrConsolesAreRefused(signer: String) async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func workerRequestsSignedByOperatorsAreRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func workerRequestsSignedByOperatorsAreRefused() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   let fleet = harness.fleet
@@ -251,7 +251,7 @@ func submitsSignedByNodesOrConsolesAreRefused(signer: String) async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anotherNodesAttemptIsNotYours() async throws {
+@Test(.timeLimit(.minutes(1))) func anotherNodesAttemptIsNotYours() async throws {
   let harness = try Harness()
   let offer = try await harness.running(on: Fleet.mac)
   await expectRejection(.notOwn) { try await harness.report(offer, .succeeded, by: Fleet.otherMac) }
@@ -259,7 +259,7 @@ func submitsSignedByNodesOrConsolesAreRefused(signer: String) async throws {
   #expect(try await harness.job(offer.jobID).state == .running)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anotherSubmittersJobCannotBeCancelledOrSeen() async throws {
+@Test(.timeLimit(.minutes(1))) func anotherSubmittersJobCannotBeCancelledOrSeen() async throws {
   let harness = try Harness()
   let job = try await harness.submit(by: Fleet.laptop)
   await expectRejection(.notFound) {
@@ -268,7 +268,7 @@ func submitsSignedByNodesOrConsolesAreRefused(signer: String) async throws {
   #expect(try await harness.job(job.jobID).state == .queued)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func pathAndBodyMustAgree() async throws {
+@Test(.timeLimit(.minutes(1))) func pathAndBodyMustAgree() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   let other = String(repeating: "a", count: 64)
@@ -287,7 +287,7 @@ func submitsSignedByNodesOrConsolesAreRefused(signer: String) async throws {
 
 // MARK: Signed-object checks against the coordinator's roster
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func objectsFailingVerificationAreRefusedWithTheirReason() async throws {
+@Test(.timeLimit(.minutes(1))) func objectsFailingVerificationAreRefusedWithTheirReason() async throws {
   let harness = try Harness()
   let fleet = harness.fleet
   let body = try fleet.encode(JobSpecBody(schedule: Fleet.defaultSchedule, payload: Data()))
@@ -319,7 +319,7 @@ func submitsSignedByNodesOrConsolesAreRefused(signer: String) async throws {
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded,
+  .timeLimit(.minutes(1)),
   arguments: [
     (ObjectType.jobCancel, Int64(301)), (.jobClaim, 121), (.attemptStart, 121), (.heartbeat, 121),
     (.attemptResult, 601),
@@ -339,7 +339,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func suspendedAndExpiredSignersAreRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func suspendedAndExpiredSignersAreRefused() async throws {
   let harness = try Harness()
   let spec = try harness.fleet.jobSpec(by: Fleet.agent)
   let changed = try harness.fleet.successor(of: harness.fleet.roster) { document in
@@ -355,7 +355,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSuspendedSignersRepeatIsNotAnsweredEither() async throws {
+@Test(.timeLimit(.minutes(1))) func aSuspendedSignersRepeatIsNotAnsweredEither() async throws {
   let harness = try Harness()
   let spec = try harness.fleet.jobSpec(by: Fleet.agent)
   _ = try await harness.submit(spec)
@@ -368,7 +368,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
   await expectRejection(.object(.signerNotActive)) { try await harness.queue.submit(spec) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func withoutARosterEverySignedRequestIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func withoutARosterEverySignedRequestIsRefused() async throws {
   let harness = try Harness(roster: RosterHolder(fleet: try Fleet().fleetTrust))
   await expectRejection(.rosterUnavailable) { try await harness.queue.submit(try harness.fleet.jobSpec()) }
   await expectRejection(.rosterUnavailable) {
@@ -378,7 +378,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
 
 // MARK: Bands and per-identity limits
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func agentsMayOnlyUseBatchAndBackground() async throws {
+@Test(.timeLimit(.minutes(1))) func agentsMayOnlyUseBatchAndBackground() async throws {
   let harness = try Harness()
   for band in Band.allCases where band != .urgent {
     var schedule = Fleet.defaultSchedule
@@ -395,7 +395,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
 }
 
 /// The job objects' own rules refuse with the queue's reasons and details.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func bodyRulesAreRefusedWithTheirReasonAndDetail() async throws {
+@Test(.timeLimit(.minutes(1))) func bodyRulesAreRefusedWithTheirReasonAndDetail() async throws {
   let harness = try Harness()
   var urgent = Fleet.defaultSchedule
   urgent.band = .urgent
@@ -419,7 +419,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAgentsTwentyFirstQueuedJobIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func anAgentsTwentyFirstQueuedJobIsRefused() async throws {
   let harness = try Harness()
   for _ in 0..<20 { _ = try await harness.submit(by: Fleet.agent) }
   await expectRejection(.quotaExceeded) {
@@ -431,7 +431,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
   for _ in 0..<30 { _ = try await harness.submit(by: Fleet.laptop) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAgentsThirdConcurrentRunIsNeverOffered() async throws {
+@Test(.timeLimit(.minutes(1))) func anAgentsThirdConcurrentRunIsNeverOffered() async throws {
   let harness = try Harness()
   for _ in 0..<3 { _ = try await harness.submit(by: Fleet.agent) }
   let first = try await harness.offer(to: Fleet.mac)
@@ -443,7 +443,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
   #expect(try await harness.claim(Fleet.vault) != nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func placementRespectsLabelsAndCapacity() async throws {
+@Test(.timeLimit(.minutes(1))) func placementRespectsLabelsAndCapacity() async throws {
   let harness = try Harness()
   var linuxOnly = Fleet.defaultSchedule
   linuxOnly.nodeLabels = ["linux"]
@@ -465,7 +465,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
 
 // MARK: Database guarantees
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func terminalJobsAndEndedAttemptsCannotBeChangedEvenDirectly() async throws {
+@Test(.timeLimit(.minutes(1))) func terminalJobsAndEndedAttemptsCannotBeChangedEvenDirectly() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   try await harness.report(offer, .succeeded)
@@ -478,7 +478,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
   #expect(try await harness.job(offer.jobID).state == .succeeded)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDecisionLogIsAppendOnly() async throws {
+@Test(.timeLimit(.minutes(1))) func theDecisionLogIsAppendOnly() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   #expect(throws: (any Error).self) {
@@ -490,7 +490,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
   #expect(try harness.scalar("SELECT count(*) FROM job_events") == 1)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDatabaseRefusesASecondLiveAttemptForAJob() async throws {
+@Test(.timeLimit(.minutes(1))) func theDatabaseRefusesASecondLiveAttemptForAJob() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   let jobID = try #require(Data(lowercaseHex: offer.jobID, count: 32))
@@ -507,7 +507,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
 
 // MARK: One transaction per decision
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFailedSubmitLeavesNoReplayRecordSoItCanBeSentAgain() async throws {
+@Test(.timeLimit(.minutes(1))) func aFailedSubmitLeavesNoReplayRecordSoItCanBeSentAgain() async throws {
   let harness = try Harness()
   let spec = try harness.fleet.jobSpec()
   try harness.database.withConnection { connection in
@@ -522,7 +522,7 @@ func eachRequestTypeHasItsMaximumLifetime(type: ObjectType, lifetime: Int64) asy
 
 // MARK: Quota and repeats (docs/spec/job-queue.md, "Per-identity limits", "Repeats and idempotency")
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSubmitterAtItsQueuedLimitStillGetsItsExistingJobBack() async throws {
+@Test(.timeLimit(.minutes(1))) func aSubmitterAtItsQueuedLimitStillGetsItsExistingJobBack() async throws {
   let harness = try Harness()
   let first = try harness.fleet.jobSpec(by: Fleet.agent)
   let job = try await harness.submit(first)
@@ -552,7 +552,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWaitingClaimPlacesWithTheCurrentRosterNotTheOneItArrivedUnder()
+@Test(.timeLimit(.minutes(1))) func aWaitingClaimPlacesWithTheCurrentRosterNotTheOneItArrivedUnder()
   async throws
 {
   let harness = try Harness()
@@ -574,7 +574,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
   #expect(try await harness.job(job.jobID, for: Fleet.otherAgent).state == .assigned)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobIsNeverCancelledOnARosterOlderThanTheOneItWasAcceptedUnder()
+@Test(.timeLimit(.minutes(1))) func aJobIsNeverCancelledOnARosterOlderThanTheOneItWasAcceptedUnder()
   async throws
 {
   let harness = try Harness()
@@ -593,7 +593,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
 
 // MARK: Waking waiting claims
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func cancellingAnOfferedJobWakesAClaimItWasHoldingBack() async throws {
+@Test(.timeLimit(.minutes(1))) func cancellingAnOfferedJobWakesAClaimItWasHoldingBack() async throws {
   let harness = try Harness()
   for _ in 0..<3 { _ = try await harness.submit(by: Fleet.agent) }
   let first = try await harness.offer()
@@ -612,7 +612,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func startingAnExpiredOfferWakesAClaimItWasHoldingBack() async throws {
+@Test(.timeLimit(.minutes(1))) func startingAnExpiredOfferWakesAClaimItWasHoldingBack() async throws {
   let harness = try Harness()
   var whole = Fleet.defaultSchedule
   whole.resources.memoryBytes = Fleet.defaultCapacity.memoryBytes
@@ -633,7 +633,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
 
 // MARK: Development key
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyRequestAcceptedUnderTheDevelopmentKeyIsRecorded() async throws {
+@Test(.timeLimit(.minutes(1))) func everyRequestAcceptedUnderTheDevelopmentKeyIsRecorded() async throws {
   for (trust, expected) in [(Fleet.Trust.development, Int64(5)), (.production, 0)] {
     let harness = try Harness(trust: trust)
     let offer = try await harness.running()
@@ -645,7 +645,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
 
 // MARK: Running-attempt hoarding (docs/spec/job-queue.md, "Runtime deadline")
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeThatStartsJobsAndNeverFinishesLosesThemAfterTheDeadline()
+@Test(.timeLimit(.minutes(1))) func aNodeThatStartsJobsAndNeverFinishesLosesThemAfterTheDeadline()
   async throws
 {
   let harness = try Harness()
@@ -677,7 +677,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
 
 // MARK: Side-effects double run on a lapsed offer (docs/spec/job-queue.md, "Offers that lapse")
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSideEffectsJobWhoseOfferLapsedIsNeverRunTwice() async throws {
+@Test(.timeLimit(.minutes(1))) func aSideEffectsJobWhoseOfferLapsedIsNeverRunTwice() async throws {
   let harness = try Harness()
   var sideEffects = Fleet.defaultSchedule
   sideEffects.retrySafety = .sideEffects
@@ -699,7 +699,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
 
 /// A heartbeat signed while the offer stood but received after it lapsed: the node asked to start it in
 /// time, and runs it only if the reply says `started`.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: RetrySafety.allCases)
+@Test(.timeLimit(.minutes(1)), arguments: RetrySafety.allCases)
 func aHeartbeatInFlightAsTheOfferLapsesNeitherRunsTheJobTwiceNorRaisesAnAlert(safety: RetrySafety)
   async throws
 {

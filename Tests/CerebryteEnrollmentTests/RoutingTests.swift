@@ -20,7 +20,7 @@ private func authoritySigned(_ encoded: Data, by harness: AuthorityHarness) thro
   return object
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTokenIsAnnouncedByItsIDUntilItExpires() throws {
+@Test(.timeLimit(.minutes(1))) func aTokenIsAnnouncedByItsIDUntilItExpires() throws {
   for trust in [Fleet.Trust.production, .development] {
     var harness = try AuthorityHarness(trust: trust)
     let bundle = try harness.issue()
@@ -43,7 +43,7 @@ private func authoritySigned(_ encoded: Data, by harness: AuthorityHarness) thro
 
 /// Only an open token of this authority is announced: never one it did not issue, one a request spent, or one whose
 /// lifetime has passed, which could open no slot a request could still use.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyAnOpenTokenIsAnnounced() throws {
+@Test(.timeLimit(.minutes(1))) func onlyAnOpenTokenIsAnnounced() throws {
   var harness = try AuthorityHarness()
   func announcing(_ id: UUID) -> EnrollmentAuthorityError? {
     do {
@@ -64,7 +64,7 @@ private func authoritySigned(_ encoded: Data, by harness: AuthorityHarness) thro
   #expect(announcing(open.token.id) == .tokenExpired)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theWaitingRequestsAreAskedForBriefly() throws {
+@Test(.timeLimit(.minutes(1))) func theWaitingRequestsAreAskedForBriefly() throws {
   for trust in [Fleet.Trust.production, .development] {
     let harness = try AuthorityHarness(trust: trust)
     let first = try authoritySigned(

@@ -9,7 +9,7 @@ import Testing
 
 /// Told started, the attempt is recorded as executing before the task begins; its exit is a signed result,
 /// delivered and answered.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartedAttemptRunsAndReportsItsResult() async throws {
+@Test(.timeLimit(.minutes(1))) func aStartedAttemptRunsAndReportsItsResult() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec(runSeconds: 5, exitCode: 0))
@@ -43,7 +43,7 @@ import Testing
 
 /// How a run ends decides the outcome; at its maximum runtime it is stopped and fails.
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded,
+  .timeLimit(.minutes(1)),
   arguments: [
     (Int64(5), Int64(3), Int64(5), ResultBody.Expected(outcome: .failed, exitCode: 3, reason: nil)),
     (100, 0, 60, .init(outcome: .failed, exitCode: nil, reason: "max_runtime_exceeded")),
@@ -70,7 +70,7 @@ func aRunEndsInItsOutcome(runSeconds: Int64, exitCode: Int64, advance: Int64, ex
 
 /// An executor that fails for reasons not the job's own reports an infrastructure failure; one that reports
 /// itself cancelled when nothing stopped it does too, rather than leaving the attempt executing.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [("executor_failed", false), ("executor_cancelled", true)])
+@Test(.timeLimit(.minutes(1)), arguments: [("executor_failed", false), ("executor_cancelled", true)])
 func anExecutorFailureIsAnInfrastructureFailure(reason: String, throwsCancellation: Bool) async throws {
   let setup = try EngineSetup(executor: FailingExecutor(throwsCancellation: throwsCancellation))
   let engine = try await setup.readyEngine()

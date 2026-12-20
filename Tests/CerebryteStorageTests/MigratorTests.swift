@@ -15,7 +15,7 @@ private func tableExists(_ name: String, in connection: Connection) throws -> Bo
     ?? false
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func migrationsApplyInOrderAndReRunningIsANoOp() throws {
+@Test(.timeLimit(.minutes(1))) func migrationsApplyInOrderAndReRunningIsANoOp() throws {
   let connection = try Connection.openInMemory()
   let list = [TestKinds.v1, TestKinds.v2]
   try Migrator.apply(try Migrator.pending(list, in: connection), to: connection, at: 100)
@@ -24,7 +24,7 @@ private func tableExists(_ name: String, in connection: Connection) throws -> Bo
   try connection.run("INSERT INTO notes (body, pinned) VALUES ('x', 1)")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func laterMigrationsKeepEarlierData() throws {
+@Test(.timeLimit(.minutes(1))) func laterMigrationsKeepEarlierData() throws {
   let connection = try Connection.openInMemory()
   try Migrator.apply(try Migrator.pending([TestKinds.v1], in: connection), to: connection, at: 100)
   try connection.run("INSERT INTO notes (body) VALUES ('before v2')")
@@ -36,7 +36,7 @@ private func tableExists(_ name: String, in connection: Connection) throws -> Bo
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded,
+  .timeLimit(.minutes(1)),
   arguments: [
     [TestKinds.v2],
     [TestKinds.v1, TestKinds.v1],
@@ -47,7 +47,7 @@ func migrationListsWithGapsDuplicatesOrDisorderAreRefused(list: [Migration]) thr
   #expect(throws: StorageError.invalidMigrationList) { try Migrator.pending(list, in: connection) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aMigrationThatFailsPartWayLeavesNoTraceAndCanBeRetried() throws {
+@Test(.timeLimit(.minutes(1))) func aMigrationThatFailsPartWayLeavesNoTraceAndCanBeRetried() throws {
   let connection = try Connection.openInMemory()
   let broken = Migration(
     component: "notes", version: 1,
@@ -59,7 +59,7 @@ func migrationListsWithGapsDuplicatesOrDisorderAreRefused(list: [Migration]) thr
   #expect(try ledger(connection) == ["notes/1"])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anEditedShippedMigrationIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func anEditedShippedMigrationIsRefused() throws {
   let connection = try Connection.openInMemory()
   try Migrator.apply([TestKinds.v1], to: connection, at: 100)
   let edited = Migration(
@@ -69,7 +69,7 @@ func migrationListsWithGapsDuplicatesOrDisorderAreRefused(list: [Migration]) thr
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDatabaseFromANewerEngineIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aDatabaseFromANewerEngineIsRefused() throws {
   let connection = try Connection.openInMemory()
   try Migrator.apply([TestKinds.v1, TestKinds.v2], to: connection, at: 100)
   #expect(throws: StorageError.schemaNewerThanEngine(component: "notes", version: 2)) {

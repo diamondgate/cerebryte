@@ -54,7 +54,7 @@ private let addedBySealing = [
 
 /// A database of the release before, holding a roster and a queued job: queue 4 applies after a snapshot, leaves
 /// everything there as it was, and the queue carries on.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSealingMigrationAppliesToAnExistingCoordinatorDatabase() async throws {
+@Test(.timeLimit(.minutes(1))) func theSealingMigrationAppliesToAnExistingCoordinatorDatabase() async throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
   let queued: JobRecord
@@ -93,7 +93,7 @@ private let addedBySealing = [
 
 /// A job queued before payload sealing has no recipients (docs/operations.md, "Snapshots"): it is never offered, is
 /// raised once as `job_without_recipient`, and expires with its spec.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobQueuedBeforeSealingIsNeverOfferedAndWaitsOutItsExpiry() async throws {
+@Test(.timeLimit(.minutes(1))) func aJobQueuedBeforeSealingIsNeverOfferedAndWaitsOutItsExpiry() async throws {
   let harness = try Harness()
   let jobID = try queueAsBeforeSealing(
     try harness.fleet.jobSpec(lifetime: 600), in: harness.database, at: harness.clock.unixSeconds)
@@ -110,7 +110,7 @@ private let addedBySealing = [
 }
 
 /// A migration that fails part way leaves no table and no ledger entry, and applies in full when retried.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInterruptedSealingMigrationLeavesNoTraceAndAppliesWhenRetried() throws {
+@Test(.timeLimit(.minutes(1))) func anInterruptedSealingMigrationLeavesNoTraceAndAppliesWhenRetried() throws {
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(fourthRelease, in: directory.path, at: Fleet.start)
@@ -135,7 +135,7 @@ private let addedBySealing = [
 
 /// A job's recipients are stored with it, as its box names them, each prekey by its 16-byte id, and are never
 /// changed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func recipientsAreKeptAsTheJobWasSubmitted() async throws {
+@Test(.timeLimit(.minutes(1))) func recipientsAreKeptAsTheJobWasSubmitted() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   let expected = try Fleet.nodes.sorted().map {

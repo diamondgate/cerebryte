@@ -34,7 +34,7 @@ private func schedule(_ json: String) throws(ScheduleError) -> ValidSchedule {
 private let minimal =
   #"{"job_class": "build", "resources": {"memory_bytes": 1024}, "retry_safety": "idempotent", "max_runtime_seconds": 60}"#
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aMinimalScheduleGetsItsDefaults() throws {
+@Test(.timeLimit(.minutes(1))) func aMinimalScheduleGetsItsDefaults() throws {
   let parsed = try schedule(minimal)
   #expect(parsed.band == .batch)
   #expect(parsed.nodeLabels == [])
@@ -42,7 +42,7 @@ private let minimal =
   #expect(parsed.retrySafety == .idempotent)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func labelsAreSortedAndDeduplicated() throws {
+@Test(.timeLimit(.minutes(1))) func labelsAreSortedAndDeduplicated() throws {
   let parsed = try schedule(
     #"{"job_class": "build", "node_labels": ["macos", "apple-silicon", "macos"], "resources": {"memory_bytes": 1}, "retry_safety": "checkpointed", "max_runtime_seconds": 1}"#
   )
@@ -50,7 +50,7 @@ private let minimal =
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded,
+  .timeLimit(.minutes(1)),
   arguments: [
     (
       #"{"job_class": "build", "resources": {"memory_bytes": 1}, "retry_safety": "idempotent", "max_runtime_seconds": 1, "priority": 1}"#,
@@ -142,20 +142,20 @@ func invalidSchedulesAreRefused(json: String, reason: String) {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aByteOrderMarkIsRefused() {
+@Test(.timeLimit(.minutes(1))) func aByteOrderMarkIsRefused() {
   let body = Data([0xEF, 0xBB, 0xBF]) + Data(#"{"schedule": \#(minimal), "payload": ""}"#.utf8)
   #expect(throws: StrictJSONBodyError.malformedBody) {
     try StrictJSONBody.decode(JobSpecBody.self, from: body)
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPayloadThatIsNotBase64IsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aPayloadThatIsNotBase64IsRefused() throws {
   let body = Data(#"{"schedule": \#(minimal), "payload": "not base64!"}"#.utf8)
   let decoded = try StrictJSONBody.decode(JobSpecBody.self, from: body)
   #expect(throws: JobBodyError.invalidBody("payload is not base64")) { try decoded.validated() }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func resultBodiesCheckTheirValues() throws {
+@Test(.timeLimit(.minutes(1))) func resultBodiesCheckTheirValues() throws {
   #expect(throws: Never.self) {
     try ResultBody(jobID: "x", attempt: 1, outcome: .failed, exitCode: -9).validated()
   }
@@ -167,7 +167,7 @@ func invalidSchedulesAreRefused(json: String, reason: String) {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func capacitiesCheckTheirRanges() {
+@Test(.timeLimit(.minutes(1))) func capacitiesCheckTheirRanges() {
   #expect(throws: JobBodyError.self) {
     try Capacity(memoryBytes: 1, cpuMillis: 1, gpus: 2, macosVMSlots: 0).validated()
   }
@@ -176,7 +176,7 @@ func invalidSchedulesAreRefused(json: String, reason: String) {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func jobIDsAreExactlyLowercaseHex() {
+@Test(.timeLimit(.minutes(1))) func jobIDsAreExactlyLowercaseHex() {
   let hex = String(repeating: "ab", count: 32)
   #expect(Data(lowercaseHex: hex, count: 32)?.lowercaseHex == hex)
   #expect(Data(lowercaseHex: hex.uppercased(), count: 32) == nil)

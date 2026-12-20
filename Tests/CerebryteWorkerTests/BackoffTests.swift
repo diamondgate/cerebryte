@@ -4,7 +4,7 @@ import Testing
 
 /// Exponential from 1 s to a 30 s cap with full jitter, and never less than a `Retry-After`, which the engine
 /// holds to its ceiling.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func backOffDoublesToACapWithFullJitter() {
+@Test(.timeLimit(.minutes(1))) func backOffDoublesToACapWithFullJitter() {
   var backoff = Backoff()
   let waits = (0..<8).map { _ in backoff.next(retryAfterSeconds: nil, random: { 0.5 }) }
   #expect(
@@ -30,7 +30,7 @@ import Testing
 }
 
 /// A configured clock-skew back-off starts at its floor and doubles to its cap.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aConfiguredClockSkewBackOffRunsFromItsFloorToItsCap() throws {
+@Test(.timeLimit(.minutes(1))) func aConfiguredClockSkewBackOffRunsFromItsFloorToItsCap() throws {
   var configured = try WorkerLimits(clockSkewBackoffFloorSeconds: 10, clockSkewBackoffCapSeconds: 60)
     .clockSkewBackoff
   #expect(

@@ -15,7 +15,7 @@ private let requestID = UUID(
 // The tests pin a node of the test fleet's genesis roster: the queue pins only an identity its roster lists.
 private let listed = Fleet.mac
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCoordinatorHasNoIdentityUntilOneIsPinned() async throws {
+@Test(.timeLimit(.minutes(1))) func theCoordinatorHasNoIdentityUntilOneIsPinned() async throws {
   let harness = try Harness()
   #expect(try await harness.queue.coordinatorIdentity() == nil)
   let key = harness.fleet.key(listed)
@@ -31,7 +31,7 @@ private let listed = Fleet.mac
 
 /// How a roster lists an identity is worked out from the roster alone, as the queue does, so a caller holding the
 /// roster needs no turn of the queue.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStandingIsReadFromTheRosterAlone() throws {
+@Test(.timeLimit(.minutes(1))) func aStandingIsReadFromTheRosterAlone() throws {
   let harness = try Harness()
   let key = harness.fleet.key(listed).publicKey.rawRepresentation
   let roster = harness.fleet.roster
@@ -50,7 +50,7 @@ private let listed = Fleet.mac
 
 /// The queue pins only an identity its current roster lists, active and unexpired, under the key pinned: one
 /// revoked, suspended or expired since the enrollment adopted it, or never listed, is not pinned.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyAnIdentityTheRosterListsAsCurrentIsPinned() async throws {
+@Test(.timeLimit(.minutes(1))) func onlyAnIdentityTheRosterListsAsCurrentIsPinned() async throws {
   let unpublished = try Harness(published: false)
   #expect(
     try await unpublished.queue.pinCoordinatorIdentity(
@@ -83,7 +83,7 @@ private let listed = Fleet.mac
 }
 
 /// How the current roster lists an identity pinned before it changed, for the coordinator's start to report.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theStandingOfThePinnedIdentityFollowsTheRoster() async throws {
+@Test(.timeLimit(.minutes(1))) func theStandingOfThePinnedIdentityFollowsTheRoster() async throws {
   let harness = try Harness()
   guard
     case .pinned(let pinned) = try await harness.queue.pinCoordinatorIdentity(
@@ -99,7 +99,7 @@ private let listed = Fleet.mac
 
 /// The same identity again is answered as pinned, so a step retried after a restart finds it done; any other is
 /// refused, and the pinned one stays.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyTheIdentityPinnedIsPinnedAgain() async throws {
+@Test(.timeLimit(.minutes(1))) func onlyTheIdentityPinnedIsPinnedAgain() async throws {
   let harness = try Harness()
   let key = harness.fleet.key(listed)
   let pinned = try await harness.queue.pinCoordinatorIdentity(
@@ -122,7 +122,7 @@ private let listed = Fleet.mac
 }
 
 /// Nothing changes the pinned identity in the database, the coordinator included, and it has one slot.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func thePinnedIdentityIsFixedInTheDatabase() async throws {
+@Test(.timeLimit(.minutes(1))) func thePinnedIdentityIsFixedInTheDatabase() async throws {
   let harness = try Harness()
   _ = try await harness.queue.pinCoordinatorIdentity(
     nodeID: listed, publicKey: harness.fleet.key(listed).publicKey, requestID: requestID)
@@ -154,7 +154,7 @@ private let listed = Fleet.mac
 }
 
 /// A restart finds the identity pinned.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func thePinnedIdentityOutlivesARestart() async throws {
+@Test(.timeLimit(.minutes(1))) func thePinnedIdentityOutlivesARestart() async throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
   let key = fleet.key(listed)

@@ -93,7 +93,7 @@ private struct Authority {
 
 /// A token's bundle is shown and never written; its announcement and the prekey it is sealed to are, and what the
 /// authority keeps is owner-only.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTokenIsIssuedWithItsAnnouncementAndAPrekey() throws {
+@Test(.timeLimit(.minutes(1))) func aTokenIsIssuedWithItsAnnouncementAndAPrekey() throws {
   let fleet = try Authority()
   let issued = try fleet.issue()
   let announced = try SignedObject(parsing: fleet.read(issued.announcement))
@@ -118,7 +118,7 @@ private struct Authority {
 
 /// One prekey serves every token until it has less than a day left; then a new one is published, and one past its
 /// expiry is deleted with its private half.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func thePrekeyIsRenewedBeforeItRunsOut() throws {
+@Test(.timeLimit(.minutes(1))) func thePrekeyIsRenewedBeforeItRunsOut() throws {
   let fleet = try Authority()
   let first = try fleet.issue()
   let second = try fleet.issue("mac-2")
@@ -144,7 +144,7 @@ private struct Authority {
 /// A request is taken in, shown with the first six words the device shows, refused on wrong words with nothing
 /// written but the count, and approved on the right ones into a roster, a checkpoint and a response the device
 /// adopts. No word reaches any file.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestIsTakenInAndApproved() throws {
+@Test(.timeLimit(.minutes(1))) func aRequestIsTakenInAndApproved() throws {
   let fleet = try Authority()
   let issued = try fleet.issue()
   let device = try fleet.device(issued)
@@ -195,7 +195,7 @@ private struct Authority {
 
 /// A request the ledger holds is not taken in again, as the coordinator keeps offering it until its response is
 /// stored; what cannot be taken in is refused and recorded, and an answer of another shape is refused whole.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func requestsAreTakenInOnce() throws {
+@Test(.timeLimit(.minutes(1))) func requestsAreTakenInOnce() throws {
   let fleet = try Authority()
   let device = try fleet.device(try fleet.issue())
   let envelope = device.pending.envelope.encoded
@@ -217,7 +217,7 @@ private struct Authority {
 }
 
 /// A denied request leaves the list and cannot be approved; nor can a request never taken in.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDeniedRequestIsNotApproved() throws {
+@Test(.timeLimit(.minutes(1))) func aDeniedRequestIsNotApproved() throws {
   let fleet = try Authority()
   let device = try fleet.device(try fleet.issue())
   _ = try fleet.receive([device.pending.envelope.encoded])
@@ -235,7 +235,7 @@ private struct Authority {
 }
 
 /// Approval refuses to replace any file it would write, before it approves: the request stays pending.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func approvalReplacesNoFile() throws {
+@Test(.timeLimit(.minutes(1))) func approvalReplacesNoFile() throws {
   let fleet = try Authority()
   let device = try fleet.device(try fleet.issue())
   _ = try fleet.receive([device.pending.envelope.encoded])
@@ -250,7 +250,7 @@ private struct Authority {
 /// An approval stopped at any point after it was decided is finished, as decided, by running `approve` for the same
 /// request again, without the words; every other command refuses until then, naming it. What it wrote before the stop
 /// is kept, never written twice, and the device adopts the response.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInterruptedApprovalIsFinishedByApprovingAgain() throws {
+@Test(.timeLimit(.minutes(1))) func anInterruptedApprovalIsFinishedByApprovingAgain() throws {
   let stepCount = 6
   for stop in 0..<stepCount {
     let fleet = try Authority()
@@ -303,7 +303,7 @@ private struct Authority {
 private struct WordsAsked: Error {}
 
 /// `roster sign` writes the next roster as approval and `fleet set-status` do, so it takes their lock.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterSigningTakesTheEnrollmentLock() throws {
+@Test(.timeLimit(.minutes(1))) func rosterSigningTakesTheEnrollmentLock() throws {
   let fleet = try Authority()
   let document = fleet.file("roster-1.json")
   let output = fleet.root.file("signed.cbo")
@@ -323,7 +323,7 @@ private struct WordsAsked: Error {}
 
 /// One ledger has one writer: a second command waits for none and changes nothing. A ledger another version wrote,
 /// or one others may read, is refused.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theLedgerHasOneWriterAndIsOwnerOnly() throws {
+@Test(.timeLimit(.minutes(1))) func theLedgerHasOneWriterAndIsOwnerOnly() throws {
   let fleet = try Authority()
   _ = try fleet.issue()
   let lockPath = fleet.file(DevelopmentFleet.lockFileName)
@@ -345,7 +345,7 @@ private struct WordsAsked: Error {}
 }
 
 /// `--send` publishes with PUT where the operation is a PUT, a signed object either way.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func objectsArePutWhereTheOperationIsAPut() async throws {
+@Test(.timeLimit(.minutes(1))) func objectsArePutWhereTheOperationIsAPut() async throws {
   let configuration = URLSessionConfiguration.ephemeral
   configuration.protocolClasses = [RecordingReply.self]
   let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
@@ -386,7 +386,7 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 
 /// A token that supersedes an identity enrolls the new one and revokes the old in the same roster; the request is
 /// shown as a replacement whose old key did not sign.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplacementRevokesTheIdentityItSupersedes() throws {
+@Test(.timeLimit(.minutes(1))) func aReplacementRevokesTheIdentityItSupersedes() throws {
   let fleet = try Authority()
   try enrollNode(
     "mac-0", key: try SoftwareCompositeSigningKey(), fleetDirectory: fleet.fleetDirectory, clock: fleet.clock)
@@ -409,7 +409,7 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 
 /// A status change is the next roster, signed and checkpointed as a node verifies them; revocation is final, and an
 /// id the roster does not list, or a status it has already, writes nothing.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func statusChangesAreSignedRosters() throws {
+@Test(.timeLimit(.minutes(1))) func statusChangesAreSignedRosters() throws {
   let fleet = try Authority()
   try enrollNode(
     "mac-0", key: try SoftwareCompositeSigningKey(), fleetDirectory: fleet.fleetDirectory, clock: fleet.clock)
@@ -447,7 +447,7 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 /// `--kind` defaults to a node, bound to the worker role with its capacity caps; an operator device is bound to
 /// operator-submit and has no caps. Caps are refused on anything but a node, and only a node or an operator device
 /// is issued a token.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTokenIsForANodeUnlessTheKindSaysAnOperatorDevice() throws {
+@Test(.timeLimit(.minutes(1))) func aTokenIsForANodeUnlessTheKindSaysAnOperatorDevice() throws {
   let node = try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "mac-10"]).grant()
   #expect(node.kind == .node)
   #expect(node.bindings == [RoleBinding(role: "worker", scope: nil, expires: nil)])
@@ -480,7 +480,7 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 }
 
 /// An operator device's token is issued by the development authority as any other, and recorded with its kind.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOperatorDevicesTokenIsIssued() throws {
+@Test(.timeLimit(.minutes(1))) func anOperatorDevicesTokenIsIssued() throws {
   let authority = try Authority()
   let grant = try EnrollmentCommand.Token.parse([
     "--dir", authority.fleetDirectory, "--id", "laptop-5", "--kind", "operator-device",
@@ -496,7 +496,7 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 
 /// A role holding a permission only a node may hold is refused at token time for any other kind, as the roster would
 /// refuse it at approval.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTokenIsRefusedForABindingTheRosterWouldRefuse() throws {
+@Test(.timeLimit(.minutes(1))) func aTokenIsRefusedForABindingTheRosterWouldRefuse() throws {
   for invalid in [
     ["--kind", "operator-device", "--role", "worker"],
     ["--kind", "operator-device", "--role", "coordinator"],
@@ -514,7 +514,7 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 /// `--tier` holds every binding to the tiers named, so an operator device with a software key, confirmed remotely,
 /// is approvable under the ceiling when they are tiers whose ceremony is `auto`, such as the development fleet's
 /// `routine`; without it the same request is refused as `ceiling_exceeded`.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSoftwareKeyOperatorDeviceHeldToAnAutoTierIsApproved() throws {
+@Test(.timeLimit(.minutes(1))) func aSoftwareKeyOperatorDeviceHeldToAnAutoTierIsApproved() throws {
   for tiers in [["routine"], []] {
     let fleet = try Authority()
     let grant = try EnrollmentCommand.Token.parse(
@@ -549,7 +549,7 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 }
 
 /// The token's help names each option once.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTokenHelpSaysWhatADeviceClassIs() {
+@Test(.timeLimit(.minutes(1))) func theTokenHelpSaysWhatADeviceClassIs() {
   let help = EnrollmentCommand.Token.helpMessage(columns: 200)
   #expect(help.contains("The device's class."))
   #expect(!help.contains("device's device class"))

@@ -22,7 +22,7 @@ let addedByReplaceRefusal = [
 
 /// Every append-only table refuses a replace on every key, read from the schema and tried on a row of each: the
 /// queue's logs as the queue writes them, and a pinned identity and a stored roster seeded as rows.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyAppendOnlyCoordinatorTableRefusesAReplace() async throws {
+@Test(.timeLimit(.minutes(1))) func everyAppendOnlyCoordinatorTableRefusesAReplace() async throws {
   let harness = try await filledHarness()
   try harness.database.withConnection { connection throws in
     try connection.execute(
@@ -58,7 +58,7 @@ private let jobEvents: StaticString = """
   ORDER BY job_id, sequence
   """
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theJobHistoryRefusesAReplace() async throws {
+@Test(.timeLimit(.minutes(1))) func theJobHistoryRefusesAReplace() async throws {
   let harness = try await filledHarness()
   let replaces: [StaticString] = [
     """
@@ -92,7 +92,7 @@ private let nodeEvents: StaticString = """
   """
 
 /// A node event is logged once: the same fence again is not an error and logs nothing more.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theNodeEventLogRefusesAReplace() async throws {
+@Test(.timeLimit(.minutes(1))) func theNodeEventLogRefusesAReplace() async throws {
   let harness = try await filledHarness()
   let replaces: [StaticString] = [
     """
@@ -132,7 +132,7 @@ private let developmentKeyAcceptances: StaticString = """
   ORDER BY signer, unique_id
   """
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDevelopmentKeyLogRefusesAReplace() async throws {
+@Test(.timeLimit(.minutes(1))) func theDevelopmentKeyLogRefusesAReplace() async throws {
   let harness = try await filledHarness()
   let replaces: [StaticString] = [
     """
@@ -168,7 +168,7 @@ private let schedulingTunings: StaticString = """
 
 /// A replace naming the current tuning as its previous one passes the chain, so only the replace guard stops it, on
 /// either key: the sequence, or the content hash under a new sequence.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTuningLogRefusesAReplace() async throws {
+@Test(.timeLimit(.minutes(1))) func theTuningLogRefusesAReplace() async throws {
   let harness = try await filledHarness()
   let replaces: [StaticString] = [
     """
@@ -219,7 +219,7 @@ private let policyEvents: StaticString = """
   FROM scheduling_policy_events ORDER BY sequence
   """
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func thePolicyEventLogRefusesAReplace() async throws {
+@Test(.timeLimit(.minutes(1))) func thePolicyEventLogRefusesAReplace() async throws {
   let harness = try await filledHarness()
   let replaces: [StaticString] = [
     """
@@ -308,7 +308,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
 
 /// Queue 7 and roster 2 apply after a snapshot and keep every row; the queue carries on, its logs refuse a replace,
 /// and opening again applies nothing and takes no snapshot.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theReplaceGuardsApplyToAnExistingCoordinatorDatabase() async throws {
+@Test(.timeLimit(.minutes(1))) func theReplaceGuardsApplyToAnExistingCoordinatorDatabase() async throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
   let job = try await seventhReleaseDatabase(in: directory.path, fleet: fleet)
@@ -354,7 +354,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
 }
 
 /// A migration that fails part way leaves no trigger and no ledger entry, and applies in full when retried.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInterruptedReplaceGuardMigrationLeavesNoTraceAndAppliesWhenRetried()
+@Test(.timeLimit(.minutes(1))) func anInterruptedReplaceGuardMigrationLeavesNoTraceAndAppliesWhenRetried()
   async throws
 {
   let directory = try TemporaryDirectory()
@@ -385,7 +385,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
 
 /// Going back: the release before refuses the migrated database as written by a newer engine, and opens the
 /// snapshot taken before the migration once it is restored, with every row as it was.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func restoringThePreReplaceGuardSnapshotGoesBackToTheReleaseBefore()
+@Test(.timeLimit(.minutes(1))) func restoringThePreReplaceGuardSnapshotGoesBackToTheReleaseBefore()
   async throws
 {
   let directory = try TemporaryDirectory()

@@ -216,7 +216,7 @@ struct AdoptionFixture {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDeviceAdoptsAnApprovedResponseOnceCaughtUp() throws {
+@Test(.timeLimit(.minutes(1))) func theDeviceAdoptsAnApprovedResponseOnceCaughtUp() throws {
   for trust in [Fleet.Trust.production, .development] {
     var fixture = try AdoptionFixture(trust: trust)
     let approval = try fixture.harness.approve(fixture.pending)
@@ -237,7 +237,7 @@ struct AdoptionFixture {
 
 /// The response carries one roster and its checkpoint, however long the fleet's history: its size does not grow with
 /// the chain.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theResponseDoesNotGrowWithTheChain() throws {
+@Test(.timeLimit(.minutes(1))) func theResponseDoesNotGrowWithTheChain() throws {
   var short = try AdoptionFixture()
   let shortResponse = try short.harness.approve(short.pending).response
   var long = try AdoptionFixture()
@@ -254,7 +254,7 @@ struct AdoptionFixture {
 
 /// The chain the device catches up must reach exactly the roster the checkpoint names; rosters after it are left for
 /// the node's own catch-up.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCaughtUpChainMustReachTheCheckpointedRoster() throws {
+@Test(.timeLimit(.minutes(1))) func theCaughtUpChainMustReachTheCheckpointedRoster() throws {
   let fixture = try AdoptionFixture()
   let response = try fixture.response()
   let named = try #require(fixture.defaultChain.last)
@@ -277,7 +277,7 @@ struct AdoptionFixture {
 
 /// The checkpoint must be the authority's and name the response's roster; once caught up it must verify against
 /// that roster. It may have expired: the response's own lifetime bounds the answer.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCheckpointMustBeTheAuthoritysAndNameTheRoster() throws {
+@Test(.timeLimit(.minutes(1))) func theCheckpointMustBeTheAuthoritysAndNameTheRoster() throws {
   let fixture = try AdoptionFixture()
   let named = try #require(fixture.defaultChain.last)
   let genesisCheckpoint = try fixture.checkpoint(naming: fixture.genesis.encoded)
@@ -295,7 +295,7 @@ struct AdoptionFixture {
 }
 
 /// A response the authority the bundle pinned did not sign, alone, is refused.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResponseFromAnotherSignerIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aResponseFromAnotherSignerIsRefused() throws {
   let fixture = try AdoptionFixture()
   let other = try AuthorityFixture.otherKey.get()
   let responses = [
@@ -310,7 +310,7 @@ struct AdoptionFixture {
   #expect(try fixture.refusal(of: fixture.response()) == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResponseToAnotherRequestIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aResponseToAnotherRequestIsRefused() throws {
   let fixture = try AdoptionFixture()
   let otherID = try fixture.response(requestID: SignedObjectHeader.newUniqueID())
   let otherClaim = try fixture.response(requestHash: Data(repeating: 0, count: 32))
@@ -320,25 +320,25 @@ struct AdoptionFixture {
 }
 
 /// AES-GCM does not commit to its key, so a response box with a second recipient is refused.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResponseBoxWithTwoRecipientsIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aResponseBoxWithTwoRecipientsIsRefused() throws {
   let fixture = try AdoptionFixture()
   let response = try fixture.response(alsoTo: AuthorityFixture.strayRecipient())
   #expect(fixture.adopt(response).refusal == .box(.invalidSealedPayload))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResponseMustAssignTheIDAskedFor() throws {
+@Test(.timeLimit(.minutes(1))) func aResponseMustAssignTheIDAskedFor() throws {
   let fixture = try AdoptionFixture()
   #expect(try fixture.refusal(of: fixture.response(id: "mac-10")) == .idMismatch)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredResponseIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func anExpiredResponseIsRefused() throws {
   let fixture = try AdoptionFixture()
   let response = try fixture.response()
   fixture.fleet.clock.advance(by: 3600 + 121)
   #expect(fixture.adopt(response).refusal == .object(.expired))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTrustMustFitTheAuthority() throws {
+@Test(.timeLimit(.minutes(1))) func theTrustMustFitTheAuthority() throws {
   let production = try AdoptionFixture()
   let development = try AdoptionFixture(trust: .development)
   let other = try AuthorityFixture.otherKey.get().publicKey
@@ -359,7 +359,7 @@ struct AdoptionFixture {
 
 /// The trust the response vouches for must lead to the roster it names: a chain it does not anchor is refused, and
 /// so is a response with no roster.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theChainMustVerifyFromTheTrust() throws {
+@Test(.timeLimit(.minutes(1))) func theChainMustVerifyFromTheTrust() throws {
   let fixture = try AdoptionFixture()
   var otherAnchor = try fixture.defaultTrust()
   otherAnchor.genesisAnchor?.vaultNodeKey = try AuthorityFixture.otherKey.get().publicKey.rawRepresentation
@@ -374,7 +374,7 @@ struct AdoptionFixture {
 
 /// The roster that adds the device must list it exactly as it asked: its kind, its keys and their protection,
 /// active.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theRosterMustListTheDeviceExactly() throws {
+@Test(.timeLimit(.minutes(1))) func theRosterMustListTheDeviceExactly() throws {
   let fixture = try AdoptionFixture()
   let listing = fixture.listing
   func listed(_ change: (inout RosterIdentity) -> Void) -> RosterIdentity {
@@ -405,7 +405,7 @@ struct AdoptionFixture {
 }
 
 /// In production the roster that adds the device must still name the responding key as an active vault node.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theResponderMustBeAVaultNodeOfTheRoster() throws {
+@Test(.timeLimit(.minutes(1))) func theResponderMustBeAVaultNodeOfTheRoster() throws {
   let fixture = try AdoptionFixture()
   let listing = fixture.listing
   let moved = try fixture.chain { document in
@@ -424,7 +424,7 @@ struct AdoptionFixture {
 
 /// The roster that added the device must carry the presence signature of the console whose key the device's words
 /// showed, not another console's.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDeviceMustBeAddedUnderTheFingerprintedConsole() throws {
+@Test(.timeLimit(.minutes(1))) func theDeviceMustBeAddedUnderTheFingerprintedConsole() throws {
   let fixture = try AdoptionFixture()
   for rosters in [try fixture.chainUnderAnotherConsole(), try fixture.chainUnderAReplacedConsoleKey()] {
     #expect(try fixture.refusal(answering: rosters) == .consoleMismatch)
@@ -432,7 +432,7 @@ struct AdoptionFixture {
 }
 
 /// A response is at most 4 MiB: the authority sends none larger and the device reads none larger.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResponseIsBoundedInSize() throws {
+@Test(.timeLimit(.minutes(1))) func aResponseIsBoundedInSize() throws {
   #expect(EnrollmentResponse.maximumCount == 4_194_304)
   var fixture = try AdoptionFixture()
   let harness = fixture.harness
@@ -459,7 +459,7 @@ struct AdoptionFixture {
   #expect(open(within: response.count) == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func responseReasonsAreStable() {
+@Test(.timeLimit(.minutes(1))) func responseReasonsAreStable() {
   let reasons: [(EnrollmentResponseRejection, String)] = [
     (.tooLarge, "response_too_large"),
     (.object(.expired), "expired"), (.signerMismatch, "response_signer_mismatch"),

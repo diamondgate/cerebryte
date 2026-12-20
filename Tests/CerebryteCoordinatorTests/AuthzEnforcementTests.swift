@@ -158,7 +158,7 @@ private func everyGrant(for operation: String) -> [Grant] {
   Permission.catalogue.filter { !$0.nodeOnly || Scene.subject(of: operation) == Fleet.mac }.map { grant($0) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyOperationEnforcingGrantsRefusesAnIdentityWithoutThePermission()
+@Test(.timeLimit(.minutes(1))) func everyOperationEnforcingGrantsRefusesAnIdentityWithoutThePermission()
   async throws
 {
   for operation in try operationsEnforcingGrants() {
@@ -173,7 +173,7 @@ private func everyGrant(for operation: String) -> [Grant] {
 /// A grant of the declared permission scoped to a class the jobs are not: the request reaches no job. A read,
 /// cancel or start of one is refused; a listing leaves it out; a claim finds no work; and a heartbeat that
 /// lists an offer withdraws it, under `node.jobs.run`.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyScopedOperationIsCheckedAgainstTheJobsClass() async throws {
+@Test(.timeLimit(.minutes(1))) func everyScopedOperationIsCheckedAgainstTheJobsClass() async throws {
   let outOfScope = Outcome(status: 403, reason: "out_of_scope")
   let expected: [String: (Permission, Outcome)] = [
     "listJobs": (.jobsStatusRead, Outcome(status: 200, listed: [])),
@@ -194,7 +194,7 @@ private func everyGrant(for operation: String) -> [Grant] {
 }
 
 /// The same requests with every grant unrestricted reach the job, so the rows above fail for their scope alone.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theScopedRequestsReachTheJobWithUnrestrictedGrants() async throws {
+@Test(.timeLimit(.minutes(1))) func theScopedRequestsReachTheJobWithUnrestrictedGrants() async throws {
   let node = everyGrant(for: "startAttempt")
   let laptop = everyGrant(for: "getJob")
   #expect(try await Scene.outcome(of: "startAttempt", grants: node).status == 200)
@@ -205,7 +205,7 @@ private func everyGrant(for operation: String) -> [Grant] {
 }
 
 /// The tuning operations, unscoped, answer with every grant: the refusals above are for the permission alone.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTuningOperationsAnswerWithTheirGrants() async throws {
+@Test(.timeLimit(.minutes(1))) func theTuningOperationsAnswerWithTheirGrants() async throws {
   let laptop = everyGrant(for: "setSchedulingTuning")
   #expect(try await Scene.outcome(of: "setSchedulingTuning", grants: laptop) == Outcome(status: 200))
   #expect(try await Scene.outcome(of: "getSchedulingTuning", grants: laptop) == Outcome(status: 200))

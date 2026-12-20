@@ -7,13 +7,13 @@ import Testing
 // step at its own clock. Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterChainVectorsVerifyAsSpecified() throws {
+@Test(.timeLimit(.minutes(1))) func rosterChainVectorsVerifyAsSpecified() throws {
   #expect(try RosterChainVectorFile.load().mismatches() == [])
 }
 
 /// What only the chain rule decides: acceptance whatever the roster's age, signers and liveness judged when
 /// it was issued, and refusal by the chain once a replay record has lapsed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterChainVectorsCoverEveryChainOutcome() throws {
+@Test(.timeLimit(.minutes(1))) func rosterChainVectorsCoverEveryChainOutcome() throws {
   let expected = Set(try RosterChainVectorFile.load().cases.flatMap { $0.steps.map(\.expect) })
   let chainOutcomes: Set<String> = [
     "accepted", SignedObjectRejection.signerExpired.rawValue, SignedObjectRejection.notYetValid.rawValue,
@@ -29,13 +29,13 @@ import Testing
 
 // The roster vectors must not change with the chain rule: this is the file as the chain rule found it. A change
 // that adds a group to it updates the digest.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterVectorsAreUnchangedByTheChainRule() throws {
+@Test(.timeLimit(.minutes(1))) func rosterVectorsAreUnchangedByTheChainRule() throws {
   let digest = SHA256.hash(data: try Data(contentsOf: RosterVectorFile.url))
   #expect(Data(digest).hex == "6d7f08393a81c2f633cc32ed2272c6d1f61331184fb68d1eb2e4a38e9224f63e")
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded, .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
+  .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writeRosterChainVectors() throws {
   // Two parts, each kept while its cases are unchanged: the cases under the file's anchor, and those added
@@ -47,7 +47,7 @@ func writeRosterChainVectors() throws {
   try write(try shared.merged(with: anchored), to: RosterChainVectorFile.url)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterChainVectorCasesWithTheirOwnAnchorShareNoObjects() throws {
+@Test(.timeLimit(.minutes(1))) func rosterChainVectorCasesWithTheirOwnAnchorShareNoObjects() throws {
   let file = try RosterChainVectorFile.load()
   let shared = file.part(anchored: false)
   let anchored = file.part(anchored: true)

@@ -20,7 +20,7 @@ extension AuthorityHarness {
 
 /// A stored ledger holds token hashes and claims, never a token or a private key, and an authority that loads it,
 /// with its prekey restored, refuses a token spent before, approves a request received before and receives a new one.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStoredLedgerCarriesTheAuthorityOnWithoutSecrets() throws {
+@Test(.timeLimit(.minutes(1))) func aStoredLedgerCarriesTheAuthorityOnWithoutSecrets() throws {
   var harness = try AuthorityHarness()
   let bundle = try harness.issue()
   let pending = try harness.device(bundle, replyKey: PrekeyPrivateKey())
@@ -52,7 +52,7 @@ extension AuthorityHarness {
 }
 
 /// Copies of an authority are one authority: a token spent through one is spent through the other.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func copiesOfAnAuthorityShareOneLedger() throws {
+@Test(.timeLimit(.minutes(1))) func copiesOfAnAuthorityShareOneLedger() throws {
   var harness = try AuthorityHarness()
   let bundle = try harness.issue()
   let first = try harness.device(bundle, replyKey: PrekeyPrivateKey())
@@ -64,7 +64,7 @@ extension AuthorityHarness {
 }
 
 /// Requests under one token arriving at once: one is received, and every other finds the token spent.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func concurrentRequestsSpendATokenOnce() async throws {
+@Test(.timeLimit(.minutes(1))) func concurrentRequestsSpendATokenOnce() async throws {
   var harness = try AuthorityHarness()
   let bundle = try harness.issue()
   let replyKey = try PrekeyPrivateKey()
@@ -89,7 +89,7 @@ extension AuthorityHarness {
 }
 
 /// Sweeping removes tokens past their lifetime and the requests under them, and keeps the rest.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func sweepingRemovesWhatHasExpired() throws {
+@Test(.timeLimit(.minutes(1))) func sweepingRemovesWhatHasExpired() throws {
   var harness = try AuthorityHarness()
   let (spent, _, _) = try harness.pending()
   let unused = try harness.device(
@@ -106,7 +106,7 @@ extension AuthorityHarness {
 }
 
 /// A sweep keeps a token through its last second, and removes it the second after.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func sweepingKeepsATokenThroughItsLastSecond() throws {
+@Test(.timeLimit(.minutes(1))) func sweepingKeepsATokenThroughItsLastSecond() throws {
   var harness = try AuthorityHarness()
   _ = try harness.issue()
   harness.fleet.clock.advance(by: TimeInterval(EnrollmentToken.lifetime))
@@ -117,7 +117,7 @@ extension AuthorityHarness {
 
 /// A new process holds only what was stored: the ledger, and the prekey its owner kept apart. Given both, it opens a
 /// request sealed before; given the ledger alone, it opens none, and spends nothing.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReloadedAuthorityOpensRequestsWithItsRestoredPrekey() throws {
+@Test(.timeLimit(.minutes(1))) func aReloadedAuthorityOpensRequestsWithItsRestoredPrekey() throws {
   var harness = try AuthorityHarness()
   let bundle = try harness.issue()
   let pending = try harness.device(bundle, replyKey: PrekeyPrivateKey())
@@ -132,7 +132,7 @@ extension AuthorityHarness {
 }
 
 /// A restored prekey keeps its object's expiry: past it, it opens nothing.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoredPrekeyExpiresWithItsObject() throws {
+@Test(.timeLimit(.minutes(1))) func aRestoredPrekeyExpiresWithItsObject() throws {
   var harness = try AuthorityHarness()
   let key = try PrekeyPrivateKey()
   let published = try harness.authority.publishPrekey(key, lifetime: 60, current: harness.genesis)
@@ -144,7 +144,7 @@ extension AuthorityHarness {
 }
 
 /// Only the authority's own `enrollment-prekey` for that key, still valid, is restored.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyTheAuthoritysOwnPrekeyIsRestored() throws {
+@Test(.timeLimit(.minutes(1))) func onlyTheAuthoritysOwnPrekeyIsRestored() throws {
   let harness = try AuthorityHarness()
   let development = try AuthorityHarness(trust: .development)
   func restoring(_ key: PrekeyPrivateKey, _ published: Data) -> EnrollmentAuthorityError? {
@@ -180,7 +180,7 @@ extension AuthorityHarness {
 }
 
 /// A prekey opens requests through its last second; past it, it opens nothing, and a sweep drops it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredPrekeyOpensNothing() throws {
+@Test(.timeLimit(.minutes(1))) func anExpiredPrekeyOpensNothing() throws {
   var harness = try AuthorityHarness()
   let shortLived = try harness.publishing(lifetime: 60).get()
   let bundle = try harness.issue()
@@ -198,7 +198,7 @@ extension AuthorityHarness {
 
 /// A refused operation can change the ledger too: wrong words count, so the ledger stored after one carries the
 /// count on, and the third wrong attempt across processes still refuses the request.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func wrongAttemptsCarryOnThroughAStoredLedger() throws {
+@Test(.timeLimit(.minutes(1))) func wrongAttemptsCarryOnThroughAStoredLedger() throws {
   var harness = try AuthorityHarness()
   let (pending, _, _) = try harness.pending()
   let wrong = pending.fingerprint.groups[0].joined(separator: " ")
@@ -211,7 +211,7 @@ extension AuthorityHarness {
 }
 
 /// The stored ledger names its format version, and a ledger of another version or none is not loaded.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStoredLedgerNamesItsVersion() throws {
+@Test(.timeLimit(.minutes(1))) func aStoredLedgerNamesItsVersion() throws {
   var harness = try AuthorityHarness()
   _ = try harness.issue()
   let stored = try JSONEncoder().encode(harness.authority.ledger)

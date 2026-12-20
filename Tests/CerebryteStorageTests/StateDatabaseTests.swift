@@ -10,7 +10,7 @@ import Testing
   import Glibc
 #endif
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func createsAnOwnerOnlyWALDatabaseStampedWithItsKind() throws {
+@Test(.timeLimit(.minutes(1))) func createsAnOwnerOnlyWALDatabaseStampedWithItsKind() throws {
   let directory = try TemporaryDirectory()
   let database = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100)
   try database.withConnection { connection in
@@ -26,7 +26,7 @@ import Testing
   #expect(!FileManager.default.fileExists(atPath: directory.file("notes.sqlite-shm")))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func stateSurvivesClosingAndReopening() throws {
+@Test(.timeLimit(.minutes(1))) func stateSurvivesClosingAndReopening() throws {
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100)
@@ -36,7 +36,7 @@ import Testing
   #expect(try reopened.withConnection { try $0.row("SELECT body FROM notes") { try $0.text(0) } } == "kept")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSecondOpenerOfTheSameStateDirectoryIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aSecondOpenerOfTheSameStateDirectoryIsRefused() throws {
   let directory = try TemporaryDirectory()
   let first = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100)
   #expect(throws: StorageError.alreadyOpenInThisProcess) {
@@ -45,13 +45,13 @@ import Testing
   _ = first
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theLockIsReleasedWhenTheDatabaseIsReleased() throws {
+@Test(.timeLimit(.minutes(1))) func theLockIsReleasedWhenTheDatabaseIsReleased() throws {
   let directory = try TemporaryDirectory()
   do { _ = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100) }
   _ = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100, busyTimeoutMilliseconds: noWait)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [0o750, 0o705, 0o770, 0o701])
+@Test(.timeLimit(.minutes(1)), arguments: [0o750, 0o705, 0o770, 0o701])
 func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
   let directory = try TemporaryDirectory()
   chmod(directory.path, mode_t(mode))
@@ -60,7 +60,7 @@ func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDatabaseFileOpenToOthersIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aDatabaseFileOpenToOthersIsRefused() throws {
   let directory = try TemporaryDirectory()
   do { _ = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100) }
   chmod(directory.file("notes.sqlite"), 0o644)
@@ -69,7 +69,7 @@ func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSymlinkedDatabasePathIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aSymlinkedDatabasePathIsRefused() throws {
   let directory = try TemporaryDirectory()
   let elsewhere = try TemporaryDirectory()
   do { _ = try StateDatabase.open(TestKinds.notesV1, in: elsewhere.path, at: 100) }
@@ -79,7 +79,7 @@ func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSymlinkedStateDirectoryIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aSymlinkedStateDirectoryIsRefused() throws {
   let directory = try TemporaryDirectory()
   let link = directory.file("state")
   let target = directory.file("real")
@@ -90,7 +90,7 @@ func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aMissingStateDirectoryIsRefusedNotCreated() throws {
+@Test(.timeLimit(.minutes(1))) func aMissingStateDirectoryIsRefusedNotCreated() throws {
   let directory = try TemporaryDirectory()
   let missing = directory.file("missing")
   #expect(throws: StorageError.io(path: missing, errno: ENOENT)) {
@@ -99,7 +99,7 @@ func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
   #expect(!FileManager.default.fileExists(atPath: missing))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDatabaseOfAnotherKindIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aDatabaseOfAnotherKindIsRefused() throws {
   let directory = try TemporaryDirectory()
   do { _ = try StateDatabase.open(TestKinds.other, in: directory.path, at: 100) }
   #expect(throws: StorageError.foreignDatabase) {
@@ -107,7 +107,7 @@ func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anUnstampedDatabaseWithTablesIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func anUnstampedDatabaseWithTablesIsRefused() throws {
   let directory = try TemporaryDirectory()
   let path = directory.file("notes.sqlite")
   // Another application's SQLite file: no application id, but it has tables.
@@ -118,7 +118,7 @@ func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFileThatIsNotSQLiteIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aFileThatIsNotSQLiteIsRefused() throws {
   let directory = try TemporaryDirectory()
   let path = directory.file("notes.sqlite")
   let garbage = Data(repeating: 0x41, count: 8192)
@@ -129,7 +129,7 @@ func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStateDirectoryReachedThroughASymbolicLinkIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aStateDirectoryReachedThroughASymbolicLinkIsRefused() throws {
   let directory = try TemporaryDirectory()
   let real = directory.file("real")
   mkdir(real, 0o700)
@@ -146,7 +146,7 @@ func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
 }
 
 /// A directory to create through a symbolic link is refused before anything is created where the link points.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStateDirectoryIsNotCreatedThroughASymbolicLink() throws {
+@Test(.timeLimit(.minutes(1))) func aStateDirectoryIsNotCreatedThroughASymbolicLink() throws {
   let directory = try TemporaryDirectory()
   let real = directory.file("real")
   mkdir(real, 0o700)
@@ -161,7 +161,7 @@ func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
 // Linux; the macOS SQLite build was not affected when probed). So a second open in the same process is refused
 // before anything opens the file: here the file's permissions are broken, and the refusal still names the
 // open database rather than the permissions, which checking the file would have reported.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSecondOpenInTheSameProcessIsRefusedBeforeTouchingTheFile() throws {
+@Test(.timeLimit(.minutes(1))) func aSecondOpenInTheSameProcessIsRefusedBeforeTouchingTheFile() throws {
   let directory = try TemporaryDirectory()
   let first = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100)
   chmod(directory.file("notes.sqlite"), 0o644)

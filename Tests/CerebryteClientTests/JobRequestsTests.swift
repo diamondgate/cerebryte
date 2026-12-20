@@ -49,7 +49,7 @@ private func forgedPrekey(for node: String, in fleet: Fleet) throws -> Data {
     signingKey: try SoftwareCompositeSigningKey())
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aJobIsSealedToTheNodesWhosePrekeysVerifyAndTheirWorkerAdmitsIt() throws {
   let scene = try Requests()
   let prekeyID = UUID()
@@ -83,7 +83,7 @@ func aJobIsSealedToTheNodesWhosePrekeysVerifyAndTheirWorkerAdmitsIt() throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aJobNoNodeCouldOpenIsNotSigned() throws {
   let scene = try Requests()
   let forged = try forgedPrekey(for: Fleet.mac, in: scene.scene.fleet)
@@ -95,7 +95,7 @@ func aJobNoNodeCouldOpenIsNotSigned() throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aJobEveryWorkerWouldRefuseIsNotSigned() throws {
   let scene = try Requests()
   let prekeys = [try scene.scene.fleet.publishedPrekey(for: Fleet.mac)]
@@ -119,7 +119,7 @@ func aJobEveryWorkerWouldRefuseIsNotSigned() throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aCancelVerifiesAtTheWorkerAndABadJobIDIsNotSigned() throws {
   let scene = try Requests()
   let jobID = String(repeating: "a", count: 64)
@@ -135,7 +135,7 @@ func aCancelVerifiesAtTheWorkerAndABadJobIDIsNotSigned() throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aDirectoryRequestIsSignedByTheClientForTheCoordinator() throws {
   let scene = try Requests()
   let request = try SignedObject(parsing: try scene.requests.directoryRequest(under: scene.held))
@@ -148,7 +148,7 @@ func aDirectoryRequestIsSignedByTheClientForTheCoordinator() throws {
 }
 
 /// The client has no presence key: a request its grant allows only with a touch is refused before it is signed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aRequestOnlyATouchWouldAllowIsRefusedLocally() throws {
   let base = try ClientFleet()
   let touched = try base.successor(of: base.roster) { document in

@@ -19,7 +19,7 @@ private struct HeartbeatPrekeyBody: Decodable {
   let prekey_id: String?
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodePublishesItsPrekeyAndItsHeartbeatRepliesNameIt() async throws {
+@Test(.timeLimit(.minutes(1))) func aNodePublishesItsPrekeyAndItsHeartbeatRepliesNameIt() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let log = CapturedLog()
@@ -44,7 +44,7 @@ private struct HeartbeatPrekeyBody: Decodable {
   #expect(entry.2["held_prekey_id"] == "\(id)")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func refusedPrekeysAnswerTheirStatusAndAreLogged() async throws {
+@Test(.timeLimit(.minutes(1))) func refusedPrekeysAnswerTheirStatusAndAreLogged() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let log = CapturedLog()
@@ -72,7 +72,7 @@ private struct HeartbeatPrekeyBody: Decodable {
   #expect(!log.all.contains { $0.1 == "prekey_published" })
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func droppedPrekeysAndNodesWithoutOneAreLogged() throws {
+@Test(.timeLimit(.minutes(1))) func droppedPrekeysAndNodesWithoutOneAreLogged() throws {
   let log = CapturedLog()
   let logger = Logger(label: "test") { _ in log }
   CoordinatorServer.noticeLogger(logger)(
@@ -96,7 +96,7 @@ private struct DirectoryBody: Decodable {
   let prekeys: [String]
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDirectoryIsReadOverTheAPI() async throws {
+@Test(.timeLimit(.minutes(1))) func theDirectoryIsReadOverTheAPI() async throws {
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
   let log = CapturedLog()
@@ -144,7 +144,7 @@ private struct ProblemWithRosters: Decodable {
 
 /// A payload that is not a sealed box, or whose box header does not parse, is refused at submit with 400 and logged;
 /// a sealed one is queued.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anUnsealedPayloadIsRefusedAtSubmit() async throws {
+@Test(.timeLimit(.minutes(1))) func anUnsealedPayloadIsRefusedAtSubmit() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let log = CapturedLog()
@@ -168,7 +168,7 @@ private struct ProblemWithRosters: Decodable {
     ])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFailedSealingCheckIsLogged() throws {
+@Test(.timeLimit(.minutes(1))) func aFailedSealingCheckIsLogged() throws {
   let log = CapturedLog()
   CoordinatorServer.alertLogger(Logger(label: "test") { _ in log })(
     .sealingCheckFailed(check: .nodesWithoutPrekey, reason: "store_unavailable"))
@@ -178,7 +178,7 @@ private struct ProblemWithRosters: Decodable {
   #expect(log.all[0].2["reason"] == "store_unavailable")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobWithoutRecipientIsLogged() throws {
+@Test(.timeLimit(.minutes(1))) func aJobWithoutRecipientIsLogged() throws {
   let log = CapturedLog()
   CoordinatorServer.alertLogger(Logger(label: "test") { _ in log })(.jobWithoutRecipient(jobID: "ab"))
   #expect(log.all.map(\.1) == ["job_without_recipient"])

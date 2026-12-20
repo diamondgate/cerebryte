@@ -23,7 +23,7 @@ private func logRows(in connection: Connection) throws -> [String] {
   try connection.rows("SELECT sequence || ' ' || hex(hash) || ' ' || at FROM log") { try $0.text(0) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSoundReplaceGuardPassesAndTheTryLeavesNoTrace() throws {
+@Test(.timeLimit(.minutes(1))) func aSoundReplaceGuardPassesAndTheTryLeavesNoTrace() throws {
   let connection = try scratchLog()
   try connection.execute(
     """
@@ -37,7 +37,7 @@ private func logRows(in connection: Connection) throws -> [String] {
   #expect(try connection.row("SELECT count(*) FROM temp.sqlite_schema") { try $0.integer(0) } == 0)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTableWithoutAReplaceGuardHasEveryKeyOpen() throws {
+@Test(.timeLimit(.minutes(1))) func aTableWithoutAReplaceGuardHasEveryKeyOpen() throws {
   let check = try checkReplaceGuards(in: try scratchLog())
   #expect(check.openKeys == ["log (hash)", "log (sequence)"])
   #expect(
@@ -46,7 +46,7 @@ private func logRows(in connection: Connection) throws -> [String] {
 }
 
 /// A guard that names the key but does not fire passes the reading of the schema, and is caught by trying it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aGuardThatDoesNotFireIsCaughtByTryingAReplace() throws {
+@Test(.timeLimit(.minutes(1))) func aGuardThatDoesNotFireIsCaughtByTryingAReplace() throws {
   let connection = try scratchLog()
   try connection.execute(
     """
@@ -62,7 +62,7 @@ private func logRows(in connection: Connection) throws -> [String] {
 }
 
 /// A replace refused only by some other rule, here a refusal of its own, is not taken for the table's guard.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplaceRefusedForAnotherReasonIsReported() throws {
+@Test(.timeLimit(.minutes(1))) func aReplaceRefusedForAnotherReasonIsReported() throws {
   let connection = try scratchLog()
   try connection.execute(
     """
@@ -77,7 +77,7 @@ private func logRows(in connection: Connection) throws -> [String] {
     ])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAppendOnlyTableWithoutARowIsLeftForACheckByHand() throws {
+@Test(.timeLimit(.minutes(1))) func anAppendOnlyTableWithoutARowIsLeftForACheckByHand() throws {
   let connection = try scratchLog()
   try connection.execute(
     """
@@ -93,7 +93,7 @@ private func logRows(in connection: Connection) throws -> [String] {
 }
 
 /// A partial or expression unique index is not a key the check can read or try, so it is named rather than thrown on.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func partialAndExpressionUniqueIndexesAreLeftForACheckByHand() throws {
+@Test(.timeLimit(.minutes(1))) func partialAndExpressionUniqueIndexesAreLeftForACheckByHand() throws {
   let connection = try scratchLog()
   try connection.execute(
     """

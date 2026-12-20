@@ -48,7 +48,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSessionOpensCarriesRequestsAndCloses() throws {
+@Test(.timeLimit(.minutes(1))) func aSessionOpensCarriesRequestsAndCloses() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -73,7 +73,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 
 /// A hello is taken once: a copy is refused under the verifier's reason, whatever store sees it, as a restarted
 /// coordinator would with its replay records.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplayedHelloIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aReplayedHelloIsRefused() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let replay = InMemoryReplayStore()
@@ -87,7 +87,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   #expect(log.lines("session_refused").map { $0["reason"]?.description } == ["replayed", "replayed"])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloForAnotherResponderIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aHelloForAnotherResponderIsRefused() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let handshake = try scene.initiator()
@@ -99,7 +99,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   #expect(log.lines("session_refused").first?["peer"] == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func withoutARosterNoSessionOpens() throws {
+@Test(.timeLimit(.minutes(1))) func withoutARosterNoSessionOpens() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = SessionStore(
@@ -111,7 +111,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 }
 
 /// A finish that does not verify is refused, under the peer, and its pending session is gone.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusedFinishEndsItsPendingSession() throws {
+@Test(.timeLimit(.minutes(1))) func aRefusedFinishEndsItsPendingSession() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -126,7 +126,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   #expect(refused["peer"]?.description == Fleet.laptop)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func framesOfNoSessionHeldAreUnknownAndMalformedOnesRefused() throws {
+@Test(.timeLimit(.minutes(1))) func framesOfNoSessionHeldAreUnknownAndMalformedOnesRefused() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let other = store(scene, log: log)
@@ -139,7 +139,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 // MARK: Lifetimes
 
 /// A pending session waits for its finish as long as the setting says, through that second, and no longer.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPendingSessionWaitsForItsFinishThroughItsLimit() throws {
+@Test(.timeLimit(.minutes(1))) func aPendingSessionWaitsForItsFinishThroughItsLimit() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -154,7 +154,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   #expect(log.closeReasons == ["pending_expired"])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSweepEndsAPendingSessionPastItsLimit() throws {
+@Test(.timeLimit(.minutes(1))) func aSweepEndsAPendingSessionPastItsLimit() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   var settings = SessionSettings()
@@ -170,7 +170,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 }
 
 /// A session idle through its limit goes on; one idle longer is closed with a close frame its peer opens.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anIdleSessionEndsAfterItsLimit() throws {
+@Test(.timeLimit(.minutes(1))) func anIdleSessionEndsAfterItsLimit() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   var settings = SessionSettings()
@@ -186,7 +186,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 }
 
 /// However busy, a session ends once older than the total-age limit.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSessionEndsPastItsTotalAge() throws {
+@Test(.timeLimit(.minutes(1))) func aSessionEndsPastItsTotalAge() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   var settings = SessionSettings()
@@ -204,7 +204,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   #expect(log.lines("session_closed").first?["age_seconds"]?.description == "301")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSweepEndsIdleAndOldSessions() throws {
+@Test(.timeLimit(.minutes(1))) func aSweepEndsIdleAndOldSessions() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   var settings = SessionSettings()
@@ -230,7 +230,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 // MARK: Roster changes
 
 /// Suspending the peer ends its session at its next frame, and a sweep ends it at once.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aChangeToThePeersEntryEndsItsSession() throws {
+@Test(.timeLimit(.minutes(1))) func aChangeToThePeersEntryEndsItsSession() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -250,7 +250,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 }
 
 /// Any change to the peer's entry ends its session, not only its status: here its labels.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anyChangeToThePeersEntryEndsItsSession() throws {
+@Test(.timeLimit(.minutes(1))) func anyChangeToThePeersEntryEndsItsSession() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -264,7 +264,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   #expect(log.closeReasons == ["roster_entry_changed"])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNewEpochEndsEverySession() throws {
+@Test(.timeLimit(.minutes(1))) func aNewEpochEndsEverySession() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -278,7 +278,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 }
 
 /// A roster that leaves the peer's entry and the epoch as they were leaves its session open.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterThatChangesNeitherLeavesTheSessionOpen() throws {
+@Test(.timeLimit(.minutes(1))) func aRosterThatChangesNeitherLeavesTheSessionOpen() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -292,7 +292,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 // MARK: Frames
 
 /// A frame that does not open ends its session, which then knows nothing more.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusedFrameEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aRefusedFrameEndsTheSession() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -306,7 +306,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 }
 
 /// A response too large for a frame is answered with the fallback instead, and the session goes on.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResponseTooLargeForAFrameIsAnsweredWithTheFallback() throws {
+@Test(.timeLimit(.minutes(1))) func aResponseTooLargeForAFrameIsAnsweredWithTheFallback() throws {
   let scene = try SessionScene()
   let sessions = store(scene, log: CapturedLog())
   let session = try openSession(sessions, scene)
@@ -323,7 +323,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 // MARK: Limits
 
 /// At its own limit, an identity's longest-idle session is ended to make room, whether pending or open.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func atItsLimitAnIdentitysLongestIdleSessionIsEvicted() throws {
+@Test(.timeLimit(.minutes(1))) func atItsLimitAnIdentitysLongestIdleSessionIsEvicted() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   var settings = SessionSettings()
@@ -347,7 +347,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 }
 
 /// No more sessions are held than the total limit, pending ones included, nor more pending than their own limit.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func helloesBeyondTheTotalOrPendingLimitAreRefused() throws {
+@Test(.timeLimit(.minutes(1))) func helloesBeyondTheTotalOrPendingLimitAreRefused() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   var settings = SessionSettings()
@@ -382,7 +382,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 }
 
 /// A stop ends every session, each logged.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func closingAllEndsEverySession() throws {
+@Test(.timeLimit(.minutes(1))) func closingAllEndsEverySession() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -398,7 +398,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 // MARK: Settings
 
 /// The idle and total-age limits are the decided ceilings: configuration can only tighten them.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theIdleAndAgeLimitsAreCeilings() {
+@Test(.timeLimit(.minutes(1))) func theIdleAndAgeLimitsAreCeilings() {
   let defaults = SessionSettings()
   for setting in SessionSettings.settings {
     #expect(setting.range.contains(defaults[keyPath: setting.keyPath]), "\(setting.name)")
@@ -419,7 +419,7 @@ extension CapturedLog {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func handshakesAndRejectsAreCounted() throws {
+@Test(.timeLimit(.minutes(1))) func handshakesAndRejectsAreCounted() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -447,7 +447,7 @@ extension CapturedLog {
 
 /// A frame that does not open in an open session is raised, with the session it ended; a frame of no session is
 /// not, as anyone can send one.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFrameRejectedInAnOpenSessionIsRaised() throws {
+@Test(.timeLimit(.minutes(1))) func aFrameRejectedInAnOpenSessionIsRaised() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -465,7 +465,7 @@ extension CapturedLog {
 }
 
 /// More refused handshakes than the threshold within the window raise one alert per window.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func handshakeRefusalsPastTheThresholdInTheWindowAreRaisedOncePerWindow()
+@Test(.timeLimit(.minutes(1))) func handshakeRefusalsPastTheThresholdInTheWindowAreRaisedOncePerWindow()
   throws
 {
   let scene = try SessionScene()
@@ -502,7 +502,7 @@ extension CapturedLog {
 }
 
 /// Reaching the limit of sessions held is raised once, and again only after a hello is held once more.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func reachingTheSessionLimitIsRaisedOnceUntilThereIsRoomAgain() throws {
+@Test(.timeLimit(.minutes(1))) func reachingTheSessionLimitIsRaisedOnceUntilThereIsRoomAgain() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   var settings = SessionSettings()
@@ -532,7 +532,7 @@ extension CapturedLog {
 /// A hello signed under a suite below the roster's floor is raised once per refusal window, with the number
 /// suppressed since: the refusal is checked before the signature, so anyone can cause it. No roster sets a floor above
 /// the one suite supported yet, so the alarm is checked alone.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloBelowTheSuiteFloorIsRaisedOncePerWindow() {
+@Test(.timeLimit(.minutes(1))) func aHelloBelowTheSuiteFloorIsRaisedOncePerWindow() {
   var alarms = SessionAlarms(SessionSettings())
   #expect(alarms.suiteBelowFloor(at: 100) == 0)
   #expect(alarms.suiteBelowFloor(at: 120) == nil)
@@ -542,7 +542,7 @@ extension CapturedLog {
 }
 
 /// No session line carries a key, a frame's plaintext or anything but the fields documented.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func sessionLinesCarryOnlyTheirFields() throws {
+@Test(.timeLimit(.minutes(1))) func sessionLinesCarryOnlyTheirFields() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -564,7 +564,7 @@ extension CapturedLog {
 
 /// A store given a per-identity limit of none, which no application allows, still never traps: it ends every
 /// session of the signer to make room, and holds the new one.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPerIdentityLimitOfNoneDoesNotTrap() throws {
+@Test(.timeLimit(.minutes(1))) func aPerIdentityLimitOfNoneDoesNotTrap() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   var settings = SessionSettings()
@@ -577,7 +577,7 @@ extension CapturedLog {
 
 /// A hello refused for capacity ends none of its signer's sessions: eviction makes room only for a hello that is
 /// then held.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloRefusedForCapacityEvictsNothing() throws {
+@Test(.timeLimit(.minutes(1))) func aHelloRefusedForCapacityEvictsNothing() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   var settings = SessionSettings()
@@ -602,7 +602,7 @@ private final class ForgetfulReplayStore: ReplayStore {
 }
 
 /// Should a hello's session id ever be held already, the hello is refused, and the session held is untouched.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloForASessionIdHeldAlreadyIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aHelloForASessionIdHeldAlreadyIsRefused() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log, replayStore: ForgetfulReplayStore())
@@ -617,7 +617,7 @@ private final class ForgetfulReplayStore: ReplayStore {
 }
 
 /// A hello's sweep is made under the roster held when it runs, not the one the hello was checked under.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHellosSweepIsMadeUnderTheCurrentRoster() throws {
+@Test(.timeLimit(.minutes(1))) func aHellosSweepIsMadeUnderTheCurrentRoster() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let suspendAgent = Mutex(false)
@@ -636,7 +636,7 @@ private final class ForgetfulReplayStore: ReplayStore {
 
 /// A pending session ended while its finish is being checked, by a stop or by its signer's next hello, stays ended:
 /// the finish is answered as for a session not held, and nothing is opened.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFinishRacingTheEndOfItsPendingSessionOpensNothing() throws {
+@Test(.timeLimit(.minutes(1))) func aFinishRacingTheEndOfItsPendingSessionOpensNothing() throws {
   for ending in ["closeAll", "eviction"] {
     let scene = try SessionScene()
     let log = CapturedLog()
@@ -667,7 +667,7 @@ private final class ForgetfulReplayStore: ReplayStore {
 }
 
 /// A frame of no session held is counted, whether only its header was screened or the whole frame taken.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func framesOfNoSessionHeldAreCounted() throws {
+@Test(.timeLimit(.minutes(1))) func framesOfNoSessionHeldAreCounted() throws {
   let scene = try SessionScene()
   let sessions = store(scene, log: CapturedLog())
   let other = try openSession(store(scene, log: CapturedLog()), scene)
@@ -683,7 +683,7 @@ private final class ForgetfulReplayStore: ReplayStore {
 
 /// Refusals anyone can cause, before a signature verifies, are logged once per reason per refusal window, with the
 /// number not logged since; each is still counted. Refusals after a signature verified are logged each time.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func refusalsBeforeASignatureVerifiesAreLoggedOncePerWindow() throws {
+@Test(.timeLimit(.minutes(1))) func refusalsBeforeASignatureVerifiesAreLoggedOncePerWindow() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
@@ -708,7 +708,7 @@ private final class ForgetfulReplayStore: ReplayStore {
 }
 
 /// A finish that does not open is a frame anyone holding the session id can send: logged once per window.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func refusedFinishesAreLoggedOncePerWindow() throws {
+@Test(.timeLimit(.minutes(1))) func refusedFinishesAreLoggedOncePerWindow() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)

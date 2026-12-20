@@ -7,7 +7,7 @@ import Testing
 // A submitter checks every prekey a directory reply carries against its own roster before it seals to any
 // (docs/spec/sealed-box.md, "Prekeys"). The coordinator adds no authority, so the reply is bounded first.
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func directoryPrekeysAreCheckedAgainstTheSubmittersRoster() throws {
+@Test(.timeLimit(.minutes(1))) func directoryPrekeysAreCheckedAgainstTheSubmittersRoster() throws {
   let fleet = try Fleet()
   let mac = try fleet.publishedPrekey(for: Fleet.mac)
   let linux = try fleet.publishedPrekey(for: Fleet.linux)
@@ -29,7 +29,7 @@ import Testing
 }
 
 /// Each prekey is at most 64 KiB; copies by content or unique id are dropped; at most two per node are checked.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDirectoryReplyIsBoundedBeforeAnySignatureIsChecked() throws {
+@Test(.timeLimit(.minutes(1))) func aDirectoryReplyIsBoundedBeforeAnySignatureIsChecked() throws {
   let fleet = try Fleet()
   let uniqueID = SignedObjectHeader.newUniqueID()
   let first = try fleet.publishedPrekey(for: Fleet.mac, uniqueID: uniqueID)

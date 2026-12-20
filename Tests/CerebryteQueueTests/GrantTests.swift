@@ -59,7 +59,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 // MARK: - Claim and placement
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeThatDoesNotHoldRunIsRefusedAClaimAndNothingIsRecorded() async throws
+@Test(.timeLimit(.minutes(1))) func aNodeThatDoesNotHoldRunIsRefusedAClaimAndNothingIsRecorded() async throws
 {
   let harness = try Harness()
   _ = try await harness.submit()
@@ -74,7 +74,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredRunBindingIsRefusedAClaim() async throws {
+@Test(.timeLimit(.minutes(1))) func anExpiredRunBindingIsRefusedAClaim() async throws {
   let harness = try Harness()
   try await harness.heartbeat()
   try harness.changeRoster { document in
@@ -83,7 +83,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   await expectRejection(.permissionDenied(.bindingExpired)) { try await harness.claim() }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func placementSkipsJobsOutsideTheNodesRunScope() async throws {
+@Test(.timeLimit(.minutes(1))) func placementSkipsJobsOutsideTheNodesRunScope() async throws {
   let harness = try Harness()
   let build = try await harness.submit(schedule: schedule(class: "build"))
   let test = try await harness.submit(schedule: schedule(class: "test-unit"))
@@ -94,7 +94,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.job(build.jobID).state == .queued)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func placementNeedsOneOfTheNodesOwnLabelsInScope() async throws {
+@Test(.timeLimit(.minutes(1))) func placementNeedsOneOfTheNodesOwnLabelsInScope() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   try harness.changeRoster { $0.narrow(Fleet.mac, to: GrantScope(nodeLabels: ["linux"])) }
@@ -104,7 +104,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.claim() != nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrefixDoesNotEscalateToALongerClass() async throws {
+@Test(.timeLimit(.minutes(1))) func aPrefixDoesNotEscalateToALongerClass() async throws {
   let harness = try Harness()
   _ = try await harness.submit(schedule: schedule(class: "buildevil"))
   try harness.changeRoster { $0.narrow(Fleet.mac, to: GrantScope(jobClasses: ["build-*"])) }
@@ -112,7 +112,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.claim() == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNarrowingCannotWidenTheRolesScope() async throws {
+@Test(.timeLimit(.minutes(1))) func aNarrowingCannotWidenTheRolesScope() async throws {
   let harness = try Harness()
   _ = try await harness.submit(schedule: schedule(class: "deploy"))
   try harness.changeRoster { document in
@@ -128,7 +128,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 }
 
 /// The roster refuses a node without caps, so placement never sees one; its own check fails closed as well.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterWithANodeWithoutCapsIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func aRosterWithANodeWithoutCapsIsRefused() async throws {
   let harness = try Harness()
   #expect(throws: RosterRejection.missingCapacityCaps) {
     try harness.changeRoster { $0.update(Fleet.mac) { $0.capacityCaps = nil } }
@@ -138,7 +138,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func capsBoundWhatANodeIsOfferedAndTheReportedCapacityIsKept() async throws {
+@Test(.timeLimit(.minutes(1))) func capsBoundWhatANodeIsOfferedAndTheReportedCapacityIsKept() async throws {
   let harness = try Harness()
   _ = try await harness.submit(schedule: schedule(memory: 2 << 30))
   _ = try await harness.submit(schedule: schedule(memory: 1 << 30, gpus: 1))
@@ -157,7 +157,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.claim() == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCapLoweredBelowWhatIsInUseOffersNothingMore() async throws {
+@Test(.timeLimit(.minutes(1))) func aCapLoweredBelowWhatIsInUseOffersNothingMore() async throws {
   let harness = try Harness()
   _ = try await harness.running()
   _ = try await harness.submit()
@@ -169,7 +169,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 // MARK: - Start
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartTheNodeMayNoLongerMakeRequeuesTheJobWithoutARetry() async throws {
+@Test(.timeLimit(.minutes(1))) func aStartTheNodeMayNoLongerMakeRequeuesTheJobWithoutARetry() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   for _ in 0..<4 {
@@ -188,7 +188,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.claim()?.jobID == job.jobID)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartRefusedForGrantsChecksTheJobsClassNotTheClaimsTime() async throws {
+@Test(.timeLimit(.minutes(1))) func aStartRefusedForGrantsChecksTheJobsClassNotTheClaimsTime() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -198,7 +198,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 /// The node's hold on `node.jobs.run` is checked before the attempt is looked up, so a node without it learns
 /// nothing about which attempts exist or whose they are.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartByANodeWithoutRunIsRefusedTheSameForAnyAttempt() async throws {
+@Test(.timeLimit(.minutes(1))) func aStartByANodeWithoutRunIsRefusedTheSameForAnyAttempt() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   _ = try await harness.submit()
@@ -217,7 +217,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 /// Capacity is checked again at start, against the request's roster and the node's last report: an offer that
 /// no longer fits is refused like a start the grants deny.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartOverTheNodesCapIsRefusedAndRequeuesTheJobWithoutARetry()
+@Test(.timeLimit(.minutes(1))) func aStartOverTheNodesCapIsRefusedAndRequeuesTheJobWithoutARetry()
   async throws
 {
   let harness = try Harness()
@@ -238,7 +238,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.claim()?.jobID == job.jobID)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartOverTheNodesReportedCapacityIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func aStartOverTheNodesReportedCapacityIsRefused() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   let offer = try await harness.offer()
@@ -252,7 +252,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 /// A node that keeps reporting too little to start what it claimed is excluded from the job like one that lets
 /// its offers lapse, and another node gets it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeBouncingOffersWithItsOwnReportIsExcludedFromTheJob() async throws {
+@Test(.timeLimit(.minutes(1))) func aNodeBouncingOffersWithItsOwnReportIsExcludedFromTheJob() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   let low = Capacity(memoryBytes: 1 << 20, cpuMillis: 8000, gpus: 1, macosVMSlots: 2)
@@ -270,7 +270,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.offer(to: Fleet.otherMac).jobID == job.jobID)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartTheReportAndTheCapBothRefuseIsHeldAgainstTheNode() async throws {
+@Test(.timeLimit(.minutes(1))) func aStartTheReportAndTheCapBothRefuseIsHeldAgainstTheNode() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   let offer = try await harness.offer()
@@ -286,7 +286,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.job(job.jobID).attempts.last?.endReason == .overCapacity)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartOverTheNodesGPUCapIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func aStartOverTheNodesGPUCapIsRefused() async throws {
   let harness = try Harness()
   _ = try await harness.submit(schedule: schedule(gpus: 1))
   let offer = try await harness.offer()
@@ -296,7 +296,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   await expectRejection(.rosterCapExceeded) { try await harness.start(offer) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStartWithinTheCapsIsTakenWithItsOwnShareCounted() async throws {
+@Test(.timeLimit(.minutes(1))) func aStartWithinTheCapsIsTakenWithItsOwnShareCounted() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -308,7 +308,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 // MARK: - Heartbeat
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatWithoutTheHeartbeatGrantIsRefusedAndChangesNothing()
+@Test(.timeLimit(.minutes(1))) func aHeartbeatWithoutTheHeartbeatGrantIsRefusedAndChangesNothing()
   async throws
 {
   let harness = try Harness()
@@ -317,7 +317,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try harness.scalar("SELECT count(*) FROM nodes") == 0)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aListedOfferTheNodeMayNotStartIsWithdrawnAndRequeued() async throws {
+@Test(.timeLimit(.minutes(1))) func aListedOfferTheNodeMayNotStartIsWithdrawnAndRequeued() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   let offer = try await harness.offer()
@@ -332,7 +332,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(record.attempts.last?.endReason == .startNotPermitted)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLapsedOfferTheNodeMayNotStartStillCountsAsATimeout() async throws {
+@Test(.timeLimit(.minutes(1))) func aLapsedOfferTheNodeMayNotStartStillCountsAsATimeout() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   let offer = try await harness.offer()
@@ -345,7 +345,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.job(job.jobID).attempts.last?.endReason == .offerTimedOut)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeldSideEffectsOfferTheNodeMayNotStartIsWithdrawnAndRequeued()
+@Test(.timeLimit(.minutes(1))) func aHeldSideEffectsOfferTheNodeMayNotStartIsWithdrawnAndRequeued()
   async throws
 {
   let harness = try Harness()
@@ -365,7 +365,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(record.attempts.last?.endReason == .startNotPermitted)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRunningAttemptIsNotStoppedWhenItsGrantIsRevoked() async throws {
+@Test(.timeLimit(.minutes(1))) func aRunningAttemptIsNotStoppedWhenItsGrantIsRevoked() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   try harness.changeRoster { $0.narrow(Fleet.mac, to: GrantScope(jobClasses: ["test"])) }
@@ -375,7 +375,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(replies.statuses == [.started])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aListedOfferOverTheNodesCapIsWithdrawnAndRequeued() async throws {
+@Test(.timeLimit(.minutes(1))) func aListedOfferOverTheNodesCapIsWithdrawnAndRequeued() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   let offer = try await harness.offer()
@@ -394,7 +394,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 /// The heartbeat's own report is what is checked, and each listed offer counts those still held after the
 /// ones before it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeartbeatStartsOnlyTheListedOffersItsNewReportHasRoomFor() async throws {
+@Test(.timeLimit(.minutes(1))) func aHeartbeatStartsOnlyTheListedOffersItsNewReportHasRoomFor() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   _ = try await harness.submit()
@@ -414,7 +414,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 /// A permission outside the catalogue allows no narrowing: this binding would otherwise load, narrow nothing
 /// the node's permissions have, and leave it running every class.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNarrowingOnlyAnUncataloguedPermissionCouldTakeIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func aNarrowingOnlyAnUncataloguedPermissionCouldTakeIsRefused() async throws {
   let harness = try Harness()
   #expect(throws: RosterRejection.scopeNotAllowed) {
     try harness.changeRoster { document in
@@ -430,7 +430,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 /// A role mixing node and submitter permissions may be narrowed on a dimension only the submitter permission
 /// has; the narrowing then leaves running untouched.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNarrowingOnASubmitterDimensionLeavesRunningAsGranted() async throws {
+@Test(.timeLimit(.minutes(1))) func aNarrowingOnASubmitterDimensionLeavesRunningAsGranted() async throws {
   let harness = try Harness()
   let job = try await harness.submit(schedule: schedule(class: "deploy-prod"))
   try harness.changeRoster { document in
@@ -444,7 +444,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 // MARK: - Result
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResultWithoutTheReportGrantIsRefusedAndNothingIsRecorded() async throws {
+@Test(.timeLimit(.minutes(1))) func aResultWithoutTheReportGrantIsRefusedAndNothingIsRecorded() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   try harness.changeRoster {
@@ -461,7 +461,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 // MARK: - Cancel
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelNeedsTheCancelGrantOnTheJobsClass() async throws {
+@Test(.timeLimit(.minutes(1))) func aCancelNeedsTheCancelGrantOnTheJobsClass() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   try harness.changeRoster {
@@ -479,7 +479,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .cancelled)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anotherSubmittersJobIsNotFoundBeforeAnyGrantIsChecked() async throws {
+@Test(.timeLimit(.minutes(1))) func anotherSubmittersJobIsNotFoundBeforeAnyGrantIsChecked() async throws {
   let harness = try Harness()
   let job = try await harness.submit(by: Fleet.agent)
   try harness.changeRoster { $0.bind(Fleet.laptop, toRoleWith: [grant("jobs.status.read")]) }
@@ -488,7 +488,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDeviceCancelNeedsThePresenceKeyOfTheSigner() async throws {
+@Test(.timeLimit(.minutes(1))) func aDeviceCancelNeedsThePresenceKeyOfTheSigner() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   try harness.changeRoster {
@@ -501,7 +501,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.queue.cancel(touched, jobID: job.jobID).state == .cancelled)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPresenceKeyHeldInSoftwareDoesNotMeetTheDeviceCondition() async throws {
+@Test(.timeLimit(.minutes(1))) func aPresenceKeyHeldInSoftwareDoesNotMeetTheDeviceCondition() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   try harness.changeRoster { document in
@@ -516,7 +516,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anotherIdentitysPresenceKeyIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func anotherIdentitysPresenceKeyIsRefused() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   // The agent signs with the laptop's presence key, naming itself: the signature does not verify.
@@ -531,7 +531,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aConsoleConditionIsNeverMetByARemoteCancel() async throws {
+@Test(.timeLimit(.minutes(1))) func aConsoleConditionIsNeverMetByARemoteCancel() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   try harness.changeRoster {
@@ -544,7 +544,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 }
 
 /// A repeat is checked again in full, so it keeps the presence its own signature proves.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatedDeviceCancelKeepsItsPresence() async throws {
+@Test(.timeLimit(.minutes(1))) func aRepeatedDeviceCancelKeepsItsPresence() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   try harness.changeRoster {
@@ -578,7 +578,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 /// A repeat's presence signature is verified again under the current roster: once the presence key is rotated,
 /// the old touch no longer verifies.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatAfterThePresenceKeyIsRotatedIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func aRepeatAfterThePresenceKeyIsRotatedIsRefused() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   try harness.changeRoster {
@@ -598,7 +598,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 // MARK: - Reads
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func readingAJobNeedsTheReadGrantOnItsClass() async throws {
+@Test(.timeLimit(.minutes(1))) func readingAJobNeedsTheReadGrantOnItsClass() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   #expect(try await harness.job(job.jobID).jobID == job.jobID)
@@ -612,7 +612,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   await expectRejection(.permissionDenied(.permissionNotGranted)) { try await harness.job(job.jobID) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func listingSkipsJobsOutsideTheReadScopeAndPagesOnScannedRows() async throws {
+@Test(.timeLimit(.minutes(1))) func listingSkipsJobsOutsideTheReadScopeAndPagesOnScannedRows() async throws {
   let harness = try Harness()
   var tests: [String] = []
   for index in 0..<5 {
@@ -639,7 +639,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(pages == 3)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPageWithNothingReadableStillLeadsToTheNext() async throws {
+@Test(.timeLimit(.minutes(1))) func aPageWithNothingReadableStillLeadsToTheNext() async throws {
   let harness = try Harness()
   var readable: String?
   for jobClass in ["build", "build", "test"] {
@@ -660,7 +660,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(second.nextCursor == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func listingWithoutTheReadGrantIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func listingWithoutTheReadGrantIsRefused() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   try harness.changeRoster { $0.bind(Fleet.laptop, toRoleWith: [grant("jobs.cancel")]) }
@@ -672,7 +672,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func readsWithoutARosterAreRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func readsWithoutARosterAreRefused() async throws {
   let harness = try Harness(roster: RosterHolder(fleet: try Fleet().fleetTrust))
   await expectRejection(.rosterUnavailable) {
     try await harness.queue.jobs(for: Fleet.laptop, state: nil, band: nil, limit: 10, cursor: nil)

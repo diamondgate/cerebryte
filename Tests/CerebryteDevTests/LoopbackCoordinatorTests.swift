@@ -7,7 +7,7 @@ import Testing
 
 /// `--send` reaches a coordinator on this machine only.
 /// Only a loopback address literal, as the worker takes: a name such as `localhost` could resolve anywhere.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyALoopbackCoordinatorIsSentTo() throws {
+@Test(.timeLimit(.minutes(1))) func onlyALoopbackCoordinatorIsSentTo() throws {
   for (address, url) in [
     ("http://127.0.0.1:8080", "http://127.0.0.1:8080"), ("http://[::1]:8080", "http://[::1]:8080"),
     ("http://127.0.0.1:1/", "http://127.0.0.1:1"),
@@ -26,7 +26,7 @@ import Testing
 }
 
 /// The session keeps nothing between requests and goes through no proxy, as the worker's does.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSendKeepsNothingAndGoesThroughNoProxy() throws {
+@Test(.timeLimit(.minutes(1))) func aSendKeepsNothingAndGoesThroughNoProxy() throws {
   let base = URLSessionConfiguration.ephemeral
   base.connectionProxyDictionary = [kCFNetworkProxiesHTTPEnable: 1, kCFNetworkProxiesHTTPProxy: "192.0.2.1"]
   let configuration = LoopbackCoordinator.hardened(base)
@@ -37,7 +37,7 @@ import Testing
 }
 
 /// An answer larger than any a coordinator sends is refused rather than read without bound.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOversizedAnswerIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func anOversizedAnswerIsRefused() async throws {
   let configuration = URLSessionConfiguration.ephemeral
   configuration.protocolClasses = [OversizedReply.self]
   let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
@@ -68,7 +68,7 @@ private final class OversizedReply: URLProtocol, @unchecked Sendable {
 }
 
 /// An answer is read as it arrives, in pieces: one of exactly the limit is read whole, and one byte more is refused.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAnswerIsReadInPiecesUpToTheLimit() async throws {
+@Test(.timeLimit(.minutes(1))) func anAnswerIsReadInPiecesUpToTheLimit() async throws {
   let configuration = URLSessionConfiguration.ephemeral
   configuration.protocolClasses = [ChunkedReply.self]
   let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
@@ -109,7 +109,7 @@ private final class ChunkedReply: URLProtocol, @unchecked Sendable {
 
 /// A redirect is answered as it came, never followed: it could lead off this machine. Against a real server: a stub
 /// of the URL loading system that redirects never completes on some macOS releases once the redirect is refused.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSendFollowsNoRedirect() async throws {
+@Test(.timeLimit(.minutes(1))) func aSendFollowsNoRedirect() async throws {
   let server = RedirectingServer()
   try await server.serving(from: "/directory", to: "/elsewhere") { address in
     let answer = try await LoopbackCoordinator(address).send(Data(), to: "/directory")
@@ -162,7 +162,7 @@ final class RedirectingServer: Sendable {
 }
 
 /// `--send` takes a loopback coordinator, checked before anything is signed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func sendingIsCheckedBeforeAnythingIsSigned() throws {
+@Test(.timeLimit(.minutes(1))) func sendingIsCheckedBeforeAnythingIsSigned() throws {
   let setStatus = ["--dir", "/fleet", "--id", "mac-1", "--status", "suspended"]
   _ = try FleetCommand.SetStatus.parse(setStatus)
   _ = try FleetCommand.SetStatus.parse(setStatus + ["--send", "--coordinator", "http://[::1]:8080"])
@@ -174,7 +174,7 @@ final class RedirectingServer: Sendable {
 }
 
 /// Without `--coordinator`, `--send` reaches a coordinator started with its defaults.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func sendingDefaultsToTheCoordinatorsOwnAddress() throws {
+@Test(.timeLimit(.minutes(1))) func sendingDefaultsToTheCoordinatorsOwnAddress() throws {
   let setStatus = try FleetCommand.SetStatus.parse([
     "--dir", "/fleet", "--id", "mac-1", "--status", "suspended", "--send",
   ])

@@ -20,14 +20,14 @@ private func refusal(_ json: String) -> String? {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aMinimalPayloadNamesNoTiersAndNoRepos() throws {
+@Test(.timeLimit(.minutes(1))) func aMinimalPayloadNamesNoTiersAndNoRepos() throws {
   let decoded = try payload(#"{"task": \#(diagnostic)}"#)
   #expect(decoded.tiers == [])
   #expect(decoded.repos == [])
   #expect(decoded.task == .diagnostic(DiagnosticTask(runSeconds: 5, exitCode: 0)))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func tiersAndReposAreSetsOfWhatThePayloadNames() throws {
+@Test(.timeLimit(.minutes(1))) func tiersAndReposAreSetsOfWhatThePayloadNames() throws {
   let decoded = try payload(
     #"{"tiers": ["routine", "guarded", "routine"], "repos": ["github.com/acme/app"], "task": \#(diagnostic)}"#
   )
@@ -35,7 +35,7 @@ private func refusal(_ json: String) -> String? {
   #expect(decoded.repos == ["github.com/acme/app"])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDiagnosticTaskTakesItsWholeRange() throws {
+@Test(.timeLimit(.minutes(1))) func theDiagnosticTaskTakesItsWholeRange() throws {
   for (seconds, code) in [(0, 0), (86_400, 255)] {
     let decoded = try payload(
       #"{"task": {"kind": "diagnostic", "run_seconds": \#(seconds), "exit_code": \#(code)}}"#)
@@ -45,7 +45,7 @@ private func refusal(_ json: String) -> String? {
 
 /// A newer kind, with members this engine does not know, still decodes, so the worker can refuse it as a task it
 /// does not run rather than as a broken payload.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTaskOfAnUnknownKindDecodesAsUnsupported() throws {
+@Test(.timeLimit(.minutes(1))) func aTaskOfAnUnknownKindDecodesAsUnsupported() throws {
   let decoded = try payload(
     #"{"task": {"kind": "container", "image": "x", "env": {"A": [1, {"b": null}]}}}"#)
   #expect(decoded.task.kind == "container")
@@ -54,7 +54,7 @@ private func refusal(_ json: String) -> String? {
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded,
+  .timeLimit(.minutes(1)),
   arguments: [
     (#"{"task": \#(diagnostic), "extra": 1}"#, "unknown_field"),
     (#"{"task": {"kind": "diagnostic", "run_seconds": 5, "exit_code": 0, "shell": "rm"}}"#, "unknown_field"),
@@ -123,7 +123,7 @@ func invalidPayloadsAreRefused(json: String, detail: String) {
   #expect(refusal(json) == detail)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func lowercaseRepositoryNamesAreAccepted() throws {
+@Test(.timeLimit(.minutes(1))) func lowercaseRepositoryNamesAreAccepted() throws {
   let decoded = try payload(
     #"{"repos": ["github.com/acme/app", "git.example.org/team-1/my_repo.git"], "task": \#(diagnostic)}"#)
   #expect(decoded.repos == ["github.com/acme/app", "git.example.org/team-1/my_repo.git"])
@@ -134,7 +134,7 @@ func invalidPayloadsAreRefused(json: String, detail: String) {
     refusal(#"{"repos": ["\#(long)"], "task": \#(diagnostic)}"#) == "repos must be lowercase host/owner/name")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func tiersAndReposListAtMostSixteenEntries() throws {
+@Test(.timeLimit(.minutes(1))) func tiersAndReposListAtMostSixteenEntries() throws {
   func list(_ count: Int) -> String {
     "[" + (0..<count).map { #""github.com/o/r\#($0)""# }.joined(separator: ",") + "]"
   }
@@ -154,11 +154,11 @@ func invalidPayloadsAreRefused(json: String, detail: String) {
       == "tiers lists at most 16 entries")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPayloadWithAByteOrderMarkIsRefused() {
+@Test(.timeLimit(.minutes(1))) func aPayloadWithAByteOrderMarkIsRefused() {
   let bytes = Data([0xEF, 0xBB, 0xBF]) + Data(#"{"task": \#(diagnostic)}"#.utf8)
   #expect(throws: InvalidPayload(detail: "malformed_body")) { try ValidPayload(decoding: bytes) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyRefusalIsInvalidPayload() {
+@Test(.timeLimit(.minutes(1))) func everyRefusalIsInvalidPayload() {
   #expect(InvalidPayload(detail: "x").reason == "invalid_payload")
 }

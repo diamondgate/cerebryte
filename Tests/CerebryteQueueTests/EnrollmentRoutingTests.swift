@@ -53,7 +53,7 @@ private struct Routing {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theAuthoritysPrekeyIsServedWithItsKey() async throws {
+@Test(.timeLimit(.minutes(1))) func theAuthoritysPrekeyIsServedWithItsKey() async throws {
   for trust in [Fleet.Trust.production, .development] {
     let routing = try await Routing(trust: trust)
     #expect(try await routing.queue.enrollmentAuthority() == nil)
@@ -72,7 +72,7 @@ private struct Routing {
 /// The newest prekey is held, by the order submitters apply to node prekeys, so the order they arrive in never
 /// matters; the same one again is answered with what is held. Once it expires it is served no more, and the sweep
 /// drops it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theNewestPrekeyIsHeldUntilItExpires() async throws {
+@Test(.timeLimit(.minutes(1))) func theNewestPrekeyIsHeldUntilItExpires() async throws {
   let routing = try await Routing()
   let older = routing.scene.prekeyObject
   routing.fleet.clock.advance(by: 10)
@@ -90,7 +90,7 @@ private struct Routing {
 
 /// Only the authority signs what the coordinator routes for it: one identity signature, by a vault node of the
 /// current roster or, under development trust, the development key. Anyone else is refused, before anything is held.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func authorityObjectsFromAnyoneElseAreRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func authorityObjectsFromAnyoneElseAreRefused() async throws {
   let routing = try await Routing(trust: .production)
   let tokenID = EnrollmentToken().id
   let token = EnrollmentTokenBody(tokenID: tokenID)
@@ -144,7 +144,7 @@ private struct Routing {
 }
 
 /// Each authority object is checked for its own type, audience and lifetime.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func authorityObjectsAreCheckedForTheirTypeAudienceAndLifetime() async throws {
+@Test(.timeLimit(.minutes(1))) func authorityObjectsAreCheckedForTheirTypeAudienceAndLifetime() async throws {
   let routing = try await Routing()
   let tokenID = EnrollmentToken().id
   let body = try JSONEncoder().encode(EnrollmentTokenBody(tokenID: tokenID))
@@ -175,7 +175,7 @@ private struct Routing {
 }
 
 /// A prekey the coordinator is to serve passes every check a device makes under the authority's key.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyADeviceWouldRefuseIsNotHeld() async throws {
+@Test(.timeLimit(.minutes(1))) func aPrekeyADeviceWouldRefuseIsNotHeld() async throws {
   let routing = try await Routing()
   let key = try PrekeyPrivateKey().publicKeyRepresentation
   func prekey(_ body: EnrollmentPrekeyBody) throws -> Data {
@@ -211,7 +211,7 @@ private struct Routing {
 
 /// An announcement opens one slot for its token id until it expires; the same or another announcement of an open
 /// slot answers it as it is; the path must name the body's token.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTokenOpensOneSlotUntilItsAnnouncementExpires() async throws {
+@Test(.timeLimit(.minutes(1))) func aTokenOpensOneSlotUntilItsAnnouncementExpires() async throws {
   let routing = try await Routing()
   let (bundle, announcement) = try routing.scene.issue()
   let tokenID = bundle.token.id
@@ -234,7 +234,7 @@ private struct Routing {
 /// A slot takes one request. The same envelope again is answered as before; another under the slot is
 /// `token_used`; another under the same request id is a conflict; bytes that are no envelope are refused. Every
 /// attempt is counted.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSlotTakesOneRequest() async throws {
+@Test(.timeLimit(.minutes(1))) func aSlotTakesOneRequest() async throws {
   let routing = try await Routing()
   let (bundle, pending, _) = try await routing.announcedRequest()
   let envelope = pending.envelope.encoded
@@ -262,7 +262,7 @@ private struct Routing {
 /// A request under a token id with no open slot, never announced or expired, is refused and counted every time. It
 /// raises `enrollment_without_token` at most once per window, whatever token id it names, with the count of those
 /// not raised since the last.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestWithNoOpenTokenIsRefusedAndRaisedOncePerWindow() async throws {
+@Test(.timeLimit(.minutes(1))) func aRequestWithNoOpenTokenIsRefusedAndRaisedOncePerWindow() async throws {
   let routing = try await Routing()
   let (unannounced, _) = try routing.scene.issue()
   let (pending, _) = try routing.scene.device(unannounced)
@@ -302,7 +302,7 @@ private struct Routing {
 
 /// A request the stored state already answers, a refusal or the same envelope again, takes no write transaction, so
 /// requests under token ids no one announced cost the coordinator a read each.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestAnsweredFromWhatIsHeldTakesNoWrite() async throws {
+@Test(.timeLimit(.minutes(1))) func aRequestAnsweredFromWhatIsHeldTakesNoWrite() async throws {
   let routing = try await Routing()
   let (_, pending, _) = try await routing.announcedRequest()
   _ = try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
@@ -318,7 +318,7 @@ private struct Routing {
 
 /// The same envelope again is answered as before even once its slot has closed, while the request is still held, so
 /// a device that resends after the slot is swept is not taken for one without a token.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeldRequestIsAnsweredAfterItsSlotCloses() async throws {
+@Test(.timeLimit(.minutes(1))) func aHeldRequestIsAnsweredAfterItsSlotCloses() async throws {
   let routing = try await Routing()
   let (_, pending, _) = try await routing.announcedRequest()
   _ = try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
@@ -335,7 +335,7 @@ private struct Routing {
 
 /// The authority reads every request waiting, oldest first, each envelope exact; its request is recorded, so a
 /// captured copy is answered no more. A request answered, or whose slot expired, waits no more.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theAuthorityReadsTheWaitingRequestsOldestFirst() async throws {
+@Test(.timeLimit(.minutes(1))) func theAuthorityReadsTheWaitingRequestsOldestFirst() async throws {
   for trust in [Fleet.Trust.production, .development] {
     let routing = try await Routing(trust: trust)
     let (_, first, _) = try await routing.announcedRequest(EnrollmentScene.nodeGrant(id: "mac-10"))
@@ -365,7 +365,7 @@ private struct Routing {
 
 /// The device fetches the response the authority stored, exact bytes, and adopts it once it catches up; until then
 /// it waits. A request the coordinator does not hold is `not_found`.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDeviceFetchesTheResponseTheAuthorityStored() async throws {
+@Test(.timeLimit(.minutes(1))) func theDeviceFetchesTheResponseTheAuthorityStored() async throws {
   for trust in [Fleet.Trust.production, .development] {
     let routing = try await Routing(trust: trust)
     let (_, pending, replyKey) = try await routing.announcedRequest()
@@ -390,7 +390,7 @@ private struct Routing {
 }
 
 /// A response names a request the coordinator holds, the path's, and is stored once.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResponseIsStoredOnceForARequestHeld() async throws {
+@Test(.timeLimit(.minutes(1))) func aResponseIsStoredOnceForARequestHeld() async throws {
   let routing = try await Routing()
   let (_, pending, _) = try await routing.announcedRequest()
   let approval = try await routing.approve(pending)
@@ -419,7 +419,7 @@ private struct Routing {
 
 /// The sweep drops a slot once it expires, a request with no response once its slot's expiry and the clock
 /// tolerance pass, and one with a response once the response's do.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSweepDropsWhatHasExpired() async throws {
+@Test(.timeLimit(.minutes(1))) func theSweepDropsWhatHasExpired() async throws {
   let routing = try await Routing()
   let (_, answered, _) = try await routing.announcedRequest(EnrollmentScene.nodeGrant(id: "mac-10"))
   let (_, unanswered, _) = try await routing.announcedRequest(EnrollmentScene.nodeGrant(id: "mac-11"))
@@ -440,7 +440,7 @@ private struct Routing {
 }
 
 /// A response past its expiry and the clock tolerance is not served, whether or not the sweep has dropped it yet.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredResponseIsNotServedBeforeTheSweep() async throws {
+@Test(.timeLimit(.minutes(1))) func anExpiredResponseIsNotServedBeforeTheSweep() async throws {
   let routing = try await Routing()
   let (_, pending, _) = try await routing.announcedRequest()
   _ = try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
@@ -456,7 +456,7 @@ private struct Routing {
 }
 
 /// A request's envelope never changes, and its response is set once.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeldRequestChangesOnlyToTakeItsResponse() async throws {
+@Test(.timeLimit(.minutes(1))) func aHeldRequestChangesOnlyToTakeItsResponse() async throws {
   let routing = try await Routing()
   let (_, pending, _) = try await routing.announcedRequest()
   _ = try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)

@@ -8,13 +8,13 @@ import Testing
 // Request vectors (spec/vectors/enrollment-request.json): bundles, the authority's prekey as a device checks it, and
 // requests as the authority checks them.
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func requestVectorsCheckAsSpecified() throws {
+@Test(.timeLimit(.minutes(1))) func requestVectorsCheckAsSpecified() throws {
   let mismatches = try RequestVectorFile.load(RequestVectorFile.name).mismatches()
   #expect(mismatches.isEmpty, "\(mismatches)")
 }
 
 /// Every reason the device's and the authority's checks can reach from the wire has a vector.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func requestVectorsCoverEveryReachableReason() throws {
+@Test(.timeLimit(.minutes(1))) func requestVectorsCoverEveryReachableReason() throws {
   let file = try RequestVectorFile.load(RequestVectorFile.name)
   let expected = Set(
     file.bundles.map(\.expect) + file.authorityPrekeys.map(\.expect) + file.requests.map(\.expect))
@@ -34,7 +34,7 @@ import Testing
   for reason in reasons { #expect(expected.contains(reason), "no vector for \(reason)") }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, .enabled(if: writesVectors)) func writeRequestVectors() throws {
+@Test(.timeLimit(.minutes(1)), .enabled(if: writesVectors)) func writeRequestVectors() throws {
   var generator = try RequestVectorGenerator()
   try generator.file().write(to: RequestVectorFile.name)
 }

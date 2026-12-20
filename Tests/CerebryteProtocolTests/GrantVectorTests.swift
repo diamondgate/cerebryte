@@ -7,15 +7,15 @@ import Testing
 // must give these decisions. The file holds no keys, so it is generated deterministically. Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func grantVectorsEvaluateAsSpecified() throws {
+@Test(.timeLimit(.minutes(1))) func grantVectorsEvaluateAsSpecified() throws {
   #expect(try GrantVectorFile.load().mismatches() == [])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func grantVectorsAreTheGeneratorsOutput() throws {
+@Test(.timeLimit(.minutes(1))) func grantVectorsAreTheGeneratorsOutput() throws {
   #expect(try GrantVectorFile.encoded(GrantVectorFile.generated()) == Data(contentsOf: GrantVectorFile.url))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func grantVectorsCoverEveryDecision() throws {
+@Test(.timeLimit(.minutes(1))) func grantVectorsCoverEveryDecision() throws {
   let expected = Set(try GrantVectorFile.load().cases.map(\.expect))
   for reason in ["allowed"] + AuthorizationDenial.allCases.map(\.rawValue) {
     #expect(expected.contains(reason), "no vector for \(reason)")
@@ -23,7 +23,7 @@ import Testing
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded, .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
+  .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writeGrantVectors() throws {
   try GrantVectorFile.encoded(GrantVectorFile.generated()).write(to: GrantVectorFile.url)

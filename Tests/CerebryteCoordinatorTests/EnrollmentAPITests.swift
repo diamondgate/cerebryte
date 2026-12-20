@@ -47,7 +47,7 @@ private func enrollment(
   return (coordinator, try EnrollmentScene(fleet: coordinator.fleet))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDeviceEnrollsThroughTheCoordinator() async throws {
+@Test(.timeLimit(.minutes(1))) func aDeviceEnrollsThroughTheCoordinator() async throws {
   for trust in [Fleet.Trust.production, .development] {
     let (coordinator, scene) = try enrollment(trust: trust)
     let log = CapturedLog()
@@ -112,7 +112,7 @@ private func enrollment(
 }
 
 /// A request is refused with the status of each reason, and logged with it; one with no open token alerts too.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func refusedEnrollmentRequestsAnswerTheirStatusAndAreLogged() async throws {
+@Test(.timeLimit(.minutes(1))) func refusedEnrollmentRequestsAnswerTheirStatusAndAreLogged() async throws {
   let (coordinator, scene) = try enrollment()
   let log = CapturedLog()
   let (unannounced, _) = try scene.issue()
@@ -158,7 +158,7 @@ private func enrollment(
   #expect(later.2["suppressed"] == "1")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anEnrollmentWithoutTokenIsLoggedAsAnAlert() {
+@Test(.timeLimit(.minutes(1))) func anEnrollmentWithoutTokenIsLoggedAsAnAlert() {
   let captured = CapturedLog()
   let logger = Logger(label: "test") { _ in captured }
   CoordinatorServer.alertLogger(logger)(
@@ -171,7 +171,7 @@ private func enrollment(
 }
 
 /// The authority's operations answer the status of each refusal; ids in a path are lowercase UUIDs.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func authorityOperationsAnswerTheirStatus() async throws {
+@Test(.timeLimit(.minutes(1))) func authorityOperationsAnswerTheirStatus() async throws {
   let (coordinator, scene) = try enrollment()
   let fleet = coordinator.fleet
   let (bundle, announcement) = try scene.issue()

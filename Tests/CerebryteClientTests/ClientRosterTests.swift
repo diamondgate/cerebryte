@@ -11,7 +11,7 @@ import Testing
 // The client's roster: the chain and checkpoint it holds, kept current through the signed directory, and the bound
 // past which it opens no session (docs/spec/session.md, "The initiator's roster").
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientLoadsItsChainAndIsStaleUntilACheckpointArrives() throws {
+@Test(.timeLimit(.minutes(1))) func theClientLoadsItsChainAndIsStaleUntilACheckpointArrives() throws {
   let scene = try ClientFleet()
   let roster = try scene.clientRoster()
   #expect(roster.held.head.rosterVersion == 2)
@@ -20,7 +20,7 @@ import Testing
 }
 
 /// A client whose state directory holds no fleet trust, or no roster, does not start.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClientWithoutTrustOrRosterIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aClientWithoutTrustOrRosterIsRefused() throws {
   let scene = try ClientFleet()
   let identity = try ClientIdentity.load(stateDirectory: scene.directory.path, database: scene.database)
   let untrusted = try TemporaryDirectory()
@@ -40,7 +40,7 @@ import Testing
 
 /// The client catches up through signed directory requests, each signed by its own key under the newest roster it
 /// holds, until it holds the coordinator's current roster and its checkpoint; then it is fresh.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientCatchesUpThroughTheSignedDirectory() async throws {
+@Test(.timeLimit(.minutes(1))) func theClientCatchesUpThroughTheSignedDirectory() async throws {
   let scene = try ClientFleet()
   let version3 = try scene.changingCoordinator(of: scene.roster) { $0.labels = ["dispatch"] }
   let version4 = try scene.successor(of: version3) { $0.minimumEngineVersion = "0.1.1" }
@@ -72,7 +72,7 @@ import Testing
 
 /// The compiled bound workers apply to work without secrets, measured the same way: the age of the newest checkpoint
 /// for the roster held, inclusive.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientIsFreshWithinTheBoundWorkersApplyToWorkWithoutSecrets()
+@Test(.timeLimit(.minutes(1))) func theClientIsFreshWithinTheBoundWorkersApplyToWorkWithoutSecrets()
   async throws
 {
   let scene = try ClientFleet()
@@ -87,7 +87,7 @@ import Testing
 
 /// Past the bound the client refreshes first; a directory that brings no newer checkpoint leaves it stale, and it is
 /// refused.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStaleClientRefreshesAndIsRefusedWhenTheDirectoryBringsNothingNewer()
+@Test(.timeLimit(.minutes(1))) func aStaleClientRefreshesAndIsRefusedWhenTheDirectoryBringsNothingNewer()
   async throws
 {
   let scene = try ClientFleet()
@@ -110,7 +110,7 @@ import Testing
 
 /// A request refused after its signatures verified carries the rosters, as for an identity behind an epoch: the client
 /// adopts them, and asks again under the newest it holds.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusedDirectoryRequestThatCarriesRostersIsCaughtUpFrom() async throws {
+@Test(.timeLimit(.minutes(1))) func aRefusedDirectoryRequestThatCarriesRostersIsCaughtUpFrom() async throws {
   let scene = try ClientFleet()
   let version3 = try scene.successor(of: scene.roster) { $0.epoch = 2 }
   let coordinator = DirectoryCoordinator(
@@ -126,7 +126,7 @@ import Testing
 
 /// A refusal that carries nothing new is the coordinator's answer, reported as it is; an unreachable coordinator is
 /// unreachable. Neither changes what is held.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDirectoryRefusalOrOutageChangesNothing() async throws {
+@Test(.timeLimit(.minutes(1))) func aDirectoryRefusalOrOutageChangesNothing() async throws {
   let scene = try ClientFleet()
   let coordinator = DirectoryCoordinator(rosters: [scene.fleet.roster, scene.roster])
   coordinator.state.withLock { $0.refusal = (403, "not_authorized") }
@@ -142,7 +142,7 @@ import Testing
 }
 
 /// A roster that does not verify is refused and logged; the client keeps what it held.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterThatDoesNotVerifyIsRefusedAndTheHeldOneKept() async throws {
+@Test(.timeLimit(.minutes(1))) func aRosterThatDoesNotVerifyIsRefusedAndTheHeldOneKept() async throws {
   let scene = try ClientFleet()
   var forged = try scene.successor(of: scene.roster) { $0.minimumEngineVersion = "0.1.1" }.encoded
   forged[forged.count - 1] ^= 0x01

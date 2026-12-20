@@ -41,7 +41,7 @@ private func verified(_ object: Data, by fleet: Fleet, under roster: VerifiedRos
   ).check(object)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerMakesAPrekeyOnceItHoldsARosterAndPublishesIt() async throws {
+@Test(.timeLimit(.minutes(1))) func aWorkerMakesAPrekeyOnceItHoldsARosterAndPublishesIt() async throws {
   let setup = try setupWithoutPrekey()
   let engine = try setup.engine()
   #expect(await engine.prekeysHeld == 0)
@@ -71,7 +71,7 @@ private func verified(_ object: Data, by fleet: Fleet, under roster: VerifiedRos
 }
 
 /// A worker with no roster has nothing to sign a prekey under.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerWithoutARosterMakesNoPrekey() async throws {
+@Test(.timeLimit(.minutes(1))) func aWorkerWithoutARosterMakesNoPrekey() async throws {
   let setup = try setupWithoutPrekey()
   let engine = try setup.engine()
   try await engine.maintainPrekeys()
@@ -79,7 +79,7 @@ private func verified(_ object: Data, by fleet: Fleet, under roster: VerifiedRos
   #expect(!setup.transport.hasPending)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyIsPublishedAgainWhenTheCoordinatorHoldsAnotherOrNone() async throws
+@Test(.timeLimit(.minutes(1))) func aPrekeyIsPublishedAgainWhenTheCoordinatorHoldsAnotherOrNone() async throws
 {
   let setup = try EngineSetup()
   let engine = try setup.engine()
@@ -95,7 +95,7 @@ private func verified(_ object: Data, by fleet: Fleet, under roster: VerifiedRos
 
 /// A retryable refusal sends the same bytes again under the back-off; a definitive one is logged, and the prekey is
 /// not sent again under the same roster.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusedPublicationIsRetriedOnlyWhenRetryable() async throws {
+@Test(.timeLimit(.minutes(1))) func aRefusedPublicationIsRetriedOnlyWhenRetryable() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   try await setup.heartbeatRound(
@@ -112,7 +112,7 @@ private func verified(_ object: Data, by fleet: Fleet, under roster: VerifiedRos
   #expect(!setup.transport.hasPendingPublication)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyIsReplacedEvery24Hours() async throws {
+@Test(.timeLimit(.minutes(1))) func aPrekeyIsReplacedEvery24Hours() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
@@ -140,7 +140,7 @@ private func verified(_ object: Data, by fleet: Fleet, under roster: VerifiedRos
 }
 
 /// A roster that raises the epoch makes every published prekey stale: a new one is made and published at once.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRosterRaisingTheEpochMakesANewPrekey() async throws {
+@Test(.timeLimit(.minutes(1))) func aRosterRaisingTheEpochMakesANewPrekey() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
@@ -157,7 +157,7 @@ private func verified(_ object: Data, by fleet: Fleet, under roster: VerifiedRos
 
 /// The coordinator holds a prekey of this node's that the worker does not, as when its state directory was put back
 /// from a copy: the worker makes a newer one rather than publish one the coordinator would not take.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyTheWorkerDoesNotHoldIsReplaced() async throws {
+@Test(.timeLimit(.minutes(1))) func aPrekeyTheWorkerDoesNotHoldIsReplaced() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   let unknown = try #require(UUID(uuidString: "00000000-0000-4000-8000-0000000000aa"))
@@ -187,7 +187,7 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 
 /// A coordinator that forgets the prekey, as by a restore or on purpose, gets it published again each time, but the
 /// event log records a publication only when the prekey held changes, so it cannot be made to grow without bound.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyPublishedAgainIsRecordedOnce() async throws {
+@Test(.timeLimit(.minutes(1))) func aPrekeyPublishedAgainIsRecordedOnce() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   try await setup.heartbeatRound(
@@ -203,7 +203,7 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 
 /// A coordinator naming prekey ids the worker does not hold gets a new prekey once per id and at most once per
 /// 15 minutes; naming them faster gets the current prekey published again, and the churn raised once per 15 minutes.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func unknownPrekeyIDsAreAnsweredAtMostOncePer15Minutes() async throws {
+@Test(.timeLimit(.minutes(1))) func unknownPrekeyIDsAreAnsweredAtMostOncePer15Minutes() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   setup.fleet.clock.advance(by: 1)
@@ -233,7 +233,7 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 
 /// Churn is raised on its own interval and unknown ids answered on theirs: with the churn interval longer, a second
 /// alert waits for it while a new id is answered at the replacement interval.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func churnAlertsAndReplacementsFollowTheirOwnIntervals() async throws {
+@Test(.timeLimit(.minutes(1))) func churnAlertsAndReplacementsFollowTheirOwnIntervals() async throws {
   let setup = try EngineSetup(
     alertThresholds: try WorkerAlertThresholds(prekeyChurnAlertIntervalSeconds: 3_600),
     limits: try WorkerLimits(unknownPrekeyReplacementIntervalSeconds: 600))
@@ -271,7 +271,7 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 }
 
 /// No new prekey is made for an unknown id once the worker holds eight.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func unknownPrekeyIDsMakeNoMoreThanEightPrekeys() async throws {
+@Test(.timeLimit(.minutes(1))) func unknownPrekeyIDsMakeNoMoreThanEightPrekeys() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
@@ -290,7 +290,7 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 
 /// A publication refused for its time window is sent again once the coordinator takes a request's time, not left
 /// unsent until the next roster.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPublicationRefusedForItsTimeIsSentAgainOnceClocksAgree() async throws {
+@Test(.timeLimit(.minutes(1))) func aPublicationRefusedForItsTimeIsSentAgainOnceClocksAgree() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   try await setup.heartbeatRound(
@@ -309,7 +309,7 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 /// A publication refused for its time raises `clock_skew_suspected` once until a publication is accepted, though
 /// the heartbeats in between are accepted: they do not end the episode, since it is the prekey's time that is
 /// refused.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPublicationRefusedForItsTimeRaisesClockSkewOncePerEpisode() async throws
+@Test(.timeLimit(.minutes(1))) func aPublicationRefusedForItsTimeRaisesClockSkewOncePerEpisode() async throws
 {
   let setup = try EngineSetup()
   let engine = try setup.engine()
@@ -342,7 +342,7 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 }
 
 /// A publication refused for its time while a heartbeat's clock-skew episode lasts is the same skew: raised once.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPublicationRefusedForItsTimeDuringAHeartbeatsEpisodeRaisesNothingMore()
+@Test(.timeLimit(.minutes(1))) func aPublicationRefusedForItsTimeDuringAHeartbeatsEpisodeRaisesNothingMore()
   async throws
 {
   let setup = try EngineSetup()
@@ -360,7 +360,7 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 
 /// A prekey issued beyond the clock tolerance ahead of the worker's clock, as by a clock that ran ahead, is not
 /// current: no submitter could seal to it yet, so a new one is made.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyIssuedAheadOfTheClockIsReplaced() async throws {
+@Test(.timeLimit(.minutes(1))) func aPrekeyIssuedAheadOfTheClockIsReplaced() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
@@ -377,7 +377,7 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 // MARK: - Deletion
 
 /// Kept until more than 86 640 s have passed since its expiry: a spec sealed to it is taken at that second still.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyIsDeletedMoreThan86640SecondsAfterItsExpiry() async throws {
+@Test(.timeLimit(.minutes(1))) func aPrekeyIsDeletedMoreThan86640SecondsAfterItsExpiry() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   let path = setup.prekeyFiles.path(of: setup.prekeyID)
@@ -398,7 +398,7 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 // MARK: - Alerts
 
 /// No valid prekey held by the coordinator for 15 minutes raises `prekey_unpublished`, once per episode.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anUnpublishedPrekeyIsRaisedAfter15Minutes() async throws {
+@Test(.timeLimit(.minutes(1))) func anUnpublishedPrekeyIsRaisedAfter15Minutes() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   func raised() -> [WorkerAlert] {
@@ -423,7 +423,7 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
 }
 
 /// `prekey_unpublished` is raised once the coordinator has held no valid prekey for the configured time, not for 900 s.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [60, 3_600] as [Int64])
+@Test(.timeLimit(.minutes(1)), arguments: [60, 3_600] as [Int64])
 func anUnpublishedPrekeyIsRaisedAfterTheConfiguredTime(seconds: Int64) async throws {
   let setup = try EngineSetup(
     alertThresholds: try WorkerAlertThresholds(prekeyUnpublishedAfterSeconds: seconds))
@@ -439,7 +439,7 @@ func anUnpublishedPrekeyIsRaisedAfterTheConfiguredTime(seconds: Int64) async thr
 }
 
 /// What counts is whether the coordinator holds a valid prekey of this node, not whether it holds the newest.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCoordinatorHoldingAnOlderValidPrekeyRaisesNothing() async throws {
+@Test(.timeLimit(.minutes(1))) func aCoordinatorHoldingAnOlderValidPrekeyRaisesNothing() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
   try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
@@ -461,7 +461,7 @@ func anUnpublishedPrekeyIsRaisedAfterTheConfiguredTime(seconds: Int64) async thr
 
 /// A prekey of this node the coordinator holds counts only inside its validity: past its expiry, or issued beyond
 /// the clock tolerance ahead of the worker's clock, it is as good as none.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [TimeInterval(PrekeyVerifier.maximumLifetime), -121])
+@Test(.timeLimit(.minutes(1)), arguments: [TimeInterval(PrekeyVerifier.maximumLifetime), -121])
 func aCoordinatorHoldingAnInvalidPrekeyIsRaised(wallClockMovedBy seconds: TimeInterval) async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()
@@ -475,7 +475,7 @@ func aCoordinatorHoldingAnInvalidPrekeyIsRaised(wallClockMovedBy seconds: TimeIn
 
 // MARK: - Files
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestartedWorkerHoldsItsPrekeysAgain() async throws {
+@Test(.timeLimit(.minutes(1))) func aRestartedWorkerHoldsItsPrekeysAgain() async throws {
   let setup = try EngineSetup()
   let first = try setup.engine()
   let held = try #require(await first.currentPrekey)
@@ -488,7 +488,7 @@ func aCoordinatorHoldingAnInvalidPrekeyIsRaised(wallClockMovedBy seconds: TimeIn
 
 /// A file named as a prekey that is not one this node wrote stops the worker from starting; one a crash left half
 /// written is removed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDamagedPrekeyFileStopsTheWorker() throws {
+@Test(.timeLimit(.minutes(1))) func aDamagedPrekeyFileStopsTheWorker() throws {
   let setup = try EngineSetup()
   let path = setup.prekeyFiles.path(of: setup.prekeyID)
   var contents = try Data(contentsOf: URL(fileURLWithPath: path))
@@ -523,7 +523,7 @@ func aCoordinatorHoldingAnInvalidPrekeyIsRaised(wallClockMovedBy seconds: TimeIn
 /// The recoveries docs/operations.md gives: a damaged file moved out of the state directory, or a restore without
 /// `prekeys/`. The worker starts, refuses a job sealed to the prekey it lost as `prekey_not_held`, and makes and
 /// publishes a new prekey.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [false, true])
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
 func aWorkerStartsWithoutALostPrekeyAndMakesANewOne(restoredWithoutPrekeys: Bool) async throws {
   let setup = try EngineSetup()
   let path = setup.prekeyFiles.path(of: setup.prekeyID)
@@ -543,7 +543,7 @@ func aWorkerStartsWithoutALostPrekeyAndMakesANewOne(restoredWithoutPrekeys: Bool
   #expect(await engine.currentPrekey?.id == made.prekeyID)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyFileOpenToOthersStopsTheWorker() throws {
+@Test(.timeLimit(.minutes(1))) func aPrekeyFileOpenToOthersStopsTheWorker() throws {
   let setup = try EngineSetup()
   let path = setup.prekeyFiles.path(of: setup.prekeyID)
   #expect(chmod(path, 0o644) == 0)
@@ -552,7 +552,7 @@ func aWorkerStartsWithoutALostPrekeyAndMakesANewOne(restoredWithoutPrekeys: Bool
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHalfWrittenPrekeyFileIsRemoved() throws {
+@Test(.timeLimit(.minutes(1))) func aHalfWrittenPrekeyFileIsRemoved() throws {
   let setup = try EngineSetup()
   let leftover = "\(setup.prekeyFiles.directory)/.\(UUID().uuidString.lowercased()).\(UUID().uuidString).tmp"
   #expect(

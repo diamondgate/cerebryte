@@ -34,7 +34,7 @@ private func sealRaw(
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func framesTravelInOrderBothWays() throws {
+@Test(.timeLimit(.minutes(1))) func framesTravelInOrderBothWays() throws {
   let (initiator, responder) = try SessionFleet().open()
   for index in 0..<5 {
     let request = SessionRequest(
@@ -50,7 +50,7 @@ private func sealRaw(
 
 /// A responder reads the session id a frame names before it opens the frame, and nothing from a header that does not
 /// parse.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFramesSessionIDIsReadFromItsHeader() throws {
+@Test(.timeLimit(.minutes(1))) func aFramesSessionIDIsReadFromItsHeader() throws {
   let (initiator, _) = try SessionFleet().open()
   let frame = try initiator.seal(request)
   #expect(Frame.sessionID(of: frame) == initiator.sessionID)
@@ -65,7 +65,7 @@ private func sealRaw(
   #expect(Frame.sessionID(of: Data()) == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplayedFrameEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aReplayedFrameEndsTheSession() throws {
   let (initiator, responder) = try SessionFleet().open()
   let frame = try initiator.seal(request)
   _ = try responder.open(frame)
@@ -77,14 +77,14 @@ private func sealRaw(
   #expect(throws: SessionFrameError.rejected(.counterOutOfOrder)) { try initiator.open(answer) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSkippedFrameEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aSkippedFrameEndsTheSession() throws {
   let (initiator, responder) = try SessionFleet().open()
   _ = try sealRequest(initiator)
   let second = try sealRequest(initiator)
   #expect(throws: SessionFrameError.rejected(.counterOutOfOrder)) { try responder.open(second) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func reorderedFramesEndTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func reorderedFramesEndTheSession() throws {
   let (initiator, responder) = try SessionFleet().open()
   let first = try sealRequest(initiator)
   let second = try sealRequest(initiator)
@@ -94,7 +94,7 @@ private func sealRaw(
 
 /// A counter that is not the next one is refused for itself: here the frame was sealed with that header, so it would
 /// otherwise open.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFrameSealedUnderAnotherCounterEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aFrameSealedUnderAnotherCounterEndsTheSession() throws {
   let (initiator, responder) = try SessionFleet().open()
   let frame = try initiator.channel.withLock { channel in
     try Frame.seal(
@@ -105,7 +105,7 @@ private func sealRaw(
   #expect(throws: SessionFrameError.rejected(.counterOutOfOrder)) { try responder.open(frame) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTruncatedOrExtendedFrameEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aTruncatedOrExtendedFrameEndsTheSession() throws {
   let fleet = try SessionFleet()
   let changes: [(Data) -> Data] = [{ $0.dropLast() }, { $0 + Data([0]) }, { $0.prefix(22) }]
   for change in changes {
@@ -115,7 +115,7 @@ private func sealRaw(
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFrameOfAnotherSessionEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aFrameOfAnotherSessionEndsTheSession() throws {
   let fleet = try SessionFleet()
   let (initiator, _) = try fleet.open()
   let (_, responder) = try fleet.open()
@@ -124,7 +124,7 @@ private func sealRaw(
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFrameOfAnUnexpectedTypeEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aFrameOfAnUnexpectedTypeEndsTheSession() throws {
   let fleet = try SessionFleet()
   let (initiator, responder) = try fleet.open()
   _ = try responder.open(try initiator.seal(request))
@@ -156,7 +156,7 @@ private func sealRaw(
   #expect(throws: SessionFrameError.rejected(.malformed)) { try unknownResponder.open(retyped) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAlteredHeaderEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func anAlteredHeaderEndsTheSession() throws {
   let fleet = try SessionFleet()
   let (initiator, responder) = try fleet.open()
   var closing = try initiator.seal(request)
@@ -170,14 +170,14 @@ private func sealRaw(
   #expect(throws: SessionFrameError.rejected(.malformed)) { try otherResponder.open(version) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAlteredCiphertextEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func anAlteredCiphertextEndsTheSession() throws {
   let (initiator, responder) = try SessionFleet().open()
   var frame = try initiator.seal(request)
   frame[40] ^= 1
   #expect(throws: SessionFrameError.rejected(.unsealFailed)) { try responder.open(frame) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSessionStaysEndedAfterARefusedFrame() throws {
+@Test(.timeLimit(.minutes(1))) func aSessionStaysEndedAfterARefusedFrame() throws {
   let (initiator, responder) = try SessionFleet().open()
   let frame = try initiator.seal(request)
   var flipped = frame
@@ -188,7 +188,7 @@ private func sealRaw(
   #expect(responder.close() == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func framesShowOnlyTheirSizeBucket() throws {
+@Test(.timeLimit(.minutes(1))) func framesShowOnlyTheirSizeBucket() throws {
   let (initiator, responder) = try SessionFleet().open()
   func frameCount(_ bodyCount: Int) throws -> Int {
     let request = SessionRequest(
@@ -205,7 +205,7 @@ private func sealRaw(
   #expect(try frameCount(1000) == small + 1024)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func paddingThatBreaksItsRulesEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func paddingThatBreaksItsRulesEndsTheSession() throws {
   let fleet = try SessionFleet()
   let payload = try #require(request.encoded)
   var nonzero = try #require(SealedBox.padded(payload))
@@ -223,7 +223,7 @@ private func sealRaw(
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aMessageOverTheSizeLimitIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aMessageOverTheSizeLimitIsRefused() throws {
   let fleet = try SessionFleet()
   let (initiator, responder) = try fleet.open()
   let overhead = 1 + 3 + 4 + 7 + 1 + 24 + 4
@@ -249,7 +249,7 @@ private func sealRaw(
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCloseEndsTheSessionOnBothSides() throws {
+@Test(.timeLimit(.minutes(1))) func aCloseEndsTheSessionOnBothSides() throws {
   let fleet = try SessionFleet()
   let (initiator, responder) = try fleet.open()
   _ = try responder.open(try initiator.seal(request))
@@ -266,7 +266,7 @@ private func sealRaw(
   #expect(throws: SessionFrameError.ended(.closed)) { try other.seal(request) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCloseThatDoesNotOpenIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aCloseThatDoesNotOpenIsRefused() throws {
   let fleet = try SessionFleet()
   let (initiator, responder) = try fleet.open()
   let genuine = try #require(initiator.close())
@@ -281,7 +281,7 @@ private func sealRaw(
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func oneExchangeIsInFlightAtATime() throws {
+@Test(.timeLimit(.minutes(1))) func oneExchangeIsInFlightAtATime() throws {
   let (initiator, responder) = try SessionFleet().open()
   #expect(throws: SessionFrameError.outOfTurn) { try responder.seal(response) }
   let frame = try initiator.seal(request)
@@ -293,7 +293,7 @@ private func sealRaw(
   #expect(responder.end == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSessionEndsAt2To32FramesInADirection() throws {
+@Test(.timeLimit(.minutes(1))) func aSessionEndsAt2To32FramesInADirection() throws {
   let (initiator, responder) = try SessionFleet().open()
   initiator.channel.withLock { $0.sent = (1 << 32) - 1 }
   let last = try initiator.channel.withLock { channel in try channel.seal(.request, #require(request.encoded))
@@ -308,7 +308,7 @@ private func sealRaw(
   #expect(throws: SessionFrameError.ended(.frameLimit)) { try responder.open(last) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func messagesThatBreakTheirRulesAreNotSealed() throws {
+@Test(.timeLimit(.minutes(1))) func messagesThatBreakTheirRulesAreNotSealed() throws {
   let (initiator, responder) = try SessionFleet().open()
   let requests = [
     SessionRequest(method: "get", path: "/jobs"), SessionRequest(method: "", path: "/jobs"),
@@ -331,7 +331,7 @@ private func sealRaw(
   #expect(responder.end == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aMessageThatDoesNotParseEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aMessageThatDoesNotParseEndsTheSession() throws {
   let fleet = try SessionFleet()
   let encoded = try #require(request.encoded)
   // A lowercase method: the encoding with its method field replaced.
@@ -347,7 +347,7 @@ private func sealRaw(
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func messagesEncodeAsSpecified() throws {
+@Test(.timeLimit(.minutes(1))) func messagesEncodeAsSpecified() throws {
   let request = SessionRequest(method: "GET", path: "/jobs?limit=5")
   let requestFields = ["03474554", "0000000d2f6a6f62733f6c696d69743d35", "00", "00000000"]
   #expect(try #require(request.encoded).hex == requestFields.joined())
@@ -359,6 +359,6 @@ private func sealRaw(
 }
 
 /// A transport reads this many bytes to learn a frame's session.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFramesHeaderLengthIsPublished() {
+@Test(.timeLimit(.minutes(1))) func aFramesHeaderLengthIsPublished() {
   #expect(Frame.headerCount == FrameHeader.count)
 }

@@ -66,7 +66,7 @@ final class FakeMemoryWatch: MemoryWatch {
 
 /// Memory pressure is logged and counted while an attempt runs, and only then: the reserve is what keeps the
 /// host's own work out of the jobs' way.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func memoryPressureIsLoggedWhileAnAttemptRuns() async throws {
+@Test(.timeLimit(.minutes(1))) func memoryPressureIsLoggedWhileAnAttemptRuns() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let watching = Task { await engine.watchMemoryPressure() }
@@ -85,7 +85,7 @@ final class FakeMemoryWatch: MemoryWatch {
 }
 
 /// Swap in use is read with each heartbeat and logged while an attempt runs and swap is in use.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func swapInUseIsLoggedWithHeartbeatsWhileAnAttemptRuns() async throws {
+@Test(.timeLimit(.minutes(1))) func swapInUseIsLoggedWithHeartbeatsWhileAnAttemptRuns() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   setup.memory.setSwap(3 << 30)
@@ -105,7 +105,7 @@ final class FakeMemoryWatch: MemoryWatch {
 }
 
 /// The host's own detector and swap reading give sane values on the build Mac; no exact numbers.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSystemDetectorsReadThisHost() throws {
+@Test(.timeLimit(.minutes(1))) func theSystemDetectorsReadThisHost() throws {
   let detector = SystemCapacityDetector()
   #expect(detector.physicalMemoryBytes >= 1 << 30)
   #expect(detector.processorCount >= 1)
@@ -120,7 +120,7 @@ final class FakeMemoryWatch: MemoryWatch {
 }
 
 /// Watching memory pressure stops when the watch is no longer wanted.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSystemPressureWatchEndsWhenCancelled() async throws {
+@Test(.timeLimit(.minutes(1))) func theSystemPressureWatchEndsWhenCancelled() async throws {
   let watching = Task {
     for await _ in SystemMemoryWatch().pressureEvents() {}
   }

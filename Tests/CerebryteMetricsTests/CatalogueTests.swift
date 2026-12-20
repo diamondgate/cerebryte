@@ -6,13 +6,13 @@ private func isValidName(_ name: String) -> Bool { name.wholeMatch(of: /[a-z][a-
 
 @Suite(.timeLimit(.minutes(1)))
 struct CatalogueTests {
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func everyFamilyNameIsUnique() {
+  @Test(.timeLimit(.minutes(1))) func everyFamilyNameIsUnique() {
     let names = MetricCatalogue.all.map(\.name)
     #expect(Set(names).count == names.count)
     #expect(Set(MetricCatalogue.all.map(\.exportedName)).count == names.count)
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func everyNameAndLabelNameIsValid() {
+  @Test(.timeLimit(.minutes(1))) func everyNameAndLabelNameIsValid() {
     for family in MetricCatalogue.all {
       #expect(isValidName(family.name), "\(family.name)")
       #expect(!family.name.hasPrefix("cerebryte_"), "\(family.name) carries the namespace twice")
@@ -28,14 +28,14 @@ struct CatalogueTests {
     }
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func counterNamesEndInTotalAndNoOtherKindDoes() {
+  @Test(.timeLimit(.minutes(1))) func counterNamesEndInTotalAndNoOtherKindDoes() {
     for family in MetricCatalogue.all {
       #expect(
         (family.kind == .counter) == family.name.hasSuffix("_total"), "\(family.name) is a \(family.kind)")
     }
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aFamilysNameSaysItsUnit() {
+  @Test(.timeLimit(.minutes(1))) func aFamilysNameSaysItsUnit() {
     for family in MetricCatalogue.all where family.unit != .none {
       #expect(
         family.name.contains("_\(family.unit.rawValue)"),
@@ -48,19 +48,19 @@ struct CatalogueTests {
     }
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func everyFamilyHasOneLineOfHelp() {
+  @Test(.timeLimit(.minutes(1))) func everyFamilyHasOneLineOfHelp() {
     for family in MetricCatalogue.all {
       #expect(!family.help.isEmpty && !family.help.contains("\n"), "\(family.name)")
     }
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func familyNamedFindsEachFamilyAndNoOther() {
+  @Test(.timeLimit(.minutes(1))) func familyNamedFindsEachFamilyAndNoOther() {
     for family in MetricCatalogue.all { #expect(MetricCatalogue.family(named: family.name) == family) }
     #expect(MetricCatalogue.family(named: "cerebryte_queue_jobs") == nil)
     #expect(MetricCatalogue.family(named: "invented") == nil)
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func nodeIDsFollowTheRostersTokenRule() {
+  @Test(.timeLimit(.minutes(1))) func nodeIDsFollowTheRostersTokenRule() {
     #expect(MetricNodeID("node-1") != nil)
     #expect(MetricNodeID("Worker_1.a:b") != nil)
     #expect(MetricNodeID(String(repeating: "a", count: MetricNodeID.maximumLength)) != nil)
@@ -68,7 +68,7 @@ struct CatalogueTests {
     #expect(MetricNodeID.maximumLength == 255)
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func nodeIDsRefuseWhatIsNotPrintableASCIIWithoutSpaces() {
+  @Test(.timeLimit(.minutes(1))) func nodeIDsRefuseWhatIsNotPrintableASCIIWithoutSpaces() {
     let refused = [
       "", "other", "a b", " a", "a\n", "a\rb", "a\0b", "a\tb", "a\u{7F}",
       "a\u{2028}b", "a\u{2029}b", "a\u{202E}b", "a\u{200B}b", "a\u{E000}b", "a\u{0378}b",
@@ -78,7 +78,7 @@ struct CatalogueTests {
     for text in refused { #expect(MetricNodeID(text) == nil, "\(text.unicodeScalars.map(\.value))") }
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func aMultibyteIDAtTheByteLimitIsStillRefused() {
+  @Test(.timeLimit(.minutes(1))) func aMultibyteIDAtTheByteLimitIsStillRefused() {
     let id = String(repeating: "a", count: MetricNodeID.maximumLength - 2) + "\u{E9}"
     #expect(id.utf8.count == MetricNodeID.maximumLength)
     #expect(MetricNodeID(id) == nil)
@@ -101,7 +101,7 @@ struct CatalogueTests {
     "enrollment_attempts_total", "enrollment_pending",
   ]
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func everyReservedNameOfTheOperationsGuideHasAFamily() throws {
+  @Test(.timeLimit(.minutes(1))) func everyReservedNameOfTheOperationsGuideHasAFamily() throws {
     let guide = try String(contentsOf: Self.operationsGuide, encoding: .utf8)
     for name in Self.reservedNames {
       #expect(guide.contains("`\(name)"), "\(name) is not in docs/operations.md")
@@ -109,7 +109,7 @@ struct CatalogueTests {
     }
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func theReservedLabelsMatchTheGuide() throws {
+  @Test(.timeLimit(.minutes(1))) func theReservedLabelsMatchTheGuide() throws {
     let expected: [String: [String]] = [
       "authz_decisions_total": ["verifier", "permission", "result", "reason"],
       "roster_adoptions_total": ["source"],
@@ -134,7 +134,7 @@ struct CatalogueTests {
     }
   }
 
-  @Test(.timeLimit(.minutes(1)), .diagRecorded) func theMetricsPlanFamiliesAreAllThere() {
+  @Test(.timeLimit(.minutes(1))) func theMetricsPlanFamiliesAreAllThere() {
     let planned = [
       "queue_jobs", "queue_transitions_total", "queue_rejections_total", "queue_oldest_wait_seconds",
       "nodes", "node_heartbeat_age_seconds", "node_offers_lapsed_total", "node_over_capacity_total",

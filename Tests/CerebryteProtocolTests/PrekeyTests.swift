@@ -5,7 +5,7 @@ import Testing
 
 // MARK: - Acceptance
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodesPrekeyIsAcceptedAndCanBeSealedTo() throws {
+@Test(.timeLimit(.minutes(1))) func aNodesPrekeyIsAcceptedAndCanBeSealedTo() throws {
   let fixture = try PrekeyFixture()
   let key = try PrekeyPrivateKey()
   let encoded = try fixture.prekey(by: "worker-1", key: key)
@@ -27,14 +27,14 @@ import Testing
 }
 
 /// Publishing a prekey needs no grant: a vault node, which holds no worker role, may publish one.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anyNodeMayPublishAPrekey() throws {
+@Test(.timeLimit(.minutes(1))) func anyNodeMayPublishAPrekey() throws {
   let fixture = try PrekeyFixture()
   #expect(try fixture.verifier().check(fixture.prekey(by: "vault-1")).node == "vault-1")
 }
 
 /// A submitter reads a prekey many times, so it never records one against replay: the same prekey, and a copy
 /// with a mirrored signature, are each accepted again as the same prekey.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyIsAcceptedEveryTimeItIsRead() throws {
+@Test(.timeLimit(.minutes(1))) func aPrekeyIsAcceptedEveryTimeItIsRead() throws {
   let fixture = try PrekeyFixture()
   let verifier = fixture.verifier()
   let encoded = try fixture.prekey(by: "worker-1")
@@ -54,14 +54,14 @@ import Testing
   #expect(fromMirror.encoded == mirrored)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyCheckedUnderADevelopmentRosterIsMarked() throws {
+@Test(.timeLimit(.minutes(1))) func aPrekeyCheckedUnderADevelopmentRosterIsMarked() throws {
   let fixture = try PrekeyFixture(development: true)
   #expect(try fixture.verifier().check(fixture.prekey(by: "worker-1")).acceptedUnderDevelopmentKey)
 }
 
 // MARK: - Signers
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyANodeSignsAPrekey() throws {
+@Test(.timeLimit(.minutes(1))) func onlyANodeSignsAPrekey() throws {
   let fixture = try PrekeyFixture()
   for signer in ["laptop", "console-1"] {
     #expect(throws: PrekeyRejection.signersNotAuthorized) {
@@ -71,14 +71,14 @@ import Testing
 }
 
 /// A prekey carries its node's identity signature alone.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPresenceSignatureIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aPresenceSignatureIsRefused() throws {
   let fixture = try PrekeyFixture()
   #expect(throws: PrekeyRejection.signersNotAuthorized) {
     try fixture.verifier().check(fixture.prekey(by: "vault-1", presence: fixture.vaultPresence))
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDevelopmentKeyDoesNotSignAPrekey() throws {
+@Test(.timeLimit(.minutes(1))) func theDevelopmentKeyDoesNotSignAPrekey() throws {
   for development in [false, true] {
     let fixture = try PrekeyFixture(development: development)
     #expect(throws: PrekeyRejection.object(.developmentSignerNotAccepted)) {
@@ -88,7 +88,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSuspendedOrExpiredNodesPrekeyIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aSuspendedOrExpiredNodesPrekeyIsRefused() throws {
   let fixture = try PrekeyFixture()
   let encoded = try fixture.prekey(by: "worker-1")
   let suspended = try fixture.successor { $0.identities[2].status = .suspended }
@@ -103,7 +103,7 @@ import Testing
 
 // MARK: - Freshness
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyMayBeSealedToForUpToFortyEightHours() throws {
+@Test(.timeLimit(.minutes(1))) func aPrekeyMayBeSealedToForUpToFortyEightHours() throws {
   let fixture = try PrekeyFixture()
   #expect(PrekeyVerifier.maximumLifetime == 172_800)
   _ = try fixture.verifier().check(fixture.prekey(by: "worker-1", lifetime: 172_800))
@@ -112,7 +112,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func validityHasTheClockToleranceAtEachEnd() throws {
+@Test(.timeLimit(.minutes(1))) func validityHasTheClockToleranceAtEachEnd() throws {
   let fixture = try PrekeyFixture()
   let now = Fixture.now
   _ = try fixture.verifier().check(fixture.prekey(by: "worker-1", issuedAt: now + 120))
@@ -126,7 +126,7 @@ import Testing
 }
 
 /// An epoch rise makes every prekey signed under the old epoch stale.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrekeyFromBeforeAnEpochRiseIsStale() throws {
+@Test(.timeLimit(.minutes(1))) func aPrekeyFromBeforeAnEpochRiseIsStale() throws {
   let fixture = try PrekeyFixture()
   let encoded = try fixture.prekey(by: "worker-1")
   let raised = try fixture.successor { $0.epoch = 2 }
@@ -143,7 +143,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theHeaderMustBeAPrekeysForThisFleet() throws {
+@Test(.timeLimit(.minutes(1))) func theHeaderMustBeAPrekeysForThisFleet() throws {
   let fixture = try PrekeyFixture()
   let cases: [(Data, SignedObjectRejection)] = [
     (try fixture.prekey(by: "worker-1", audience: "workers"), .wrongAudience),
@@ -158,7 +158,7 @@ import Testing
 
 // MARK: - Body
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func thePublicKeyMustBeAnXWingKeyOf1216Bytes() throws {
+@Test(.timeLimit(.minutes(1))) func thePublicKeyMustBeAnXWingKeyOf1216Bytes() throws {
   let fixture = try PrekeyFixture()
   let valid = try PrekeyPrivateKey().publicKeyRepresentation
   for key in [valid.dropLast(), valid + [0], Data(), Data(count: 32)] {
@@ -171,7 +171,7 @@ import Testing
 
 /// A key the parser takes but no box can be sealed to, such as one whose ML-KEM part holds a coefficient of q or
 /// more, is refused: otherwise one node's prekey would make every box sealed to it fail.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aKeyNoBoxCanBeSealedToIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aKeyNoBoxCanBeSealedToIsRefused() throws {
   let fixture = try PrekeyFixture()
   var unreduced = try PrekeyPrivateKey().publicKeyRepresentation
   unreduced[0] = 0xFF
@@ -182,7 +182,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theBodyIsStrictIJSON() throws {
+@Test(.timeLimit(.minutes(1))) func theBodyIsStrictIJSON() throws {
   let fixture = try PrekeyFixture()
   let key = try PrekeyPrivateKey().publicKeyRepresentation.base64EncodedString()
   let cases: [(String, StrictJSONBodyError)] = [
@@ -200,7 +200,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func rejectionReasonsAreStable() {
+@Test(.timeLimit(.minutes(1))) func rejectionReasonsAreStable() {
   #expect(PrekeyRejection.object(.expired).reason == "expired")
   #expect(PrekeyRejection.signersNotAuthorized.reason == "signers_not_authorized")
   #expect(PrekeyRejection.body(.unknownField).reason == "unknown_field")

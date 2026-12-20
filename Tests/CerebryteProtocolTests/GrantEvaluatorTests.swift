@@ -8,14 +8,14 @@ import Testing
 
 // MARK: - Patterns
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExactEntryMatchesOnlyTheSameBytes() {
+@Test(.timeLimit(.minutes(1))) func anExactEntryMatchesOnlyTheSameBytes() {
   #expect(ScopePattern.matches("build", pattern: "build"))
   #expect(!ScopePattern.matches("build-x", pattern: "build"))
   #expect(!ScopePattern.matches("buil", pattern: "build"))
   #expect(!ScopePattern.matches("Build", pattern: "build"))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPrefixEntryMatchesEveryValueStartingWithItsPrefix() {
+@Test(.timeLimit(.minutes(1))) func aPrefixEntryMatchesEveryValueStartingWithItsPrefix() {
   #expect(ScopePattern.matches("build-x", pattern: "build-*"))
   #expect(ScopePattern.matches("build-", pattern: "build-*"))
   #expect(!ScopePattern.matches("build", pattern: "build-*"))
@@ -26,24 +26,24 @@ import Testing
   #expect(ScopePattern.matches("build", pattern: "build*"))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLoneStarMatchesEverything() {
+@Test(.timeLimit(.minutes(1))) func aLoneStarMatchesEverything() {
   for value in ["a", "build", "*", "x*y", "~"] { #expect(ScopePattern.matches(value, pattern: "*")) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStarInTheValueIsNotAWildcard() {
+@Test(.timeLimit(.minutes(1))) func aStarInTheValueIsNotAWildcard() {
   #expect(!ScopePattern.matches("build*", pattern: "build"))
   #expect(!ScopePattern.matches("*", pattern: "build"))
 }
 
 // MARK: - Subject and grants
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aMatchingGrantAllows() {
+@Test(.timeLimit(.minutes(1))) func aMatchingGrantAllows() {
   let roster = GrantRoster(
     roles: [role("reader", read())], identities: [identity("alice", roles: ["reader"])])
   #expect(roster.read("alice") == .allowed)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anIdentityWithoutTheGrantIsRefused() {
+@Test(.timeLimit(.minutes(1))) func anIdentityWithoutTheGrantIsRefused() {
   let roster = GrantRoster(
     roles: [role("reader", read()), role("canceller", grant(.jobsCancel))],
     identities: [identity("alice", roles: ["canceller"]), identity("bob")])
@@ -51,13 +51,13 @@ import Testing
   #expect(roster.read("bob") == .denied(.permissionNotGranted))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anUnknownSubjectIsRefused() {
+@Test(.timeLimit(.minutes(1))) func anUnknownSubjectIsRefused() {
   let roster = GrantRoster(
     roles: [role("reader", read())], identities: [identity("alice", roles: ["reader"])])
   #expect(roster.read("mallory") == .denied(.unknownSubject))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSuspendedRevokedOrExpiredSubjectIsRefused() {
+@Test(.timeLimit(.minutes(1))) func aSuspendedRevokedOrExpiredSubjectIsRefused() {
   let roster = GrantRoster(
     roles: [role("reader", read())],
     identities: [
@@ -72,7 +72,7 @@ import Testing
   #expect(roster.read("last-second") == .allowed)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBindingCountsThroughItsExpirySecondAndNotAfter() {
+@Test(.timeLimit(.minutes(1))) func aBindingCountsThroughItsExpirySecondAndNotAfter() {
   let roster = GrantRoster(
     roles: [role("reader", read())],
     identities: [identity("alice", bindings: [RoleBinding(role: "reader", scope: nil, expires: now)])])
@@ -80,7 +80,7 @@ import Testing
   #expect(roster.read("alice", at: now + 1) == .denied(.bindingExpired))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredWideBindingLeavesOnlyTheLiveNarrowOne() {
+@Test(.timeLimit(.minutes(1))) func anExpiredWideBindingLeavesOnlyTheLiveNarrowOne() {
   let roster = GrantRoster(
     roles: [role("reader", read())],
     identities: [
@@ -95,7 +95,7 @@ import Testing
   #expect(roster.read("alice", jobClass: "deploy") == .denied(.outOfScope))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBindingToARoleWithoutThePermissionGivesNothing() {
+@Test(.timeLimit(.minutes(1))) func aBindingToARoleWithoutThePermissionGivesNothing() {
   let roster = GrantRoster(
     roles: [role("reader", read()), role("other", grant(.jobsCancel))],
     identities: [identity("alice", bindings: [RoleBinding(role: "other", scope: nil, expires: now - 1)])])
@@ -104,7 +104,7 @@ import Testing
 
 // MARK: - Scope
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aJobClassMustBeCoveredWhenTheGrantRestrictsIt() {
+@Test(.timeLimit(.minutes(1))) func aJobClassMustBeCoveredWhenTheGrantRestrictsIt() {
   let roster = GrantRoster(
     roles: [role("reader", read(GrantScope(jobClasses: ["build-*", "test"])))],
     identities: [identity("alice", roles: ["reader"])])
@@ -114,7 +114,7 @@ import Testing
   #expect(roster.read("alice", jobClass: "build") == .denied(.outOfScope))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestrictedDimensionTheRequestDoesNotSupplyIsNotCovered() {
+@Test(.timeLimit(.minutes(1))) func aRestrictedDimensionTheRequestDoesNotSupplyIsNotCovered() {
   let roster = GrantRoster(
     roles: [role("reader", read(GrantScope(jobClasses: ["build"])))],
     identities: [identity("alice", roles: ["reader"])])
@@ -122,7 +122,7 @@ import Testing
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded,
+  .timeLimit(.minutes(1)),
   arguments: [
     GrantScope(tiers: ["routine"]), GrantScope(repos: ["*"]), GrantScope(templates: ["*"]),
     GrantScope(endpoints: ["*"]),
@@ -133,7 +133,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   #expect(roster.read("alice") == .denied(.outOfScope))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func ownRestrictsToTheSubjectsOwnObjects() {
+@Test(.timeLimit(.minutes(1))) func ownRestrictsToTheSubjectsOwnObjects() {
   let roster = GrantRoster(
     roles: [role("reader", read(GrantScope(own: true)))], identities: [identity("alice", roles: ["reader"])])
   #expect(roster.read("alice", own: true) == .allowed)
@@ -141,7 +141,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   #expect(roster.read("alice", own: nil) == .denied(.outOfScope))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func nodeLabelsConfineWhereTheWorkLands() {
+@Test(.timeLimit(.minutes(1))) func nodeLabelsConfineWhereTheWorkLands() {
   let roster = GrantRoster(
     roles: [role("worker", grant(.nodeJobsRun, GrantScope(nodeLabels: ["linux-*"])))],
     identities: [identity("node-1", kind: .node, roles: ["worker"])])
@@ -151,7 +151,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   #expect(roster.run("node-1", labels: nil) == .denied(.outOfScope))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func oneGrantMustCoverEveryDimension() {
+@Test(.timeLimit(.minutes(1))) func oneGrantMustCoverEveryDimension() {
   // Class from one grant and labels from another never combine.
   let roster = GrantRoster(
     roles: [
@@ -171,7 +171,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
 
 // MARK: - Narrowing
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBindingNarrowsItsRoleAndNeverWidensIt() {
+@Test(.timeLimit(.minutes(1))) func aBindingNarrowsItsRoleAndNeverWidensIt() {
   let wide: [String] = ["*"]
   let roster = GrantRoster(
     roles: [role("reader", read(GrantScope(jobClasses: ["build-*"], own: true)))],
@@ -197,7 +197,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   #expect(roster.read("narrow", jobClass: "build-mac", own: true) == .denied(.outOfScope))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBindingAddsRestrictionsTheGrantLeavesOpen() {
+@Test(.timeLimit(.minutes(1))) func aBindingAddsRestrictionsTheGrantLeavesOpen() {
   let roster = GrantRoster(
     roles: [role("reader", read())],
     identities: [
@@ -207,7 +207,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   #expect(roster.read("alice", own: false) == .denied(.outOfScope))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func twoBindingsOfOneRoleEachCoverOnlyTheirOwnNarrowing() {
+@Test(.timeLimit(.minutes(1))) func twoBindingsOfOneRoleEachCoverOnlyTheirOwnNarrowing() {
   let roster = GrantRoster(
     roles: [role("worker", grant(.nodeJobsRun, GrantScope(jobClasses: ["build", "test", "deploy"])))],
     identities: [
@@ -226,7 +226,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   #expect(roster.run("node-1", jobClass: "deploy", labels: ["macos"]) == .denied(.outOfScope))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNarrowingAppliesOnlyToTheDimensionsEachPermissionHas() {
+@Test(.timeLimit(.minutes(1))) func aNarrowingAppliesOnlyToTheDimensionsEachPermissionHas() {
   // One worker role, narrowed per node by job class: its heartbeat and result grants have no class to narrow.
   let roster = GrantRoster(
     roles: [
@@ -247,7 +247,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
 }
 
 /// The coordinator holds `node.route` and `roster.read` and nothing else: routing satisfies no other permission.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func routingGrantsNothingButItself() {
+@Test(.timeLimit(.minutes(1))) func routingGrantsNothingButItself() {
   let roster = GrantRoster(
     roles: [RosterRole(name: "coordinator", builtin: true, grants: [grant(.nodeRoute), grant(.rosterRead)])],
     identities: [
@@ -264,7 +264,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
 
 // MARK: - Conditions
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func deviceNeedsAPresenceSignatureByAPresenceGatedKey() {
+@Test(.timeLimit(.minutes(1))) func deviceNeedsAPresenceSignatureByAPresenceGatedKey() {
   let roster = GrantRoster(
     roles: [role("reader", read(condition: .device))],
     identities: [
@@ -281,7 +281,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   #expect(roster.read("keyless", evidence: touched) == .denied(.presenceRequired))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func vaultAndConsoleConditionsAreNeverMetHere() {
+@Test(.timeLimit(.minutes(1))) func vaultAndConsoleConditionsAreNeverMetHere() {
   let roster = GrantRoster(
     roles: [role("vaulted", read(condition: .vault)), role("console-only", read(condition: .console))],
     identities: [
@@ -292,7 +292,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   #expect(roster.read("console-1", evidence: presence) == .denied(.consoleRequired))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anyCoveringGrantWhoseConditionIsMetAllows() {
+@Test(.timeLimit(.minutes(1))) func anyCoveringGrantWhoseConditionIsMetAllows() {
   let roster = GrantRoster(
     roles: [
       RosterRole(
@@ -304,7 +304,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   #expect(roster.read("alice", jobClass: "test") == .denied(.presenceRequired))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theFirstCoveringGrantInRosterOrderNamesTheDenial() {
+@Test(.timeLimit(.minutes(1))) func theFirstCoveringGrantInRosterOrderNamesTheDenial() {
   let roster = GrantRoster(
     roles: [
       role("vaulted", read(condition: .vault)), role("touched", read(condition: .device)),
@@ -320,7 +320,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
 // MARK: - Tiers
 
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded,
+  .timeLimit(.minutes(1)),
   arguments: [
     (["routine"], false, AuthorizationDecision.allowed), (["routine"], true, .allowed),
     (["guarded"], false, .denied(.presenceRequired)), (["guarded"], true, .allowed),
@@ -332,7 +332,7 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
   #expect(roster.submit("alice", tiers: Set(tiers), evidence: presence ? touched : .none) == expected)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTouchTierNeedsAHardwarePresenceKey() {
+@Test(.timeLimit(.minutes(1))) func aTouchTierNeedsAHardwarePresenceKey() {
   let roster = submitRoster()
   #expect(
     roster.submit("software", tiers: ["guarded"], evidence: touched) == .denied(.presenceKeyNotHardware))
@@ -340,7 +340,7 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
   #expect(roster.submit("software", tiers: ["routine"], evidence: touched) == .allowed)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theStrictestNamedTierApplies() {
+@Test(.timeLimit(.minutes(1))) func theStrictestNamedTierApplies() {
   let roster = submitRoster()
   #expect(roster.submit("alice", tiers: ["routine", "guarded"]) == .denied(.presenceRequired))
   #expect(roster.submit("alice", tiers: ["routine", "guarded"], evidence: touched) == .allowed)
@@ -349,18 +349,18 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
 }
 
 /// No touch can meet a template-only tier, so that is the reason the client must act on.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func templateRequiredComesBeforePresence() {
+@Test(.timeLimit(.minutes(1))) func templateRequiredComesBeforePresence() {
   let roster = submitRoster()
   #expect(roster.submit("alice", tiers: ["guarded", "restricted"]) == .denied(.templateRequired))
   #expect(roster.submit("software", tiers: ["restricted"], evidence: touched) == .denied(.templateRequired))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func namingNoTierNeedsNothing() {
+@Test(.timeLimit(.minutes(1))) func namingNoTierNeedsNothing() {
   #expect(submitRoster().submit("alice", tiers: []) == .allowed)
 }
 
 /// The floor is evaluated before the subject: a tier missing from the roster is refused for anyone.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTierMissingFromTheRosterIsRefused() {
+@Test(.timeLimit(.minutes(1))) func aTierMissingFromTheRosterIsRefused() {
   let roster = submitRoster()
   #expect(roster.submit("alice", tiers: ["routine", "secret"]) == .denied(.unknownTier))
   #expect(roster.submit("mallory", tiers: ["secret"]) == .denied(.unknownTier))
@@ -368,7 +368,7 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
 }
 
 /// A verifier that cannot see the tiers, and a question asked without a request, cannot evaluate the floor.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aByTierFloorWithoutTiersIsNotSupported() {
+@Test(.timeLimit(.minutes(1))) func aByTierFloorWithoutTiersIsNotSupported() {
   let roster = submitRoster()
   #expect(roster.submit("alice", tiers: nil, evidence: touched) == .denied(.conditionNotSupported))
   #expect(
@@ -376,14 +376,14 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
       == .denied(.conditionNotSupported))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theGrantsOwnConditionJoinsTheTierFloor() {
+@Test(.timeLimit(.minutes(1))) func theGrantsOwnConditionJoinsTheTierFloor() {
   let roster = submitRoster(grants: [grant(.jobsSubmit, condition: .device)])
   #expect(roster.submit("alice", tiers: ["routine"]) == .denied(.presenceRequired))
   #expect(roster.submit("alice", tiers: ["routine"], evidence: touched) == .allowed)
   #expect(roster.submit("alice", tiers: ["release"], evidence: touched) == .denied(.templateRequired))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTierScopeCoversAJobWhenEveryNamedTierIsCovered() {
+@Test(.timeLimit(.minutes(1))) func aTierScopeCoversAJobWhenEveryNamedTierIsCovered() {
   let roster = submitRoster(grants: [grant(.jobsSubmit, GrantScope(tiers: ["routine", "gu*"]))])
   #expect(roster.submit("alice", tiers: ["routine"]) == .allowed)
   #expect(roster.submit("alice", tiers: ["routine", "guarded"], evidence: touched) == .allowed)
@@ -393,14 +393,14 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
 }
 
 /// `rel*` reads as a prefix of bytes, so it covers `release` and `relevant` alike; the ceremony still applies.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTierPrefixIsOnlyAPrefix() {
+@Test(.timeLimit(.minutes(1))) func aTierPrefixIsOnlyAPrefix() {
   let roster = submitRoster(grants: [grant(.jobsSubmit, GrantScope(tiers: ["rel*"]))])
   #expect(roster.submit("alice", tiers: ["relevant"]) == .allowed)
   #expect(roster.submit("alice", tiers: ["release"], evidence: touched) == .denied(.templateRequired))
   #expect(roster.submit("alice", tiers: ["routine"]) == .denied(.outOfScope))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBindingNarrowsTiersAndRepos() {
+@Test(.timeLimit(.minutes(1))) func aBindingNarrowsTiersAndRepos() {
   let roster = submitRoster(
     bindings: [
       RoleBinding(
@@ -413,7 +413,7 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
   #expect(roster.submit("alice", tiers: [], repos: []) == .allowed)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepoScopeCoversAJobWhenEveryNamedRepoIsCovered() {
+@Test(.timeLimit(.minutes(1))) func aRepoScopeCoversAJobWhenEveryNamedRepoIsCovered() {
   let roster = submitRoster(
     grants: [grant(.jobsSubmit, GrantScope(repos: ["github.com/acme/app", "github.com/tools/*"]))])
   #expect(roster.submit("alice", tiers: [], repos: ["github.com/acme/app"]) == .allowed)
@@ -430,20 +430,20 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
 
 /// Matching is bytewise: `github.com/acme*` would also cover another owner whose name starts the same, which is why
 /// the roster refuses a repository prefix that does not end in `/` (RosterTests).
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepoPrefixIsOnlyAPrefix() {
+@Test(.timeLimit(.minutes(1))) func aRepoPrefixIsOnlyAPrefix() {
   let roster = submitRoster(grants: [grant(.jobsSubmit, GrantScope(repos: ["github.com/acme*"]))])
   #expect(roster.submit("alice", tiers: [], repos: ["github.com/acme-evil/x"]) == .allowed)
   #expect(roster.submit("alice", tiers: [], repos: ["github.com/other/x"]) == .denied(.outOfScope))
 }
 
 /// The decided rule for submit: a job that requests no labels is not covered by a label-restricted grant.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSubmitNamingNoLabelsIsOutsideALabelRestriction() {
+@Test(.timeLimit(.minutes(1))) func aSubmitNamingNoLabelsIsOutsideALabelRestriction() {
   let roster = submitRoster(grants: [grant(.jobsSubmit, GrantScope(nodeLabels: ["macos"]))])
   #expect(roster.submit("alice", tiers: [], labels: ["macos"]) == .allowed)
   #expect(roster.submit("alice", tiers: [], labels: []) == .denied(.outOfScope))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func holdingIgnoresScopeButNotConditionsOrExpiry() {
+@Test(.timeLimit(.minutes(1))) func holdingIgnoresScopeButNotConditionsOrExpiry() {
   let roster = GrantRoster(
     roles: [
       role("worker", grant(.nodeJobsRun, GrantScope(jobClasses: ["build"]))),
@@ -463,7 +463,7 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
 
 // MARK: - Evidence
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func evidenceCreditsPresenceOnlyForTheSignersOwnPresenceSignature() throws {
+@Test(.timeLimit(.minutes(1))) func evidenceCreditsPresenceOnlyForTheSignersOwnPresenceSignature() throws {
   let identityKey = try SoftwareCompositeSigningKey()
   let presenceKey = try SoftwareCompositeSigningKey()
   let otherPresenceKey = try SoftwareCompositeSigningKey()
@@ -504,7 +504,7 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
 /// Evidence is honored only by an evaluator over the roster its signatures were checked against, identified by
 /// content hash, so another roster of the same version does not count: under any other, even a grant with no
 /// condition is refused. ``AuthorizationEvidence/none`` proves nothing, so it fits every roster.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func evidenceFromAnotherRosterIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func evidenceFromAnotherRosterIsRefused() throws {
   let roster = GrantRoster(
     roles: [role("reader", read()), role("touch-reader", read(condition: .device))],
     identities: [identity("alice", roles: ["reader"]), identity("bob", roles: ["touch-reader"])])
@@ -539,7 +539,7 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
 }
 
 /// A repeat check is only for an object already recorded: on a fresh one it refuses, and records nothing.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatCheckRefusesAnObjectNeverRecorded() throws {
+@Test(.timeLimit(.minutes(1))) func aRepeatCheckRefusesAnObjectNeverRecorded() throws {
   let identityKey = try SoftwareCompositeSigningKey()
   let presenceKey = try SoftwareCompositeSigningKey()
   let directory = TestDirectory(
@@ -568,7 +568,7 @@ func eachTierCeremonySetsTheSubmitFloor(tiers: [String], presence: Bool, expecte
 /// A repeat of a recorded object is checked again in full, replay aside, and its evidence is what its own
 /// signatures prove: the same as the first copy's, never more. A repeat whose presence signature does not
 /// verify is refused.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatIsCheckedAgainAndKeepsItsPresence() throws {
+@Test(.timeLimit(.minutes(1))) func aRepeatIsCheckedAgainAndKeepsItsPresence() throws {
   let identityKey = try SoftwareCompositeSigningKey()
   let presenceKey = try SoftwareCompositeSigningKey()
   let directory = TestDirectory(
@@ -632,7 +632,7 @@ struct SeededGenerator: RandomNumberGenerator {
 
 private let propertySeeds: [UInt64] = Array(1...8)
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: propertySeeds)
+@Test(.timeLimit(.minutes(1)), arguments: propertySeeds)
 func evaluationAgreesWithTheReferenceModel(seed: UInt64) {
   var random = SeededGenerator(state: seed)
   for _ in 0..<300 {
@@ -648,7 +648,7 @@ func evaluationAgreesWithTheReferenceModel(seed: UInt64) {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: propertySeeds)
+@Test(.timeLimit(.minutes(1)), arguments: propertySeeds)
 func narrowingABindingNeverTurnsADenialIntoAnAllow(seed: UInt64) {
   var random = SeededGenerator(state: seed)
   for _ in 0..<300 {
@@ -667,7 +667,7 @@ func narrowingABindingNeverTurnsADenialIntoAnAllow(seed: UInt64) {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: propertySeeds)
+@Test(.timeLimit(.minutes(1)), arguments: propertySeeds)
 func addingAGrantNeverTurnsAnAllowIntoADenial(seed: UInt64) {
   var random = SeededGenerator(state: seed)
   for _ in 0..<300 {
@@ -681,7 +681,7 @@ func addingAGrantNeverTurnsAnAllowIntoADenial(seed: UInt64) {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: propertySeeds)
+@Test(.timeLimit(.minutes(1)), arguments: propertySeeds)
 func allowOrDenyDoesNotDependOnRosterOrder(seed: UInt64) {
   var random = SeededGenerator(state: seed)
   for _ in 0..<300 {
@@ -701,7 +701,7 @@ func allowOrDenyDoesNotDependOnRosterOrder(seed: UInt64) {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: propertySeeds)
+@Test(.timeLimit(.minutes(1)), arguments: propertySeeds)
 func morePresenceNeverTurnsAnAllowIntoADenial(seed: UInt64) {
   var random = SeededGenerator(state: seed)
   for _ in 0..<300 {
@@ -713,7 +713,7 @@ func morePresenceNeverTurnsAnAllowIntoADenial(seed: UInt64) {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: propertySeeds)
+@Test(.timeLimit(.minutes(1)), arguments: propertySeeds)
 func namingAnotherTierOrRepoNeverTurnsADenialIntoAnAllow(seed: UInt64) {
   var random = SeededGenerator(state: seed)
   for _ in 0..<300 {
@@ -730,7 +730,7 @@ func namingAnotherTierOrRepoNeverTurnsADenialIntoAnAllow(seed: UInt64) {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: propertySeeds)
+@Test(.timeLimit(.minutes(1)), arguments: propertySeeds)
 func aStricterCeremonyNeverTurnsADenialIntoAnAllow(seed: UInt64) {
   let levels: [CeremonyLevel] = [.auto, .touch, .template, .deploy]
   var random = SeededGenerator(state: seed)
@@ -746,7 +746,7 @@ func aStricterCeremonyNeverTurnsADenialIntoAnAllow(seed: UInt64) {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: propertySeeds)
+@Test(.timeLimit(.minutes(1)), arguments: propertySeeds)
 func theMatcherAgreesWithAByteOracle(seed: UInt64) {
   var random = SeededGenerator(state: seed)
   let alphabet = Array("ab-*")
@@ -769,7 +769,7 @@ func theMatcherAgreesWithAByteOracle(seed: UInt64) {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSameInputAlwaysGivesTheSameDecision() {
+@Test(.timeLimit(.minutes(1))) func theSameInputAlwaysGivesTheSameDecision() {
   var random = SeededGenerator(state: 42)
   let roster = RandomRoster.make(&random)
   let requests = RandomRequest.all(&random, count: 50)

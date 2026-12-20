@@ -58,7 +58,7 @@ private let table: [String: String] = [
   "outcome_unknown late_cancelled": "cancelled late_result",
 ]
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyStateAndEventPairMatchesTheTable() {
+@Test(.timeLimit(.minutes(1))) func everyStateAndEventPairMatchesTheTable() {
   for state in JobState.allCases {
     for (name, event) in events {
       let next = transition(from: state, on: event, retrySafety: .idempotent, retry: .allowed)
@@ -68,7 +68,7 @@ private let table: [String: String] = [
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func terminalStatesAcceptNoEventAndOutcomeUnknownOnlyALateResult() {
+@Test(.timeLimit(.minutes(1))) func terminalStatesAcceptNoEventAndOutcomeUnknownOnlyALateResult() {
   for state in JobState.allCases where state.isTerminal || state == .outcomeUnknown {
     for (name, event) in events where state.isTerminal || !name.hasPrefix("late_") {
       #expect(transition(from: state, on: event, retrySafety: .idempotent, retry: .allowed) == nil)
@@ -76,7 +76,7 @@ private let table: [String: String] = [
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyInfrastructureCausesCountAsRetries() {
+@Test(.timeLimit(.minutes(1))) func onlyInfrastructureCausesCountAsRetries() {
   for state in JobState.allCases {
     for (_, event) in events {
       guard let next = transition(from: state, on: event, retrySafety: .idempotent, retry: .allowed),
@@ -89,7 +89,7 @@ private let table: [String: String] = [
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded,
+  .timeLimit(.minutes(1)),
   arguments: [
     (QueueEvent.result(.infrastructureFailure), TransitionReason.infrastructureFailure),
     (.nodeLost, .nodeLost), (.runtimeExceeded, .runtimeExceeded),
@@ -111,7 +111,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func cancellingARunningSideEffectsJobLeavesItsOutcomeUnknown() {
+@Test(.timeLimit(.minutes(1))) func cancellingARunningSideEffectsJobLeavesItsOutcomeUnknown() {
   for event in [QueueEvent.result(.cancelled), .result(.infrastructureFailure), .nodeLost, .runtimeExceeded] {
     #expect(
       transition(from: .cancelRequested, on: event, retrySafety: .sideEffects, retry: .allowed)?.to
@@ -125,7 +125,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
       .to == .succeeded)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func refusedIsNeverAResultAfterStart() {
+@Test(.timeLimit(.minutes(1))) func refusedIsNeverAResultAfterStart() {
   for state in JobState.allCases {
     #expect(transition(from: state, on: .result(.refused), retrySafety: .idempotent, retry: .allowed) == nil)
   }
@@ -133,7 +133,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
 
 /// An unacknowledged side-effects offer is held, not requeued, until its node answers or is lost
 /// (docs/spec/job-queue.md, "Offers that lapse").
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSideEffectsOfferWhoseNodeIsLostLeavesItsOutcomeUnknown() {
+@Test(.timeLimit(.minutes(1))) func aSideEffectsOfferWhoseNodeIsLostLeavesItsOutcomeUnknown() {
   #expect(
     transition(from: .assigned, on: .nodeLost, retrySafety: .sideEffects, retry: .allowed)
       == Transition(to: .outcomeUnknown, reason: .nodeLost))
@@ -144,7 +144,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
 
 /// A held side-effects offer gets no definite outcome until its node answers (docs/spec/job-queue.md, "Offers
 /// that lapse"); only side-effects offers are ever held.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHeldOffersCancelAndExpiryWaitForItsNode() {
+@Test(.timeLimit(.minutes(1))) func aHeldOffersCancelAndExpiryWaitForItsNode() {
   let held: [(JobState, QueueEvent, Transition)] = [
     (.assigned, .cancelWhileHeld, Transition(to: .cancelRequested, reason: .cancelRequested)),
     (.cancelRequested, .cancelWhileHeld, Transition(to: .cancelRequested, reason: .cancelRequested)),
@@ -162,7 +162,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
 
 /// The node of an outcome-unknown job's attempt, never told to start it, says it never ran it: taken on its
 /// signed word, and never counted as a retry (docs/spec/job-queue.md, "Offers that lapse").
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aLateRefusalResolvesAnOutcomeUnknownJobByWhatWasPending() {
+@Test(.timeLimit(.minutes(1))) func aLateRefusalResolvesAnOutcomeUnknownJobByWhatWasPending() {
   let refusals: [(QueueEvent, Transition)] = [
     (.lateRefusal, Transition(to: .queued, reason: .lateRefusal)),
     (.lateRefusalCancelled, Transition(to: .cancelled, reason: .lateRefusal)),

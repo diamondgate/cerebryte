@@ -173,7 +173,7 @@ private func enroll(
 /// With a software key, confirmed remotely, the device claims an `operator-device` with its key recorded as
 /// software, so the ceiling applies: a binding held to the `routine` tier is within it, and the device enrolls. Its
 /// id, key and chain are pinned in `client.sqlite`, the trust file is written, and the client starts from them.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOperatorDeviceWithASoftwareKeyEnrollsUnderTheCeiling() async throws {
+@Test(.timeLimit(.minutes(1))) func anOperatorDeviceWithASoftwareKeyEnrollsUnderTheCeiling() async throws {
   let enrolling = try Enrolling()
   let received = try await enroll(enrolling, keyStorage: .software, atConsole: false)
   #expect(received.claim.kind == .operatorDevice)
@@ -205,7 +205,7 @@ private func enroll(
 
 /// A software key holds even a device confirmed at its own console to the ceiling: an operator-submit binding not
 /// held to the lowest tier is refused.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSoftwareKeyHoldsAnOperatorDeviceToTheCeiling() async throws {
+@Test(.timeLimit(.minutes(1))) func aSoftwareKeyHoldsAnOperatorDeviceToTheCeiling() async throws {
   let enrolling = try Enrolling(grant: operatorDeviceGrant(scoped: false))
   try enrolling.handOff(.software, atConsole: true)
   var enrollment = enrolling.enrollment()
@@ -218,7 +218,7 @@ private func enroll(
 }
 
 /// A client claims an `operator-device` whatever the token: a node's token is refused for it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aClientDoesNotEnrollUnderANodesToken() async throws {
+@Test(.timeLimit(.minutes(1))) func aClientDoesNotEnrollUnderANodesToken() async throws {
   let enrolling = try Enrolling(grant: EnrollmentScene.nodeGrant(id: "laptop-5"))
   try enrolling.handOff(.software, atConsole: false)
   var enrollment = enrolling.enrollment()
@@ -228,7 +228,7 @@ private func enroll(
 }
 
 /// A client already enrolled refuses another bundle before it makes any key.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anEnrolledClientRefusesAnotherBundle() async throws {
+@Test(.timeLimit(.minutes(1))) func anEnrolledClientRefusesAnotherBundle() async throws {
   let enrolling = try Enrolling()
   _ = try await enroll(enrolling, keyStorage: .software, atConsole: false)
   #expect(throws: EnrollmentFileError.enrolled) { try enrolling.handOff(.software, atConsole: false) }
@@ -237,7 +237,7 @@ private func enroll(
 /// In the Secure Enclave, the default, and confirmed at its console, the device is not held to the ceiling: the
 /// unscoped operator-submit binding is approved. The key is used again from its file once enrolled: it signs a
 /// directory request that verifies under the key the roster lists.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, .tags(.hardware), .enabled(if: hardwareTestsEnabled))
+@Test(.timeLimit(.minutes(1)), .tags(.hardware), .enabled(if: hardwareTestsEnabled))
 func anOperatorDeviceWithAHardwareKeyEnrollsAtItsConsoleAboveTheCeiling() async throws {
   let enrolling = try Enrolling(grant: operatorDeviceGrant(scoped: false))
   try ClientEnrollment.handOff(

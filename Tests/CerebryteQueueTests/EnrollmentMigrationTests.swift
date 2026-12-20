@@ -51,7 +51,7 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
 
 /// Queue 5 applies after a snapshot, leaves everything there as it was, and the queue carries on and routes
 /// enrollment; opening again applies nothing and takes no snapshot.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theEnrollmentMigrationAppliesToAnExistingCoordinatorDatabase()
+@Test(.timeLimit(.minutes(1))) func theEnrollmentMigrationAppliesToAnExistingCoordinatorDatabase()
   async throws
 {
   let directory = try TemporaryDirectory()
@@ -83,7 +83,7 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
 }
 
 /// A migration that fails part way leaves no table and no ledger entry, and applies in full when retried.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInterruptedEnrollmentMigrationLeavesNoTraceAndAppliesWhenRetried()
+@Test(.timeLimit(.minutes(1))) func anInterruptedEnrollmentMigrationLeavesNoTraceAndAppliesWhenRetried()
   async throws
 {
   let directory = try TemporaryDirectory()
@@ -112,7 +112,7 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
 
 /// Going back: the release before refuses the migrated database as written by a newer engine, and opens the
 /// snapshot taken before the migration once it is restored, with its jobs, rosters and prekeys as they were.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func restoringThePreMigrationSnapshotGoesBackToTheReleaseBefore() async throws
+@Test(.timeLimit(.minutes(1))) func restoringThePreMigrationSnapshotGoesBackToTheReleaseBefore() async throws
 {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()

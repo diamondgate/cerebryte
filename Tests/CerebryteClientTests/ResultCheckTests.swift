@@ -59,7 +59,7 @@ private struct Results {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aResultTheWorkerSignedIsVerified() throws {
   let results = try Results()
   let verdict = results.verdict(try results.result())
@@ -70,7 +70,7 @@ func aResultTheWorkerSignedIsVerified() throws {
 }
 
 /// A result is kept long after its few minutes of validity: it is judged as of when it was signed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aResultLongPastItsExpiryIsStillVerified() throws {
   let results = try Results()
   let result = try results.result()
@@ -81,7 +81,7 @@ func aResultLongPastItsExpiryIsStillVerified() throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aResultThatDoesNotCheckOutIsUnverified() throws {
   let results = try Results()
   let fleet = results.fleet
@@ -130,7 +130,7 @@ func aResultThatDoesNotCheckOutIsUnverified() throws {
 }
 
 /// The client's roster decides: a node suspended since it signed is not trusted for it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aResultByANodeNoLongerActiveIsUnverified() throws {
   let results = try Results()
   let result = try results.result()
@@ -146,7 +146,7 @@ func aResultByANodeNoLongerActiveIsUnverified() throws {
 
 /// The client judges a result against the job spec it signed itself, never against what the coordinator says the job
 /// is: without its own record of the spec, nothing can be called verified.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aResultIsVerifiedOnlyAgainstTheClientsOwnSpecOfTheJobAskedFor() throws {
   let results = try Results()
   let result = try results.result()
@@ -159,7 +159,7 @@ func aResultIsVerifiedOnlyAgainstTheClientsOwnSpecOfTheJobAskedFor() throws {
 }
 
 /// A spec the client did not sign itself is no record of what it asked for.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aSpecTheClientDidNotSignIsNoRecord() throws {
   let results = try Results()
   let foreign = try results.fleet.sign(
@@ -177,7 +177,7 @@ func aSpecTheClientDidNotSignIsNoRecord() throws {
 }
 
 /// Only a node the job was sealed to could have opened it, and only one whose grant covers the job could run it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aResultIsVerifiedOnlyFromARecipientWhoseGrantCoversTheJob() throws {
   let results = try Results()
   #expect(results.job.recipients == [Fleet.mac])
@@ -203,7 +203,7 @@ func aResultIsVerifiedOnlyFromARecipientWhoseGrantCoversTheJob() throws {
 }
 
 /// A job that asks for labels is run only by a node that holds them all.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aResultIsVerifiedOnlyFromANodeWithTheLabelsTheJobAsksFor() throws {
   let results = try Results(nodeLabels: ["macos"])
   #expect(results.job.recipients == [Fleet.mac])
@@ -219,7 +219,7 @@ func aResultIsVerifiedOnlyFromANodeWithTheLabelsTheJobAsksFor() throws {
 
 /// Every object carries the epoch it was signed under, and nothing below the roster's epoch verifies: after an epoch
 /// change, a result signed before it, and a job spec, read unverified.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aResultSignedBeforeAnEpochChangeIsUnverified() throws {
   let results = try Results()
   let result = try results.result()

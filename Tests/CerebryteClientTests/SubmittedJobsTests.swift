@@ -9,7 +9,7 @@ import Testing
 
 // The client's record of the job specs it submitted, kept so a result is judged against what it asked for.
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aSubmittedJobsSpecIsKeptByItsJobID() throws {
   let scene = try ClientFleet()
   let job = try JobRequests(

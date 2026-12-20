@@ -131,7 +131,7 @@ private struct CoordinatorEnrolling {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCoordinatorThatIsNotEnrolledWaitsForABundle() async throws {
+@Test(.timeLimit(.minutes(1))) func aCoordinatorThatIsNotEnrolledWaitsForABundle() async throws {
   let enrolling = try await CoordinatorEnrolling()
   let queue = try await enrolling.openQueue()
   var enrollment = enrolling.enrollment(queue)
@@ -144,7 +144,7 @@ private struct CoordinatorEnrolling {
 
 /// The trust file a coordinator holds before it enrolls does not stop a bundle being handed over to it; for a
 /// worker it does, since enrollment writes it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBundleIsHandedToACoordinatorBesideItsTrustFile() async throws {
+@Test(.timeLimit(.minutes(1))) func aBundleIsHandedToACoordinatorBesideItsTrustFile() async throws {
   let enrolling = try await CoordinatorEnrolling()
   let handoff = EnrollmentHandoff(
     bundle: enrolling.bundle.line, nodeID: "coordinator-1", keyStorage: .software, confirmedAtConsole: false)
@@ -155,7 +155,7 @@ private struct CoordinatorEnrolling {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCoordinatorEnrollsThroughItsOwnQueueAndPinsItsID() async throws {
+@Test(.timeLimit(.minutes(1))) func aCoordinatorEnrollsThroughItsOwnQueueAndPinsItsID() async throws {
   for trust in [Fleet.Trust.production, .development] {
     let enrolling = try await CoordinatorEnrolling(trust: trust)
     let queue = try await enrolling.openQueue()
@@ -199,7 +199,7 @@ private struct CoordinatorEnrolling {
 
 /// Every step on a fresh coordinator start, the queue opened again each time: the enrollment resumes where it was,
 /// makes one request and pins once.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestartAtEachStepResumesTheCoordinatorsEnrollment() async throws {
+@Test(.timeLimit(.minutes(1))) func aRestartAtEachStepResumesTheCoordinatorsEnrollment() async throws {
   let enrolling = try await CoordinatorEnrolling(trust: .production)
   try enrolling.handOff()
   var approved = false
@@ -221,7 +221,7 @@ private struct CoordinatorEnrolling {
 }
 
 /// A restart after the id is pinned, before the enrollment's files are removed, finishes it without pinning again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestartAfterThePinFinishesTheEnrollment() async throws {
+@Test(.timeLimit(.minutes(1))) func aRestartAfterThePinFinishesTheEnrollment() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   do {
@@ -250,7 +250,7 @@ private func adopt(_ enrolling: CoordinatorEnrolling, _ enrollment: inout Device
 
 /// The id is pinned only with the key the roster lists for it: a node key file replaced since the request was made
 /// stops the step before anything is pinned, and the adoption is kept.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCoordinatorKeyReplacedSinceTheRequestIsNotPinned() async throws {
+@Test(.timeLimit(.minutes(1))) func aCoordinatorKeyReplacedSinceTheRequestIsNotPinned() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
@@ -269,7 +269,7 @@ private func adopt(_ enrolling: CoordinatorEnrolling, _ enrollment: inout Device
 
 /// The chain kept is verified again before the pin: one changed since it was kept, here without its genesis roster,
 /// though its head still lists the key, stops the step before anything is pinned.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAdoptedChainChangedSinceItWasKeptIsNotPinned() async throws {
+@Test(.timeLimit(.minutes(1))) func anAdoptedChainChangedSinceItWasKeptIsNotPinned() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
@@ -298,7 +298,7 @@ private func adopt(_ enrolling: CoordinatorEnrolling, _ enrollment: inout Device
 }
 
 /// An identity suspended after the enrollment adopted it, before the pin, is not pinned: the enrollment ends.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anIdentitySuspendedBeforeThePinIsNotPinned() async throws {
+@Test(.timeLimit(.minutes(1))) func anIdentitySuspendedBeforeThePinIsNotPinned() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
@@ -324,7 +324,7 @@ private func expectNothingKept(
   #expect(enrolling.log.messages.suffix(2) == ["enrollment_failed", "awaiting_enrollment"])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBundleThatDoesNotPinTheServedKeyEndsTheEnrollment() async throws {
+@Test(.timeLimit(.minutes(1))) func aBundleThatDoesNotPinTheServedKeyEndsTheEnrollment() async throws {
   let enrolling = try await CoordinatorEnrolling()
   var fields = enrolling.bundle.line.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
   fields[3] = Data(repeating: 7, count: 32).base64EncodedString().replacingOccurrences(of: "+", with: "-")
@@ -339,7 +339,7 @@ private func expectNothingKept(
 }
 
 /// The queue holds a request only while its token's slot is open: one never answered ends once the slot closes.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestNeverAnsweredEndsWhenItsTokenCloses() async throws {
+@Test(.timeLimit(.minutes(1))) func aRequestNeverAnsweredEndsWhenItsTokenCloses() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
@@ -362,7 +362,7 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
 
 /// The coordinator pins only an identity that may route and may run no job: a token for any other role, such as the
 /// worker's, ends the enrollment, and nothing of it stays.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anIdentityOutsideTheCoordinatorsRoleIsNotPinned() async throws {
+@Test(.timeLimit(.minutes(1))) func anIdentityOutsideTheCoordinatorsRoleIsNotPinned() async throws {
   for (roles, reason) in [
     (["worker"], "node_route_not_held"), (["coordinator", "worker"], "node_jobs_run_held"),
   ] {
@@ -380,7 +380,7 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
 
 /// The coordinator enrolls only into the trust its queue loaded at start: an answer under any other is refused, and
 /// raised, before anything is pinned.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAdoptionUnderAnotherTrustThanTheQueuesIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func anAdoptionUnderAnotherTrustThanTheQueuesIsRefused() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
@@ -398,7 +398,7 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
 
 /// An adoption kept under the trust the queue loaded is not pinned after a restart under another: refused and
 /// raised, rather than tried again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAdoptionKeptUnderAnotherTrustIsRefusedAfterARestart() async throws {
+@Test(.timeLimit(.minutes(1))) func anAdoptionKeptUnderAnotherTrustIsRefusedAfterARestart() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
@@ -424,7 +424,7 @@ private func otherTrust() throws -> FleetTrust {
 
 /// The trust file on disk is not what the coordinator enrolls into: one changed while it runs neither refuses the
 /// answer nor is written, and the coordinator pins its id under the trust its queue loaded.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTrustFileOnDiskIsNotTheTrustTheCoordinatorEnrollsInto() async throws {
+@Test(.timeLimit(.minutes(1))) func theTrustFileOnDiskIsNotTheTrustTheCoordinatorEnrollsInto() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
@@ -446,7 +446,7 @@ private func otherTrust() throws -> FleetTrust {
 
 /// A node key the enrollment did not make, here one whose pinned id a restored snapshot took back, is neither used
 /// nor removed: the enrollment ends before any request is made, and the key stays for the operator.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeKeyNoIdIsPinnedForIsKeptAndRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func aNodeKeyNoIdIsPinnedForIsKeptAndRefused() async throws {
   for name in [NodeKeyFile.name, HardwareNodeKey.name] {
     let enrolling = try await CoordinatorEnrolling()
     let path = enrolling.directory.file(name)
@@ -464,7 +464,7 @@ private func otherTrust() throws -> FleetTrust {
 }
 
 /// A bundle handed to a coordinator enrolled already is refused, and its key and id stay as they are.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBundleForACoordinatorEnrolledAlreadyIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func aBundleForACoordinatorEnrolledAlreadyIsRefused() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
@@ -489,7 +489,7 @@ private func otherTrust() throws -> FleetTrust {
 
 // MARK: - The identity at start
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theStartLogsTheIdentityTheCoordinatorEnrolledAs() async throws {
+@Test(.timeLimit(.minutes(1))) func theStartLogsTheIdentityTheCoordinatorEnrolledAs() async throws {
   let enrolling = try await CoordinatorEnrolling()
   let queue = try await enrolling.openQueue()
   let check = CapturedLog()
@@ -520,7 +520,7 @@ private func otherTrust() throws -> FleetTrust {
 
 /// The storage reported is the one the node key is loaded from: a hardware key file is there even as a link that
 /// leads nowhere, which the key's load refuses rather than taking `node-key`.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theKeyStorageIsTheOneTheNodeKeyIsLoadedFrom() async throws {
+@Test(.timeLimit(.minutes(1))) func theKeyStorageIsTheOneTheNodeKeyIsLoadedFrom() async throws {
   let enrolling = try await CoordinatorEnrolling()
   #expect(NodeKey.storage(in: enrolling.directory.path) == .software)
   try FileManager.default.createSymbolicLink(
@@ -530,7 +530,7 @@ private func otherTrust() throws -> FleetTrust {
 }
 
 /// A key file that is not the key pinned, or none, is reported; the coordinator still serves.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aKeyOtherThanThePinnedOneIsReportedUnusable() async throws {
+@Test(.timeLimit(.minutes(1))) func aKeyOtherThanThePinnedOneIsReportedUnusable() async throws {
   let enrolling = try await CoordinatorEnrolling()
   let queue = try await enrolling.openQueue()
   _ = try await queue.pinCoordinatorIdentity(
@@ -571,7 +571,7 @@ private final class FailingPin: EnrollmentPin, Sendable {
 }
 
 /// A local failure pauses the steps, logged, and they resume after the pause: the coordinator goes on serving.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theEnrollmentServicePausesOnALocalFailureAndResumes() async throws {
+@Test(.timeLimit(.minutes(1))) func theEnrollmentServicePausesOnALocalFailureAndResumes() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   let queue = try await enrolling.openQueue()
@@ -611,7 +611,7 @@ private let hardwareTestsEnabled =
 
 /// The service makes the coordinator's key in the Secure Enclave, the roster lists it, and the key it loads at start
 /// is the one pinned and signs.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, .tags(.hardware), .enabled(if: hardwareTestsEnabled))
+@Test(.timeLimit(.minutes(1)), .tags(.hardware), .enabled(if: hardwareTestsEnabled))
 func theCoordinatorsHardwareKeyIsMadeByTheServiceAndPinned() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff(keyStorage: .hardware)

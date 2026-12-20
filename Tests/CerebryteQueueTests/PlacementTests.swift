@@ -29,7 +29,7 @@ private let roomy = PlacementNode(
   excluded: [], sealedTo: sealedToNode)
 private let unlimited = PlacementLimits(liveAttempts: [:], limited: [], liveAttemptLimit: 2)
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func higherBandsGoFirstThenOlderSubmissionsThenLowerJobIDs() {
+@Test(.timeLimit(.minutes(1))) func higherBandsGoFirstThenOlderSubmissionsThenLowerJobIDs() {
   let jobs = [
     job(1, band: .background, submittedAt: 1), job(2, band: .batch, submittedAt: 5),
     job(3, band: .ci, submittedAt: 9),
@@ -45,14 +45,14 @@ private let unlimited = PlacementLimits(liveAttempts: [:], limited: [], liveAtte
   #expect(order == [5, 6, 4, 3, 2, 1])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func labelsMustAllBeOnTheNode() {
+@Test(.timeLimit(.minutes(1))) func labelsMustAllBeOnTheNode() {
   #expect(place([job(1, labels: ["macos"])], on: roomy, limits: unlimited) != nil)
   #expect(place([job(1, labels: ["macos", "apple-silicon"])], on: roomy, limits: unlimited) != nil)
   #expect(place([job(1, labels: ["linux"])], on: roomy, limits: unlimited) == nil)
   #expect(place([job(1, labels: ["macos", "gpu"])], on: roomy, limits: unlimited) == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func memoryGPUsAndVMSlotsMustFit() {
+@Test(.timeLimit(.minutes(1))) func memoryGPUsAndVMSlotsMustFit() {
   #expect(place([job(1, memory: 100)], on: roomy, limits: unlimited) != nil)
   #expect(place([job(1, memory: 101)], on: roomy, limits: unlimited) == nil)
   #expect(place([job(1, gpus: 1)], on: roomy, limits: unlimited) != nil)
@@ -68,7 +68,7 @@ private let unlimited = PlacementLimits(liveAttempts: [:], limited: [], liveAtte
       == 2)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func limitedSubmittersRunAtMostTheirLiveAttemptLimit() {
+@Test(.timeLimit(.minutes(1))) func limitedSubmittersRunAtMostTheirLiveAttemptLimit() {
   let limits = PlacementLimits(
     liveAttempts: ["agent-1": 2, "agent-2": 1], limited: ["agent-1", "agent-2"], liveAttemptLimit: 2)
   #expect(place([job(1, submitter: "agent-1")], on: roomy, limits: limits) == nil)
@@ -78,14 +78,14 @@ private let unlimited = PlacementLimits(liveAttempts: [:], limited: [], liveAtte
   #expect(place([job(1)], on: roomy, limits: operatorLimits) != nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeThatRefusedAJobIsNotOfferedItAgain() {
+@Test(.timeLimit(.minutes(1))) func aNodeThatRefusedAJobIsNotOfferedItAgain() {
   let refusing = PlacementNode(
     labels: roomy.labels, free: roomy.free, excluded: [Data(repeating: 1, count: 32)], sealedTo: sealedToNode)
   #expect(place([job(1)], on: refusing, limits: unlimited) == nil)
   #expect(place([job(1), job(2)], on: refusing, limits: unlimited)?.id[0] == 2)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeIsOfferedOnlyJobsSealedToIt() {
+@Test(.timeLimit(.minutes(1))) func aNodeIsOfferedOnlyJobsSealedToIt() {
   let node = PlacementNode(
     labels: roomy.labels, free: roomy.free, excluded: [], sealedTo: [Data(repeating: 2, count: 32)])
   #expect(place([job(1)], on: node, limits: unlimited) == nil)

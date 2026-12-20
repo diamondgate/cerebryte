@@ -59,7 +59,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// Behind and stale, the client catches up through the directory, checks the hint against the roster it caught up to,
 /// shakes hands, and carries a typed call of the generated client; at exit it sends `close`.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientCatchesUpShakesHandsCarriesATypedCallAndCloses() async throws {
+@Test(.timeLimit(.minutes(1))) func theClientCatchesUpShakesHandsCarriesATypedCallAndCloses() async throws {
   let scene = try ClientFleet()
   let version3 = try scene.changingCoordinator(of: scene.roster) { $0.labels = ["dispatch"] }
   let connected = try Connected(scene: scene, coordinatorRoster: version3)
@@ -87,7 +87,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 }
 
 /// The inner response's status, content type and body reach the generated client unchanged.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusalInsideTheSessionReachesTheGeneratedClientTyped() async throws {
+@Test(.timeLimit(.minutes(1))) func aRefusalInsideTheSessionReachesTheGeneratedClientTyped() async throws {
   let connected = try Connected()
   let job = try await connected.api().getJob(path: .init(jobId: String(repeating: "a", count: 64)))
   guard case .default(let status, let problem) = job else {
@@ -100,7 +100,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 }
 
 /// A request's method, path, content type and body travel unchanged.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestWithABodyTravelsUnchanged() async throws {
+@Test(.timeLimit(.minutes(1))) func aRequestWithABodyTravelsUnchanged() async throws {
   let connected = try Connected()
   let object = Data("signed object bytes".utf8)
   let answer = try await connected.api().readDirectory(
@@ -120,7 +120,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// The transport refuses, before anything is sent, a body without a content type, which no request message can
 /// carry, and a body larger than a frame's plaintext, without reading past that.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTransportRefusesABodyNoFrameCanCarry() async throws {
+@Test(.timeLimit(.minutes(1))) func theTransportRefusesABodyNoFrameCanCarry() async throws {
   let connected = try Connected()
   let transport = SessionClientTransport(client: connected.client)
   let server = try #require(URL(string: "http://127.0.0.1:23732"))
@@ -139,7 +139,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 }
 
 /// Calls made at once travel one at a time, in one session.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func callsMadeAtOnceAreCarriedOneAtATime() async throws {
+@Test(.timeLimit(.minutes(1))) func callsMadeAtOnceAreCarriedOneAtATime() async throws {
   let connected = try Connected()
   let client = connected.client
   async let first = client.send(listing)
@@ -153,7 +153,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// A coordinator that has forgotten the session, as after a restart, answers `session_unknown`: the client opens a new
 /// session once and sends the request again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientOpensANewSessionOnceWhenTheCoordinatorForgetsIt() async throws {
+@Test(.timeLimit(.minutes(1))) func theClientOpensANewSessionOnceWhenTheCoordinatorForgetsIt() async throws {
   let connected = try Connected()
   #expect(try await connected.client.send(listing).status == 200)
   connected.coordinator.restart()
@@ -164,7 +164,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 }
 
 /// A response frame that does not open ends the session; the client opens a new one once and sends again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientOpensANewSessionOnceAfterAFrameThatDoesNotOpen() async throws {
+@Test(.timeLimit(.minutes(1))) func theClientOpensANewSessionOnceAfterAFrameThatDoesNotOpen() async throws {
   let connected = try Connected()
   #expect(try await connected.client.send(listing).status == 200)
   connected.coordinator.state.withLock { $0.altersNextResponse = true }
@@ -176,7 +176,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// A request answered with no frame may have been carried out: the client ends the session and does not send it again;
 /// the next call opens a new one.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestAnsweredWithNoFrameIsNotSentAgain() async throws {
+@Test(.timeLimit(.minutes(1))) func aRequestAnsweredWithNoFrameIsNotSentAgain() async throws {
   let connected = try Connected()
   connected.coordinator.state.withLock { $0.dropsNextResponse = true }
   await #expect(throws: ClientFailure.outcomeUnknown(.unreachable)) {
@@ -190,7 +190,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// Only once: a coordinator that forgets every session is reported as it answers, as an outcome unknown, since the
 /// request frame left the client each time.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientOpensANewSessionOnlyOnce() async throws {
+@Test(.timeLimit(.minutes(1))) func theClientOpensANewSessionOnlyOnce() async throws {
   let connected = try Connected()
   connected.coordinator.state.withLock { $0.forgetsSessions = true }
   await #expect(
@@ -202,7 +202,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 /// A request that left the client with no authenticated response back is an outcome unknown, whatever the answer
 /// said: a relay that drops the response, answers `session_unknown` and then blocks the new handshake leaves the
 /// caller knowing only that the request may have run, which it did.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestSentWithNoAuthenticatedResponseIsAnOutcomeUnknown() async throws {
+@Test(.timeLimit(.minutes(1))) func aRequestSentWithNoAuthenticatedResponseIsAnOutcomeUnknown() async throws {
   let connected = try Connected()
   #expect(ClientFailure.outcomeUnknown(.unreachable).reason == "outcome_unknown")
   #expect(try await connected.client.send(listing).status == 200)
@@ -224,7 +224,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 }
 
 /// Nothing sent is no outcome unknown: a coordinator unreachable before any request frame left is `unreachable`.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestNeverSentIsUnreachable() async throws {
+@Test(.timeLimit(.minutes(1))) func aRequestNeverSentIsUnreachable() async throws {
   let connected = try Connected()
   connected.coordinator.state.withLock { $0.blocksHellos = true }
   await #expect(throws: ClientFailure.unreachable) { try await connected.client.send(listing) }
@@ -233,7 +233,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// The hint names a node its roster does not list as routing: the client refuses it without sending a hello, after
 /// asking the directory once whether a newer roster lists it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientRefusesAResponderItsRosterDoesNotListAsRouting() async throws {
+@Test(.timeLimit(.minutes(1))) func theClientRefusesAResponderItsRosterDoesNotListAsRouting() async throws {
   for responder in [Fleet.mac, Fleet.laptop, "unknown-1"] {
     let connected = try Connected()
     connected.coordinator.state.withLock { $0.hint = responder }
@@ -247,7 +247,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 }
 
 /// A coordinator suspended in the client's roster is not routing either.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientRefusesASuspendedCoordinator() async throws {
+@Test(.timeLimit(.minutes(1))) func theClientRefusesASuspendedCoordinator() async throws {
   let scene = try ClientFleet()
   let suspended = try scene.changingCoordinator(of: scene.roster) { $0.status = .suspended }
   let connected = try Connected(scene: scene, coordinatorRoster: suspended)
@@ -259,7 +259,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// A client whose roster is past the bound, and that the directory brings no newer checkpoint, opens no session: it
 /// asks for no hint and sends no hello.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientRefusesAStaleRoster() async throws {
+@Test(.timeLimit(.minutes(1))) func theClientRefusesAStaleRoster() async throws {
   let connected = try Connected()
   connected.scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
   await #expect(throws: ClientFailure.rosterStale) { try await connected.client.send(listing) }
@@ -271,7 +271,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// An accept signed under a newer roster than the client's is refused as `roster_stale` by the client's own check:
 /// the client catches up and shakes hands again, once.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAcceptUnderANewerRosterMakesTheClientCatchUpAndShakeHandsAgain()
+@Test(.timeLimit(.minutes(1))) func anAcceptUnderANewerRosterMakesTheClientCatchUpAndShakeHandsAgain()
   async throws
 {
   let scene = try ClientFleet()
@@ -285,7 +285,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// A finish answered `session_unknown`, as when the coordinator restarted between the accept and the finish, makes
 /// the client shake hands once more; a second one is reported.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFinishTheCoordinatorForgotIsSentInANewHandshakeOnce() async throws {
+@Test(.timeLimit(.minutes(1))) func aFinishTheCoordinatorForgotIsSentInANewHandshakeOnce() async throws {
   let connected = try Connected()
   connected.coordinator.state.withLock { $0.pendingToForget = 1 }
   #expect(try await connected.client.send(listing).status == 200)
@@ -301,7 +301,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 }
 
 /// A hello the coordinator refuses is reported with its reason, and no session opens.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloTheCoordinatorRefusesIsReported() async throws {
+@Test(.timeLimit(.minutes(1))) func aHelloTheCoordinatorRefusesIsReported() async throws {
   let scene = try ClientFleet()
   let connected = try Connected(scene: scene)
   connected.coordinator.state.withLock { $0.roster = scene.fleet.roster }
@@ -313,7 +313,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// When the coordinator's entry in the client's roster changes, the client closes the session before its next call,
 /// and opens a new one under the new roster.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientClosesTheSessionWhenTheCoordinatorsEntryChanges() async throws {
+@Test(.timeLimit(.minutes(1))) func theClientClosesTheSessionWhenTheCoordinatorsEntryChanges() async throws {
   let scene = try ClientFleet()
   let connected = try Connected(scene: scene)
   #expect(try await connected.client.send(listing).status == 200)
@@ -329,7 +329,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 }
 
 /// When the epoch moves, the client closes the session before its next call, whatever else changed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientClosesTheSessionWhenTheEpochChanges() async throws {
+@Test(.timeLimit(.minutes(1))) func theClientClosesTheSessionWhenTheEpochChanges() async throws {
   let scene = try ClientFleet()
   let connected = try Connected(scene: scene)
   #expect(try await connected.client.send(listing).status == 200)
@@ -346,7 +346,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// A coordinator whose binding or identity expires while the session is open stops holding `node.route` though its
 /// entry and the epoch stay as they were: the client closes the session before its next call and opens none to it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientClosesTheSessionWhenTheCoordinatorsRouteExpires() async throws {
+@Test(.timeLimit(.minutes(1))) func theClientClosesTheSessionWhenTheCoordinatorsRouteExpires() async throws {
   let expiry = Fleet.start + 100
   let expiring: [(inout RosterIdentity) -> Void] = [
     { $0.bindings = [RoleBinding(role: "coordinator", scope: nil, expires: expiry)] },
@@ -371,7 +371,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// A role edited to drop `node.route` leaves the coordinator's entry and the epoch as they were: the client closes
 /// the session before its next call all the same.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theClientClosesTheSessionWhenTheCoordinatorsRoleStopsRouting()
+@Test(.timeLimit(.minutes(1))) func theClientClosesTheSessionWhenTheCoordinatorsRoleStopsRouting()
   async throws
 {
   let scene = try ClientFleet()
@@ -396,7 +396,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// With a session open, a roster past the bound is refreshed before the next call, so a suspension published since
 /// closes the session: closure depends on the roster the client holds.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOpenSessionRefreshesAStaleRosterBeforeItsNextCall() async throws {
+@Test(.timeLimit(.minutes(1))) func anOpenSessionRefreshesAStaleRosterBeforeItsNextCall() async throws {
   let scene = try ClientFleet()
   let connected = try Connected(scene: scene)
   #expect(try await connected.client.send(listing).status == 200)
@@ -414,7 +414,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// With a session open, a roster still past the bound after asking the directory ends the session: the client
 /// carries nothing more on a roster it cannot keep current.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anOpenSessionEndsWhenTheRosterCannotBeRefreshed() async throws {
+@Test(.timeLimit(.minutes(1))) func anOpenSessionEndsWhenTheRosterCannotBeRefreshed() async throws {
   let connected = try Connected()
   #expect(try await connected.client.send(listing).status == 200)
   connected.scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
@@ -425,7 +425,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 }
 
 /// A roster change that leaves the coordinator's entry and the epoch as they were keeps the session.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anUnrelatedRosterChangeKeepsTheSession() async throws {
+@Test(.timeLimit(.minutes(1))) func anUnrelatedRosterChangeKeepsTheSession() async throws {
   let scene = try ClientFleet()
   let connected = try Connected(scene: scene)
   #expect(try await connected.client.send(listing).status == 200)
@@ -439,7 +439,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 }
 
 /// A request that breaks the inner encoding is refused before anything is sealed, and the session goes on.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestThatIsNoMessageIsRefusedLocally() async throws {
+@Test(.timeLimit(.minutes(1))) func aRequestThatIsNoMessageIsRefusedLocally() async throws {
   let connected = try Connected()
   await #expect(throws: ClientFailure.frame(.invalidMessage)) {
     try await connected.client.send(SessionRequest(method: "get", path: "/jobs"))
@@ -452,7 +452,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// A request frame the coordinator refuses as `frame_rejected`, or for a frame's own reason, ends the session: the
 /// client opens a new one once and sends the request again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusedFrameIsSentAgainInANewSession() async throws {
+@Test(.timeLimit(.minutes(1))) func aRefusedFrameIsSentAgainInANewSession() async throws {
   for reason in [
     "frame_rejected", FrameRejection.counterOutOfOrder.rawValue, FrameRejection.unsealFailed.rawValue,
   ] {
@@ -469,7 +469,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// A refusal that is no frame's, such as an unavailable coordinator, ends the session and is not sent again: the
 /// request frame left, so the outcome is unknown.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRefusalOfAnotherKindIsNotSentAgain() async throws {
+@Test(.timeLimit(.minutes(1))) func aRefusalOfAnotherKindIsNotSentAgain() async throws {
   let unavailable = CoordinatorProblem(status: 503, reason: "unavailable", retryAfterSeconds: 5)
   let connected = try Connected()
   connected.coordinator.state.withLock { $0.refusesNextRequest = unavailable }
@@ -481,7 +481,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 }
 
 /// A `close` in answer to a request ends the session: the client opens a new one once and sends the request again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCloseInAnswerToARequestIsSentAgainInANewSession() async throws {
+@Test(.timeLimit(.minutes(1))) func aCloseInAnswerToARequestIsSentAgainInANewSession() async throws {
   let connected = try Connected()
   connected.coordinator.state.withLock { $0.closesNextRequest = true }
   #expect(try await connected.client.send(listing).status == 200)
@@ -492,7 +492,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// A hello refused as `stale_epoch`, from a coordinator that moved to a new epoch the client has not seen, makes
 /// the client catch up through the directory and shake hands again under the new epoch.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHelloUnderAnOldEpochIsCaughtUpFromOnce() async throws {
+@Test(.timeLimit(.minutes(1))) func aHelloUnderAnOldEpochIsCaughtUpFromOnce() async throws {
   let scene = try ClientFleet()
   let connected = try Connected(scene: scene)
   let version3 = try scene.successor(of: scene.roster) { $0.epoch = 2 }
@@ -505,7 +505,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// A hint that only a newer roster lists as routing is followed only once that roster is fresh too: one the
 /// directory serves with no checkpoint for it leaves the client stale, and it sends no hello.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHintListedOnlyInAnUncheckpointedRosterIsRefusedAsStale() async throws {
+@Test(.timeLimit(.minutes(1))) func aHintListedOnlyInAnUncheckpointedRosterIsRefusedAsStale() async throws {
   let scene = try ClientFleet()
   let connected = try Connected(scene: scene)
   let routerKey = try SoftwareCompositeSigningKey()

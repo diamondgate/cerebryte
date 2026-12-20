@@ -6,7 +6,7 @@ import Testing
 
 // MARK: - Round trips
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [1, 2, 16])
+@Test(.timeLimit(.minutes(1)), arguments: [1, 2, 16])
 func everyRecipientOpensTheSamePayload(count: Int) throws {
   let nodes = Array(try SealNode.shared.prefix(count))
   let payload = Data("{\"task\":{\"kind\":\"diagnostic\"}}".utf8)
@@ -19,7 +19,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func parsingReadsTheHeaderAndReencodesExactly() throws {
+@Test(.timeLimit(.minutes(1))) func parsingReadsTheHeaderAndReencodesExactly() throws {
   let box = try sealedBox(to: 2)
   let parsed = try SealedBox(parsing: box)
   #expect(parsed.suite == .compositeMLDSA65ECDSAP256)
@@ -27,7 +27,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
   #expect(parsed.encoded == box)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func eachSealUsesFreshKeys() throws {
+@Test(.timeLimit(.minutes(1))) func eachSealUsesFreshKeys() throws {
   let first = try SealedBox(parsing: sealedBox(to: 1))
   let second = try SealedBox(parsing: sealedBox(to: 1))
   #expect(first.recipients[0].encapsulation != second.recipients[0].encapsulation)
@@ -35,14 +35,14 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
 }
 
 /// A box is about 1.2 KB per recipient: an encapsulation of 1120 bytes and a wrapped key of 48.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func entriesHaveTheSuitesFixedLengths() throws {
+@Test(.timeLimit(.minutes(1))) func entriesHaveTheSuitesFixedLengths() throws {
   let parsed = try SealedBox(parsing: sealedBox(to: 2))
   #expect(parsed.recipients.allSatisfy { $0.encapsulation.count == 1120 && $0.wrappedKey.count == 48 })
 }
 
 // MARK: - Opening refusals
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeNotAmongTheRecipientsCannotOpen() throws {
+@Test(.timeLimit(.minutes(1))) func aNodeNotAmongTheRecipientsCannotOpen() throws {
   let box = try sealedBox(to: 2)
   let outsider = try SealNode.shared[2]
   #expect(throws: SealedBoxRejection.notARecipient) { try outsider.open(box) }
@@ -59,7 +59,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSuiteBelowTheRostersFloorIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aSuiteBelowTheRostersFloorIsRefused() throws {
   let box = try sealedBox(to: 1)
   #expect(throws: SealedBoxRejection.suiteBelowFloor) {
     try SealNode.shared[0].open(box, minimumSuite: SignatureSuite(rawValue: 2))
@@ -67,7 +67,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
 }
 
 /// Each part of the binding, changed alone, stops the box opening.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func eachPartOfTheBindingIsBound() throws {
+@Test(.timeLimit(.minutes(1))) func eachPartOfTheBindingIsBound() throws {
   let box = try sealedBox(to: 1)
   let node = try SealNode.shared[0]
   var changed: [SealBinding] = []
@@ -86,7 +86,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
 
 /// The content is bound to the whole recipient list: dropping, adding or changing another recipient's entry
 /// stops every recipient opening it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theContentIsBoundToTheRecipientList() throws {
+@Test(.timeLimit(.minutes(1))) func theContentIsBoundToTheRecipientList() throws {
   let box = try SealedBox(parsing: sealedBox(to: 3))
   let first = try SealNode.shared[0]
   let entries = box.recipients.map(rawEntry)
@@ -110,7 +110,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
 }
 
 /// A wrap is bound to its own recipient and prekey: an entry moved under another recipient's id does not open.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWrapIsBoundToItsRecipientAndPrekey() throws {
+@Test(.timeLimit(.minutes(1))) func aWrapIsBoundToItsRecipientAndPrekey() throws {
   let first = try SealNode.shared[0]
   let second = try SealNode.shared[1]
   let box = try SealedBox(parsing: sealedBox(to: 1))
@@ -124,7 +124,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
 }
 
 /// No single flipped bit, anywhere in the box, leaves a box that opens; nothing traps.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func noSingleBitFlipOpens() throws {
+@Test(.timeLimit(.minutes(1))) func noSingleBitFlipOpens() throws {
   let box = try sealedBox(to: 1)
   let node = try SealNode.shared[0]
   for offset in 0..<box.count {
@@ -138,7 +138,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
 
 // MARK: - Parsing
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyTruncationAndAnyTrailingByteIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func everyTruncationAndAnyTrailingByteIsRefused() throws {
   let box = try sealedBox(to: 2)
   for count in 0..<box.count {
     #expect(throws: SealedBoxRejection.invalidSealedPayload) { try SealedBox(parsing: box.prefix(count)) }
@@ -146,7 +146,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
   #expect(throws: SealedBoxRejection.invalidSealedPayload) { try SealedBox(parsing: box + [0]) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func recipientCountsOutsideOneToSixteenAreRefused() throws {
+@Test(.timeLimit(.minutes(1))) func recipientCountsOutsideOneToSixteenAreRefused() throws {
   let box = try SealedBox(parsing: sealedBox(to: 1))
   let entry = rawEntry(box.recipients[0])
   #expect(throws: SealedBoxRejection.invalidSealedPayload) {
@@ -171,7 +171,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func recipientsMustBeInAscendingByteOrderAndEachOnce() throws {
+@Test(.timeLimit(.minutes(1))) func recipientsMustBeInAscendingByteOrderAndEachOnce() throws {
   let box = try SealedBox(parsing: sealedBox(to: 2))
   let entries = box.recipients.map(rawEntry)
   #expect(throws: SealedBoxRejection.invalidSealedPayload) {
@@ -191,7 +191,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func recipientIdsMustBeTokens() throws {
+@Test(.timeLimit(.minutes(1))) func recipientIdsMustBeTokens() throws {
   let box = try SealedBox(parsing: sealedBox(to: 1))
   let entry = rawEntry(box.recipients[0])
   for id in [Data(), Data("mac 1".utf8), Data([0xEF, 0xBB, 0xBF]) + Data("mac-1".utf8), Data([0x7F])] {
@@ -203,7 +203,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyVersionOneIsRead() throws {
+@Test(.timeLimit(.minutes(1))) func onlyVersionOneIsRead() throws {
   let box = try sealedBox(to: 1)
   for version: [UInt8] in [[0, 0], [0, 2], [1, 1], [0xFF, 0xFF]] {
     var changed = box
@@ -213,7 +213,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
 }
 
 /// An unknown suite is named as such once the framing parses, whatever its lengths; a malformed frame is not.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anUnknownSuiteIsNamed() throws {
+@Test(.timeLimit(.minutes(1))) func anUnknownSuiteIsNamed() throws {
   let box = try sealedBox(to: 1)
   for suite: [UInt8] in [[0, 0], [0, 2], [0xFF, 0xFF]] {
     var changed = box
@@ -223,7 +223,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func lengthsMustBeTheSuites() throws {
+@Test(.timeLimit(.minutes(1))) func lengthsMustBeTheSuites() throws {
   let box = try SealedBox(parsing: sealedBox(to: 1))
   let recipient = box.recipients[0]
   func entry(encapsulation: Data, wrappedKey: Data) -> RawEntry {
@@ -259,7 +259,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
 
 /// Length fields that claim more than the box holds, up to the largest u32, are refused without reading past
 /// the end or allocating what they claim.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func overlongLengthFieldsAreRefused() throws {
+@Test(.timeLimit(.minutes(1))) func overlongLengthFieldsAreRefused() throws {
   let box = try SealedBox(parsing: sealedBox(to: 1))
   let recipient = box.recipients[0]
   let id = Data(recipient.id.utf8)
@@ -280,7 +280,7 @@ func everyRecipientOpensTheSamePayload(count: Int) throws {
 
 /// Random mutations of valid boxes never trap; whatever still parses re-encodes to exactly its bytes, and nothing
 /// but the original opens.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [1, 2, 3] as [UInt64])
+@Test(.timeLimit(.minutes(1)), arguments: [1, 2, 3] as [UInt64])
 func randomlyMutatedBoxesParseStrictly(seed: UInt64) throws {
   var generator = SeededGenerator(state: seed)
   let node = try SealNode.shared[0]
@@ -307,7 +307,7 @@ func randomlyMutatedBoxesParseStrictly(seed: UInt64) throws {
 // MARK: - Padding
 
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded,
+  .timeLimit(.minutes(1)),
   arguments: [(0, 1024), (1, 1024), (1020, 1024), (1021, 2048), (2044, 2048), (2045, 3072)])
 func payloadsArePaddedToTheNextKibibyte(payloadCount: Int, padded: Int) throws {
   let payload = Data((0..<payloadCount).map { UInt8(truncatingIfNeeded: $0 * 7 + 1) })
@@ -316,7 +316,7 @@ func payloadsArePaddedToTheNextKibibyte(payloadCount: Int, padded: Int) throws {
   #expect(try SealNode.shared[0].open(box) == payload)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func paddingMustBeZerosUpToTheNextKibibyte() throws {
+@Test(.timeLimit(.minutes(1))) func paddingMustBeZerosUpToTheNextKibibyte() throws {
   func padded(_ length: UInt32, _ payload: Data, total: Int) -> Data {
     var plaintext = withUnsafeBytes(of: length.bigEndian) { Data($0) } + payload
     plaintext += Data(count: total - plaintext.count)
@@ -345,7 +345,7 @@ func payloadsArePaddedToTheNextKibibyte(payloadCount: Int, padded: Int) throws {
   #expect(try SealNode.shared[0].open(valid) == payload)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func paddedSizesStopAtTheLargestContentAU32Holds() {
+@Test(.timeLimit(.minutes(1))) func paddedSizesStopAtTheLargestContentAU32Holds() {
   #expect(SealedBox.paddedCount(forPayloadCount: 0) == 1024)
   #expect(SealedBox.paddedCount(forPayloadCount: -1) == nil)
   #expect(SealedBox.paddedCount(forPayloadCount: .max) == nil)
@@ -357,7 +357,7 @@ func payloadsArePaddedToTheNextKibibyte(payloadCount: Int, padded: Int) throws {
 
 // MARK: - Sealing refusals
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func sealingNeedsOneToSixteenDistinctRecipients() throws {
+@Test(.timeLimit(.minutes(1))) func sealingNeedsOneToSixteenDistinctRecipients() throws {
   let payload = Data("payload".utf8)
   #expect(throws: SealingError.noRecipients) { try SealedBox.seal(payload, to: [], binding: sealBinding) }
   #expect(throws: SealingError.tooManyRecipients) {
@@ -372,7 +372,7 @@ func payloadsArePaddedToTheNextKibibyte(payloadCount: Int, padded: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBindingWhoseSignerCannotBeEncodedIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aBindingWhoseSignerCannotBeEncodedIsRefused() throws {
   let binding = sealBinding.with { $0.signer = .rosterKey(String(repeating: "a", count: 256)) }
   #expect(throws: SealingError.invalidBinding) {
     try SealedBox.seal(Data(), to: [try SealNode.shared[0].recipient], binding: binding)
@@ -384,7 +384,7 @@ func payloadsArePaddedToTheNextKibibyte(payloadCount: Int, padded: Int) throws {
 // MARK: - Binding encoding
 
 /// The binding is laid out as docs/spec/sealed-box.md says, independently of the encoder.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theBindingEncodingFollowsTheSpec() throws {
+@Test(.timeLimit(.minutes(1))) func theBindingEncodingFollowsTheSpec() throws {
   let encoded = try #require(sealBinding.encoded)
   let context = Data("cerebryte/v1/seal/job-payload".utf8)
   let signer = Data([0x01, UInt8("laptop".utf8.count)]) + Data("laptop".utf8)
@@ -399,7 +399,7 @@ func payloadsArePaddedToTheNextKibibyte(payloadCount: Int, padded: Int) throws {
   #expect(sealBinding.contentContext(encoded, header: header) == encoded + Data(SHA256.hash(data: header)))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func prekeyPrivateKeysComeFromTheirSeeds() throws {
+@Test(.timeLimit(.minutes(1))) func prekeyPrivateKeysComeFromTheirSeeds() throws {
   let key = try PrekeyPrivateKey()
   let reloaded = try PrekeyPrivateKey(seed: key.seed)
   #expect(reloaded.publicKeyRepresentation == key.publicKeyRepresentation)

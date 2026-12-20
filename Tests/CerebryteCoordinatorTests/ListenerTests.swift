@@ -3,7 +3,7 @@ import Testing
 
 // The coordinator listens on loopback only, until it has a direct listener (docs/operations.md).
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func onlyALiteralLoopbackAddressIsLoopback() {
   for host in ["127.0.0.1", "127.255.255.254", "127.0.0.0", "127.1.2.3", "::1"] {
     #expect(CoordinatorServer.isLoopback(host), "\(host)")
@@ -18,7 +18,7 @@ func onlyALiteralLoopbackAddressIsLoopback() {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func theApplicationIsNotMadeForAnAddressOffLoopback() throws {
   let coordinator = try Coordinator()
   #expect(throws: CoordinatorServer.NonLoopbackHost(host: "0.0.0.0")) {

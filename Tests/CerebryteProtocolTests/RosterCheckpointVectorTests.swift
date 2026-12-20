@@ -6,12 +6,12 @@ import Testing
 // Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterCheckpointVectorsVerifyAsSpecified() throws {
+@Test(.timeLimit(.minutes(1))) func rosterCheckpointVectorsVerifyAsSpecified() throws {
   #expect(try RosterCheckpointVectorFile.load().mismatches() == [])
 }
 
 /// Every checkpoint reason a production vector can reach has one; the trust mode needs a development roster.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterCheckpointVectorsCoverEveryReachableRejection() throws {
+@Test(.timeLimit(.minutes(1))) func rosterCheckpointVectorsCoverEveryReachableRejection() throws {
   let file = try RosterCheckpointVectorFile.load()
   let expected = Set(file.cases.flatMap { $0.steps.map(\.expect) })
   let reasons: [RosterCheckpointRejection] = [
@@ -28,7 +28,7 @@ import Testing
 }
 
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded, .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
+  .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writeRosterCheckpointVectors() throws {
   try writeVectors(try RosterCheckpointVectorGenerator().file(), to: RosterCheckpointVectorFile.url)

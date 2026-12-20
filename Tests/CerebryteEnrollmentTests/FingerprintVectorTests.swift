@@ -8,12 +8,12 @@ import Testing
 // Fingerprint vectors (spec/vectors/enrollment-fingerprint.json): the hashed input byte for byte, the words, and
 // typed words the authority accepts or refuses.
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func fingerprintVectorsCheckAsSpecified() throws {
+@Test(.timeLimit(.minutes(1))) func fingerprintVectorsCheckAsSpecified() throws {
   let mismatches = try FingerprintVectorFile.load(FingerprintVectorFile.name).mismatches()
   #expect(mismatches.isEmpty, "\(mismatches)")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, .enabled(if: writesVectors)) func writeFingerprintVectors() throws {
+@Test(.timeLimit(.minutes(1)), .enabled(if: writesVectors)) func writeFingerprintVectors() throws {
   try FingerprintVectorGenerator().file().write(to: FingerprintVectorFile.name)
 }
 

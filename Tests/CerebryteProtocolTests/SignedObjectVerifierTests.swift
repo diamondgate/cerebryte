@@ -4,7 +4,7 @@ import Testing
 
 // MARK: - Acceptance
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func validObjectIsAcceptedAndReportsItsSigners() throws {
+@Test(.timeLimit(.minutes(1))) func validObjectIsAcceptedAndReportsItsSigners() throws {
   let harness = try VerifierHarness()
   let verified = try harness.verify(try harness.sign())
   #expect(verified.object.body == Fixture.body)
@@ -12,7 +12,7 @@ import Testing
   #expect(!verified.acceptedUnderDevelopmentKey)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func presenceSignatureIsVerifiedAndReported() throws {
+@Test(.timeLimit(.minutes(1))) func presenceSignatureIsVerifiedAndReported() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header(presenceSigner: .rosterKey("alice"))
   let object = try SignedObject.sign(
@@ -24,7 +24,7 @@ import Testing
   #expect(verified.signedBy.map(\.role) == [.identity, .presence])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func presenceSignatureMustBeByTheHeaderSigner() throws {
+@Test(.timeLimit(.minutes(1))) func presenceSignatureMustBeByTheHeaderSigner() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header(signer: .rosterKey("bob"), presenceSigner: .rosterKey("alice"))
   let object = try SignedObject.sign(
@@ -37,7 +37,7 @@ import Testing
 
 // Only roster verification may accept another signer's presence key (the console's); the plain verifier
 // refuses it whatever the object type.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func plainVerifierRefusesAnotherSignersPresenceEvenOnARoster() throws {
+@Test(.timeLimit(.minutes(1))) func plainVerifierRefusesAnotherSignersPresenceEvenOnARoster() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header(
     signer: .rosterKey("bob"), presenceSigner: .rosterKey("alice"), type: "roster")
@@ -54,24 +54,24 @@ import Testing
 
 // MARK: - Step 1: parse, floors, signatures
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func unknownSuiteIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func unknownSuiteIsRefused() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(suite: SignatureSuite(rawValue: 2)))
   #expect(throws: SignedObjectRejection.unknownSuite) { try harness.verify(object) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func suiteBelowTheRosterFloorIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func suiteBelowTheRosterFloorIsRefused() throws {
   let harness = try VerifierHarness(policy: Fixture.policy(minimumSuite: SignatureSuite(rawValue: 2)))
   #expect(throws: SignedObjectRejection.suiteBelowFloor) { try harness.verify(try harness.sign()) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func unexpectedObjectTypeIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func unexpectedObjectTypeIsRefused() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(type: "lease-request"))
   #expect(throws: SignedObjectRejection.unexpectedObjectType) { try harness.verify(object) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func signatureUnderAnotherObjectTypeContextIsInvalid() throws {
+@Test(.timeLimit(.minutes(1))) func signatureUnderAnotherObjectTypeContextIsInvalid() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   let forged = try harness.alice.signature(
@@ -81,7 +81,7 @@ import Testing
   #expect(throws: SignedObjectRejection.invalidSignature) { try harness.verify(tampered) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func tamperedHeaderBreaksTheSignature() throws {
+@Test(.timeLimit(.minutes(1))) func tamperedHeaderBreaksTheSignature() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   // The last header byte is the audience's final character: "worker-1" becomes "worker-0".
@@ -91,7 +91,7 @@ import Testing
   #expect(throws: SignedObjectRejection.invalidSignature) { try harness.verify(tampered) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func tamperedBodyDigestBreaksTheSignature() throws {
+@Test(.timeLimit(.minutes(1))) func tamperedBodyDigestBreaksTheSignature() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   #expect(throws: SignedObjectRejection.invalidSignature) {
@@ -99,7 +99,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func tamperedBodyOrSaltFailsTheDigestCheck() throws {
+@Test(.timeLimit(.minutes(1))) func tamperedBodyOrSaltFailsTheDigestCheck() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   let saltOffset = 4 + object.encodedHeader.count + 32 + 4
@@ -111,7 +111,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func tamperingEitherSignatureHalfIsInvalid() throws {
+@Test(.timeLimit(.minutes(1))) func tamperingEitherSignatureHalfIsInvalid() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   let signature = object.signatures[0].signature
@@ -124,19 +124,19 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func signatureByAnotherKeyIsInvalid() throws {
+@Test(.timeLimit(.minutes(1))) func signatureByAnotherKeyIsInvalid() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(key: try SoftwareCompositeSigningKey())
   #expect(throws: SignedObjectRejection.invalidSignature) { try harness.verify(object) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func unknownSignerIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func unknownSignerIsRefused() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(signer: .rosterKey("mallory")))
   #expect(throws: SignedObjectRejection.unknownSigner) { try harness.verify(object) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func presenceSignatureWithoutAPresenceKeyIsAnUnknownSigner() throws {
+@Test(.timeLimit(.minutes(1))) func presenceSignatureWithoutAPresenceKeyIsAnUnknownSigner() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header(signer: .rosterKey("bob"), presenceSigner: .rosterKey("bob"))
   let object = try SignedObject.sign(
@@ -145,14 +145,14 @@ import Testing
   #expect(throws: SignedObjectRejection.unknownSigner) { try harness.verify(object) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func sessionCertificateSignersAreNotYetSupported() throws {
+@Test(.timeLimit(.minutes(1))) func sessionCertificateSignersAreNotYetSupported() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(
     try Fixture.header(signer: .sessionCertificate(Data(repeating: 7, count: 32))))
   #expect(throws: SignedObjectRejection.unsupportedSignerReference) { try harness.verify(object) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func developmentKeyIsRefusedByARosterDirectory() throws {
+@Test(.timeLimit(.minutes(1))) func developmentKeyIsRefusedByARosterDirectory() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(signer: .developmentKey))
   #expect(throws: SignedObjectRejection.developmentSignerNotAccepted) { try harness.verify(object) }
@@ -160,20 +160,20 @@ import Testing
 
 // MARK: - Step 2: freshness
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func wrongFleetIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func wrongFleetIsRefused() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(fleet: Fixture.otherFleet))
   #expect(throws: SignedObjectRejection.wrongFleet) { try harness.verify(object) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func wrongAudienceIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func wrongAudienceIsRefused() throws {
   let harness = try VerifierHarness()
   #expect(throws: SignedObjectRejection.wrongAudience) {
     try harness.verify(try harness.sign(try Fixture.header(audience: "worker-2")))
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func epochOlderThanTheHighestSeenIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func epochOlderThanTheHighestSeenIsRefused() throws {
   let harness = try VerifierHarness()
   #expect(throws: SignedObjectRejection.staleEpoch) {
     try harness.verify(try harness.sign(try Fixture.header(epoch: 4)), highestEpochSeen: 5)
@@ -182,7 +182,7 @@ import Testing
   _ = try harness.verify(try harness.sign(try Fixture.header(epoch: 6)), highestEpochSeen: 5)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func issuedAtToleranceIsExactly120Seconds() throws {
+@Test(.timeLimit(.minutes(1))) func issuedAtToleranceIsExactly120Seconds() throws {
   let harness = try VerifierHarness()
   let now = Fixture.now
   _ = try harness.verify(try harness.sign(try Fixture.header(issuedAt: now + 120, expiresAt: now + 3600)))
@@ -191,7 +191,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func expiryToleranceIsExactly120Seconds() throws {
+@Test(.timeLimit(.minutes(1))) func expiryToleranceIsExactly120Seconds() throws {
   let harness = try VerifierHarness()
   let now = Fixture.now
   _ = try harness.verify(try harness.sign(try Fixture.header(issuedAt: now - 3600, expiresAt: now - 120)))
@@ -201,7 +201,7 @@ import Testing
 }
 
 // Boundaries compare whole seconds: a clock half a second past the boundary is still at it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func clockIsFlooredToWholeSecondsBeforeComparing() throws {
+@Test(.timeLimit(.minutes(1))) func clockIsFlooredToWholeSecondsBeforeComparing() throws {
   let harness = try VerifierHarness()
   harness.clock.set(TimeInterval(Fixture.now) + 0.5)
   _ = try harness.verify(
@@ -210,7 +210,7 @@ import Testing
   _ = try harness.verify(try harness.sign())
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func lifetimeAboveTheDefaultMaximumOf24HoursIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func lifetimeAboveTheDefaultMaximumOf24HoursIsRefused() throws {
   let harness = try VerifierHarness()
   #expect(VerifierPolicy.defaultMaximumLifetime == 86_400)
   _ = try harness.verify(try harness.sign(try Fixture.header(expiresAt: Fixture.now + 86_400)))
@@ -219,7 +219,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func lifetimeMaximumIsSetPerObjectType() throws {
+@Test(.timeLimit(.minutes(1))) func lifetimeMaximumIsSetPerObjectType() throws {
   var policy = Fixture.policy()
   policy.maximumLifetimes[try ObjectType(Fixture.objectType)] = 900
   let harness = try VerifierHarness(policy: policy)
@@ -229,7 +229,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func extremeTimestampsAreRefusedWithoutOverflow() throws {
+@Test(.timeLimit(.minutes(1))) func extremeTimestampsAreRefusedWithoutOverflow() throws {
   let harness = try VerifierHarness()
   #expect(throws: SignedObjectRejection.lifetimeTooLong) {
     try harness.verify(try harness.sign(try Fixture.header(issuedAt: .min, expiresAt: .max)))
@@ -245,7 +245,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func replayedObjectIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func replayedObjectIsRefused() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   _ = try harness.verify(object)
@@ -254,7 +254,7 @@ import Testing
 
 // `now` is floored, so an object passes freshness through the whole of second expiry + 120. Its replay record must
 // be held as long, and is let go only once the object can no longer pass (cerebryte#21).
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: ReplayStoreKind.allCases)
+@Test(.timeLimit(.minutes(1)), arguments: ReplayStoreKind.allCases)
 func anObjectIsAReplayThroughTheLastSecondItCanPassFreshness(store kind: ReplayStoreKind) throws {
   let store = try kind.make()
   let harness = try VerifierHarness(replayStore: store)
@@ -272,7 +272,7 @@ func anObjectIsAReplayThroughTheLastSecondItCanPassFreshness(store kind: ReplayS
   #expect(try !store.contains(key, at: harness.clock.now()))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: ReplayStoreKind.allCases)
+@Test(.timeLimit(.minutes(1)), arguments: ReplayStoreKind.allCases)
 func aCopyCheckedBeforeTheFirstWasRecordedIsAReplayAtCommitThroughTheLastFreshSecond(
   store kind: ReplayStoreKind
 ) throws {
@@ -290,7 +290,7 @@ func aCopyCheckedBeforeTheFirstWasRecordedIsAReplayAtCommitThroughTheLastFreshSe
 }
 
 // A record pruned once its object lapsed must not reopen when the wall clock steps back within the tolerance.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: ReplayStoreKind.allCases)
+@Test(.timeLimit(.minutes(1)), arguments: ReplayStoreKind.allCases)
 func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayStoreKind) throws {
   let harness = try VerifierHarness(replayStore: try kind.make())
   let object = try harness.sign()
@@ -304,7 +304,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
 }
 
 // docs/protocol.md design note: a mirrored ECDSA half verifies, but carries the same unique id.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func mirroredSignatureVerifiesButIsRejectedAsAReplay() throws {
+@Test(.timeLimit(.minutes(1))) func mirroredSignatureVerifiesButIsRejectedAsAReplay() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   let slot = object.signatures[0]
@@ -323,7 +323,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   #expect(throws: SignedObjectRejection.replayed) { try harness.verify(mirrored) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func recombinedSignatureHalvesAreRejectedAsAReplay() throws {
+@Test(.timeLimit(.minutes(1))) func recombinedSignatureHalvesAreRejectedAsAReplay() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign()
   let second = try harness.alice.signature(
@@ -338,7 +338,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func sameUniqueIDWithDifferentContentIsAReplay() throws {
+@Test(.timeLimit(.minutes(1))) func sameUniqueIDWithDifferentContentIsAReplay() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header()
   let first = try SignedObject.sign(
@@ -351,7 +351,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   #expect(throws: SignedObjectRejection.replayed) { try harness.verify(second) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func replayKeyIsPerSigner() throws {
+@Test(.timeLimit(.minutes(1))) func replayKeyIsPerSigner() throws {
   let harness = try VerifierHarness()
   let header = try Fixture.header()
   var bobHeader = header
@@ -361,12 +361,12 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
 }
 
 // Two copies verified concurrently both pass the step 2 lookup; the atomic insert must refuse the second.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func losingTheReplayInsertRaceIsAReplay() throws {
+@Test(.timeLimit(.minutes(1))) func losingTheReplayInsertRaceIsAReplay() throws {
   let harness = try VerifierHarness(replayStore: RacingReplayStore())
   #expect(throws: SignedObjectRejection.replayed) { try harness.verify(try harness.sign()) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func checkRecordsNothingAndCommitRecordsOnce() throws {
+@Test(.timeLimit(.minutes(1))) func checkRecordsNothingAndCommitRecordsOnce() throws {
   let harness = try VerifierHarness()
   let encoded = try harness.sign().encoded
   let verifier = harness.verifier()
@@ -380,7 +380,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func commitThroughAnotherVerifierIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func commitThroughAnotherVerifierIsRefused() throws {
   let store = InMemoryReplayStore()
   let harness = try VerifierHarness(replayStore: store)
   let checked = try harness.verifier().check(
@@ -390,7 +390,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   #expect(store.count == 0)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func commitCanRecordThroughTheCallersOwnInsert() throws {
+@Test(.timeLimit(.minutes(1))) func commitCanRecordThroughTheCallersOwnInsert() throws {
   let store = InMemoryReplayStore()
   let harness = try VerifierHarness(replayStore: store)
   let verifier = harness.verifier()
@@ -415,7 +415,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func commitRechecksExpiryAgainstTheClock() throws {
+@Test(.timeLimit(.minutes(1))) func commitRechecksExpiryAgainstTheClock() throws {
   let store = InMemoryReplayStore()
   let harness = try VerifierHarness(replayStore: store)
   let verifier = harness.verifier()
@@ -435,7 +435,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
 
 /// A caller that acts on a repeat only after further steps confirms it as a first copy is committed: through the
 /// verifier that checked it, and still within its own and its signers' expiry. Nothing is recorded.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatIsConfirmedAsACommitIsMade() throws {
+@Test(.timeLimit(.minutes(1))) func aRepeatIsConfirmedAsACommitIsMade() throws {
   let store = InMemoryReplayStore()
   let harness = try VerifierHarness(replayStore: store)
   let verifier = harness.verifier()
@@ -453,7 +453,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   #expect(throws: SignedObjectRejection.expired) { try verifier.confirm(repeated) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRepeatIsConfirmedOnlyWhileItsSignersHaveNotExpired() throws {
+@Test(.timeLimit(.minutes(1))) func aRepeatIsConfirmedOnlyWhileItsSignersHaveNotExpired() throws {
   let harness = try VerifierHarness()
   harness.directory.entries[.rosterKey("alice")]?.expiresAt = Fixture.now + 10
   let verifier = harness.verifier()
@@ -468,7 +468,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   #expect(throws: SignedObjectRejection.signerExpired) { try verifier.confirm(repeated) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func commitRechecksTheSignersExpiryAgainstTheClock() throws {
+@Test(.timeLimit(.minutes(1))) func commitRechecksTheSignersExpiryAgainstTheClock() throws {
   let store = InMemoryReplayStore()
   let harness = try VerifierHarness(replayStore: store)
   harness.directory.entries[.rosterKey("alice")]?.expiresAt = Fixture.now + 10
@@ -486,14 +486,14 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   #expect(store.count == 1)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func objectsVerifiedAgainstADevelopmentDirectoryAreMarked() throws {
+@Test(.timeLimit(.minutes(1))) func objectsVerifiedAgainstADevelopmentDirectoryAreMarked() throws {
   let harness = try VerifierHarness()
   harness.directory.acceptedUnderDevelopmentKey = true
   #expect(try harness.verify(try harness.sign()).acceptedUnderDevelopmentKey)
 }
 
 /// A caller that acts before committing, or on a repeat, logs the mark from what it checked.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func checkedAndRepeatedObjectsCarryTheMark() throws {
+@Test(.timeLimit(.minutes(1))) func checkedAndRepeatedObjectsCarryTheMark() throws {
   for development in [false, true] {
     let harness = try VerifierHarness()
     harness.directory.acceptedUnderDevelopmentKey = development
@@ -510,7 +510,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func objectsSignedByTheDevelopmentKeyAreMarked() throws {
+@Test(.timeLimit(.minutes(1))) func objectsSignedByTheDevelopmentKeyAreMarked() throws {
   let harness = try VerifierHarness()
   let developmentKey = try SoftwareCompositeSigningKey()
   harness.directory.entries[.developmentKey] = DirectoryEntry(
@@ -520,14 +520,14 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   #expect(verified.acceptedUnderDevelopmentKey)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func replayStoreFailureFailsClosed() throws {
+@Test(.timeLimit(.minutes(1))) func replayStoreFailureFailsClosed() throws {
   let harness = try VerifierHarness(replayStore: FailingReplayStore())
   #expect(throws: SignedObjectRejection.replayStoreUnavailable) { try harness.verify(try harness.sign()) }
 }
 
 // MARK: - Step 3: roster
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func objectNamingANewerRosterIsReportedAsRosterStale() throws {
+@Test(.timeLimit(.minutes(1))) func objectNamingANewerRosterIsReportedAsRosterStale() throws {
   let harness = try VerifierHarness()
   let known = try harness.sign(try Fixture.header(rosterVersion: 2))
   let unknown = try harness.sign(try Fixture.header(signer: .rosterKey("carol"), rosterVersion: 2))
@@ -536,7 +536,7 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
 }
 
 // A rejected object must stay acceptable once the verifier catches up, so nothing is recorded early.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func rosterStaleObjectIsAcceptedAfterTheRosterCatchesUp() throws {
+@Test(.timeLimit(.minutes(1))) func rosterStaleObjectIsAcceptedAfterTheRosterCatchesUp() throws {
   let harness = try VerifierHarness()
   let object = try harness.sign(try Fixture.header(rosterVersion: 2))
   #expect(throws: SignedObjectRejection.rosterStale) { try harness.verify(object) }
@@ -544,13 +544,13 @@ func aClockSteppedBackAfterAPruneStillFindsTheObjectReplayed(store kind: ReplayS
   _ = try harness.verify(object)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func suspendedOrRevokedSignerIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func suspendedOrRevokedSignerIsRefused() throws {
   let harness = try VerifierHarness()
   harness.directory.entries[.rosterKey("alice")]?.isActive = false
   #expect(throws: SignedObjectRejection.signerNotActive) { try harness.verify(try harness.sign()) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func expiredSignerIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func expiredSignerIsRefused() throws {
   let harness = try VerifierHarness()
   harness.directory.entries[.rosterKey("alice")]?.expiresAt = Fixture.now
   _ = try harness.verify(try harness.sign())

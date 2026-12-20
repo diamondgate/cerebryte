@@ -167,7 +167,7 @@ private struct Enrolling {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerThatIsNotEnrolledWaitsForABundle() async throws {
+@Test(.timeLimit(.minutes(1))) func aWorkerThatIsNotEnrolledWaitsForABundle() async throws {
   let enrolling = try Enrolling()
   #expect(
     try WorkerEnrollment.isNeeded(stateDirectory: enrolling.directory.path, database: enrolling.database))
@@ -179,7 +179,7 @@ private struct Enrolling {
 }
 
 /// A directory with a pinned id, or one holding a trust file without a pinned id, never enrolls.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyAnEmptyStateDirectoryEnrolls() throws {
+@Test(.timeLimit(.minutes(1))) func onlyAnEmptyStateDirectoryEnrolls() throws {
   let initialized = try TemporaryDirectory()
   let fleet = try Fleet()
   try pinNode(in: initialized.path)
@@ -196,7 +196,7 @@ private struct Enrolling {
 /// a value, and a label whose words are none is to be found for it.
 private let fingerprintKeys = "words-0"
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerEnrollsFromABundleAndWritesOnlyOnceEverythingVerifies()
+@Test(.timeLimit(.minutes(1))) func aWorkerEnrollsFromABundleAndWritesOnlyOnceEverythingVerifies()
   async throws
 {
   for trust in [Fleet.Trust.production, .development] {
@@ -273,7 +273,7 @@ private let fingerprintKeys = "words-0"
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theDeviceReportsAConsoleConfirmationOnlyWhenTold() async throws {
+@Test(.timeLimit(.minutes(1))) func theDeviceReportsAConsoleConfirmationOnlyWhenTold() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff(atConsole: true)
   var enrollment = enrolling.enrollment()
@@ -283,7 +283,7 @@ private let fingerprintKeys = "words-0"
 }
 
 /// The directory requests are signed by the new key: under version 0 first, then the newest version received.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theWorkerCatchesUpTheChainSignedByItsNewKey() async throws {
+@Test(.timeLimit(.minutes(1))) func theWorkerCatchesUpTheChainSignedByItsNewKey() async throws {
   let enrolling = try Enrolling()
   enrolling.coordinator.state.withLock { $0.perReply = 1 }
   try enrolling.handOff()
@@ -306,7 +306,7 @@ private let fingerprintKeys = "words-0"
 }
 
 /// A restart after any step resumes from what the state directory holds; the answer is fetched again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestartAtEachStepResumesTheEnrollment() async throws {
+@Test(.timeLimit(.minutes(1))) func aRestartAtEachStepResumesTheEnrollment() async throws {
   let enrolling = try Enrolling(trust: .production)
   enrolling.coordinator.state.withLock { $0.perReply = 1 }
   try enrolling.handOff()
@@ -330,7 +330,7 @@ private let fingerprintKeys = "words-0"
 }
 
 /// A key and reply key a step left behind before the request was kept are the ones the request carries.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func keysMadeBeforeARestartAreUsedAgain() async throws {
+@Test(.timeLimit(.minutes(1))) func keysMadeBeforeARestartAreUsedAgain() async throws {
   let enrolling = try Enrolling()
   // The bundle was taken up before the keys were made, as the enrollment takes its steps.
   try enrolling.files.markTakenUp(at: enrolling.fleet.clock.unixSeconds)
@@ -346,7 +346,7 @@ private let fingerprintKeys = "words-0"
 
 /// After the adoption is kept, each write a restart finds done is skipped: here the chain and id are stored and the
 /// trust file is not yet written.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestartBetweenTheFinalWritesFinishesThem() async throws {
+@Test(.timeLimit(.minutes(1))) func aRestartBetweenTheFinalWritesFinishesThem() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
@@ -374,7 +374,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 }
 
 /// A worker pins no identity that may route as the coordinator: the enrollment ends, and nothing of it stays.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anIdentityThatMayRouteIsNotPinnedAsAWorker() async throws {
+@Test(.timeLimit(.minutes(1))) func anIdentityThatMayRouteIsNotPinnedAsAWorker() async throws {
   let enrolling = try Enrolling(
     grant: EnrollmentGrant(
       kind: .node, id: "mac-10", owner: "operator", deviceClass: "mac", labels: ["macos"],
@@ -389,7 +389,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   #expect(enrolling.log.entries("enrollment_completed").isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBundleThatDoesNotPinTheServedKeyEndsTheEnrollment() async throws {
+@Test(.timeLimit(.minutes(1))) func aBundleThatDoesNotPinTheServedKeyEndsTheEnrollment() async throws {
   let enrolling = try Enrolling()
   var fields = enrolling.bundle.line.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
   fields[3] = Data(repeating: 7, count: 32).base64EncodedString().replacingOccurrences(of: "+", with: "-")
@@ -403,7 +403,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   #expect(enrolling.log.messages.suffix(2) == ["enrollment_failed", "awaiting_enrollment"])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestTheCoordinatorRefusesEndsTheEnrollment() async throws {
+@Test(.timeLimit(.minutes(1))) func aRequestTheCoordinatorRefusesEndsTheEnrollment() async throws {
   for reason in ["token_not_open", "token_used", "invalid_request"] {
     let enrolling = try Enrolling()
     enrolling.coordinator.state.withLock {
@@ -417,7 +417,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 }
 
 /// A denied or expired request is one the coordinator no longer holds.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRequestNoLongerHeldEndsTheEnrollment() async throws {
+@Test(.timeLimit(.minutes(1))) func aRequestNoLongerHeldEndsTheEnrollment() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
@@ -432,7 +432,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 }
 
 /// The worker waits through outages, and gives up once the token's window has passed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anUnansweredRequestEndsWhenItsTokenHasClosed() async throws {
+@Test(.timeLimit(.minutes(1))) func anUnansweredRequestEndsWhenItsTokenHasClosed() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
@@ -448,7 +448,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 
 /// The window runs from when the bundle was first taken up, across restarts: a worker restarting while it waits does
 /// not wait longer.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theTokenWindowRunsFromTheFirstTakeUpAcrossRestarts() async throws {
+@Test(.timeLimit(.minutes(1))) func theTokenWindowRunsFromTheFirstTakeUpAcrossRestarts() async throws {
   let enrolling = try Enrolling()
   enrolling.coordinator.state.withLock { $0.authority = nil }
   try enrolling.handOff()
@@ -463,7 +463,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   try expectNothingWritten(enrolling, reason: "enrollment_expired")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAuthorityNeverPublishedEndsTheEnrollmentOnceTheTokenHasClosed()
+@Test(.timeLimit(.minutes(1))) func anAuthorityNeverPublishedEndsTheEnrollmentOnceTheTokenHasClosed()
   async throws
 {
   let enrolling = try Enrolling()
@@ -478,7 +478,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 }
 
 /// A response that fails its checks raises the alert, writes nothing and ends the enrollment.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aResponseThatFailsItsChecksIsRefusedAndRaised() async throws {
+@Test(.timeLimit(.minutes(1))) func aResponseThatFailsItsChecksIsRefusedAndRaised() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
@@ -498,7 +498,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 }
 
 /// A coordinator that withholds the rosters leaves the chain short of the response's roster, which is refused.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aChainTheCoordinatorWithholdsIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func aChainTheCoordinatorWithholdsIsRefused() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
@@ -512,7 +512,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 
 /// What is adopted is bounded as it is caught up and again as it is kept: rosters past what the adoption file can
 /// hold end the enrollment at once, before the worker asks for more or writes the file.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anAdoptionLargerThanItsFileMayBeIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func anAdoptionLargerThanItsFileMayBeIsRefused() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   var enrollment = enrolling.enrollment(adoptionLimit: enrolling.fleet.roster.encoded.count)
@@ -534,7 +534,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 
 /// A coordinator that answers with rosters the worker holds already, again and again, leaves the chain short, which
 /// is refused: the worker never asks forever.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCoordinatorRedeliveringOldRostersEndsTheEnrollment() async throws {
+@Test(.timeLimit(.minutes(1))) func aCoordinatorRedeliveringOldRostersEndsTheEnrollment() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
@@ -549,7 +549,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 
 /// A trust file that is not the one the enrollment adopted is refused once the id is pinned: the worker stops,
 /// keeping it and the adoption, rather than run under trust it never verified.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTrustFileOtherThanTheAdoptedOneStopsTheWorker() async throws {
+@Test(.timeLimit(.minutes(1))) func aTrustFileOtherThanTheAdoptedOneStopsTheWorker() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
@@ -575,7 +575,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 
 /// The id is pinned only with the key the roster lists for it: a node key file replaced since the request was made
 /// stops the worker before anything is stored.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeKeyReplacedSinceTheRequestIsNotPinned() async throws {
+@Test(.timeLimit(.minutes(1))) func aNodeKeyReplacedSinceTheRequestIsNotPinned() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
@@ -595,7 +595,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 
 /// A software key is never made beside a Secure Enclave key file, which the worker would take as its key once
 /// enrolled: the enrollment ends.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSoftwareKeyIsNotMadeBesideAHardwareKeyFile() async throws {
+@Test(.timeLimit(.minutes(1))) func aSoftwareKeyIsNotMadeBesideAHardwareKeyFile() async throws {
   let enrolling = try Enrolling()
   // Left by this enrollment, after it took the bundle up: any key there before is refused first.
   try enrolling.files.markTakenUp(at: enrolling.fleet.clock.unixSeconds)
@@ -609,7 +609,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 
 /// A node key the enrollment did not make, with no id pinned, is neither used nor removed: the enrollment ends before
 /// any request is made, and the key stays for the operator.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeKeyNoIdIsPinnedForIsKeptAndRefusedByAWorker() async throws {
+@Test(.timeLimit(.minutes(1))) func aNodeKeyNoIdIsPinnedForIsKeptAndRefusedByAWorker() async throws {
   for name in [NodeKeyFile.name, HardwareNodeKey.name] {
     let enrolling = try Enrolling()
     let path = enrolling.directory.file(name)
@@ -626,7 +626,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 }
 
 /// A Secure Enclave that stopped the process while making the key is not asked again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aHardwareKeyAttemptThatStoppedTheWorkerIsNotRepeated() async throws {
+@Test(.timeLimit(.minutes(1))) func aHardwareKeyAttemptThatStoppedTheWorkerIsNotRepeated() async throws {
   let enrolling = try Enrolling()
   try enrolling.files.markHardwareKeyAttempt()
   try enrolling.files.handOff(
@@ -639,7 +639,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 
 /// Once an id is pinned the enrollment cannot end: a damaged adoption stops the worker, naming the file, and keeps
 /// it and the key for the operator.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDamagedAdoptionOfAPinnedIdStopsTheWorker() async throws {
+@Test(.timeLimit(.minutes(1))) func aDamagedAdoptionOfAPinnedIdStopsTheWorker() async throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
@@ -662,7 +662,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 
 /// A reply key the worker cannot read, for its permissions or the file system, stops the worker and keeps every
 /// file, even after approval: only a reply key that is not one, by its tag or length, ends the enrollment.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReplyKeyThatCannotBeReadStopsTheWorkerAndKeepsTheEnrollment()
+@Test(.timeLimit(.minutes(1))) func aReplyKeyThatCannotBeReadStopsTheWorkerAndKeepsTheEnrollment()
   async throws
 {
   let enrolling = try Enrolling()
@@ -701,7 +701,7 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
 /// A Secure Enclave key whose file cannot be written is a storage failure of this host, not a Secure Enclave
 /// without the key: it is told apart, so the worker stops rather than ending the enrollment.
 @Test(
-  .timeLimit(.minutes(1)), .diagRecorded,
+  .timeLimit(.minutes(1)),
   .enabled(if: hardwareTestsEnabled, "needs CEREBRYTE_HARDWARE_TESTS=1 and a Secure Enclave"))
 func aHardwareKeyFileThatCannotBeWrittenIsAStorageFailure() throws {
   let directory = try TemporaryDirectory()
@@ -721,7 +721,7 @@ private let hardwareTestsEnabled =
 
 // MARK: The handoff
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aBundleIsHandedOverOnceAndOnlyToADirectoryNotEnrolled() throws {
+@Test(.timeLimit(.minutes(1))) func aBundleIsHandedOverOnceAndOnlyToADirectoryNotEnrolled() throws {
   let enrolling = try Enrolling()
   try enrolling.handOff()
   #expect(try enrolling.directory.mode(of: enrolling.directory.file(EnrollmentFiles.handoffName)) == 0o600)
@@ -736,7 +736,7 @@ private let hardwareTestsEnabled =
 }
 
 /// `enroll` prints the words the authority shows the first half of, computed from the request the worker kept.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func enrollLearnsTheWordsOnceTheCoordinatorHoldsTheRequest() async throws {
+@Test(.timeLimit(.minutes(1))) func enrollLearnsTheWordsOnceTheCoordinatorHoldsTheRequest() async throws {
   let enrolling = try Enrolling()
   let clock = ManualSleepClock()
   #expect(await isEnded(enrolling.files.awaitRequest(within: .zero, polling: .seconds(1), clock: clock)))
@@ -769,7 +769,7 @@ private func isNotTakenUp(_ outcome: HandoffOutcome) -> Bool {
 
 /// The check that no word is logged looks at messages and metadata values, never at metadata keys: a word that is
 /// also a key (`source` is a word) is no leak, and a word in a value, alone or among others, is.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theWordCheckSeesValuesAndNotKeys() {
+@Test(.timeLimit(.minutes(1))) func theWordCheckSeesValuesAndNotKeys() {
   typealias Entry = (level: Logger.Level, message: String, metadata: Logger.Metadata)
   let words = ["source", "abandon", "ability"]
   let keyOnly: [Entry] = [(.info, "roster_adopted", ["source": "enrollment", "roster_version": "2"])]

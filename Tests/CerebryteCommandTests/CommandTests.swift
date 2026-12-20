@@ -17,7 +17,7 @@ import Testing
 
 // MARK: whoami
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func whoamiShowsTheIdentityItsRosterAndTheClockOffset() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -44,7 +44,7 @@ func whoamiShowsTheIdentityItsRosterAndTheClockOffset() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func whoamiWarnsWhenTheClocksAreFurtherApartThanTheBound() async throws {
   let scene = try await CommandScene(coordinatorClockOffset: 45)
   try await serving(scene) { coordinator in
@@ -65,7 +65,7 @@ func whoamiWarnsWhenTheClocksAreFurtherApartThanTheBound() async throws {
 
 // MARK: submit, status, jobs, cancel
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func submitPrintsTheJobIDAndTheNodesItIsSealedTo() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -90,7 +90,7 @@ func submitPrintsTheJobIDAndTheNodesItIsSealedTo() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func submitWaitPollsUntilTheJobEndsAndShowsItsVerifiedResult() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -105,7 +105,7 @@ func submitWaitPollsUntilTheJobEndsAndShowsItsVerifiedResult() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func statusCallsAResultVerifiedOnlyOnceTheWorkersSignatureChecksOut() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -140,7 +140,7 @@ func statusCallsAResultVerifiedOnlyOnceTheWorkersSignatureChecksOut() async thro
 }
 
 /// A coordinator that serves a result the worker never signed, as one taken over could, is not believed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func statusMarksAResultThatDoesNotVerifyUnverified() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -174,7 +174,7 @@ func statusMarksAResultThatDoesNotVerifyUnverified() async throws {
 /// The directory read before a verdict is asked again under --poll-retries. If it still fails, the result is
 /// judged under the roster held, which the session found fresh, and the verdict says the roster was not refreshed;
 /// the command does not fail for that read alone.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aVerdictWhoseDirectoryReadFailsIsJudgedUnderTheRosterHeld() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -221,7 +221,7 @@ func aVerdictWhoseDirectoryReadFailsIsJudgedUnderTheRosterHeld() async throws {
 
 /// A result is judged against the spec this client recorded when it submitted the job. With no such record, as for a
 /// job submitted from another state directory, nothing can say whom it was sealed to, so it is not called verified.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aResultOfAJobThisClientHoldsNoSpecOfIsUnverified() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -282,7 +282,7 @@ private final class HookedCarrier: SessionCarrier, EnrollmentTransport {
 
 /// A node revoked since it signed is not believed, even within one session opened before the roster that revokes it:
 /// the client reads the directory before it judges a result.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aResultByANodeRevokedSinceIsUnverifiedOnceTheDirectorySaysSo() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -302,7 +302,7 @@ func aResultByANodeRevokedSinceIsUnverifiedOnceTheDirectorySaysSo() async throws
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func jobsListsYourJobsAPageAtATime() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -340,7 +340,7 @@ func jobsListsYourJobsAPageAtATime() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func cancelCancelsAQueuedJob() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -367,7 +367,7 @@ func cancelCancelsAQueuedJob() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func policyShowsEverySettingInForce() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -390,7 +390,7 @@ func policyShowsEverySettingInForce() async throws {
 
 // MARK: Refusals and failures
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aSuspendedClientIsRefusedUntilItIsActiveAgain() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -406,7 +406,7 @@ func aSuspendedClientIsRefusedUntilItIsActiveAgain() async throws {
 }
 
 /// The client holds no presence key: a request its grant allows only with a touch is refused before it is signed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aRequestThatNeedsATouchIsRefusedLocally() async throws {
   let scene = try await CommandScene()
   try await scene.publish { document in
@@ -432,7 +432,7 @@ func aRequestThatNeedsATouchIsRefusedLocally() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aCoordinatorThatDoesNotAnswerIsUnreachableAndNothingIsCarriedOut() async throws {
   let scene = try await CommandScene()
   let ran = await scene.run(["jobs"], at: "http://127.0.0.1:1")
@@ -444,7 +444,7 @@ func aCoordinatorThatDoesNotAnswerIsUnreachableAndNothingIsCarriedOut() async th
 }
 
 /// A state directory another command holds is busy, not broken: the message says so and names it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/sqlite3")))
+@Test(.timeLimit(.minutes(1)), .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/sqlite3")))
 func aStateDirectoryAnotherCommandHoldsIsBusy() async throws {
   let scene = try await CommandScene()
   // Another process holds an exclusive transaction open until its input closes.
@@ -508,7 +508,7 @@ private final class LosingCarrier: SessionCarrier, EnrollmentTransport {
 
 /// A submission whose answer was lost may have been carried out: the command says so, apart from both success and
 /// a coordinator never reached.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aLostAnswerIsAnUnknownOutcome() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -528,7 +528,7 @@ func aLostAnswerIsAnUnknownOutcome() async throws {
 }
 
 /// A read whose answer was lost changed nothing: the command says so, and that asking again is safe.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aLostReadChangedNothing() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -548,7 +548,7 @@ func aLostReadChangedNothing() async throws {
 }
 
 /// The client computed the job id itself, so a failure once the job was submitted names it, and says so.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aFailedWaitNamesTheJobSubmitted() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -565,7 +565,7 @@ func aFailedWaitNamesTheJobSubmitted() async throws {
 
 /// A poll whose answer is lost is asked again, up to --poll-retries times, in a new session; the job is never
 /// signed or sent again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func submitWaitAsksAgainWhenAPollIsLost() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -587,7 +587,7 @@ func submitWaitAsksAgainWhenAPollIsLost() async throws {
 }
 
 /// --wait ends once the job could no longer be running: past its expiry, its maximum runtime and a grace period.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func submitWaitEndsOnceTheJobCouldNoLongerBeRunning() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -607,7 +607,7 @@ func submitWaitEndsOnceTheJobCouldNoLongerBeRunning() async throws {
 
 /// With --json, standard output is the API's JSON alone, and what the client knows of the submission, its job id
 /// first, is a JSON line on standard error, written before any wait.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func submitWithJSONWritesTheSubmissionToStandardErrorBeforeWaiting() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -643,7 +643,7 @@ func submitWithJSONWritesTheSubmissionToStandardErrorBeforeWaiting() async throw
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func onlyALoopbackCoordinatorIsReached() async throws {
   let scene = try await CommandScene()
   let reached = Mutex(false)
@@ -661,7 +661,7 @@ func onlyALoopbackCoordinatorIsReached() async throws {
 }
 
 /// One session per command, closed as the command ends, and nothing of it written to the state directory.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func everyCommandClosesItsSessionAndKeepsNothingOfIt() async throws {
   let scene = try await CommandScene()
   let before = try FileManager.default.contentsOfDirectory(atPath: scene.state.path).sorted()
@@ -680,7 +680,7 @@ func everyCommandClosesItsSessionAndKeepsNothingOfIt() async throws {
   #expect(after.filter { !before.contains($0) && !$0.hasPrefix(ClientDatabase.kind.name) }.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func verboseLogsTheSessionToStandardError() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
@@ -696,7 +696,7 @@ func verboseLogsTheSessionToStandardError() async throws {
 
 // MARK: The state directory
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func aStateDirectoryThatIsNotOwnerOnlyOrNotEnrolledIsRefused() async throws {
   let scene = try await CommandScene()
   let empty = try TemporaryDirectory()
@@ -711,7 +711,7 @@ func aStateDirectoryThatIsNotOwnerOnlyOrNotEnrolledIsRefused() async throws {
   #expect(await scene.run(["jobs", "--state-directory", "relative"], at: "http://127.0.0.1:1").status == 2)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func theStateDirectoryIsTheOptionElseTheVariableElseApplicationSupport() async throws {
   let scene = try await CommandScene()
   let other = try TemporaryDirectory()
@@ -733,7 +733,7 @@ func theStateDirectoryIsTheOptionElseTheVariableElseApplicationSupport() async t
 
 // MARK: Parsing and output
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func helpIsDoneAndAnythingElseUnparsedIsAUsageError() async {
   let terminal = TestTerminal()
   let environment = cerebryte.Environment(
@@ -752,7 +752,7 @@ func helpIsDoneAndAnythingElseUnparsedIsAUsageError() async {
 
 /// Decoders keep the first of a repeated key and jq the last, so a repeated key could show a --json reader another
 /// job than the one checked. An answer repeating a key in any object, however the key is escaped, is not printed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func anAnswerRepeatingAKeyIsNotPrinted() throws {
   let refused = [
     #"{"job_id":"a","state":"queued","job_id":"b"}"#,
@@ -774,7 +774,7 @@ func anAnswerRepeatingAKeyIsNotPrinted() throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded)
+@Test(.timeLimit(.minutes(1)))
 func whatTheCoordinatorSaysCannotDriveTheTerminal() throws {
   let hostile = "a\u{1B}[2Jb\u{7}c\u{202E}d\n\u{E0041}e\u{2028}f\u{2029}g\u{0378}h"
   #expect(Text.printable(hostile) == "a?[2Jb?c?d??e?f?g?h")

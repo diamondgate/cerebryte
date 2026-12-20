@@ -36,7 +36,7 @@ private struct Made {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDevelopmentFleetVerifiesUnderItsOwnTrustFile() throws {
+@Test(.timeLimit(.minutes(1))) func aDevelopmentFleetVerifiesUnderItsOwnTrustFile() throws {
   let fleet = try Made()
   #expect(try fleet.root.mode(of: fleet.fleetDirectory) == 0o700)
   #expect(try fleet.root.mode(of: "\(fleet.fleetDirectory)/\(DevelopmentFleet.keyFileName)") == 0o600)
@@ -74,7 +74,7 @@ private struct Made {
   #expect(checkpoint.issuedAt == Fleet.start)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anEditedDocumentIsSignedAsTheSuccessor() throws {
+@Test(.timeLimit(.minutes(1))) func anEditedDocumentIsSignedAsTheSuccessor() throws {
   let fleet = try Made()
   let (rosters, checkpoints) = try fleet.verifiers()
   let first = try fleet.read(fleet.made.roster)
@@ -100,7 +100,7 @@ private struct Made {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func initializingTwiceReplacesNothing() throws {
+@Test(.timeLimit(.minutes(1))) func initializingTwiceReplacesNothing() throws {
   let fleet = try Made()
   let trust = try fleet.read(fleet.made.trust)
   #expect(throws: (any Error).self) {
@@ -114,7 +114,7 @@ private struct Made {
 }
 
 /// Every path is checked before anything is written, so a refused init leaves nothing behind.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInitThatWouldReplaceAnythingWritesNothing() throws {
+@Test(.timeLimit(.minutes(1))) func anInitThatWouldReplaceAnythingWritesNothing() throws {
   let root = try TemporaryDirectory()
   let state = try TemporaryDirectory()
   try Fleet().writeTrustFile(in: state.path)
@@ -141,7 +141,7 @@ private struct Made {
 }
 
 /// The state directory, and the fleet directory if it exists, are checked before anything is written.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anInitIntoAnUnsafeDirectoryWritesNothing() throws {
+@Test(.timeLimit(.minutes(1))) func anInitIntoAnUnsafeDirectoryWritesNothing() throws {
   let root = try TemporaryDirectory()
   let fleetDirectory = root.file("fleet")
   let state = root.file("state")
@@ -180,7 +180,7 @@ private struct Made {
 }
 
 /// A step that fails after the checks takes back everything the run wrote, so it can simply be run again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, .disabled(if: geteuid() == 0, "root writes into a read-only directory"))
+@Test(.timeLimit(.minutes(1)), .disabled(if: geteuid() == 0, "root writes into a read-only directory"))
 func anInitThatFailsLateLeavesNothingBehind() throws {
   let root = try TemporaryDirectory()
   let state = root.file("state")

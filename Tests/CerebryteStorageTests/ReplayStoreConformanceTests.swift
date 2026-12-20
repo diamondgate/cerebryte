@@ -29,7 +29,7 @@ private let key = ReplayKey(signer: .rosterKey("alice"), uniqueID: SignedObjectH
 
 private func at(_ seconds: Double) -> Date { Date(timeIntervalSince1970: seconds) }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: StoreKind.allCases)
+@Test(.timeLimit(.minutes(1)), arguments: StoreKind.allCases)
 func firstInsertSucceedsAndASecondIsRefused(kind: StoreKind) throws {
   let store = try kind.make()
   #expect(try !store.contains(key, at: at(0)))
@@ -39,7 +39,7 @@ func firstInsertSucceedsAndASecondIsRefused(kind: StoreKind) throws {
 }
 
 // Times compare as whole seconds, as the freshness check compares them (cerebryte#21).
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: StoreKind.allCases)
+@Test(.timeLimit(.minutes(1)), arguments: StoreKind.allCases)
 func entriesAreHeldThroughTheWholeSecondOfTheirRetentionTime(kind: StoreKind) throws {
   let store = try kind.make()
   #expect(try store.insert(key, retainUntil: at(100), at: at(0)))
@@ -53,7 +53,7 @@ func entriesAreHeldThroughTheWholeSecondOfTheirRetentionTime(kind: StoreKind) th
   #expect(try store.contains(key, at: at(150)))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: StoreKind.allCases)
+@Test(.timeLimit(.minutes(1)), arguments: StoreKind.allCases)
 func aRetentionTimeWithinASecondHoldsThroughThatWholeSecond(kind: StoreKind) throws {
   let store = try kind.make()
   #expect(try store.insert(key, retainUntil: at(100.5), at: at(0)))
@@ -63,7 +63,7 @@ func aRetentionTimeWithinASecondHoldsThroughThatWholeSecond(kind: StoreKind) thr
 
 // A record is pruned only once it lapsed more than the clock tolerance ago, so a wall clock stepped back by up to
 // the tolerance still finds it held and cannot accept the same object again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: StoreKind.allCases)
+@Test(.timeLimit(.minutes(1)), arguments: StoreKind.allCases)
 func aRecordIsPrunedOnlyOnceItLapsedMoreThanTheClockToleranceAgo(kind: StoreKind) throws {
   let store = try kind.make()
   let tolerance = Double(SignedObjectVerifier.clockTolerance)
@@ -80,7 +80,7 @@ func aRecordIsPrunedOnlyOnceItLapsedMoreThanTheClockToleranceAgo(kind: StoreKind
   #expect(try !store.contains(key, at: at(1000.8)))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: StoreKind.allCases)
+@Test(.timeLimit(.minutes(1)), arguments: StoreKind.allCases)
 func theSameUniqueIDFromAnotherSignerIsADifferentKey(kind: StoreKind) throws {
   let store = try kind.make()
   #expect(try store.insert(key, retainUntil: at(100), at: at(0)))
@@ -98,7 +98,7 @@ func theSameUniqueIDFromAnotherSignerIsADifferentKey(kind: StoreKind) throws {
       ReplayKey(signer: .rosterKey("bob"), uniqueID: key.uniqueID), retainUntil: at(100), at: at(0)))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func sqliteEntriesSurviveARestartAndExpiredOnesArePruned() throws {
+@Test(.timeLimit(.minutes(1))) func sqliteEntriesSurviveARestartAndExpiredOnesArePruned() throws {
   let directory = try TemporaryDirectory()
   let kind = DatabaseKind(
     name: "replay", applicationID: TestKinds.applicationID, migrations: SQLiteReplayStore.migrations)
@@ -125,7 +125,7 @@ func theSameUniqueIDFromAnotherSignerIsADifferentKey(kind: StoreKind) throws {
   #expect(remaining == 2)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func storeFailuresAreThrownSoVerificationFailsClosed() throws {
+@Test(.timeLimit(.minutes(1))) func storeFailuresAreThrownSoVerificationFailsClosed() throws {
   let connection = try Connection.openInMemory()
   // No migration: the table is missing, so every call fails.
   let store = SQLiteReplayStore(database: Database(connection))
@@ -133,7 +133,7 @@ func theSameUniqueIDFromAnotherSignerIsADifferentKey(kind: StoreKind) throws {
   #expect(throws: (any Error).self) { try store.insert(key, retainUntil: at(1), at: at(0)) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func replayStoreSchemaIsAsShipped() throws {
+@Test(.timeLimit(.minutes(1))) func replayStoreSchemaIsAsShipped() throws {
   let schema = try makeSQLiteReplayStore().database.withConnection { connection in
     try connection.rows(
       "SELECT type || ' ' || name FROM sqlite_schema WHERE name LIKE 'replay%' ORDER BY name"

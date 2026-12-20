@@ -31,7 +31,7 @@ private struct Scene {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theSubmittersOwnCancelIsObeyed() throws {
+@Test(.timeLimit(.minutes(1))) func theSubmittersOwnCancelIsObeyed() throws {
   let scene = try Scene()
   for touched in [false, true] {
     let cancel = try scene.cancel(touched: touched)
@@ -43,7 +43,7 @@ private struct Scene {
 }
 
 /// diamondgate/cerebryte#12: a cancel from another identity is refused, whatever its own grants allow.
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [Fleet.phone, Fleet.agent])
+@Test(.timeLimit(.minutes(1)), arguments: [Fleet.phone, Fleet.agent])
 func aCancelFromAnotherIdentityIsNotObeyed(canceller: String) throws {
   let scene = try Scene()
   expectCancelRefusal(.notOwn) {
@@ -51,7 +51,7 @@ func aCancelFromAnotherIdentityIsNotObeyed(canceller: String) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelForAnotherJobIsNotObeyed() throws {
+@Test(.timeLimit(.minutes(1))) func aCancelForAnotherJobIsNotObeyed() throws {
   let scene = try Scene()
   let other = String(repeating: "ab", count: 32)
   expectCancelRefusal(.jobMismatch) {
@@ -59,7 +59,7 @@ func aCancelFromAnotherIdentityIsNotObeyed(canceller: String) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCancelMustPassEveryCheckAgainstTheWorkersRoster() throws {
+@Test(.timeLimit(.minutes(1))) func theCancelMustPassEveryCheckAgainstTheWorkersRoster() throws {
   let scene = try Scene()
   let worker = scene.worker
   expectCancelRefusal(.object(.wrongAudience)) {
@@ -83,14 +83,14 @@ func aCancelFromAnotherIdentityIsNotObeyed(canceller: String) throws {
 
 /// The worker stays strict about expiry: a cancel held past its lifetime is not obeyed (the coordinator keeps the
 /// newest cancel, so the submitter's next one reaches the worker).
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredCancelIsNotObeyed() throws {
+@Test(.timeLimit(.minutes(1))) func anExpiredCancelIsNotObeyed() throws {
   let scene = try Scene()
   let cancel = try scene.cancel()
   scene.fleet.clock.advance(by: TimeInterval(300 + SignedObjectVerifier.clockTolerance + 1))
   expectCancelRefusal(.object(.expired)) { try scene.worker.checkCancel(cancel, for: scene.target) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, arguments: [Fleet.mac, Fleet.console])
+@Test(.timeLimit(.minutes(1)), arguments: [Fleet.mac, Fleet.console])
 func aNodeOrConsoleCancelIsNotObeyed(signer: String) throws {
   let scene = try Scene()
   expectCancelRefusal(.wrongIdentityKind) {
@@ -98,7 +98,7 @@ func aNodeOrConsoleCancelIsNotObeyed(signer: String) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSubmitterWithoutJobsCancelIsNotObeyed() throws {
+@Test(.timeLimit(.minutes(1))) func aSubmitterWithoutJobsCancelIsNotObeyed() throws {
   let scene = try Scene { document in
     for index in document.roles.indices where document.roles[index].name == "operator-submit" {
       document.roles[index].grants.removeAll { $0.permission == "jobs.cancel" }
@@ -109,7 +109,7 @@ func aNodeOrConsoleCancelIsNotObeyed(signer: String) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aTouchedCancelMeetsADeviceGrant() throws {
+@Test(.timeLimit(.minutes(1))) func aTouchedCancelMeetsADeviceGrant() throws {
   let scene = try Scene { Fleet.condition("jobs.cancel", of: "operator-submit", to: .device, in: &$0) }
   #expect(try !scene.worker.checkCancel(try scene.cancel(touched: true), for: scene.target).isRedelivery)
   expectCancelRefusal(.permissionDenied(.presenceRequired)) {
@@ -117,7 +117,7 @@ func aNodeOrConsoleCancelIsNotObeyed(signer: String) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelOfAClassOutsideTheGrantIsNotObeyed() throws {
+@Test(.timeLimit(.minutes(1))) func aCancelOfAClassOutsideTheGrantIsNotObeyed() throws {
   let scene = try Scene {
     Fleet.scope(
       "jobs.cancel", of: "operator-submit", to: GrantScope(jobClasses: ["build"], own: true), in: &$0)
@@ -127,7 +127,7 @@ func aNodeOrConsoleCancelIsNotObeyed(signer: String) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSuspendedSubmittersCancelIsNotObeyed() throws {
+@Test(.timeLimit(.minutes(1))) func aSuspendedSubmittersCancelIsNotObeyed() throws {
   let fleet = try Fleet()
   let admitted = try fleet.worker(try fleet.tieredRoster()).admit(try fleet.spec())
   let suspended = try fleet.tieredRoster { document in
@@ -144,7 +144,7 @@ func aNodeOrConsoleCancelIsNotObeyed(signer: String) throws {
 
 /// The same cancel arrives with every heartbeat reply until the result lands; once obeyed, it is obeyed again
 /// without another check, even after it expires, and so is a mirrored copy of it.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theCancelAlreadyObeyedIsObeyedAgain() throws {
+@Test(.timeLimit(.minutes(1))) func theCancelAlreadyObeyedIsObeyedAgain() throws {
   let scene = try Scene()
   let cancel = try scene.cancel()
   let accepted = try scene.worker.checkCancel(cancel, for: scene.target)
@@ -162,7 +162,7 @@ func aNodeOrConsoleCancelIsNotObeyed(signer: String) throws {
 
 /// A recorded cancel relayed for an attempt that did not obey it is a replay: another attempt, or a mirrored copy
 /// presented as new.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRecordedCancelForAnotherAttemptIsAReplay() throws {
+@Test(.timeLimit(.minutes(1))) func aRecordedCancelForAnotherAttemptIsAReplay() throws {
   let scene = try Scene()
   let cancel = try scene.cancel()
   try scene.worker.commit(try scene.worker.checkCancel(cancel, for: scene.target))
@@ -175,7 +175,7 @@ func aNodeOrConsoleCancelIsNotObeyed(signer: String) throws {
   expectCancelRefusal(.object(.replayed)) { try scene.worker.checkCancel(cancel, for: otherObeyed) }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCancelUnderANewerRosterOrWithABrokenReplayStoreRefusesNothing() throws {
+@Test(.timeLimit(.minutes(1))) func aCancelUnderANewerRosterOrWithABrokenReplayStoreRefusesNothing() throws {
   let scene = try Scene()
   let newer = try scene.fleet.sign(
     .jobCancel, body: scene.fleet.encode(CancelBody(jobID: scene.target.jobID)), by: Fleet.laptop,

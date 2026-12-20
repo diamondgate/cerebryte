@@ -3,7 +3,7 @@ import Testing
 
 /// Every test and suite in every test target is bounded, so a hang fails the run instead of stalling it.
 /// Free-function tests have no suite to inherit from, so each carries the limit itself.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyTestAndSuiteCarriesATimeLimit() throws {
+@Test(.timeLimit(.minutes(1))) func everyTestAndSuiteCarriesATimeLimit() throws {
   let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
   let files = try #require(
     FileManager.default.enumerator(at: testsDirectory, includingPropertiesForKeys: nil)
@@ -21,7 +21,7 @@ import Testing
   #expect(attributes > 300, "found only \(attributes) test attributes under \(testsDirectory.path)")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theGuardFindsEveryFormOfTheAttributeOutsideCommentsAndStrings() {
+@Test(.timeLimit(.minutes(1))) func theGuardFindsEveryFormOfTheAttributeOutsideCommentsAndStrings() {
   let unbounded = """
     @MainActor @Test func a() {}
     @available(macOS 26, *) @Test func b() {}
@@ -33,7 +33,7 @@ import Testing
   #expect(testAttributes(in: unbounded).map(\.isBounded) == Array(repeating: false, count: 6))
 
   let bounded = """
-    @MainActor @Test(.timeLimit(.minutes(1)), .diagRecorded) func e() {}
+    @MainActor @Test(.timeLimit(.minutes(1))) func e() {}
     @Testing.Test(
       .timeLimit(.minutes(1)), arguments: [1]) func f(x: Int) {}
     @Suite(.timeLimit(.minutes(1))) struct U {}

@@ -25,7 +25,7 @@ private func directoryHarness(rosters count: Int = 1) async throws -> (Harness, 
   return (harness, rosters)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDirectoryRequestIsAnsweredWithNewerRostersAndEveryValidPrekey()
+@Test(.timeLimit(.minutes(1))) func aDirectoryRequestIsAnsweredWithNewerRostersAndEveryValidPrekey()
   async throws
 {
   let (harness, rosters) = try await directoryHarness(rosters: 2)
@@ -52,7 +52,7 @@ private func directoryHarness(rosters count: Int = 1) async throws -> (Harness, 
 }
 
 /// Any active identity holding `roster.read` reads it: nodes, operator devices, agents and client devices alike.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyKindOfIdentityMayReadTheDirectory() async throws {
+@Test(.timeLimit(.minutes(1))) func everyKindOfIdentityMayReadTheDirectory() async throws {
   let harness = try Harness()
   for reader in [Fleet.mac, Fleet.laptop, Fleet.agent, Fleet.phone] {
     #expect(
@@ -62,7 +62,7 @@ private func directoryHarness(rosters count: Int = 1) async throws -> (Harness, 
 
 /// A new identity signs under version 0 and epoch 0. Once the fleet's epoch has risen, it is refused as
 /// `stale_epoch` after its signatures verified, and the refusal carries the chain from version 1.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNewIdentityCatchesUpFromVersionZero() async throws {
+@Test(.timeLimit(.minutes(1))) func aNewIdentityCatchesUpFromVersionZero() async throws {
   let (harness, _) = try await directoryHarness()
   let raised = try harness.fleet.successor(of: harness.fleet.roster) { $0.epoch = 2 }
   _ = try await harness.queue.publishRoster(raised.encoded)
@@ -85,7 +85,7 @@ private func directoryHarness(rosters count: Int = 1) async throws -> (Harness, 
 }
 
 /// A directory request is recorded: a captured one is refused when sent again.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDirectoryRequestIsAnsweredOnce() async throws {
+@Test(.timeLimit(.minutes(1))) func aDirectoryRequestIsAnsweredOnce() async throws {
   let harness = try Harness()
   let request = try harness.fleet.directoryRequest()
   _ = try await harness.queue.readDirectory(request)
@@ -94,7 +94,7 @@ private func directoryHarness(rosters count: Int = 1) async throws -> (Harness, 
 }
 
 /// Without `roster.read` an identity is refused, and is sent no roster with the refusal.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anIdentityWithoutRosterReadIsRefusedWithoutRosters() async throws {
+@Test(.timeLimit(.minutes(1))) func anIdentityWithoutRosterReadIsRefusedWithoutRosters() async throws {
   let (harness, _) = try await directoryHarness()
   let withoutRead = try harness.fleet.successor(of: harness.fleet.roster) { document in
     for index in document.roles.indices where document.roles[index].name == "operator-submit" {
@@ -109,7 +109,7 @@ private func directoryHarness(rosters count: Int = 1) async throws -> (Harness, 
   #expect(await harness.queue.delivery(forRefused: request, .permissionDenied(.permissionNotGranted)) == nil)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDirectoryRequestIsCheckedAsAnyRequestToTheCoordinator() async throws {
+@Test(.timeLimit(.minutes(1))) func aDirectoryRequestIsCheckedAsAnyRequestToTheCoordinator() async throws {
   let harness = try Harness()
   let fleet = harness.fleet
   let refused: [(QueueRejection, Data)] = [
@@ -130,7 +130,7 @@ private func directoryHarness(rosters count: Int = 1) async throws -> (Harness, 
   #expect(try await harness.queue.readDirectory(try fleet.directoryRequest(lifetime: 120)).prekeys.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aDirectoryRequestCheckedUnderAnOlderRosterIsRefusedUnspent() async throws
+@Test(.timeLimit(.minutes(1))) func aDirectoryRequestCheckedUnderAnOlderRosterIsRefusedUnspent() async throws
 {
   let harness = try Harness()
   let object = try harness.fleet.directoryRequest()

@@ -10,7 +10,7 @@ import Testing
 
 /// A worker with no roster takes the whole chain from a reply, then the checkpoint naming its head, and builds a
 /// verifier for the head; after a restart it loads the same.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerWithNoRosterTakesTheChainAndCheckpoint() throws {
+@Test(.timeLimit(.minutes(1))) func aWorkerWithNoRosterTakesTheChainAndCheckpoint() throws {
   let fleet = try Fleet()
   let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
   let setup = try RosterSetup(fleet)
@@ -49,7 +49,7 @@ import Testing
 
 /// A reply carries at most a budget of rosters: the worker takes what it carries, and the checkpoint only once it
 /// holds the roster the checkpoint names.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aPartialDeliveryIsKeptAndItsCheckpointWaits() throws {
+@Test(.timeLimit(.minutes(1))) func aPartialDeliveryIsKeptAndItsCheckpointWaits() throws {
   let fleet = try Fleet()
   let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
   let third = try fleet.successor(of: second) { $0.identities[0].labels = ["third"] }
@@ -74,7 +74,7 @@ import Testing
 
 /// A roster missing from the chain leaves the worker on what it holds: the refusal is counted and logged, and
 /// raised once, since a key the roster names signed the roster it skipped to.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aGapInTheChainIsKeptAndLogged() throws {
+@Test(.timeLimit(.minutes(1))) func aGapInTheChainIsKeptAndLogged() throws {
   let fleet = try Fleet()
   let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
   let third = try fleet.successor(of: second) { $0.identities[0].labels = ["third"] }
@@ -97,7 +97,7 @@ import Testing
 }
 
 /// Two rosters with valid signatures at one version: a fork, raised every time it is delivered.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aForkIsRaisedEveryTime() throws {
+@Test(.timeLimit(.minutes(1))) func aForkIsRaisedEveryTime() throws {
   let fleet = try Fleet()
   let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
   let otherSecond = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["other"] }
@@ -126,7 +126,7 @@ import Testing
 
 /// Every reply carries the newest checkpoint until a newer one, so an expired one is relayed for as long as no
 /// vault signs another: a copy of a genuine checkpoint, logged and counted, never raised.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func anExpiredRelayedCheckpointIsCountedNotRaised() throws {
+@Test(.timeLimit(.minutes(1))) func anExpiredRelayedCheckpointIsCountedNotRaised() throws {
   let fleet = try Fleet()
   let setup = try RosterSetup(fleet)
   var roster = setup.roster()
@@ -145,7 +145,7 @@ import Testing
 }
 
 /// Claims stop once no checkpoint names the roster within 24 hours; each bound is raised once as it is crossed.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func staleRostersStopClaimsAndAreRaisedOncePerCrossing() throws {
+@Test(.timeLimit(.minutes(1))) func staleRostersStopClaimsAndAreRaisedOncePerCrossing() throws {
   let fleet = try Fleet()
   let setup = try RosterSetup(fleet)
   var roster = setup.roster()
@@ -170,7 +170,7 @@ import Testing
 
 /// The roster must list this node under the key pinned at init, and active, before it claims; a key that differs
 /// is raised once per roster.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theNodeClaimsOnlyUnderItsPinnedKeyWhileActive() throws {
+@Test(.timeLimit(.minutes(1))) func theNodeClaimsOnlyUnderItsPinnedKeyWhileActive() throws {
   let fleet = try Fleet()
   let otherKey = try SoftwareCompositeSigningKey().publicKey.rawRepresentation
   let rekeyed = try fleet.successor(of: fleet.roster) { document in
@@ -214,7 +214,7 @@ import Testing
 }
 
 /// Bytes that are no signed object are refused before any signature: counted and logged, never raised.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func junkIsCountedNotRaised() throws {
+@Test(.timeLimit(.minutes(1))) func junkIsCountedNotRaised() throws {
   let fleet = try Fleet()
   let setup = try RosterSetup(fleet)
   var roster = setup.roster()

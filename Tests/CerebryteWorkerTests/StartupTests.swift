@@ -39,7 +39,7 @@ private struct WorkerState {
 
 /// `run` starts from what enrollment left, reports its capacity net of the system reserve, and
 /// logs what it started with.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerStartsWithItsCapacityNetOfTheReserve() async throws {
+@Test(.timeLimit(.minutes(1))) func aWorkerStartsWithItsCapacityNetOfTheReserve() async throws {
   let state = try WorkerState()
   let engine = try await state.open()
   #expect(
@@ -57,14 +57,14 @@ private struct WorkerState {
 }
 
 /// `--system-reserve-bytes` replaces the computed reserve.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aReserveGivenReplacesTheComputedOne() async throws {
+@Test(.timeLimit(.minutes(1))) func aReserveGivenReplacesTheComputedOne() async throws {
   let state = try WorkerState()
   let engine = try await state.open(systemReserveBytes: 60 * gib)
   #expect(await engine.environment.capacity.memoryBytes == 4 * gib)
   #expect(state.log.entries("worker_started").first?.metadata["system_reserve_bytes"] == "\(60 * gib)")
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aWorkerDoesNotStartWithoutWhatEnrollmentLeaves() async throws {
+@Test(.timeLimit(.minutes(1))) func aWorkerDoesNotStartWithoutWhatEnrollmentLeaves() async throws {
   let untrusted = try WorkerState(trust: false)
   await #expect {
     try await untrusted.open()
@@ -83,7 +83,7 @@ private struct WorkerState {
 }
 
 /// A stored roster chain that no longer verifies under the trust file stops the start, naming the version.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aStoredRosterThatNoLongerVerifiesStopsTheStart() async throws {
+@Test(.timeLimit(.minutes(1))) func aStoredRosterThatNoLongerVerifiesStopsTheStart() async throws {
   let state = try WorkerState(trust: false)
   do {
     let database = try StateDatabase.open(WorkerDatabase.kind, in: state.directory.path, at: Fleet.start)
@@ -105,7 +105,7 @@ private struct WorkerState {
 }
 
 /// Each alert is logged as a warning whose message is its token, marked as an alert, with its details.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func alertsAreLoggedAsWarningsWithTheirTokens() {
+@Test(.timeLimit(.minutes(1))) func alertsAreLoggedAsWarningsWithTheirTokens() {
   let log = CapturedLog()
   let raise = WorkerStartup.alertLogger(log.logger)
   let alerts: [(WorkerAlert, String, [String: String])] = [

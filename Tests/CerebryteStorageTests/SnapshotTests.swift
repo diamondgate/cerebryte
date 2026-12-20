@@ -13,13 +13,13 @@ private func notes(_ database: Database) throws -> [String] {
   try database.withConnection { try $0.rows("SELECT body FROM notes ORDER BY id") { try $0.text(0) } }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aFreshDatabaseIsNotSnapshotted() throws {
+@Test(.timeLimit(.minutes(1))) func aFreshDatabaseIsNotSnapshotted() throws {
   let directory = try TemporaryDirectory()
   _ = try StateDatabase.open(TestKinds.notesV2, in: directory.path, at: 100)
   #expect(try Snapshots.list(TestKinds.notesV2, in: directory.path).isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func migratingADatabaseWithHistorySnapshotsItFirst() throws {
+@Test(.timeLimit(.minutes(1))) func migratingADatabaseWithHistorySnapshotsItFirst() throws {
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100)
@@ -36,7 +36,7 @@ private func notes(_ database: Database) throws -> [String] {
   #expect(leftovers == snapshots)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func restoringRollsBackToTheSnapshotAndSavesTheCurrentStateFirst() throws {
+@Test(.timeLimit(.minutes(1))) func restoringRollsBackToTheSnapshotAndSavesTheCurrentStateFirst() throws {
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100)
@@ -58,7 +58,7 @@ private func notes(_ database: Database) throws -> [String] {
   #expect(try notes(restored) == ["v1 note"])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func restoringWhileTheDatabaseIsInUseIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func restoringWhileTheDatabaseIsInUseIsRefused() throws {
   let directory = try TemporaryDirectory()
   do { _ = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100) }
   let running = try StateDatabase.open(TestKinds.notesV2, in: directory.path, at: 200)
@@ -69,7 +69,7 @@ private func notes(_ database: Database) throws -> [String] {
   _ = running
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded, .enabled(if: FileManager.default.isExecutableFile(atPath: sqliteTool)))
+@Test(.timeLimit(.minutes(1)), .enabled(if: FileManager.default.isExecutableFile(atPath: sqliteTool)))
 func aDatabaseLockedByAnotherProcessIsRefused() throws {
   let directory = try TemporaryDirectory()
   do { _ = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100) }
@@ -99,7 +99,7 @@ func aDatabaseLockedByAnotherProcessIsRefused() throws {
 
 private let sqliteTool = "/usr/bin/sqlite3"
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func restoreNeedsAKnownBareSnapshotName() throws {
+@Test(.timeLimit(.minutes(1))) func restoreNeedsAKnownBareSnapshotName() throws {
   let directory = try TemporaryDirectory()
   #expect(throws: StorageError.noSnapshot) {
     try Snapshots.restore(TestKinds.notesV1, in: directory.path, snapshot: nil, at: 100)
@@ -113,7 +113,7 @@ private let sqliteTool = "/usr/bin/sqlite3"
   }
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSnapshotOfAnotherKindIsNeverRestored() throws {
+@Test(.timeLimit(.minutes(1))) func aSnapshotOfAnotherKindIsNeverRestored() throws {
   let directory = try TemporaryDirectory()
   do { _ = try StateDatabase.open(TestKinds.notesV1, in: directory.path, at: 100) }
   // A genuine snapshot, of a database with another application id.
@@ -153,7 +153,7 @@ private func notesRestoringIntoNoReplayTable(
     })
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreThatCannotHoldItsReplayRecordsPutsTheCurrentStateBack() throws {
+@Test(.timeLimit(.minutes(1))) func aRestoreThatCannotHoldItsReplayRecordsPutsTheCurrentStateBack() throws {
   let directory = try TemporaryDirectory()
   let kind = try notesRestoringIntoNoReplayTable(in: directory)
   #expect(throws: StorageError.self) {
@@ -164,7 +164,7 @@ private func notesRestoringIntoNoReplayTable(
   #expect(try notes(current) == ["v1 note", "v2 note"])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aRestoreWhoseRollbackAlsoFailsReportsBothAndTheSnapshotToRestore() throws
+@Test(.timeLimit(.minutes(1))) func aRestoreWhoseRollbackAlsoFailsReportsBothAndTheSnapshotToRestore() throws
 {
   let directory = try TemporaryDirectory()
   let saved = "notes-000000000300-pre-restore.sqlite"

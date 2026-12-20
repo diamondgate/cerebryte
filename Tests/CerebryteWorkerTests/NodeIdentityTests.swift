@@ -8,7 +8,7 @@ import Testing
 @testable import CerebryteWorker
 
 /// `run` loads the id enrollment pinned and the key pinned with it; a directory with no id pinned is not enrolled.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theWorkerLoadsThePinnedNodeAndItsKey() throws {
+@Test(.timeLimit(.minutes(1))) func theWorkerLoadsThePinnedNodeAndItsKey() throws {
   let directory = try TemporaryDirectory()
   let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
   #expect(throws: NodeIdentityError.notEnrolled) {
@@ -21,7 +21,7 @@ import Testing
 }
 
 /// A key file swapped after enrollment, or removed, is never taken as the node's key.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aKeyFileThatIsNotThePinnedKeyIsRefused() throws {
+@Test(.timeLimit(.minutes(1))) func aKeyFileThatIsNotThePinnedKeyIsRefused() throws {
   let directory = try TemporaryDirectory()
   let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
   try pinNode(in: directory.path, database: database)

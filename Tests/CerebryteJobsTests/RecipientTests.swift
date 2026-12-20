@@ -7,7 +7,7 @@ import Testing
 /// Every node of the test fleet, sorted by bytes as a box lists them.
 private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyNodeWhoseGrantCoversTheJobIsARecipient() throws {
+@Test(.timeLimit(.minutes(1))) func everyNodeWhoseGrantCoversTheJobIsARecipient() throws {
   let fleet = try Fleet()
   let prekeys = try fleet.verifiedPrekeys(for: allNodes, under: fleet.roster)
   let selection = RecipientSelection(
@@ -19,7 +19,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
 
 /// The coordinator's identity is a node, but routing is not running jobs: it is never a recipient, nor left out for
 /// want of a prekey.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeThatOnlyRoutesIsNeverARecipient() throws {
+@Test(.timeLimit(.minutes(1))) func aNodeThatOnlyRoutesIsNeverARecipient() throws {
   let fleet = try Fleet()
   let roster = try fleet.successor(of: fleet.roster) { document in
     for index in document.identities.indices where document.identities[index].id == Fleet.linux {
@@ -33,7 +33,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
   #expect(selection.leftOut.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func everyLabelTheJobAsksForMustBeTheNodes() throws {
+@Test(.timeLimit(.minutes(1))) func everyLabelTheJobAsksForMustBeTheNodes() throws {
   let fleet = try Fleet()
   let prekeys = try fleet.verifiedPrekeys(for: allNodes, under: fleet.roster)
   let now = fleet.clock.unixSeconds
@@ -46,7 +46,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
     ).prekeys.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func suspendedExpiredAndUngrantedNodesAreLeftOut() throws {
+@Test(.timeLimit(.minutes(1))) func suspendedExpiredAndUngrantedNodesAreLeftOut() throws {
   let fleet = try Fleet()
   let now = fleet.clock.unixSeconds
   let roster = try fleet.successor(of: fleet.roster) { document in
@@ -76,7 +76,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
       .prekeys.map(\.node) == [Fleet.linux, Fleet.vault])
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aCoveredNodeWithoutAValidPrekeyIsLeftOutAndReported() throws {
+@Test(.timeLimit(.minutes(1))) func aCoveredNodeWithoutAValidPrekeyIsLeftOutAndReported() throws {
   let fleet = try Fleet()
   let now = fleet.clock.unixSeconds
   let prekeys = try fleet.verifiedPrekeys(for: [Fleet.mac], under: fleet.roster)
@@ -87,7 +87,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
 
 /// A node whose roster caps can never hold the job's resources is left out and reported, prekey or not: placement
 /// would never offer it the job. A dimension the roster leaves uncapped holds anything a node can report.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aNodeWhoseCapsCanNeverHoldTheJobIsLeftOutAndReported() throws {
+@Test(.timeLimit(.minutes(1))) func aNodeWhoseCapsCanNeverHoldTheJobIsLeftOutAndReported() throws {
   let fleet = try Fleet()
   let now = fleet.clock.unixSeconds
   let roster = try fleet.successor(of: fleet.roster) { document in
@@ -148,7 +148,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
 }
 
 /// With nobody left, there is nothing to seal to, and never a cleartext fallback.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func withNoRecipientLeftNothingIsSealed() throws {
+@Test(.timeLimit(.minutes(1))) func withNoRecipientLeftNothingIsSealed() throws {
   let fleet = try Fleet()
   let selection = RecipientSelection(
     for: try schedule(), in: fleet.roster, prekeys: [], at: fleet.clock.unixSeconds)
@@ -161,7 +161,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
 
 /// A prekey counts only while it can be sealed to: within its validity at the selection's time, give or take the
 /// clock tolerance, and checked against the very roster selected from.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func onlyAPrekeyValidNowAndCheckedAgainstThisRosterCounts() throws {
+@Test(.timeLimit(.minutes(1))) func onlyAPrekeyValidNowAndCheckedAgainstThisRosterCounts() throws {
   let fleet = try Fleet()
   let start = fleet.clock.unixSeconds
   let prekeys = try fleet.verifiedPrekeys(for: [Fleet.mac], under: fleet.roster, lifetime: 3600)
@@ -180,7 +180,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
   #expect(selection.leftOut == withoutPrekey([Fleet.mac, Fleet.otherMac]))
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theNewestPrekeyOfANodeIsChosen() throws {
+@Test(.timeLimit(.minutes(1))) func theNewestPrekeyOfANodeIsChosen() throws {
   let fleet = try Fleet()
   let now = fleet.clock.unixSeconds
   let older = try fleet.verifiedPrekeys(for: [Fleet.mac], under: fleet.roster, issuedAt: now - 60)
@@ -194,7 +194,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
 
 /// Copies that tie on every time and id, a mirrored one and one reusing the unique id with another key, are chosen
 /// between by their bytes, so every order of arrival gives the same choice.
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func theChoiceNeverDependsOnTheOrderPrekeysArriveIn() throws {
+@Test(.timeLimit(.minutes(1))) func theChoiceNeverDependsOnTheOrderPrekeysArriveIn() throws {
   let fleet = try Fleet()
   let now = fleet.clock.unixSeconds
   let verifier = PrekeyVerifier(roster: fleet.roster, highestEpochSeen: 1, clock: fleet.clock)
@@ -214,7 +214,7 @@ private let allNodes = [Fleet.linux, Fleet.mac, Fleet.otherMac, Fleet.vault]
   #expect(chosen.first?.count == 1)
 }
 
-@Test(.timeLimit(.minutes(1)), .diagRecorded) func aSelectionSealsABoxEveryRecipientOpens() throws {
+@Test(.timeLimit(.minutes(1))) func aSelectionSealsABoxEveryRecipientOpens() throws {
   let fleet = try Fleet()
   let keys = try [Fleet.mac, Fleet.otherMac].map { _ in try PrekeyPrivateKey() }
   let prekeys = try zip([Fleet.mac, Fleet.otherMac], keys).map { node, key in
