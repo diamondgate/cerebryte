@@ -258,7 +258,14 @@ enum SceneError: Error {
 /// Runs `body` with the address of the scene's coordinator, listening on a loopback port. The test server binds
 /// `localhost`, which is either loopback address.
 func serving(_ scene: CommandScene, _ body: @Sendable (String) async throws -> Void) async throws {
-  try await scene.application().test(.live) { client in
+  try await serving(try scene.application(), body)
+}
+
+/// Runs `body` with the address of `application`, listening on a loopback port.
+func serving(
+  _ application: some ApplicationProtocol, _ body: @Sendable (String) async throws -> Void
+) async throws {
+  try await application.test(.live) { client in
     let port = try #require(client.port)
     let host = try #require(["127.0.0.1", "::1"].first { accepts($0, port: port) })
     try await body(host.contains(":") ? "http://[\(host)]:\(port)" : "http://\(host):\(port)")

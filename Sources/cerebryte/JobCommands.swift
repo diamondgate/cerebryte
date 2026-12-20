@@ -48,6 +48,7 @@ struct Submit: Command {
       let submitted = try await invocation.sendingAgainOnRosterChange { () async throws(Failure) in
         try await submit(job.signed, invocation)
       }
+      try JobView.require(submitted, is: job.jobID)
       if !global.json || !wait {
         try report(job, submitted, invocation)
       }
@@ -113,7 +114,7 @@ struct Submit: Command {
   {
     guard !global.json else { return try invocation.printAnswer() }
     var lines = [
-      "job_id: \(submitted.job_id)",
+      "job_id: \(job.jobID)",
       "state: \(submitted.state.rawValue)",
       "sealed_to: \(job.recipients.joined(separator: ", "))",
     ]
@@ -148,7 +149,7 @@ struct Status: Command {
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     try await Invocation.run(global, in: environment, logger: logger) {
       (invocation) async throws(Failure) -> Void in
-      try await JobView.show(try await JobView.job(jobID, invocation), invocation)
+      try await JobView.show(try await JobView.job(jobID, invocation), of: jobID, invocation)
     }
   }
 }
@@ -231,6 +232,7 @@ struct Cancel: Command {
         case .default(let status, let problem): throw Invocation.refusal(status, problem)
         }
       }
+      try JobView.require(job, is: jobID)
       guard !global.json else { return try invocation.printAnswer() }
       invocation.print(lines: ["job_id: \(job.job_id)", "state: \(job.state.rawValue) (\(job.state_reason))"])
     }
@@ -245,12 +247,22 @@ enum JobView {
     }
   }
 
+  /// Job `jobID` as the coordinator holds it; an answer about any other job is refused.
   static func job(_ jobID: String, _ invocation: Invocation) async throws(Failure) -> Components.Schemas.Job {
     let answer = try await invocation.call { try await invocation.api.getJob(path: .init(jobId: jobID)) }
+    let job: Components.Schemas.Job
     switch answer {
-    case .ok(let ok): return try invocation.decoded { try ok.body.json }
+    case .ok(let ok): job = try invocation.decoded { try ok.body.json }
     case .default(let status, let problem): throw Invocation.refusal(status, problem)
     }
+    try require(job, is: jobID)
+    return job
+  }
+
+  /// Refuses an answer about another job than `jobID`, the one asked about or signed: a coordinator could answer with
+  /// any job it holds, and a result is judged only for the job it is signed for.
+  static func require(_ job: Components.Schemas.Job, is jobID: String) throws(Failure) {
+    guard job.job_id == jobID else { throw .outcomeUnknown("invalid_response") }
   }
 
   /// Polls the job until it ends, or waits on its operator, then shows it.
@@ -264,7 +276,7 @@ enum JobView {
       }
       job = try await self.job(jobID, invocation)
     }
-    try await show(job, invocation)
+    try await show(job, of: jobID, invocation)
   }
 
   private static func isSettled(_ state: Components.Schemas.JobState) -> Bool {
@@ -273,8 +285,10 @@ enum JobView {
 
   /// Prints the job, and the verdict on its result: in text, or, for `--json`, the API's JSON with the verdict on
   /// standard error.
-  static func show(_ job: Components.Schemas.Job, _ invocation: Invocation) async throws(Failure) {
-    let verdict = await verdict(on: job, invocation)
+  static func show(_ job: Components.Schemas.Job, of jobID: String, _ invocation: Invocation)
+    async throws(Failure)
+  {
+    let verdict = await verdict(on: job, of: jobID, invocation)
     guard !invocation.printsJSON else {
       try invocation.printAnswer()
       if let verdict { invocation.environment.terminal.write("result: \(verdict.text)\n", to: .error) }
@@ -300,18 +314,19 @@ enum JobView {
 
   /// The verdict on the job's result object, if it has one. One that does not verify under the roster held is
   /// checked again once the directory brought a newer roster, as for a worker enrolled since.
-  private static func verdict(on job: Components.Schemas.Job, _ invocation: Invocation) async
+  private static func verdict(on job: Components.Schemas.Job, of jobID: String, _ invocation: Invocation)
+    async
     -> ResultVerdict?
   {
     guard let result = job.result_object.map({ Data($0.data) }) else { return nil }
     let attempts = job.attempts.map { (number: $0.number, node: $0.node_id) }
     let first = ResultCheck.verdict(
-      on: result, of: job.job_id, attempts: attempts, under: invocation.roster.held)
+      on: result, of: jobID, attempts: attempts, under: invocation.roster.held)
     guard case .unverified = first else { return first }
     let before = invocation.roster.held.head.contentHash
     try? await invocation.roster.refresh(through: invocation.carrier)
     guard invocation.roster.held.head.contentHash != before else { return first }
-    return ResultCheck.verdict(on: result, of: job.job_id, attempts: attempts, under: invocation.roster.held)
+    return ResultCheck.verdict(on: result, of: jobID, attempts: attempts, under: invocation.roster.held)
   }
 }
 

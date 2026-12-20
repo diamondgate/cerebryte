@@ -263,8 +263,11 @@ var targets: [Target] = [
         "CerebryteEnrollment",
         "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteStorage",
         "CerebryteTestSupport",
+        .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "HummingbirdTesting", package: "hummingbird"),
         .product(name: "Logging", package: "swift-log"),
+        .product(name: "OpenAPIHummingbird", package: "swift-openapi-hummingbird"),
+        .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
       ],
       swiftSettings: strict
     ),
