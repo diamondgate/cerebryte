@@ -20,9 +20,9 @@ import Testing
   #expect(
     schema == [
       "index replay_entries_by_retain_until", "table identity", "table replay_entries",
-      "table roster_checkpoint",
-      "table rosters", "table schema_migrations", "trigger identity_no_delete", "trigger identity_no_update",
-      "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_update",
+      "table roster_checkpoint", "table rosters", "table schema_migrations", "trigger identity_no_delete",
+      "trigger identity_no_replace", "trigger identity_no_update", "trigger rosters_chain",
+      "trigger rosters_no_delete", "trigger rosters_no_update",
     ])
 }
 
@@ -42,7 +42,7 @@ import Testing
 }
 
 /// Recorded when the migration shipped.
-private let pinnedClientChecksum = "3f8b6d6650b49a57f44353197e81fd62d1372363d5eba162cd6b609a422095a9"
+private let pinnedClientChecksum = "c04528a09fe1e9dec2ca7a4a2acaf6cc6f5fc6196b7bdaa5f131f85d30b0bcc6"
 
 @Test(.timeLimit(.minutes(1))) func theClientDatabaseIsStampedOwnerOnlyAndReopeningAppliesNothing() throws {
   let directory = try TemporaryDirectory()
@@ -118,11 +118,39 @@ private let pinnedClientChecksum = "3f8b6d6650b49a57f44353197e81fd62d1372363d5eb
     {
       try $0.run("INSERT INTO identity (slot, identity_id, public_key, pinned_at) VALUES (2, 'x', x'00', 0)")
     },
+    // A replace deletes the row without firing the delete trigger, so only the insert guard stops it.
+    {
+      try $0.run(
+        "INSERT OR REPLACE INTO identity (slot, identity_id, public_key, pinned_at) VALUES (1, 'x', x'00', 0)"
+      )
+    },
+    {
+      try $0.run(
+        "REPLACE INTO identity (slot, identity_id, public_key, pinned_at) VALUES (1, 'laptop-3', ?1, 0)",
+        .blob(key.publicKey.rawRepresentation))
+    },
   ]
   for change in refused {
     #expect(throws: (any Error).self) { try database.withConnection(change) }
   }
   #expect(try ClientIdentity.pinned(in: database)?.id == "laptop-2")
+}
+
+/// The stored chain is append-only to a replace too: the chain trigger refuses any roster at or below the newest.
+@Test(.timeLimit(.minutes(1))) func theStoredChainCannotBeReplaced() throws {
+  let scene = try ClientFleet()
+  for version: Int64 in [1, 2] {
+    #expect(throws: (any Error).self) {
+      try scene.database.withConnection {
+        try $0.run(
+          "INSERT OR REPLACE INTO rosters SELECT * FROM rosters WHERE version = ?1", .integer(version))
+      }
+    }
+  }
+  let stored = try scene.database.withConnection { connection throws in
+    try connection.rows("SELECT version, object FROM rosters ORDER BY version") { try $0.blob(1) }
+  }
+  #expect(stored == [scene.fleet.roster.encoded, scene.roster.encoded])
 }
 
 /// The identity loads only once pinned, and only with the key pinned beside the id.

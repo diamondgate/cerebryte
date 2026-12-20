@@ -27,6 +27,10 @@ public enum ClientDatabase {
 
         CREATE TRIGGER identity_no_delete BEFORE DELETE ON identity
         BEGIN SELECT RAISE(ABORT, 'the identity is pinned'); END;
+
+        CREATE TRIGGER identity_no_replace BEFORE INSERT ON identity
+        WHEN EXISTS (SELECT 1 FROM identity)
+        BEGIN SELECT RAISE(ABORT, 'the identity is pinned'); END;
         """)
   ]
 }
