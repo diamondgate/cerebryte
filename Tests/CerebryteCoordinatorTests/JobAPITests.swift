@@ -426,11 +426,15 @@ enum CoordinatorTestError: Error {
 
 @Test(.timeLimit(.minutes(1))) func aLongPollOutlastsTheIdleTimeout() async throws {
   let coordinator = try Coordinator(sleeper: ContinuousClock())
+  // Signed before the connection opens: the idle timeout runs from the heartbeat's answer, and signing between the
+  // two can outlast it on a loaded runner, closing the connection before the claim is sent.
+  let heartbeat = try coordinator.fleet.heartbeat()
+  let claim = try coordinator.fleet.claim(waitSeconds: 2)
   let app = try coordinator.application(.init(port: 0, idleTimeoutSeconds: 1))
   try await app.test(.live) { client in
-    _ = try await client.post("/nodes/heartbeat", try coordinator.fleet.heartbeat())
+    _ = try await client.post("/nodes/heartbeat", heartbeat)
     let started = ContinuousClock.now
-    let claimed = try await client.post("/attempts/claim", try coordinator.fleet.claim(waitSeconds: 2))
+    let claimed = try await client.post("/attempts/claim", claim)
     #expect(claimed.status == .noContent)
     #expect(ContinuousClock.now - started >= .seconds(2))
     // An idle connection is still closed.
