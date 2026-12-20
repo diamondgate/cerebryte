@@ -494,6 +494,23 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
   #expect(issued["kind"] == "operator-device")
 }
 
+/// A role holding a permission only a node may hold is refused at token time for any other kind, as the roster would
+/// refuse it at approval.
+@Test(.timeLimit(.minutes(1))) func aTokenIsRefusedForABindingTheRosterWouldRefuse() throws {
+  for invalid in [
+    ["--kind", "operator-device", "--role", "worker"],
+    ["--kind", "operator-device", "--role", "coordinator"],
+  ] {
+    #expect(throws: (any Error).self) {
+      try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "laptop-5"] + invalid)
+    }
+  }
+  _ = try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "coordinator-1", "--role", "coordinator"])
+  _ = try EnrollmentCommand.Token.parse([
+    "--dir", "/fleet", "--id", "laptop-5", "--kind", "operator-device", "--tier", "routine",
+  ])
+}
+
 /// `--tier` holds every binding to the tiers named, so an operator device with a software key, confirmed remotely,
 /// is approvable under the ceiling when they are tiers whose ceremony is `auto`, such as the development fleet's
 /// `routine`; without it the same request is refused as `ceiling_exceeded`.
