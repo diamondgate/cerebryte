@@ -470,6 +470,8 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
     ["--kind", "operator-device", "--memory-cap-bytes", "1024"],
     ["--kind", "operator-device", "--cpu-cap-millis", "1000"],
     ["--kind", "agent"], ["--kind", "console"], ["--kind", "client-device"],
+    // A tier narrows nothing on a role none of whose permissions takes one.
+    ["--tier", "routine"], ["--role", "coordinator", "--tier", "routine"],
   ] {
     #expect(throws: (any Error).self) {
       try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "laptop-5"] + invalid)
@@ -490,4 +492,41 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
   #expect(issued["event"] == "token_issued")
   #expect(issued["id"] == "laptop-5")
   #expect(issued["kind"] == "operator-device")
+}
+
+/// `--tier` holds every binding to the tiers named, so an operator device with a software key, confirmed remotely,
+/// is approvable under the ceiling when they are tiers whose ceremony is `auto`, such as the development fleet's
+/// `routine`; without it the same request is refused as `ceiling_exceeded`.
+@Test(.timeLimit(.minutes(1))) func aSoftwareKeyOperatorDeviceHeldToAnAutoTierIsApproved() throws {
+  for tiers in [["routine"], []] {
+    let fleet = try Authority()
+    let grant = try EnrollmentCommand.Token.parse(
+      ["--dir", fleet.fleetDirectory, "--id", "laptop-5", "--kind", "operator-device"]
+        + tiers.flatMap { ["--tier", $0] }
+    ).grant()
+    let scope = tiers.isEmpty ? nil : GrantScope(tiers: tiers)
+    #expect(grant.bindings == [RoleBinding(role: "operator-submit", scope: scope, expires: nil)])
+    let issued = try DevelopmentFleet.issueToken(
+      fleetDirectory: fleet.fleetDirectory, grant: grant, addressHint: "127.0.0.1:23732", clock: fleet.clock)
+    let authority = try AuthorityPrekey.check(
+      issued.prekey.object,
+      authorityKey: try DevelopmentFleet.loadKey(fleetDirectory: fleet.fleetDirectory).publicKey
+        .rawRepresentation,
+      bundle: issued.bundle, clock: fleet.clock)
+    let pending = try PendingEnrollment(
+      bundle: issued.bundle, authority: authority, kind: .operatorDevice, id: "laptop-5",
+      identityKey: EnrollmentKey(
+        signer: try SoftwareCompositeSigningKey(),
+        protection: KeyProtection(mldsa: .software, ecdsa: .software)),
+      replyKey: try PrekeyPrivateKey(), confirmation: .remote)
+    let received = try fleet.receive([pending.envelope.encoded])
+    #expect(received.pending.first?.ceilingApplies == true)
+    if tiers.isEmpty {
+      #expect(throws: DevelopmentFleetError.authorityRefused("ceiling_exceeded")) {
+        try fleet.approve(pending)
+      }
+    } else {
+      #expect(try fleet.approve(pending).rosterVersion == 2)
+    }
+  }
 }

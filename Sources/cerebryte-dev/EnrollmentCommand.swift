@@ -63,6 +63,13 @@ struct EnrollmentCommand: ParsableCommand {
     @Option(help: "A role the device is bound to; repeat for more. Default: worker, or operator-submit.")
     var role: [String] = []
 
+    @Option(
+      help: """
+        A tier every binding is held to; repeat for more. A device held to tiers whose ceremony is auto, such as \
+        routine, is within the enrollment ceiling.
+        """)
+    var tier: [String] = []
+
     @Option(help: "The most memory the coordinator assumes a node has, in bytes. Default: 64 GiB.")
     var memoryCapBytes: Int64?
 
@@ -82,17 +89,31 @@ struct EnrollmentCommand: ParsableCommand {
       guard kind == .node || (memoryCapBytes == nil && cpuCapMillis == nil) else {
         throw ValidationError("only a node has capacity caps.")
       }
+      // Only the built-in roles are known before the roster is read; the roster refuses any other at approval.
+      for name in roles {
+        guard let builtin = DevelopmentFleet.builtinRoles.first(where: { $0.name == name }) else { continue }
+        let permissions = builtin.grants.compactMap { grant in
+          Permission.catalogue.first { $0.name == grant.permission }
+        }
+        guard tier.isEmpty || permissions.contains(where: { $0.scopes.contains(.tiers) }) else {
+          throw ValidationError(
+            "no permission of the \(name) role is held to tiers, so --tier narrows nothing.")
+        }
+      }
     }
 
     /// The kinds a token is issued for here: those that enroll.
     static let kinds: [IdentityKind] = [.node, .operatorDevice]
 
+    /// The roles the token binds: those given, or the kind's default.
+    var roles: [String] { role.isEmpty ? [kind == .node ? "worker" : "operator-submit"] : role }
+
     /// What the token grants.
     func grant() -> EnrollmentGrant {
-      let roles = role.isEmpty ? [kind == .node ? "worker" : "operator-submit"] : role
+      let scope = tier.isEmpty ? nil : GrantScope(tiers: tier)
       return EnrollmentGrant(
         kind: kind, id: id, owner: owner, deviceClass: deviceClass, labels: label,
-        bindings: roles.map { RoleBinding(role: $0, scope: nil, expires: nil) },
+        bindings: roles.map { RoleBinding(role: $0, scope: scope, expires: nil) },
         capacityCaps: kind == .node
           ? CapacityCaps(memoryBytes: memoryCapBytes ?? 64 << 30, cpuMillis: cpuCapMillis ?? 16_000) : nil,
         supersedes: supersedes)
