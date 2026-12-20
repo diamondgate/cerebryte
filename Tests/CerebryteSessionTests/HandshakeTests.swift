@@ -289,11 +289,14 @@ private final class KeysMade {
 }
 
 /// A route grant with a condition is not one a responder can satisfy by routing, so it does not count.
-@Test(.timeLimit(.minutes(1))) func anAcceptFromARouterWhoseGrantHasAConditionIsRefused() throws {
+@Test(.timeLimit(.minutes(1)), arguments: [GrantCondition.device, .vault, .console])
+func anAcceptFromARouterWhoseGrantHasAConditionIsRefused(condition: GrantCondition) throws {
   let fleet = try SessionFleet()
   let roster = try fleet.fleet.successor(of: fleet.roster) { document in
     for index in document.roles.indices where document.roles[index].name == "router" {
-      document.roles[index].grants = [Grant(permission: "node.route", scope: GrantScope(), condition: .vault)]
+      document.roles[index].grants = [
+        Grant(permission: "node.route", scope: GrantScope(), condition: condition)
+      ]
     }
   }
   let initiator = try SessionInitiator(
