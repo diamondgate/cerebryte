@@ -74,6 +74,16 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 |---|---|---|---|
 | `enrollment_alert_window_seconds` | 900 | 60 to 86 400 | Raise `enrollment_without_token`, and log `enrollment_request_refused` for each reason, at most once within this long ([Enrollment](#enrollment)). |
 | `node_without_prekey_after_seconds` | 30 | 30 to 3 600 | Raise `node_without_prekey` once an alive node holding `node.jobs.run` has held no valid prekey for this long. The default is two heartbeat intervals. |
+| `session_pending_seconds` | 30 | 5 to 120 | End a pending session whose finish has not arrived within this long ([Sessions](#sessions)). |
+| `session_idle_seconds` | 3 600 | 60 to 3 600 | End a session with no frame either way for this long. The default is the decided ceiling, so it can only be lowered. |
+| `session_max_age_seconds` | 43 200 | 300 to 43 200 | End a session this long after it opened, however busy. The default is the decided ceiling, so it can only be lowered. |
+| `sessions_per_identity` | 4 | 1 to 16 | Sessions, pending ones included, one identity holds at most. A hello beyond it ends that identity's longest-idle session to make room. |
+| `sessions_total` | 256 | 16 to 4 096 | Sessions held at most, pending ones included. A hello beyond it is refused `session_capacity`. |
+| `sessions_pending` | 64 | 8 to 512 | Pending sessions held at most. A hello beyond it is refused `session_capacity`. |
+| `session_refusal_alert_threshold` | 20 | 5 to 1 000 | Raise `session_handshake_refusals` once more handshakes than this are refused within the window. |
+| `session_refusal_alert_window_seconds` | 60 | 10 to 3 600 | The window of the refusal alert, and the least time between two of it or of `session_suite_below_floor`. |
+
+`serve` listens on a loopback address only, `127.0.0.1` by default: `--host` takes an IPv4 address in 127.0.0.0/8 written out in full, or `::1`, and refuses anything else, a name such as `localhost` included, before anything starts. Every byte of the API, sessions included, is nevertheless the one a relay would carry.
 
 ### Snapshots
 
@@ -219,7 +229,8 @@ Core alerts decided so far:
 - a roster older than a staleness bound: the coordinator has not heard from the vault within it,
 - a published roster or checkpoint refused, and a fork (two rosters at one version),
 - a coordinator refusing to start because its stored roster chain failed re-verification,
-- a node that nothing can be sealed to, a job that no recipient can run, and a payload that fails to open ([Sealing](#sealing)).
+- a node that nothing can be sealed to, a job that no recipient can run, and a payload that fails to open ([Sealing](#sealing)),
+- a frame refused in an open session, a run of refused handshakes, the session limit reached, and a hello below the suite floor ([Sessions](#sessions)).
 
 The coordinator's decision log is the history of each job: every state change, and every attempt the coordinator fenced, with its time, node, attempt and a stable reason ([job queue](spec/job-queue.md#transitions)). The reasons are the planned labels for queue metrics.
 
@@ -336,6 +347,28 @@ The worker logs:
 | `payload_unseal_failed` | `job_id`, `attempt` | a payload sealed to this node's prekey that did not open under its job spec's binding; every time. An honest submitter never causes it: suspect a lifted or altered box |
 
 Until the alert webhook exists, the coordinator logs its sealing alerts as warnings under their tokens, as its other queue alerts, with no `alert` key; the queue counts prekey publications by result, directory requests by result (`answered` or the refusal's reason), failed sealing checks by check and jobs without a recipient in memory. Reserved metric names: `prekey_age_seconds{node}`, `prekey_publications_total{result,reason}`, `prekeys_held`, `sealed_payload_rejects_total{verifier,reason}`, `seal_recipients`, `queue_jobs_without_recipient`, `directory_requests_total{result}` and `sealing_checks_failed_total{check}`.
+
+### Sessions
+
+The coordinator holds its sessions in memory only, so a restart ends them all; the hellos it took stay recorded against replay in `coordinator.sqlite`, so none opens a second session ([session.md](spec/session.md#over-the-api)). A session ends when it is idle or old past its limit, when a pending one waits past its own ([Coordinator settings](#coordinator-settings)), and when its peer's roster entry or the roster's epoch changes: checked on each of its frames, after each roster adopted, and with each sweep of the queue. It logs, never a key, a frame's plaintext or a fingerprint word:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `session_opened` | info | `session_id`, `peer`, `kind`, `roster_version`, `handshake_ms` (from the hello to the finish) |
+| `session_refused` | notice | `reason`: a hello's or finish's own reason, `capacity`, `roster_unavailable`, or why the coordinator cannot answer sessions (`not_enrolled`, `key_unusable`, `store_unavailable`, or the standing of its identity, as in `coordinator_identity_not_current`); `peer` once the hello verified |
+| `session_closed` | info | `session_id`, `peer`, `reason` (`peer_closed`, `idle`, `max_age`, `pending_expired`, `roster_entry_changed`, `epoch_changed`, `frame_rejected`, `frame_limit`, `sealing_failed`, `evicted`, `shutdown`), `frames_in`, `frames_out`, `age_seconds` |
+| `session_read` | info | `session_id`, `peer`, `operation`, `status`, and `reason` when refused; each read answered inside a session |
+
+And raises, as warnings:
+
+| Alert | Metadata | When |
+|---|---|---|
+| `session_frame_rejected` | `session_id`, `peer`, `reason` | a frame of an open session failed to open, out of order or altered; the session has ended. A frame of no session held only counts |
+| `session_handshake_refusals` | `threshold`, `window_seconds` | more handshakes than the threshold were refused within the window; at most once per window |
+| `session_capacity_reached` | `limit` (`sessions_total` or `sessions_pending`), `value` | a hello was refused at a limit; not again until a hello is held |
+| `session_suite_below_floor` | `suppressed` | a hello was signed with a suite below the roster's floor; at most once per window, as this is checked before the signature, so anyone can cause it. `suppressed` counts those not raised since the last |
+
+Counted in memory until the metrics endpoint exports them, under reserved names: `handshakes_total{result}` (`opened`, or `refused` for a hello or finish refused), `handshake_seconds`, `sessions_active` (open sessions, not pending ones), `envelope_rejects_total{reason}` (hellos, finishes and frames that failed their checks), `replay_rejects_total`, and each read's grant decision under `authz_decisions_total{verifier,permission,result,reason}`, with `verifier` `coordinator`. `suite_in_use` and `clock_offset_seconds` are reserved too; with one suite and the clock offset measured by the client, the coordinator counts neither yet.
 
 ### Enrollment
 

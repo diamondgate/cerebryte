@@ -1,6 +1,6 @@
 # Sessions
 
-Status: the library is implemented in `CerebryteSession` (the handshake, the two contexts, frames and their messages, and both sides' state), with test vectors in [`spec/vectors/session.json`](../../spec/vectors/session.json). Nothing uses it yet: no coordinator answers a handshake and no client opens one.
+Status: the library is implemented in `CerebryteSession` (the handshake, the two contexts, frames and their messages, and both sides' state), with test vectors in [`spec/vectors/session.json`](../../spec/vectors/session.json). The coordinator answers handshakes and serves sessions over its API ([Over the API](#over-the-api)); no client opens one yet.
 
 A session carries API requests and their responses between an initiator (a client, such as an operator's device) and a responder (the coordinator), encrypted end to end. A relay between them sees a session id, a counter and bucketed sizes. The session is opened by a signed three-message handshake and carried in two HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) contexts, one in each direction.
 
@@ -205,7 +205,7 @@ Session state lives in memory only. A responder that restarts has ended all its 
 
 ### Roster changes
 
-The parties also end a session when the roster moves under it. The library carries no roster past the handshake, so the responder and the client do this; neither is built yet.
+The parties also end a session when the roster moves under it. The library carries no roster past the handshake, so the responder and the client do this. The coordinator does; the client is not built yet.
 
 - On each frame, the responder compares the initiator's roster entry and the epoch with those it checked the hello under, and closes the session on any change: `roster_entry_changed` or `epoch_changed`. Each read inside the session still evaluates the initiator's grants against the current roster.
 - Each time the responder adopts a roster, it sweeps its open sessions in the same way, so a count of open sessions never includes one whose peer was suspended or revoked.
@@ -220,11 +220,34 @@ What travels in a session:
 
 - **Reads** must travel inside a session.
 - **Signed operations** may travel inside a session or outside it, while the coordinator listens on loopback only. Each is signed by itself either way.
-- **The handshake, enrollment and the health check** never travel in a session: they come before one, or need none.
+- **The handshake, enrollment, the health check and the claim long-poll** never travel in a session: the first three come before one, or need none. A claim waits for work for up to its `wait_seconds`, and a session carries one request at a time, so a claim in a session would hold the session for that long; the coordinator also withdraws the offer of a claim whose connection closes before its answer is sent, which a request inside a session would escape.
 - **The command-line client** sends everything through its session.
 - **Workers** reach the coordinator as they do today, outside sessions.
 
 Once the coordinator listens beyond loopback, everything except the handshake, enrollment and the health check must travel inside a session.
+
+### Over the API
+
+The coordinator answers sessions as the identity its enrollment pinned ([enrollment.md](enrollment.md#the-coordinator)), once the key in its state directory is that identity's and while its roster lists the identity as current. Until then every session operation answers `session_unavailable` (HTTP 503, with `Retry-After`). Three operations carry a session, none of them inside one:
+
+| Operation | Request | Answer |
+|---|---|---|
+| `GET /sessions/responder` | none | `{"responder": "<roster id>", "suite": 1}`: the identity to name in a hello and the suite it signs with. A hint only: the initiator checks the accept under its own roster |
+| `POST /sessions` | the hello, as `application/vnd.cerebryte.signed-object` | 200 with the accept, as `application/vnd.cerebryte.signed-object` |
+| `POST /sessions/frames` | one frame, as `application/vnd.cerebryte.session-frame` | 204 with no body for a `finish` or a `close`; 200 with the response frame for a request. A session the coordinator ends as a frame arrives (idle, too old, or its roster changed) is answered 200 with a `close` frame |
+
+The session a frame belongs to is read from its header. Refusals carry a `Problem` whose `reason` says what failed:
+
+| Reason | Status | When |
+|---|---|---|
+| a hello's or finish's reason ([Handshake](#handshake)) | 400, 403, 409 as for a signed request; 401 for `pending_ended` | the hello or finish was refused. A refused finish ends its pending session |
+| `session_capacity` | 503, with `Retry-After` | the coordinator holds as many sessions, or pending sessions, as its settings allow |
+| `session_unknown` | 401 | the frame names no session the coordinator holds: never opened, ended, or held before a restart. Open a new session |
+| a frame's reason ([Opening a frame](#opening-a-frame)) | 400 | the frame was refused, and its session has ended. Open a new session |
+
+Inside a session, a request carries its method, its path with any query, its content type and its body; a response carries its status, content type and body. No other header travels either way, `Retry-After` included. The coordinator answers each request with the handler that answers it outside a session, with the session's peer as the reader, so every check the operation makes runs unchanged: a read is evaluated against the peer's grants under the current roster, and a signed request is checked on its own signature, whoever's session carries it. A session adds no authority. A request for an operation that never travels in a session is answered `session_not_allowed` (400), a path the API does not have `not_found` (404), and a response too large for a frame `response_too_large` (500); the session goes on after each. A second request sent before the first is answered ends the session (`unexpected_frame_type`).
+
+Reads outside a session are answered `session_required` (401). The coordinator's limits on sessions and its log lines are in [operations.md](../operations.md#sessions).
 
 ### The initiator's roster
 

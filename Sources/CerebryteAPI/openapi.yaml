@@ -32,7 +32,8 @@ info:
     `optional` for signed requests, which authenticate themselves either way
     while the coordinator listens on loopback only; `never` for the session
     operations, enrollment, the health check and the claim long-poll, which
-    a session refuses with 400 `session_not_allowed`. Only a request's method,
+    a session refuses with 400 `session_not_allowed`. A response too large
+    for a frame is answered 500 `response_too_large`. Only a request's method,
     path with query, content type and body travel, and a response's status,
     content type and body: no other header.
 
@@ -55,7 +56,8 @@ info:
     `reason` is the evaluator's denial reason; 404 unknown jobs, including jobs
     of another submitter; 409 replays, conflicts and stale attempts; 413
     bodies over the size limit (1 MiB for a job spec or a roster, 4 MiB for an
-    enrollment response, 64 KiB otherwise); 415 other media types; 429
+    enrollment response, a session frame's largest size for a frame, 64 KiB
+    otherwise); 415 other media types; 429
     per-identity limits; 503 with
     `Retry-After` when the coordinator has no roster, a stale roster or an
     unavailable store, has no identity to answer sessions as
