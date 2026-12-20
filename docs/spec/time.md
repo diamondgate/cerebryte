@@ -70,9 +70,10 @@ A mark far in the future, left by a clock that was ahead and was then corrected,
 | Check | Refusal |
 |---|---|
 | It names this node | `other_node` |
-| It replaces the mark this node holds, so it works once | `mark_mismatch` |
+| It replaces the mark this node holds | `mark_mismatch` |
 | Its `issued_at` and this node's raw clock agree within the agreement limit: the authority's clock and the node's agree | `clock_disagrees` |
 | The node is `behind` | `not_behind` |
+| It was never applied here: no reset with its content hash is in `clock_events`, checked in the transaction that records it. A node whose clock ran ahead to the same mark again, and was turned back to agree with the same `issued_at`, would otherwise take it twice | `already_applied` |
 
 Its signers are checked against the roster before it reaches these checks. A reset that cannot be recorded is `store_unavailable`.
 

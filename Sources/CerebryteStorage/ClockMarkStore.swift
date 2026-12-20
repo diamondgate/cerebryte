@@ -113,9 +113,14 @@ public struct ClockMarkStore: Sendable {
 
   /// Records `events`, then the reset, and lowers the mark to the reset's new high water with a quarantine pending,
   /// in one transaction. The mark is raised to `reset.replacedHighWater` first, since the latest write may lag it.
+  /// Throws ``ResetAlreadyApplied``, changing nothing, when a reset with the same hash is already recorded.
   func applyReset(_ reset: AppliedReset, after events: [ClockEvent], at reading: MarkReading) throws {
     try database.withConnection { connection in
       try connection.transaction {
+        let applied = try connection.row(
+          "SELECT 1 FROM clock_events WHERE reset_hash = ?1", [.blob(reset.hash)]
+        ) { _ in true }
+        guard applied == nil else { throw ResetAlreadyApplied() }
         try Self.raise(to: reset.replacedHighWater, at: reading, in: connection)
         try Self.insert(events, in: connection)
         try Self.insert(reset.event, object: reset.object, hash: reset.hash, in: connection)
@@ -212,6 +217,9 @@ public struct ClockMarkStore: Sendable {
     value.map(wrap) ?? .null
   }
 }
+
+/// A reset whose hash is already in the event log.
+struct ResetAlreadyApplied: Error {}
 
 /// The mark as stored.
 struct StoredMark: Equatable {

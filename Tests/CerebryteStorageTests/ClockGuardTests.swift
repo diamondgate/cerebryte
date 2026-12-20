@@ -676,6 +676,27 @@ func anAppliedResetLowersTheMarkAndQuarantinesTheNodeUntilItsQuarantineIsComplet
   #expect(throws: ClockResetRefusal.markMismatch) { try corrected.apply(reset) }
 }
 
+/// A reset is refused once applied, even when the node is back where it was: behind the same mark, with a clock
+/// that agrees with it again. Nothing is recorded or changed.
+@Test(.timeLimit(.minutes(1))) func aResetIsNeverAppliedTwice() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  let reset = try corrected.reset()
+  try corrected.apply(reset)
+  try corrected.node.clockGuard.completeQuarantine()
+  // The clock runs ahead again, settles, and the mark is back to the one the reset replaced.
+  corrected.node.step(3480)
+  corrected.node.pass(120)
+  #expect(corrected.node.now == corrected.mark)
+  corrected.node.step(-3600)
+  #expect(corrected.node.state == .behind)
+  #expect(throws: ClockResetRefusal.alreadyApplied) { try corrected.apply(reset) }
+  #expect(corrected.node.state == .behind)
+  _ = try corrected.node.clockGuard.flush()
+  #expect(try corrected.node.events().filter { $0.hasPrefix("reset_applied") }.count == 1)
+  #expect(try corrected.node.storedMark() == StoredMarkRow(highWater: corrected.mark, quarantined: false))
+}
+
 // MARK: - Settings
 
 @Test(.timeLimit(.minutes(1))) func clockSettingsOutsideTheirRangesAreRefusedBeforeTheGuardStarts() throws {

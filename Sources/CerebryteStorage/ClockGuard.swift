@@ -72,6 +72,8 @@ public enum ClockResetRefusal: String, Error, Equatable, Sendable, CaseIterable 
   case clockDisagrees = "clock_disagrees"
   /// The node is not `behind`.
   case notBehind = "not_behind"
+  /// This reset, the same bytes, was applied before.
+  case alreadyApplied = "already_applied"
   /// It could not be recorded; nothing changed.
   case storeUnavailable = "store_unavailable"
 }
@@ -208,7 +210,7 @@ public final class ClockGuard: Sendable {
         try store.applyReset(applied, after: events, at: reading)
       } catch {
         held.withLock { $0.reckoning.pending.insert(contentsOf: events, at: 0) }
-        throw .storeUnavailable
+        throw error is ResetAlreadyApplied ? .alreadyApplied : .storeUnavailable
       }
       let now = monotonic()
       held.withLock { held in
