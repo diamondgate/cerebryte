@@ -129,15 +129,19 @@ struct Policy: Command {
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     try await Invocation.run(global, in: environment, logger: logger) {
       (invocation) async throws(Failure) -> Void in
-      let answer = try await invocation.call { try await invocation.api.getSchedulingTuning() }
-      let policy: Components.Schemas.SchedulingPolicy
-      switch answer {
-      case .ok(let ok): policy = try invocation.decoded { try ok.body.json }
-      case .default(let status, let problem): throw Invocation.refusal(status, problem)
-      }
-      guard !global.json else { return try invocation.printAnswer() }
-      invocation.print(lines: Self.lines(policy))
+      try await invocation.reading { () async throws(Failure) in try await Self.show(invocation) }
     }
+  }
+
+  private static func show(_ invocation: Invocation) async throws(Failure) {
+    let answer = try await invocation.call { try await invocation.api.getSchedulingTuning() }
+    let policy: Components.Schemas.SchedulingPolicy
+    switch answer {
+    case .ok(let ok): policy = try invocation.decoded { try ok.body.json }
+    case .default(let status, let problem): throw Invocation.refusal(status, problem)
+    }
+    guard !invocation.printsJSON else { return try invocation.printAnswer() }
+    invocation.print(lines: lines(policy))
   }
 
   private static func lines(_ policy: Components.Schemas.SchedulingPolicy) -> [String] {

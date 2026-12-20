@@ -31,6 +31,9 @@ enum Failure: Error {
   case refused(reason: String, status: Int?)
   case unreachable
   case outcomeUnknown(String)
+  /// A read that left the client got no answer it could accept: like ``outcomeUnknown(_:)``, but a read changes
+  /// nothing.
+  case readUnanswered(String)
   case local(String)
   /// `submit --wait` gave up on job `jobID`, which had not ended by `deadline`, when it could no longer be running.
   case waitEnded(jobID: String, deadline: Int64)
@@ -42,7 +45,7 @@ enum Failure: Error {
     case .usage: .usage
     case .refused: .refused
     case .unreachable: .unreachable
-    case .outcomeUnknown, .waitEnded: .outcomeUnknown
+    case .outcomeUnknown, .readUnanswered, .waitEnded: .outcomeUnknown
     case .local: .local
     case .noted(let failure, _): failure.status
     }
@@ -65,6 +68,11 @@ enum Failure: Error {
     case .outcomeUnknown(let reason):
       "outcome_unknown (\(reason)): no answer came back, so the request may have run; check with "
         + "`cerebryte jobs`"
+    case .readUnanswered("invalid_response"):
+      "outcome_unknown (invalid_response): the answer was not one the client accepts; a read changes nothing, so "
+        + "ask again"
+    case .readUnanswered(let reason):
+      "outcome_unknown (\(reason)): the answer was lost; a read changes nothing, so ask again"
     case .local(let message): message
     case .waitEnded(let jobID, let deadline):
       "wait_ended: job \(jobID) was submitted, but had not ended by \(Text.time(deadline)), when it could no "
@@ -233,6 +241,16 @@ struct Invocation {
     }
   }
 
+  /// `body`, a read of the API: one that got no answer it could accept changed nothing.
+  func reading<Output>(_ body: () async throws(Failure) -> Output) async throws(Failure) -> Output {
+    do {
+      return try await body()
+    } catch {
+      guard case .outcomeUnknown(let reason) = error else { throw error }
+      throw .readUnanswered(reason)
+    }
+  }
+
   /// The body of an answer the API defines, decoded; one that does not decode came back after the request left.
   func decoded<Body>(_ body: () throws -> Body) throws(Failure) -> Body {
     do {
@@ -269,14 +287,16 @@ struct Invocation {
   /// from the trust file.
   func readDirectory() async throws(Failure) -> Components.Schemas.Directory {
     let requests = JobRequests(identity: identity, clock: environment.wallClock)
-    let directory = try await sendingAgainOnRosterChange { () async throws(Failure) in
-      let request = try signed { () throws(JobRequestError) in
-        try requests.directoryRequest(under: roster.held)
-      }
-      let answer = try await call { try await api.readDirectory(body: .signed(request)) }
-      switch answer {
-      case .ok(let ok): return try decoded { try ok.body.json }
-      case .default(let status, let problem): throw Self.refusal(status, problem)
+    let directory = try await reading { () async throws(Failure) in
+      try await sendingAgainOnRosterChange { () async throws(Failure) in
+        let request = try signed { () throws(JobRequestError) in
+          try requests.directoryRequest(under: roster.held)
+        }
+        let answer = try await call { try await api.readDirectory(body: .signed(request)) }
+        switch answer {
+        case .ok(let ok): return try decoded { try ok.body.json }
+        case .default(let status, let problem): throw Self.refusal(status, problem)
+        }
       }
     }
     let delivered = try decoded {

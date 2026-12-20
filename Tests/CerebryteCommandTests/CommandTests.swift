@@ -463,6 +463,26 @@ func aLostAnswerIsAnUnknownOutcome() async throws {
   }
 }
 
+/// A read whose answer was lost changed nothing: the command says so, and that asking again is safe.
+@Test(.timeLimit(.minutes(1)))
+func aLostReadChangedNothing() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    // The finish, then the read.
+    for arguments in [["status", id], ["jobs"], ["policy"]] {
+      let ran = await scene.run(
+        arguments, at: coordinator, carrier: { address, _ in LosingCarrier(address, losingExchange: 2) })
+      #expect(ran.status == 5, "\(arguments)")
+      #expect(ran.output.isEmpty, "\(arguments)")
+      #expect(
+        ran.error
+          == "cerebryte: outcome_unknown (coordinator_unreachable): the answer was lost; a read changes nothing, "
+          + "so ask again\n", "\(arguments)")
+    }
+  }
+}
+
 /// The client computed the job id itself, so a failure once the job was submitted names it, and says so.
 @Test(.timeLimit(.minutes(1)))
 func aFailedWaitNamesTheJobSubmitted() async throws {

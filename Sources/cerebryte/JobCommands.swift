@@ -183,7 +183,9 @@ struct Status: Command {
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     try await Invocation.run(global, in: environment, logger: logger) {
       (invocation) async throws(Failure) -> Void in
-      try await JobView.show(try await JobView.job(jobID, invocation), of: jobID, invocation)
+      try await invocation.reading { () async throws(Failure) in
+        try await JobView.show(try await JobView.job(jobID, invocation), of: jobID, invocation)
+      }
     }
   }
 }
@@ -214,24 +216,27 @@ struct Jobs: Command {
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     try await Invocation.run(global, in: environment, logger: logger) {
       (invocation) async throws(Failure) -> Void in
-      let answer = try await invocation.call {
-        try await invocation.api.listJobs(
-          query: .init(state: state, band: band, limit: limit, cursor: cursor))
-      }
-      let page: Components.Schemas.JobPage
-      switch answer {
-      case .ok(let ok): page = try invocation.decoded { try ok.body.json }
-      case .default(let status, let problem): throw Invocation.refusal(status, problem)
-      }
-      guard !global.json else { return try invocation.printAnswer() }
-      var lines = page.jobs.map { job in
-        "\(job.job_id)  \(job.state.rawValue)  \(job.band.rawValue)  \(job.job_class)  "
-          + Text.time(job.submitted_at)
-      }
-      if page.jobs.isEmpty { lines.append("no jobs") }
-      if let next = page.next_cursor { lines.append("next_cursor: \(next)") }
-      invocation.print(lines: lines)
+      try await invocation.reading { () async throws(Failure) in try await list(invocation) }
     }
+  }
+
+  private func list(_ invocation: Invocation) async throws(Failure) {
+    let answer = try await invocation.call {
+      try await invocation.api.listJobs(query: .init(state: state, band: band, limit: limit, cursor: cursor))
+    }
+    let page: Components.Schemas.JobPage
+    switch answer {
+    case .ok(let ok): page = try invocation.decoded { try ok.body.json }
+    case .default(let status, let problem): throw Invocation.refusal(status, problem)
+    }
+    guard !global.json else { return try invocation.printAnswer() }
+    var lines = page.jobs.map { job in
+      "\(job.job_id)  \(job.state.rawValue)  \(job.band.rawValue)  \(job.job_class)  "
+        + Text.time(job.submitted_at)
+    }
+    if page.jobs.isEmpty { lines.append("no jobs") }
+    if let next = page.next_cursor { lines.append("next_cursor: \(next)") }
+    invocation.print(lines: lines)
   }
 }
 
@@ -283,14 +288,16 @@ enum JobView {
 
   /// Job `jobID` as the coordinator holds it; an answer about any other job is refused.
   static func job(_ jobID: String, _ invocation: Invocation) async throws(Failure) -> Components.Schemas.Job {
-    let answer = try await invocation.call { try await invocation.api.getJob(path: .init(jobId: jobID)) }
-    let job: Components.Schemas.Job
-    switch answer {
-    case .ok(let ok): job = try invocation.decoded { try ok.body.json }
-    case .default(let status, let problem): throw Invocation.refusal(status, problem)
+    try await invocation.reading { () async throws(Failure) in
+      let answer = try await invocation.call { try await invocation.api.getJob(path: .init(jobId: jobID)) }
+      switch answer {
+      case .ok(let ok):
+        let job = try invocation.decoded { try ok.body.json }
+        try require(job, is: jobID)
+        return job
+      case .default(let status, let problem): throw Invocation.refusal(status, problem)
+      }
     }
-    try require(job, is: jobID)
-    return job
   }
 
   /// Refuses an answer about another job than `jobID`, the one asked about or signed: a coordinator could answer with
@@ -335,7 +342,7 @@ enum JobView {
   private static func isTransient(_ failure: Failure) -> Bool {
     switch failure {
     case .unreachable: true
-    case .outcomeUnknown(let reason): reason != "invalid_response"
+    case .readUnanswered(let reason): reason != "invalid_response"
     default: false
     }
   }
