@@ -1,9 +1,12 @@
 import CerebryteAPI
+import CerebryteProtocol
+import CerebryteSession
 import CerebryteTestSupport
 import Foundation
 import HTTPTypes
 import Hummingbird
 import HummingbirdTesting
+import Logging
 import OpenAPIRuntime
 import Testing
 import Yams
@@ -139,4 +142,30 @@ private func call(
   #expect(throws: UnlistedOperation.self) {
     try transport.register({ _, _, _ in (HTTPResponse(status: .ok), nil) }, method: .get, path: "/unlisted")
   }
+}
+
+/// A response whose body is larger than a frame can carry is answered `response_too_large`, not as a failure of its
+/// handler.
+@Test(.timeLimit(.minutes(1))) func aResponseBodyLargerThanAFrameIsAnsweredTooLarge() async throws {
+  let scene = try SessionScene()
+  let handlers = RecordedHandlers()
+  try handlers.record(
+    { _, _, _ in
+      (HTTPResponse(status: .ok), HTTPBody(Data(count: Frame.maximumPlaintextCount + 1)))
+    }, for: RecordedHandlers.Route(method: .get, path: "/jobs"))
+  let roster = scene.roster
+  let sessions = SessionStore(
+    settings: SessionSettings(), clock: scene.clock, roster: { roster.current },
+    replayStore: InMemoryReplayStore(), logger: Logger(label: "test"))
+  let handshake = try scene.initiator()
+  let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  _ = try sessions.receive(finish)
+  guard
+    case .request(let request, let exchange) = try sessions.receive(
+      try session.seal(SessionRequest(method: "GET", path: "/jobs")))
+  else { throw SessionSceneError.unexpected("no request") }
+  let response = await SessionDispatcher(handlers: handlers, logger: Logger(label: "test")).answer(
+    request, in: exchange)
+  #expect(response.status == 500)
+  #expect(try JSONDecoder().decode(Problem.self, from: response.body).reason == "response_too_large")
 }

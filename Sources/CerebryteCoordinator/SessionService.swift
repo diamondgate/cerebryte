@@ -112,14 +112,24 @@ struct SessionDispatcher: Sendable {
     do {
       return try await RequestPrincipal.$current.withValue(peer) {
         let (response, responseBody) = try await match.handler(http, body, match.metadata)
-        var bytes = Data()
-        if let responseBody { bytes = try await Data(collecting: responseBody, upTo: Frame.maximumCount) }
+        guard let bytes = try await Self.collect(responseBody) else { return Self.problem(.responseTooLarge) }
         return SessionResponse(
           status: response.status.code, contentType: response.headerFields[.contentType], body: bytes)
       }
     } catch {
       return Self.problem(.unrepresentable)
     }
+  }
+
+  /// The bytes of `body`; nil once they pass what a frame can carry.
+  private static func collect(_ body: HTTPBody?) async throws -> Data? {
+    var bytes = Data()
+    guard let body else { return bytes }
+    for try await chunk in body {
+      guard bytes.count + chunk.count <= Frame.maximumPlaintextCount else { return nil }
+      bytes.append(contentsOf: chunk)
+    }
+    return bytes
   }
 
   /// `problem` as the API answers it.
