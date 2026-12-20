@@ -216,3 +216,14 @@ func aResultIsVerifiedOnlyFromANodeWithTheLabelsTheJobAsksFor() throws {
   }
   #expect(results.verdict(try results.result(), under: relabeled) == .unverified("labels_not_matched"))
 }
+
+/// Every object carries the epoch it was signed under, and nothing below the roster's epoch verifies: after an epoch
+/// change, a result signed before it, and a job spec, read unverified.
+@Test(.timeLimit(.minutes(1)))
+func aResultSignedBeforeAnEpochChangeIsUnverified() throws {
+  let results = try Results()
+  let result = try results.result()
+  let next = try results.scene.successor(of: results.scene.roster) { $0.epoch += 1 }
+  #expect(
+    results.verdict(result, under: HeldRoster(head: next, checkpoint: nil)) == .unverified("stale_epoch"))
+}
