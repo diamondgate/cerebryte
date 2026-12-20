@@ -269,7 +269,7 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `queue_jobs_without_recipient` | none | queued jobs no recipient could be offered |
 | `nodes` | `liveness` | nodes the roster lists as nodes and that have sent a heartbeat, by liveness |
 | `node_heartbeat_age_seconds`, `node_capacity_memory_bytes`, `node_capacity_cpu_millis` | `node` | each node's last heartbeat and reported capacity; a node the roster no longer lists leaves the metrics with its series |
-| `node_offers_lapsed_total` | `node` | offers that timed out or whose node went suspect |
+| `node_offers_lapsed_total` | `node` | offers that ended as `offer_timed_out` or `node_suspect`; not those ended as `node_lost` or `spec_expired` |
 | `node_over_capacity_total` | `node` | starts refused for the node's own capacity report |
 | `node_exclusions_total` | `node` | times the node became excluded from a job, by a refusal or by too many abandoned offers |
 | `node_protocol_violations_total` | `node`, `reason` | `started_without_acknowledgement`, `fenced_not_assigned_to_node` |
@@ -278,7 +278,9 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `enrollment_pending` | none | requests held without a response whose slot has not expired |
 | `alerts_total`, `alert_last_raised_timestamp_seconds` | `alert` | alerts raised, and when each was last |
 
-Per-node families keep at most 64 nodes ([metrics](spec/metrics.md)); the coordinator keeps the series of the nodes its roster lists.
+Per-node families keep at most 64 nodes ([metrics](spec/metrics.md)); the coordinator keeps the series of the nodes its roster lists, so the per-node counters of a node that leaves the roster are dropped, and start again from zero if it returns.
+
+The sweep reads the database for the gauges after its own work and never fails for it: when the read fails, the gauges keep their last values and the coordinator logs `metrics_refresh_failed` (warning) with the `reason`. A grant decision made inside a transaction counts once the transaction commits, except a denial, which counts whether or not it does.
 
 The coordinator's decision log is the history of each job: every state change, and every attempt the coordinator fenced, with its time, node, attempt and a stable reason ([job queue](spec/job-queue.md#transitions)). The reasons are the planned labels for queue metrics.
 
@@ -291,6 +293,8 @@ Until the alert webhook exists, every alert of the coordinator goes through one 
 | `liveness_thresholds_at_engine_defaults` | `roster_version` | the roster bounds one node liveness threshold so that no valid pair exists, and both fall back to the engine defaults |
 
 The roster, sealing, session and enrollment alerts are in their own sections below.
+
+The three scheduling alerts were logged as prose messages (for example `a node reported a result for an attempt it was never told to start`, and one for each cause of a moved setting, now the `reason` metadata); they are now these tokens, so a log rule keyed on the old text must change to the token.
 
 The coordinator also logs `coordinator_setting_changed` (warning) at start, with `setting`, `value` and `default`, for each `serve` setting not at its default ([Coordinator settings](#coordinator-settings)).
 
