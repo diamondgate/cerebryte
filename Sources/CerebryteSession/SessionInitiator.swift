@@ -52,30 +52,44 @@ public final class SessionInitiator: Sendable {
   /// the hello's hash, Kr and the encapsulation. Answers with the open session and the `finish` frame to send,
   /// and drops Ki. Once an accept has passed, every later one is `pendingEnded`.
   public func accept(_ encoded: Data) throws(SessionRejection) -> (session: InitiatorSession, finish: Data) {
-    try ephemeral.withLock {
+    // The checks that need no Ki run outside the lock, so a flood of junk accepts does not hold it.
+    let checked = try check(encoded)
+    return try ephemeral.withLock {
       (held: inout XWingMLKEM768X25519.PrivateKey?) throws(SessionRejection) -> (
         session: InitiatorSession, finish: Data
       ) in
       guard let key = held else { throw .pendingEnded }
-      let opened = try accept(encoded, with: key)
+      let opened = try open(checked, with: key)
       held = nil
       return opened
     }
   }
 
-  private func accept(
-    _ encoded: Data, with ki: XWingMLKEM768X25519.PrivateKey
-  ) throws(SessionRejection) -> (session: InitiatorSession, finish: Data) {
+  /// An accept that passed every check but the encapsulation, which needs Ki.
+  private struct CheckedAccept {
+    let accept: SignedObject
+    let body: SessionAcceptBody
+    let responderKey: XWingMLKEM768X25519.PublicKey
+  }
+
+  private func check(_ encoded: Data) throws(SessionRejection) -> CheckedAccept {
     let accept = try verifier.check(encoded, as: .sessionAccept, audience: identity.id)
     guard accept.header.presenceSigner == nil else { throw .signersNotAuthorized }
     guard accept.header.signer == .rosterKey(responder) else { throw .responderMismatch }
     guard accept.header.suite == helloObject.header.suite else { throw .suiteMismatch }
     guard isRouting(responder) else { throw .responderNotRouting }
     let body = try decodeBody(SessionAcceptBody.self, of: accept)
-    let helloHash = helloObject.contentHash
-    guard body.helloHash == helloHash else { throw .transcriptMismatch }
-    let responderKey = try sealableKey(body.publicKey)
+    guard body.helloHash == helloObject.contentHash else { throw .transcriptMismatch }
+    return CheckedAccept(accept: accept, body: body, responderKey: try sealableKey(body.publicKey))
+  }
 
+  private func open(
+    _ checked: CheckedAccept, with ki: XWingMLKEM768X25519.PrivateKey
+  ) throws(SessionRejection) -> (session: InitiatorSession, finish: Data) {
+    let accept = checked.accept
+    let body = checked.body
+    let responderKey = checked.responderKey
+    let helloHash = helloObject.contentHash
     let recipient: HPKE.Recipient
     do {
       recipient = try HPKE.Recipient(
