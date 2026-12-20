@@ -408,6 +408,30 @@ func aForwardStepIsAdoptedOnlyAfterSettling(settle: Int64) throws {
   #expect(node.now == Fleet.start + 3750)
 }
 
+/// A restart within one boot while a step settles goes on settling: the mark is written with the time the node
+/// trusts, the old timeline, not the stepped system clock, so the restart sees the step again.
+@Test(.timeLimit(.minutes(1))) func aRestartWhileAStepSettlesGoesOnSettlingWithinOneBoot() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    node.pass(10)
+    node.step(86_400)
+    #expect(node.state == .unconfirmed)
+    _ = try node.clockGuard.checkpoint()
+  }
+  system.advance(by: 2)
+  boot.advance(by: .seconds(2))
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == .unconfirmed)
+  #expect(node.now == Fleet.start + 12)
+  let events = try node.clockGuard.checkpoint()
+  #expect(events.map(\.kind) == [.started, .steppedForward])
+  #expect(events.last?.seconds == 86_400)
+  #expect(try node.storedMark()?.highWater == Fleet.start + 12)
+}
+
 /// After a reboot, time that passed cannot be told from a step: a system clock further ahead of the mark than the
 /// limit settles before it is adopted, and the mark does not move meanwhile but at the monotonic clock's pace.
 @Test(.timeLimit(.minutes(1))) func afterARebootAClockAheadOfTheMarkSettlesBeforeItIsAdopted() throws {

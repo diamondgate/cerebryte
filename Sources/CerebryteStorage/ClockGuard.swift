@@ -291,9 +291,12 @@ public final class ClockGuard: Sendable {
     }
   }
 
-  /// The system clock of the latest reading, with the boot clock read now, as close to it as the lock allows.
+  /// The time the node trusts at the latest reading, with the boot clock read now, as close to it as the lock
+  /// allows. While a step settles that is the old timeline, not the stepped system clock, so a restart within the
+  /// boot sees the step again rather than taking the stepped time as time that passed.
   private func reading(of reckoning: ClockReckoning) -> MarkReading {
-    MarkReading(system: reckoning.systemTime, boot: boot.now(), drift: reckoning.drift)
+    MarkReading(
+      system: min(reckoning.systemTime, reckoning.highWater), boot: boot.now(), drift: reckoning.drift)
   }
 
   private func observe(_ held: inout Held) -> TimeInterval {

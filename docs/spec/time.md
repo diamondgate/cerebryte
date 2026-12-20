@@ -42,7 +42,7 @@ The monotonic clock is the one Swift's `ContinuousClock` reads, which counts tim
 
 ### At start
 
-A node that was stopped has no monotonic history of its own, so its mark is written with the system clock and a boot clock read together: the same monotonic clock, as time since boot, and the boot's id (`kern.bootsessionuuid` on Darwin, `/proc/sys/kernel/random/boot_id` on Linux). A start whose system clock is less than `clock_backwards_limit_seconds` ahead of the stored mark adopts it. Further ahead:
+A node that was stopped has no monotonic history of its own, so its mark is written with the time it trusts and a boot clock read together: the same monotonic clock, as time since boot, and the boot's id (`kern.bootsessionuuid` on Darwin, `/proc/sys/kernel/random/boot_id` on Linux). The time it trusts is the system clock, or, while a step settles, the old timeline, so a restart in the middle of a settle sees the step again and settles it from the start. A start whose system clock is less than `clock_backwards_limit_seconds` ahead of the stored mark adopts it. Further ahead:
 
 - **Within the same boot**, the boot clock says how far the system clock should have moved since the mark was written. Time that passed while the node was stopped is adopted at once, and the gap recorded in `started`. A system clock further ahead than that, by the limit or more, stepped: the node starts `unconfirmed`, on the old timeline where the boot clock puts it, records `stepped_forward`, and settles as for a step while running.
 - **After a reboot**, or with no boot clock, time that passed and a step look the same. The node starts `unconfirmed` at its stored mark, records `start_unconfirmed`, and settles before it adopts the system clock.
