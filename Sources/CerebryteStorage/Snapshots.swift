@@ -57,7 +57,8 @@ public enum Snapshots {
   ///
   /// The restored database keeps the current one's replay records, and, for a kind that carries rosters,
   /// its newer rosters and checkpoint, re-verified against `trust`; the replay records of rosters and a
-  /// checkpoint not carried are not kept, so the genuine objects can be published again. If either cannot be carried, the current
+  /// checkpoint not carried are not kept, so the genuine objects can be published again. It keeps the greater of
+  /// the two clock marks, and a pending quarantine of either. If any of these cannot be carried, the current
   /// database is put back and the restore fails.
   public static func restore(
     _ kind: DatabaseKind, in stateDirectory: String, snapshot name: String?, at now: Int64,
@@ -92,6 +93,7 @@ public enum Snapshots {
     let rosters = try StateDatabase.mapped {
       rosterTrust == nil ? nil : try RosterStore.carriable(from: live)
     }
+    let mark = try StateDatabase.mapped { try ClockMarkStore.carriable(from: live) }
     try StateDatabase.mapped { try copy(from: source, to: live) }
     let carried: RosterCarry?
     do {
@@ -102,6 +104,7 @@ public enum Snapshots {
           }
           let uncarried = try rosters.map { try RosterStore.uncarriedReplayKeys(of: $0, in: live) } ?? []
           try SQLiteReplayStore.hold(holds.filter { !uncarried.contains($0.key) }, in: live)
+          try mark.map { try ClockMarkStore.carry($0, into: live, at: now) }
           return carry
         }
       }
