@@ -1,4 +1,6 @@
 import Foundation
+import Hummingbird
+import Synchronization
 import Testing
 
 @testable import cerebryte_dev
@@ -105,43 +107,58 @@ private final class ChunkedReply: URLProtocol, @unchecked Sendable {
   override func stopLoading() {}
 }
 
-/// A redirect is answered as it came, never followed: it could lead off this machine.
+/// A redirect is answered as it came, never followed: it could lead off this machine. Against a real server: a stub
+/// of the URL loading system that redirects never completes on some macOS releases once the redirect is refused.
 @Test(.timeLimit(.minutes(1))) func aSendFollowsNoRedirect() async throws {
-  let configuration = URLSessionConfiguration.ephemeral
-  configuration.protocolClasses = [RedirectingReply.self]
-  let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
-  let answer = try await coordinator.send(Data(), to: "/directory")
-  #expect(answer.status == 307)
-  #expect(answer.body != Data("followed".utf8))
+  let server = RedirectingServer()
+  try await server.serving(from: "/directory", to: "/elsewhere") { address in
+    let answer = try await LoopbackCoordinator(address).send(Data(), to: "/directory")
+    #expect(answer.status == 307)
+    #expect(answer.body != Data("followed".utf8))
+  }
+  #expect(server.requests == ["/directory"])
 }
 
-/// Redirects `/directory` to `/elsewhere`, which answers `followed`.
-private final class RedirectingReply: URLProtocol, @unchecked Sendable {
-  override class func canInit(with request: URLRequest) -> Bool { true }
+/// A server on a loopback port that answers `from` with a 307 to `to` on the same server, which answers `followed`,
+/// and records the path of every request it takes.
+final class RedirectingServer: Sendable {
+  private let paths = Mutex<[String]>([])
 
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  /// The paths of the requests it took, in order.
+  var requests: [String] { paths.withLock { $0 } }
 
-  override func startLoading() {
-    guard let url = request.url,
-      let elsewhere = URL(string: "http://127.0.0.1:9/elsewhere"),
-      let redirect = HTTPURLResponse(
-        url: url, statusCode: 307, httpVersion: "HTTP/1.1",
-        headerFields: ["Location": elsewhere.absoluteString]),
-      let followed = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])
-    else {
-      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-      return
+  /// Runs `body` with the server's address, `http://127.0.0.1:<port>`.
+  func serving(
+    from: String, to: String, _ body: @Sendable (String) async throws -> Void
+  ) async throws {
+    let router = Router()
+    let server = self
+    router.post(RouterPath(from)) { request, _ -> Response in
+      server.record(request.uri.path)
+      return Response(status: .temporaryRedirect, headers: [.location: to])
     }
-    if url.path == "/directory" {
-      client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: elsewhere), redirectResponse: redirect)
-    } else {
-      client?.urlProtocol(self, didReceive: followed, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocol(self, didLoad: Data("followed".utf8))
+    router.post(RouterPath(to)) { request, _ -> String in
+      server.record(request.uri.path)
+      return "followed"
     }
-    client?.urlProtocolDidFinishLoading(self)
+    // Bound to 127.0.0.1 itself: the live test framework binds `localhost`, which can resolve to ::1.
+    let (ports, found) = AsyncStream.makeStream(of: Int?.self)
+    let application = Application(
+      router: router, configuration: .init(address: .hostname("127.0.0.1", port: 0)),
+      onServerRunning: { channel in
+        found.yield(channel.localAddress?.port)
+        found.finish()
+      })
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      group.addTask { try await application.runService(gracefulShutdownSignals: []) }
+      var running = ports.makeAsyncIterator()
+      let port = try #require(await running.next() ?? nil)
+      try await body("http://127.0.0.1:\(port)")
+      group.cancelAll()
+    }
   }
 
-  override func stopLoading() {}
+  private func record(_ path: String) { paths.withLock { $0.append(path) } }
 }
 
 /// `--send` takes a loopback coordinator, checked before anything is signed.

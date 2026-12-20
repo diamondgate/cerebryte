@@ -244,6 +244,7 @@ var targets: [Target] = [
         "CerebryteWorker", "CerebryteCoordinator", "CerebryteCore", "CerebryteDeviceEnrollment",
         "CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage",
         "CerebryteTestSupport",
+        .product(name: "Hummingbird", package: "hummingbird"),
         .product(name: "Logging", package: "swift-log"),
       ],
       swiftSettings: strict
@@ -296,6 +297,7 @@ var targets: [Target] = [
       dependencies: [
         "cerebryte-dev", "CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
         "CerebryteTestSupport",
+        .product(name: "Hummingbird", package: "hummingbird"),
       ],
       swiftSettings: strict
     ),
