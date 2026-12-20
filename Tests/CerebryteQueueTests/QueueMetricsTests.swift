@@ -193,6 +193,24 @@ private extension Harness {
   #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
 }
 
+/// A threshold lowered under a node's pending offer excludes the node without an event, so the lapse that follows
+/// is not the crossing.
+@Test(.timeLimit(.minutes(1)))
+func aLapseAfterALoweredThresholdAlreadyExcludedTheNodeIsNotCounted() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  _ = try await harness.submit()
+  for _ in 1...2 {
+    _ = try await harness.offer()
+    try await harness.sweep(after: 61)
+  }
+  _ = try await harness.offer()
+  try await harness.tune { $0.abandonedOffersBeforeExclusion = 1 }
+  try await harness.sweep(after: 61)
+  #expect(harness.counted(MetricCatalogue.nodeOffersLapsedTotal) == [node(Fleet.mac): 3])
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal).isEmpty)
+}
+
 @Test(.timeLimit(.minutes(1))) func aSweepWhoseMetricsCannotBeReadStillSweepsAndLeavesTheGaugesAsTheyWere()
   async throws
 {
