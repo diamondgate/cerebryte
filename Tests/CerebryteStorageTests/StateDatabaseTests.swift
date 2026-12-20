@@ -145,6 +145,18 @@ func aStateDirectoryOpenToOthersIsRefused(mode: Int) throws {
   }
 }
 
+/// A directory to create through a symbolic link is refused before anything is created where the link points.
+@Test(.timeLimit(.minutes(1))) func aStateDirectoryIsNotCreatedThroughASymbolicLink() throws {
+  let directory = try TemporaryDirectory()
+  let real = directory.file("real")
+  mkdir(real, 0o700)
+  symlink(real, directory.file("link"))
+  #expect(throws: StorageError.symbolicLinkInPath(path: directory.file("link"))) {
+    try OwnerOnlyPath.ensureDirectory(directory.file("link") + "/state")
+  }
+  #expect(!FileManager.default.fileExists(atPath: "\(real)/state"))
+}
+
 // POSIX advisory locks belong to the process, and closing any descriptor on the file drops all of them (on
 // Linux; the macOS SQLite build was not affected when probed). So a second open in the same process is refused
 // before anything opens the file: here the file's permissions are broken, and the refusal still names the
