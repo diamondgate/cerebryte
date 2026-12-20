@@ -55,11 +55,11 @@ The mark is stored in the node's state database: one row in `clock_mark`, storag
 
 Reading guarded time never touches the database. The mark is written:
 
-- when it has advanced, at most once per write interval: 5 s on the coordinator, with its sweep, and 15 s on a worker, with its heartbeat;
+- at a checkpoint, which the coordinator makes with each sweep and a worker with each heartbeat, when the mark has advanced and its write interval has passed since the last write: 5 s on the coordinator, 15 s on a worker;
 - at every state change, with the change's event;
 - at shutdown.
 
-A crash therefore loses at most one write interval of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory put back from a copy takes its mark back with it; a restore from a snapshot never does ([Operations](../operations.md#snapshots)): it keeps the greater of the two marks, and a pending quarantine of either.
+Writes are therefore never closer together than the write interval, and never further apart than the write interval and one sweep or heartbeat: 35 s on a coordinator at the longest sweep interval, 30 s on a worker. A crash loses at most that much of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory put back from a copy takes its mark back with it; a restore from a snapshot never does ([Operations](../operations.md#snapshots)): it keeps the greater of the two marks, and a pending quarantine of either.
 
 The stored mark is never lowered except by a reset recorded in the same transaction, and a quarantine starts only with a reset and ends only with its completion; triggers refuse any other change, and any deletion or replace of a row in either table.
 
@@ -78,7 +78,7 @@ A mark far in the future, left by a clock that was ahead and was then corrected,
 
 Its signers are checked against the roster before it reaches these checks. A reset that cannot be recorded is `store_unavailable`.
 
-Applying a reset records the object's exact bytes and its content hash in `clock_events`, lowers the mark to the node's raw clock, and puts the node in `quarantined`. A clock that ran ahead also pruned replay records of objects still fresh in true time, so before taking work again the node carries out a quarantine that refuses any second copy of those objects, and then records its completion. The quarantine outlives a restart. Completing it again does nothing, so a quarantine interrupted part-way is carried out and completed again.
+Applying a reset records the object's exact bytes and its content hash in `clock_events`. The bytes carry its protected header, which names its signers, and their signatures, so the log alone shows who authorized each reset; there is no separate signer column. The content hash covers the header and body but not the signature bytes, so a copy with a re-encoded signature is still the same reset, and still `already_applied`. Applying it lowers the mark to the node's raw clock, and puts the node in `quarantined`. A clock that ran ahead also pruned replay records of objects still fresh in true time, so before taking work again the node carries out a quarantine that refuses any second copy of those objects, and then records its completion. The quarantine outlives a restart. Completing it again does nothing, so a quarantine interrupted part-way is carried out and completed again.
 
 ## Event log
 
