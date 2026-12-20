@@ -23,11 +23,12 @@ struct GuardedNode {
   /// - Parameter boot: the machine's boot clock; a new one, the default, is a reboot since the last start.
   init(
     in directory: TemporaryDirectory, system: ManualClock, boot: ManualBootClock = ManualBootClock(),
-    settings: ClockGuardSettings = .defaults, markWriteInterval: Duration = ClockGuard.workerMarkWriteInterval
+    settings: ClockGuardSettings = .defaults, markWriteInterval: Duration = ClockGuard.workerMarkWriteInterval,
+    kind: DatabaseKind = clockNodeKind
   ) throws {
     self.system = system
     self.boot = boot
-    database = try StateDatabase.open(clockNodeKind, in: directory.path, at: system.unixSeconds)
+    database = try StateDatabase.open(kind, in: directory.path, at: system.unixSeconds)
     clockGuard = try ClockGuard(
       store: ClockMarkStore(database: database), system: system, monotonic: monotonic, boot: boot,
       settings: settings, markWriteInterval: markWriteInterval)
@@ -552,9 +553,9 @@ struct CorrectedNode {
   let mark: Int64
   let raw: Int64
 
-  init(in directory: TemporaryDirectory) throws {
+  init(in directory: TemporaryDirectory, kind: DatabaseKind = clockNodeKind) throws {
     fleet = try Fleet()
-    node = try GuardedNode(in: directory, system: fleet.clock)
+    node = try GuardedNode(in: directory, system: fleet.clock, kind: kind)
     node.pass(100)
     node.step(-3600)
     mark = Fleet.start + 100
@@ -716,7 +717,9 @@ func clockSettings(limit: Int64, settle: Int64) -> ClockGuardSettings {
     markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
   let before = Date()
   let guarded = clockGuard.clock.now()
-  #expect(guarded >= before)
-  #expect(guarded.timeIntervalSince(before) < 5)
+  let after = Date()
+  // The guard keeps seconds since 1970, a Double, so a read can round a fraction of a microsecond below `before`.
+  #expect(guarded.timeIntervalSince(before) > -0.001)
+  #expect(after.timeIntervalSince(guarded) > -0.001)
   #expect(clockGuard.status.state == .ok)
 }
