@@ -803,9 +803,12 @@ struct CorrectedNode {
   let mark: Int64
   let raw: Int64
 
-  init(in directory: TemporaryDirectory, kind: DatabaseKind = clockNodeKind) throws {
+  init(
+    in directory: TemporaryDirectory, boot: ManualBootClock = ManualBootClock(),
+    kind: DatabaseKind = clockNodeKind
+  ) throws {
     fleet = try Fleet()
-    node = try GuardedNode(in: directory, system: fleet.clock, kind: kind)
+    node = try GuardedNode(in: directory, system: fleet.clock, boot: boot, kind: kind)
     node.pass(100)
     node.step(-3600)
     mark = Fleet.start + 100

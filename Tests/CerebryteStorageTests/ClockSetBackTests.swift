@@ -1,0 +1,158 @@
+import CerebryteProtocol
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteStorage
+
+// A reset a node never received, replayed to it once its clock is set back to agree with the reset, would lower the
+// mark into the past. Within one boot the guard refuses a reset when the system clock has gone back, against the
+// monotonic clock, since the node fell behind (docs/spec/time.md, "Reset").
+
+/// A reset signed `age` seconds ago by the node's system clock as it reads now, so it agrees and has not expired.
+private func current(_ corrected: CorrectedNode, age: Int64 = 0) throws -> ClockReset {
+  try corrected.reset(issuedAt: corrected.node.system.unixSeconds - age)
+}
+
+@Test(.timeLimit(.minutes(1))) func aResetIsRefusedWhenTheClockWasSetBackSinceTheNodeFellBehind() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  corrected.node.pass(1_000)
+  corrected.node.step(-1_000)
+  #expect(corrected.node.state == .behind)
+  #expect(throws: ClockResetRefusal.clockSetBack) { try corrected.apply(try current(corrected)) }
+  #expect(corrected.node.state == .behind)
+  _ = try corrected.node.clockGuard.flush()
+  #expect(try !corrected.node.events().contains { $0.hasPrefix("reset_applied") })
+}
+
+/// The system clock may lag the monotonic clock by the backwards limit and by what a time service slews in the time,
+/// at the drift drain rate: 5 s and 500 parts per million by default.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(1_000, 5, true), (1_000, 6, false), (3_000, 6, true), (3_000, 7, false)]
+    as [(Int64, Int64, Bool)])
+func aClockLaggingByTheLimitAndTheSlewIsNoSetBack(elapsed: Int64, lag: Int64, applied: Bool) throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  corrected.node.pass(elapsed)
+  corrected.node.step(-lag)
+  let reset = try current(corrected)
+  if applied {
+    try corrected.apply(reset)
+    #expect(corrected.node.state == .quarantined)
+  } else {
+    #expect(throws: ClockResetRefusal.clockSetBack) { try corrected.apply(reset) }
+  }
+}
+
+/// A clock stepped forward while the node is behind, short of its mark, as a time service bringing it to true time
+/// does, is no set back.
+@Test(.timeLimit(.minutes(1))) func aClockSteppedForwardWhileBehindIsNoSetBack() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  corrected.node.pass(100)
+  corrected.node.step(600)
+  #expect(corrected.node.state == .behind)
+  try corrected.apply(try current(corrected))
+  #expect(corrected.node.state == .quarantined)
+}
+
+/// Stepping the clock past the mark and back before the step settles does not start the count again: the node fell
+/// behind before it.
+@Test(.timeLimit(.minutes(1))) func aStepPastTheMarkAndBackHidesNoSetBack() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  corrected.node.pass(1_000)
+  corrected.node.step(3_700)
+  #expect(corrected.node.state == .unconfirmed)
+  corrected.node.pass(10)
+  corrected.node.step(-3_700 - 1_010)
+  #expect(corrected.node.state == .behind)
+  #expect(throws: ClockResetRefusal.clockSetBack) { try corrected.apply(try current(corrected)) }
+}
+
+/// A reset of `mark`, signed by `fleet` at the system clock now, verified.
+private func reset(_ fleet: Fleet, replacing mark: Int64) throws -> ClockReset {
+  let encoded = try fleet.clockReset(for: Fleet.mac, replaces: mark, issuedAt: fleet.clock.unixSeconds)
+  let verifier = ClockResetVerifier(
+    fleetID: Fleet.fleetID, trust: fleet.fleetTrust.rosters, clock: fleet.clock)
+  return ClockReset(try verifier.verify(encoded, current: fleet.roster, highestEpochSeen: 1))
+}
+
+private func apply(_ reset: ClockReset, to node: GuardedNode) throws(ClockResetRefusal) {
+  try node.clockGuard.applyReset(reset, nodeID: Fleet.mac, agreementLimit: .seconds(5))
+}
+
+/// A node fallen behind and stopped within `boot`: its fleet, whose clock is the node's system clock, and its mark.
+private func stoppedBehind(in directory: TemporaryDirectory, boot: ManualBootClock) throws -> (Fleet, Int64) {
+  let corrected = try CorrectedNode(in: directory, boot: boot)
+  _ = try corrected.node.clockGuard.flush()
+  return (corrected.fleet, corrected.mark)
+}
+
+/// Within one boot the count outlives restarts: the mark is written, while the node is behind, with the clocks read
+/// when it fell behind.
+@Test(.timeLimit(.minutes(1))) func aClockSetBackWhileTheNodeWasStoppedIsCaughtWithinOneBoot() throws {
+  let directory = try TemporaryDirectory()
+  let boot = ManualBootClock()
+  let (fleet, mark) = try stoppedBehind(in: directory, boot: boot)
+  for _ in 0..<2 {
+    // Stopped for 1 000 s, then started again: the second start reads the mark the first wrote.
+    fleet.clock.advance(by: 1_000)
+    boot.advance(by: .seconds(1_000))
+    let restarted = try GuardedNode(in: directory, system: fleet.clock, boot: boot)
+    #expect(restarted.state == .behind)
+    _ = try restarted.clockGuard.flush()
+  }
+  fleet.clock.advance(by: -2_000)
+  do {
+    let restarted = try GuardedNode(in: directory, system: fleet.clock, boot: boot)
+    #expect(restarted.state == .behind)
+    #expect(throws: ClockResetRefusal.clockSetBack) {
+      try apply(try reset(fleet, replacing: mark), to: restarted)
+    }
+  }
+  // Time that passed while stopped is no set back.
+  fleet.clock.advance(by: 2_000)
+  let caughtUp = try GuardedNode(in: directory, system: fleet.clock, boot: boot)
+  try apply(try reset(fleet, replacing: mark), to: caughtUp)
+  #expect(caughtUp.state == .quarantined)
+}
+
+/// A clock set back while the node runs is still seen after restarts within the boot: each start writes the clocks
+/// read when the node fell behind again, not its own reading.
+@Test(.timeLimit(.minutes(1))) func aClockSetBackWhileRunningIsCaughtAfterRestarts() throws {
+  let directory = try TemporaryDirectory()
+  let boot = ManualBootClock()
+  let fleet: Fleet
+  let mark: Int64
+  do {
+    let corrected = try CorrectedNode(in: directory, boot: boot)
+    corrected.node.pass(1_000)
+    corrected.node.step(-1_000)
+    _ = try corrected.node.clockGuard.flush()
+    (fleet, mark) = (corrected.fleet, corrected.mark)
+  }
+  for _ in 0..<2 {
+    let restarted = try GuardedNode(in: directory, system: fleet.clock, boot: boot)
+    #expect(throws: ClockResetRefusal.clockSetBack) {
+      try apply(try reset(fleet, replacing: mark), to: restarted)
+    }
+    _ = try restarted.clockGuard.flush()
+  }
+}
+
+/// After a reboot nothing says how far the clock went back while the node was down: a reset is applied. The risk
+/// this leaves is in docs/spec/time.md, "Reset".
+@Test(.timeLimit(.minutes(1))) func afterARebootASetBackIsNotSeen() throws {
+  let directory = try TemporaryDirectory()
+  let boot = ManualBootClock()
+  let (fleet, mark) = try stoppedBehind(in: directory, boot: boot)
+  fleet.clock.advance(by: -1_000)
+  boot.reboot()
+  let restarted = try GuardedNode(in: directory, system: fleet.clock, boot: boot)
+  #expect(restarted.state == .behind)
+  try apply(try reset(fleet, replacing: mark), to: restarted)
+  #expect(restarted.state == .quarantined)
+}

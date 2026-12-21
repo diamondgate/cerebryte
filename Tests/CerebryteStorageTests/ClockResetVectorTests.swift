@@ -16,7 +16,7 @@ import Testing
 }
 
 /// Every refusal a vector can reach on one reset has one: a quarantine pending, or a reset already applied, needs
-/// a node that applied one before.
+/// a node that applied one before, and a clock set back needs a node that read its clocks since it fell behind.
 @Test(.timeLimit(.minutes(1))) func clockResetVectorsCoverEveryReachableRefusal() throws {
   let file = try ClockResetVectorFile.load()
   let expected = Set(file.cases.map(\.expect))
