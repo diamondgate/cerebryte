@@ -161,3 +161,11 @@ private struct Reports {
   let ahead = try reports.fleet.nodeMetrics(samples: reports.samples, rosterVersion: 3)
   #expect(reports.verdict(ahead) == .unverified("roster_stale"))
 }
+
+/// A report the node signed with times past when it signed it breaks the body's rules, so it reads unverified.
+@Test(.timeLimit(.minutes(1))) func aReportTimedPastItsSigningIsUnverified() throws {
+  let reports = try Reports()
+  let ahead = try reports.fleet.nodeMetrics(
+    startedAt: Fleet.start + 121, collectedAt: Fleet.start + 121, samples: reports.samples, rosterVersion: 2)
+  #expect(reports.verdict(ahead) == .unverified("invalid_body"))
+}
