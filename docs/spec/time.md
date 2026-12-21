@@ -76,7 +76,7 @@ A worker:
 - claims nothing, and refuses an offer it is given with the reason `clock_refused`, signed at what its clock reads, without checking it. The coordinator ends the attempt, offers the job again at once, and, as for a start its grants do not permit, never counts it toward excluding the node, so a job only that node can take still runs there once its clock is back. Nothing else of the offer is recorded;
 - refuses an attempt it admitted but has not asked to start the same way;
 - makes and rotates no prekey ([worker.md](worker.md#prekeys));
-- leaves a cancel relayed for a running attempt unchecked and unspent, logging `stop_not_obeyed`; the same cancel comes with every heartbeat reply and is checked once the clock is back;
+- still checks a cancel relayed for a running attempt, and obeys and spends it, at guarded time, which never goes back, so no cancel can be obeyed twice. While a forward step settles, a cancel issued on the new time is not yet valid by the old timeline: it is held, neither spent nor refused, logging `stop_not_obeyed` with `clock_unconfirmed`; the same cancel comes with every heartbeat reply and is checked again once the step settles;
 - carries on with everything else: heartbeats, starts already sent, running attempts and their results, signed at what its clock reads.
 
 Both take new work again by themselves once the state allows it, with nothing done by hand.

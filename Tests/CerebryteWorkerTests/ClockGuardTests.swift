@@ -197,36 +197,30 @@ private func turnBack(_ setup: EngineSetup, _ engine: WorkerEngine, by seconds: 
   try await eventually { try setup.attempt(offer.reference)?.phase == .reported }
 }
 
-/// A relayed cancel is not obeyed while the worker is behind: it is not checked, so not spent, and the run goes on.
-/// Relayed once the clock is back, it stops the run.
-@Test(.timeLimit(.minutes(1))) func aCancelIsObeyedOnlyOnceTheClockIsBack() async throws {
+/// `jobID`'s cancel by the laptop, issued at `issuedAt`.
+private func cancel(_ jobID: String, issuedAt: Int64, _ fleet: Fleet) throws -> Data {
+  try fleet.sign(
+    .jobCancel, body: try fleet.encode(CancelBody(jobID: jobID)), by: Fleet.laptop, issuedAt: issuedAt,
+    lifetime: 300)
+}
+
+/// A relayed cancel is checked and obeyed while the worker is behind, at its guarded time, which never goes back:
+/// the run stops and its cancelled result is delivered. The submitter's clock is not the one turned back.
+@Test(.timeLimit(.minutes(1))) func aCancelIsObeyedWhileTheWorkerIsBehind() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try await setup.running(on: engine)
   await turnBack(setup, engine, by: 600)
+  let relayed = try cancel(offer.jobID, issuedAt: Fleet.start + 600, setup.fleet)
   try await setup.heartbeatRound(
     engine,
     reply: try setup.reply(attempts: [
-      AttemptAnswer(
-        reference: offer.reference, status: .stop(.cancelled, cancel: try setup.fleet.cancel(offer.jobID)))
+      AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: relayed))
     ]))
-  #expect(try setup.attempt(offer.reference)?.phase == .executing)
-  #expect(try setup.attempt(offer.reference)?.cancelHash == nil)
-  #expect(
-    setup.log.entries("stop_not_obeyed").map(\.metadata) == [
-      ["job_id": "\(offer.jobID)", "attempt": "1", "reason": "clock_behind"]
-    ])
-  #expect(setup.log.entries("cancel_refused").isEmpty)
-
-  setup.fleet.clock.advance(by: 600)
-  try await setup.heartbeatRound(
-    engine,
-    reply: try setup.reply(attempts: [
-      AttemptAnswer(
-        reference: offer.reference, status: .stop(.cancelled, cancel: try setup.fleet.cancel(offer.jobID)))
-    ]))
-  let result = try await setup.transport.next()
+  let result = try await setup.nextResult()
   #expect(try StrictJSONBody.decode(ResultBody.self, from: try result.object.body).outcome == .cancelled)
+  #expect(try setup.attempt(offer.reference)?.cancelHash != nil)
+  #expect(setup.log.entries("stop_not_obeyed").isEmpty)
 }
 
 /// What the worker already runs goes on while it is behind: the run ends and its result is delivered.
@@ -300,6 +294,40 @@ private func pass(_ seconds: Int64, _ fleet: Fleet, _ monotonic: ManualSleepCloc
   #expect(Int64(clockGuard.clock.now().timeIntervalSince1970) == fleet.clock.unixSeconds)
   let fresh = try fleet.offer(try fleet.diagnosticSpec())
   #expect(try await engine.admit(fresh) == .admitted)
+}
+
+/// While a forward step settles, a relayed cancel valid on the old timeline is obeyed at once; one issued on the new
+/// time is not valid yet by the old timeline, so it is held, neither spent nor refused, and obeyed when relayed again
+/// once the step settles.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aCancelIsHeldWhileAStepSettlesOnlyWhenNotYetValid(issuedOnTheNewTime: Bool) async throws {
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let setup = try EngineSetup(fleet, clocks: steppingClocks(fleet, monotonic: monotonic))
+  let engine = try await setup.readyEngine()
+  let offer = try await setup.running(on: engine)
+  fleet.clock.advance(by: 3_600)
+  #expect(await engine.environment.clockGuard.status.state == .unconfirmed)
+  let issuedAt = issuedOnTheNewTime ? fleet.clock.unixSeconds : Fleet.start
+  let stop = AttemptAnswer(
+    reference: offer.reference,
+    status: .stop(.cancelled, cancel: try cancel(offer.jobID, issuedAt: issuedAt, fleet)))
+  try await setup.heartbeatRound(engine, reply: try setup.reply(attempts: [stop]))
+  if issuedOnTheNewTime {
+    #expect(try setup.attempt(offer.reference)?.phase == .executing)
+    #expect(try setup.attempt(offer.reference)?.cancelHash == nil)
+    #expect(
+      setup.log.entries("stop_not_obeyed").map(\.metadata) == [
+        ["job_id": "\(offer.jobID)", "attempt": "1", "reason": "clock_unconfirmed"]
+      ])
+    #expect(setup.log.entries("cancel_refused").isEmpty)
+    pass(ClockGuardSettings.defaults.stepSettleSeconds, fleet, monotonic)
+    #expect(await engine.environment.clockGuard.status.state == .ok)
+    try await setup.heartbeatRound(engine, reply: try setup.reply(attempts: [stop]))
+  }
+  let result = try await setup.nextResult()
+  #expect(try StrictJSONBody.decode(ResultBody.self, from: try result.object.body).outcome == .cancelled)
+  #expect(setup.log.entries("cancel_refused").isEmpty)
 }
 
 /// While the clock refuses new work the worker makes no prekey: one signed at what its clock reads, ahead of its

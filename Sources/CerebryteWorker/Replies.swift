@@ -68,22 +68,17 @@ extension WorkerEngine {
       try stop(reference, .cancelled(reason: "job_expired"))
     case .cancelled:
       guard let cancel else { return }
-      // Not checked while the clock refuses new work (docs/spec/time.md, "States"), so not spent: the coordinator
-      // relays it with each reply, and it is checked once the clock takes work again.
-      if let refusal = clockRefusal {
-        environment.logger.info(
-          "stop_not_obeyed",
-          metadata: [
-            "job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "reason": "\(refusal)",
-          ])
-        return
-      }
       if try await obey(cancel, for: attempt) { try stop(reference, .cancelled(reason: nil)) }
     }
   }
 
   /// Whether a relayed cancel is obeyed: verified against the roster held, then recorded against replay with its
   /// content hash on this attempt alone, in one transaction. One that fails is not obeyed and the run goes on.
+  ///
+  /// Checked and spent at guarded time whatever the clock's state, which is safe against replay since guarded time
+  /// never goes back (docs/spec/time.md, "In the coordinator and the worker"). While a forward step settles, a cancel
+  /// issued on the new time is not yet valid by the old timeline: it is held, neither spent nor refused, and checked
+  /// again when the coordinator relays it with a later reply.
   ///
   /// Two exchanges may check the same cancel at once; the one that finds it already kept for this attempt takes it
   /// as obeyed rather than raising it as a replay.
@@ -96,6 +91,14 @@ extension WorkerEngine {
     switch await Self.check(cancel, for: target, with: verifier) {
     case .success(let checked):
       accepted = checked
+    case .failure(.object(.notYetValid)) where environment.clockGuard.status.state == .unconfirmed:
+      environment.logger.info(
+        "stop_not_obeyed",
+        metadata: [
+          "job_id": "\(attempt.reference.jobID)", "attempt": "\(attempt.reference.attempt)",
+          "reason": "\(ClockState.unconfirmed.refusalReason ?? "")",
+        ])
+      return false
     case .failure(let refusal):
       return try notObeyed(cancel, for: attempt.reference, refusal)
     }

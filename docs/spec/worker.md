@@ -188,7 +188,7 @@ The same cancel arrives with every heartbeat reply until the attempt's result la
 
 The match is by content hash alone. What ties a cancel to its attempt is how the worker stores the hash: once per attempt, compared only with deliveries for that same attempt, and never with a hash stored for another attempt. Any other cancel already recorded is refused as `replayed`, for example a recorded cancel relayed for another attempt.
 
-While the worker's clock refuses new work, a cancel is neither checked nor recorded: the attempt runs on, `stop_not_obeyed` is logged with the clock's state as the reason, and the cancel is checked when it comes again once the clock is back ([time.md](time.md#in-the-coordinator-and-the-worker)).
+A cancel is checked and obeyed at the worker's guarded time even while its clock refuses new work. Only while a forward step settles is a cancel that is not yet valid by the old timeline held rather than refused: the attempt runs on, `stop_not_obeyed` is logged with `clock_unconfirmed` as the reason, and the cancel is checked again when it comes once the step settles ([time.md](time.md#in-the-coordinator-and-the-worker)).
 
 The worker never relaxes a cancel's expiry: an expired cancel is not obeyed. `roster_stale`, `replay_store_unavailable` and `checked_by_another_verifier` refuse nothing here either. The worker recovers as for a job spec (fetch roster, retry store, check again through the verifier for the roster it holds), and the cancel arrives again with the next reply.
 
