@@ -85,6 +85,9 @@ public enum ClockResetRefusal: String, Error, Equatable, Sendable, CaseIterable 
   case expired
   /// The node is not `behind`.
   case notBehind = "not_behind"
+  /// Within this boot, the node's system clock has gone back against its monotonic clock since the node fell
+  /// behind: set back, as a reset never delivered and replayed needs it to be.
+  case clockSetBack = "clock_set_back"
   /// The node has a quarantine to complete from an earlier reset.
   case quarantinePending = "quarantine_pending"
   /// This reset, the same bytes, was applied before.
@@ -289,12 +292,13 @@ public final class ClockGuard: Sendable {
         }
         guard reckoning.system <= reset.object.header.expiresAt else { throw .expired }
         guard reckoning.state == .behind else { throw .notBehind }
+        guard !reckoning.setBackSinceBehind else { throw .clockSetBack }
         let events = reckoning.pending
         held.reckoning.pending = []
         let applied = AppliedReset(
           event: reckoning.resetEvent, replacedHighWater: reckoning.mark, object: reset.object.encoded,
           hash: reset.object.contentHash)
-        return (applied, events, reading(of: reckoning))
+        return (applied, events, reading(of: reckoning, fromFallingBehind: false))
       }
       do {
         try store.applyReset(applied, after: events, at: written)
@@ -378,9 +382,26 @@ public final class ClockGuard: Sendable {
   /// The time the node trusts at the latest reading, with the boot clock read now, as close to it as the lock
   /// allows. While a step settles that is the old timeline, not the stepped system clock, so a restart within the
   /// boot sees the step again rather than taking the stepped time as time that passed.
-  private func reading(of reckoning: ClockReckoning) -> MarkReading {
-    MarkReading(
-      system: min(reckoning.systemTime, reckoning.highWater), boot: boot.now(), drift: reckoning.drift)
+  ///
+  /// While the node is behind, unless `fromFallingBehind` is false, it is the system and boot clocks when it fell
+  /// behind instead, so a restart within the boot still sees a set back since then. A restart takes that as the time
+  /// the mark was written, and drains the drift bucket by the boot time since, so the bucket is written with what
+  /// that drains added back.
+  private func reading(of reckoning: ClockReckoning, fromFallingBehind: Bool = true) -> MarkReading {
+    let now = boot.now()
+    if fromFallingBehind, let since = reckoning.behindSince, let now {
+      let sinceBehind = monotonic() - since.monotonic
+      let then = now.elapsed - sinceBehind
+      if then >= .zero {
+        let drained =
+          TimeInterval(settings.driftDrainPPM) / 1_000_000 * TimeInterval(milliseconds(sinceBehind)) / 1000
+        return MarkReading(
+          system: since.system, boot: BootReading(bootID: now.bootID, elapsed: then),
+          drift: reckoning.drift + drained)
+      }
+    }
+    return MarkReading(
+      system: min(reckoning.systemTime, reckoning.highWater), boot: now, drift: reckoning.drift)
   }
 
   private func observe(_ held: inout Held) -> TimeInterval {

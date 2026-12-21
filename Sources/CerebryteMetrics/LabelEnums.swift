@@ -173,6 +173,7 @@ public enum Reason: String, MetricLabelEnum {
   case markMismatch = "mark_mismatch"
   case clockDisagrees = "clock_disagrees"
   case notBehind = "not_behind"
+  case clockSetBack = "clock_set_back"
   case alreadyApplied = "already_applied"
 }
 
