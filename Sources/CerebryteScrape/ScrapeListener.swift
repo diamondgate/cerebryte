@@ -9,9 +9,10 @@ import OpenAPIHummingbird
 import OpenAPIRuntime
 import Synchronization
 
-/// The scrape listener: a second listener of its own, on a loopback address, that serves the node-local API's one
-/// read, the metrics as text, to a caller presenting the scrape token (docs/operations.md, "Scraping the metrics").
-/// It is never a path on the control API's listener, never relayed, and absent unless it is configured.
+/// The scrape listener: a listener of its own, on a loopback address, that serves the node-local API's one read, the
+/// metrics as text, to a caller presenting the scrape token (docs/operations.md, "Scraping the metrics"). The
+/// coordinator runs it beside the control API's listener, never as a path on it; a worker beside its engine. It is
+/// never relayed, and absent unless it is configured.
 public enum ScrapeListener {
   public struct Configuration: Sendable {
     public var address: ScrapeAddress
@@ -31,20 +32,26 @@ public enum ScrapeListener {
     }
   }
 
-  /// The listener over `metrics`, run as a service beside the control API's. `onServerRunning` is called with the
-  /// port it listens on once it is bound.
+  /// The listener over `metrics`, run as a service beside the control API's, or beside a worker's engine.
+  /// `onServerRunning` is called with the port it listens on once it is bound.
   ///
   /// - Parameters:
+  ///   - metrics: where every scrape is counted, and, unless `snapshot` is given, what is served.
+  ///   - snapshot: what is served, as of a Unix time: for a process that serves more than its registry, or labels
+  ///     it.
   ///   - clock: wall time for the snapshot's `collected_at` and the refusal log's window.
   ///   - uptime: measures the cache interval.
   public static func makeApplication(
-    configuration: Configuration, metrics: MetricRegistry, clock: any WallClock = SystemWallClock(),
+    configuration: Configuration, metrics: MetricRegistry,
+    snapshot: (@Sendable (_ collectedAt: Double) -> MetricsSnapshot)? = nil,
+    clock: any WallClock = SystemWallClock(),
     uptime: some Clock<Duration> = ContinuousClock(), logger: Logger,
     onServerRunning: @escaping @Sendable (Int?) async -> Void = { _ in }
   ) throws -> some ApplicationProtocol {
     try configuration.settings.validate()
+    let served = snapshot ?? { metrics.snapshot(collectedAt: $0) }
     let cache = ScrapeCache(seconds: configuration.settings.cacheSeconds, uptime: uptime) {
-      PrometheusTextEncoder.encode(metrics.snapshot(collectedAt: clock.now().timeIntervalSince1970))
+      PrometheusTextEncoder.encode(served(clock.now().timeIntervalSince1970))
     }
     let router = Router()
     try LocalMetricsAPI(cache: cache).registerHandlers(on: router, middlewares: [ErrorHandlingMiddleware()])

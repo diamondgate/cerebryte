@@ -3,9 +3,9 @@ info:
   title: Cerebryte node-local API
   version: 0.1.0
   description: |
-    The node-local surface of a Cerebryte process: one read, the metrics
-    scrape, served on a listener of its own beside the control API
-    (Sources/CerebryteAPI/openapi.yaml), never on it. Server stubs and types
+    The node-local surface of a Cerebryte process, the coordinator or a
+    worker: one read, the metrics scrape, served on a listener of its own,
+    never on the control API (Sources/CerebryteAPI/openapi.yaml). Server stubs and types
     are generated from this document, and every operation declares its
     authorization in `x-cerebryte-authz` (docs/permissions.md, "Node-local
     operations").
@@ -41,8 +41,10 @@ paths:
       summary: Scrape the process's metrics
       description: |
         Every series of the process's metric registry in the Prometheus text
-        exposition format, version 0.0.4 (docs/spec/metrics.md, "Formats"),
-        the same text as the control API's `getMetricsText`. The answer is
+        exposition format, version 0.0.4 (docs/spec/metrics.md, "Formats").
+        A coordinator serves the same text as the control API's
+        `getMetricsText`; a worker serves its own registry, every series
+        labeled with its node id, whether or not the coordinator answers. The answer is
         cached: requests within the cache interval (1 s by default) get the
         same text. It takes no query and no body.
       security:
@@ -51,7 +53,7 @@ paths:
         permission: local-scrape
         scopes: []
         condition: none
-        verifiers: [coordinator]
+        verifiers: [coordinator, worker]
         transport: node-local
         audit: log
         enforced: full

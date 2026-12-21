@@ -154,6 +154,18 @@ public enum Reason: String, MetricLabelEnum {
   case sessionUnknown = "session_unknown"
   case startedWithoutAcknowledgement = "started_without_acknowledgement"
   case fencedNotAssignedToNode = "fenced_not_assigned_to_node"
+  // The worker's own refusals of an offer or a cancel (CerebryteJobs' `WorkerRefusal` and `CancelRefusal`, and the
+  // worker's checks 7 and 8).
+  case offerMismatch = "offer_mismatch"
+  case staleOffer = "stale_offer"
+  case labelsNotMatched = "labels_not_matched"
+  case unsupportedTask = "unsupported_task"
+  case leasesUnavailable = "leases_unavailable"
+  case jobMismatch = "job_mismatch"
+  case insufficientCapacity = "insufficient_capacity"
+  case rosterStaleForWork = "roster_stale_for_work"
+  /// No answer came back: a transport error or a timeout.
+  case unreachable
 }
 
 extension Reason {
@@ -333,11 +345,18 @@ public enum MemoryLevel: String, MetricLabelEnum {
   case warning, critical
 }
 
-/// What a worker settled at start from its previous run.
+/// What a worker settled at start from its previous run (docs/spec/worker.md, "Restarts").
 public enum RecoveryKind: String, MetricLabelEnum {
+  /// An attempt admitted but never asked to start: dropped.
   case droppedAttempt = "dropped_attempt"
+  /// A result the previous run left unanswered, delivered since.
   case deliveredResult = "delivered_result"
+  /// An attempt told started that never began, run once a heartbeat reply confirmed it.
   case confirmedStart = "confirmed_start"
+  /// A run the previous process left executing, which may have run in part: reported `infrastructure_failure`.
+  case interruptedRun = "interrupted_run"
+  /// A run whose cancel was obeyed before the restart: reported `cancelled`.
+  case cancelledRun = "cancelled_run"
 }
 
 /// The alerts the engine raises, by their log token.

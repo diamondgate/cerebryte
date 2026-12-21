@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
@@ -20,6 +21,7 @@ extension WorkerEngine {
   func begin(_ reference: AttemptReference) {
     guard executions[reference] == nil else { return }
     executions[reference] = Task { await self.execute(reference) }
+    gaugeRunningAttempts()
   }
 
   /// Records the attempt as executing, then runs it under its maximum runtime and records how it ended with its
@@ -29,6 +31,7 @@ extension WorkerEngine {
     defer {
       executions[reference] = nil
       stopRequests[reference] = nil
+      gaugeRunningAttempts()
     }
     do {
       guard let attempt = try environment.database.withConnection({ try $0.attempt(reference) }),
@@ -209,6 +212,7 @@ extension WorkerEngine {
     var skewBackoff = environment.limits.clockSkewBackoff
     while true {
       try Task.checkCancellation()
+      if let unsettled = unsettledResults[entry.reference] { countResultRetry(unsettled) }
       if try needsSigningAgain(entry.object) { entry = try signAgain(entry) }
       switch await environment.transport.send(.result(entry.object, entry.reference)) {
       case .accepted:
@@ -217,11 +221,13 @@ extension WorkerEngine {
         return
       case .refused(let problem) where problem.isRetryable:
         if problem.isRosterChanged { countResend(of: .attemptResult) }
+        unsettledResults[entry.reference] = Reason(token: problem.reason)
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: honoredRetryAfter(problem), random: environment.random))
       case .refused(let problem) where suspectClockSkew(problem):
         // Not the result's fault: kept, and signed again once the clocks may agree (cerebryte#23).
         environment.logger.warning("result_kept", metadata: logged(entry, reason: problem.reason))
+        unsettledResults[entry.reference] = Reason(token: problem.reason)
         try await environment.clock.sleep(
           for: skewBackoff.next(retryAfterSeconds: nil, random: environment.random))
         entry = try signAgain(entry)
@@ -240,12 +246,14 @@ extension WorkerEngine {
         return
       case .refused(let problem) where problem.status == 403 && Self.keptReasons.contains(problem.reason):
         environment.logger.info("result_kept", metadata: logged(entry, reason: problem.reason))
+        unsettledResults[entry.reference] = Reason(token: problem.reason)
         return
       case .refused(let problem):
         environment.logger.warning("result_refused", metadata: logged(entry, reason: problem.reason))
         try answered(entry, problem.reason)
         return
       case .unreachable, .heartbeat, .offer, .noOffer, .prekeyHeld:
+        unsettledResults[entry.reference] = .unreachable
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }
@@ -299,5 +307,7 @@ extension WorkerEngine {
         }
       }
     }
+    unsettledResults[entry.reference] = nil
+    if recoveredResults.remove(entry.reference) != nil { countRecovery(.deliveredResult) }
   }
 }

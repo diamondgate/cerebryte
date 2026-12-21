@@ -80,3 +80,18 @@ public struct MetricsSnapshot: Codable, Equatable, Sendable {
 }
 
 extension MetricKind: Codable {}
+
+extension MetricsSnapshot {
+  /// The same snapshot with `node` as the `node` label of every sample that names no node: a worker's series, as
+  /// its own scrape and the coordinator's aggregate both name them.
+  public func labeled(node: MetricNodeID) -> MetricsSnapshot {
+    var labeled = self
+    for index in labeled.families.indices {
+      for sample in labeled.families[index].samples.indices
+      where labeled.families[index].samples[sample].labels[LabelSpec.node.name] == nil {
+        labeled.families[index].samples[sample].labels[LabelSpec.node.name] = node.text
+      }
+    }
+    return labeled
+  }
+}
