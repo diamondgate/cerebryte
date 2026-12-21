@@ -1,0 +1,214 @@
+import Testing
+
+@testable import CerebryteTerminal
+
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
+/// A pseudo-terminal, so that no test touches the terminal it runs in.
+private final class PseudoTerminal {
+  let master: Int32
+  let slave: Int32
+
+  init(columns: UInt16 = 80, rows: UInt16 = 24) throws {
+    var master: Int32 = -1
+    var slave: Int32 = -1
+    var size = winsize()
+    size.ws_col = columns
+    size.ws_row = rows
+    try #require(openpty(&master, &slave, nil, nil, &size) == 0)
+    self.master = master
+    self.slave = slave
+    _ = fcntl(master, F_SETFL, O_NONBLOCK)
+  }
+
+  deinit {
+    // The master first: closing a slave with output nobody has read can wait for it to drain.
+    close(master)
+    close(slave)
+  }
+
+  func attributes() throws -> termios {
+    var attributes = termios()
+    try #require(tcgetattr(slave, &attributes) == 0)
+    return attributes
+  }
+
+  /// What has been written to the terminal since the last call.
+  func output() -> String {
+    var received: [UInt8] = []
+    var buffer = [UInt8](repeating: 0, count: 256)
+    while true {
+      let count = read(master, &buffer, buffer.count)
+      guard count > 0 else { return String(decoding: received, as: UTF8.self) }
+      received += buffer[..<count]
+    }
+  }
+
+  func type(_ bytes: [UInt8]) throws {
+    var bytes = bytes
+    let count = bytes.count
+    try #require(write(master, &bytes, count) == count)
+  }
+}
+
+private func controlCharacter(_ attributes: termios, _ index: Int32) -> UInt8 {
+  withUnsafeBytes(of: attributes.c_cc) { $0[Int(index)] }
+}
+
+private func expectSameSettings(_ restored: termios, _ original: termios) {
+  // macOS sets PENDIN itself on returning to canonical mode, until the next input is processed.
+  let ignored = tcflag_t(PENDIN)
+  #expect(restored.c_lflag & ~ignored == original.c_lflag & ~ignored)
+  #expect(restored.c_iflag == original.c_iflag)
+  #expect(controlCharacter(restored, VMIN) == controlCharacter(original, VMIN))
+  #expect(controlCharacter(restored, VTIME) == controlCharacter(original, VTIME))
+}
+
+private let enterSequences = "\u{1B}[?2004h\u{1B}[?7l"
+private let restoreSequences = "\u{1B}[?7h\u{1B}[?2004l"
+
+/// Serialized because a terminal device changes what the whole process does on a signal.
+@Suite(.timeLimit(.minutes(1)), .serialized)
+struct RawModeTests {
+  @Test(.timeLimit(.minutes(1))) func rawModeClearsCanonAndEcho() throws {
+    let terminal = try PseudoTerminal()
+    let rawMode = try RawMode(fileDescriptor: terminal.slave)
+    defer { rawMode.restore() }
+
+    let attributes = try terminal.attributes()
+    #expect(attributes.c_lflag & tcflag_t(ICANON | ECHO | ISIG | IEXTEN) == 0)
+    #expect(attributes.c_iflag & tcflag_t(ICRNL | IXON) == 0)
+    #expect(controlCharacter(attributes, VMIN) == 1)
+    #expect(controlCharacter(attributes, VTIME) == 0)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func rawModeKeepsOutputProcessing() throws {
+    let terminal = try PseudoTerminal()
+    let rawMode = try RawMode(fileDescriptor: terminal.slave)
+    defer { rawMode.restore() }
+
+    let flags = tcflag_t(OPOST) | tcflag_t(ONLCR)
+    #expect(try terminal.attributes().c_oflag & flags == flags)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func bracketedPasteAndAutoWrapAreSetOnEntryAndResetOnRestore() throws {
+    let terminal = try PseudoTerminal()
+    let rawMode = try RawMode(fileDescriptor: terminal.slave)
+    #expect(terminal.output() == enterSequences)
+
+    rawMode.restore()
+    #expect(terminal.output() == restoreSequences)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func restoreBringsBackOriginal() throws {
+    let terminal = try PseudoTerminal()
+    let original = try terminal.attributes()
+    let rawMode = try RawMode(fileDescriptor: terminal.slave)
+
+    rawMode.restore()
+    expectSameSettings(try terminal.attributes(), original)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func restoreIsIdempotent() throws {
+    let terminal = try PseudoTerminal()
+    let original = try terminal.attributes()
+    let rawMode = try RawMode(fileDescriptor: terminal.slave)
+    rawMode.restore()
+    _ = terminal.output()
+
+    rawMode.restore()
+    #expect(terminal.output() == "")
+    expectSameSettings(try terminal.attributes(), original)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func rawModeRefusesAPipe() throws {
+    var ends: [Int32] = [-1, -1]
+    try #require(pipe(&ends) == 0)
+    defer { ends.forEach { _ = close($0) } }
+
+    #expect(throws: TerminalError.notATerminal) { try RawMode(fileDescriptor: ends[0]) }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func notATerminalIsRefused() throws {
+    let terminal = try PseudoTerminal()
+    var ends: [Int32] = [-1, -1]
+    try #require(pipe(&ends) == 0)
+    defer { ends.forEach { _ = close($0) } }
+
+    #expect(throws: TerminalError.notATerminal) {
+      try StandardTerminalDevice.open(input: ends[0], output: terminal.slave)
+    }
+    #expect(throws: TerminalError.notATerminal) {
+      try StandardTerminalDevice.open(input: terminal.slave, output: ends[1])
+    }
+    #expect(terminal.output() == "")
+  }
+
+  @Test(.timeLimit(.minutes(1))) func signalPathRestores() throws {
+    let terminal = try PseudoTerminal()
+    let original = try terminal.attributes()
+    let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+    _ = terminal.output()
+
+    device.handleTerminatingSignal(restoringOnly: true)
+    expectSameSettings(try terminal.attributes(), original)
+    #expect(terminal.output() == restoreSequences)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func droppingTheDeviceRestores() throws {
+    let terminal = try PseudoTerminal()
+    let original = try terminal.attributes()
+    do {
+      let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+      device.write("hello")
+    }
+
+    #expect(terminal.output() == enterSequences + "hello" + restoreSequences)
+    expectSameSettings(try terminal.attributes(), original)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func sizeIsTheTerminals() throws {
+    let terminal = try PseudoTerminal(columns: 100, rows: 30)
+    let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+
+    #expect(device.size() == (columns: 100, rows: 30))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func sizeOfAnUnsizedTerminalIsTheTraditionalOne() throws {
+    let terminal = try PseudoTerminal(columns: 0, rows: 0)
+    let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+
+    #expect(device.size() == (columns: 80, rows: 24))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func bytesArriveAsTyped() async throws {
+    let terminal = try PseudoTerminal()
+    let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+    var chunks = device.bytes().makeAsyncIterator()
+    // Control-C and a carriage return, which a cooked terminal would act on or translate.
+    try terminal.type([0x03, 0x0D])
+
+    var received: [UInt8] = []
+    while received.count < 2, let chunk = await chunks.next() {
+      received += chunk
+    }
+    #expect(received == [0x03, 0x0D])
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      ([String: String](), true),
+      (["TERM": "xterm-256color"], true),
+      (["TERM": "dumb"], false),
+      (["NO_COLOR": "1"], false),
+      (["NO_COLOR": ""], false),
+    ])
+  func colorFollowsTheEnvironment(environment: [String: String], allowed: Bool) {
+    #expect(StandardTerminalDevice.colorAllowed(environment: environment) == allowed)
+  }
+}
