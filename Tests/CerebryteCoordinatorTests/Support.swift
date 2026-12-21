@@ -18,18 +18,27 @@ struct Coordinator {
   /// The fleet's clock under a guard that follows it; the queue judges time by it.
   let clockGuard: ClockGuard
 
-  /// - Parameter published: whether the fleet's genesis roster is held; otherwise none is yet.
+  /// - Parameters:
+  ///   - published: whether the fleet's genesis roster is held; otherwise none is yet.
+  ///   - clockAheadOfMark: how far the fleet's clock is moved past the new database's mark before the guard starts.
+  ///     The backwards limit or more starts it `unconfirmed`, as a start that cannot tell a step from time passed.
   init(
     roster: RosterHolder? = nil, published: Bool = true, trust: Fleet.Trust = .development,
-    sleeper: any Clock<Duration> = ManualSleepClock()
+    sleeper: any Clock<Duration> = ManualSleepClock(), clockAheadOfMark: TimeInterval = 0
   ) throws {
     fleet = try Fleet(trust: trust)
     self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
     let database = try inMemoryCoordinatorDatabase()
+    fleet.clock.advance(by: clockAheadOfMark)
     clockGuard = try NodeClocks.coordinator(following: fleet.clock).clockGuard(on: database)
     queue = JobQueue(
       database: database, roster: self.roster, clock: clockGuard.clock, sleeper: sleeper, metrics: .forTests()
     )
+  }
+
+  /// The API over the queue, gated on the guard, as the application serves it.
+  func api(logger: Logger = Logger(label: "cerebryte-coordinator")) -> CoordinatorAPI {
+    CoordinatorAPI(queue: queue, clockGuard: clockGuard, logger: logger)
   }
 
   func application(

@@ -9,7 +9,7 @@ import Testing
 
 // Each refusal of the queue is counted once, where the API answers it (docs/operations.md, "Coordinator metrics").
 
-private func api() throws -> CoordinatorAPI { CoordinatorAPI(queue: try Coordinator().queue) }
+private func api() throws -> CoordinatorAPI { try Coordinator().api() }
 
 private func refuse(_ problem: APIProblem, in api: CoordinatorAPI, as operation: OperationLabel) async {
   _ = await api.respond(operation, or: { status, _ in status }) { () async throws(APIProblem) -> Int in

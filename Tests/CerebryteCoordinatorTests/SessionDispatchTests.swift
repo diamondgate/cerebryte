@@ -22,7 +22,7 @@ private func recorded(_ coordinator: Coordinator) throws -> (
 ) {
   let router = Router()
   let handlers = RecordedHandlers()
-  try CoordinatorAPI(queue: coordinator.queue).registerHandlers(
+  try coordinator.api().registerHandlers(
     on: RecordingTransport(transport: router, recorded: handlers), middlewares: [ErrorHandlingMiddleware()])
   return (router, handlers)
 }

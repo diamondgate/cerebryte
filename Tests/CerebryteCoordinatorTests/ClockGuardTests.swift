@@ -8,6 +8,7 @@ import Hummingbird
 import HummingbirdTesting
 import Logging
 import Testing
+import Yams
 
 @testable import CerebryteCoordinator
 
@@ -142,4 +143,147 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
     #expect(accepted.status == .ok)
     #expect(try SignedObject(parsing: Data(buffer: accepted.body)).header.issuedAt == Fleet.start + 300)
   }
+}
+
+// MARK: - Refusing work
+
+/// One operation of the API document, routed as its path, method and body's media type say, with a value of the
+/// right form for each path parameter.
+private struct RoutedOperation {
+  let id: String
+  let method: HTTPRequest.Method
+  let uri: String
+  let mediaType: String?
+}
+
+private func routedOperations() throws -> [RoutedOperation] {
+  let specURL = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("Sources/CerebryteAPI/openapi.yaml")
+  let spec = try #require(try Yams.load(yaml: String(contentsOf: specURL, encoding: .utf8)) as? [String: Any])
+  let paths = try #require(spec["paths"] as? [String: [String: Any]])
+  let components = try #require(spec["components"] as? [String: Any])
+  let bodies = try #require(components["requestBodies"] as? [String: [String: Any]])
+  let values = [
+    "{jobId}": String(repeating: "a", count: 64), "{attempt}": "1",
+    "{tokenId}": UUID().uuidString.lowercased(), "{requestId}": UUID().uuidString.lowercased(),
+  ]
+  var routed: [RoutedOperation] = []
+  for (path, operations) in paths {
+    let uri = values.reduce(path) { $0.replacingOccurrences(of: $1.key, with: $1.value) }
+    for (method, operation) in operations {
+      guard let operation = operation as? [String: Any], let id = operation["operationId"] as? String else {
+        continue
+      }
+      var body = operation["requestBody"] as? [String: Any]
+      if let reference = body?["$ref"] as? String {
+        body = bodies[String(reference.split(separator: "/").last ?? "")]
+      }
+      let mediaType = (body?["content"] as? [String: Any])?.keys.first
+      routed.append(
+        RoutedOperation(
+          id: id, method: HTTPRequest.Method(rawValue: method.uppercased()) ?? .get, uri: uri,
+          mediaType: mediaType))
+    }
+  }
+  return routed.sorted { $0.id < $1.id }
+}
+
+/// A coordinator whose clock refuses work, `behind` its mark or `unconfirmed`.
+private func refusing(_ state: ClockState) throws -> Coordinator {
+  guard state == .behind else { return try Coordinator(clockAheadOfMark: 600) }
+  let coordinator = try Coordinator()
+  coordinator.fleet.clock.advance(by: 600)
+  _ = coordinator.clockGuard.status
+  coordinator.fleet.clock.advance(by: -600)
+  return coordinator
+}
+
+/// While the clock refuses new work, every operation but the health check answers 503 with the state's reason and
+/// `Retry-After`, before anything about the request is checked; the health check answers as ever.
+@Test(.timeLimit(.minutes(1)), arguments: [ClockState.behind, .unconfirmed])
+func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockState) async throws {
+  let coordinator = try refusing(state)
+  #expect(coordinator.clockGuard.status.state == state)
+  let operations = try routedOperations()
+  #expect(operations.count == 25)
+  let key = coordinator.fleet.key(SessionScene.coordinatorID)
+  try await coordinator.application(responderKey: { _ in key }).test(.router) { client in
+    for operation in operations {
+      let response = try await client.execute(
+        uri: operation.uri, method: operation.method,
+        headers: operation.mediaType.map { [.contentType: $0] } ?? [:],
+        body: operation.mediaType.map { _ in ByteBuffer(string: "x") })
+      guard operation.id != "getHealth" else {
+        #expect(response.status == .ok)
+        continue
+      }
+      #expect(response.status == .serviceUnavailable, "\(operation.id)")
+      #expect(response.problem?.reason == state.refusalReason, "\(operation.id)")
+      #expect(response.headers[.retryAfter] == "5", "\(operation.id)")
+    }
+  }
+}
+
+/// A coordinator behind its mark takes work again by itself once its clock is back.
+@Test(.timeLimit(.minutes(1))) func aCoordinatorBehindItsMarkAnswersAgainOnceItsClockIsBack() async throws {
+  let coordinator = try refusing(.behind)
+  let fleet = coordinator.fleet
+  try await coordinator.application().test(.router) { client in
+    let refused = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
+    #expect(refused.problem?.reason == "clock_behind")
+    fleet.clock.advance(by: 600)
+    let answered = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
+    #expect(answered.status == .ok)
+  }
+  #expect(coordinator.clockGuard.status.state == .ok)
+}
+
+/// While the clock refuses new work, the sweep lapses no offer, though guarded time has run past its timeout on the
+/// old timeline; once the step settles, the next sweep does.
+@Test(.timeLimit(.minutes(1))) func theSweepChangesNothingWhileTheClockRefusesWork() async throws {
+  let fleet = try Fleet()
+  let database = try inMemoryCoordinatorDatabase()
+  let job: JobRecord
+  do {
+    // The queue as the last run left it: an offer standing, its mark seeded at the database's making.
+    let queue = JobQueue(
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+      metrics: .forTests())
+    guard case .created(let created) = try await queue.submit(try fleet.jobSpec()) else {
+      throw CoordinatorTestError.notCreated
+    }
+    job = created
+    _ = try await queue.heartbeat(try fleet.heartbeat())
+    guard case .offer = try await queue.claim(try fleet.claim()) else {
+      throw CoordinatorTestError.unexpected
+    }
+  }
+  fleet.clock.advance(by: 600)
+  let clockGuard = try NodeClocks.coordinator(following: fleet.clock).clockGuard(on: database)
+  #expect(clockGuard.status.state == .unconfirmed)
+  let queue = JobQueue(
+    database: database, roster: fleet.rosterHolder(), clock: clockGuard.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests())
+  let sleeper = ManualSleepClock()
+  let service = Task {
+    await SweepService(
+      queue: queue, sessions: nil,
+      clock: CoordinatorClock(clockGuard: clockGuard, logger: Logger(label: "test")),
+      sleeper: sleeper, logger: Logger(label: "test")
+    ).run()
+  }
+  defer { service.cancel() }
+  let interval = Duration.seconds(queue.policy.sweepInterval)
+  try await eventually { sleeper.sleeperCount == 1 }
+  fleet.clock.advance(by: 100)
+  #expect(Int64(clockGuard.clock.now().timeIntervalSince1970) == Fleet.start + 100)
+  sleeper.advance(by: interval)
+  try await eventually { sleeper.sleeperCount == 1 }
+  #expect(try await queue.job(job.jobID, for: Fleet.laptop).state != .queued)
+
+  fleet.clock.advance(by: 30)
+  #expect(clockGuard.status.state == .ok)
+  sleeper.advance(by: interval)
+  try await eventually { try await queue.job(job.jobID, for: Fleet.laptop).state == .queued }
 }

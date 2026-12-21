@@ -126,3 +126,111 @@ private func heartbeatSignedAt(_ setup: EngineSetup, _ engine: WorkerEngine, rep
   #expect(log.entries("worker_started").first?.metadata["roster_version"] == "1")
   #expect(await engine.heldRosterVersion == 1)
 }
+
+// MARK: - Refusing work
+
+/// Moves the worker's system clock `seconds` ahead and, once its guard has read it, back again: the worker is then
+/// that far behind its mark.
+private func turnBack(_ setup: EngineSetup, _ engine: WorkerEngine, by seconds: TimeInterval) async {
+  setup.fleet.clock.advance(by: seconds)
+  _ = await engine.environment.clockGuard.status
+  setup.fleet.clock.advance(by: -seconds)
+}
+
+/// A worker behind its mark claims nothing and heartbeats on, at what its clock reads; once its clock is back at
+/// the mark it claims again, with nothing done by hand.
+@Test(.timeLimit(.minutes(1))) func aWorkerBehindItsMarkClaimsNothingAndHeartbeatsOn() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  await turnBack(setup, engine, by: 600)
+  #expect(await engine.environment.clockGuard.status.state == .behind)
+  #expect(try await engine.claim() == .notClaiming)
+  #expect(try await heartbeatSignedAt(setup, engine, reply: try setup.reply()) == Fleet.start)
+  #expect(!setup.transport.hasPending)
+
+  setup.fleet.clock.advance(by: 600)
+  let claim = Task { try await engine.claim() }
+  try await setup.transport.next { if case .claim = $0 { return true } else { return false } }.answer(
+    .noOffer)
+  #expect(try await value(of: claim) == .noOffer)
+}
+
+/// An offer that reaches a worker behind its mark is withheld, not refused: nothing is recorded or sent, so the
+/// offer lapses and the node is not excluded from the job.
+@Test(.timeLimit(.minutes(1))) func anOfferIsWithheldNotRefusedWhileTheWorkerIsBehind() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
+  await turnBack(setup, engine, by: 600)
+  let replayRecords = try setup.replayRecords()
+  #expect(try await engine.admit(offer) == .withheld("clock_behind"))
+  #expect(try setup.attempt(offer.reference) == nil)
+  #expect(try setup.database.withConnection { try $0.pendingResults() }.isEmpty)
+  #expect(try setup.replayRecords() == replayRecords)
+  #expect(
+    setup.log.entries("offer_withheld").map(\.metadata) == [
+      ["job_id": "\(offer.jobID)", "attempt": "1", "reason": "clock_behind"]
+    ])
+  #expect(!setup.transport.hasPending)
+}
+
+/// An attempt admitted before the clock went behind is dropped, never asked to start.
+@Test(.timeLimit(.minutes(1))) func anAdmittedAttemptIsDroppedNotStartedWhileTheWorkerIsBehind() async throws
+{
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
+  #expect(try await engine.admit(offer) == .admitted)
+  await turnBack(setup, engine, by: 600)
+  #expect(try await engine.start(offer.reference) == .dropped("clock_behind"))
+  #expect(try setup.attempt(offer.reference)?.phase == .dropped)
+  #expect(try setup.events().contains { $0.event == .dropped && $0.reason == "clock_behind" })
+  #expect(setup.log.entries("attempt_dropped").first?.metadata["reason"] == "clock_behind")
+  #expect(!setup.transport.hasPending)
+}
+
+/// A relayed cancel is not obeyed while the worker is behind: it is not checked, so not spent, and the run goes on.
+/// Relayed once the clock is back, it stops the run.
+@Test(.timeLimit(.minutes(1))) func aCancelIsObeyedOnlyOnceTheClockIsBack() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try await setup.running(on: engine)
+  await turnBack(setup, engine, by: 600)
+  try await setup.heartbeatRound(
+    engine,
+    reply: try setup.reply(attempts: [
+      AttemptAnswer(
+        reference: offer.reference, status: .stop(.cancelled, cancel: try setup.fleet.cancel(offer.jobID)))
+    ]))
+  #expect(try setup.attempt(offer.reference)?.phase == .executing)
+  #expect(try setup.attempt(offer.reference)?.cancelHash == nil)
+  #expect(
+    setup.log.entries("stop_not_obeyed").map(\.metadata) == [
+      ["job_id": "\(offer.jobID)", "attempt": "1", "reason": "clock_behind"]
+    ])
+  #expect(setup.log.entries("cancel_refused").isEmpty)
+
+  setup.fleet.clock.advance(by: 600)
+  try await setup.heartbeatRound(
+    engine,
+    reply: try setup.reply(attempts: [
+      AttemptAnswer(
+        reference: offer.reference, status: .stop(.cancelled, cancel: try setup.fleet.cancel(offer.jobID)))
+    ]))
+  let result = try await setup.transport.next()
+  #expect(try StrictJSONBody.decode(ResultBody.self, from: try result.object.body).outcome == .cancelled)
+}
+
+/// What the worker already runs goes on while it is behind: the run ends and its result is delivered.
+@Test(.timeLimit(.minutes(1))) func aRunningAttemptEndsAndReportsWhileTheWorkerIsBehind() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try await setup.running(on: engine, runSeconds: 30)
+  await turnBack(setup, engine, by: 600)
+  try await setup.advanceSleeper(by: .seconds(30))
+  let result = try await setup.nextResult()
+  #expect(try StrictJSONBody.decode(ResultBody.self, from: try result.object.body).outcome == .succeeded)
+  #expect(try result.object.header.issuedAt == Fleet.start)
+  result.answer(.accepted)
+  try await eventually { try setup.attempt(offer.reference)?.phase == .reported }
+}

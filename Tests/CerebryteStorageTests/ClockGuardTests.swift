@@ -991,3 +991,14 @@ func clockSettings(limit: Int64, settle: Int64, drain: Int64 = 500) -> ClockGuar
   #expect(first.elapsed > .zero)
   #expect(second.elapsed >= first.elapsed)
 }
+
+/// A state refuses new work exactly when it gives a reason for it, and each reason names its state.
+@Test(.timeLimit(.minutes(1))) func aStateRefusesWorkExactlyWhenItGivesAReason() {
+  for state in ClockState.allCases {
+    #expect((state.refusalReason != nil) == state.refusesWork, "\(state)")
+  }
+  #expect(
+    ClockState.allCases.compactMap(\.refusalReason) == [
+      "clock_behind", "clock_unconfirmed", "clock_quarantined",
+    ])
+}

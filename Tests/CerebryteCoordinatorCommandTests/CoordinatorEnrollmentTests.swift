@@ -6,6 +6,7 @@ import CerebryteQueue
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
+import Logging
 import Synchronization
 import Testing
 
@@ -36,31 +37,28 @@ private struct CoordinatorEnrolling {
     try fleet.writeTrustFile(in: directory.path)
     let issued = try scene.issue(grant)
     bundle = issued.bundle
-    let queue = try await Self.openQueue(in: directory.path, fleet: fleet)
+    let queue = try await Self.openQueue(in: directory.path, fleet: fleet).queue
     _ = try await queue.publishRoster(fleet.roster.encoded)
     _ = try await queue.publishEnrollmentPrekey(scene.prekeyObject)
     _ = try await queue.openEnrollmentToken(issued.announcement, tokenID: bundle.token.id)
   }
 
-  /// The queue as a start of the coordinator opens it.
-  static func openQueue(in directory: String, fleet: Fleet) async throws -> JobQueue {
-    let database = try StateDatabase.open(
-      CoordinatorDatabase.kind, in: directory, at: fleet.clock.unixSeconds)
-    let queue = JobQueue(
-      database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-      sleeper: ManualSleepClock(), metrics: .forTests())
-    _ = try await queue.loadRoster()
-    return queue
+  /// The queue as a start of the coordinator opens it, with the clock guard it judges time by.
+  static func openQueue(in directory: String, fleet: Fleet) async throws -> OpenedQueue {
+    try await CoordinatorServer.openQueue(
+      stateDirectory: directory, clocks: .coordinator(following: fleet.clock), sleeper: ManualSleepClock(),
+      alerts: { _ in }, metrics: .forTests(), logger: Logger(label: "test") { _ in SwiftLogNoOpLogHandler() })
   }
 
   /// The queue a start of the coordinator opens on its state directory.
-  func openQueue() async throws -> JobQueue { try await Self.openQueue(in: directory.path, fleet: fleet) }
+  func openQueue() async throws -> OpenedQueue { try await Self.openQueue(in: directory.path, fleet: fleet) }
 
   /// The enrollment a start of the coordinator makes: it knows only what the state directory and the queue hold.
-  func enrollment(_ queue: JobQueue) -> DeviceEnrollment {
+  func enrollment(_ opened: OpenedQueue) -> DeviceEnrollment {
     CoordinatorEnrollment.make(
-      stateDirectory: directory.path, queue: queue, wallClock: fleet.clock,
-      alerts: AlertSink(metrics: queue.metrics, clock: fleet.clock, logger: log.logger), logger: log.logger)
+      stateDirectory: directory.path, queue: opened.queue, clockGuard: opened.clockGuard,
+      alerts: AlertSink(metrics: opened.queue.metrics, clock: fleet.clock, logger: log.logger),
+      logger: log.logger)
   }
 
   var files: EnrollmentFiles { EnrollmentFiles(stateDirectory: directory.path) }
@@ -89,10 +87,11 @@ private struct CoordinatorEnrolling {
   }
 
   /// The coordinator's enrollment into `trust` rather than the trust its queue loaded.
-  func enrollment(_ queue: JobQueue, trust: FleetTrust) -> DeviceEnrollment {
+  func enrollment(_ opened: OpenedQueue, trust: FleetTrust) -> DeviceEnrollment {
     CoordinatorEnrollment.make(
-      stateDirectory: directory.path, queue: queue, trust: trust, wallClock: fleet.clock,
-      alerts: AlertSink(metrics: queue.metrics, clock: fleet.clock, logger: log.logger), logger: log.logger)
+      stateDirectory: directory.path, queue: opened.queue, trust: trust, clockGuard: opened.clockGuard,
+      alerts: AlertSink(metrics: opened.queue.metrics, clock: fleet.clock, logger: log.logger),
+      logger: log.logger)
   }
 
   /// Publishes the roster after `roster`, with the coordinator's identity suspended.
@@ -136,8 +135,9 @@ private struct CoordinatorEnrolling {
 
 @Test(.timeLimit(.minutes(1))) func aCoordinatorThatIsNotEnrolledWaitsForABundle() async throws {
   let enrolling = try await CoordinatorEnrolling()
-  let queue = try await enrolling.openQueue()
-  var enrollment = enrolling.enrollment(queue)
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
+  var enrollment = enrolling.enrollment(opened)
   #expect(try await enrollment.advance() == .wait)
   #expect(try await enrollment.advance() == .wait)
   #expect(enrolling.log.entries("awaiting_enrollment").count == 1)
@@ -161,10 +161,11 @@ private struct CoordinatorEnrolling {
 @Test(.timeLimit(.minutes(1))) func aCoordinatorEnrollsThroughItsOwnQueueAndPinsItsID() async throws {
   for trust in [Fleet.Trust.production, .development] {
     let enrolling = try await CoordinatorEnrolling(trust: trust)
-    let queue = try await enrolling.openQueue()
+    let opened = try await enrolling.openQueue()
+    let queue = opened.queue
     let heldTrust = try enrolling.trustFile
     try enrolling.handOff()
-    var enrollment = enrolling.enrollment(queue)
+    var enrollment = enrolling.enrollment(opened)
     #expect(try await enrolling.settle(&enrollment) == .wait)
     // The request is made, as a node, and held by the coordinator's own queue.
     let pending = try enrolling.pending()
@@ -208,8 +209,9 @@ private struct CoordinatorEnrolling {
   var approved = false
   var progress = EnrollmentProgress.advanced
   for _ in 0..<40 where progress != .enrolled {
-    let queue = try await enrolling.openQueue()
-    var enrollment = enrolling.enrollment(queue)
+    let opened = try await enrolling.openQueue()
+    let queue = opened.queue
+    var enrollment = enrolling.enrollment(opened)
     progress = try await enrollment.advance()
     if progress == .wait, !approved {
       try await enrolling.approve(on: queue)
@@ -217,7 +219,7 @@ private struct CoordinatorEnrolling {
     }
   }
   #expect(progress == .enrolled)
-  #expect(try await enrolling.openQueue().coordinatorIdentity()?.nodeID == "coordinator-1")
+  #expect(try await enrolling.openQueue().queue.coordinatorIdentity()?.nodeID == "coordinator-1")
   #expect(try enrolling.names == [FleetTrustFile.name, NodeKeyFile.name])
   #expect(enrolling.log.entries("enrollment_request_received").count == 1)
   #expect(enrolling.log.entries("enrollment_completed").count == 1)
@@ -228,8 +230,9 @@ private struct CoordinatorEnrolling {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
   do {
-    let queue = try await enrolling.openQueue()
-    var enrollment = enrolling.enrollment(queue)
+    let opened = try await enrolling.openQueue()
+    let queue = opened.queue
+    var enrollment = enrolling.enrollment(opened)
     try await enrolling.settle(&enrollment)
     try await enrolling.approve(on: queue)
     for _ in 0..<10 where try await queue.coordinatorIdentity() == nil {
@@ -237,8 +240,8 @@ private struct CoordinatorEnrolling {
     }
   }
   #expect(try enrolling.names.contains(EnrollmentFiles.adoptedName))
-  let queue = try await enrolling.openQueue()
-  var restarted = enrolling.enrollment(queue)
+  let opened = try await enrolling.openQueue()
+  var restarted = enrolling.enrollment(opened)
   #expect(try await enrolling.settle(&restarted) == .enrolled)
   #expect(try enrolling.names == [FleetTrustFile.name, NodeKeyFile.name])
   #expect(enrolling.log.entries("enrollment_completed").count == 1)
@@ -256,8 +259,9 @@ private func adopt(_ enrolling: CoordinatorEnrolling, _ enrollment: inout Device
 @Test(.timeLimit(.minutes(1))) func aCoordinatorKeyReplacedSinceTheRequestIsNotPinned() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
-  let queue = try await enrolling.openQueue()
-  var enrollment = enrolling.enrollment(queue)
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
+  var enrollment = enrolling.enrollment(opened)
   try await enrolling.settle(&enrollment)
   try await enrolling.approve(on: queue)
   try await adopt(enrolling, &enrollment)
@@ -275,8 +279,9 @@ private func adopt(_ enrolling: CoordinatorEnrolling, _ enrollment: inout Device
 @Test(.timeLimit(.minutes(1))) func anAdoptedChainChangedSinceItWasKeptIsNotPinned() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
-  let queue = try await enrolling.openQueue()
-  var enrollment = enrolling.enrollment(queue)
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
+  var enrollment = enrolling.enrollment(opened)
   try await enrolling.settle(&enrollment)
   try await enrolling.approve(on: queue)
   try await adopt(enrolling, &enrollment)
@@ -304,8 +309,9 @@ private func adopt(_ enrolling: CoordinatorEnrolling, _ enrollment: inout Device
 @Test(.timeLimit(.minutes(1))) func anIdentitySuspendedBeforeThePinIsNotPinned() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
-  let queue = try await enrolling.openQueue()
-  var enrollment = enrolling.enrollment(queue)
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
+  var enrollment = enrolling.enrollment(opened)
   try await enrolling.settle(&enrollment)
   let approval = try await enrolling.approve(on: queue)
   try await adopt(enrolling, &enrollment)
@@ -333,8 +339,9 @@ private func expectNothingKept(
   fields[3] = Data(repeating: 7, count: 32).base64EncodedString().replacingOccurrences(of: "+", with: "-")
     .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
   try enrolling.handOff(fields.joined(separator: ":"))
-  let queue = try await enrolling.openQueue()
-  var enrollment = enrolling.enrollment(queue)
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
+  var enrollment = enrolling.enrollment(opened)
   #expect(try await enrolling.settle(&enrollment) == .wait)
   try await expectNothingKept(
     enrolling, on: queue, reason: "authority_key_mismatch", trust: try enrolling.trustFile)
@@ -345,8 +352,9 @@ private func expectNothingKept(
 @Test(.timeLimit(.minutes(1))) func aRequestNeverAnsweredEndsWhenItsTokenCloses() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
-  let queue = try await enrolling.openQueue()
-  var enrollment = enrolling.enrollment(queue)
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
+  var enrollment = enrolling.enrollment(opened)
   #expect(try await enrolling.settle(&enrollment) == .wait)
   #expect(try enrolling.names.contains(NodeKeyFile.name))
   enrolling.fleet.clock.advance(by: TimeInterval(DeviceEnrollment.tokenWindow + 1))
@@ -371,8 +379,9 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
   ] {
     let enrolling = try await CoordinatorEnrolling(grant: coordinatorGrant(roles: roles))
     try enrolling.handOff()
-    let queue = try await enrolling.openQueue()
-    var enrollment = enrolling.enrollment(queue)
+    let opened = try await enrolling.openQueue()
+    let queue = opened.queue
+    var enrollment = enrolling.enrollment(opened)
     try await enrolling.settle(&enrollment)
     try await enrolling.approve(on: queue)
     #expect(try await enrolling.settle(&enrollment) == .wait)
@@ -386,8 +395,9 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
 @Test(.timeLimit(.minutes(1))) func anAdoptionUnderAnotherTrustThanTheQueuesIsRefused() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
-  let queue = try await enrolling.openQueue()
-  var enrollment = enrolling.enrollment(queue, trust: try otherTrust())
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
+  var enrollment = enrolling.enrollment(opened, trust: try otherTrust())
   try await enrolling.settle(&enrollment)
   try await enrolling.approve(on: queue)
   #expect(try await enrolling.settle(&enrollment) == .wait)
@@ -406,12 +416,13 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
 @Test(.timeLimit(.minutes(1))) func anAdoptionKeptUnderAnotherTrustIsRefusedAfterARestart() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
-  let queue = try await enrolling.openQueue()
-  var enrollment = enrolling.enrollment(queue)
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
+  var enrollment = enrolling.enrollment(opened)
   try await enrolling.settle(&enrollment)
   try await enrolling.approve(on: queue)
   try await adopt(enrolling, &enrollment)
-  var restarted = enrolling.enrollment(queue, trust: try otherTrust())
+  var restarted = enrolling.enrollment(opened, trust: try otherTrust())
   #expect(try await enrolling.settle(&restarted) == .wait)
   try await expectNothingKept(
     enrolling, on: queue, reason: "fleet_trust_mismatch", trust: try enrolling.trustFile)
@@ -432,8 +443,9 @@ private func otherTrust() throws -> FleetTrust {
 @Test(.timeLimit(.minutes(1))) func theTrustFileOnDiskIsNotTheTrustTheCoordinatorEnrollsInto() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
-  let queue = try await enrolling.openQueue()
-  var enrollment = enrolling.enrollment(queue)
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
+  var enrollment = enrolling.enrollment(opened)
   try await enrolling.settle(&enrollment)
   try await enrolling.approve(on: queue)
   try FileManager.default.removeItem(atPath: enrolling.directory.file(FleetTrustFile.name))
@@ -457,8 +469,9 @@ private func otherTrust() throws -> FleetTrust {
     let path = enrolling.directory.file(name)
     try OwnerOnlyPath.writeNew(path, contents: Data("a node key".utf8))
     try enrolling.handOff()
-    let queue = try await enrolling.openQueue()
-    var enrollment = enrolling.enrollment(queue)
+    let opened = try await enrolling.openQueue()
+    let queue = opened.queue
+    var enrollment = enrolling.enrollment(opened)
     #expect(try await enrolling.settle(&enrollment) == .wait)
     #expect(enrolling.reason(of: "enrollment_failed") == "node_key_not_pinned")
     #expect(try enrolling.names == [FleetTrustFile.name, name])
@@ -472,8 +485,9 @@ private func otherTrust() throws -> FleetTrust {
 @Test(.timeLimit(.minutes(1))) func aBundleForACoordinatorEnrolledAlreadyIsRefused() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
-  let queue = try await enrolling.openQueue()
-  var enrollment = enrolling.enrollment(queue)
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
+  var enrollment = enrolling.enrollment(opened)
   try await enrolling.settle(&enrollment)
   try await enrolling.approve(on: queue)
   #expect(try await enrolling.settle(&enrollment) == .enrolled)
@@ -496,14 +510,15 @@ private func otherTrust() throws -> FleetTrust {
 
 @Test(.timeLimit(.minutes(1))) func theStartLogsTheIdentityTheCoordinatorEnrolledAs() async throws {
   let enrolling = try await CoordinatorEnrolling()
-  let queue = try await enrolling.openQueue()
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
   let check = CapturedLog()
   await CoordinatorIdentityCheck.log(
     stateDirectory: enrolling.directory.path, queue: queue, logger: check.logger)
   #expect(check.all.isEmpty)
 
   try enrolling.handOff()
-  var enrollment = enrolling.enrollment(queue)
+  var enrollment = enrolling.enrollment(opened)
   try await enrolling.settle(&enrollment)
   let approval = try await enrolling.approve(on: queue)
   #expect(try await enrolling.settle(&enrollment) == .enrolled)
@@ -537,7 +552,8 @@ private func otherTrust() throws -> FleetTrust {
 /// A key file that is not the key pinned, or none, is reported; the coordinator still serves.
 @Test(.timeLimit(.minutes(1))) func aKeyOtherThanThePinnedOneIsReportedUnusable() async throws {
   let enrolling = try await CoordinatorEnrolling()
-  let queue = try await enrolling.openQueue()
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
   _ = try await queue.pinCoordinatorIdentity(
     nodeID: Fleet.mac, publicKey: enrolling.fleet.key(Fleet.mac).publicKey, requestID: UUID())
   await CoordinatorIdentityCheck.log(
@@ -579,14 +595,15 @@ private final class FailingPin: EnrollmentPin, Sendable {
 @Test(.timeLimit(.minutes(1))) func theEnrollmentServicePausesOnALocalFailureAndResumes() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff()
-  let queue = try await enrolling.openQueue()
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
   let logger = enrolling.log.logger
   let pin = FailingPin(
     CoordinatorPin(queue: queue, trust: queue.fleetTrust, wallClock: enrolling.fleet.clock, logger: logger))
   let enrollment = DeviceEnrollment(
     stateDirectory: enrolling.directory.path, pin: pin,
     transport: InProcessEnrollmentTransport(
-      api: CoordinatorAPI(queue: queue, logger: logger), logger: logger),
+      api: CoordinatorAPI(queue: queue, clockGuard: opened.clockGuard, logger: logger), logger: logger),
     wallClock: enrolling.fleet.clock, alertResponseRefused: { _, _ in }, logger: logger)
   let sleeper = ManualSleepClock()
   let service = EnrollmentService(enrollment: enrollment, sleeper: sleeper, logger: logger)
@@ -620,8 +637,9 @@ private let hardwareTestsEnabled =
 func theCoordinatorsHardwareKeyIsMadeByTheServiceAndPinned() async throws {
   let enrolling = try await CoordinatorEnrolling()
   try enrolling.handOff(keyStorage: .hardware)
-  let queue = try await enrolling.openQueue()
-  var enrollment = enrolling.enrollment(queue)
+  let opened = try await enrolling.openQueue()
+  let queue = opened.queue
+  var enrollment = enrolling.enrollment(opened)
   try await enrolling.settle(&enrollment)
   #expect(
     try enrolling.pending().claim.identityKey.protection == KeyProtection(mldsa: .hardware, ecdsa: .hardware))

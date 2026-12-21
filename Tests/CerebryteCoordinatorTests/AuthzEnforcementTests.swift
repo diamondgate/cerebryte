@@ -97,7 +97,7 @@ private struct Scene {
   }
 
   private func request(_ operation: String, through client: some TestClientProtocol) async throws -> Outcome {
-    let api = CoordinatorAPI(queue: coordinator.queue)
+    let api = coordinator.api()
     func signed(_ uri: String, _ object: Data) async throws -> Outcome {
       let response = try await client.post(uri, object)
       var outcome = Outcome(status: Int(response.status.code), reason: response.problem?.reason)

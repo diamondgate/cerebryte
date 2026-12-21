@@ -430,7 +430,8 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
     responder: ResponderIdentity(queue: queue, loadKey: { _ in key }, clock: scene.fleet.clock),
     handlers: RecordedHandlers(),
     logger: Logger(label: "test"))
-  let api = CoordinatorAPI(queue: queue, sessions: sessions, logger: Logger(label: "test"))
+  let api = CoordinatorAPI(
+    queue: queue, clockGuard: scene.coordinator.clockGuard, sessions: sessions, logger: Logger(label: "test"))
   let output = try await api.exchangeSessionFrame(
     .init(
       body: .application_vnd_period_cerebryte_period_session_hyphen_frame(
