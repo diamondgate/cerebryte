@@ -239,8 +239,10 @@ public struct Fleet: Sendable {
       .jobCancel, body: encode(CancelBody(jobID: jobID)), by: signer, lifetime: 300, presenceKey: presenceKey)
   }
 
-  public func claim(by node: String = Fleet.mac, waitSeconds: Int64 = 0) throws -> Data {
-    try sign(.jobClaim, body: encode(ClaimBody(waitSeconds: waitSeconds)), by: node)
+  public func claim(by node: String = Fleet.mac, waitSeconds: Int64 = 0, issuedAt: Int64? = nil) throws
+    -> Data
+  {
+    try sign(.jobClaim, body: encode(ClaimBody(waitSeconds: waitSeconds)), by: node, issuedAt: issuedAt)
   }
 
   public func start(_ jobID: String, attempt: Int64, by node: String = Fleet.mac) throws -> Data {

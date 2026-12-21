@@ -181,6 +181,48 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     ]] == 5)
 }
 
+/// Once a reset naming the coordinator is applied, a claim or heartbeat signed before it is refused 409
+/// `signed_before_reset`, and counted with the requests its clock refused; one signed at its time is taken.
+@Test(.timeLimit(.minutes(1))) func theAPIRefusesAClaimOrHeartbeatSignedBeforeTheCoordinatorsReset()
+  async throws
+{
+  let coordinator = try Coordinator()
+  let fleet = coordinator.fleet
+  guard
+    case .pinned = try await coordinator.queue.pinCoordinatorIdentity(
+      nodeID: Fleet.otherMac, publicKey: fleet.key(Fleet.otherMac).publicKey, requestID: UUID())
+  else { throw CoordinatorTestError.unexpected }
+  fleet.clock.advance(by: 3_600)
+  _ = coordinator.clockGuard.status
+  fleet.clock.advance(by: -3_600)
+  let claim = try fleet.claim(by: Fleet.mac, issuedAt: Fleet.start - 1)
+  let heartbeat = try fleet.heartbeat(by: Fleet.mac, issuedAt: Fleet.start - 1)
+  try await coordinator.application().test(.router) { client in
+    let applied = try await client.put(
+      "/nodes/\(Fleet.otherMac)/clock-reset", try fleet.clockReset(for: Fleet.otherMac, replaces: futureMark))
+    #expect(applied.status == .ok)
+    #expect(coordinator.clockGuard.status.state == .ok)
+    for (uri, object) in [("/attempts/claim", claim), ("/nodes/heartbeat", heartbeat)] {
+      let refused = try await client.post(uri, object)
+      #expect(refused.status == .conflict)
+      #expect(refused.problem?.reason == "signed_before_reset")
+    }
+    let taken = try await client.post(
+      "/nodes/heartbeat", try fleet.heartbeat(by: Fleet.mac, issuedAt: Fleet.start))
+    #expect(taken.status == .ok)
+    let claimed = try await client.post(
+      "/attempts/claim", try fleet.claim(by: Fleet.mac, issuedAt: Fleet.start))
+    #expect(claimed.status == .noContent)
+  }
+  let metrics = coordinator.queue.metrics
+  for operation in ["claimJob", "reportHeartbeat"] {
+    #expect(metrics.value(MetricCatalogue.clockWorkRefusedTotal, ["operation": operation]) == 1)
+    #expect(
+      metrics.value(
+        MetricCatalogue.queueRejectionsTotal, ["operation": operation, "reason": "signed_before_reset"]) == 1)
+  }
+}
+
 /// A coordinator behind its mark refuses every reset but one naming itself, which its guard applies at once.
 @Test(.timeLimit(.minutes(1))) func aCoordinatorBehindItsMarkAppliesAResetNamingItselfAndNoOther()
   async throws

@@ -1005,7 +1005,8 @@ func anAppliedResetLowersTheMarkAndQuarantinesTheNodeUntilItsQuarantineIsComplet
 }
 
 /// The guard says how far the latest reset lowered its mark, for the coordinator's quarantine to move back what it
-/// stamped ahead (docs/spec/time.md, "Quarantine"), after a restart too.
+/// stamped ahead, and when it was applied, before which the coordinator takes no claim or heartbeat
+/// (docs/spec/time.md, "Quarantine"), after a restart too.
 @Test(.timeLimit(.minutes(1))) func theGuardSaysHowFarTheLatestResetLoweredTheMark() throws {
   let directory = try TemporaryDirectory()
   let system: ManualClock
@@ -1015,13 +1016,16 @@ func anAppliedResetLowersTheMarkAndQuarantinesTheNodeUntilItsQuarantineIsComplet
     #expect(corrected.node.clockGuard.latestReset == nil)
     reset = try corrected.reset()
     try corrected.apply(reset)
-    let latest = LatestReset(hash: reset.object.contentHash, lowered: corrected.mark - corrected.raw)
+    let latest = LatestReset(
+      hash: reset.object.contentHash, lowered: corrected.mark - corrected.raw, appliedAt: corrected.raw)
     #expect(corrected.node.clockGuard.latestReset == latest)
     system = corrected.node.system
   }
+  system.advance(by: 600)
   let restarted = try GuardedNode(in: directory, system: system)
   #expect(restarted.clockGuard.latestReset?.lowered == 3_600)
   #expect(restarted.clockGuard.latestReset?.hash == reset.object.contentHash)
+  #expect(restarted.clockGuard.latestReset?.appliedAt == Fleet.start + 100 - 3_600)
 }
 
 /// A reset names the mark it replaces, which it changes: it works once.

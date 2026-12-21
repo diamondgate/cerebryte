@@ -248,6 +248,7 @@ private let laterClockNodeKind = DatabaseKind(
   #expect(kept.map(\.1) == [reset.object.encoded])
   #expect(kept.map(\.2) == [reset.object.contentHash])
   #expect(restored.clockGuard.appliedReset == reset.object.contentHash)
+  #expect(restored.clockGuard.latestReset?.appliedAt == mark - 3_600)
   // Behind the same mark again, with a clock that agrees with the reset: it is not applied twice.
   restored.step(3_480)
   restored.pass(120)

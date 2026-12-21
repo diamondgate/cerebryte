@@ -801,3 +801,61 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   #expect(ClockEventLabel.allCases.count == ClockEvent.Kind.allCases.count)
   for kind in ClockEvent.Kind.allCases { #expect(ClockEventLabel(kind).rawValue == kind.rawValue) }
 }
+
+/// A coordinator whose clock ran an hour ahead, its mark set back by a reset naming it, the quarantine carried out.
+private func resetAfterAnHourAhead(_ opened: OpenedQueue, _ fleet: Fleet) async throws {
+  let clock = testClock(opened.clockGuard)
+  clock.checkpoint()
+  fleet.clock.advance(by: 3_600)
+  _ = opened.clockGuard.status
+  fleet.clock.advance(by: -3_600)
+  let verified = try ClockResetVerifier(
+    fleetID: Fleet.fleetID, trust: fleet.fleetTrust.rosters, clock: opened.clockGuard.clock
+  ).verify(
+    try fleet.clockReset(for: Fleet.otherMac, replaces: Fleet.start + 3_600), current: fleet.roster,
+    highestEpochSeen: 1)
+  try clock.apply(ClockReset(verified), as: Fleet.otherMac)
+  await clock.carryOutQuarantine(queue: opened.queue, sessions: nil)
+  #expect(opened.clockGuard.status.state == .ok)
+}
+
+/// The coordinator takes no claim or heartbeat signed before its latest reset was applied, and takes one signed at
+/// that time, after a restart and after a restore of a snapshot taken before the reset too: the time is that of
+/// the reset's `reset_applied` event, which both keep (docs/spec/time.md, "Quarantine").
+@Test(.timeLimit(.minutes(1))) func theTimeOfTheLatestResetHoldsAcrossARestartAndARestore() async throws {
+  let fleet = try Fleet()
+  let directory = try coordinatorState(fleet)
+  let snapshot = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start)
+    .withConnection {
+      try Snapshots.take(
+        of: $0, kind: CoordinatorDatabase.kind, in: directory.path, label: "before-the-reset", at: Fleet.start
+      )
+    }
+  let claim = try fleet.claim(by: Fleet.mac, issuedAt: Fleet.start - 1)
+  let heartbeat = try fleet.heartbeat(by: Fleet.mac, issuedAt: Fleet.start - 1)
+  let refusesWhatWasSignedBefore = { (queue: JobQueue) async in
+    await #expect(throws: QueueRejection.signedBeforeReset) { try await queue.claim(claim) }
+    await #expect(throws: QueueRejection.signedBeforeReset) { try await queue.heartbeat(heartbeat) }
+    await #expect(throws: Never.self) {
+      try await queue.heartbeat(try fleet.heartbeat(by: Fleet.mac, issuedAt: Fleet.start))
+    }
+  }
+  do {
+    let opened = try await start(directory, fleet)
+    try await resetAfterAnHourAhead(opened, fleet)
+    #expect(opened.clockGuard.latestReset?.appliedAt == Fleet.start)
+    await refusesWhatWasSignedBefore(opened.queue)
+    _ = try opened.clockGuard.flush()
+  }
+  do {
+    let restarted = try await start(directory, fleet)
+    #expect(restarted.clockGuard.latestReset?.appliedAt == Fleet.start)
+    await refusesWhatWasSignedBefore(restarted.queue)
+  }
+  _ = try Snapshots.restore(
+    CoordinatorDatabase.kind, in: directory.path, snapshot: snapshot, at: Fleet.start, trust: fleet.fleetTrust
+  )
+  let restored = try await start(directory, fleet)
+  #expect(restored.clockGuard.latestReset?.appliedAt == Fleet.start)
+  await refusesWhatWasSignedBefore(restored.queue)
+}

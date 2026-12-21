@@ -8,6 +8,15 @@ import Testing
 
 @testable import CerebryteQueue
 
+/// The time a coordinator's latest clock reset was applied, set by hand.
+final class ResetFloor: Sendable {
+  private let value = Mutex<Int64?>(nil)
+
+  var current: Int64? { value.withLock { $0 } }
+
+  func set(_ floor: Int64) { value.withLock { $0 = floor } }
+}
+
 /// A queue on an in-memory coordinator database, with a test fleet and hand-moved clocks.
 struct Harness {
   let fleet: Fleet
@@ -16,6 +25,8 @@ struct Harness {
   let sleeper = ManualSleepClock()
   let alerts = AlertLog()
   let notices = NoticeLog()
+  /// The time of the coordinator's latest clock reset, as its guard holds it; none until a test sets it.
+  let resetFloor = ResetFloor()
   let queue: JobQueue
 
   /// - Parameter published: whether the fleet's genesis roster is held, as if loaded; otherwise none is, as
@@ -30,12 +41,14 @@ struct Harness {
     fleet = try Fleet(trust: trust)
     database = try inMemoryCoordinatorDatabase()
     self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
+    let resetFloor = resetFloor
     queue = JobQueue(
       database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, metrics: .forTests(),
       policy: policy,
       alerts: alerts.record, notices: notices.record, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter,
       clockRefusals: clockRefusals, clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold,
-      nodeMetricsStaleAfter: nodeMetricsStaleAfter, exportsNodeReports: exportsNodeReports)
+      nodeMetricsStaleAfter: nodeMetricsStaleAfter, exportsNodeReports: exportsNodeReports,
+      clockResetFloor: { resetFloor.current })
   }
 
   var clock: ManualClock { fleet.clock }

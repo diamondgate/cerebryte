@@ -53,8 +53,8 @@ let everyQueueRejection: [QueueRejection] = [
   .object(.expired), .body(.malformedBody), .invalidBody("x"), .pathBodyMismatch, .bandNotAllowed,
   .quotaExceeded, .wrongIdentityKind, .permissionDenied(.permissionNotGranted), .overCapacity,
   .rosterCapExceeded, .notOwn, .notFound, .conflictingResubmission, .alreadyTerminal, .staleAttempt,
-  .offerExpired, .jobExpired, .outcomeNotAllowed, .heartbeatRequired, .staleHeartbeat, .staleReport,
-  .rosterUnavailable,
+  .offerExpired, .jobExpired, .outcomeNotAllowed, .heartbeatRequired, .staleHeartbeat, .signedBeforeReset,
+  .staleReport, .rosterUnavailable,
   .storeUnavailable, .invalidQuery("x"), .settingNotTunable("x"), .tuningOutOfBounds("x"),
   .invalidTuning("x"),
   .tuningChainBroken, .rosterChanged(checked: 1, current: 2), .roster(.chainBroken),
@@ -86,6 +86,7 @@ func caseName(_ value: QueueRejection) -> String {
   case .outcomeNotAllowed: "outcomeNotAllowed"
   case .heartbeatRequired: "heartbeatRequired"
   case .staleHeartbeat: "staleHeartbeat"
+  case .signedBeforeReset: "signedBeforeReset"
   case .staleReport: "staleReport"
   case .rosterUnavailable: "rosterUnavailable"
   case .storeUnavailable: "storeUnavailable"
