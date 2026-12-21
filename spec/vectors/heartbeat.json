@@ -1,0 +1,95 @@
+{
+  "cases" : [
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXX0=",
+      "name" : "no clock"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJiZWhpbmQiLCAiaGlnaF93YXRlciI6IDE4MDAwMDM2MDB9fQ==",
+      "clock" : {
+        "high_water" : 1800003600,
+        "state" : "behind"
+      },
+      "name" : "a clock without applied_reset"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJxdWFyYW50aW5lZCIsICJoaWdoX3dhdGVyIjogMTgwMDAwMDAwMCwgImFwcGxpZWRfcmVzZXQiOiAiQVFJREJBVUdCd2dKQ2dzTURRNFBFQkVTRXhRVkZoY1lHUm9iSEIwZUh5QT0ifX0=",
+      "clock" : {
+        "applied_reset" : "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+        "high_water" : 1800000000,
+        "state" : "quarantined"
+      },
+      "name" : "a clock naming the reset applied"
+    },
+    {
+      "body_base64" : "eyJjbG9jayI6eyJhcHBsaWVkX3Jlc2V0IjoiQVFJREJBVUdCd2dKQ2dzTURRNFBFQkVTRXhRVkZoY1lHUm9iSEIwZUh5QT0iLCJoaWdoX3dhdGVyIjoxODAwMDAwMDAwLCJzdGF0ZSI6Im9rIn0sImNhcGFjaXR5IjogeyJtZW1vcnlfYnl0ZXMiOiAxNzE3OTg2OTE4NCwgImNwdV9taWxsaXMiOiA4MDAwLCAiZ3B1cyI6IDEsICJtYWNvc192bV9zbG90cyI6IDJ9LCAicnVubmluZyI6IFtdfQ==",
+      "clock" : {
+        "applied_reset" : "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+        "high_water" : 1800000000,
+        "state" : "ok"
+      },
+      "name" : "taken in another member order and spacing"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJvayIsICJoaWdoX3dhdGVyIjogMTgwMDAwMDAwMCwgImFwcGxpZWRfcmVzZXQiOiAiQVFJREJBVUdCd2dKQ2dzTURRNFBFQkVTRXhRVkZoY1lHUm9iSEIwZUh3PT0ifX0=",
+      "name" : "an applied_reset of 31 bytes",
+      "refused" : "invalid_body"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJvayIsICJoaWdoX3dhdGVyIjogMTgwMDAwMDAwMCwgImFwcGxpZWRfcmVzZXQiOiAiQVFJREJBVUdCd2dKQ2dzTURRNFBFQkVTRXhRVkZoY1lHUm9iSEIwZUh5QWgifX0=",
+      "name" : "an applied_reset of 33 bytes",
+      "refused" : "invalid_body"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJvayIsICJoaWdoX3dhdGVyIjogMTgwMDAwMDAwMCwgImFwcGxpZWRfcmVzZXQiOiAiIn19",
+      "name" : "an empty applied_reset",
+      "refused" : "invalid_body"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJvayIsICJoaWdoX3dhdGVyIjogMTgwMDAwMDAwMCwgImFwcGxpZWRfcmVzZXQiOiAibm90IGJhc2U2NCEifX0=",
+      "name" : "an applied_reset not base64",
+      "refused" : "malformed_body"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJvayIsICJoaWdoX3dhdGVyIjogMTgwMDAwMDAwMCwgImFwcGxpZWRfcmVzZXQiOiAiQVFJREJBVUdCd2dKQ2dzTURRNFBFQkVTRXhRVkZoY1lHUm9iSEIwZUh5QSJ9fQ==",
+      "name" : "an applied_reset without its padding",
+      "refused" : "malformed_body"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJvayIsICJoaWdoX3dhdGVyIjogMTgwMDAwMDAwMCwgImFwcGxpZWRfcmVzZXQiOiAiMDEwMjAzMDQwNTA2MDcwODA5MGEwYjBjMGQwZTBmMTAxMTEyMTMxNDE1MTYxNzE4MTkxYTFiMWMxZDFlMWYyMCJ9fQ==",
+      "name" : "an applied_reset in hex",
+      "refused" : "invalid_body"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJvayIsICJoaWdoX3dhdGVyIjogMTgwMDAwMDAwMCwgImFwcGxpZWRfcmVzZXQiOiBudWxsfX0=",
+      "name" : "a null applied_reset",
+      "refused" : "unknown_field"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJvayIsICJoaWdoX3dhdGVyIjogMTgwMDAwMDAwMCwgIm9mZnNldF9taWxsaXNlY29uZHMiOiAzfX0=",
+      "name" : "an unknown clock member",
+      "refused" : "unknown_field"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogbnVsbH0=",
+      "name" : "a null clock",
+      "refused" : "unknown_field"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJmYXN0IiwgImhpZ2hfd2F0ZXIiOiAxODAwMDAwMDAwfX0=",
+      "name" : "an unknown state",
+      "refused" : "malformed_body"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJvayJ9fQ==",
+      "name" : "a clock without high_water",
+      "refused" : "malformed_body"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJvayIsICJoaWdoX3dhdGVyIjogOTAwNzE5OTI1NDc0MDk5Mn19",
+      "name" : "a high_water past 2^53 - 1",
+      "refused" : "invalid_body"
+    }
+  ],
+  "description" : "heartbeat bodies as exact bytes, base64, and what a coordinator takes of each: the node's clock, absent when the body has none, or the reason it refuses the body, strict parsing's first. applied_reset is the content hash of the latest reset the node applied, base64, 32 bytes. See docs/spec/job-spec.md, \"heartbeat\", and docs/spec/time.md, \"Delivery\"."
+}
