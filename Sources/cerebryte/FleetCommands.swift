@@ -198,7 +198,8 @@ struct Metrics: Command {
       (docs/spec/metrics.md, "Formats"). --node prints one worker's newest report instead, as the coordinator \
       holds it, as that node's series or as JSON. The coordinator only relays reports: --verify checks the \
       node's own signature on it against this client's roster, read again from the directory first, and \
-      refuses one that does not verify.
+      refuses one that does not verify. Standard error says when the report was signed and how long ago, and \
+      warns report_old past --max-age-seconds.
       """)
 
   enum Format: String, ExpressibleByArgument, CaseIterable {
@@ -219,9 +220,28 @@ struct Metrics: Command {
   )
   var verify = false
 
+  @Option(
+    help: """
+      With --node: warn when the report was signed longer ago than this many seconds, 60 to 3600. Default: 180, \
+      the coordinator's default stale bound.
+      """)
+  var maxAgeSeconds: Int64?
+
+  /// The coordinator's default bound for a report to go stale, the heartbeat's lost threshold.
+  static let defaultMaxAgeSeconds: Int64 = 180
+  static let maxAgeSecondsRange: ClosedRange<Int64> = 60...3_600
+
   func validate() throws {
     if global.json, format == .text { throw ValidationError("--json and --format text ask for two formats.") }
     if verify, node == nil { throw ValidationError("--verify checks a node's report: give --node.") }
+    if let maxAgeSeconds {
+      guard node != nil else {
+        throw ValidationError("--max-age-seconds is for a node's report: give --node.")
+      }
+      guard Self.maxAgeSecondsRange.contains(maxAgeSeconds) else {
+        throw ValidationError("--max-age-seconds must be 60 to 3600.")
+      }
+    }
     // Its series are labeled with it, and `other` is the label of the series past a family's node cap.
     if let node, MetricNodeID(node) == nil {
       throw ValidationError("--node must be a node's roster id, and not other.")
@@ -234,7 +254,9 @@ struct Metrics: Command {
       (invocation) async throws(Failure) -> Void in
       try await invocation.reading { () async throws(Failure) in
         if let node {
-          try await NodeReportView.show(node, verifying: verify, asJSON: format == .json, invocation)
+          try await NodeReportView.show(
+            node, verifying: verify, asJSON: format == .json,
+            maxAgeSeconds: maxAgeSeconds ?? Self.defaultMaxAgeSeconds, invocation)
           return
         }
         switch format {
@@ -276,9 +298,9 @@ struct Metrics: Command {
 
 /// One node's newest metrics report, as `metrics --node` prints it (docs/cli.md, "Metrics").
 private enum NodeReportView {
-  static func show(_ node: String, verifying: Bool, asJSON: Bool, _ invocation: Invocation)
-    async throws(Failure)
-  {
+  static func show(
+    _ node: String, verifying: Bool, asJSON: Bool, maxAgeSeconds: Int64, _ invocation: Invocation
+  ) async throws(Failure) {
     let report = try await fetched(node, invocation)
     let read = verifying ? try await verified(report, of: node, invocation) : try unchecked(report, of: node)
     let kept = read.body.samples.compactMap {
@@ -299,10 +321,31 @@ private enum NodeReportView {
       let lines = PrometheusTextEncoder.encode(snapshot).split(separator: "\n").map(String.init)
       invocation.print(lines: lines)
     }
-    if !verifying {
+    warnOfAge(read, of: node, maxAgeSeconds: maxAgeSeconds, invocation)
+  }
+
+  /// When the report was signed, how long ago on this client's clock, and the run it counts: on standard error in
+  /// every format, so a report served as current but minutes old is seen as such.
+  private static func warnOfAge(
+    _ read: Read, of node: String, maxAgeSeconds: Int64, _ invocation: Invocation
+  ) {
+    let name = Text.printable(node)
+    let age = wholeSeconds(invocation.environment.wallClock.now()) - read.signedAt
+    let ago = age >= 0 ? "\(age) s ago" : "\(-age) s ahead of this client's clock"
+    let facts =
+      "signed at \(Text.time(read.signedAt)) (\(ago)), sequence \(read.body.sequence), started_at "
+      + Text.time(read.body.startedAt)
+    if read.verified {
+      invocation.warn("report_verified: node \(name) \(facts)")
+    } else {
       invocation.warn(
-        "report_not_verified: node \(Text.printable(node))'s report as the coordinator holds it; --verify checks "
-          + "the node's own signature")
+        "report_not_verified: node \(name)'s report as the coordinator holds it: \(facts); --verify checks the "
+          + "node's own signature")
+    }
+    if age > maxAgeSeconds {
+      invocation.warn(
+        "report_old: node \(name)'s report was signed \(age) s ago, more than \(maxAgeSeconds) s; the node may "
+          + "have stopped reporting, or the coordinator may be serving an older report")
     }
   }
 

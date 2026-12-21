@@ -509,13 +509,17 @@ func metricsForANodeWarnsOfAnOldReport() async throws {
     try scene.fleet.nodeMetrics(
       sequence: 2, samples: [NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 1)]))
   try await serving(scene) { coordinator in
-    scene.clock.advance(by: 180)
+    let advance = { (seconds: TimeInterval) in
+      scene.clock.advance(by: seconds)
+      scene.coordinatorClock.advance(by: seconds)
+    }
+    advance(180)
     let fresh = await scene.run(["metrics", "--node", Fleet.mac, "--verify"], at: coordinator)
     #expect(fresh.status == 0, "\(fresh.error)")
     #expect(fresh.error.contains("(180 s ago)"))
     #expect(!fresh.error.contains("report_old"))
 
-    scene.clock.advance(by: 1)
+    advance(1)
     for arguments in [["--verify"], ["--json"], []] {
       let old = await scene.run(["metrics", "--node", Fleet.mac] + arguments, at: coordinator)
       #expect(old.status == 0, "\(old.error)")
