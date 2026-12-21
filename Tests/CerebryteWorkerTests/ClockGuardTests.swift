@@ -302,6 +302,32 @@ private func pass(_ seconds: Int64, _ fleet: Fleet, _ monotonic: ManualSleepCloc
   #expect(try await engine.admit(fresh) == .admitted)
 }
 
+/// While the clock refuses new work the worker makes no prekey: one signed at what its clock reads, ahead of its
+/// guarded time while a step settles, would not be current yet, so every maintenance would make another. Once the
+/// step settles it makes one.
+@Test(.timeLimit(.minutes(1))) func noPrekeyIsMadeWhileAForwardStepSettles() async throws {
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let setup = try EngineSetup(
+    fleet, installPrekey: false, clocks: steppingClocks(fleet, monotonic: monotonic))
+  let engine = try setup.engine()
+  fleet.clock.advance(by: 3_600)
+  #expect(await engine.environment.clockGuard.status.state == .unconfirmed)
+  try await setup.heartbeatRound(
+    engine, reply: try setup.reply(rosters: try setup.chain(), prekeyID: .some(nil)))
+  for _ in 0..<7 {
+    pass(15, fleet, monotonic)
+    try await engine.maintainPrekeys()
+  }
+  #expect(await engine.prekeysHeld == 0)
+  #expect(setup.log.entries("prekey_created").isEmpty)
+  pass(ClockGuardSettings.defaults.stepSettleSeconds, fleet, monotonic)
+  #expect(await engine.environment.clockGuard.status.state == .ok)
+  try await engine.maintainPrekeys()
+  #expect(await engine.prekeysHeld == 1)
+  #expect(await engine.currentPrekey != nil)
+}
+
 /// The first start after the clock migration, its system clock past the seeded mark, is unconfirmed: the worker
 /// takes no new work until the new time settles, and refuses a checkpoint issued on the new time as not yet valid.
 /// Once it settles, the checkpoint relayed again is taken and the worker claims, with nothing done by hand.
