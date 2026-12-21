@@ -3,14 +3,18 @@ import CerebryteEnrollment
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteSession
+import CerebryteStorage
+import Foundation
 import OpenAPIRuntime
 
 /// Why the API refused a request: the queue's reasons, plus what only the HTTP layer can tell.
 enum APIProblem: Error {
   case queue(QueueRejection)
   /// A heartbeat or directory request refused after its signatures verified, with the rosters its reply would
-  /// have carried.
-  case refusedWithRosters(QueueRejection, RosterDelivery)
+  /// have carried, and for a heartbeat refused `stale_heartbeat` the reset it would have relayed.
+  case refusedWithRosters(QueueRejection, RosterDelivery, clockReset: Data?)
+  /// A `clock-reset` naming the coordinator that its own clock guard refused to apply.
+  case clockResetRefused(ClockResetRefusal)
   /// A read with no session-authenticated peer.
   case sessionRequired
   /// The coordinator has no identity to answer sessions as.
@@ -41,7 +45,8 @@ enum APIProblem: Error {
 
   var reason: String {
     switch self {
-    case .queue(let rejection), .refusedWithRosters(let rejection, _): rejection.reason
+    case .queue(let rejection), .refusedWithRosters(let rejection, _, _): rejection.reason
+    case .clockResetRefused(let refusal): refusal.rawValue
     case .sessionRequired: "session_required"
     case .sessionUnavailable: "session_unavailable"
     case .sessionUnknown: "session_unknown"
@@ -61,7 +66,10 @@ enum APIProblem: Error {
   /// The status codes of the spec's description.
   var status: Int {
     switch self {
-    case .refusedWithRosters(let rejection, _): APIProblem.queue(rejection).status
+    case .refusedWithRosters(let rejection, _, _): APIProblem.queue(rejection).status
+    case .queue(.clockReset(let rejection)): Self.status(of: rejection)
+    case .clockResetRefused(.storeUnavailable): 503
+    case .clockResetRefused: 409
     case .queue(.object(let rejection)): Self.status(of: rejection)
     case .queue(.roster(let rejection)): Self.status(of: rejection)
     case .queue(.checkpoint(let rejection)): Self.status(of: rejection)
@@ -145,6 +153,14 @@ enum APIProblem: Error {
     }
   }
 
+  private static func status(of rejection: ClockResetRejection) -> Int {
+    switch rejection {
+    case .object(let rejection): status(of: rejection)
+    case .body, .invalidBody: 400
+    case .trustModeMismatch, .signersNotAuthorized: 403
+    }
+  }
+
   private static func status(of rejection: RosterCheckpointRejection) -> Int {
     switch rejection {
     case .object(let rejection): status(of: rejection)
@@ -185,11 +201,12 @@ enum APIProblem: Error {
     switch self {
     case .queue(let rejection):
       body.detail = rejection.detail
-    case .refusedWithRosters(let rejection, let delivery):
+    case .refusedWithRosters(let rejection, let delivery, let clockReset):
       body.detail = rejection.detail
       body.rosters = delivery.rosters.map(Base64EncodedData.init)
       body.roster_version = Int64(clamping: delivery.rosterVersion)
       body.roster_checkpoint = delivery.checkpoint.map(Base64EncodedData.init)
+      body.clock_reset = clockReset.map(Base64EncodedData.init)
     default:
       break
     }

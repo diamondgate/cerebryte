@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteMetrics
 import CerebryteStorage
 import Logging
@@ -26,6 +27,22 @@ final class CoordinatorClock: Sendable {
 
   /// Writes the mark and the pending events whatever the interval, as the coordinator stops.
   func flush() { write { try clockGuard.flush() } }
+
+  /// Applies `reset` to this coordinator's mark (docs/spec/time.md, "Reset"), as `nodeID`, its enrolled id, with
+  /// the clocks' agreement held to the backwards limit. What it writes is logged, counted and raised at once.
+  func apply(_ reset: ClockReset, as nodeID: String) throws(ClockResetRefusal) {
+    let limit = Duration.seconds(clockGuard.settings.backwardsLimitSeconds)
+    let events = try clockGuard.applyReset(reset, nodeID: nodeID, agreementLimit: limit)
+    metrics.increment(MetricCatalogue.clockResetAppliedTotal)
+    record(events)
+    export(clockGuard.status)
+    alerts.raise(
+      .clockResetApplied,
+      [
+        "replaced_high_water": "\(reset.replacesHighWater)", "high_water": "\(clockGuard.status.highWater)",
+        "reset_hash": "\(reset.object.contentHash.lowercaseHex)",
+      ])
+  }
 
   private func write(_ body: () throws -> [ClockEvent]) {
     do {

@@ -24,8 +24,10 @@ public struct CoordinatorAPI: APIProtocol {
 
   let queue: JobQueue
   /// The guard whose guarded time the queue judges by: while its state refuses new work, so does every operation
-  /// but `getHealth`.
-  let clockGuard: ClockGuard
+  /// but `getHealth`, and `publishClockReset` for a reset naming the coordinator.
+  var clockGuard: ClockGuard { clock.clockGuard }
+  /// The guard at work: what a reset applied here writes is logged, counted and raised through it.
+  let clock: CoordinatorClock
   /// Nil when nothing serves sessions: the session operations answer `session_unavailable`. Weak, as the session
   /// service holds the handlers made of this API; the application holds it (``SessionShutdown``).
   weak var sessions: SessionService?
@@ -34,12 +36,16 @@ public struct CoordinatorAPI: APIProtocol {
   public init(
     queue: JobQueue, clockGuard: ClockGuard, logger: Logger = Logger(label: "cerebryte-coordinator")
   ) {
-    self.init(queue: queue, clockGuard: clockGuard, sessions: nil, logger: logger)
+    let alerts = AlertSink(metrics: queue.metrics, clock: SystemWallClock(), logger: logger)
+    self.init(
+      queue: queue,
+      clock: CoordinatorClock(clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger),
+      sessions: nil, logger: logger)
   }
 
-  init(queue: JobQueue, clockGuard: ClockGuard, sessions: SessionService?, logger: Logger) {
+  init(queue: JobQueue, clock: CoordinatorClock, sessions: SessionService?, logger: Logger) {
     self.queue = queue
-    self.clockGuard = clockGuard
+    self.clock = clock
     self.sessions = sessions
     self.logger = logger
   }
@@ -183,7 +189,8 @@ public struct CoordinatorAPI: APIProtocol {
               rosters: reply.roster.rosters.map(Base64EncodedData.init),
               roster_version: Int64(clamping: reply.roster.rosterVersion),
               roster_checkpoint: reply.roster.checkpoint.map(Base64EncodedData.init),
-              prekey_id: reply.prekeyID.map(\.lowercased)))))
+              prekey_id: reply.prekeyID.map(\.lowercased),
+              clock_reset: reply.clockReset.map(Base64EncodedData.init)))))
     }
   }
 
@@ -403,7 +410,8 @@ extension CoordinatorAPI {
       guard let delivery = await queue.delivery(forRefused: object, refusal) else {
         throw .queue(refusal)
       }
-      throw .refusedWithRosters(refusal, delivery)
+      throw .refusedWithRosters(
+        refusal, delivery, clockReset: await queue.clockReset(forRefused: object, refusal))
     }
   }
 }
@@ -583,22 +591,23 @@ extension CoordinatorAPI {
 extension CoordinatorAPI {
   /// Runs `operation`'s handler body; a refusal becomes the operation's `default` response with a `Problem`. Each
   /// refusal the queue made is counted once, in `queue_rejections_total`.
+  ///
+  /// - Parameter gatedByClock: false only for `publishClockReset`, which refuses for the clock itself every reset
+  ///   but one naming the coordinator.
   func respond<Output>(
     _ operation: OperationLabel, or problem: (Int, Components.Responses.Problem) -> Output,
-    _ body: () async throws(APIProblem) -> Output
+    gatedByClock: Bool = true, _ body: () async throws(APIProblem) -> Output
   ) async -> Output {
     // Nothing is judged, recorded or answered against a clock the guard does not trust (docs/spec/time.md,
     // "States"): the client waits, as for an unavailable store.
-    if let reason = clockGuard.status.state.refusalReason {
-      queue.metrics.increment(MetricCatalogue.clockWorkRefusedTotal, labels: [LabelValue(operation)])
-      let refusal = APIProblem.clockRefused(reason: reason)
+    if gatedByClock, let refusal = clockRefusal(of: operation) {
       return problem(refusal.status, refusal.response)
     }
     do {
       return try await body()
     } catch {
       switch error {
-      case .queue(let rejection), .refusedWithRosters(let rejection, _):
+      case .queue(let rejection), .refusedWithRosters(let rejection, _, _):
         queue.metrics.increment(
           MetricCatalogue.queueRejectionsTotal,
           labels: [LabelValue(operation), LabelValue(Reason(token: rejection.reason))])
@@ -607,6 +616,15 @@ extension CoordinatorAPI {
       }
       return problem(error.status, error.response)
     }
+  }
+}
+
+extension CoordinatorAPI {
+  /// The refusal of `operation` while the clock refuses new work, counted; nil while it takes work.
+  func clockRefusal(of operation: OperationLabel) -> APIProblem? {
+    guard let reason = clockGuard.status.state.refusalReason else { return nil }
+    queue.metrics.increment(MetricCatalogue.clockWorkRefusedTotal, labels: [LabelValue(operation)])
+    return .clockRefused(reason: reason)
   }
 }
 
@@ -622,7 +640,7 @@ extension CoordinatorAPI {
     } catch {
       switch error {
       case .queue(.rosterChanged(let checked, let current)),
-        .refusedWithRosters(.rosterChanged(let checked, let current), _):
+        .refusedWithRosters(.rosterChanged(let checked, let current), _, _):
         logger.info(
           "request_refused_roster_changed",
           metadata: [
@@ -638,7 +656,7 @@ extension CoordinatorAPI {
 }
 
 /// Lifts the queue's refusals into API problems. The queue throws nothing else.
-private func queued<T>(_ body: () async throws -> T) async throws(APIProblem) -> T {
+func queued<T>(_ body: () async throws -> T) async throws(APIProblem) -> T {
   do {
     return try await body()
   } catch let rejection as QueueRejection {

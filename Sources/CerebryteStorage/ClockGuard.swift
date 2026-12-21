@@ -29,8 +29,11 @@ public struct ClockGuardSettings: Equatable, Sendable {
     Self.settings.map { ($0.name, self[keyPath: $0.keyPath], Self.defaults[keyPath: $0.keyPath]) }
   }
 
+  public static let backwardsLimitRange: ClosedRange<Int64> = 1...60
+
   public static let settings: [Setting] = [
-    Setting(name: "clock_backwards_limit_seconds", range: 1...60, keyPath: \.backwardsLimitSeconds),
+    Setting(
+      name: "clock_backwards_limit_seconds", range: backwardsLimitRange, keyPath: \.backwardsLimitSeconds),
     Setting(name: "clock_step_settle_seconds", range: 30...3_600, keyPath: \.stepSettleSeconds),
     Setting(name: "clock_drift_drain_ppm", range: 100...1_000, keyPath: \.driftDrainPPM),
   ]

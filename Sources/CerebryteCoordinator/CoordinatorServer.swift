@@ -100,12 +100,12 @@ public enum CoordinatorServer {
     router.add(middleware: WithdrawOnDisconnectMiddleware(path: claimPath))
     // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
     // their 4xx status instead of a 500. Each handler is also recorded, for a session's requests.
-    try CoordinatorAPI(queue: queue, clockGuard: clockGuard, sessions: sessions, logger: logger)
+    let coordinatorClock = CoordinatorClock(
+      clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger)
+    try CoordinatorAPI(queue: queue, clock: coordinatorClock, sessions: sessions, logger: logger)
       .registerHandlers(
         on: RecordingTransport(transport: router, recorded: handlers),
         middlewares: [ErrorHandlingMiddleware()])
-    let coordinatorClock = CoordinatorClock(
-      clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger)
     // The start's clock event and a mark with the boot clock beside it are written at once.
     coordinatorClock.checkpoint()
     var running: [any Service] = [

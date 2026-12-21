@@ -71,6 +71,8 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case checkpoint(RosterCheckpointRejection)
   /// A published prekey was refused for a prekey's own rules; the prekey reason is used as is.
   case prekey(PrekeyRejection)
+  /// A published `clock-reset` was refused; the reset reason is used as is.
+  case clockReset(ClockResetRejection)
   /// A job spec's payload is not a sealed box whose header the coordinator can read; the reason is the box's.
   case sealedPayload(PayloadSealRejection)
   /// An object only the enrollment authority signs is not signed by one identity key alone, of a vault node of the
@@ -120,6 +122,7 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .rosterOutOfOrder: RosterRejection.notBasedOnCurrentRoster.reason
     case .checkpoint(let rejection): rejection.reason
     case .prekey(let rejection): rejection.reason
+    case .clockReset(let rejection): rejection.reason
     case .sealedPayload(let rejection): rejection.reason
     case .signersNotAuthorized: "signers_not_authorized"
     case .enrollmentPrekey(let rejection): rejection.reason

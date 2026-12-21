@@ -749,6 +749,11 @@ public actor JobQueue {
     guard listed.count <= QueuePolicy.maximumListedAttempts else {
       throw .invalidBody("running lists at most \(QueuePolicy.maximumListedAttempts) attempts")
     }
+    do {
+      try request.body.clock?.validated()
+    } catch {
+      throw QueueRejection(error)
+    }
     return try await heartbeat(request, listing: listed)
   }
 
@@ -770,8 +775,15 @@ public actor JobQueue {
       return try Self.capacityShortfall(of: node, under: request.trust.roster, in: connection)
     }
     let issuedAt = request.object.header.issuedAt
+    let clock = request.body.clock
     let known = try read { try $0.node(node) }
-    if let known, issuedAt < known.lastHeartbeatIssuedAt { throw .staleHeartbeat }
+    // A node whose clock was ahead when it signed its last heartbeat is accepted earlier than that only once it
+    // reports the mark a reset held for it replaced (docs/spec/time.md, "Reset").
+    if let known, issuedAt < known.lastHeartbeatIssuedAt,
+      try !read({ try acceptsAfterReset(from: node, reporting: clock, issuedAt: issuedAt, in: $0) })
+    {
+      throw .staleHeartbeat
+    }
     let wasSuspect = known.map { $0.liveness != .alive } ?? false
     let now = self.now
     let replies = try accept(request) { connection, _ in
@@ -779,6 +791,7 @@ public actor JobQueue {
         NodeRow(
           nodeID: node, lastHeartbeatIssuedAt: issuedAt, lastHeartbeatReceivedAt: now,
           capacity: request.body.capacity, liveness: .alive))
+      try recordClockResetReports(from: node, reporting: clock, issuedAt: issuedAt, at: now, in: connection)
       // Attempts the node does not list are left alone: their results may still be on the way.
       let replies = try listed.map { reference in
         try reply(
@@ -803,10 +816,16 @@ public actor JobQueue {
     }
     guard let replies else { throw .object(.replayed) }
     wakeWaiters()
-    let prekey = try read { try servedPrekey(of: node, under: request.trust.roster, at: now, in: $0) }
+    let (prekey, reset) = try read { connection in
+      (
+        try servedPrekey(of: node, under: request.trust.roster, at: now, in: connection),
+        try relayedClockReset(to: node, reporting: clock, at: now, in: connection)
+      )
+    }
     return HeartbeatReply(
       attempts: replies, maximumClaimWait: policy.maximumClaimWait,
-      roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID)
+      roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID,
+      clockReset: reset)
   }
 
   /// The most raw roster bytes one heartbeat reply carries; at least one roster goes whatever its size.
@@ -848,6 +867,18 @@ public actor JobQueue {
       let late = header.validityRejection(at: now)
     else { return rejection }
     return .object(late)
+  }
+
+  /// For a heartbeat refused `stale_heartbeat`, which carries rosters, the reset its answer would have relayed. A
+  /// node whose clock ran ahead while the coordinator took its heartbeats is refused so until it applies one.
+  public func clockReset(forRefused request: Data, _ rejection: QueueRejection) -> Data? {
+    guard rejection == .staleHeartbeat, let header = verifiedRequest(request, refusedFor: rejection),
+      header.validityRejection(at: now) == nil, case .rosterKey(let node) = header.signer,
+      let object = try? SignedObject(parsing: request),
+      let body = try? StrictJSONBody.decode(HeartbeatBody.self, from: object.body)
+    else { return nil }
+    let now = self.now
+    return try? read { try relayedClockReset(to: node, reporting: body.clock, at: now, in: $0) }
   }
 
   /// The header of a heartbeat or directory request refused after its signatures verified, for a refusal that

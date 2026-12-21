@@ -359,5 +359,49 @@ public enum CoordinatorDatabase {
       sql: """
         ALTER TABLE attempts ADD COLUMN refused_seconds INTEGER NOT NULL DEFAULT 0 CHECK (refused_seconds >= 0);
         """),
+    // The `clock-reset` objects held for other nodes' heartbeat answers, and for each the heartbeat that first
+    // reported its node no longer holds the mark it replaces (docs/spec/time.md, "Reset"). Both append-only: a
+    // reset is never taken back, and once reported it is never relayed again.
+    Migration(
+      component: "queue", version: 9,
+      sql: """
+        CREATE TABLE clock_resets (
+          content_hash        BLOB    PRIMARY KEY CHECK (length(content_hash) = 32),
+          node_id             TEXT    NOT NULL,
+          replaces_high_water INTEGER NOT NULL,
+          issued_at           INTEGER NOT NULL,
+          expires_at          INTEGER NOT NULL,
+          object              BLOB    NOT NULL,
+          received_at         INTEGER NOT NULL
+        ) STRICT, WITHOUT ROWID;
+        CREATE INDEX clock_resets_by_node ON clock_resets (node_id, issued_at);
+
+        CREATE TRIGGER clock_resets_no_update BEFORE UPDATE ON clock_resets
+        BEGIN SELECT RAISE(ABORT, 'clock_resets is append-only'); END;
+
+        CREATE TRIGGER clock_resets_no_delete BEFORE DELETE ON clock_resets
+        BEGIN SELECT RAISE(ABORT, 'clock_resets is append-only'); END;
+
+        CREATE TRIGGER clock_resets_no_replace BEFORE INSERT ON clock_resets
+        WHEN EXISTS (SELECT 1 FROM clock_resets WHERE content_hash = NEW.content_hash)
+        BEGIN SELECT RAISE(ABORT, 'clock_resets is append-only'); END;
+
+        CREATE TABLE clock_reset_reports (
+          content_hash        BLOB    PRIMARY KEY REFERENCES clock_resets (content_hash),
+          reported_high_water INTEGER NOT NULL,
+          heartbeat_issued_at INTEGER NOT NULL,
+          received_at         INTEGER NOT NULL
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE TRIGGER clock_reset_reports_no_update BEFORE UPDATE ON clock_reset_reports
+        BEGIN SELECT RAISE(ABORT, 'clock_reset_reports is append-only'); END;
+
+        CREATE TRIGGER clock_reset_reports_no_delete BEFORE DELETE ON clock_reset_reports
+        BEGIN SELECT RAISE(ABORT, 'clock_reset_reports is append-only'); END;
+
+        CREATE TRIGGER clock_reset_reports_no_replace BEFORE INSERT ON clock_reset_reports
+        WHEN EXISTS (SELECT 1 FROM clock_reset_reports WHERE content_hash = NEW.content_hash)
+        BEGIN SELECT RAISE(ABORT, 'clock_reset_reports is append-only'); END;
+        """),
   ]
 }

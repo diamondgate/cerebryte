@@ -185,6 +185,14 @@ public enum MetricCatalogue {
     "clock_work_refused_total", .counter,
     "Requests refused while the clock guard refuses new work, by operation.",
     labels: [.enumeration("operation", OperationLabel.self)])
+  public static let clockResetPublishedTotal = MetricFamily(
+    "clock_reset_published_total", .counter,
+    "Clock resets the coordinator took: held for the node each names, or applied to its own mark.")
+  public static let clockResetRefusedTotal = MetricFamily(
+    "clock_reset_refused_total", .counter, "Clock resets refused, by reason.",
+    labels: [.enumeration("reason", Reason.self)])
+  public static let clockResetAppliedTotal = MetricFamily(
+    "clock_reset_applied_total", .counter, "Clock resets the node applied to its own mark.")
 
   // MARK: Alerts
 
@@ -252,6 +260,7 @@ public enum MetricCatalogue {
     handshakesTotal, handshakeSeconds, sessionsActive, envelopeRejectsTotal, replayRejectsTotal,
     enrollmentAttemptsTotal, enrollmentPending,
     clockState, clockHighWaterTimestampSeconds, clockBehindSeconds, clockEventsTotal, clockWorkRefusedTotal,
+    clockResetPublishedTotal, clockResetRefusedTotal, clockResetAppliedTotal,
     alertsTotal, alertLastRaisedTimestampSeconds,
     workerSystemReserveBytes, workerMemoryPressureEventsTotal, workerSwapUsedBytes, workerRequestsResentTotal,
     workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,

@@ -347,6 +347,7 @@ Until the alert webhook exists, every alert of the coordinator goes through one 
 | `liveness_thresholds_at_engine_defaults` | `roster_version` | the roster bounds one node liveness threshold so that no valid pair exists, and both fall back to the engine defaults |
 | `clock_behind` | `behind_seconds`, `high_water` | the system clock went more than `clock_backwards_limit_seconds` behind the mark, at start or while running; once per episode, which ends once the clock is `ok` ([Time sync](#time-sync)) |
 | `clock_stepped_forward` | `step_seconds`, `settle_seconds` | the system clock stepped forward by the backwards limit or more, or smaller steps added up to it; every time |
+| `clock_reset_applied` | `replaced_high_water`, `high_water`, `reset_hash` | a signed clock reset naming the coordinator replaced its mark ([Time sync](#time-sync)); every time |
 | `clock_refusals_repeated` | `node_id`, `job_id`, `refusals` | a node refused one job's offers with `clock_refused` `clock_refusals_exclusion_threshold` times, which an honest worker rarely does (only across that many separate times its clock refused work), and is excluded from the job; once per node and job |
 
 The roster, sealing, session and enrollment alerts are in their own sections below.

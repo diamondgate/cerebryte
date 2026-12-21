@@ -1,0 +1,190 @@
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteStorage
+import Foundation
+
+/// A `clock-reset` the coordinator holds for its node's heartbeats (docs/spec/time.md, "Reset").
+struct HeldClockReset: Equatable, Sendable {
+  let contentHash: Data
+  let nodeID: String
+  let replacesHighWater: Int64
+  let issuedAt: Int64
+  let expiresAt: Int64
+  /// Exact bytes, as published.
+  let encoded: Data
+
+  init(_ verified: VerifiedClockReset) {
+    contentHash = verified.object.contentHash
+    nodeID = verified.body.nodeID
+    replacesHighWater = verified.body.replacesHighWater
+    issuedAt = verified.object.header.issuedAt
+    expiresAt = verified.object.header.expiresAt
+    encoded = verified.object.encoded
+  }
+
+  init(row: Row) throws {
+    contentHash = try row.blob(0)
+    nodeID = try row.text(1)
+    replacesHighWater = try row.integer(2)
+    issuedAt = try row.integer(3)
+    expiresAt = try row.integer(4)
+    encoded = try row.blob(5)
+  }
+
+  /// Whether `clock`, reported in a heartbeat issued at `issuedAt`, shows this reset's node no longer holds the mark
+  /// it replaces: lower, since nothing but a reset lowers a mark, and reported no earlier than a node that applied
+  /// it can sign, so a heartbeat from before the reset never counts.
+  func isReplaced(by clock: HeartbeatClock, issuedAt heartbeatIssuedAt: Int64) -> Bool {
+    clock.highWater < replacesHighWater && heartbeatIssuedAt >= issuedAt - JobQueue.resetAgreementBound
+  }
+}
+
+/// What publishing a reset of another node's mark came to: held for that node's heartbeat answers.
+public struct ClockResetHolding: Equatable, Sendable {
+  public let nodeID: String
+  public let replacesHighWater: Int64
+  public let contentHash: Data
+  /// False for a copy already held, which changes nothing.
+  public let isNew: Bool
+}
+
+extension JobQueue {
+  /// How far ahead of a node's raw clock a reset it applies may have been issued at most: the widest backwards
+  /// limit a node may be set to. A heartbeat a node signs after applying a reset is issued no earlier than this
+  /// before the reset.
+  static let resetAgreementBound = ClockGuardSettings.backwardsLimitRange.upperBound
+
+  /// Verifies a `clock-reset` against the current roster, as its node will: its signers, its body, and every check
+  /// a signed object gets except its times and replay, which its node judges against its raw clock. The path's node
+  /// must be the one it names.
+  public func verifyClockReset(_ encoded: Data, for nodeID: String) throws(QueueRejection)
+    -> VerifiedClockReset
+  {
+    guard let held = gate.roster.current else { throw .rosterUnavailable }
+    let verified: VerifiedClockReset
+    do {
+      verified = try ClockResetVerifier(
+        fleetID: gate.roster.fleet.fleetID, trust: gate.roster.fleet.rosters, clock: gate.clock
+      ).verify(encoded, current: held.roster, highestEpochSeen: held.highestEpochSeen)
+    } catch {
+      throw .clockReset(error)
+    }
+    guard verified.body.nodeID == nodeID else { throw .pathBodyMismatch }
+    return verified
+  }
+
+  /// Holds a reset of another node's mark for that node's heartbeat answers, append-only: refused unless it is
+  /// valid by the coordinator's clock and names an active `node` identity of the current roster. A copy already held
+  /// changes nothing.
+  public func holdClockReset(_ encoded: Data, for nodeID: String) throws(QueueRejection) -> ClockResetHolding
+  {
+    let verified = try verifyClockReset(encoded, for: nodeID)
+    let now = self.now
+    if let late = verified.object.header.validityRejection(at: now) { throw .object(late) }
+    guard let roster = gate.roster.current?.roster,
+      roster.document.identities.first(where: { $0.id == nodeID })?.kind == .node,
+      Self.isActive(nodeID, in: roster, at: now)
+    else { throw .notFound }
+    let reset = HeldClockReset(verified)
+    let isNew = try write { connection in
+      guard try connection.clockReset(withHash: reset.contentHash) == nil else { return false }
+      try connection.holdClockReset(reset, at: now)
+      return true
+    }
+    if isNew { metrics.increment(MetricCatalogue.clockResetPublishedTotal) }
+    return ClockResetHolding(
+      nodeID: nodeID, replacesHighWater: reset.replacesHighWater, contentHash: reset.contentHash, isNew: isNew
+    )
+  }
+
+  /// The reset to relay to `node`, whose heartbeat reports `clock`: the newest held that replaces exactly the mark it
+  /// reports, while it says it is `behind` and the reset is still valid by the coordinator's clock.
+  func relayedClockReset(
+    to node: String, reporting clock: HeartbeatClock?, at now: Int64, in connection: Connection
+  ) throws -> Data? {
+    guard let clock, clock.state == .behind else { return nil }
+    return try connection.clockResets(of: node).last {
+      $0.replacesHighWater == clock.highWater && now <= $0.expiresAt
+    }?.encoded
+  }
+
+  /// Whether `node`'s heartbeat, issued at `issuedAt` before its last accepted one, is accepted all the same: its
+  /// node applied a reset held for it that no heartbeat has yet reported, and this heartbeat reports the lower mark
+  /// (docs/spec/time.md, "Reset"). Its node's clock was ahead of true time when the last one was signed.
+  func acceptsAfterReset(
+    from node: String, reporting clock: HeartbeatClock?, issuedAt: Int64, in connection: Connection
+  ) throws -> Bool {
+    guard let clock else { return false }
+    return try connection.unreportedClockResets(of: node).contains {
+      $0.isReplaced(by: clock, issuedAt: issuedAt)
+    }
+  }
+
+  /// Records, for each reset held for `node` that no heartbeat has yet reported, that this accepted heartbeat
+  /// reports the node no longer holds the mark it replaces. Each is then never relayed again, and no later
+  /// heartbeat is accepted for it before the node's last.
+  func recordClockResetReports(
+    from node: String, reporting clock: HeartbeatClock?, issuedAt: Int64, at now: Int64,
+    in connection: Connection
+  ) throws {
+    guard let clock else { return }
+    for reset in try connection.unreportedClockResets(of: node)
+    where reset.isReplaced(by: clock, issuedAt: issuedAt) {
+      try connection.recordClockResetReport(
+        of: reset.contentHash, reportedHighWater: clock.highWater, heartbeatIssuedAt: issuedAt, at: now)
+    }
+  }
+}
+
+extension Connection {
+  func clockReset(withHash contentHash: Data) throws -> HeldClockReset? {
+    try row(
+      """
+      SELECT content_hash, node_id, replaces_high_water, issued_at, expires_at, object
+      FROM clock_resets WHERE content_hash = ?1
+      """, [.blob(contentHash)], HeldClockReset.init(row:))
+  }
+
+  /// The resets held for `node`, oldest first by issue.
+  func clockResets(of node: String) throws -> [HeldClockReset] {
+    try rows(
+      """
+      SELECT content_hash, node_id, replaces_high_water, issued_at, expires_at, object
+      FROM clock_resets WHERE node_id = ?1 ORDER BY issued_at, received_at, content_hash
+      """, [.text(node)], HeldClockReset.init(row:))
+  }
+
+  func unreportedClockResets(of node: String) throws -> [HeldClockReset] {
+    try rows(
+      """
+      SELECT content_hash, node_id, replaces_high_water, issued_at, expires_at, object
+      FROM clock_resets WHERE node_id = ?1
+        AND NOT EXISTS (SELECT 1 FROM clock_reset_reports WHERE content_hash = clock_resets.content_hash)
+      ORDER BY issued_at, received_at, content_hash
+      """, [.text(node)], HeldClockReset.init(row:))
+  }
+
+  func holdClockReset(_ reset: HeldClockReset, at now: Int64) throws {
+    try run(
+      """
+      INSERT INTO clock_resets (content_hash, node_id, replaces_high_water, issued_at, expires_at, object,
+        received_at)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+      """,
+      .blob(reset.contentHash), .text(reset.nodeID), .integer(reset.replacesHighWater),
+      .integer(reset.issuedAt),
+      .integer(reset.expiresAt), .blob(reset.encoded), .integer(now))
+  }
+
+  func recordClockResetReport(
+    of contentHash: Data, reportedHighWater: Int64, heartbeatIssuedAt: Int64, at now: Int64
+  ) throws {
+    try run(
+      """
+      INSERT INTO clock_reset_reports (content_hash, reported_high_water, heartbeat_issued_at, received_at)
+      VALUES (?1, ?2, ?3, ?4)
+      """,
+      .blob(contentHash), .integer(reportedHighWater), .integer(heartbeatIssuedAt), .integer(now))
+  }
+}

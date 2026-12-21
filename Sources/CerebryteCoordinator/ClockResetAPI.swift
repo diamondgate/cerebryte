@@ -1,0 +1,74 @@
+import CerebryteAPI
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteStorage
+import Foundation
+import Logging
+
+extension CoordinatorAPI {
+  public func publishClockReset(
+    _ input: Operations.publishClockReset.Input
+  ) async throws -> Operations.publishClockReset.Output {
+    let nodeID = input.path.nodeId
+    return await respond(
+      .publishClockReset, or: Operations.publishClockReset.Output.default, gatedByClock: false
+    ) {
+      () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      let own = try await queued { try await queue.coordinatorIdentity() }
+      guard own?.nodeID == nodeID else {
+        // Holding a reset for another node judges it by the coordinator's clock, so waits for a clock it trusts.
+        if let refusal = clockRefusal(of: .publishClockReset) { throw refusal }
+        let holding = try await refusedClockReset(for: nodeID) { () async throws(APIProblem) in
+          try await queued { try await queue.holdClockReset(object, for: nodeID) }
+        }
+        return published(nodeID: nodeID, replacing: holding.replacesHighWater, outcome: .held)
+      }
+      let reset = try await refusedClockReset(for: nodeID) { () async throws(APIProblem) in
+        let verified = try await queued { try await queue.verifyClockReset(object, for: nodeID) }
+        let reset = ClockReset(verified)
+        do throws(ClockResetRefusal) {
+          try clock.apply(reset, as: nodeID)
+        } catch {
+          throw .clockResetRefused(error)
+        }
+        return reset
+      }
+      queue.metrics.increment(MetricCatalogue.clockResetPublishedTotal)
+      return published(nodeID: nodeID, replacing: reset.replacesHighWater, outcome: .applied)
+    }
+  }
+
+  /// Logs `clock_reset_published` and answers with what became of the reset.
+  private func published(
+    nodeID: String, replacing highWater: Int64,
+    outcome: Components.Schemas.ClockResetPublication.outcomePayload
+  ) -> Operations.publishClockReset.Output {
+    logger.info(
+      "clock_reset_published",
+      metadata: [
+        "node_id": "\(nodeID)", "replaces_high_water": "\(highWater)", "outcome": "\(outcome.rawValue)",
+      ])
+    return .ok(
+      .init(body: .json(.init(node_id: nodeID, replaces_high_water: highWater, outcome: outcome))))
+  }
+
+  /// Logs and counts a refused reset as `clock_reset_refused`, with the node it names and the reason.
+  private func refusedClockReset<T>(
+    for nodeID: String, _ body: () async throws(APIProblem) -> T
+  ) async throws(APIProblem) -> T {
+    do {
+      return try await body()
+    } catch {
+      queue.metrics.increment(
+        MetricCatalogue.clockResetRefusedTotal, labels: [LabelValue(Reason(token: error.reason))])
+      // The path is the requester's: logged only when it could be a roster id.
+      logger.info(
+        "clock_reset_refused",
+        metadata: ["node_id": "\(Token.isValid(nodeID) ? nodeID : "invalid")", "reason": "\(error.reason)"])
+      throw error
+    }
+  }
+}

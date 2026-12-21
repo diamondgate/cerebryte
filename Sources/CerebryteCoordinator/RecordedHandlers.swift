@@ -97,6 +97,7 @@ final class RecordedHandlers: Sendable {
         route(.get, "/metrics", "getMetrics", "metrics.read", .required),
         route(.get, "/metrics/text", "getMetricsText", "metrics.read", .required),
         route(.get, "/nodes/{nodeId}/metrics-report", "getNodeMetricsReport", "metrics.read", .required),
+        route(.put, "/nodes/{nodeId}/clock-reset", "publishClockReset", "roster-signers", .optional),
       ])
   }()
 
