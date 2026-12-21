@@ -131,6 +131,28 @@ private let admitted = ["result": "admitted", "reason": "none"]
     ])
 }
 
+/// A coordinator inventing a reason for every refusal gets at most 32 of them logged, and the rest once as `other`,
+/// until a report is taken: the reasons the worker remembers stay bounded.
+@Test(.timeLimit(.minutes(1))) func refusalReasonsLoggedAreCappedUntilAReportIsTaken() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let invented = (0..<40).map { "invented_\($0)" }
+  for reason in invented {
+    _ = try await setup.reportRound(engine, answer: .refused(CoordinatorProblem(status: 409, reason: reason)))
+  }
+  #expect(await engine.reportRefusals.count <= WorkerEngine.maximumReportRefusalsLogged + 1)
+  let logged = setup.log.entries("metrics_report_refused").map { $0.metadata["reason"] }
+  var expected = Array(invented.prefix(WorkerEngine.maximumReportRefusalsLogged))
+  expected.append("other")
+  #expect(logged == expected.map { Optional($0) })
+  #expect(WorkerEngine.maximumReportRefusalsLogged == 32)
+
+  _ = try await setup.reportRound(engine)
+  _ = try await setup.reportRound(
+    engine, answer: .refused(CoordinatorProblem(status: 409, reason: "invented_39")))
+  #expect(setup.log.entries("metrics_report_refused").last?.metadata["reason"] == "invented_39")
+}
+
 /// Reports go every interval on the worker's own clock, on a task of their own: one waiting for an answer holds
 /// up no heartbeat.
 @Test(.timeLimit(.minutes(1))) func reportsGoEveryIntervalWithoutHoldingUpHeartbeats() async throws {
