@@ -86,29 +86,40 @@ private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async thr
   #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
 }
 
-/// The two migrations apply each in its own transaction: when the clock's fails, queue 8 stays applied, and the next
-/// open applies the clock's alone.
-@Test(.timeLimit(.minutes(1))) func anUpgradeInterruptedAfterQueue8AppliesTheRestWhenRetried() async throws {
+/// The clock's migration applies before queue 8, so it seeds the mark from when the release before last migrated,
+/// not from the upgrade's own rows: a coordinator upgraded an hour later starts unconfirmed, at that mark.
+@Test(.timeLimit(.minutes(1))) func anUpgradeSeedsTheMarkFromTheReleaseBefore() async throws {
+  let directory = try TemporaryDirectory()
+  let fleet = try Fleet()
+  _ = try await releaseBeforeDatabase(in: directory.path, fleet: fleet)
+  fleet.clock.advance(by: 3_600)
+  let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 3_600)
+  let clockGuard = try NodeClocks.coordinator(following: fleet.clock).clockGuard(on: database)
+  #expect(clockGuard.status.state == .unconfirmed)
+  #expect(clockGuard.status.highWater == Fleet.start)
+}
+
+/// The two migrations apply each in its own transaction: when queue 8 fails, the clock's, applied first, stays
+/// applied, and the next open applies queue 8 alone.
+@Test(.timeLimit(.minutes(1))) func anUpgradeInterruptedAfterTheClockMigrationAppliesTheRestWhenRetried()
+  async throws
+{
   let directory = try TemporaryDirectory()
   _ = try await releaseBeforeDatabase(in: directory.path, fleet: try Fleet())
   do {
     let database = try StateDatabase.open(releaseBefore, in: directory.path, at: Fleet.start + 1)
-    try database.withConnection {
-      try $0.execute("CREATE TRIGGER clock_events_no_replace BEFORE DELETE ON jobs BEGIN SELECT 1; END")
-    }
+    try database.withConnection { try $0.execute("ALTER TABLE attempts ADD COLUMN refused_seconds INTEGER") }
   }
   #expect(throws: (any Error).self) {
     try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
   }
-  let interrupted = DatabaseKind(
-    name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
-    migrations: CoordinatorDatabase.kind.migrations.filter { $0.component != "clock" })
   do {
-    let database = try StateDatabase.open(interrupted, in: directory.path, at: Fleet.start + 20)
+    let database = try StateDatabase.open(
+      withClockMigration(releaseBefore), in: directory.path, at: Fleet.start + 20)
     let objects = try objects(of: database)
-    #expect(objects.contains("queue 8"))
-    #expect(!objects.contains("clock 1"))
-    try database.withConnection { try $0.execute("DROP TRIGGER clock_events_no_replace") }
+    #expect(objects.contains("clock 1"))
+    #expect(!objects.contains("queue 8"))
+    try database.withConnection { try $0.execute("ALTER TABLE attempts DROP COLUMN refused_seconds") }
   }
   let retried = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 40)
   #expect((addedByRefusedSeconds + addedByClockMigration).allSatisfy(try objects(of: retried).contains))

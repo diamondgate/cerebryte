@@ -15,6 +15,16 @@ let releaseBeforeClock = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
   migrations: CoordinatorDatabase.kind.migrations.filter { $0.component != "clock" })
 
+/// `release` and the clock's migration, which an upgrade from it applies first, right after the replay store's.
+func withClockMigration(_ release: DatabaseKind) -> DatabaseKind {
+  let replay = release.migrations.prefix { $0.component == "replay" }
+  let rest = release.migrations.dropFirst(replay.count)
+  return DatabaseKind(
+    name: release.name, applicationID: release.applicationID,
+    migrations: Array(replay) + ClockMarkStore.migrations + Array(rest), replayHolds: release.replayHolds,
+    carriesRosters: release.carriesRosters)
+}
+
 /// What clock migration 1 adds, as `objects(of:)` lists it.
 let addedByClockMigration = [
   "table clock_events", "table clock_mark", "trigger clock_events_no_delete",

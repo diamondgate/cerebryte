@@ -360,7 +360,8 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
   #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
 }
 
-/// A migration that fails part way leaves no trigger and no ledger entry, and applies in full when retried.
+/// A migration that fails part way leaves no trigger and no ledger entry, and applies in full when retried. The clock's
+/// migration, which applies first, stays applied.
 @Test(.timeLimit(.minutes(1))) func anInterruptedReplaceGuardMigrationLeavesNoTraceAndAppliesWhenRetried()
   async throws
 {
@@ -378,11 +379,13 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
     try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
   }
   let interrupted = try objects(
-    of: StateDatabase.open(seventhRelease, in: directory.path, at: Fleet.start + 20))
+    of: StateDatabase.open(withClockMigration(seventhRelease), in: directory.path, at: Fleet.start + 20))
+  #expect(interrupted.contains("clock 1"))
   #expect(!interrupted.contains("trigger job_events_no_replace"))
   #expect(!interrupted.contains("queue 7"))
   do {
-    let database = try StateDatabase.open(seventhRelease, in: directory.path, at: Fleet.start + 30)
+    let database = try StateDatabase.open(
+      withClockMigration(seventhRelease), in: directory.path, at: Fleet.start + 30)
     try database.withConnection { try $0.execute("DROP TRIGGER scheduling_policy_events_no_replace") }
   }
   let retried = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 40)

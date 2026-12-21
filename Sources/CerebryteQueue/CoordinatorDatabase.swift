@@ -8,10 +8,12 @@ public enum CoordinatorDatabase {
   /// "CBCO" in the file header.
   public static let applicationID: Int32 = 0x4342_434F
 
+  /// The clock's migrations come before the queue's: clock migration 1 seeds the mark from the latest time a
+  /// migration was applied, which must be one an earlier start applied, never queue 8, which ships with it.
   public static let kind = DatabaseKind(
     name: "coordinator", applicationID: applicationID,
     migrations: [
-      SQLiteReplayStore.migrations, queueMigrations, RosterStore.migrations, ClockMarkStore.migrations,
+      SQLiteReplayStore.migrations, ClockMarkStore.migrations, queueMigrations, RosterStore.migrations,
     ]
     .flatMap { $0 },
     replayHolds: replayHolds, carriesRosters: true)

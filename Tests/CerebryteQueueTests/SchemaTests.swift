@@ -72,7 +72,8 @@ import Testing
     ])
 }
 
-/// The clock guard's migration is the one shipped with it, applied after every other component's.
+/// The clock guard's migration is the one shipped with it, applied right after the replay store's, before every
+/// other component's, so the mark it seeds is never a time the same upgrade wrote.
 @Test(.timeLimit(.minutes(1))) func theCoordinatorClockMigrationIsAsShipped() throws {
   let database = try inMemoryCoordinatorDatabase()
   let checksum = try database.withConnection { connection in
@@ -81,7 +82,8 @@ import Testing
     }
   }
   #expect(checksum == "c281e0973945c4c132ad095dc45e23220278443ce19998a150b526ae2e263757")
-  #expect(CoordinatorDatabase.kind.migrations.last.map { "\($0.component) \($0.version)" } == "clock 1")
+  #expect(
+    CoordinatorDatabase.kind.migrations.map(\.component).drop { $0 == "replay" }.first == "clock")
   #expect(CoordinatorDatabase.kind.migrations.filter { $0.component == "clock" }.count == 1)
 }
 
