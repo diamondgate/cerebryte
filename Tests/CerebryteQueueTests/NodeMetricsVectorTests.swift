@@ -26,6 +26,15 @@ import Testing
   #expect(cases.contains { $0.refused != nil })
 }
 
+@Test(.timeLimit(.minutes(1))) func nodeMetricsVectorsCoverTheTimeBounds() throws {
+  let cases = try NodeMetricsVectorFile.load().cases
+  let bound = { (vectorCase: NodeMetricsVectorCase) in vectorCase.issuedAt + 120 }
+  #expect(cases.contains { $0.refused != nil && $0.body.startedAt > bound($0) })
+  #expect(cases.contains { $0.refused != nil && $0.body.collectedAt > bound($0) })
+  #expect(cases.contains { $0.refused != nil && $0.body.collectedAt < $0.body.startedAt })
+  #expect(cases.contains { $0.refused == nil && $0.body.collectedAt == bound($0) })
+}
+
 @Test(
   .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
@@ -62,7 +71,10 @@ struct NodeMetricsVectorFile: Codable {
   func mismatches() -> [String] {
     var found: [String] = []
     if maximumSamples != NodeMetricsBody.maximumSamples { found.append("maximum_samples differs") }
-    for vectorCase in cases where vectorCase.expected != NodeMetricsVectorCase.taken(of: vectorCase.body) {
+    for vectorCase in cases
+    where vectorCase.expected
+      != NodeMetricsVectorCase.taken(of: vectorCase.body, issuedAt: vectorCase.issuedAt)
+    {
       found.append(vectorCase.name)
     }
     return found
@@ -109,6 +121,13 @@ struct NodeMetricsVectorFile: Codable {
           samples: [sample("worker_swap_used_bytes", [:], -1), sample("worker_outbox_results", [:], 0)]),
         .init("sequence below 1 refused", sequence: 0, samples: []),
         .init(
+          "started_at past issued_at + 120 refused", startedAt: 1_800_000_121, collectedAt: 1_800_000_121),
+        .init("collected_at past issued_at + 120 refused", collectedAt: 1_800_000_121),
+        .init("collected_at before started_at refused", collectedAt: 1_799_999_999),
+        .init(
+          "started_at and collected_at at issued_at + 120 taken", startedAt: 1_800_000_120,
+          collectedAt: 1_800_000_120),
+        .init(
           "run_id not 32 lowercase hex digits refused", runID: "0F1E2D3C4B5A69788796A5B4C3D2E1F0", samples: []
         ),
         .init(
@@ -132,20 +151,22 @@ struct NodeMetricsVectorCase: Codable {
   }
 
   var name: String
+  /// The header's issued_at, which bounds the body's times.
+  var issuedAt: Int64
   var body: NodeMetricsBody
   var refused: String?
   var kept: [NodeMetricSample]
   var dropped: Int
 
   init(
-    _ name: String, runID: String = "0f1e2d3c4b5a69788796a5b4c3d2e1f0", sequence: Int64 = 1,
-    samples: [NodeMetricSample]
+    _ name: String, runID: String = "0f1e2d3c4b5a69788796a5b4c3d2e1f0", startedAt: Int64 = 1_799_999_940,
+    sequence: Int64 = 1, collectedAt: Int64 = 1_800_000_000, samples: [NodeMetricSample] = []
   ) {
     self.name = name
+    issuedAt = 1_800_000_000
     body = NodeMetricsBody(
-      runID: runID, startedAt: 1_800_000_000, sequence: sequence,
-      collectedAt: 1_800_000_060, samples: samples)
-    let taken = Self.taken(of: body)
+      runID: runID, startedAt: startedAt, sequence: sequence, collectedAt: collectedAt, samples: samples)
+    let taken = Self.taken(of: body, issuedAt: issuedAt)
     refused = taken.refused
     kept = taken.kept
     dropped = taken.dropped
@@ -153,8 +174,16 @@ struct NodeMetricsVectorCase: Codable {
 
   var expected: Taken { Taken(refused: refused, kept: kept, dropped: dropped) }
 
-  static func taken(of body: NodeMetricsBody) -> Taken {
-    switch Result(catching: { () throws(JobBodyError) in try NodeMetricsReport.checked(body) }) {
+  enum CodingKeys: String, CodingKey {
+    case name
+    case issuedAt = "issued_at"
+    case body, refused, kept, dropped
+  }
+
+  static func taken(of body: NodeMetricsBody, issuedAt: Int64) -> Taken {
+    switch Result(catching: { () throws(JobBodyError) in
+      try NodeMetricsReport.checked(body, issuedAt: issuedAt)
+    }) {
     case .success(let checked):
       let kept = checked.kept.map {
         NodeMetricSample(name: $0.family.name, labels: $0.labels, value: $0.value)

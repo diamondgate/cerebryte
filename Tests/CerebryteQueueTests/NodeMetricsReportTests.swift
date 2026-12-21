@@ -18,6 +18,9 @@ private func offers(_ count: Int64, reason: String = "none") -> NodeMetricSample
     value: count)
 }
 
+private let startedLate = "started_at is at most issued_at + 120"
+private let collectedOutside = "collected_at is from started_at to issued_at + 120"
+
 private let oneRunning = NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 1)
 
 extension Harness {
@@ -80,7 +83,7 @@ extension Harness {
     }
   }
   await expectRejection(.staleReport) {
-    try await harness.report(startedAt: Fleet.start + 600, sequence: 2, samples: [offers(99)])
+    try await harness.report(startedAt: Fleet.start - 600, sequence: 2, samples: [offers(99)])
   }
   #expect(await harness.held()?.samples.map(\.value) == [7])
   #expect(await harness.held()?.sequence == 3)
@@ -94,6 +97,7 @@ extension Harness {
 func aNewRunsFirstReportReplacesTheHeldOne(startedAt: Int64) async throws {
   let harness = try Harness()
   try await harness.report(sequence: 40, samples: [offers(70)])
+  harness.clock.advance(by: 600)
   try await harness.report(
     runID: String(repeating: "c3", count: 16), startedAt: startedAt, sequence: 1, samples: [offers(1)])
   #expect(await harness.held()?.startedAt == startedAt)
@@ -103,6 +107,29 @@ func aNewRunsFirstReportReplacesTheHeldOne(startedAt: Int64) async throws {
   await expectRejection(.staleReport) {
     try await harness.report(runID: String(repeating: "c3", count: 16), startedAt: startedAt, sequence: 1)
   }
+}
+
+/// A report's times are bounded by its header's issued_at, so a report cannot pin its node's slot with a start or a
+/// collection far ahead: started_at is at most issued_at + 120, and collected_at from started_at to the same bound.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (Fleet.start + 121, Fleet.start + 121, startedLate), (Int64.max, Int64.max, startedLate),
+    (Fleet.start, Fleet.start + 121, collectedOutside), (Fleet.start, Int64.max, collectedOutside),
+    (Fleet.start, Fleet.start - 1, collectedOutside),
+  ] as [(Int64, Int64, String)])
+func aReportTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64, detail: String) async throws {
+  let harness = try Harness()
+  await expectRejection(.invalidBody(detail)) {
+    try await harness.queue.reportNodeMetrics(
+      try harness.fleet.nodeMetrics(
+        startedAt: startedAt, sequence: Int64.max, collectedAt: collectedAt, samples: [oneRunning]))
+  }
+  #expect(await harness.held() == nil)
+  try await harness.queue.reportNodeMetrics(
+    try harness.fleet.nodeMetrics(
+      startedAt: Fleet.start + 120, collectedAt: Fleet.start + 120, samples: [oneRunning]))
+  #expect(await harness.held()?.collectedAt == Fleet.start + 120)
 }
 
 /// The same object again is a replay, refused before the comparison that would call it stale.

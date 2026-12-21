@@ -28,7 +28,7 @@ private func body(_ json: String) throws -> NodeMetricsBody {
           NodeMetricSample(
             name: "worker_offers_total", labels: ["result": "admitted", "reason": "none"], value: 4)
         ]))
-  #expect(throws: Never.self) { try decoded.validated() }
+  #expect(throws: Never.self) { try decoded.validated(issuedAt: 1_800_000_000) }
 }
 
 /// A body of `samples`, the JSON of its sample list.
@@ -83,7 +83,31 @@ private func reportJSON(samples: String, extra: String = "") -> String {
     ),
   ])
 func aReportBodyBreakingItsRulesIsRefused(body: NodeMetricsBody, detail: String) {
-  #expect(throws: JobBodyError.invalidBody(detail)) { try body.validated() }
+  #expect(throws: JobBodyError.invalidBody(detail)) { try body.validated(issuedAt: 1) }
+}
+
+/// No time in a report runs more than 120 s, a report's longest lifetime, past its header's issued_at, and it was
+/// not collected before the run it counts began.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (1_121, 1_121, "started_at is at most issued_at + 120"),
+    (Int64.max, Int64.max, "started_at is at most issued_at + 120"),
+    (1_000, 1_121, "collected_at is from started_at to issued_at + 120"),
+    (1_000, 999, "collected_at is from started_at to issued_at + 120"),
+  ] as [(Int64, Int64, String)])
+func aReportBodyTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64, detail: String) {
+  let timed = NodeMetricsBody(
+    runID: validRunID, startedAt: startedAt, sequence: 1, collectedAt: collectedAt, samples: [])
+  #expect(throws: JobBodyError.invalidBody(detail)) { try timed.validated(issuedAt: 1_000) }
+}
+
+@Test(.timeLimit(.minutes(1))) func aReportBodyTimedUpToItsBoundIsValid() {
+  for (startedAt, collectedAt): (Int64, Int64) in [(1_120, 1_120), (0, 1_000), (0, 0)] {
+    let timed = NodeMetricsBody(
+      runID: validRunID, startedAt: startedAt, sequence: 1, collectedAt: collectedAt, samples: [])
+    #expect(throws: Never.self) { try timed.validated(issuedAt: 1_000) }
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func aReportIsANodeObjectForTheCoordinator() {
@@ -102,7 +126,8 @@ func aReportBodyBreakingItsRulesIsRefused(body: NodeMetricsBody, detail: String)
     #expect(runID.count == 32)
     #expect(runID.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) })
     #expect(throws: Never.self) {
-      try NodeMetricsBody(runID: runID, startedAt: 1, sequence: 1, collectedAt: 1, samples: []).validated()
+      try NodeMetricsBody(runID: runID, startedAt: 1, sequence: 1, collectedAt: 1, samples: []).validated(
+        issuedAt: 1)
     }
   }
   #expect(throws: StrictJSONBodyError.self) {
