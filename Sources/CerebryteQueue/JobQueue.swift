@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol

@@ -6,6 +6,7 @@ import CerebryteEnrollment
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteScrape
 import CerebryteStorage
 import Foundation
 import Hummingbird
@@ -92,6 +93,33 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "The window of session_refusal_alert_threshold, in seconds.")
   var sessionRefusalAlertWindowSeconds = SessionSettings().refusalAlertWindowSeconds
 
+  @Option(
+    name: .customLong("metrics-listen"),
+    help: ArgumentHelp(
+      """
+      Serve the metrics to a local scraper on this address and port, a loopback address only, as 127.0.0.1:9464 \
+      or [::1]:9464. The scraper presents the token in metrics-scrape-token in the state directory, made on the \
+      first start with it. Off unless given.
+      """, valueName: "address:port"))
+  var metricsListenText: String?
+
+  @Option(help: "Seconds one rendering of the metrics answers every scrape for.")
+  var metricsScrapeCacheSeconds = ScrapeSettings().cacheSeconds
+
+  @Option(help: "Log metrics_scrape_refused at most once within this long for each reason.")
+  var metricsScrapeRefusalLogWindowSeconds = ScrapeSettings().refusalLogWindowSeconds
+
+  /// The scrape listener's address, if one was given; checked by `validate()`.
+  var metricsListen: ScrapeAddress? { metricsListenText.flatMap { try? ScrapeAddress(parsing: $0) } }
+
+  /// The scrape listener's settings as given.
+  var scrapeSettings: ScrapeSettings {
+    var settings = ScrapeSettings()
+    settings.cacheSeconds = metricsScrapeCacheSeconds
+    settings.refusalLogWindowSeconds = metricsScrapeRefusalLogWindowSeconds
+    return settings
+  }
+
   /// The session settings as given.
   var sessionSettings: SessionSettings {
     var settings = SessionSettings()
@@ -117,7 +145,9 @@ struct Serve: AsyncParsableCommand {
     )
     do {
       try sessionSettings.validate()
-    } catch {
+      try scrapeSettings.validate()
+      if let metricsListenText { _ = try ScrapeAddress(parsing: metricsListenText) }
+    } catch let error as CustomStringConvertible & Error {
       throw ValidationError(error.description)
     }
   }
@@ -135,6 +165,12 @@ struct Serve: AsyncParsableCommand {
     // fleet-trust.json in the state directory is required; the stored roster chain is re-verified from
     // version 1, and a chain that fails stops the start.
     let logger = Logger(label: "cerebryte-coordinator")
+    // The token file is checked, or made, before anything else is opened.
+    let scrape = try metricsListen.map { address in
+      ScrapeListener.Configuration(
+        address: address, token: try ScrapeToken.loadOrCreate(inStateDirectory: state.stateDir),
+        settings: scrapeSettings)
+    }
     let clock = SystemWallClock()
     let metrics = MetricRegistry(
       role: .coordinator, nodeID: nil, startedAt: clock.now().timeIntervalSince1970)
@@ -153,7 +189,8 @@ struct Serve: AsyncParsableCommand {
     try await CoordinatorServer.makeApplication(
       queue: queue, alerts: alerts, configuration: .init(host: host, port: port), clock: clock,
       sessionSettings: sessionSettings,
-      responderKey: { _ in try NodeKey.load(in: stateDirectory) }, logger: logger, services: [enrollment]
+      responderKey: { _ in try NodeKey.load(in: stateDirectory) }, scrape: scrape, logger: logger,
+      services: [enrollment]
     ).runService()
   }
 }

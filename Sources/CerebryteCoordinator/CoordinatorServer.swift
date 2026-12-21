@@ -1,6 +1,8 @@
+import CerebryteCore
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteScrape
 import Hummingbird
 import Logging
 import OpenAPIHummingbird
@@ -26,20 +28,8 @@ public enum CoordinatorServer {
     }
   }
 
-  /// Whether `host` is a loopback address written literally: `::1`, or `127.` and three more parts in plain decimal
-  /// from 0 to 255 without leading zeros. A name, `localhost` among them, is not: what it resolves to is not this
-  /// check's to know.
-  public static func isLoopback(_ host: String) -> Bool {
-    if host == "::1" { return true }
-    let parts = host.split(separator: ".", omittingEmptySubsequences: false)
-    guard parts.count == 4, parts[0] == "127" else { return false }
-    return parts.allSatisfy { part in
-      guard !part.isEmpty, part.count <= 3, part.allSatisfy({ ("0"..."9").contains($0) }),
-        part == "0" || part.first != "0", let value = Int(part)
-      else { return false }
-      return value <= 255
-    }
-  }
+  /// Whether `host` is a loopback address written literally (``LoopbackAddress/isLiteral(_:)``).
+  public static func isLoopback(_ host: String) -> Bool { LoopbackAddress.isLiteral(host) }
 
   public struct Configuration: Sendable {
     public var host: String
@@ -72,16 +62,27 @@ public enum CoordinatorServer {
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
+  ///   - scrape: the scrape listener, run as a service of its own over the queue's metrics, never on this
+  ///     application's listener; none unless given. Each of its settings not at its default is logged as
+  ///     `coordinator_setting_changed`. `onScrapeListening` is called with its port once it listens.
   public static func makeApplication(
     queue: JobQueue, alerts: AlertSink, configuration: Configuration = Configuration(),
     clock: any WallClock = SystemWallClock(), sessionSettings: SessionSettings = SessionSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
-    logger: Logger = Logger(label: "cerebryte-coordinator"), services: [any Service] = [],
-    onServerRunning: @escaping @Sendable () async -> Void = {}
+    scrape: ScrapeListener.Configuration? = nil, logger: Logger = Logger(label: "cerebryte-coordinator"),
+    services: [any Service] = [], onServerRunning: @escaping @Sendable () async -> Void = {},
+    onScrapeListening: @escaping @Sendable (Int?) async -> Void = { _ in }
   ) throws -> some ApplicationProtocol {
     guard isLoopback(configuration.host) else { throw NonLoopbackHost(host: configuration.host) }
     try sessionSettings.validate()
     warnOfChangedSettings(sessionSettings.values, logger: logger)
+    var listener: (any Service)?
+    if let scrape {
+      listener = try ScrapeListener.makeApplication(
+        configuration: scrape, metrics: queue.metrics, clock: clock, logger: logger,
+        onServerRunning: onScrapeListening)
+      warnOfChangedSettings(scrape.settings.values, logger: logger)
+    }
     let handlers = RecordedHandlers()
     let store = SessionStore(
       settings: sessionSettings, clock: clock, roster: { queue.heldRoster }, replayStore: queue.replayStore,
@@ -96,14 +97,18 @@ public enum CoordinatorServer {
     // their 4xx status instead of a 500. Each handler is also recorded, for a session's requests.
     try CoordinatorAPI(queue: queue, sessions: sessions, logger: logger).registerHandlers(
       on: RecordingTransport(transport: router, recorded: handlers), middlewares: [ErrorHandlingMiddleware()])
-    let sweep: any Service = SweepService(
-      queue: queue, sessions: store, sleeper: ContinuousClock(), logger: logger)
+    var running: [any Service] = [
+      SweepService(queue: queue, sessions: store, sleeper: ContinuousClock(), logger: logger),
+      SessionShutdown(sessions: sessions),
+    ]
+    if let listener { running.append(listener) }
+    running.append(contentsOf: services)
     return Application(
       router: router,
       server: .http1(configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds))),
       configuration: .init(
         address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator"),
-      services: [sweep, SessionShutdown(sessions: sessions)] + services,
+      services: running,
       onServerRunning: { _ in await onServerRunning() },
       logger: logger
     )

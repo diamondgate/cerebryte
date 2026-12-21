@@ -1,5 +1,5 @@
 /// Lets one event of each kind through per window and counts the rest: for what an unauthenticated caller can make
-/// the coordinator report as often as it likes, so a flood costs a count, not a log line or an alert each.
+/// a process report as often as it likes, so a flood costs a count, not a log line or an alert each.
 package struct EventWindow: Sendable {
   /// Seconds between two events of one kind let through.
   let seconds: Int64

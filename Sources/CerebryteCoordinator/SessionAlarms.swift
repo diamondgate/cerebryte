@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteQueue
 
 /// When the session alerts are raised (docs/operations.md, "Alerts"). What anyone who can reach the API can cause as

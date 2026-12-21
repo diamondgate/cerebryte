@@ -23,6 +23,10 @@ public enum MetricCatalogue {
     "metrics_reads_total", .counter, "Reads of the metrics inside a session, by operation and result.",
     labels: [.enumeration("operation", OperationLabel.self), .enumeration("result", HandlingResult.self)])
 
+  public static let metricsScrapesTotal = MetricFamily(
+    "metrics_scrapes_total", .counter, "Requests to the scrape listener, by how each was answered.",
+    labels: [.enumeration("result", ScrapeResult.self)])
+
   // MARK: Queue
 
   public static let queueJobs = MetricFamily(
@@ -198,6 +202,7 @@ public enum MetricCatalogue {
   /// Every family, in the order above.
   public static let all: [MetricFamily] = [
     startTimeSeconds, buildInfo, metricsSeries, metricsSeriesDroppedTotal, metricsReadsTotal,
+    metricsScrapesTotal,
     queueJobs, queueTransitionsTotal, queueRejectionsTotal, queueOldestWaitSeconds, queueJobsWithoutRecipient,
     queueRosterChangedTotal,
     nodes, nodeHeartbeatAgeSeconds, nodeOffersLapsedTotal, nodeOverCapacityTotal, nodeExclusionsTotal,
