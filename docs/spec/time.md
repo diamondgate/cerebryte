@@ -201,9 +201,9 @@ For every other object, something besides the replay record refuses a second cop
 |---|---|
 | `job-spec` | Its job id is its content hash: a copy is the job that exists. A worker no longer holds the prekey it was sealed to, unless an attempt not yet ended was sealed to it |
 | `job-cancel` | The job's state: a cancelled job is terminal, and a copy changes nothing. A worker keeps the cancel with the attempt it stopped, which has ended |
-| `job-claim` | Nothing of its own: a copy is taken as a new claim. It may draw an offer the node never sees, at most `unstarted_offers_per_node` at a time, which lapses at its timeout and counts toward excluding the node from that job, as any lapsed offer does ([job-queue.md](job-queue.md#offers-that-lapse)). A claim lives 120 s at most, so only a reset applied within that, and the tolerance, of the claim leaves one to copy |
+| `job-claim` | The coordinator's latest reset: a copy was signed before it, and is `signed_before_reset` ([Claims and heartbeats signed before a reset](#claims-and-heartbeats-signed-before-a-reset)) |
 | `attempt-start`, `attempt-result` | The attempt's state: a started or ended attempt changes nothing |
-| `heartbeat` | The node's last accepted `issued_at`: a copy issued before it is `stale_heartbeat`. A copy of the last one itself, at most its 120 s lifetime old, is accepted again as the node's next heartbeat, and the coordinator acts on what it lists as on any: a held `side_effects` offer it does not list is taken as never run, though the node may have started it since. That is tracked in #74 |
+| `heartbeat` | The coordinator's latest reset: a copy was signed before it, and is `signed_before_reset`, the node's last accepted one too ([Claims and heartbeats signed before a reset](#claims-and-heartbeats-signed-before-a-reset)). A heartbeat held in transit rather than copied, signed after the reset, can still release a held `side_effects` offer it does not list though the node may have started it since; that is tracked in #74 |
 | `node-metrics` | The run's `sequence`: a copy is `stale_report` |
 | `scheduling-tuning` | The tuning chain: a copy no longer follows the tuning in force, and nothing is recorded |
 | `roster` | The roster chain: a copy of a version held is no successor, and changes nothing |
@@ -214,6 +214,12 @@ For every other object, something besides the replay record refuses a second cop
 | `enrollment-pending`, `directory-request` | Reads: a copy is answered as a new one would be, and changes nothing |
 | `session-hello`, `session-finish` | Every session was ended. A copied hello is answered with an accept under new keys, and the copied finish was sealed under the first handshake's, so no session opens. A `session-accept` is checked by the client, which keeps no mark |
 | `clock-reset` | Its content hash: the coordinator holds it once, and a node never applies it twice (`already_applied`), besides naming a mark the node no longer holds |
+
+### Claims and heartbeats signed before a reset
+
+A copy of a claim or a heartbeat has nothing of its own to refuse it once its replay record is gone. A copied claim would be taken as a new one, and draw an offer the node never sees, which lapses at its timeout and counts toward excluding the node from that job ([job-queue.md](job-queue.md#offers-that-lapse)). A copy of the node's last heartbeat would be taken as its next, and the coordinator would act on what it lists. So the coordinator refuses a `job-claim` or a `heartbeat` signed before its latest reset was applied: its `issued_at` is before the time of the reset's `reset_applied` event. The reason is `signed_before_reset` (HTTP 409), and the refusal is counted in `queue_rejections_total` and in `clock_work_refused_total`. Each object the clock that ran ahead pruned the record of was signed before the reset. The time is the event's, which is stored, so a restart keeps it, and a restore carries every reset applied ([The mark](#the-mark)). An `attempt-start` is not held to it: the offer it starts was made to a claim, and the attempt's state refuses a second start.
+
+The cost falls on a node whose clock is behind the coordinator's, which the tolerance allows by up to 120 s. Its claims and heartbeats are refused until its own clock passes the reset's time: for as long as it lags, up to 120 s after the reset. A worker signs a new claim at its next round and a new heartbeat at its next interval, so it takes work again once its clock passes that time. If its heartbeats are refused past the suspect window, 60 s by default, the coordinator takes it as suspect and abandons its unstarted offers, as for any silence ([job-queue.md](job-queue.md#node-liveness)). That is less than the lost window, 180 s by default.
 
 ## Event log
 
