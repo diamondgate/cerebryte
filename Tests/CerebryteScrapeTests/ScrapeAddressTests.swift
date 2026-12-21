@@ -73,3 +73,20 @@ import Testing
   }
   #expect(ScrapeAddress.Refusal.portOutOfRange("c:0").reason == "its port must be from 1 to 65535")
 }
+
+/// A listener here contends for its socket with another on the same port at the same address, however written, or
+/// with one on a wildcard address of either family, which takes the port on every address.
+@Test(.timeLimit(.minutes(1))) func aListenerCollidesOnTheSamePortAtTheSameOrAWildcardAddress() throws {
+  let four = try ScrapeAddress(parsing: "127.0.0.1:23732")
+  let six = try ScrapeAddress(parsing: "[::1]:23732")
+  for host in ["127.0.0.1", "0.0.0.0", "::", "0:0:0:0:0:0:0:0"] {
+    #expect(four.collides(withHost: host, port: 23732), "\(host)")
+  }
+  for host in ["::1", "0:0:0:0:0:0:0:1", "::", "0.0.0.0"] {
+    #expect(six.collides(withHost: host, port: 23732), "\(host)")
+  }
+  for (host, port) in [("127.0.0.1", 23733), ("127.0.0.2", 23732), ("::1", 23732), ("0.0.0.0", 0)] {
+    #expect(!four.collides(withHost: host, port: port), "\(host):\(port)")
+  }
+  #expect(!six.collides(withHost: "127.0.0.1", port: 23732))
+}

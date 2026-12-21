@@ -155,6 +155,13 @@ struct Serve: AsyncParsableCommand {
     } catch let error as CustomStringConvertible & Error {
       throw ValidationError(error.description)
     }
+    if let metricsListen, metricsListen.collides(withHost: host, port: port) {
+      throw ValidationError(
+        """
+        --metrics-listen is \(metricsListen), the control API's own address and port (--host \(host), --port \(port)); \
+        give the scrape listener a port of its own
+        """)
+    }
   }
 
   private static func check(_ name: String, _ seconds: Int64, _ allowed: ClosedRange<Int64>) throws {

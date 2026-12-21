@@ -165,6 +165,36 @@ func aScrapeAddressNotInTheFormIsRefused(address: String) throws {
   }
 }
 
+/// The scrape listener cannot take the control API's own socket: refused before anything starts, rather than one
+/// of the two listeners losing a race for the port.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ([] as [String], "127.0.0.1:23732", "127.0.0.1", 23732),
+    (["--port", "23800"], "127.0.0.1:23800", "127.0.0.1", 23800),
+    (["--host", "::1"], "[::1]:23732", "::1", 23732),
+  ])
+func aScrapeListenerOnTheAPIsOwnSocketIsRefused(
+  options: [String], address: String, host: String, port: Int
+) {
+  #expect {
+    try Serve.parse(stateDir + options + ["--metrics-listen", address])
+  } throws: { error in
+    Serve.message(for: error)
+      == "--metrics-listen is \(address), the control API's own address and port (--host \(host), --port \(port)); "
+      + "give the scrape listener a port of its own"
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aScrapeListenerBesideTheAPIIsTaken() throws {
+  for arguments in [
+    ["--metrics-listen", "127.0.0.1:23733"], ["--host", "::1", "--metrics-listen", "127.0.0.1:23732"],
+    ["--metrics-listen", "[::1]:23732"],
+  ] {
+    #expect(try Serve.parse(stateDir + arguments).metricsListen != nil, "\(arguments)")
+  }
+}
+
 /// Each scrape setting is an option of its name in dashes, taken at each end of its range.
 @Test(.timeLimit(.minutes(1)), arguments: ScrapeSettings.settings.map(\.name))
 func aScrapeSettingInRangeIsTaken(name: String) throws {
