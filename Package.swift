@@ -86,6 +86,8 @@ var targets: [Target] = [
     ],
     swiftSettings: strict
   ),
+  // The terminal of a conversational client, starting with text that cannot drive it.
+  .target(name: "CerebryteTerminal", swiftSettings: strict),
   // Throwaway keys, rosters and signed requests for tests. No executable links it.
   .target(
     name: "CerebryteTestSupport",
@@ -97,6 +99,7 @@ var targets: [Target] = [
     swiftSettings: strict
   ),
   .testTarget(name: "CerebryteCoreTests", dependencies: ["CerebryteCore"], swiftSettings: strict),
+  .testTarget(name: "CerebryteTerminalTests", dependencies: ["CerebryteTerminal"], swiftSettings: strict),
   .testTarget(
     name: "CerebryteMetricsTests", dependencies: ["CerebryteMetrics", "CerebryteCore"], swiftSettings: strict),
   .testTarget(
