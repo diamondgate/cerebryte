@@ -64,11 +64,19 @@ struct LocalAPIGuardTests {
   }
 
   /// The scrape answers the text format, or 401 for a missing or wrong token, and says nothing else without one.
+  /// With the token, a refusal it declares is a `Problem`.
   @Test(.timeLimit(.minutes(1))) func theScrapeAnswersTextOrRefusesTheToken() throws {
     let responses = try #require(local.responses["getLocalMetrics"])
-    #expect(Set(responses.keys) == ["200", "401", "400"])
+    #expect(Set(responses.keys) == ["200", "400", "401", "406", "500"])
     let ok = try #require(responses["200"] as? [String: Any])
     let content = try #require(ok["content"] as? [String: Any])
     #expect(Set(content.keys) == ["text/plain; version=0.0.4"])
+    for status in ["400", "401", "406", "500"] {
+      let refusal = try #require(responses[status] as? [String: Any], "\(status)")
+      let body = try #require(refusal["content"] as? [String: Any], "\(status)")
+      let json = try #require(body["application/json"] as? [String: Any], "\(status)")
+      let schema = try #require(json["schema"] as? [String: Any], "\(status)")
+      #expect(schema["$ref"] as? String == "#/components/schemas/Problem", "\(status)")
+    }
   }
 }

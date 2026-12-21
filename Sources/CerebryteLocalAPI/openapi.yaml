@@ -80,6 +80,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "406":
+          description: The `Accept` header excludes `text/plain`; `not_acceptable`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The text could not be served; `internal_error`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
 components:
   securitySchemes:
     scrapeToken:
