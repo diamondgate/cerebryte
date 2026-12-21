@@ -295,7 +295,7 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `alerts_total`, `alert_last_raised_timestamp_seconds` | `alert` | alerts raised, and when each was last |
 | `metrics_reads_total` | `operation`, `result` | reads of the metrics inside a session, `getMetrics`, `getMetricsText` or `getNodeMetricsReport`, by `accepted` or `refused` |
 | `node_metrics_reports_total` | `result` | workers' metrics reports, by `accepted` or `refused` ([Worker metrics](#worker-metrics)) |
-| `node_metrics_report_age_seconds` | `node` | the time since the coordinator took the node's newest report, at each sweep |
+| `node_metrics_report_age_seconds` | `node` | the time since the coordinator took the node's newest report, at each sweep; only for the reports it holds, of active nodes |
 | `node_metrics_samples_dropped_total` | `node` | samples of the node's reports not kept: unknown to the catalogue, outside their label sets, negative, repeated, or past the caps |
 | `metrics_scrapes_total` | `result` | every request to the scrape listener, by `served` or the reason it was refused ([Scraping the metrics](#scraping-the-metrics)) |
 

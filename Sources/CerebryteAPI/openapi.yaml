@@ -467,7 +467,10 @@ paths:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
         "204":
-          description: Taken.
+          description: |
+            Taken: held in place of the node's last report, with the samples
+            that fit the 5 000 held in all. Past 64 nodes, it takes the place
+            of the report taken longest ago.
         default:
           $ref: "#/components/responses/Problem"
   /scheduling/tuning:

@@ -59,10 +59,11 @@ struct NodeMetricsReports: Sendable {
   private(set) var reports: [String: NodeMetricsReport] = [:]
 
   /// Holds `report` in place of its node's, keeping the samples that fit the caps; returns how many did not. A
-  /// node past the 64th is held no report, so all its samples count.
+  /// node past the 64th takes the place of the report taken longest ago, so one that stopped reporting cannot
+  /// keep out one that reports.
   mutating func keep(_ report: NodeMetricsReport) -> Int {
-    guard reports[report.nodeID] != nil || reports.count < Self.maximumNodes else {
-      return report.samples.count
+    if reports[report.nodeID] == nil, reports.count >= Self.maximumNodes, let stalest = stalestNode {
+      reports[stalest] = nil
     }
     let others = reports.filter { $0.key != report.nodeID }.values.map(\.samples.count).reduce(0, +)
     let room = max(0, Self.maximumSamples - others)
@@ -74,9 +75,14 @@ struct NodeMetricsReports: Sendable {
     return max(0, report.samples.count - room)
   }
 
-  /// Drops the reports of nodes not in `nodes`, the nodes of the current roster.
+  /// Drops the reports of nodes not in `nodes`, the active nodes of the current roster.
   mutating func retain(_ nodes: Set<String>) {
     reports = reports.filter { nodes.contains($0.key) }
+  }
+
+  /// The node whose report was taken longest ago, the lesser id first on a tie.
+  private var stalestNode: String? {
+    reports.values.min { ($0.receivedAt, $0.nodeID) < ($1.receivedAt, $1.nodeID) }?.nodeID
   }
 }
 
