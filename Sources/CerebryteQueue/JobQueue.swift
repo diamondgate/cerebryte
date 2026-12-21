@@ -621,7 +621,7 @@ public actor JobQueue {
         try applyExpected(
           job.cancelObject == nil ? .neverRanExpired : .neverRanCancelled, to: &job, attempt: attempt.number,
           node: attempt.nodeID, at: now, in: connection)
-      } else if refusedForTheClock, attempt.state == .offered {
+      } else if refusedForTheClock {
         // Not taken while the node's clock refuses new work: offered again at once and, like a start not
         // permitted, never counted toward excluding the node.
         try end(
