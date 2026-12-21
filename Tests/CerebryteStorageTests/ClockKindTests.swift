@@ -69,17 +69,9 @@ private let declaredInSources: Set<String> = [
   var files = 0
   for file in try swiftFiles(under: "Sources") where !relativePath(of: file).hasPrefix(testSupportDirectory) {
     files += 1
-    let source = try String(contentsOf: file, encoding: .utf8)
-    let path = relativePath(of: file)
-    if unguardedClockUses(in: source) > 0, !unguardedClockUsers.contains(where: { isWithin(path, $0) }) {
-      Issue.record("\(path) uses the unguarded system clock")
-    }
-    for name in clockKindDeclarations(in: source) {
-      declared.insert("\(path.dropFirst("Sources/".count)) \(name)")
-    }
-    if unaccountedKindMentions(in: source) > 0 {
-      Issue.record("\(path) names a clock kind outside any form the scan reads")
-    }
+    let found = findings(in: try String(contentsOf: file, encoding: .utf8), at: relativePath(of: file))
+    declared.formUnion(found.declared)
+    for issue in found.issues { Issue.record("\(issue)") }
   }
   #expect(files > 150, "found only \(files) sources under \(packageDirectory.path)")
   #expect(declared == declaredInSources)
@@ -146,6 +138,29 @@ private let declaredInSources: Set<String> = [
   #expect(unaccountedKindMentions(in: "struct O: // {\n  VerifyingClock {}") == 1)
   #expect(isWithin("Sources/cerebryte/Environment.swift", "Sources/cerebryte"))
   #expect(!isWithin("Sources/cerebryte-worker/Run.swift", "Sources/cerebryte"))
+}
+
+/// What one source at `path` declares, as `declaredInSources` lists it, and what it does that the rule refuses.
+private func findings(in source: String, at path: String) -> (declared: [String], issues: [String]) {
+  var issues: [String] = []
+  if unguardedClockUses(in: source) > 0, !unguardedClockUsers.contains(where: { isWithin(path, $0) }) {
+    issues.append("\(path) uses the unguarded system clock")
+  }
+  if unaccountedKindMentions(in: source) > 0 {
+    issues.append("\(path) names a clock kind outside any form the scan reads")
+  }
+  let declared = clockKindDeclarations(in: source).map { "\(path.dropFirst("Sources/".count)) \($0)" }
+  return (declared, issues)
+}
+
+/// The rule each source is held to: a node source refused for either use, and a client's for neither.
+@Test(.timeLimit(.minutes(1))) func eachSourceIsHeldToTheRule() {
+  let node = "Sources/CerebryteWorker/Run.swift"
+  #expect(findings(in: "let clock = UnguardedSystemClock()", at: node).issues.count == 1)
+  #expect(
+    findings(in: "let clock = UnguardedSystemClock()", at: "Sources/cerebryte/Run.swift").issues.isEmpty)
+  #expect(findings(in: "typealias N = (VerifyingClock)", at: node).issues.count == 1)
+  #expect(findings(in: "struct A: VerifyingClock {}", at: node) == (["CerebryteWorker/Run.swift A"], []))
 }
 
 // Both count a match in a comment or string too, so the guards fail closed.
