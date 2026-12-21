@@ -191,16 +191,25 @@ extension TestResponse {
   let scene = try Scene()
   try await scene.application().test(.router) { client in
     var headers = scene.authorized
-    headers[.accept] =
-      "application/openmetrics-text;version=1.0.0;q=0.75,text/plain;version=0.0.4;q=0.5,*/*;q=0.1"
-    let usual = try await client.execute(uri: "/metrics", method: .get, headers: headers)
-    #expect(usual.status == .ok)
+    // As Prometheus 2 and 3 send it, and with no preference at all.
+    let usual = [
+      "application/openmetrics-text;version=1.0.0;q=0.75,text/plain;version=0.0.4;q=0.5,*/*;q=0.1",
+      "application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,"
+        + "application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,"
+        + "text/plain;version=0.0.4;q=0.3,*/*;q=0.2",
+      "text/plain", "*/*",
+    ]
+    for accept in usual {
+      headers[.accept] = accept
+      let answer = try await client.execute(uri: "/metrics", method: .get, headers: headers)
+      #expect(answer.status == .ok, "\(accept)")
+    }
     headers[.accept] = "application/json"
     let excluding = try await client.execute(uri: "/metrics", method: .get, headers: headers)
     #expect(excluding.status == .notAcceptable)
     #expect(excluding.problem == Problem(reason: "not_acceptable"))
   }
-  #expect(scene.scrapes() == [result("served"): 1, result("not_acceptable"): 1])
+  #expect(scene.scrapes() == [result("served"): 4, result("not_acceptable"): 1])
 }
 
 /// Refusals are logged once per reason per window, with the count of those not logged since.
