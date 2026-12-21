@@ -78,6 +78,33 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
   #expect(opened.clockGuard.status == ClockStatus(state: .holding, highWater: marked, behindSeconds: 4))
 }
 
+/// A heartbeat accepted once is never accepted again, even with the clock turned back past it once its replay record
+/// has been pruned: behind its mark the coordinator refuses it with the rest, and once the clock is back the mark has
+/// it expired.
+@Test(.timeLimit(.minutes(1))) func anObjectIsNotAcceptedAgainOnceTheClockIsTurnedBackPastItsReplayRecord()
+  async throws
+{
+  let fleet = try Fleet()
+  let directory = try coordinatorState(fleet)
+  let opened = try await start(directory, fleet)
+  let first = try fleet.heartbeat()
+  try await application(opened).test(.router) { client in
+    #expect(try await client.post("/nodes/heartbeat", first).status == .ok)
+    // Past the heartbeat's expiry and the tolerance it is held for; the next insert prunes its record.
+    fleet.clock.advance(by: 400)
+    let later = try fleet.heartbeat(by: Fleet.otherMac)
+    #expect(try await client.post("/nodes/heartbeat", later).status == .ok)
+    #expect(try await client.post("/nodes/heartbeat", first).problem?.reason == "expired")
+
+    fleet.clock.advance(by: -390)
+    let turnedBack = try await client.post("/nodes/heartbeat", first)
+    #expect(turnedBack.status == .serviceUnavailable)
+    #expect(turnedBack.problem?.reason == "clock_behind")
+    fleet.clock.advance(by: 390)
+    #expect(try await client.post("/nodes/heartbeat", first).problem?.reason == "expired")
+  }
+}
+
 /// A restart keeps the mark: the coordinator writes it as it runs and at shutdown, so one started again with its
 /// clock turned back still judges by it.
 @Test(.timeLimit(.minutes(1))) func aRestartedCoordinatorKeepsItsMark() async throws {
