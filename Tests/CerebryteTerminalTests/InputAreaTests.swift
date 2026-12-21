@@ -24,11 +24,11 @@ private func rows(of output: String) -> [Substring] {
   return rows
 }
 
-@Test func firstDrawHasNoCursorUp() {
+@Test(.timeLimit(.minutes(1))) func firstDrawHasNoCursorUp() {
   #expect(drawn("abc") == "\r\u{1B}[J❯ abc\r\u{1B}[5C")
 }
 
-@Test func secondDrawErasesPreviousRows() {
+@Test(.timeLimit(.minutes(1))) func secondDrawErasesPreviousRows() {
   var area = InputArea()
   _ = area.redraw(editor: editor("one\ntwo\nthree"), status: nil, width: 80, height: 24)
 
@@ -37,55 +37,55 @@ private func rows(of output: String) -> [Substring] {
   #expect(output.hasPrefix("\r\u{1B}[2A\u{1B}[J"))
 }
 
-@Test func cursorPlacedAtEditorCursor() {
+@Test(.timeLimit(.minutes(1))) func cursorPlacedAtEditorCursor() {
   #expect(drawn("abc", cursor: 1).hasSuffix("\r\u{1B}[3C"))
 }
 
-@Test func statusIsDimmedBeneathAndTheCursorReturnsAboveIt() {
+@Test(.timeLimit(.minutes(1))) func statusIsDimmedBeneathAndTheCursorReturnsAboveIt() {
   #expect(drawn("abc", status: "ready") == "\r\u{1B}[J❯ abc\r\n\u{1B}[2mready\u{1B}[0m\u{1B}[1A\r\u{1B}[5C")
 }
 
-@Test func statusIsSanitized() {
+@Test(.timeLimit(.minutes(1))) func statusIsSanitized() {
   let output = drawn("", status: "a\u{1B}[2Jb\nc")
 
   #expect(output.contains("a?[2Jb?c"))
   #expect(!output.contains("\u{1B}[2J"))
 }
 
-@Test func longStatusIsCutToOneRow() {
+@Test(.timeLimit(.minutes(1))) func longStatusIsCutToOneRow() {
   #expect(drawn("", status: "abcdefghij", width: 6).contains("\u{1B}[2mabcde…\u{1B}[0m"))
 }
 
-@Test func pastedEscapeBytesAreShownAsText() {
+@Test(.timeLimit(.minutes(1))) func pastedEscapeBytesAreShownAsText() {
   #expect(drawn("a\u{1B}[2J").contains("❯ a?[2J"))
 }
 
-@Test func longInputWrapsWithContinuationRowsIndented() {
+@Test(.timeLimit(.minutes(1))) func longInputWrapsWithContinuationRowsIndented() {
   #expect(drawn("hello world", width: 10) == "\r\u{1B}[J❯ hello\r\n  world\r\u{1B}[7C")
 }
 
-@Test func cursorOnAnEarlierRowMovesUpToIt() {
+@Test(.timeLimit(.minutes(1))) func cursorOnAnEarlierRowMovesUpToIt() {
   #expect(drawn("hello world", cursor: 2, width: 10).hasSuffix("  world\u{1B}[1A\r\u{1B}[4C"))
 }
 
-@Test func cursorAfterTheSpaceAtABreakStartsTheNextRow() {
+@Test(.timeLimit(.minutes(1))) func cursorAfterTheSpaceAtABreakStartsTheNextRow() {
   #expect(drawn("hello world", cursor: 6, width: 10).hasSuffix("  world\r\u{1B}[2C"))
 }
 
-@Test(arguments: ["abcdefgh", "abcdefgh ", "abcdefgh   "])
+@Test(.timeLimit(.minutes(1)), arguments: ["abcdefgh", "abcdefgh ", "abcdefgh   "])
 func cursorPastTheLastColumnGetsARowOfItsOwn(text: String) {
   #expect(drawn(text, width: 10) == "\r\u{1B}[J❯ abcdefgh\r\n  \r\u{1B}[2C")
 }
 
-@Test func cursorOnAnEmptyLineIsOnThatRow() {
+@Test(.timeLimit(.minutes(1))) func cursorOnAnEmptyLineIsOnThatRow() {
   #expect(drawn("a\n\nb", cursor: 2) == "\r\u{1B}[J❯ a\r\n  \r\n  b\u{1B}[1A\r\u{1B}[2C")
 }
 
-@Test func cursorColumnCountsWideCharactersTwice() {
+@Test(.timeLimit(.minutes(1))) func cursorColumnCountsWideCharactersTwice() {
   #expect(drawn("日本語", cursor: 2).hasSuffix("\r\u{1B}[6C"))
 }
 
-@Test(arguments: 0...10)
+@Test(.timeLimit(.minutes(1)), arguments: 0...10)
 func narrowWidthsDrawEveryCharacter(width: Int) {
   let output = drawn("ab 日本 👨‍👩‍👧 e\u{301}", status: "ready", width: width)
 
@@ -94,7 +94,7 @@ func narrowWidthsDrawEveryCharacter(width: Int) {
   }
 }
 
-@Test func clearErasesTheAreaAndForgetsIt() {
+@Test(.timeLimit(.minutes(1))) func clearErasesTheAreaAndForgetsIt() {
   var area = InputArea()
   _ = area.redraw(editor: editor("one\ntwo"), status: "ready", width: 80, height: 24)
 
@@ -102,7 +102,7 @@ func narrowWidthsDrawEveryCharacter(width: Int) {
   #expect(area.clear() == "\r\u{1B}[J")
 }
 
-@Test func printAboveClearsPrintsAndRedraws() {
+@Test(.timeLimit(.minutes(1))) func printAboveClearsPrintsAndRedraws() {
   var area = InputArea()
   _ = area.redraw(editor: editor("one\ntwo"), status: nil, width: 80, height: 24)
 
@@ -111,7 +111,7 @@ func narrowWidthsDrawEveryCharacter(width: Int) {
   #expect(output == "\r\u{1B}[1A\u{1B}[J! note\n\r\u{1B}[J❯ x\r\u{1B}[3C")
 }
 
-@Test func tallInputIsWindowedAroundCursor() {
+@Test(.timeLimit(.minutes(1))) func tallInputIsWindowedAroundCursor() {
   let rows = rows(of: drawn(fortyLines, height: 10))
 
   #expect(
@@ -120,7 +120,7 @@ func narrowWidthsDrawEveryCharacter(width: Int) {
     ])
 }
 
-@Test func windowFollowsCursorUp() {
+@Test(.timeLimit(.minutes(1))) func windowFollowsCursorUp() {
   let output = drawn(fortyLines, cursor: 0, height: 10)
 
   #expect(rows(of: output).count == 8)
@@ -129,7 +129,7 @@ func narrowWidthsDrawEveryCharacter(width: Int) {
   #expect(output.hasSuffix("\u{1B}[7A\r\u{1B}[2C"))
 }
 
-@Test func windowedDrawRemembersOnlyTheRowsDrawn() {
+@Test(.timeLimit(.minutes(1))) func windowedDrawRemembersOnlyTheRowsDrawn() {
   var area = InputArea()
   let output = area.redraw(editor: editor(fortyLines), status: "ready", width: 80, height: 10)
 
@@ -137,12 +137,12 @@ func narrowWidthsDrawEveryCharacter(width: Int) {
   #expect(area.clear() == "\r\u{1B}[7A\u{1B}[J")
 }
 
-@Test(arguments: 0...3)
+@Test(.timeLimit(.minutes(1)), arguments: 0...3)
 func shortTerminalStillShowsTheCursorRow(height: Int) {
   #expect(rows(of: drawn(fortyLines, height: height)) == ["  line 40"])
 }
 
-@Test func forgetDrawnRowsMakesNextDrawFresh() {
+@Test(.timeLimit(.minutes(1))) func forgetDrawnRowsMakesNextDrawFresh() {
   var area = InputArea()
   _ = area.redraw(editor: editor("one\ntwo"), status: nil, width: 80, height: 24)
 

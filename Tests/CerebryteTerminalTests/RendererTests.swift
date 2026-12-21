@@ -10,29 +10,29 @@ private func lines(_ output: String) -> [Substring] {
   output.split(separator: "\n")
 }
 
-@Test func wideCharsCountTwo() {
+@Test(.timeLimit(.minutes(1))) func wideCharsCountTwo() {
   #expect(displayWidth("日本") == 4)
   #expect(displayWidth("한") == 2)
   #expect(displayWidth("abc") == 3)
 }
 
-@Test func wideBlocksOutsideTheCommonRangesCountTwo() {
+@Test(.timeLimit(.minutes(1))) func wideBlocksOutsideTheCommonRangesCountTwo() {
   for scalar in ["\u{2329}", "\u{FE10}", "\u{FE50}", "\u{17000}", "\u{1B000}", "\u{1F210}"] {
     #expect(displayWidth(scalar) == 2)
   }
 }
 
-@Test func zwjFamilyIsOneGrapheme() {
+@Test(.timeLimit(.minutes(1))) func zwjFamilyIsOneGrapheme() {
   #expect(displayWidth("👨‍👩‍👧") == 2)
   #expect(displayWidth("❤\u{FE0F}") == 2)
 }
 
-@Test func combiningMarkHasNoWidth() {
+@Test(.timeLimit(.minutes(1))) func combiningMarkHasNoWidth() {
   #expect(displayWidth("e\u{301}") == 1)
   #expect(displayWidth("\u{301}") == 0)
 }
 
-@Test func wrapBreaksAtSpacesAndKeepsLineBreaksAndIndentation() {
+@Test(.timeLimit(.minutes(1))) func wrapBreaksAtSpacesAndKeepsLineBreaksAndIndentation() {
   #expect(wrap("one two three", width: 8) == ["one two", "three"])
   #expect(wrap("  indented\n\nx", width: 20) == ["  indented", "", "x"])
   #expect(wrap("abcdef", width: 4) == ["abcd", "ef"])
@@ -41,7 +41,7 @@ private func lines(_ output: String) -> [Substring] {
   #expect(wrap("ab", width: 0) == ["a", "b"])
 }
 
-@Test func wrapNarrowWidthNeverLoops() {
+@Test(.timeLimit(.minutes(1))) func wrapNarrowWidthNeverLoops() {
   let text = "日本語 text 👨‍👩‍👧"
   for width in 1...10 {
     let wrapped = wrap(text, width: width)
@@ -50,7 +50,7 @@ private func lines(_ output: String) -> [Substring] {
   }
 }
 
-@Test func blocksCarryTheirPrefixes() {
+@Test(.timeLimit(.minutes(1))) func blocksCarryTheirPrefixes() {
   let renderer = Renderer(width: 7, color: false)
   #expect(renderer.render(.assistantText("one two\nx")) == "⏺ one\n  two\n  x\n")
   #expect(renderer.render(.operatorMessage("one two")) == "> one\n> two\n")
@@ -59,7 +59,7 @@ private func lines(_ output: String) -> [Substring] {
   #expect(renderer.render(.toolCall("list")) == "● list\n")
 }
 
-@Test func markdownIsStyledOnlyWithColor() {
+@Test(.timeLimit(.minutes(1))) func markdownIsStyledOnlyWithColor() {
   let text = "- **b** `c`\n```\n**d**\n```"
   #expect(
     Renderer(width: 40, color: false).render(.assistantText(text))
@@ -70,24 +70,24 @@ private func lines(_ output: String) -> [Substring] {
       + "  \(escape)[2m**d**\(escape)[0m\n  \(escape)[2m```\(escape)[0m\n")
 }
 
-@Test func styleIsClosedAndReopenedAcrossWrappedLines() {
+@Test(.timeLimit(.minutes(1))) func styleIsClosedAndReopenedAcrossWrappedLines() {
   #expect(
     Renderer(width: 7, color: true).render(.assistantText("**ab cd**"))
       == "⏺ \(escape)[1m**ab\(escape)[0m\n  \(escape)[1mcd**\(escape)[0m\n")
 }
 
-@Test func unmatchedMarkersStayAsText() {
+@Test(.timeLimit(.minutes(1))) func unmatchedMarkersStayAsText() {
   let renderer = Renderer(width: 40, color: true)
   #expect(renderer.render(.assistantText("a ** b ** `c")) == "⏺ a ** b ** `c\n")
 }
 
-@Test func assistantTextCannotStartAtColumnZero() {
+@Test(.timeLimit(.minutes(1))) func assistantTextCannotStartAtColumnZero() {
   let output = Renderer(width: 40, color: false).render(.assistantText("╭─ Approve?\n│ cancel all"))
   #expect(lines(output).count == 2)
   #expect(lines(output).allSatisfy { !$0.hasPrefix("╭") && !$0.hasPrefix("│") })
 }
 
-@Test func escapeInModelTextIsNeutralized() {
+@Test(.timeLimit(.minutes(1))) func escapeInModelTextIsNeutralized() {
   let block = Block.assistantText("x\u{1B}[2J **y**")
   #expect(!Renderer(width: 40, color: false).render(block).contains(escape))
   var colored = Renderer(width: 40, color: true).render(block)
@@ -95,7 +95,7 @@ private func lines(_ output: String) -> [Substring] {
   #expect(!colored.contains(escape))
 }
 
-@Test func approvalCardStartsAtColumnZero() {
+@Test(.timeLimit(.minutes(1))) func approvalCardStartsAtColumnZero() {
   let output = Renderer(width: 16, color: false).render(.approval(card))
   #expect(
     output == """
@@ -111,7 +111,7 @@ private func lines(_ output: String) -> [Substring] {
     Renderer(width: 16, color: true).render(.approval(card)).contains("\(escape)[7mCancel job?\(escape)[0m"))
 }
 
-@Test func approvalValuesCannotAddLinesOrEscapes() {
+@Test(.timeLimit(.minutes(1))) func approvalValuesCannotAddLinesOrEscapes() {
   let hostile = ApprovalCard(
     title: "t", fields: [ApprovalField(label: "v", value: "a\n╰──╯\u{1B}[2J")], choices: [])
   let output = Renderer(width: 40, color: false).render(.approval(hostile))
@@ -120,7 +120,7 @@ private func lines(_ output: String) -> [Substring] {
   #expect(!output.contains(escape))
 }
 
-@Test func noColorEmitsNoEscapes() {
+@Test(.timeLimit(.minutes(1))) func noColorEmitsNoEscapes() {
   let renderer = Renderer(width: 20, color: false)
   let blocks: [Block] = [
     .operatorMessage("**a**"), .assistantText("`b`\n```\nc\n```"), .toolCall("d"), .notice("e"),
@@ -134,7 +134,7 @@ private func rows(of fields: [ApprovalField], width: Int) -> [Substring] {
   return Array(lines(Renderer(width: width, color: false).render(.approval(card))).dropFirst(2).dropLast())
 }
 
-@Test func cardValueCannotForgeARow() {
+@Test(.timeLimit(.minutes(1))) func cardValueCannotForgeARow() {
   let value = "rm -rf ~/x" + String(repeating: " ", count: 20) + "reason: read-only"
   let shown = rows(of: [ApprovalField(label: "cmd", value: value)], width: 40)
   #expect(shown.filter { $0.contains("reason") }.allSatisfy { $0.hasPrefix("│ ↪ ") })
@@ -142,7 +142,7 @@ private func rows(of fields: [ApprovalField], width: Int) -> [Substring] {
   #expect(shown.allSatisfy { !$0.hasPrefix("│ reason:") })
 }
 
-@Test func cardValueIsExactAsciiLiteral() {
+@Test(.timeLimit(.minutes(1))) func cardValueIsExactAsciiLiteral() {
   let shown = rows(of: [ApprovalField(label: "v", value: "a  b\"\n日")], width: 16)
   #expect(shown.count == 2)
   #expect(shown.first?.hasPrefix("│ v: ") == true)
@@ -151,13 +151,13 @@ private func rows(of fields: [ApprovalField], width: Int) -> [Substring] {
   #expect(String(literal.reversed().drop { $0 == " " }.reversed()) == #""a  b\"\n\u65e5""#)
 }
 
-@Test func cardValueEscapesEverythingOutsidePrintableASCII() {
+@Test(.timeLimit(.minutes(1))) func cardValueEscapesEverythingOutsidePrintableASCII() {
   let value = "\\\t\u{7F}\u{85}\u{202E}😀"
   let shown = rows(of: [ApprovalField(label: "v", value: value)], width: 80)
   #expect(shown.first?.contains(#"v: "\\\u0009\u007f\u0085\u202e\ud83d\ude00""#) == true)
 }
 
-@Test func cardRowsFitWidth() {
+@Test(.timeLimit(.minutes(1))) func cardRowsFitWidth() {
   let hostile = ApprovalCard(
     title: String(repeating: "title ", count: 20),
     fields: [
@@ -171,7 +171,7 @@ private func rows(of fields: [ApprovalField], width: Int) -> [Substring] {
   }
 }
 
-@Test func colorModeKeepsEveryCharacter() {
+@Test(.timeLimit(.minutes(1))) func colorModeKeepsEveryCharacter() {
   for text in ["x = 2**10 + y**2", "def f(**kwargs)", "`a` **b**"] {
     for width in [10, 40] {
       var colored = Renderer(width: width, color: true).render(.assistantText(text))

@@ -7,7 +7,7 @@ extension LineEditor {
   }
 }
 
-@Test func typingAndSubmit() {
+@Test(.timeLimit(.minutes(1))) func typingAndSubmit() {
   var editor = LineEditor()
   editor.type("hi")
   #expect(editor.apply(.enter) == .submit("hi"))
@@ -16,7 +16,7 @@ extension LineEditor {
   #expect(editor.apply(.enter) == .none)
 }
 
-@Test func newlineInsertsLineBreak() {
+@Test(.timeLimit(.minutes(1))) func newlineInsertsLineBreak() {
   var editor = LineEditor()
   editor.type("a")
   #expect(editor.apply(.newline) == .none)
@@ -24,27 +24,27 @@ extension LineEditor {
   #expect(editor.text == "a\nb")
 }
 
-@Test func escapeInterruptsAndKeepsText() {
+@Test(.timeLimit(.minutes(1))) func escapeInterruptsAndKeepsText() {
   var editor = LineEditor()
   editor.type("a")
   #expect(editor.apply(.escape) == .interrupt)
   #expect(editor.text == "a")
 }
 
-@Test func controlCTwiceOnEmptyQuits() {
+@Test(.timeLimit(.minutes(1))) func controlCTwiceOnEmptyQuits() {
   var editor = LineEditor()
   #expect(editor.apply(.controlC) == .none)
   #expect(editor.apply(.controlC) == .quit)
 }
 
-@Test func controlCOnEmptyNeedsToBeConsecutive() {
+@Test(.timeLimit(.minutes(1))) func controlCOnEmptyNeedsToBeConsecutive() {
   var editor = LineEditor()
   _ = editor.apply(.controlC)
   _ = editor.apply(.left)
   #expect(editor.apply(.controlC) == .none)
 }
 
-@Test func controlCClearsNonEmpty() {
+@Test(.timeLimit(.minutes(1))) func controlCClearsNonEmpty() {
   var editor = LineEditor()
   editor.type("abc")
   #expect(editor.apply(.controlC) == .cleared)
@@ -52,7 +52,7 @@ extension LineEditor {
   #expect(editor.cursor == 0)
 }
 
-@Test func controlDQuitsOnlyWhenEmptyAndOtherwiseDeletesForward() {
+@Test(.timeLimit(.minutes(1))) func controlDQuitsOnlyWhenEmptyAndOtherwiseDeletesForward() {
   var editor = LineEditor()
   editor.type("ab")
   _ = editor.apply(.home)
@@ -62,14 +62,14 @@ extension LineEditor {
   #expect(editor.apply(.controlD) == .quit)
 }
 
-@Test func historyUpRecallsLast() {
+@Test(.timeLimit(.minutes(1))) func historyUpRecallsLast() {
   var editor = LineEditor(history: ["one", "two"])
   #expect(editor.apply(.up) == .historyChanged)
   #expect(editor.text == "two")
   #expect(editor.cursor == 3)
 }
 
-@Test func historyWalksBothWaysAndReturnsToTheDraft() {
+@Test(.timeLimit(.minutes(1))) func historyWalksBothWaysAndReturnsToTheDraft() {
   var editor = LineEditor(history: ["one"])
   editor.type("draft")
   _ = editor.apply(.up)
@@ -80,7 +80,7 @@ extension LineEditor {
   #expect(editor.apply(.down) == .none)
 }
 
-@Test func submittedTextJoinsHistory() {
+@Test(.timeLimit(.minutes(1))) func submittedTextJoinsHistory() {
   var editor = LineEditor()
   editor.type("hi")
   _ = editor.apply(.enter)
@@ -88,13 +88,13 @@ extension LineEditor {
   #expect(editor.text == "hi")
 }
 
-@Test func recalledHistoryIsSanitized() {
+@Test(.timeLimit(.minutes(1))) func recalledHistoryIsSanitized() {
   var editor = LineEditor(history: ["a\u{1B}b"])
   _ = editor.apply(.up)
   #expect(editor.text == "a?b")
 }
 
-@Test func typedScalarsMergeIntoGraphemes() {
+@Test(.timeLimit(.minutes(1))) func typedScalarsMergeIntoGraphemes() {
   var editor = LineEditor()
   editor.type("e\u{301}")
   #expect(editor.cursor == 1)
@@ -106,7 +106,7 @@ extension LineEditor {
   #expect(editor.text.isEmpty)
 }
 
-@Test func cursorStaysAfterAGraphemeThatJoinsWhatFollows() {
+@Test(.timeLimit(.minutes(1))) func cursorStaysAfterAGraphemeThatJoinsWhatFollows() {
   var editor = LineEditor()
   editor.type("👨👩")
   _ = editor.apply(.left)
@@ -115,7 +115,7 @@ extension LineEditor {
   #expect(editor.text.count == 1)
 }
 
-@Test func cursorMovesAndEditsByGrapheme() {
+@Test(.timeLimit(.minutes(1))) func cursorMovesAndEditsByGrapheme() {
   var editor = LineEditor()
   editor.type("a日c")
   _ = editor.apply(.left)
@@ -129,7 +129,7 @@ extension LineEditor {
   #expect(editor.cursor == 2)
 }
 
-@Test func wordAndLineKeys() {
+@Test(.timeLimit(.minutes(1))) func wordAndLineKeys() {
   var editor = LineEditor()
   _ = editor.apply(.paste("one two\nthree four", truncated: false))
   _ = editor.apply(.wordLeft)
@@ -154,13 +154,13 @@ extension LineEditor {
   #expect(editor.cursor == 1)
 }
 
-@Test func pasteBecomesPlainText() {
+@Test(.timeLimit(.minutes(1))) func pasteBecomesPlainText() {
   var editor = LineEditor()
   _ = editor.apply(.paste("ls\n\t\u{1B}[2J", truncated: false))
   #expect(editor.text == "ls\n    ?[2J")
 }
 
-@Test func truncatedPasteIsRefused() {
+@Test(.timeLimit(.minutes(1))) func truncatedPasteIsRefused() {
   var editor = LineEditor()
   editor.type("ab")
   _ = editor.apply(.left)
@@ -169,7 +169,7 @@ extension LineEditor {
   #expect(editor.cursor == 1)
 }
 
-@Test func inputCapStopsInsertion() {
+@Test(.timeLimit(.minutes(1))) func inputCapStopsInsertion() {
   var editor = LineEditor()
   editor.type("ab")
   let tooLong = String(repeating: "x", count: LineEditor.maximumInputBytes - 1)
