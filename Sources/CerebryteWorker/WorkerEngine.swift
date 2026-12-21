@@ -624,6 +624,8 @@ public actor WorkerEngine {
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }
+      // The clock may have come to refuse new work during the back-off.
+      guard clockRefusal == nil else { return .notClaiming }
       if request.expiresAt <= now {
         request = try requestSigner.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
       }
@@ -658,7 +660,7 @@ public actor WorkerEngine {
   private var now: Int64 { wholeSeconds(environment.clockGuard.clock.now()) }
 
   /// Why the clock's state refuses new work now, nil while it takes work (docs/spec/time.md, "States"): the worker
-  /// then claims nothing, admits no offer, starts nothing and obeys no relayed cancel, and goes on with the rest.
+  /// then claims nothing, refuses offers and starts for the clock, and makes no prekey, and goes on with the rest.
   var clockRefusal: String? { environment.clockGuard.status.state.refusalReason }
 
   /// The `Retry-After` a refusal gives, held to the configured ceiling: a coordinator cannot park the worker.

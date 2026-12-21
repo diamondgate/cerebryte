@@ -155,6 +155,19 @@ private func turnBack(_ setup: EngineSetup, _ engine: WorkerEngine, by seconds: 
   #expect(try await value(of: claim) == .noOffer)
 }
 
+/// A claim waiting to be sent again is given up once the clock refuses new work, not sent again.
+@Test(.timeLimit(.minutes(1))) func aClaimIsNotSentAgainOnceTheClockRefusesWork() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let claim = Task { try await engine.claim() }
+  try await setup.transport.next { if case .claim = $0 { return true } else { return false } }.answer(
+    .unreachable)
+  await turnBack(setup, engine, by: 600)
+  try await setup.advanceSleeper(by: .seconds(3_600))
+  #expect(try await value(of: claim) == .notClaiming)
+  #expect(!setup.transport.hasPending)
+}
+
 /// An offer that reaches a worker behind its mark is refused for the clock: nothing about it is recorded but the
 /// refusal, which is signed at what the worker's clock reads and names `clock_refused`, so the coordinator offers the
 /// job elsewhere and does not count it toward excluding the node.
