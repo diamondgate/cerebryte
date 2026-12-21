@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
@@ -264,6 +265,50 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
       scene.coordinator.queue.metrics.series(MetricCatalogue.metricsReadsTotal) == [
         read("getMetrics", "accepted"): 1, read("getMetricsText", "accepted"): 1,
         read("getMetrics", "refused"): 2, read("getMetricsText", "refused"): 2,
+      ])
+  }
+}
+
+/// A node's report is read inside a session only, by a peer holding `metrics.read`: as the node signed it, for the
+/// client to verify. The reports held are listed in the JSON and carried in the text. Each read is counted.
+@Test(.timeLimit(.minutes(1))) func aNodesReportIsReadAsSignedInsideASession() async throws {
+  let scene = try await ServedScene()
+  let report = try scene.fleet.nodeMetrics(
+    sequence: 2, samples: [NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 1)])
+  try await scene.coordinator.queue.reportNodeMetrics(report)
+  try await scene.application().test(.router) { client in
+    let outside = try await client.execute(uri: "/nodes/\(Fleet.mac)/metrics-report", method: .get)
+    #expect(outside.status == .unauthorized)
+    #expect(outside.problem?.reason == "session_required")
+    let laptop = try await client.openSession(try scene.initiator())
+    let agent = try await client.openSession(try scene.initiator(as: Fleet.agent))
+
+    let served = try #require(try await client.read("/nodes/\(Fleet.mac)/metrics-report", in: laptop))
+    #expect(served.status == 200)
+    #expect(served.contentType == "application/vnd.cerebryte.signed-object")
+    #expect(served.body == report)
+    let none = try #require(try await client.read("/nodes/\(Fleet.otherMac)/metrics-report", in: laptop))
+    #expect(none.status == 404)
+    #expect(none.reason == "not_found")
+    let denied = try #require(try await client.read("/nodes/\(Fleet.mac)/metrics-report", in: agent))
+    #expect(denied.status == 403)
+    #expect(denied.reason == "permission_not_granted")
+
+    let json = try #require(try await client.read("/metrics", in: laptop))
+    let node = try #require(try json.json(MetricsSnapshot.self).nodes?.first)
+    #expect(node.nodeID == Fleet.mac)
+    #expect(node.sequence == 2)
+    #expect(node.stale == false)
+    let text = try #require(try await client.read("/metrics/text", in: laptop))
+    #expect(
+      String(decoding: text.body, as: UTF8.self).contains(
+        "cerebryte_worker_attempts_running{node=\"mac-1\"} 1"))
+    #expect(
+      scene.coordinator.queue.metrics.series(MetricCatalogue.metricsReadsTotal) == [
+        ["operation": "getNodeMetricsReport", "result": "accepted"]: 1,
+        ["operation": "getNodeMetricsReport", "result": "refused"]: 2,
+        ["operation": "getMetrics", "result": "accepted"]: 1,
+        ["operation": "getMetricsText", "result": "accepted"]: 1,
       ])
   }
 }

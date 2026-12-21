@@ -460,6 +460,54 @@ func metricsWithoutACoordinatorOrAnEnrollmentCarriesNothingOut() async throws {
   #expect(notEnrolled.error.hasPrefix("cerebryte: not_enrolled: "))
 }
 
+/// `--node` prints the node's newest report, as the coordinator served it, as its series; `--verify` checks the
+/// node's signature first, against the client's roster. Without it, the client says it did not check.
+@Test(.timeLimit(.minutes(1)))
+func metricsForANodePrintsItsReportVerifiedOrNot() async throws {
+  let scene = try await CommandScene()
+  try await scene.queue.reportNodeMetrics(
+    try scene.fleet.nodeMetrics(
+      sequence: 2, samples: [NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 1)]))
+  try await serving(scene) { coordinator in
+    let verified = await scene.run(["metrics", "--node", Fleet.mac, "--verify"], at: coordinator)
+    #expect(verified.status == 0, "\(verified.error)")
+    #expect(verified.error.isEmpty)
+    let lines = verified.output.split(separator: "\n").map(String.init)
+    #expect(lines.contains("# TYPE cerebryte_worker_attempts_running gauge"))
+    #expect(lines.contains(#"cerebryte_worker_attempts_running{node="mac-1"} 1"#))
+
+    let unchecked = await scene.run(["metrics", "--node", Fleet.mac], at: coordinator)
+    #expect(unchecked.status == 0)
+    #expect(unchecked.output == verified.output)
+    #expect(unchecked.error.hasPrefix("cerebryte: report_not_verified: "))
+
+    let json = await scene.run(["metrics", "--node", Fleet.mac, "--verify", "--json"], at: coordinator)
+    #expect(json.status == 0, "\(json.error)")
+    let object = try json.json
+    #expect(object["node_id"] as? String == Fleet.mac)
+    #expect(object["sequence"] as? Int == 2)
+    #expect(object["started_at"] as? Int == Int(Fleet.start))
+    #expect(object["verified"] as? Bool == true)
+    let families = try #require(object["families"] as? [[String: Any]])
+    #expect(families.map { $0["name"] as? String } == ["cerebryte_worker_attempts_running"])
+  }
+}
+
+/// A node with no report held is refused by the coordinator; `--verify` without `--node` is a usage error.
+@Test(.timeLimit(.minutes(1)))
+func metricsForANodeWithoutAReportIsRefused() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let none = await scene.run(["metrics", "--node", Fleet.otherMac, "--verify"], at: coordinator)
+    #expect(none.status == 1)
+    #expect(none.output.isEmpty)
+    #expect(none.error == "cerebryte: refused: not_found (HTTP 404)\n")
+  }
+  let usage = await scene.run(["metrics", "--verify"], at: "http://127.0.0.1:1")
+  #expect(usage.status == 2)
+  #expect(usage.output.isEmpty)
+}
+
 // MARK: Refusals and failures
 
 @Test(.timeLimit(.minutes(1)))

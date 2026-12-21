@@ -348,17 +348,22 @@ struct AuthzGuardTests {
         !Self.stateChangingMethods.contains(op.method) && op.authz?["permission"] as? String != "public"
       }.map(\.id))
     #expect(required == reads)
-    #expect(required == ["getJob", "listJobs", "getSchedulingTuning", "getMetrics", "getMetricsText"])
+    #expect(
+      required == [
+        "getJob", "listJobs", "getSchedulingTuning", "getMetrics", "getMetricsText", "getNodeMetricsReport",
+      ])
   }
 
-  /// The metrics reads, JSON and text, rest on `metrics.read` alone: no scope, no condition, since a read carries no
-  /// evidence; they are relayable and travel only in a session.
+  /// The metrics reads, JSON, text and a node's signed report, rest on `metrics.read` alone: no scope, no condition,
+  /// since a read carries no evidence; they are relayable and travel only in a session.
   @Test(.timeLimit(.minutes(1))) func theMetricsReadsRestOnMetricsRead() throws {
     let reads = operations.filter { $0.authz?["permission"] as? String == "metrics.read" }
-    #expect(Set(reads.map(\.id)) == ["getMetrics", "getMetricsText"])
+    #expect(Set(reads.map(\.id)) == ["getMetrics", "getMetricsText", "getNodeMetricsReport"])
     for op in reads {
       #expect(op.method == "get", "\(op.id) is not a GET")
-      #expect(op.path.hasPrefix("/metrics"), "\(op.id) is not under /metrics")
+      #expect(
+        op.path.hasPrefix("/metrics") || op.path == "/nodes/{nodeId}/metrics-report",
+        "\(op.id) is not a metrics path")
       #expect(op.authz?["scopes"] as? [String] == [], "\(op.id) names scopes")
       #expect(op.authz?["condition"] as? String == "none", "\(op.id) names a condition")
       #expect(op.authz?["verifiers"] as? [String] == ["coordinator"], "\(op.id) lists other verifiers")

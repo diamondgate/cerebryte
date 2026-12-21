@@ -208,3 +208,88 @@ private func report(
   // A node's new report replaces its own samples, so it may use what its old one held.
   #expect(held.keep(try report("node-0", samples: 512, sequence: 2)) == 0)
 }
+
+// MARK: - Reading
+
+/// The coordinator's snapshot lists each report it holds, its series labeled with its node; the text output
+/// carries them beside the coordinator's own.
+@Test(.timeLimit(.minutes(1))) func aHeldReportIsListedAndExported() async throws {
+  let harness = try Harness()
+  harness.clock.advance(by: 30)
+  try await harness.report(sequence: 4, samples: [offers(2)])
+  let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop)
+  let node = try #require(MetricNodeID(Fleet.mac))
+  let held = try #require(await harness.held())
+  #expect(
+    snapshot.nodes == [
+      MetricsSnapshot.NodeReport(
+        nodeID: Fleet.mac, startedAt: Fleet.start, sequence: 4, receivedAt: Fleet.start + 30, stale: false,
+        families: MetricsSnapshot.families(of: held.samples, node: node))
+    ])
+  #expect(!snapshot.families.contains { $0.name == MetricCatalogue.workerOffersTotal.exportedName })
+  let text = PrometheusTextEncoder.encode(harness.queue.textSnapshot(of: snapshot))
+  #expect(text.contains(#"cerebryte_worker_offers_total{node="mac-1",reason="none",result="admitted"} 2"#))
+  #expect(
+    PrometheusTextEncoder.encode(harness.queue.scrapeSnapshot(collectedAt: 0)).contains("node=\"mac-1\""))
+}
+
+/// Past the stale bound, measured from when the coordinator took the report, it is marked stale and its series
+/// leave the text output; the age gauge shows its age at every sweep.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [JobQueue.defaultNodeMetricsStaleAfter, JobQueue.nodeMetricsStaleAfterRange.lowerBound])
+func aReportPastItsBoundIsStale(bound: Int64) async throws {
+  let harness = try Harness(nodeMetricsStaleAfter: bound)
+  try await harness.report(samples: [offers(2)])
+  let age = { harness.queue.metrics.value(MetricCatalogue.nodeMetricsReportAgeSeconds, ["node": Fleet.mac]) }
+  #expect(age() == 0)
+  try await harness.sweep(after: TimeInterval(bound))
+  #expect(try await harness.queue.metricsSnapshot(for: Fleet.laptop).nodes?.first?.stale == false)
+  #expect(age() == Double(bound))
+  try await harness.sweep(after: 1)
+  let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop)
+  #expect(snapshot.nodes?.first?.stale == true)
+  #expect(!PrometheusTextEncoder.encode(harness.queue.textSnapshot(of: snapshot)).contains("worker_offers"))
+  #expect(
+    !PrometheusTextEncoder.encode(harness.queue.scrapeSnapshot(collectedAt: 0)).contains("worker_offers"))
+  #expect(age() == Double(bound + 1))
+  try await harness.sweep(after: 100)
+  #expect(age() == Double(bound + 101))
+  // The node's next report is fresh again.
+  try await harness.report(sequence: 2, samples: [offers(3)])
+  #expect(try await harness.queue.metricsSnapshot(for: Fleet.laptop).nodes?.first?.stale == false)
+  #expect(age() == 0)
+}
+
+@Test(.timeLimit(.minutes(1))) func theStaleBoundIsTheLostThresholdByDefault() {
+  #expect(JobQueue.defaultNodeMetricsStaleAfter == 180)
+  #expect(JobQueue.nodeMetricsStaleAfterRange == 60...3_600)
+}
+
+/// With the export off, the text output carries the coordinator's own series only, so a fleet that scrapes its
+/// workers counts nothing twice; the JSON still lists the reports.
+@Test(.timeLimit(.minutes(1))) func withTheExportOffTheTextCarriesNoReport() async throws {
+  let harness = try Harness(exportsNodeReports: false)
+  try await harness.report(samples: [offers(2)])
+  let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop)
+  #expect(snapshot.nodes?.count == 1)
+  #expect(!PrometheusTextEncoder.encode(harness.queue.textSnapshot(of: snapshot)).contains("worker_offers"))
+  #expect(
+    !PrometheusTextEncoder.encode(harness.queue.scrapeSnapshot(collectedAt: 0)).contains("worker_offers"))
+}
+
+/// A node's report as it was signed, for a client to verify: only to a holder of `metrics.read`.
+@Test(.timeLimit(.minutes(1))) func aReportIsServedAsSignedToAHolderOfMetricsRead() async throws {
+  let harness = try Harness()
+  let report = try await harness.report(samples: [offers(2)])
+  #expect(try await harness.queue.nodeMetricsReport(of: Fleet.mac, for: Fleet.laptop) == report)
+  await expectRejection(.notFound) {
+    _ = try await harness.queue.nodeMetricsReport(of: Fleet.otherMac, for: Fleet.laptop)
+  }
+  await expectRejection(.permissionDenied(.permissionNotGranted)) {
+    _ = try await harness.queue.nodeMetricsReport(of: Fleet.mac, for: Fleet.agent)
+  }
+  await expectRejection(.permissionDenied(.permissionNotGranted)) {
+    _ = try await harness.queue.nodeMetricsReport(of: Fleet.mac, for: Fleet.mac)
+  }
+}
