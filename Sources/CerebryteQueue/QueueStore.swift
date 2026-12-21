@@ -388,14 +388,15 @@ extension Connection {
       """, [.integer(grace), .integer(now)], attemptRow)
   }
 
-  /// Pushes out the offer timeout of every standing offer, and the runtime deadline of every running attempt, by
-  /// `seconds`.
-  func extendLiveAttempts(by seconds: Int64) throws {
+  /// Pushes out by `seconds` the offer timeout of every standing offer made before `resumed`, and the runtime
+  /// deadline of every running attempt started before it.
+  func extendLiveAttempts(by seconds: Int64, before resumed: Int64) throws {
     try run(
-      "UPDATE attempts SET offer_expires_at = offer_expires_at + ?1 WHERE state = 'offered'",
-      .integer(seconds))
+      "UPDATE attempts SET offer_expires_at = offer_expires_at + ?1 WHERE state = 'offered' AND offered_at < ?2",
+      .integer(seconds), .integer(resumed))
     try run(
-      "UPDATE attempts SET refused_seconds = refused_seconds + ?1 WHERE state = 'running'", .integer(seconds))
+      "UPDATE attempts SET refused_seconds = refused_seconds + ?1 WHERE state = 'running' AND started_at < ?2",
+      .integer(seconds), .integer(resumed))
   }
 
   func expiredOffers(at now: Int64) throws -> [AttemptRow] {

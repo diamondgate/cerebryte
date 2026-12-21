@@ -289,6 +289,7 @@ public actor JobQueue {
     try requireCheckedUnderCurrentRoster(request)
     // Against the limit in force under the roster now, which a tuning or a new roster may just have lowered.
     try refreshPolicy()
+    try makeUpForRefusals()
     guard (0...policy.maximumClaimWait).contains(request.body.waitSeconds) else {
       throw .invalidBody("wait_seconds must be 0 to \(policy.maximumClaimWait)")
     }
@@ -1289,13 +1290,17 @@ public actor JobQueue {
 
   /// Pushes out every live attempt's offer timeout and runtime deadline by the guarded time the clock has refused
   /// new work since this was last done: no node could start, heartbeat or report meanwhile, so none is held to
-  /// that time. Done before anything judges those deadlines.
+  /// that time. Done before anything judges those deadlines or places an offer. Only an attempt offered, or
+  /// started, before the clock last took work again lived through the refusal; one placed since, by a claim that
+  /// waited through it, did not.
   private func makeUpForRefusals() throws(QueueRejection) {
-    let refused = clockRefusals().refusedSeconds
-    guard refused > refusedSecondsMadeUp else { return }
-    let owed = refused - refusedSecondsMadeUp
-    try write { try $0.extendLiveAttempts(by: owed) }
-    refusedSecondsMadeUp = refused
+    let refusals = clockRefusals()
+    guard let resumed = refusals.takingWorkSince, refusals.refusedSeconds > refusedSecondsMadeUp else {
+      return
+    }
+    let owed = refusals.refusedSeconds - refusedSecondsMadeUp
+    try write { try $0.extendLiveAttempts(by: owed, before: resumed) }
+    refusedSecondsMadeUp = refusals.refusedSeconds
   }
 
   // MARK: Scheduling policy

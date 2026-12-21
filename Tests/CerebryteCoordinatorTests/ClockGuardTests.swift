@@ -1,7 +1,6 @@
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
-import CerebryteQueue
 import CerebryteSession
 import CerebryteTestSupport
 import Foundation
@@ -12,6 +11,7 @@ import Testing
 import Yams
 
 @testable import CerebryteCoordinator
+@testable import CerebryteQueue
 @_spi(Testing) @testable import CerebryteStorage
 
 // The coordinator judges time by its clock guard (docs/spec/time.md): what it verifies, signs and sweeps by never goes
@@ -533,6 +533,59 @@ func theFirstRequestAfterARefusalFindsTheOfferStanding(first: FirstAfterRefusal)
     let cancelled = try await queue.cancel(try fleet.cancel(offer.jobID), jobID: offer.jobID)
     #expect(cancelled.state == .cancelled)
   }
+}
+
+/// How the claim that gets an offer made after a refusal ends comes in.
+enum ClaimAfterRefusal: CaseIterable, Sendable {
+  /// The first request after the refusal, for a job queued since before it.
+  case firstRequest
+  /// Waiting since before the refusal, and offered a job submitted after it.
+  case waitingThroughTheRefusal
+}
+
+/// An offer made after a refusal ends never lived through it, so its timeout is not pushed out by it: it lapses
+/// at the offer timeout, however the claim that got it came in.
+@Test(.timeLimit(.minutes(1)), arguments: ClaimAfterRefusal.allCases)
+func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async throws {
+  let fleet = try Fleet()
+  let directory = try coordinatorState(fleet)
+  let coordinator = try await SteppedCoordinator(directory, fleet)
+  let queue = coordinator.queue
+  _ = try await queue.heartbeat(try fleet.heartbeat())
+  let submit = { () async throws -> Void in
+    guard case .created = try await queue.submit(try fleet.jobSpec()) else {
+      throw CoordinatorTestError.notCreated
+    }
+  }
+  let waiting: Task<ClaimOutcome, any Error>?
+  switch claim {
+  case .firstRequest:
+    try await submit()
+    waiting = nil
+  case .waitingThroughTheRefusal:
+    waiting = Task { try await queue.claim(try fleet.claim(waitSeconds: 25)) }
+    try await eventually { await queue.waitingClaims == 1 }
+  }
+  fleet.clock.advance(by: 600)
+  #expect(coordinator.clockGuard.status.state == .unconfirmed)
+  coordinator.settle()
+  #expect(coordinator.clockGuard.refusals.refusedSeconds == 720)
+  let answer: ClaimOutcome
+  if let waiting {
+    try await submit()
+    answer = try await waiting.value
+  } else {
+    answer = try await queue.claim(try fleet.claim())
+  }
+  guard case .offer(let offer) = answer else { throw CoordinatorTestError.unexpected }
+  #expect(offer.offerExpiresAt == fleet.clock.unixSeconds + QueuePolicy().offerTimeout)
+  coordinator.pass(30)
+  _ = try await queue.heartbeat(try fleet.heartbeat())
+  coordinator.pass(31)
+  try await queue.sweep()
+  let job = try await queue.job(offer.jobID, for: Fleet.laptop)
+  #expect(job.state == .queued)
+  #expect(job.attempts.last?.endReason == .offerTimedOut)
 }
 
 /// The runtime deadline of a job running through a forward step is pushed out by the guarded time the coordinator
