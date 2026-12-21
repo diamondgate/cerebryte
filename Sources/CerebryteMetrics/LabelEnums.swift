@@ -260,7 +260,7 @@ public enum OperationLabel: String, MetricLabelEnum {
   case publishRosterCheckpoint, publishPrekey, getEnrollmentAuthority, publishEnrollmentPrekey
   case openEnrollmentToken, submitEnrollmentRequest, listPendingEnrollmentRequests
   case storeEnrollmentResponse, getEnrollmentResponse, getSessionResponder, openSession
-  case exchangeSessionFrame
+  case exchangeSessionFrame, getMetrics, getMetricsText
 }
 
 /// One of the queue's sealing checks.
@@ -282,6 +282,7 @@ public enum PermissionLabel: String, MetricLabelEnum {
   case scheduleTuningWrite = "schedule.tuning.write"
   case policyRead = "policy.read"
   case rosterRead = "roster.read"
+  case metricsRead = "metrics.read"
 }
 
 /// The outcome of a grant decision.

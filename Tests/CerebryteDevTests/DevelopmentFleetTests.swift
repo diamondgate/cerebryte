@@ -55,13 +55,14 @@ private struct Made {
       == ["node.route", "roster.read"].map {
         Grant(permission: $0, scope: GrantScope(), condition: .none)
       })
-  // The operator's role reads its own jobs and the scheduling policy, the reads a session answers.
+  // The operator's role reads its own jobs, the scheduling policy and the metrics, the reads a session answers.
   let operatorSubmit = try #require(roster.document.roles.first { $0.name == "operator-submit" })
   #expect(
     operatorSubmit.grants.map(\.permission) == [
-      "jobs.submit", "jobs.status.read", "jobs.cancel", "roster.read", "policy.read",
+      "jobs.submit", "jobs.status.read", "jobs.cancel", "roster.read", "policy.read", "metrics.read",
     ])
   #expect(operatorSubmit.grants.first { $0.permission == "policy.read" }?.scope == GrantScope())
+  #expect(operatorSubmit.grants.first { $0.permission == "metrics.read" }?.scope == GrantScope())
   // No operator device: each joins by enrollment.
   #expect(roster.document.identities.map(\.id) == ["vault-1", "console-1"])
   #expect(roster.acceptedUnderDevelopmentKey)

@@ -65,10 +65,10 @@ private struct Scene {
 
   /// Who makes each operation's request.
   static func subject(of operation: String) -> String {
-    ["listJobs", "getJob", "cancelJob", "getSchedulingTuning", "setSchedulingTuning", "readDirectory"]
-      .contains(
-        operation)
-      ? Fleet.laptop : Fleet.mac
+    [
+      "listJobs", "getJob", "cancelJob", "getSchedulingTuning", "setSchedulingTuning", "readDirectory",
+      "getMetrics", "getMetricsText",
+    ].contains(operation) ? Fleet.laptop : Fleet.mac
   }
 
   /// Sets up the scene, binds the operation's subject to a role of `grants` only, and makes the request.
@@ -133,6 +133,14 @@ private struct Scene {
     case "readDirectory": return try await signed("/directory", try fleet.directoryRequest())
     case "getSchedulingTuning":
       let output = try await asLaptop { try await api.getSchedulingTuning(.init()) }
+      guard case .default(let status, let problem) = output else { return Outcome(status: 200) }
+      return Outcome(status: status, reason: try problem.body.json.reason)
+    case "getMetrics":
+      let output = try await asLaptop { try await api.getMetrics(.init()) }
+      guard case .default(let status, let problem) = output else { return Outcome(status: 200) }
+      return Outcome(status: status, reason: try problem.body.json.reason)
+    case "getMetricsText":
+      let output = try await asLaptop { try await api.getMetricsText(.init()) }
       guard case .default(let status, let problem) = output else { return Outcome(status: 200) }
       return Outcome(status: status, reason: try problem.body.json.reason)
     case "setSchedulingTuning":
@@ -209,4 +217,11 @@ private func everyGrant(for operation: String) -> [Grant] {
   let laptop = everyGrant(for: "setSchedulingTuning")
   #expect(try await Scene.outcome(of: "setSchedulingTuning", grants: laptop) == Outcome(status: 200))
   #expect(try await Scene.outcome(of: "getSchedulingTuning", grants: laptop) == Outcome(status: 200))
+}
+
+/// The metrics reads, unscoped, answer with every grant: the refusals above are for `metrics.read` alone.
+@Test(.timeLimit(.minutes(1))) func theMetricsReadsAnswerWithTheirGrant() async throws {
+  let laptop = everyGrant(for: "getMetrics")
+  #expect(try await Scene.outcome(of: "getMetrics", grants: laptop) == Outcome(status: 200))
+  #expect(try await Scene.outcome(of: "getMetricsText", grants: laptop) == Outcome(status: 200))
 }

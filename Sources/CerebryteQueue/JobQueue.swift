@@ -1313,6 +1313,18 @@ public actor JobQueue {
     return try schedulingState(for: principal, under: roster)
   }
 
+  /// The process's metrics as they are now, if `principal`'s grants let it read them. Read from memory only, with
+  /// the grant decided against the roster held: it runs no query.
+  public func metricsSnapshot(for principal: String) throws(QueueRejection) -> MetricsSnapshot {
+    let grants = try readGrants()
+    if case .denied(let denial) = decided(
+      .metricsRead, grants.holds(.metricsRead, by: principal, evidence: .none, at: now))
+    {
+      throw .permissionDenied(denial)
+    }
+    return metrics.snapshot(collectedAt: clock.now().timeIntervalSince1970)
+  }
+
   /// The scheduling policy under `roster`, which grants the read and gives the bounds the policy in force is
   /// computed under. Only the queue replaces the roster, so through ``schedulingState(for:)`` `roster` is always
   /// still held; the check in ``refreshPolicy(expected:)`` is defensive, reachable only should the roster be

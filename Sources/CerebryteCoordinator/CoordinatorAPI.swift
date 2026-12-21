@@ -212,6 +212,47 @@ public struct CoordinatorAPI: APIProtocol {
 }
 
 extension CoordinatorAPI {
+  public func getMetrics(_ input: Operations.getMetrics.Input) async throws -> Operations.getMetrics.Output {
+    let output = await respond(.getMetrics, or: Operations.getMetrics.Output.default) {
+      () async throws(APIProblem) in
+      .ok(.init(body: .json(try Components.Schemas.MetricsSnapshot(try await metricsSnapshot()))))
+    }
+    if case .ok = output {
+      countMetricsRead(.getMetrics, .accepted)
+    } else {
+      countMetricsRead(.getMetrics, .refused)
+    }
+    return output
+  }
+
+  public func getMetricsText(
+    _ input: Operations.getMetricsText.Input
+  ) async throws -> Operations.getMetricsText.Output {
+    let output = await respond(.getMetricsText, or: Operations.getMetricsText.Output.default) {
+      () async throws(APIProblem) in
+      .ok(.init(body: .plainText(HTTPBody(PrometheusTextEncoder.encode(try await metricsSnapshot())))))
+    }
+    if case .ok = output {
+      countMetricsRead(.getMetricsText, .accepted)
+    } else {
+      countMetricsRead(.getMetricsText, .refused)
+    }
+    return output
+  }
+
+  /// The registry as it is now, for the session's peer if its grants let it read it.
+  private func metricsSnapshot() async throws(APIProblem) -> MetricsSnapshot {
+    let principal = try RequestPrincipal.required()
+    return try await queued { try await queue.metricsSnapshot(for: principal) }
+  }
+
+  private func countMetricsRead(_ operation: OperationLabel, _ result: HandlingResult) {
+    queue.metrics.increment(
+      MetricCatalogue.metricsReadsTotal, labels: [LabelValue(operation), LabelValue(result)])
+  }
+}
+
+extension CoordinatorAPI {
   public func publishRoster(_ input: Operations.publishRoster.Input) async throws
     -> Operations.publishRoster.Output
   {

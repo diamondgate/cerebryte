@@ -93,6 +93,8 @@ final class RecordedHandlers: Sendable {
         route(.get, "/sessions/responder", "getSessionResponder", "public", .never),
         route(.post, "/sessions", "openSession", "handshake-signers", .never),
         route(.post, "/sessions/frames", "exchangeSessionFrame", "session-peer", .never),
+        route(.get, "/metrics", "getMetrics", "metrics.read", .required),
+        route(.get, "/metrics/text", "getMetricsText", "metrics.read", .required),
       ])
   }()
 

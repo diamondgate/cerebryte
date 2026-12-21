@@ -79,11 +79,13 @@ public struct Permission: Hashable, Sendable {
   public static let policyRead = Permission("policy.read")
   /// Reading the rosters and the nodes' prekeys, to verify the roster and seal job payloads.
   public static let rosterRead = Permission("roster.read")
+  /// Reading a process's metrics inside a session. A session's read carries no evidence, so its floor is none.
+  public static let metricsRead = Permission("metrics.read")
 
   /// Every permission in the catalogue. The API's permission registry lists exactly these, plus `public`.
   public static let catalogue: [Permission] = [
     .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat, .nodeResultsReport, .nodeRoute,
-    .scheduleTuningWrite, .policyRead, .rosterRead,
+    .scheduleTuningWrite, .policyRead, .rosterRead, .metricsRead,
   ]
 
   /// The catalogue's permissions that may be bound only to a console: those whose floor is the console
