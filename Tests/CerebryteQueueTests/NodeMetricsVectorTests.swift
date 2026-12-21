@@ -137,7 +137,8 @@ struct NodeMetricsVectorCase: Codable {
   init(_ name: String, sequence: Int64 = 1, samples: [NodeMetricSample]) {
     self.name = name
     body = NodeMetricsBody(
-      startedAt: 1_800_000_000, sequence: sequence, collectedAt: 1_800_000_060, samples: samples)
+      runID: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", startedAt: 1_800_000_000, sequence: sequence,
+      collectedAt: 1_800_000_060, samples: samples)
     let taken = Self.taken(of: body)
     refused = taken.refused
     kept = taken.kept

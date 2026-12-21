@@ -176,7 +176,9 @@ func aReportTheNodeDidNotSignFailsVerification() async throws {
   var altered = try scene.fleet.nodeMetrics(samples: samples)
   altered[altered.count - 1] ^= 0x01
   let body = try JSONEncoder().encode(
-    NodeMetricsBody(startedAt: Fleet.start, sequence: 1, collectedAt: Fleet.start, samples: samples))
+    NodeMetricsBody(
+      runID: Fleet.metricsRunID, startedAt: Fleet.start, sequence: 1, collectedAt: Fleet.start,
+      samples: samples))
   let forged = try scene.fleet.sign(
     .nodeMetrics, body: body, by: Fleet.mac, lifetime: 120, signingKey: scene.coordinatorKey)
   let cases: [(Data, String)] = [

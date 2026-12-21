@@ -69,6 +69,11 @@ private let admitted = ["result": "admitted", "reason": "none"]
   let second = try await setup.reportRound(engine).report
   #expect(second.startedAt == Fleet.start)
   #expect(second.sequence == 2)
+  // One run id for the run, and another for the next start.
+  #expect(second.runID == body.runID)
+  #expect(throws: Never.self) { try body.validated() }
+  let restarted = try await setup.readyEngine()
+  #expect(try await setup.reportRound(restarted).report.runID != body.runID)
   #expect(second.value("worker_offers_total", admitted) == 2)
 }
 

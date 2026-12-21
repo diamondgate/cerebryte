@@ -23,10 +23,11 @@ private let oneRunning = NodeMetricSample(name: "worker_attempts_running", label
 extension Harness {
   @discardableResult
   func report(
-    by node: String = Fleet.mac, startedAt: Int64 = Fleet.start, sequence: Int64 = 1,
-    samples: [NodeMetricSample] = [oneRunning]
+    by node: String = Fleet.mac, runID: String = Fleet.metricsRunID, startedAt: Int64 = Fleet.start,
+    sequence: Int64 = 1, samples: [NodeMetricSample] = [oneRunning]
   ) async throws -> Data {
-    let report = try fleet.nodeMetrics(by: node, startedAt: startedAt, sequence: sequence, samples: samples)
+    let report = try fleet.nodeMetrics(
+      by: node, runID: runID, startedAt: startedAt, sequence: sequence, samples: samples)
     try await queue.reportNodeMetrics(report)
     return report
   }
@@ -68,7 +69,8 @@ extension Harness {
   #expect(await harness.held()?.sequence == 3)
 }
 
-/// The greatest (started_at, sequence) is kept: an older or equal one is `stale_report` and changes nothing.
+/// Within one run of the worker, the greatest sequence is kept: an older or equal one is `stale_report` and changes
+/// nothing, whatever start it names.
 @Test(.timeLimit(.minutes(1))) func anOlderOrEqualReportIsStaleAndChangesNothing() async throws {
   let harness = try Harness()
   try await harness.report(sequence: 3, samples: [offers(7)])
@@ -78,20 +80,29 @@ extension Harness {
     }
   }
   await expectRejection(.staleReport) {
-    try await harness.report(startedAt: Fleet.start - 1, sequence: 50, samples: [offers(99)])
+    try await harness.report(startedAt: Fleet.start + 600, sequence: 2, samples: [offers(99)])
   }
   #expect(await harness.held()?.samples.map(\.value) == [7])
   #expect(await harness.held()?.sequence == 3)
   #expect(harness.reported(.refused) == 3)
 }
 
-/// A restarted worker counts from zero again under a later start: its first report replaces the held one.
-@Test(.timeLimit(.minutes(1))) func aRestartsFirstReportReplacesTheHeldOne() async throws {
+/// A restarted worker counts from zero again under a new run id: its first report replaces the held one, whatever
+/// its start or sequence, so a worker whose clock stepped back is not locked out.
+@Test(
+  .timeLimit(.minutes(1)), arguments: [Fleet.start + 600, Fleet.start, Fleet.start - 600] as [Int64])
+func aNewRunsFirstReportReplacesTheHeldOne(startedAt: Int64) async throws {
   let harness = try Harness()
   try await harness.report(sequence: 40, samples: [offers(70)])
-  try await harness.report(startedAt: Fleet.start + 600, sequence: 1, samples: [offers(1)])
-  #expect(await harness.held()?.startedAt == Fleet.start + 600)
+  try await harness.report(
+    runID: String(repeating: "c3", count: 16), startedAt: startedAt, sequence: 1, samples: [offers(1)])
+  #expect(await harness.held()?.startedAt == startedAt)
+  #expect(await harness.held()?.sequence == 1)
   #expect(await harness.held()?.samples.map(\.value) == [1])
+  // The new run's sequence rises from there.
+  await expectRejection(.staleReport) {
+    try await harness.report(runID: String(repeating: "c3", count: 16), startedAt: startedAt, sequence: 1)
+  }
 }
 
 /// The same object again is a replay, refused before the comparison that would call it stale.
@@ -176,7 +187,8 @@ private func report(
   _ node: String, samples count: Int, sequence: Int64 = 1
 ) throws -> NodeMetricsReport {
   NodeMetricsReport(
-    nodeID: node, startedAt: Fleet.start, sequence: sequence, collectedAt: Fleet.start,
+    nodeID: node, runID: Fleet.metricsRunID, startedAt: Fleet.start, sequence: sequence,
+    collectedAt: Fleet.start,
     receivedAt: Fleet.start,
     samples: Array(
       repeating: try #require(ReportedSample(name: "worker_attempts_running", labels: [:], value: 1)),

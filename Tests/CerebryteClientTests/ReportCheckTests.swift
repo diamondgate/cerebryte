@@ -49,7 +49,8 @@ private struct Reports {
     reports.verdict(report)
       == .verified(
         NodeMetricsBody(
-          startedAt: Fleet.start, sequence: 3, collectedAt: reports.fleet.clock.unixSeconds,
+          runID: Fleet.metricsRunID, startedAt: Fleet.start, sequence: 3,
+          collectedAt: reports.fleet.clock.unixSeconds,
           samples: reports.samples),
         signedAt: reports.fleet.clock.unixSeconds))
 }
@@ -74,7 +75,9 @@ private struct Reports {
   var altered = genuine
   altered[altered.count - 1] ^= 0x01
   let body = try JSONEncoder().encode(
-    NodeMetricsBody(startedAt: Fleet.start, sequence: 3, collectedAt: Fleet.start, samples: reports.samples))
+    NodeMetricsBody(
+      runID: Fleet.metricsRunID, startedAt: Fleet.start, sequence: 3, collectedAt: Fleet.start,
+      samples: reports.samples))
   let cases: [(String, Data, String)] = [
     ("altered", altered, Fleet.mac),
     ("garbage", Data("not a signed object".utf8), Fleet.mac),
