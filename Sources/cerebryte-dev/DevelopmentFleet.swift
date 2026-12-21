@@ -111,8 +111,12 @@ enum DevelopmentFleet {
     guard body.isValid else { throw DevelopmentFleetError.invalidClockReset }
     return try withEnrollmentLock(fleetDirectory: fleetDirectory) {
       let latest = try latestRoster(in: fleetDirectory)
-      guard latest.document.identities.contains(where: { $0.id == nodeID }) else {
+      guard let identity = latest.document.identities.first(where: { $0.id == nodeID }) else {
         throw DevelopmentFleetError.identityNotListed(nodeID)
+      }
+      // Only a node keeps a mark, a worker or the coordinator, which is listed as one.
+      guard identity.kind == .node else {
+        throw DevelopmentFleetError.identityNotANode(nodeID, kind: identity.kind.rawValue)
       }
       return try sign(
         .clockReset, body: try JSONEncoder().encode(body), fleetID: latest.document.fleetID,
@@ -206,6 +210,7 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case notOwnerOnly(String)
   case invalidRequestID(String)
   case identityNotListed(String)
+  case identityNotANode(String, kind: String)
   case identityRevoked(String)
   case statusUnchanged(String, String)
   case authorityRefused(String)
@@ -238,6 +243,8 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
       "\(path) is not a regular file of ours closed to others; nothing was written"
     case .invalidRequestID(let id): "\(id) is not a request id: a UUID"
     case .identityNotListed(let id): "the newest signed roster does not list \(id); nothing was written"
+    case .identityNotANode(let id, let kind):
+      "\(id) is a \(kind), which keeps no clock mark: a reset names a node or the coordinator; nothing was written"
     case .identityRevoked(let id):
       "\(id) is revoked, which is final: enroll a new id instead; nothing was written"
     case .statusUnchanged(let id, let status): "\(id) is \(status) already; nothing was written"
