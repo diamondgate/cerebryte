@@ -84,7 +84,7 @@ Every `metrics_report_interval_seconds`, 60 s by default (15 to 600), the worker
 | `run_id` | This run of the worker: 16 random bytes, as 32 lowercase hex digits, new at each start. |
 | `started_at` | The worker's start, whole Unix seconds. |
 | `sequence` | From 1, per run, at most 2^53 − 1. |
-| `collected_at` | When the snapshot was taken, Unix seconds on the worker's clock. |
+| `collected_at` | When the snapshot was taken, Unix seconds on the worker's clock: what it reads, as the report is signed, never its guarded time ([time.md](time.md#in-the-coordinator-and-the-worker)). |
 | `samples` | At most 512, each a `name` of the catalogue's worker section without the namespace (`worker_offers_total`), its `labels` and a whole-number `value`, at least 0 and at most 2^53 − 1. |
 
 The object's audience is `coordinator` and its lifetime at most 120 s; the request is at most 64 KiB. Its fields are those and no others, the samples' too ([job-spec.md](job-spec.md#node-metrics)).

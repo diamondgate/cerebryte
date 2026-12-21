@@ -66,15 +66,17 @@ extension WorkerEngine {
   /// The most distinct refusal reasons logged until a report is taken.
   static let maximumReportRefusalsLogged = 32
 
-  /// The next report: every series of the worker's families now, under the next sequence.
+  /// The next report: every series of the worker's families now, under the next sequence. It is collected at raw
+  /// time, as it is signed: the coordinator holds `collected_at` to its `issued_at`, which guarded time can be past.
   private func signedReport() throws -> SignedRequest {
     reportSequence += 1
-    let snapshot = metrics.snapshot(collectedAt: environment.clockGuard.rawClock.now().timeIntervalSince1970)
+    let collectedAt = environment.clockGuard.rawClock.now()
+    let snapshot = metrics.snapshot(collectedAt: collectedAt.timeIntervalSince1970)
     let body = try fitted(
       NodeMetricsBody(
         runID: reportRunID, startedAt: Int64(snapshot.process.startedAt.rounded(.down)),
         sequence: reportSequence,
-        collectedAt: currentTime, samples: Self.reportedSamples(of: snapshot)))
+        collectedAt: wholeSeconds(collectedAt), samples: Self.reportedSamples(of: snapshot)))
     return try requestSigner.sign(.nodeMetrics, body: body, under: heldRoster)
   }
 

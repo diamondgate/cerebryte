@@ -77,7 +77,7 @@ A worker:
 - refuses an attempt it admitted but has not asked to start the same way;
 - makes and rotates no prekey ([worker.md](worker.md#prekeys));
 - still checks a cancel relayed for a running attempt, and obeys and spends it, at guarded time, which never goes back, so no cancel can be obeyed twice. While a forward step settles, a cancel issued on the new time is not yet valid by the old timeline: it is held, neither spent nor refused, logging `stop_not_obeyed` with `clock_unconfirmed`; the same cancel comes with every heartbeat reply and is checked again once the step settles;
-- carries on with everything else: heartbeats, starts already sent, running attempts and their results, signed at what its clock reads.
+- carries on with everything else: heartbeats, starts already sent, running attempts and their results, and its metrics reports, signed at what its clock reads; a report's `started_at` and `collected_at` are read from that clock too ([metrics.md](metrics.md#worker-reports)).
 
 Both take new work again by themselves once the state allows it, with nothing done by hand.
 

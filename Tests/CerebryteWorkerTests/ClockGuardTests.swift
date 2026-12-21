@@ -155,6 +155,22 @@ private func turnBack(_ setup: EngineSetup, _ engine: WorkerEngine, by seconds: 
   #expect(try await value(of: claim) == .noOffer)
 }
 
+/// A worker behind its mark still reports its metrics, stamped as it signs them, at what its clock reads: a report
+/// collected at the mark would be later than it was issued, which the coordinator refuses.
+@Test(.timeLimit(.minutes(1))) func aWorkerBehindItsMarkReportsItsMetricsAtWhatItsClockReads() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  await turnBack(setup, engine, by: 600)
+  #expect(await engine.environment.clockGuard.status.state == .behind)
+  let sent = try await setup.reportRound(engine)
+  let issuedAt = try sent.object.header.issuedAt
+  let body = try sent.report
+  #expect(issuedAt == Fleet.start)
+  #expect(body.collectedAt == Fleet.start)
+  #expect(body.startedAt == Fleet.start)
+  #expect(throws: Never.self) { try body.validated(issuedAt: issuedAt) }
+}
+
 /// A claim waiting to be sent again is given up once the clock refuses new work, not sent again.
 @Test(.timeLimit(.minutes(1))) func aClaimIsNotSentAgainOnceTheClockRefusesWork() async throws {
   let setup = try EngineSetup()
