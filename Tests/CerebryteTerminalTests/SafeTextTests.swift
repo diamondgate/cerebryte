@@ -12,3 +12,12 @@ import Testing
 @Test func unassignedScalarIsReplaced() {
   #expect(SafeText.printable("a\u{0378}b") == "a?b")
 }
+
+@Test func displayableKeepsZeroWidthJoiner() {
+  #expect(SafeText.displayable("👨\u{200D}👩") == "👨\u{200D}👩")
+  #expect(SafeText.displayable("a\u{202E}b") == "a?b")
+}
+
+@Test func displayableNormalizesCRLF() {
+  #expect(SafeText.displayable("a\r\nb\rc") == "a\nb?c")
+}

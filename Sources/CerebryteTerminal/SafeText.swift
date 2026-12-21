@@ -5,13 +5,14 @@ public enum SafeText {
     String(String.UnicodeScalarView(text.unicodeScalars.map { isUnsafe($0) ? "?" : $0 }))
   }
 
-  /// `text` as `printable` leaves it, for text shown over several lines: line feeds are kept and each tab
-  /// becomes four spaces.
+  /// `text` as `printable` leaves it, for text shown over several lines: line feeds are kept, a carriage return
+  /// with a line feed becomes a line feed, each tab becomes four spaces, and zero-width joiners are kept so that
+  /// joined emoji stay whole.
   public static func displayable(_ text: String) -> String {
     var output = String.UnicodeScalarView()
-    for scalar in text.unicodeScalars {
+    for scalar in text.replacing("\r\n", with: "\n").unicodeScalars {
       switch scalar {
-      case "\n": output.append(scalar)
+      case "\n", "\u{200D}": output.append(scalar)
       case "\t": output.append(contentsOf: "    ".unicodeScalars)
       default: output.append(isUnsafe(scalar) ? "?" : scalar)
       }
