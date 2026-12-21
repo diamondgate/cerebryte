@@ -219,6 +219,46 @@ private let laterClockNodeKind = DatabaseKind(
   #expect(restored.state == .quarantined)
 }
 
+/// A reset applied since the snapshot is carried into the restored database, its exact bytes and hash with it: the
+/// log still shows who authorized it, and it is still applied only once.
+@Test(.timeLimit(.minutes(1))) func aRestoreKeepsTheResetsAppliedSinceTheSnapshot() throws {
+  let directory = try TemporaryDirectory()
+  do {
+    let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+    _ = try node.clockGuard.flush()
+  }
+  let system: ManualClock
+  let mark: Int64
+  let reset: ClockReset
+  do {
+    let corrected = try CorrectedNode(in: directory, kind: laterClockNodeKind)
+    reset = try corrected.reset()
+    try corrected.apply(reset)
+    try corrected.node.clockGuard.completeQuarantine()
+    (system, mark) = (corrected.node.system, corrected.mark)
+  }
+  _ = try Snapshots.restore(laterClockNodeKind, in: directory.path, snapshot: nil, at: system.unixSeconds)
+  let restored = try GuardedNode(in: directory, system: system, kind: laterClockNodeKind)
+  let kept = try restored.database.withConnection { connection in
+    try connection.rows(
+      "SELECT replaced_high_water, reset_object, reset_hash FROM clock_events WHERE event = 'reset_applied'"
+    ) { (try $0.integer(0), try $0.blob(1), try $0.blob(2)) }
+  }
+  #expect(kept.map(\.0) == [mark])
+  #expect(kept.map(\.1) == [reset.object.encoded])
+  #expect(kept.map(\.2) == [reset.object.contentHash])
+  #expect(restored.clockGuard.appliedReset == reset.object.contentHash)
+  // Behind the same mark again, with a clock that agrees with the reset: it is not applied twice.
+  restored.step(3_480)
+  restored.pass(120)
+  #expect(restored.now == mark)
+  restored.step(-3_600)
+  #expect(restored.state == .behind)
+  #expect(throws: ClockResetRefusal.alreadyApplied) {
+    try restored.clockGuard.applyReset(reset, nodeID: Fleet.mac, agreementLimit: .seconds(5))
+  }
+}
+
 /// A snapshot from before the clock component cannot replace a database that holds a mark, which would lose it;
 /// the database is left as it was.
 @Test(.timeLimit(.minutes(1))) func aRestoreThatWouldDropTheMarkIsRefused() throws {
