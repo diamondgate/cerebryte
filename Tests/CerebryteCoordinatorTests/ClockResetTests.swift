@@ -164,20 +164,25 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
       try applied.json(Publication.self)
         == Publication(node_id: Fleet.otherMac, replaces_high_water: futureMark, outcome: "applied"))
     #expect(coordinator.clockGuard.status.highWater == Fleet.start)
+    // Its quarantine was carried out at once: the coordinator takes work again, its mark the reset's own.
+    #expect(coordinator.clockGuard.status.state == .ok)
+    #expect(log.all.contains { $0.1 == "session_closed" } == false)
     let again = try await client.put("/nodes/\(Fleet.otherMac)/clock-reset", own)
     #expect(again.status == .conflict)
+    #expect(again.problem?.reason == "mark_mismatch")
   }
   let metrics = coordinator.queue.metrics
   #expect(metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
   #expect(metrics.value(MetricCatalogue.clockResetPublishedTotal) == 1)
   #expect(metrics.value(MetricCatalogue.clockWorkRefusedTotal, ["operation": "publishClockReset"]) == 1)
-  #expect(metrics.series(MetricCatalogue.clockResetRefusedTotal)[["reason": "mark_mismatch"]] == 1)
+  #expect(metrics.series(MetricCatalogue.clockResetRefusedTotal)[["reason": "mark_mismatch"]] == 2)
   let alert = try #require(log.all.first { $0.1 == "clock_reset_applied" })
   #expect(alert.2["alert"] == "true")
   #expect(alert.2["replaced_high_water"] == "\(futureMark)")
   #expect(alert.2["high_water"] == "\(Fleet.start)")
   #expect(alert.2["reset_hash"] == "\(try SignedObject(parsing: own).contentHash.lowercaseHex)")
   #expect(log.all.contains { $0.1 == "clock_state_changed" && $0.2["to"] == "quarantined" })
+  #expect(log.all.contains { $0.1 == "clock_state_changed" && $0.2["to"] == "ok" })
   let accepted = log.all.filter { $0.1 == "development_key_accepted" }.map { $0.2["object_type"] }
   #expect(accepted == ["clock-reset"])
 }
@@ -224,4 +229,65 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     #expect(older.problem?.reason == "stale_heartbeat")
     #expect(try await client.post("/nodes/heartbeat", try quarantined(Fleet.start + 6)).status == .ok)
   }
+}
+
+// MARK: Quarantine
+
+/// A coordinator's quarantine ends every session, drops a node's prekey and the checkpoint issued while its clock ran
+/// ahead, which would keep newer genuine ones out, keeps what is not dated ahead, then takes work again.
+@Test(.timeLimit(.minutes(1))) func aCoordinatorsQuarantineEndsEverySessionAndDropsWhatIsDatedAhead()
+  async throws
+{
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)
+  let log = CapturedLog()
+  let logger = Logger(label: "test") { _ in log }
+  let metrics = coordinator.queue.metrics
+  let clock = CoordinatorClock(
+    clockGuard: coordinator.clockGuard, alerts: alertSink(logger, metrics: metrics), metrics: metrics,
+    logger: logger)
+  // As the coordinator starts: the start's event and mark written at once.
+  clock.checkpoint()
+  let kept = try fleet.prekey(for: Fleet.mac, key: try PrekeyPrivateKey())
+  _ = try await coordinator.queue.publishPrekey(kept)
+  fleet.clock.advance(by: 3_600)
+  _ = coordinator.clockGuard.status
+  _ = try await coordinator.queue.publishPrekey(
+    try fleet.prekey(for: Fleet.linux, key: try PrekeyPrivateKey()))
+  _ = try await coordinator.queue.publishCheckpoint(try fleet.checkpoint(of: fleet.roster))
+  fleet.clock.advance(by: -3_600)
+
+  let verified = try ClockResetVerifier(
+    fleetID: Fleet.fleetID, trust: fleet.fleetTrust.rosters, clock: coordinator.clockGuard.clock
+  ).verify(
+    try fleet.clockReset(for: Fleet.otherMac, replaces: futureMark), current: fleet.roster,
+    highestEpochSeen: 1)
+  try clock.apply(ClockReset(verified), as: Fleet.otherMac)
+
+  let scene = try SessionScene()
+  let instruments = sessionInstruments(logger)
+  let roster = scene.roster
+  let sessions = SessionStore(
+    settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
+    replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
+    logger: logger)
+  let handshake = try scene.initiator()
+  let (_, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  _ = try sessions.receive(finish)
+
+  await clock.carryOutQuarantine(queue: coordinator.queue, sessions: sessions)
+  #expect(log.closeReasons == ["clock_reset"])
+  let dropped = log.lines("dated_ahead_dropped")
+  #expect(dropped.map { $0["object_type"] } == ["prekey", "roster-checkpoint"])
+  #expect(dropped.first?["node_id"] == "\(Fleet.linux)")
+  #expect(coordinator.clockGuard.status.state == .ok)
+  // The prekey not dated ahead is still held; the node whose prekey was dropped is told it holds none.
+  let held = try await coordinator.queue.heartbeat(try fleet.heartbeat(by: Fleet.mac))
+  #expect(held.prekeyID == (try SignedObject(parsing: kept).header.uniqueID))
+  let droppedNode = try await coordinator.queue.heartbeat(try fleet.heartbeat(by: Fleet.linux))
+  #expect(droppedNode.prekeyID == nil)
+  // Carried out once: a second pass does nothing.
+  await clock.carryOutQuarantine(queue: coordinator.queue, sessions: sessions)
+  #expect(log.lines("dated_ahead_dropped").count == 2)
 }
