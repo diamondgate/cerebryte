@@ -22,7 +22,8 @@ struct Harness {
   ///   on a coordinator before the first roster is published.
   init(
     trust: Fleet.Trust = .development, policy: QueuePolicy = QueuePolicy(), roster: RosterHolder? = nil,
-    published: Bool = true, nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
+    published: Bool = true, nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter,
+    clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused }
   ) throws {
     fleet = try Fleet(trust: trust)
     database = try inMemoryCoordinatorDatabase()
@@ -30,7 +31,8 @@ struct Harness {
     queue = JobQueue(
       database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, metrics: .forTests(),
       policy: policy,
-      alerts: alerts.record, notices: notices.record, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter)
+      alerts: alerts.record, notices: notices.record, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter,
+      clockRefusals: clockRefusals)
   }
 
   var clock: ManualClock { fleet.clock }

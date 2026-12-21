@@ -1201,10 +1201,16 @@ public actor JobQueue {
 
   /// Applies what time alone decides: node liveness, spec expiry, offer timeouts, runtime deadlines, prekeys
   /// that expired or whose node did, and the retention of development-key acceptances, each by the policy in force
-  /// now. Run every ``QueuePolicy/Tuning/sweepInterval`` seconds. Changes nothing while the clock refuses new work:
-  /// it would judge a clock the guard does not trust, and take the nodes whose heartbeats are refused for lost.
+  /// now. Run every ``QueuePolicy/Tuning/sweepInterval`` seconds. Changes nothing while the clock refuses new work,
+  /// and runs no sealing check: it would judge a clock the guard does not trust, and take the nodes whose
+  /// heartbeats are refused for lost. It still raises a stale roster and reads the gauges, so what the coordinator
+  /// reports stays current.
   public func sweep() throws(QueueRejection) {
-    guard let takingWorkSince = clockRefusals().takingWorkSince else { return }
+    guard let takingWorkSince = clockRefusals().takingWorkSince else {
+      raiseStaleness(at: now)
+      refreshMetrics(at: now)
+      return
+    }
     try refreshPolicy()
     try makeUpForRefusals()
     let now = self.now
