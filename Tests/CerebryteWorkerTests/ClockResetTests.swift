@@ -267,21 +267,61 @@ private func behindWithoutARoster(_ setup: EngineSetup) async throws -> (engine:
     ])
 }
 
-/// What a hand-over that a crash interrupted left beside the file is removed as the worker starts; a reset waiting
-/// is not.
+/// A file beside the hand-over, last written `age` seconds before the worker's clock now.
+private func leftover(_ setup: EngineSetup, named prefix: String, age: Int64) throws -> String {
+  let path = "\(setup.stateDirectory.path)/.\(prefix).\(UUID().uuidString).tmp"
+  #expect(FileManager.default.createFile(atPath: path, contents: Data("partial".utf8)))
+  let written = Date(timeIntervalSince1970: TimeInterval(setup.fleet.clock.unixSeconds - age))
+  try FileManager.default.setAttributes([.modificationDate: written], ofItemAtPath: path)
+  return path
+}
+
+/// What a hand-over that a crash interrupted left beside the file is removed as the worker starts, once it is a
+/// minute old: a younger one may be a hand-over still being written. A reset waiting is not removed.
 @Test(.timeLimit(.minutes(1))) func whatAnInterruptedHandOverLeftIsRemovedAtStart() throws {
   let setup = try EngineSetup()
   let handoff = ClockResetHandoff(stateDirectory: setup.stateDirectory.path)
   try handoff.handOff(Data("reset".utf8))
-  let leftover = "\(setup.stateDirectory.path)/.\(ClockResetHandoff.name).\(UUID().uuidString).tmp"
-  let other = "\(setup.stateDirectory.path)/.other.\(UUID().uuidString).tmp"
-  for path in [leftover, other] {
-    #expect(FileManager.default.createFile(atPath: path, contents: Data("partial".utf8)))
-  }
+  let interrupted = try leftover(setup, named: ClockResetHandoff.name, age: 60)
+  let beingWritten = try leftover(setup, named: ClockResetHandoff.name, age: 59)
+  let other = try leftover(setup, named: "other", age: 3_600)
   _ = try setup.engine()
-  #expect(!FileManager.default.fileExists(atPath: leftover))
+  #expect(!FileManager.default.fileExists(atPath: interrupted))
+  #expect(FileManager.default.fileExists(atPath: beingWritten))
   #expect(FileManager.default.fileExists(atPath: other))
   #expect(handoff.isWaiting)
+}
+
+/// A reset refused because the worker's clock does not agree with it yet is kept: the operator corrects the clock
+/// first, and a reset handed over before that is applied once it agrees.
+@Test(.timeLimit(.minutes(1))) func aResetHandedOverBeforeTheClockAgreesIsKeptUntilItDoes() async throws {
+  let setup = try EngineSetup()
+  let (engine, mark) = try await behindWorker(setup)
+  let handoff = ClockResetHandoff(stateDirectory: setup.stateDirectory.path)
+  try handoff.handOff(
+    try setup.fleet.clockReset(for: Fleet.mac, replaces: mark, issuedAt: setup.fleet.clock.unixSeconds + 60))
+  await engine.watch()
+  #expect(handoff.isWaiting)
+  #expect(setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] } == ["clock_disagrees"])
+  setup.fleet.clock.advance(by: 60)
+  await engine.watch()
+  #expect(!handoff.isWaiting)
+  #expect(await engine.environment.clockGuard.status.highWater < mark)
+}
+
+/// The worker removes the reset it read and no other: one handed over in its place since is left waiting.
+@Test(.timeLimit(.minutes(1))) func aResetHandedOverSinceTheWorkerReadOneIsNotRemoved() throws {
+  let directory = try TemporaryDirectory()
+  let handoff = ClockResetHandoff(stateDirectory: directory.path)
+  try handoff.handOff(Data("first".utf8))
+  let first = try #require(try handoff.read())
+  #expect(unlink(handoff.path) == 0)
+  try handoff.handOff(Data("second".utf8))
+  try handoff.remove(first)
+  #expect(try handoff.read()?.object == Data("second".utf8))
+  let second = try #require(try handoff.read())
+  try handoff.remove(second)
+  #expect(!handoff.isWaiting)
 }
 
 /// A file another user could have written is never taken up: it is logged once and left for the operator.
@@ -313,8 +353,9 @@ private func behindWithoutARoster(_ setup: EngineSetup) async throws -> (engine:
   try await eventually { clock.sleeperCount > 0 }
   clock.advance(by: .seconds(2))
   #expect(await waiting.value == false)
-  #expect(try handoff.read() == Data("reset".utf8))
-  try handoff.remove()
+  let waited = try #require(try handoff.read())
+  #expect(waited.object == Data("reset".utf8))
+  try handoff.remove(waited)
   #expect(await handoff.awaitTakenUp(within: .seconds(1), polling: .milliseconds(250), clock: clock))
 }
 
