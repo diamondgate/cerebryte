@@ -2,7 +2,7 @@
 
 Status: implemented in `CerebryteJobs` (`JobBodies.swift`, `JobObjects.swift`), with the scheduling tuning in `CerebryteQueue` (`Bodies.swift`), and the coordinator API in [`openapi.yaml`](../../Sources/CerebryteAPI/openapi.yaml). Workers check job specs and cancels with the same code ([worker.md](worker.md)).
 
-The bodies of the signed objects that make up the job protocol: the submitter's job spec and cancel, the node's claim, start, heartbeat and result, and the operator's tuning of the queue. Each is the body of a signed object ([signed-object.md](signed-object.md)), sent to the coordinator as the exact bytes with media type `application/vnd.cerebryte.signed-object`. How the coordinator acts on them is in [job-queue.md](job-queue.md).
+The bodies of the signed objects that make up the job protocol: the submitter's job spec and cancel, the node's claim, start, heartbeat, result and metrics report, and the operator's tuning of the queue. Each is the body of a signed object ([signed-object.md](signed-object.md)), sent to the coordinator as the exact bytes with media type `application/vnd.cerebryte.signed-object`. How the coordinator acts on them is in [job-queue.md](job-queue.md).
 
 ## Encoding
 
@@ -20,6 +20,7 @@ A body that decodes but breaks a rule on this page is refused as `invalid_body`,
 | `attempt-start` | node | `coordinator` | 120 s | 64 KiB |
 | `heartbeat` | node | `coordinator` | 120 s | 64 KiB |
 | `attempt-result` | node | `coordinator` | 600 s | 64 KiB |
+| `node-metrics` | node | `coordinator` | 120 s | 64 KiB |
 | `scheduling-tuning` | operator device, with its presence key | `coordinator` | 300 s | 64 KiB |
 
 The lifetime is the header's expiry less its issue time; a longer one is `lifetime_too_long`. Body limits are on the whole signed object as sent; a larger one is refused with HTTP 413 `body_too_large` before it is parsed. Job specs and cancels are addressed to `workers` because the worker that runs the job verifies the same bytes again; the coordinator only passes them on.
@@ -136,6 +137,24 @@ A worker runs an attempt only once told `started`: this request answered with HT
 ```
 
 `capacity` is what the node detects it can allocate to jobs, all four fields required; `gpus` is at most 1 and `macos_vm_slots` at most 2. `running` lists every attempt the node has started and not yet reported; it may be empty, and lists at most 256 distinct attempts (duplicates are ignored). Listing an offer asks to start it, and is never a violation in itself. The reply answers each listed attempt with `started`, `withdrawn` or `stop` and a reason ([job-queue.md](job-queue.md#fencing)); the worker runs an offer only once told `started`, and never runs a `withdrawn` one.
+
+## `node-metrics`
+
+```json
+{
+  "started_at": 1800000000, "sequence": 3, "collected_at": 1800000120,
+  "samples": [{ "name": "worker_offers_total", "labels": { "result": "admitted", "reason": "none" }, "value": 12 }]
+}
+```
+
+| Field | Type | Rule |
+|---|---|---|
+| `started_at` | integer | The worker's start, Unix seconds. |
+| `sequence` | integer | At least 1; counts the reports of one start. |
+| `collected_at` | integer | When its totals were read, Unix seconds. |
+| `samples` | array | At most 512, each a `name`, a `labels` object of strings and an integer `value`, with no other field. |
+
+The body says nothing of its node: the coordinator takes it from the signer. A sample the coordinator does not take is dropped and counted, never a reason to refuse the body ([metrics.md](metrics.md#worker-reports)).
 
 ## `attempt-result`
 

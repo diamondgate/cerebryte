@@ -26,6 +26,7 @@ The coordinator evaluates grants for scheduling-plane control only. It gains no 
 | start | `node.jobs.run` | First held at all, before the attempt is looked up, so a node without it gets the same 403 for any attempt. Then ownership (`not_found`, `not_own`), then the grant against the job's class and the node's roster labels, then capacity. |
 | heartbeat | `node.heartbeat`; and `node.jobs.run` for each listed offer it would start | `node.heartbeat` first among the grant checks; then, per listed offer, as for a start. |
 | result | `node.results.report` | The grant, held, before the attempt is looked up; then ownership. |
+| metrics report | `node.heartbeat` | The grant, held, first among the grant checks; then the report against the node's held one ([Worker reports](#worker-reports)). |
 | cancel | `jobs.cancel` | Ownership first (`not_found`), then the grant against the job's class and `own`. |
 | status reads | `jobs.status.read` | Ownership first (`not_found`), then the grant against the job's class and `own`. A listing first checks the grant is held at all. |
 | submit | not evaluated here | The workers and the vault evaluate `jobs.submit`, whose condition depends on tier ceremonies. The payload must be a sealed box whose header parses ([Recipients](#recipients)). |
@@ -239,6 +240,10 @@ The thresholds below are the defaults ([Tunable values](#tunable-values)).
 Silence is measured from the later of the last heartbeat and the coordinator's own start, so a coordinator restart does not make every node lost. A heartbeat issued before the last one accepted is `stale_heartbeat`.
 
 The coordinator applies time-based changes (liveness, then spec expiry, so a [held](#offers-that-lapse) offer is judged by its node's current liveness; then offer timeouts, runtime deadlines and log retention) every sweep interval, and checks expiry again when a node starts an attempt.
+
+## Worker reports
+
+A node's signed `node-metrics` ([job-spec.md](job-spec.md#node-metrics)) is checked as every node request is, and changes nothing in the database but its replay record. Past the checks above, the coordinator compares it with the report it holds for the signer: one no later by (`started_at`, `sequence`) is refused with 409 `stale_report`, before it is recorded against replay. Then it keeps the samples the catalogue holds, drops and counts the rest, and holds the report in memory in place of the node's last, with its signed bytes. Reports are the worker's totals, never deltas, and authorize nothing; how they are capped, aged, exported and verified is in [metrics.md](metrics.md#worker-reports). Every report is counted in `node_metrics_reports_total{result}`; a refusal once the report's signature verified is logged as `metrics_report_refused` with its node, and one before it is only counted, so no unauthenticated request writes a line ([operations.md](../operations.md#worker-metrics)).
 
 ## Rosters
 

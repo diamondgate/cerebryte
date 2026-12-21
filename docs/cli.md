@@ -17,7 +17,7 @@ Build it with the rest of the engine ([Getting started](getting-started.md#clone
 | `jobs` | The device's jobs, a page at a time, with `--state`, `--band`, `--limit` and `--cursor` | `listJobs` |
 | `cancel <job id>` | Signs a cancel and sends it | `cancelJob` |
 | `policy` | Every scheduling setting in force, its bounds and the tuning applied | `getSchedulingTuning` |
-| `metrics` | The coordinator's metrics, as Prometheus text, or as JSON with `--format json` or `--json` | `getMetricsText`, `getMetrics` |
+| `metrics` | The coordinator's metrics, as Prometheus text, or as JSON with `--format json` or `--json`; with `--node <id>`, that worker's newest report, and with `--verify`, only once its signature checks out | `getMetricsText`, `getMetrics`, `getNodeMetricsReport` (with `readDirectory` for `--verify`) |
 
 Every command takes `--help`. `cerebryte help <command>` shows the same.
 
@@ -186,7 +186,9 @@ cerebryte: clock_offset: the coordinator's clock is <n> s from this one, more th
 
 `policy` prints the roster version, the tuning applied (`tuning: none; every setting is its default`, or its signer, time and content hash), and each setting with the value in force and its bounds, or `(not tunable)`. It needs `policy.read`, which the built-in `operator-submit` role holds ([job-queue.md](spec/job-queue.md#tunable-values)).
 
-`metrics` prints every series the coordinator counts ([metrics](spec/metrics.md)). It needs `metrics.read`, which a development fleet's `operator-submit` role holds. `--format text`, the default, prints the Prometheus text exposition format, version 0.0.4, one line per line of the answer, for a person or a file-based collector ([Operations](operations.md#scraping-the-metrics)); `--format json`, or `--json`, prints the API's JSON. `--json` with `--format text` is a usage error. Reading the metrics runs no query on the coordinator, so the gauges are as old as its last sweep.
+`metrics` prints every series the coordinator counts ([metrics](spec/metrics.md)). It needs `metrics.read`, which a development fleet's `operator-submit` role holds. `--format text`, the default, prints the Prometheus text exposition format, version 0.0.4, one line per line of the answer, for a person or a file-based collector ([Operations](operations.md#scraping-the-metrics)); `--format json`, or `--json`, prints the API's JSON. `--json` with `--format text` is a usage error. Reading the metrics runs no query on the coordinator, so the gauges are as old as its last sweep. The coordinator's metrics include the workers' reports it holds: under `nodes` in the JSON, and in the text unless the coordinator was started with `--metrics-export-node-reports off` ([metrics](spec/metrics.md#worker-reports)). They are the coordinator's word.
+
+`metrics --node <id>` reads that worker's newest report, as the worker signed it, and prints its series with the `node` label: as Prometheus text, or with `--json` as `{"node_id", "started_at", "sequence", "collected_at", "signed_at", "verified", "families"}`, the families as in the API's JSON. A sample of a name or label value the client's catalogue does not hold is left out. Without `--verify` the report is printed unchecked, and the client says so on standard error (`report_not_verified`). `--verify` reads the directory, so the roster is current, then verifies the report against it, as of when it was signed: the node asked about signed it, active, of kind `node` and holding `node.heartbeat`. A report that does not verify is not printed: the command fails with `report_unverified` and the reason (exit code 1), whatever the coordinator served in its place, altered, another node's or signed by the coordinator itself. The coordinator can withhold a report, answered 404 `not_found`, or serve an older genuine one, whose `sequence` and `signed_at` say so, but cannot forge one. `--verify` without `--node` is a usage error, as is a `--node` that is no roster id, or `other`.
 
 ## Output
 

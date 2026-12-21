@@ -1,6 +1,6 @@
 # Metrics
 
-Status: implemented for the coordinator. The library (`CerebryteMetrics`) is tested on macOS and Linux. The coordinator records into it, in one registry shared by its queue, sessions and alert sink ([operations.md](../operations.md#coordinator-metrics)), and exports it inside encrypted sessions and to a local scraper ([Export](#export)). The worker's counters come with a later change. The names below are the reserved names of [operations.md](../operations.md#observability).
+Status: implemented for the coordinator and the worker. The library (`CerebryteMetrics`) is tested on macOS and Linux. The coordinator records into it, in one registry shared by its queue, sessions and alert sink ([operations.md](../operations.md#coordinator-metrics)), and exports it inside encrypted sessions and to a local scraper ([Export](#export)). The worker keeps a registry of its own, serves it to a local scraper of its own Mac, and reports it to the coordinator, signed ([Worker reports](#worker-reports)). The names below are the reserved names of [operations.md](../operations.md#observability).
 
 A process keeps one registry of counters, gauges and durations. Every metric is declared in a compiled catalogue, so the set of names, labels and label values is closed: nothing is created at run time, and nothing a request carries becomes a label value.
 
@@ -46,17 +46,20 @@ A sample that does not fit its family is dropped and counted in every build. Rep
 One snapshot of the registry, two encoders. Both order the output by name, so the same snapshot gives the same bytes.
 
 - **Text** is the Prometheus text exposition format, version 0.0.4, `text/plain; version=0.0.4`. OpenMetrics is not emitted. Each family has one `HELP` and one `TYPE` line, then its samples. A label value escapes backslash, double quote and line feed; help text escapes backslash and line feed. A value is `NaN`, `+Inf`, `-Inf`, an integer without a fraction, or the shortest decimal that reads back the same.
-- **JSON** has `process` (`role`, `node_id`, `version`, `started_at`, `collected_at`) and `families`. Each family has `name`, `type`, `help`, an optional `unit` and `samples`. A sample has a `labels` object and either a `value`, or a `count` and a `sum` for a duration. Times are Unix seconds.
+- **JSON** has `process` (`role`, `node_id`, `version`, `started_at`, `collected_at`) and `families`. Each family has `name`, `type`, `help`, an optional `unit` and `samples`. A sample has a `labels` object and either a `value`, or a `count` and a `sum` for a duration. Times are Unix seconds. The coordinator's JSON also has `nodes`, the workers' reports it holds ([Worker reports](#worker-reports)).
 
 ## Export
 
-A snapshot of the registry is taken in memory: reading the metrics runs no database query, and the gauges the sweep sets are as old as the last sweep. The coordinator's registry leaves the process three ways, all of them reads:
+A snapshot of the registry is taken in memory: reading the metrics runs no database query, and the gauges the sweep sets are as old as the last sweep. The coordinator's registry, with the workers' reports it holds, leaves the process these ways, all of them reads:
 
 | Operation | Format | Authorization | Document |
 |---|---|---|---|
 | `getMetrics`, `GET /metrics` | JSON | `metrics.read`, inside an encrypted session only | the control API, `Sources/CerebryteAPI/openapi.yaml` |
 | `getMetricsText`, `GET /metrics/text` | text | `metrics.read`, inside an encrypted session only | the control API |
+| `getNodeMetricsReport`, `GET /nodes/{nodeId}/metrics-report` | a node's report, as it signed it | `metrics.read`, inside an encrypted session only | the control API |
 | `getLocalMetrics`, `GET /metrics` on the scrape listener | text, `text/plain; version=0.0.4` | the scrape token | the node-local API, `Sources/CerebryteLocalAPI/openapi.yaml` |
+
+A worker serves its own registry the last way only, on a scrape listener of its own Mac ([operations.md](../operations.md#worker-metrics)).
 
 `cerebryte metrics` reads the first two from an operator device ([cli.md](../cli.md#fleet)). The scrape listener is off unless `--metrics-listen` names a loopback address, and it is a listener of its own: the control API's listener never serves the scrape, and the scrape listener serves nothing of the control API ([permissions.md](../permissions.md#node-local-operations), [operations.md](../operations.md#scraping-the-metrics)). Its text is cached for `metrics_scrape_cache_seconds`, 1 s by default, so scrapes that arrive together render it once.
 
@@ -70,8 +73,44 @@ flowchart TD
   C -- "text, on a schedule" --> F["File-based collector"]
 ```
 
-Every read is counted: `metrics_reads_total{operation,result}` for the two session reads, by `accepted` or `refused`, and `metrics_scrapes_total{result}` for every request to the scrape listener ([operations.md](../operations.md#scraping-the-metrics)).
+Every read is counted: `metrics_reads_total{operation,result}` for the three session reads, by `accepted` or `refused`, and `metrics_scrapes_total{result}` for every request to a scrape listener ([operations.md](../operations.md#scraping-the-metrics)).
+
+## Worker reports
+
+Every `metrics_report_interval_seconds`, 60 s by default (15 to 600), the worker sends the coordinator a signed `node-metrics` with `reportNodeMetrics` (`PUT /nodes/metrics`), authorized by `node.heartbeat`, inside a session or not. Its body:
+
+| Field | Meaning |
+|---|---|
+| `started_at` | The worker's start, whole Unix seconds. |
+| `sequence` | From 1, per start. |
+| `collected_at` | When the snapshot was taken, Unix seconds on the worker's clock. |
+| `samples` | At most 512, each a `name` of the catalogue's worker section without the namespace (`worker_offers_total`), its `labels` and a whole-number `value`, at least 0. |
+
+The object's audience is `coordinator` and its lifetime at most 120 s; the request is at most 64 KiB. Its fields are those and no others, the samples' too ([job-spec.md](job-spec.md#node-metrics)).
+
+- **Totals, not deltas.** Every report carries the worker's totals since `started_at`, so a report lost on the way loses no count: the next carries it. Nothing is queued: a report that gets no answer, or a refusal worth trying again, is followed by a new one with the totals as they are then; after `roster_changed`, the same bytes while they are valid. Sending never holds up a heartbeat or work, and the first report after an outage carries everything counted during it.
+- **De-duplication.** The coordinator keeps one report per node, the greatest (`started_at`, `sequence`). An older or equal one is refused with 409 `stale_report` and changes nothing; the same object again is `replayed`, as any object is. A worker restarted within the same second keeps its old `started_at`, so its reports read stale until its sequence passes the old one's.
+- **What the coordinator checks.** The report is checked as every node request is ([job queue](job-queue.md#what-the-coordinator-checks)): the signature, the signer's standing and kind, `node.heartbeat`, the roster it was checked under. A node reports for itself only: the coordinator takes the node from the signer, and the body names none. More than 512 samples is 400 `invalid_body`, more than 64 KiB 413 `body_too_large`. Then each sample: a name the worker section does not hold, labels other than exactly its family's, a label value outside its compiled set, a negative value, or a series sent twice (after the first) is dropped and counted in `node_metrics_samples_dropped_total{node}`, never refused whole, so a newer worker does not lose its report to an older coordinator. No label value is taken from a report: only the compiled values, and the node the signer names.
+- **Storage.** The newest report of each node, with its signed bytes, in memory: a coordinator restart loses them, and each worker's next report refills them within an interval. At most 64 nodes and 5 000 samples in all, as a registry holds; a report past either cap keeps what fits, and the rest count as dropped. A node the roster no longer lists loses its report at the next sweep.
+- **Staleness.** A report taken more than `node_metrics_stale_after_seconds` ago, 180 s by default (60 to 3 600; the default is the heartbeat's lost threshold), measured on the coordinator's clock from when it took it, is marked `stale` in the JSON and left out of the text, so a scraper sees the node's series end rather than hold still. `node_metrics_report_age_seconds{node}` shows the age at every sweep, stale or not.
+- **Export.** The coordinator's JSON lists the reports under `nodes`: `node_id`, `started_at`, `sequence`, `received_at`, `stale`, and `families` labeled with `node`. Its text, read in a session or scraped, carries each fresh report's series under the worker's names with the `node` label, each family once, unless `metrics_export_node_reports` is off.
+- **Double counting.** Scrape the workers, or the coordinator's aggregate, not both: the same counts would be summed twice. Turn `metrics_export_node_reports` off when the workers are scraped themselves ([operations.md](../operations.md#worker-metrics)).
+- **Trust.** The coordinator relays reports and holds no authority over them, and a report authorizes nothing. `getNodeMetricsReport` serves a node's newest report as it signed it, stale or not, so `cerebryte metrics --node <id> --verify` checks it against the client's own roster ([cli.md](../cli.md#fleet)). A coordinator can withhold a report or serve an older genuine one, but cannot forge one.
+
+```mermaid
+flowchart TD
+  W["Worker registry"]
+  W --> L["Worker scrape listener<br/>loopback only, off by default"]
+  L -- "bearer scrape token" --> P1["Scraper on<br/>the worker's Mac"]
+  W -- "signed node-metrics,<br/>every 60 s" --> Q["Coordinator<br/>newest report per node,<br/>in memory"]
+  Q --> J["getMetrics nodes<br/>and the text output"]
+  Q --> B["getNodeMetricsReport<br/>the signed bytes"]
+  B -- "encrypted session,<br/>metrics.read" --> V["cerebryte metrics<br/>--node --verify"]
+  R["The client's<br/>own roster"] -- "checks the<br/>worker's signature" --> V
+```
+
+The vectors in [`spec/vectors/node-metrics.json`](../../spec/vectors/node-metrics.json) give, for a set of report bodies, what a coordinator keeps of each, and how many samples it drops, or the reason it refuses the body whole.
 
 ## Tests
 
-The catalogue's tests hold every name unique and valid, every counter's name to `_total`, and every reserved name of `operations.md` to a family. The encoders are tested against a parser written from the text grammar. The registry's tests cover the output order, the caps, the overflow counting and concurrent recording. The export's tests cover each read inside and outside a session, with and without `metrics.read`, and for a suspended subject; the scrape listener's address, token file, refusals, cache and counting; the separation of the two listeners; and `cerebryte metrics` in both formats.
+The catalogue's tests hold every name unique and valid, every counter's name to `_total`, and every reserved name of `operations.md` to a family. The encoders are tested against a parser written from the text grammar. The registry's tests cover the output order, the caps, the overflow counting and concurrent recording. The export's tests cover each read inside and outside a session, with and without `metrics.read`, and for a suspended subject; the scrape listener's address, token file, refusals, cache and counting; the separation of the two listeners; and `cerebryte metrics` in both formats. The worker's tests count each family at its event, and serve its scrape while the coordinator is unreachable. The reports' tests cover totals surviving a lost report, `stale_report`, a restart's report replacing the old one, `replayed`, a report from a non-node, a suspended node, one without the grant or for another node, the dropped samples and caps, staleness and the export switch; and `--verify` refusing a report altered, another node's, the coordinator's own, signed before an epoch change or under a newer roster.
