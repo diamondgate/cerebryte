@@ -110,7 +110,7 @@ flowchart TD
   R["The client's<br/>own roster"] -- "checks the<br/>worker's signature" --> V
 ```
 
-The vectors in [`spec/vectors/node-metrics.json`](../../spec/vectors/node-metrics.json) give, for a set of report bodies, what a coordinator keeps of each, and how many samples it drops, or the reason it refuses the body whole.
+The vectors in [`spec/vectors/node-metrics.json`](../../spec/vectors/node-metrics.json) give, for a set of report bodies, what a coordinator keeps of each, and how many samples it drops, or the reason it refuses the body whole, each under the signed header's `issued_at`. Their `encoded_cases` are exact body bytes, in base64, for what only bytes can show, each with the reason strict parsing refuses it first: an unknown member (`unknown_field`), a key given twice (`duplicate_member_name`), a fraction or an exponent (`non_integer_number`), a missing member, a `null` or an integer past Int64 (`malformed_body`), and a negative time (`invalid_body`).
 
 ## Tests
 

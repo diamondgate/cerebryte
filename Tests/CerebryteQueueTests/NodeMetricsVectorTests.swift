@@ -1,4 +1,6 @@
 import CerebryteJobs
+import CerebryteProtocol
+import CerebryteTestSupport
 import Foundation
 import Testing
 
@@ -42,6 +44,38 @@ import Testing
   #expect(cases.contains { $0.refused == nil && $0.body.collectedAt == bound($0) })
 }
 
+/// The bytes strict parsing refuses before any rule of the body is looked at, and a body that parses but breaks
+/// one, each with the reason a coordinator answers.
+@Test(.timeLimit(.minutes(1))) func nodeMetricsVectorsCoverTheBytesStrictParsingRefuses() throws {
+  let cases = try NodeMetricsVectorFile.load().encodedCases
+  #expect(
+    Set(cases.compactMap(\.refused))
+      == ["unknown_field", "duplicate_member_name", "non_integer_number", "malformed_body", "invalid_body"])
+  #expect(cases.allSatisfy { $0.refused != nil })
+  #expect(cases.count >= 9)
+}
+
+/// The coordinator answers each byte-level case with its reason, signed by a node and sent as any report is.
+@Test(.timeLimit(.minutes(1))) func theCoordinatorRefusesEachEncodedCaseForItsReason() async throws {
+  let harness = try Harness()
+  for encodedCase in try NodeMetricsVectorFile.load().encodedCases {
+    let signed = try harness.fleet.sign(
+      .nodeMetrics, body: encodedCase.body, by: Fleet.mac, issuedAt: encodedCase.issuedAt, lifetime: 120)
+    let reason = await refusal { try await harness.queue.reportNodeMetrics(signed) }
+    #expect(reason == encodedCase.refused, "\(encodedCase.name)")
+  }
+  #expect(await harness.queue.heldNodeMetrics.isEmpty)
+}
+
+private func refusal(_ body: () async throws -> Void) async -> String? {
+  do {
+    try await body()
+    return nil
+  } catch {
+    return (error as? QueueRejection)?.reason
+  }
+}
+
 @Test(
   .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
@@ -58,11 +92,14 @@ struct NodeMetricsVectorFile: Codable {
   var description: String
   var maximumSamples: Int
   var cases: [NodeMetricsVectorCase]
+  /// Bodies as bytes, for what only the bytes can show: strict parsing's refusals.
+  var encodedCases: [NodeMetricsEncodedCase]
 
   enum CodingKeys: String, CodingKey {
     case description
     case maximumSamples = "maximum_samples"
     case cases
+    case encodedCases = "encoded_cases"
   }
 
   static func load() throws -> NodeMetricsVectorFile {
@@ -84,6 +121,12 @@ struct NodeMetricsVectorFile: Codable {
     {
       found.append(vectorCase.name)
     }
+    for encodedCase in encodedCases
+    where encodedCase.refused
+      != NodeMetricsEncodedCase.refusal(of: encodedCase.body, issuedAt: encodedCase.issuedAt)
+    {
+      found.append(encodedCase.name)
+    }
     return found
   }
 
@@ -91,8 +134,9 @@ struct NodeMetricsVectorFile: Codable {
     NodeMetricsVectorFile(
       description: """
         node-metrics bodies and what a coordinator takes of each: the samples it keeps, how many it drops as \
-        unknown or repeated, or the reason it refuses the report whole. Samples are kept in the order sent. See \
-        docs/spec/metrics.md, "Worker reports".
+        unknown or repeated, or the reason it refuses the report whole. Samples are kept in the order sent. \
+        encoded_cases are exact body bytes, base64, each with the reason it is refused, strict parsing's first. \
+        issued_at is the signed header's. See docs/spec/metrics.md, "Worker reports".
         """,
       maximumSamples: NodeMetricsBody.maximumSamples,
       cases: [
@@ -147,8 +191,49 @@ struct NodeMetricsVectorFile: Codable {
           "more than the maximum samples refused",
           samples: Array(
             repeating: sample("worker_attempts_running", [:], 0), count: NodeMetricsBody.maximumSamples + 1)),
-      ])
+      ],
+      encodedCases: encodedCases)
   }
+
+  private static let encodedCases: [NodeMetricsEncodedCase] = [
+    .init("an unknown field", #"{\#(prefix), "samples": [], "node": "mac-1"}"#),
+    .init(
+      "an unknown sample field",
+      #"{\#(prefix), "samples": [{"name": "worker_outbox_results", "labels": {}, "value": 1, "unit": "s"}]}"#),
+    .init("a duplicate key", #"{\#(prefix), "sequence": 2, "samples": []}"#),
+    .init(
+      "a fraction",
+      #"{\#(prefix), "samples": [{"name": "worker_outbox_results", "labels": {}, "value": 1.0}]}"#),
+    .init(
+      "an exponent",
+      #"{\#(prefix), "samples": [{"name": "worker_outbox_results", "labels": {}, "value": 1e2}]}"#),
+    .init(
+      "a sample without labels", #"{\#(prefix), "samples": [{"name": "worker_outbox_results", "value": 1}]}"#),
+    .init("a null sample", #"{\#(prefix), "samples": [null]}"#),
+    .init(
+      "a null value",
+      #"{\#(prefix), "samples": [{"name": "worker_outbox_results", "labels": {}, "value": null}]}"#),
+    .init(
+      "a negative start",
+      #"{"run_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "started_at": -1, "sequence": 1, "collected_at": 1800000000, "samples": []}"#
+    ),
+    .init(
+      "a negative collection",
+      #"{"run_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "started_at": 1799999940, "sequence": 1, "collected_at": -1, "samples": []}"#
+    ),
+    .init(
+      "a value past Int64",
+      #"{\#(prefix), "samples": [{"name": "worker_outbox_results", "labels": {}, "value": 9223372036854775808}]}"#
+    ),
+    .init(
+      "a sequence past Int64",
+      #"{"run_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "started_at": 1799999940, "sequence": 9223372036854775808, "collected_at": 1800000000, "samples": []}"#
+    ),
+  ]
+
+  /// Every member but `samples` of a body taken whole.
+  private static let prefix =
+    #""run_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "started_at": 1799999940, "sequence": 1, "collected_at": 1800000000"#
 
   private static func sample(_ name: String, _ labels: [String: String], _ value: Int64) -> NodeMetricSample {
     NodeMetricSample(name: name, labels: labels, value: value)
@@ -204,6 +289,40 @@ struct NodeMetricsVectorCase: Codable {
       return Taken(refused: nil, kept: kept, dropped: checked.dropped)
     case .failure(let error):
       return Taken(refused: error.reason, kept: [], dropped: 0)
+    }
+  }
+}
+
+/// A body as exact bytes, and the reason a coordinator refuses it.
+struct NodeMetricsEncodedCase: Codable {
+  var name: String
+  var issuedAt: Int64
+  var bodyBase64: String
+  var refused: String?
+
+  enum CodingKeys: String, CodingKey {
+    case name
+    case issuedAt = "issued_at"
+    case bodyBase64 = "body_base64"
+    case refused
+  }
+
+  init(_ name: String, _ json: String) {
+    self.name = name
+    issuedAt = 1_800_000_000
+    bodyBase64 = Data(json.utf8).base64EncodedString()
+    refused = Self.refusal(of: Data(json.utf8), issuedAt: issuedAt)
+  }
+
+  var body: Data { Data(base64Encoded: bodyBase64) ?? Data() }
+
+  /// The reason the coordinator refuses `body`, strict parsing's first, or nil if it takes it.
+  static func refusal(of body: Data, issuedAt: Int64) -> String? {
+    switch Result(catching: { () throws(StrictJSONBodyError) in
+      try StrictJSONBody.decode(NodeMetricsBody.self, from: body)
+    }) {
+    case .success(let decoded): NodeMetricsVectorCase.taken(of: decoded, issuedAt: issuedAt).refused
+    case .failure(let error): error.rawValue
     }
   }
 }

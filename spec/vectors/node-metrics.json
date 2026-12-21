@@ -4016,6 +4016,80 @@
       "refused" : "invalid_body"
     }
   ],
-  "description" : "node-metrics bodies and what a coordinator takes of each: the samples it keeps, how many it drops as unknown or repeated, or the reason it refuses the report whole. Samples are kept in the order sent. See docs/spec/metrics.md, \"Worker reports\".",
+  "description" : "node-metrics bodies and what a coordinator takes of each: the samples it keeps, how many it drops as unknown or repeated, or the reason it refuses the report whole. Samples are kept in the order sent. encoded_cases are exact body bytes, base64, each with the reason it is refused, strict parsing's first. issued_at is the signed header's. See docs/spec/metrics.md, \"Worker reports\".",
+  "encoded_cases" : [
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IDE3OTk5OTk5NDAsICJzZXF1ZW5jZSI6IDEsICJjb2xsZWN0ZWRfYXQiOiAxODAwMDAwMDAwLCAic2FtcGxlcyI6IFtdLCAibm9kZSI6ICJtYWMtMSJ9",
+      "issued_at" : 1800000000,
+      "name" : "an unknown field",
+      "refused" : "unknown_field"
+    },
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IDE3OTk5OTk5NDAsICJzZXF1ZW5jZSI6IDEsICJjb2xsZWN0ZWRfYXQiOiAxODAwMDAwMDAwLCAic2FtcGxlcyI6IFt7Im5hbWUiOiAid29ya2VyX291dGJveF9yZXN1bHRzIiwgImxhYmVscyI6IHt9LCAidmFsdWUiOiAxLCAidW5pdCI6ICJzIn1dfQ==",
+      "issued_at" : 1800000000,
+      "name" : "an unknown sample field",
+      "refused" : "unknown_field"
+    },
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IDE3OTk5OTk5NDAsICJzZXF1ZW5jZSI6IDEsICJjb2xsZWN0ZWRfYXQiOiAxODAwMDAwMDAwLCAic2VxdWVuY2UiOiAyLCAic2FtcGxlcyI6IFtdfQ==",
+      "issued_at" : 1800000000,
+      "name" : "a duplicate key",
+      "refused" : "duplicate_member_name"
+    },
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IDE3OTk5OTk5NDAsICJzZXF1ZW5jZSI6IDEsICJjb2xsZWN0ZWRfYXQiOiAxODAwMDAwMDAwLCAic2FtcGxlcyI6IFt7Im5hbWUiOiAid29ya2VyX291dGJveF9yZXN1bHRzIiwgImxhYmVscyI6IHt9LCAidmFsdWUiOiAxLjB9XX0=",
+      "issued_at" : 1800000000,
+      "name" : "a fraction",
+      "refused" : "non_integer_number"
+    },
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IDE3OTk5OTk5NDAsICJzZXF1ZW5jZSI6IDEsICJjb2xsZWN0ZWRfYXQiOiAxODAwMDAwMDAwLCAic2FtcGxlcyI6IFt7Im5hbWUiOiAid29ya2VyX291dGJveF9yZXN1bHRzIiwgImxhYmVscyI6IHt9LCAidmFsdWUiOiAxZTJ9XX0=",
+      "issued_at" : 1800000000,
+      "name" : "an exponent",
+      "refused" : "non_integer_number"
+    },
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IDE3OTk5OTk5NDAsICJzZXF1ZW5jZSI6IDEsICJjb2xsZWN0ZWRfYXQiOiAxODAwMDAwMDAwLCAic2FtcGxlcyI6IFt7Im5hbWUiOiAid29ya2VyX291dGJveF9yZXN1bHRzIiwgInZhbHVlIjogMX1dfQ==",
+      "issued_at" : 1800000000,
+      "name" : "a sample without labels",
+      "refused" : "malformed_body"
+    },
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IDE3OTk5OTk5NDAsICJzZXF1ZW5jZSI6IDEsICJjb2xsZWN0ZWRfYXQiOiAxODAwMDAwMDAwLCAic2FtcGxlcyI6IFtudWxsXX0=",
+      "issued_at" : 1800000000,
+      "name" : "a null sample",
+      "refused" : "malformed_body"
+    },
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IDE3OTk5OTk5NDAsICJzZXF1ZW5jZSI6IDEsICJjb2xsZWN0ZWRfYXQiOiAxODAwMDAwMDAwLCAic2FtcGxlcyI6IFt7Im5hbWUiOiAid29ya2VyX291dGJveF9yZXN1bHRzIiwgImxhYmVscyI6IHt9LCAidmFsdWUiOiBudWxsfV19",
+      "issued_at" : 1800000000,
+      "name" : "a null value",
+      "refused" : "malformed_body"
+    },
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IC0xLCAic2VxdWVuY2UiOiAxLCAiY29sbGVjdGVkX2F0IjogMTgwMDAwMDAwMCwgInNhbXBsZXMiOiBbXX0=",
+      "issued_at" : 1800000000,
+      "name" : "a negative start",
+      "refused" : "invalid_body"
+    },
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IDE3OTk5OTk5NDAsICJzZXF1ZW5jZSI6IDEsICJjb2xsZWN0ZWRfYXQiOiAtMSwgInNhbXBsZXMiOiBbXX0=",
+      "issued_at" : 1800000000,
+      "name" : "a negative collection",
+      "refused" : "invalid_body"
+    },
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IDE3OTk5OTk5NDAsICJzZXF1ZW5jZSI6IDEsICJjb2xsZWN0ZWRfYXQiOiAxODAwMDAwMDAwLCAic2FtcGxlcyI6IFt7Im5hbWUiOiAid29ya2VyX291dGJveF9yZXN1bHRzIiwgImxhYmVscyI6IHt9LCAidmFsdWUiOiA5MjIzMzcyMDM2ODU0Nzc1ODA4fV19",
+      "issued_at" : 1800000000,
+      "name" : "a value past Int64",
+      "refused" : "malformed_body"
+    },
+    {
+      "body_base64" : "eyJydW5faWQiOiAiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCAic3RhcnRlZF9hdCI6IDE3OTk5OTk5NDAsICJzZXF1ZW5jZSI6IDkyMjMzNzIwMzY4NTQ3NzU4MDgsICJjb2xsZWN0ZWRfYXQiOiAxODAwMDAwMDAwLCAic2FtcGxlcyI6IFtdfQ==",
+      "issued_at" : 1800000000,
+      "name" : "a sequence past Int64",
+      "refused" : "malformed_body"
+    }
+  ],
   "maximum_samples" : 512
 }
