@@ -89,7 +89,7 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 
 `serve` listens on a loopback address only, `127.0.0.1` by default: `--host` takes an IPv4 address in 127.0.0.0/8 written out in full, or `::1`, and refuses anything else, a name such as `localhost` included, before anything starts. Every byte of the API, sessions included, is nevertheless the one a relay would carry.
 
-`--metrics-listen <address:port>` starts the scrape listener beside the API's, on a loopback address only, written `127.0.0.1:9464` or `[::1]:9464`; anything else is refused before anything starts. It is off unless given. The two metrics settings apply only with it.
+`--metrics-listen <address:port>` starts the scrape listener beside the API's, on a loopback address only, written `127.0.0.1:9464` or `[::1]:9464`; anything else is refused before anything starts, as is the API's own address and port. Only an address configured on the Mac binds: on macOS that is `127.0.0.1` alone of 127.0.0.0/8, so another address in it passes the check and fails at start. It is off unless given. The two metrics settings apply only with it.
 
 ### Snapshots
 
