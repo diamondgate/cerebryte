@@ -78,6 +78,71 @@ import Testing
   try await holding.value
 }
 
+/// The listener binds before the worker settles what the last process left or says anything to the coordinator: a
+/// port another process holds stops the worker with nothing sent and nothing recovered.
+@Test(.timeLimit(.minutes(1)), .enabled(if: FileManager.default.isExecutableFile(atPath: PortHolder.perl)))
+func aScrapePortAnotherProcessHoldsStopsTheWorkerBeforeItSendsAnything() async throws {
+  let executor = CountingExecutor()
+  let setup = try EngineSetup(executor: executor)
+  let first = try await setup.readyEngine()
+  let offer = try await setup.running(on: first)
+  try await eventually { executor.runs == 1 }
+  await first.shutdown()
+  let sentBefore = setup.transport.sent
+
+  let holder = try PortHolder()
+  defer { holder.stop() }
+  let (token, _) = try scrapeToken(in: setup.stateDirectory.path)
+  let restarted = try setup.engine()
+  await #expect {
+    try await restarted.run(
+      scrape: .init(address: try ScrapeAddress(host: "127.0.0.1", port: holder.port), token: token))
+  } throws: { error in
+    guard case .scrapeListenerFailed = error as? WorkerStartError else { return false }
+    return true
+  }
+  #expect(setup.transport.sent == sentBefore)
+  #expect(try setup.attempt(offer.reference)?.phase == .executing)
+  #expect(restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal).isEmpty)
+}
+
+/// Another process listening on a port of 127.0.0.1 it picked, until stopped.
+private final class PortHolder: Sendable {
+  static let perl = "/usr/bin/perl"
+
+  let port: Int
+  private let process: Process
+  private let input: Pipe
+
+  init() throws {
+    process = Process()
+    input = Pipe()
+    let output = Pipe()
+    process.executableURL = URL(fileURLWithPath: Self.perl)
+    process.arguments = [
+      "-MIO::Socket::INET", "-e",
+      #"my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 1) or die; "#
+        + #"$| = 1; print $s->sockport, "\n"; <STDIN>;"#,
+    ]
+    process.standardInput = input
+    process.standardOutput = output
+    try process.run()
+    // The port is printed once the socket listens; the holder exits when its input closes.
+    let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+    guard let port = Int(line.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+      process.terminate()
+      process.waitUntilExit()
+      throw POSIXError(.EADDRNOTAVAIL)
+    }
+    self.port = port
+  }
+
+  func stop() {
+    try? input.fileHandleForWriting.close()
+    process.waitUntilExit()
+  }
+}
+
 /// The token file in `directory`, made now, and the header that presents it.
 private func scrapeToken(in directory: String) throws -> (ScrapeToken, HTTPFields) {
   let token = try ScrapeToken.loadOrCreate(inStateDirectory: directory)
