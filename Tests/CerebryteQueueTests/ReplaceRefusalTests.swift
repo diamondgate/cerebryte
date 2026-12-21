@@ -30,11 +30,13 @@ let addedByReplaceRefusal = [
       INSERT INTO coordinator_identity (slot, node_id, public_key, request_id, pinned_at)
       VALUES (1, 'coordinator-1', x'00', zeroblob(16), 0);
       INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
-      VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0)
+      VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0);
+      INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'started', 0, 'ok')
       """)
     #expect(
       try appendOnlyTables(in: connection) == [
-        "coordinator_identity", "development_key_acceptances", "job_events", "node_events", "rosters",
+        "clock_events", "clock_mark", "coordinator_identity", "development_key_acceptances", "job_events",
+        "node_events", "rosters",
         "scheduling_policy_events", "scheduling_tunings",
       ])
     #expect(try checkReplaceGuards(in: connection) == .passed)
@@ -332,7 +334,9 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
     let migrated = try contents { database }
     after = migrated.objects
     #expect(before.objects.allSatisfy(after.contains))
-    #expect(after.filter { !before.objects.contains($0) } == addedByReplaceRefusal)
+    #expect(
+      after.filter { !before.objects.contains($0) && !addedByClockMigration.contains($0) }
+        == addedByReplaceRefusal)
     #expect(migrated.rows == before.rows)
     #expect(
       try outcome(
@@ -394,7 +398,9 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
   let before = try contents {
     try StateDatabase.open(seventhRelease, in: directory.path, at: Fleet.start + 5)
   }
-  _ = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
+  // The release that added the migration went back by a restore; the clock migration after it, which a restore
+  // never drops, is left out (ClockMigrationTests).
+  _ = try StateDatabase.open(releaseBeforeClock, in: directory.path, at: Fleet.start + 10)
   #expect(throws: (any Error).self) {
     try StateDatabase.open(seventhRelease, in: directory.path, at: Fleet.start + 20)
   }

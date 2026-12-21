@@ -30,9 +30,10 @@ private func open(
   nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
 ) async throws(CoordinatorStartupError) -> JobQueue {
   try await CoordinatorServer.openQueue(
-    stateDirectory: directory.path, clock: fleet.clock, sleeper: ManualSleepClock(), alerts: { _ in },
-    metrics: .forTests(), logger: logger, enrollmentLogWindow: enrollmentLogWindow,
-    nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter)
+    stateDirectory: directory.path, clocks: .coordinator(following: fleet.clock), sleeper: ManualSleepClock(),
+    alerts: { _ in }, metrics: .forTests(), logger: logger, enrollmentLogWindow: enrollmentLogWindow,
+    nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter
+  ).queue
 }
 
 /// The settings logged as changed at start.

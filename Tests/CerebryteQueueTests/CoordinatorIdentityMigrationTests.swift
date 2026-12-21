@@ -65,7 +65,9 @@ private let requestID = UUID(
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
     #expect(
-      after.filter { !before.contains($0) && !addedByReplaceRefusal.contains($0) }
+      after.filter {
+        !before.contains($0) && !addedByReplaceRefusal.contains($0) && !addedByClockMigration.contains($0)
+      }
         == addedByCoordinatorIdentity)
 
     let queue = JobQueue(
@@ -127,7 +129,9 @@ private let requestID = UUID(
   let queued = try await sixthReleaseDatabase(in: directory.path, fleet: fleet)
   let before = try objects(of: StateDatabase.open(sixthRelease, in: directory.path, at: Fleet.start + 5))
   do {
-    let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
+    // The release that added the migration went back by a restore; the clock migration after it, which a restore
+    // never drops, is left out (ClockMigrationTests).
+    let database = try StateDatabase.open(releaseBeforeClock, in: directory.path, at: Fleet.start + 10)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
       sleeper: ManualSleepClock(), metrics: .forTests())

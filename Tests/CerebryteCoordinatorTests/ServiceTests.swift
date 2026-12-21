@@ -22,7 +22,11 @@ import Testing
 
   let sleeper = ManualSleepClock()
   let service = Task {
-    await SweepService(queue: queue, sessions: nil, sleeper: sleeper, logger: Logger(label: "test")).run()
+    await SweepService(
+      queue: queue, sessions: nil,
+      clock: CoordinatorClock(clockGuard: coordinator.clockGuard, logger: Logger(label: "test")),
+      sleeper: sleeper, logger: Logger(label: "test")
+    ).run()
   }
   defer { service.cancel() }
   try await eventually { sleeper.sleeperCount == 1 }

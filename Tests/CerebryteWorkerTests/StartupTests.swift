@@ -33,7 +33,8 @@ private struct WorkerState {
       systemReserveBytes: systemReserveBytes, alertThresholds: .standard, limits: .standard,
       detector: FixedCapacityDetector(
         physicalMemoryBytes: physicalMemoryBytes, processorCount: 12, hasGPU: true),
-      memory: FakeMemoryWatch(), wallClock: fleet.clock, clock: ManualSleepClock(), logger: log.logger)
+      memory: FakeMemoryWatch(), clocks: .worker(following: fleet.clock), clock: ManualSleepClock(),
+      logger: log.logger)
   }
 }
 

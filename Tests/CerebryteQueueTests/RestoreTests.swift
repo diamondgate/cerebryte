@@ -6,10 +6,11 @@ import Testing
 @testable import CerebryteQueue
 @testable import CerebryteStorage
 
-/// The coordinator database as an earlier engine left it: the replay store only, before the queue existed.
+/// A coordinator database with the replay store and the clock's mark only, before the queue: opening it as the
+/// coordinator's migrates it, taking a snapshot first. The mark is in it as a restore never drops one.
 private let replayOnly = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
-  migrations: SQLiteReplayStore.migrations)
+  migrations: [SQLiteReplayStore.migrations, ClockMarkStore.migrations].flatMap { $0 })
 
 /// A state directory whose newest snapshot predates `spec`: the replay-only database, upgraded (which
 /// snapshots it), then `spec` submitted and run to success. Returns the heartbeat the node sent meanwhile.
@@ -169,9 +170,13 @@ func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: I
   let bounded = try fleet.successor(of: fleet.roster) { $0.scheduling = Fleet.schedulingBounds }
   let roster = RosterHolder(fleet: fleet.fleetTrust, RosterHolder.Trust(roster: bounded, highestEpochSeen: 1))
   let directory = try TemporaryDirectory()
+  // The second release, with the clock's mark a restore never drops.
   let secondRelease = DatabaseKind(
     name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
-    migrations: SQLiteReplayStore.migrations + CoordinatorDatabase.queueMigrations.prefix(2))
+    migrations: [
+      SQLiteReplayStore.migrations, Array(CoordinatorDatabase.queueMigrations.prefix(2)),
+      ClockMarkStore.migrations,
+    ].flatMap { $0 })
   do { _ = try StateDatabase.open(secondRelease, in: directory.path, at: fleet.clock.unixSeconds) }
   let first = try fleet.tuning(settings { $0.queuedLimit = 40 })
   do {

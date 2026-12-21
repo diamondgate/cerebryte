@@ -75,7 +75,8 @@ private let addedBySealing = [
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    let later = addedByEnrollment + addedByCoordinatorIdentity + addedByReplaceRefusal
+    let later = [addedByEnrollment, addedByCoordinatorIdentity, addedByReplaceRefusal, addedByClockMigration]
+      .flatMap { $0 }
     #expect(after.filter { !before.contains($0) && !later.contains($0) } == addedBySealing)
 
     let queue = JobQueue(

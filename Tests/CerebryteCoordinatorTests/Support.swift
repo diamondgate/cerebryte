@@ -2,6 +2,7 @@ import CerebryteCoordinator
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Hummingbird
@@ -14,6 +15,8 @@ struct Coordinator {
   let fleet: Fleet
   let roster: RosterHolder
   let queue: JobQueue
+  /// The fleet's clock under a guard that follows it; the queue judges time by it.
+  let clockGuard: ClockGuard
 
   /// - Parameter published: whether the fleet's genesis roster is held; otherwise none is yet.
   init(
@@ -22,9 +25,11 @@ struct Coordinator {
   ) throws {
     fleet = try Fleet(trust: trust)
     self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
+    let database = try inMemoryCoordinatorDatabase()
+    clockGuard = try NodeClocks.coordinator(following: fleet.clock).clockGuard(on: database)
     queue = JobQueue(
-      database: try inMemoryCoordinatorDatabase(), roster: self.roster, clock: fleet.clock, sleeper: sleeper,
-      metrics: .forTests())
+      database: database, roster: self.roster, clock: clockGuard.clock, sleeper: sleeper, metrics: .forTests()
+    )
   }
 
   func application(
@@ -35,8 +40,9 @@ struct Coordinator {
     let logger =
       log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator")
     return try CoordinatorServer.makeApplication(
-      queue: queue, alerts: alertSink(logger, metrics: queue.metrics), configuration: configuration,
-      clock: fleet.clock, sessionSettings: sessionSettings, responderKey: responderKey, logger: logger)
+      queue: queue, clockGuard: clockGuard, alerts: alertSink(logger, metrics: queue.metrics),
+      configuration: configuration, sessionSettings: sessionSettings, responderKey: responderKey,
+      logger: logger)
   }
 }
 

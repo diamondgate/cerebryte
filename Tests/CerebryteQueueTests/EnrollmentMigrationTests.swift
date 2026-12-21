@@ -64,7 +64,7 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    let later = addedByCoordinatorIdentity + addedByReplaceRefusal
+    let later = [addedByCoordinatorIdentity, addedByReplaceRefusal, addedByClockMigration].flatMap { $0 }
     #expect(after.filter { !before.contains($0) && !later.contains($0) } == addedByEnrollment)
 
     let queue = JobQueue(
@@ -119,7 +119,9 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
   let queued = try await fifthReleaseDatabase(in: directory.path, fleet: fleet)
   let before = try objects(of: StateDatabase.open(fifthRelease, in: directory.path, at: Fleet.start + 5))
   do {
-    let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
+    // The release that added the migration went back by a restore; the clock migration after it, which a restore
+    // never drops, is left out (ClockMigrationTests).
+    let database = try StateDatabase.open(releaseBeforeClock, in: directory.path, at: Fleet.start + 10)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
       sleeper: ManualSleepClock(), metrics: .forTests())

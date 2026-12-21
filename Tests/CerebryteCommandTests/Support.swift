@@ -106,6 +106,8 @@ final class CommandScene: @unchecked Sendable {
   let coordinatorDatabase: Database
   /// The coordinator's clock: the fleet's unless a test sets it apart.
   let coordinatorClock: ManualClock
+  /// The coordinator's clock under a guard that follows it; the queue judges time by it.
+  let clockGuard: ClockGuard
   let log = CapturedLog()
   /// The newest roster the coordinator holds.
   let current: Mutex<VerifiedRoster>
@@ -130,10 +132,11 @@ final class CommandScene: @unchecked Sendable {
       }
     }
     try Self.writeClientState(in: state.path, fleet: fleet, chain: [fleet.roster, enrolled], key: clientKey)
-    coordinatorDatabase = try inMemoryCoordinatorDatabase()
+    coordinatorDatabase = try inMemoryCoordinatorDatabase(at: coordinatorClock.unixSeconds)
+    clockGuard = try NodeClocks.coordinator(following: coordinatorClock).clockGuard(on: coordinatorDatabase)
     queue = JobQueue(
       database: coordinatorDatabase, roster: RosterHolder(fleet: fleet.fleetTrust),
-      clock: coordinatorClock, sleeper: ManualSleepClock(), metrics: .forTests())
+      clock: clockGuard.clock, sleeper: ManualSleepClock(), metrics: .forTests())
     current = Mutex(reading)
     for roster in [fleet.roster, enrolled, reading] { _ = try await queue.publishRoster(roster.encoded) }
     _ = try await queue.publishCheckpoint(try fleet.checkpoint(of: reading))
@@ -191,8 +194,9 @@ final class CommandScene: @unchecked Sendable {
   func application() throws -> some ApplicationProtocol {
     let key = coordinatorKey
     return try CoordinatorServer.makeApplication(
-      queue: queue, alerts: AlertSink(metrics: queue.metrics, clock: coordinatorClock, logger: log.logger),
-      configuration: .init(port: 0), clock: coordinatorClock, responderKey: { _ in key }, logger: log.logger)
+      queue: queue, clockGuard: clockGuard,
+      alerts: AlertSink(metrics: queue.metrics, clock: coordinatorClock, logger: log.logger),
+      configuration: .init(port: 0), responderKey: { _ in key }, logger: log.logger)
   }
 
   /// Publishes the successor of the roster held, with `change` applied, and a checkpoint for it.

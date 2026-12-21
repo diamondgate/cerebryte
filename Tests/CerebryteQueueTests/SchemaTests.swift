@@ -20,14 +20,19 @@ import Testing
       "index job_recipients_by_node", "index jobs_by_state",
       "index jobs_by_submission",
       "index jobs_by_submitter", "index replay_entries_by_retain_until",
-      "table attempts", "table coordinator_identity", "table development_key_acceptances",
+      "table attempts", "table clock_events", "table clock_mark", "table coordinator_identity",
+      "table development_key_acceptances",
       "table enrollment_prekey",
       "table enrollment_requests", "table enrollment_tokens", "table job_events", "table job_recipients",
       "table job_refusals", "table jobs", "table node_events", "table node_prekeys", "table nodes",
       "table replay_entries", "table roster_checkpoint",
       "table rosters", "table scheduling_policy_events", "table scheduling_tunings",
       "table schema_migrations",
-      "trigger attempts_ended_are_final", "trigger coordinator_identity_no_delete",
+      "trigger attempts_ended_are_final", "trigger clock_events_no_delete", "trigger clock_events_no_replace",
+      "trigger clock_events_no_update", "trigger clock_mark_lowered_only_by_a_reset",
+      "trigger clock_mark_no_delete", "trigger clock_mark_no_replace",
+      "trigger clock_mark_quarantined_only_by_its_events",
+      "trigger coordinator_identity_no_delete",
       "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update",
       "trigger development_key_acceptances_kept_14_days",
       "trigger development_key_acceptances_no_replace",
@@ -64,6 +69,19 @@ import Testing
       "6 3a963a67a2320b4f599c730855d2b4a0cbdf78ecc3807ba13a522ad0d6dbb9af",
       "7 cfff2ad3df53455bc1af8cbc0d842566de0ed950fdf5db45dc9ae284969e3048",
     ])
+}
+
+/// The clock guard's migration is the one shipped with it, applied after every other component's.
+@Test(.timeLimit(.minutes(1))) func theCoordinatorClockMigrationIsAsShipped() throws {
+  let database = try inMemoryCoordinatorDatabase()
+  let checksum = try database.withConnection { connection in
+    try connection.row("SELECT lower(hex(checksum)) FROM schema_migrations WHERE component = 'clock'") {
+      try $0.text(0)
+    }
+  }
+  #expect(checksum == "c281e0973945c4c132ad095dc45e23220278443ce19998a150b526ae2e263757")
+  #expect(CoordinatorDatabase.kind.migrations.last.map { "\($0.component) \($0.version)" } == "clock 1")
+  #expect(CoordinatorDatabase.kind.migrations.filter { $0.component == "clock" }.count == 1)
 }
 
 @Test(.timeLimit(.minutes(1))) func theNodeAndDevelopmentKeyLogsAreAppendOnly() async throws {
@@ -168,10 +186,13 @@ private let fourteenDays: Int64 = 14 * 86_400
         DROP TABLE roster_checkpoint; DROP TABLE rosters; DROP TABLE job_recipients; DROP TABLE node_prekeys;
         DROP TABLE enrollment_prekey; DROP TABLE enrollment_tokens; DROP TABLE enrollment_requests;
         DROP TABLE coordinator_identity; DROP TRIGGER job_events_no_replace; DROP TRIGGER node_events_no_replace;
-        DROP TRIGGER development_key_acceptances_no_replace
+        DROP TRIGGER development_key_acceptances_no_replace; DROP TABLE clock_events; DROP TABLE clock_mark
         """)
       try connection.run(
-        "DELETE FROM schema_migrations WHERE (component = 'queue' AND version >= 3) OR component = 'roster'")
+        """
+        DELETE FROM schema_migrations
+        WHERE (component = 'queue' AND version >= 3) OR component IN ('roster', 'clock')
+        """)
     }
   }
   // The reconstruction is exactly what that release creates.
@@ -253,16 +274,21 @@ private func schema(of database: Database) throws -> [String] {
         "index enrollment_requests_by_receipt", "index job_recipients_by_node",
         "index sqlite_autoindex_enrollment_requests_1", "index sqlite_autoindex_enrollment_requests_2",
         "index sqlite_autoindex_enrollment_tokens_1", "index sqlite_autoindex_node_prekeys_1",
-        "index sqlite_autoindex_rosters_1", "table coordinator_identity", "table enrollment_prekey",
+        "index sqlite_autoindex_rosters_1", "table clock_events", "table clock_mark",
+        "table coordinator_identity", "table enrollment_prekey",
         "table enrollment_requests", "table enrollment_tokens", "table job_recipients", "table node_prekeys",
-        "table roster_checkpoint", "table rosters", "trigger coordinator_identity_no_delete",
+        "table roster_checkpoint", "table rosters", "trigger clock_events_no_delete",
+        "trigger clock_events_no_replace", "trigger clock_events_no_update",
+        "trigger clock_mark_lowered_only_by_a_reset", "trigger clock_mark_no_delete",
+        "trigger clock_mark_no_replace", "trigger clock_mark_quarantined_only_by_its_events",
+        "trigger coordinator_identity_no_delete",
         "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update",
         "trigger development_key_acceptances_no_replace",
         "trigger enrollment_requests_keep_their_envelope", "trigger job_events_no_replace",
         "trigger job_recipients_no_update", "trigger node_events_no_replace",
         "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_replace",
         "trigger rosters_no_update", "trigger scheduling_policy_events_no_replace",
-        "trigger scheduling_tunings_no_replace", "queue 4",
+        "trigger scheduling_tunings_no_replace", "clock 1", "queue 4",
         "queue 5", "queue 6", "queue 7",
         "roster 1", "roster 2",
       ])
