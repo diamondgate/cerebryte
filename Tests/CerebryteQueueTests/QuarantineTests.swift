@@ -189,8 +189,45 @@ private func excursionAndReset(_ harness: Harness) async throws -> Int64 {
   #expect(drawn.jobID == waiting.jobID)
 }
 
+/// A node whose clock lags the coordinator's is refused `signed_before_reset` for as long as it lags after a
+/// reset, which freshness allows up to a heartbeat's 120 s lifetime and the 120 s tolerance. Lagging 150 s, it is
+/// suspect meanwhile and carries on; lagging 200 s, it is silent past the lost window, and its running attempt is
+/// lost with it.
+@Test(.timeLimit(.minutes(1)), arguments: [150, 200] as [Int64])
+func aLaggingNodeIsRefusedForAsLongAsItLags(lag: Int64) async throws {
+  let harness = try Harness(trust: .production)
+  let offer = try await harness.running(on: Fleet.mac)
+  let running = [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)]
+  let lagging = { () throws -> Data in
+    try harness.fleet.sign(
+      .heartbeat,
+      body: harness.fleet.encode(
+        HeartbeatBody(capacity: Fleet.defaultCapacity, running: running, clock: nil)),
+      by: Fleet.mac, issuedAt: harness.clock.unixSeconds - lag, lifetime: 120)
+  }
+  harness.clock.advance(by: TimeInterval(lag + 30))
+  _ = try await harness.queue.heartbeat(try lagging())
+  let applied = harness.clock.unixSeconds
+  harness.resetFloor.set(applied)
+  while harness.clock.unixSeconds < applied + 240 {
+    harness.clock.advance(by: 30)
+    if harness.clock.unixSeconds - lag < applied {
+      await expectRejection(.signedBeforeReset) { try await harness.queue.heartbeat(try lagging()) }
+    } else if lag < QueuePolicy().nodeLostAfter {
+      _ = try await harness.queue.heartbeat(try lagging())
+    }
+    try await harness.queue.sweep()
+  }
+  let expected = lag < QueuePolicy().nodeLostAfter ? "alive running" : "lost lost"
+  let state = try harness.database.withConnection {
+    try $0.row("SELECT (SELECT liveness FROM nodes) || ' ' || state FROM attempts", []) { try $0.text(0) }
+  }
+  #expect(state == expected)
+}
+
 /// A start is not held to the reset's time: one signed before it, for an offer still standing, is taken. An offer
-/// is made only to a claim signed since, and the attempt's state refuses a second start.
+/// standing from before the reset survives the quarantine and may still be started, and the attempt's state refuses
+/// a second start.
 @Test(.timeLimit(.minutes(1))) func aStartSignedBeforeAResetIsTaken() async throws {
   let harness = try Harness(trust: .production)
   _ = try await harness.submit()

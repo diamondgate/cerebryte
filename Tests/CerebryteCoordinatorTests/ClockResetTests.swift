@@ -182,7 +182,8 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
 }
 
 /// Once a reset naming the coordinator is applied, a claim or heartbeat signed before it is refused 409
-/// `signed_before_reset`, and counted with the requests its clock refused; one signed at its time is taken.
+/// `signed_before_reset`, and counted with the queue's refusals, not as refused by the clock; one signed at its time
+/// is taken.
 @Test(.timeLimit(.minutes(1))) func theAPIRefusesAClaimOrHeartbeatSignedBeforeTheCoordinatorsReset()
   async throws
 {
@@ -215,8 +216,8 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     #expect(claimed.status == .noContent)
   }
   let metrics = coordinator.queue.metrics
+  #expect(metrics.series(MetricCatalogue.clockWorkRefusedTotal).isEmpty)
   for operation in ["claimJob", "reportHeartbeat"] {
-    #expect(metrics.value(MetricCatalogue.clockWorkRefusedTotal, ["operation": operation]) == 1)
     #expect(
       metrics.value(
         MetricCatalogue.queueRejectionsTotal, ["operation": operation, "reason": "signed_before_reset"]) == 1)
