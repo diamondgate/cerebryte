@@ -383,13 +383,13 @@ public final class ClockGuard: Sendable {
   /// allows. While a step settles that is the old timeline, not the stepped system clock, so a restart within the
   /// boot sees the step again rather than taking the stepped time as time that passed.
   ///
-  /// While the node is behind, unless `fromFallingBehind` is false, it is the system and boot clocks when it fell
-  /// behind instead, so a restart within the boot still sees a set back since then. A restart takes that as the time
-  /// the mark was written, and drains the drift bucket by the boot time since, so the bucket is written with what
-  /// that drains added back.
+  /// While the node's count of a set back goes on, from when it fell behind for as long as that mark stands, unless
+  /// `fromFallingBehind` is false, it is the system and boot clocks when it fell behind instead, so a restart within
+  /// the boot still sees a set back since then. A restart takes that as the time the mark was written, and drains
+  /// the drift bucket by the boot time since, so the bucket is written with what that drains added back.
   private func reading(of reckoning: ClockReckoning, fromFallingBehind: Bool = true) -> MarkReading {
     let now = boot.now()
-    if fromFallingBehind, let since = reckoning.behindSince, let now {
+    if fromFallingBehind, let since = reckoning.behindSince?.clocks, let now {
       let sinceBehind = monotonic() - since.monotonic
       let then = now.elapsed - sinceBehind
       if then >= .zero {

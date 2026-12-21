@@ -138,6 +138,12 @@ struct ClockReckoning: Sendable {
     let monotonic: Duration
   }
 
+  /// The clocks when the node fell `behind`, and the mark it fell behind of.
+  struct FellBehind: Equatable {
+    let clocks: Observation
+    let mark: Int64
+  }
+
   let backwardsLimit: Int64
   private let settle: Duration
   /// Seconds the drift bucket drains per second of monotonic time.
@@ -154,10 +160,11 @@ struct ClockReckoning: Sendable {
   /// The refusals that have ended, and guarded time when the one under way began; nil while taking work.
   private(set) var refusals = ClockRefusals(refusedSeconds: 0, takingWorkSince: nil)
   private var refusingSince: Int64?
-  /// The clocks when the node fell `behind` of its mark, kept until its system clock is within the limit of the mark
-  /// again or a reset lowers it. A step forward past the mark that is undone before it settles keeps them, so it
-  /// cannot hide a set back.
-  private(set) var behindSince: Observation?
+  /// When the node fell `behind` of its mark, kept for as long as that mark stands: through `holding`, `ok` at the
+  /// mark itself, and a step past it that is undone before it settles, so stepping the clock to the mark and back
+  /// cannot hide a set back. A mark raised past it, which a reset of the old mark no longer matches, or lowered by a
+  /// reset ends it.
+  private(set) var behindSince: FellBehind?
 
   /// A start whose system clock is the backwards limit or more ahead of the stored mark begins `unconfirmed`,
   /// unless the boot clock shows, within one boot, that the time passed while the node was stopped. The drift
@@ -219,32 +226,31 @@ struct ClockReckoning: Sendable {
     beginRefusals()
   }
 
-  /// When a node that starts within the boot of its last write fell behind, if it had: a mark is written while the
-  /// node is behind with the clocks read when it fell behind ([``reading(of:)``]), its system clock then more than
-  /// the limit short of the mark, which no other write leaves.
+  /// When a node that starts within the boot of its last write fell behind, if it had: a mark is written, for as
+  /// long as the node's count goes on, with the clocks read when it fell behind ([``reading(of:)``]), its system
+  /// clock then more than the limit short of the mark, which no other write leaves.
   private static func fellBehind(
     of stored: StoredMark, sinceWrite: SinceWrite?, at monotonic: Duration, limit: Int64
-  ) -> Observation? {
+  ) -> FellBehind? {
     let written = TimeInterval(stored.writtenAt.systemMilliseconds) / 1000
     guard let sinceWrite, difference(stored.highWater, whole(written)) > limit else { return nil }
-    return Observation(system: written, monotonic: monotonic - .seconds(sinceWrite.stopped))
+    return FellBehind(
+      clocks: Observation(system: written, monotonic: monotonic - .seconds(sinceWrite.stopped)),
+      mark: stored.highWater)
   }
 
-  /// Notes the node falling behind, and its clock coming back within the limit of the mark.
+  /// Notes the node falling behind its mark, and the mark raised past the one it fell behind of.
   private mutating func noteBehind() {
-    switch condition {
-    case .behind: if behindSince == nil { behindSince = last }
-    case .ok, .holding: behindSince = nil
-    case .unconfirmed: break
-    }
+    if let since = behindSince, mark > since.mark { behindSince = nil }
+    if behindSince == nil, condition == .behind { behindSince = FellBehind(clocks: last, mark: mark) }
   }
 
   /// Whether the system clock has gone back since the node fell behind: against the monotonic clock, by more than
   /// the backwards limit and what a time service may slew it by in the time, at the drift drain rate.
   var setBackSinceBehind: Bool {
-    guard let behindSince else { return false }
-    let elapsed = Self.seconds(last.monotonic - behindSince.monotonic)
-    return last.system - behindSince.system < elapsed - TimeInterval(backwardsLimit) - drainRate * elapsed
+    guard let since = behindSince?.clocks else { return false }
+    let elapsed = Self.seconds(last.monotonic - since.monotonic)
+    return last.system - since.system < elapsed - TimeInterval(backwardsLimit) - drainRate * elapsed
   }
 
   /// At the start: a refusal under way from guarded time now, or work taken since then.
@@ -370,6 +376,7 @@ struct ClockReckoning: Sendable {
     self.highWater = TimeInterval(highWater)
     condition = Self.standing(of: last.system, against: self.highWater, limit: backwardsLimit)
     quarantined = true
+    behindSince = nil
     noteBehind()
   }
 
