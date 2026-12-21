@@ -211,10 +211,11 @@ public struct ClockMarkStore: Sendable {
   /// never lowers the mark, drops a pending quarantine or forgets a reset: each reset applied that the restored
   /// database does not hold is recorded again as it was, its exact bytes and hash with it, so it still applies only
   /// once and the log still shows who signed it. The restored mark is the greater of the two, quarantined if either
-  /// is, and a `restored` event records how far the carry raised it. Where the live mark is the greater, it is
-  /// written as the live node last wrote it, its boot clock with it, so a start within the boot goes on as the live
-  /// node would have, a set back counted since it fell behind included. Otherwise the boot clock is not carried, so
-  /// the restored node's next start cannot take the time since the snapshot's write as passed.
+  /// is, and a `restored` event records how far the carry raised it. It is written with the live node's last
+  /// reading, its boot clock with it, whichever mark is the greater: the live node's writes are the only readings
+  /// of this boot, so a start within it counts a set back from the live node's count, or, behind a snapshot's
+  /// greater mark, from its last write. The snapshot's own reading is never carried, so the restored node's next
+  /// start cannot take the time since that write as passed.
   static func carry(_ carried: CarriableClock, into connection: Connection, at now: Int64) throws {
     guard try hasClockTables(connection) else { throw StorageError.restoreWouldDropClockMark }
     for reset in carried.resets {
@@ -235,12 +236,9 @@ public struct ClockMarkStore: Sendable {
         seconds: difference(highWater, restored?.highWater ?? highWater), replacedHighWater: nil),
       object: nil, hash: nil, in: connection)
     let drift = max(live.writtenAt.driftMilliseconds, restored?.writtenAt.driftMilliseconds ?? 0)
-    let written =
-      highWater == live.highWater
-      ? MarkReading(
-        systemMilliseconds: live.writtenAt.systemMilliseconds, boot: live.writtenAt.boot,
-        driftMilliseconds: drift)
-      : MarkReading(systemMilliseconds: now * 1000, boot: nil, driftMilliseconds: drift)
+    let written = MarkReading(
+      systemMilliseconds: live.writtenAt.systemMilliseconds, boot: live.writtenAt.boot,
+      driftMilliseconds: drift)
     try raise(to: highWater, at: written, in: connection)
     if live.quarantined {
       try connection.run("UPDATE clock_mark SET quarantined = 1 WHERE slot = 1")
