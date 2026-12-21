@@ -330,13 +330,17 @@ struct EngineSetup {
   /// The prekey the worker starts with, which the coordinator holds unless a test says otherwise: the node's
   /// standing prekey, which job specs are sealed to. One the worker never held when it starts with none.
   let prekeyID: UUID
+  /// The worker's clocks: the fleet's clock under a guard that follows it, unless a test says otherwise. Each
+  /// engine made is a start, with a guard of its own on the database.
+  let clocks: NodeClocks
 
   init(
     _ fleet: Fleet? = nil, database: Database? = nil, executor: (any TaskExecutor)? = nil,
     alertThresholds: WorkerAlertThresholds = .standard, limits: WorkerLimits = .standard,
-    stateDirectory: TemporaryDirectory? = nil, installPrekey: Bool = true
+    stateDirectory: TemporaryDirectory? = nil, installPrekey: Bool = true, clocks: NodeClocks? = nil
   ) throws {
     self.fleet = try fleet ?? Fleet()
+    self.clocks = clocks ?? .worker(following: self.fleet.clock)
     self.database = try database ?? inMemoryWorkerDatabase()
     self.executor = executor
     self.alertThresholds = alertThresholds
@@ -366,7 +370,7 @@ struct EngineSetup {
         metrics: MetricRegistry(
           role: .worker, nodeID: MetricNodeID(Fleet.mac), startedAt: Double(fleet.clock.unixSeconds)),
         transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), memory: memory,
-        wallClock: fleet.clock,
+        clockGuard: try clocks.clockGuard(on: database),
         clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,
         logger: log.logger,
         random: { 0.5 }))

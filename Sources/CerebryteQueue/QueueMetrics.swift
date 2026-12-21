@@ -85,15 +85,34 @@ extension AuthorizationDecision {
   }
 }
 
+/// How an offer that counts toward exclusion ended: each kind has its own threshold.
+enum ExclusionEnd {
+  case abandoned, clockRefused
+}
+
+/// What excludes a node from a job: a refusal of it, or its offers lapsing, or refused for its clock, too often.
+struct ExclusionBasis {
+  var refused: Bool
+  var abandoned: Int64
+  var clockRefused: Int64
+
+  func excludes(_ thresholds: (abandoned: Int64, clock: Int64)) -> Bool {
+    refused || abandoned >= thresholds.abandoned || clockRefused >= thresholds.clock
+  }
+}
+
 /// A change the queue makes in a transaction, counted once the transaction commits.
 enum Counted {
   case transition(to: JobState, reason: TransitionReason)
   /// An offer ended unstarted: timed out, or its node went suspect.
   case lapsedOffer(node: String)
   case overCapacity(node: String)
-  /// The node may have become excluded from a job: an offer of it ended abandoned, or a refusal of it was recorded.
-  /// Whether it did is read once the transaction has committed, as a failed read inside it could roll it back.
-  case exclusionCandidate(job: Data, node: String, abandonedEnd: Bool, newRefusal: Bool)
+  /// The node refused an offer because its clock refuses new work.
+  case clockRefused(node: String)
+  /// The node may have become excluded from a job: an offer of it ended abandoned, for its clock or otherwise, or a
+  /// refusal of it was recorded. Whether it did is read once the transaction has committed, as a failed read inside
+  /// it could roll it back.
+  case exclusionCandidate(job: Data, node: String, end: ExclusionEnd?, newRefusal: Bool)
   /// A node's act the coordinator logs on the node, such as running an attempt it was never told to start.
   case violation(node: String, reason: TransitionReason)
   /// A grant decision made inside the transaction.
@@ -114,6 +133,7 @@ extension JobQueue {
           labels: [LabelValue(JobStateLabel(state)), LabelValue(TransitionReasonLabel(reason))])
       case .lapsedOffer(let node): increment(MetricCatalogue.nodeOffersLapsedTotal, node: node)
       case .overCapacity(let node): increment(MetricCatalogue.nodeOverCapacityTotal, node: node)
+      case .clockRefused(let node): increment(MetricCatalogue.nodeClockRefusalsTotal, node: node)
       case .exclusionCandidate: break
       case .decision(let labels, _): metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
       case .violation(let node, let reason):
@@ -138,11 +158,14 @@ extension JobQueue {
     switch reason {
     case .offerTimedOut, .nodeSuspect: uncommitted.append(.lapsedOffer(node: attempt.nodeID))
     case .overCapacity: uncommitted.append(.overCapacity(node: attempt.nodeID))
+    case .clockRefused: uncommitted.append(.clockRefused(node: attempt.nodeID))
     default: break
     }
     guard state == .abandoned, reason != .startNotPermitted else { return }
     uncommitted.append(
-      .exclusionCandidate(job: attempt.jobID, node: attempt.nodeID, abandonedEnd: true, newRefusal: false))
+      .exclusionCandidate(
+        job: attempt.jobID, node: attempt.nodeID, end: reason == .clockRefused ? .clockRefused : .abandoned,
+        newRefusal: false))
   }
 
   /// Records that `node` refused the job, which excludes it from it, and notes a refusal that is not a repeat as a
@@ -150,35 +173,48 @@ extension JobQueue {
   func refuse(_ job: Data, by node: String, at now: Int64, in connection: Connection) throws {
     try connection.recordRefusal(job: job, node: node, at: now)
     guard connection.changes > 0 else { return }
-    uncommitted.append(.exclusionCandidate(job: job, node: node, abandonedEnd: false, newRefusal: true))
+    uncommitted.append(.exclusionCandidate(job: job, node: node, end: nil, newRefusal: true))
   }
 
   /// After the commit, counts each node and job whose exclusion the transaction began: those a refusal excluded, and
-  /// those whose abandoned offers reached the threshold in it, once each. When the store cannot say, nothing is
-  /// counted; the request has been answered by then.
+  /// those whose abandoned offers, or offers refused for the node's clock, reached their threshold in it, once each,
+  /// and raises `clock_refusals_repeated` for the latter. When the store cannot say, nothing is counted; the request
+  /// has been answered by then.
   private func countExclusions(among counted: [Counted]) {
     struct Pair: Hashable {
       let job: Data
       let node: String
     }
-    var ends: [Pair: Int64] = [:]
+    var ends: [Pair: ExclusionBasis] = [:]
     var refused: Set<Pair> = []
     var order: [Pair] = []
-    for case .exclusionCandidate(let job, let node, let abandonedEnd, let newRefusal) in counted {
+    for case .exclusionCandidate(let job, let node, let end, let newRefusal) in counted {
       let pair = Pair(job: job, node: node)
       if ends[pair] == nil, !refused.contains(pair) { order.append(pair) }
-      if abandonedEnd { ends[pair, default: 0] += 1 }
+      var basis = ends[pair] ?? ExclusionBasis(refused: false, abandoned: 0, clockRefused: 0)
+      switch end {
+      case .abandoned: basis.abandoned += 1
+      case .clockRefused: basis.clockRefused += 1
+      case nil: break
+      }
+      ends[pair] = basis
       if newRefusal { refused.insert(pair) }
     }
-    let threshold = policy.abandonedOffersBeforeExclusion
+    let thresholds = (
+      abandoned: policy.abandonedOffersBeforeExclusion, clock: clockRefusalsExclusionThreshold
+    )
     for pair in order {
-      guard let basis = try? read({ try $0.exclusionBasis(job: pair.job, node: pair.node) }) else { continue }
-      let before = basis.abandoned - (ends[pair] ?? 0)
-      let crossed =
-        refused.contains(pair)
-        ? before < threshold
-        : !basis.refused && basis.abandoned >= threshold && before < threshold
-      if crossed { increment(MetricCatalogue.nodeExclusionsTotal, node: pair.node) }
+      guard let now = try? read({ try $0.exclusionBasis(job: pair.job, node: pair.node) }) else { continue }
+      let these = ends[pair] ?? ExclusionBasis(refused: false, abandoned: 0, clockRefused: 0)
+      let before = ExclusionBasis(
+        refused: now.refused && !refused.contains(pair), abandoned: now.abandoned - these.abandoned,
+        clockRefused: now.clockRefused - these.clockRefused)
+      guard now.excludes(thresholds), !before.excludes(thresholds) else { continue }
+      increment(MetricCatalogue.nodeExclusionsTotal, node: pair.node)
+      if now.clockRefused >= thresholds.clock {
+        alerts(
+          .clockRefusalsRepeated(node: pair.node, jobID: pair.job.lowercaseHex, refusals: now.clockRefused))
+      }
     }
   }
 
@@ -247,14 +283,16 @@ extension JobQueue {
     let active = Set(listed.filter { Self.isActive($0, in: roster, at: now) })
     let reports = nodeMetrics.withLock { reports in
       reports.retain(active)
-      return reports.reports.values.map { (node: $0.nodeID, receivedAt: $0.receivedAt) }
+      return reports.reports.values.map { (node: $0.nodeID, receivedElapsed: $0.receivedElapsed) }
     }
-    // Cleared first, so a report dropped since the last sweep leaves no age behind.
+    // Cleared first, so a report dropped since the last sweep leaves no age behind. Ages are measured on the
+    // monotonic clock, so they grow while guarded time stands at the mark.
     metrics.clear(MetricCatalogue.nodeMetricsReportAgeSeconds)
+    let elapsed = elapsedSeconds
     for report in reports {
       guard let id = MetricNodeID(report.node) else { continue }
       metrics.set(
-        MetricCatalogue.nodeMetricsReportAgeSeconds, to: Double(max(0, now - report.receivedAt)),
+        MetricCatalogue.nodeMetricsReportAgeSeconds, to: Double(max(0, elapsed - report.receivedElapsed)),
         labels: [LabelValue(node: id)])
     }
     var counts: [Liveness: Int] = [:]
@@ -308,15 +346,22 @@ extension Connection {
     ) { try $0.integer(0) } ?? 0
   }
 
-  /// What excludes `node` from the job: whether it refused it, and how many of its offers lapsed.
-  func exclusionBasis(job: Data, node: String) throws -> (refused: Bool, abandoned: Int64) {
+  /// What excludes `node` from the job: whether it refused it, how many of its offers lapsed, and how many it refused
+  /// for its clock.
+  func exclusionBasis(job: Data, node: String) throws -> ExclusionBasis {
     try row(
       """
       SELECT EXISTS (SELECT 1 FROM job_refusals WHERE job_id = ?1 AND node_id = ?2),
         (SELECT count(*) FROM attempts
-          WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned' AND end_reason IS NOT 'start_not_permitted')
+          WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned'
+            AND end_reason NOT IN ('start_not_permitted', 'clock_refused')),
+        (SELECT count(*) FROM attempts
+          WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned' AND end_reason = 'clock_refused')
       """, [.blob(job), .text(node)]
-    ) { (try $0.integer(0) != 0, try $0.integer(1)) } ?? (false, 0)
+    ) {
+      ExclusionBasis(
+        refused: try $0.integer(0) != 0, abandoned: try $0.integer(1), clockRefused: try $0.integer(2))
+    } ?? ExclusionBasis(refused: false, abandoned: 0, clockRefused: 0)
   }
 
   /// How many of `node`'s offers of the job lapsed.
@@ -324,7 +369,8 @@ extension Connection {
     try row(
       """
       SELECT count(*) FROM attempts
-      WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned' AND end_reason IS NOT 'start_not_permitted'
+      WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned'
+        AND end_reason NOT IN ('start_not_permitted', 'clock_refused')
       """, [.blob(job), .text(node)]
     ) { try $0.integer(0) } ?? 0
   }

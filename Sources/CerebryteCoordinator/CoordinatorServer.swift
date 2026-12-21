@@ -3,6 +3,7 @@ import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteScrape
+import CerebryteStorage
 import Hummingbird
 import Logging
 import OpenAPIHummingbird
@@ -56,19 +57,20 @@ public enum CoordinatorServer {
   /// instead.
   ///
   /// - Parameters:
-  ///   - clock: wall time for sessions' lifetimes; the queue's own clock is passed to the queue.
+  ///   - clockGuard: the guard whose guarded time the queue was made with: sessions judge time by it too, and the
+  ///     sweep writes its mark.
   ///   - sessionSettings: refused when one is outside its range; each one not at its default is logged as
   ///     `coordinator_setting_changed`.
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
   ///   - scrape: the scrape listener, run as a service of its own over the queue's metrics and the nodes' reports
-  ///     it exports, never on this
-  ///     application's listener; none unless given. Each of its settings not at its default is logged as
+  ///     it exports, never on this application's listener; none unless given. Each of its settings not at its default is logged as
   ///     `coordinator_setting_changed`. `onScrapeListening` is called with its port once it listens.
   public static func makeApplication(
-    queue: JobQueue, alerts: AlertSink, configuration: Configuration = Configuration(),
-    clock: any WallClock = SystemWallClock(), sessionSettings: SessionSettings = SessionSettings(),
+    queue: JobQueue, clockGuard: ClockGuard, alerts: AlertSink,
+    configuration: Configuration = Configuration(),
+    sessionSettings: SessionSettings = SessionSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     scrape: ScrapeListener.Configuration? = nil, logger: Logger = Logger(label: "cerebryte-coordinator"),
     services: [any Service] = [], onServerRunning: @escaping @Sendable () async -> Void = {},
@@ -81,13 +83,14 @@ public enum CoordinatorServer {
     if let scrape {
       listener = try ScrapeListener.makeApplication(
         configuration: scrape, metrics: queue.metrics, snapshot: { queue.scrapeSnapshot(collectedAt: $0) },
-        clock: clock,
-        logger: logger, onServerRunning: onScrapeListening)
+        clock: clockGuard.rawClock, logger: logger, onServerRunning: onScrapeListening)
       warnOfChangedSettings(scrape.settings.values, logger: logger)
     }
     let handlers = RecordedHandlers()
+    let clock = clockGuard.clock
     let store = SessionStore(
-      settings: sessionSettings, clock: clock, roster: { queue.heldRoster }, replayStore: queue.replayStore,
+      settings: sessionSettings, clock: clock, signingClock: clockGuard.rawClock,
+      roster: { queue.heldRoster }, replayStore: queue.replayStore,
       metrics: queue.metrics, alerts: alerts, logger: logger)
     let sessions = SessionService(
       store: store, responder: ResponderIdentity(queue: queue, loadKey: responderKey, clock: clock),
@@ -97,10 +100,17 @@ public enum CoordinatorServer {
     router.add(middleware: WithdrawOnDisconnectMiddleware(path: claimPath))
     // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
     // their 4xx status instead of a 500. Each handler is also recorded, for a session's requests.
-    try CoordinatorAPI(queue: queue, sessions: sessions, logger: logger).registerHandlers(
-      on: RecordingTransport(transport: router, recorded: handlers), middlewares: [ErrorHandlingMiddleware()])
+    try CoordinatorAPI(queue: queue, clockGuard: clockGuard, sessions: sessions, logger: logger)
+      .registerHandlers(
+        on: RecordingTransport(transport: router, recorded: handlers),
+        middlewares: [ErrorHandlingMiddleware()])
+    let coordinatorClock = CoordinatorClock(
+      clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger)
+    // The start's clock event and a mark with the boot clock beside it are written at once.
+    coordinatorClock.checkpoint()
     var running: [any Service] = [
-      SweepService(queue: queue, sessions: store, sleeper: ContinuousClock(), logger: logger),
+      SweepService(
+        queue: queue, sessions: store, clock: coordinatorClock, sleeper: ContinuousClock(), logger: logger),
       SessionShutdown(sessions: sessions),
     ]
     if let listener { running.append(listener) }

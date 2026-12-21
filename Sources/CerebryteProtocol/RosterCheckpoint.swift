@@ -83,11 +83,11 @@ public struct RosterCheckpointVerifier: Sendable {
 
   private let fleetID: UUID
   private let trust: RosterTrust
-  private let clock: any WallClock
+  private let clock: any VerifyingClock
   private let replayStore: any ReplayStore
   private let instance = CheckpointVerifierInstance()
 
-  public init(fleetID: UUID, trust: RosterTrust, clock: any WallClock, replayStore: any ReplayStore) {
+  public init(fleetID: UUID, trust: RosterTrust, clock: any VerifyingClock, replayStore: any ReplayStore) {
     self.fleetID = fleetID
     self.trust = trust
     self.clock = clock

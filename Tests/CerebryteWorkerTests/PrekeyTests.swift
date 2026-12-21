@@ -358,20 +358,32 @@ private func acceptNextPublication(in setup: EngineSetup, published: Int) async 
   #expect(setup.alerts.all.filter { if case .clockSkewSuspected = $0 { true } else { false } }.count == 1)
 }
 
-/// A prekey issued beyond the clock tolerance ahead of the worker's clock, as by a clock that ran ahead, is not
-/// current: no submitter could seal to it yet, so a new one is made.
-@Test(.timeLimit(.minutes(1))) func aPrekeyIssuedAheadOfTheClockIsReplaced() async throws {
-  let setup = try EngineSetup()
+/// A worker whose only prekey was issued `seconds` ahead of its clock: as one made while the clock ran ahead, the
+/// mark since lowered by a reset. The worker's clock no longer goes back once it has shown a time.
+private func setupHoldingAPrekeyIssued(aheadBy seconds: Int64) throws -> EngineSetup {
+  let fleet = try Fleet()
+  let directory = try TemporaryDirectory()
+  _ = try PrekeyFiles(stateDirectory: directory.path).store(
+    key: try Fleet.prekeyKey(for: Fleet.mac),
+    object: try fleet.publishedPrekey(for: Fleet.mac, issuedAt: Fleet.start + seconds), nodeID: Fleet.mac)
+  return try EngineSetup(fleet, stateDirectory: directory)
+}
+
+/// A prekey issued beyond the clock tolerance ahead of the worker's clock is not current: no submitter could seal
+/// to it yet, so a new one is made.
+@Test(.timeLimit(.minutes(1)), arguments: [Int64(120), 121])
+func aPrekeyIssuedAheadOfTheClockIsReplaced(secondsAhead: Int64) async throws {
+  let setup = try setupHoldingAPrekeyIssued(aheadBy: secondsAhead)
   let engine = try setup.engine()
   try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
-  setup.fleet.clock.advance(by: -120)
-  #expect(await engine.currentPrekey?.id == setup.prekeyID)
-  setup.fleet.clock.advance(by: -1)
-  #expect(await engine.currentPrekey == nil)
-  try await setup.heartbeatRound(engine, reply: try setup.reply(prekeyID: .some(nil)))
+  guard secondsAhead > SignedObjectVerifier.clockTolerance else {
+    #expect(await engine.currentPrekey?.id == setup.prekeyID)
+    return
+  }
   let replacement = try await acceptNextPublication(in: setup, published: 1)
   #expect(replacement.prekeyID != setup.prekeyID)
-  #expect(replacement.issuedAt == Fleet.start - 121)
+  #expect(replacement.issuedAt == Fleet.start)
+  #expect(await engine.currentPrekey?.id == replacement.prekeyID)
 }
 
 // MARK: - Deletion
@@ -461,12 +473,12 @@ func anUnpublishedPrekeyIsRaisedAfterTheConfiguredTime(seconds: Int64) async thr
 
 /// A prekey of this node the coordinator holds counts only inside its validity: past its expiry, or issued beyond
 /// the clock tolerance ahead of the worker's clock, it is as good as none.
-@Test(.timeLimit(.minutes(1)), arguments: [TimeInterval(PrekeyVerifier.maximumLifetime), -121])
-func aCoordinatorHoldingAnInvalidPrekeyIsRaised(wallClockMovedBy seconds: TimeInterval) async throws {
-  let setup = try EngineSetup()
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aCoordinatorHoldingAnInvalidPrekeyIsRaised(issuedAhead: Bool) async throws {
+  let setup = try issuedAhead ? setupHoldingAPrekeyIssued(aheadBy: 121) : EngineSetup()
   let engine = try setup.engine()
   await engine.coordinatorHolds(setup.prekeyID)
-  setup.fleet.clock.advance(by: seconds)
+  if !issuedAhead { setup.fleet.clock.advance(by: TimeInterval(PrekeyVerifier.maximumLifetime)) }
   await engine.watch()
   setup.clock.advance(by: .seconds(900))
   await engine.watch()

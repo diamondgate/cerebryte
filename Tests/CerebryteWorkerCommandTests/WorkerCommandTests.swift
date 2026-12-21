@@ -1,6 +1,8 @@
 import ArgumentParser
 import CerebryteDeviceEnrollment
 import CerebryteScrape
+import CerebryteStorage
+import CerebryteTestSupport
 import Testing
 
 @testable import CerebryteWorker
@@ -89,6 +91,58 @@ func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
   } throws: { error in
     Run.message(for: error) == message
   }
+}
+
+/// Without the options the clock guard runs on its defaults; each of its settings is an option of its name in
+/// dashes, taken at each end of its range and refused, naming it and its range, just outside it.
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionsTheClockSettingsAreTheDefaults() throws {
+  #expect(try Run.parse(["--state-dir", "/private/tmp/worker"]).clockGuard.settings == .defaults)
+  let defaults = ClockGuardSettings.defaults
+  #expect(
+    [defaults.backwardsLimitSeconds, defaults.stepSettleSeconds, defaults.driftDrainPPM] == [5, 120, 500])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ClockGuardSettings.settings)
+func aClockSettingInRangeIsTaken(setting: ClockGuardSettings.Setting) throws {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  #expect(Run.helpMessage(columns: 400).contains(option))
+  for value in [setting.range.lowerBound, setting.range.upperBound] {
+    let parsed = try Run.parse(["--state-dir", "/private/tmp/worker"] + [option, "\(value)"])
+    #expect(parsed.clockGuard.settings[keyPath: setting.keyPath] == value)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ClockGuardSettings.settings)
+func aClockSettingOutOfRangeIsRefused(setting: ClockGuardSettings.Setting) {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
+    #expect {
+      try Run.parse(["--state-dir", "/private/tmp/worker"] + ["\(option)=\(value)"])
+    } throws: { error in
+      Run.message(for: error)
+        == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
+    }
+  }
+}
+
+/// The clock options given reach the guard the command starts with, not only the parsed options.
+@Test(.timeLimit(.minutes(1))) func theClockSettingsGivenReachTheGuard() throws {
+  let state = ["--state-dir", "/private/tmp/worker"]
+  let parsed = try Run.parse(
+    state + [
+      "--clock-backwards-limit-seconds", "10", "--clock-step-settle-seconds", "600",
+      "--clock-drift-drain-ppm", "250",
+    ])
+  var expected = ClockGuardSettings()
+  expected.backwardsLimitSeconds = 10
+  expected.stepSettleSeconds = 600
+  expected.driftDrainPPM = 250
+  let directory = try TemporaryDirectory()
+  let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
+  #expect(try parsed.clocks.clockGuard(on: database).settings == expected)
+  let other = try TemporaryDirectory()
+  let defaults = try StateDatabase.open(WorkerDatabase.kind, in: other.path, at: Fleet.start)
+  #expect(try Run.parse(state).clocks.clockGuard(on: defaults).settings == .defaults)
 }
 
 @Test(.timeLimit(.minutes(1))) func theStateDirectoryMustBeAbsolute() {

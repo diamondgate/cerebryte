@@ -37,6 +37,12 @@ public enum WorkerAlert: Equatable, Sendable {
   /// or the coordinator's is out of step. Raised once per episode, which an answered heartbeat or an accepted
   /// result ends.
   case clockSkewSuspected(reason: String)
+  /// The system clock went more than `clock_backwards_limit_seconds` behind the mark: the worker takes no new work
+  /// until it is back (docs/spec/time.md, "States"). Raised once per episode, which ends once the clock is `ok`.
+  case clockBehind(behindSeconds: Int64, highWater: Int64)
+  /// The system clock stepped forward, or creeping steps added up to a step: the new time is adopted once it has
+  /// held for `settleSeconds`, and the worker takes no new work meanwhile. Raised every time.
+  case clockSteppedForward(stepSeconds: Int64, settleSeconds: Int64)
   /// The coordinator has held no valid prekey of this node for `unpublishedSeconds`, at least 15 minutes: no new
   /// job can be sealed to the node. Raised once per episode, unless the roster takes the node out of service.
   case prekeyUnpublished(unpublishedSeconds: Int64)

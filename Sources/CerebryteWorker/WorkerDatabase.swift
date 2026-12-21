@@ -3,14 +3,19 @@ import CerebryteStorage
 
 /// The worker's database: `worker.sqlite` in its state directory, with the replay store of the objects it has
 /// accepted, the roster chain it holds, its pinned node id, the attempts it admitted, the results it has still to
-/// deliver, and its own event log.
+/// deliver, its own event log and its clock mark.
 public enum WorkerDatabase {
   /// "CBWK" in the file header.
   public static let applicationID: Int32 = 0x4342_574B
 
+  /// The clock's migrations come right after the replay store's: clock migration 1 seeds the mark from the latest
+  /// time a migration was applied, which must be one an earlier start applied, never one the same upgrade brings.
   public static let kind = DatabaseKind(
     name: "worker", applicationID: applicationID,
-    migrations: SQLiteReplayStore.migrations + RosterStore.migrations + workerMigrations)
+    migrations: [
+      SQLiteReplayStore.migrations, ClockMarkStore.migrations, RosterStore.migrations, workerMigrations,
+    ]
+    .flatMap { $0 })
 
   static let workerMigrations = [
     Migration(

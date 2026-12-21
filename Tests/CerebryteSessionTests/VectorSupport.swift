@@ -68,7 +68,7 @@ func decodeHex(_ value: String, _ what: String) throws -> Data {
 }
 
 /// A wall clock fixed at one second.
-struct FixedClock: WallClock {
+struct FixedClock: VerifyingClock, SigningClock {
   let seconds: Int64
 
   func now() -> Date { Date(timeIntervalSince1970: TimeInterval(seconds)) }

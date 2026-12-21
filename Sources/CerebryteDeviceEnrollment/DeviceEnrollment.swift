@@ -72,7 +72,10 @@ package struct DeviceEnrollment {
   let kind: IdentityKind
   let pin: any EnrollmentPin
   let transport: any EnrollmentTransport
-  let wallClock: any WallClock
+  let wallClock: any VerifyingClock
+  /// What the device's requests are signed at: its clock as it reads, which on a node may be behind `wallClock`, the
+  /// guarded time it judges by (docs/spec/time.md, "Two clocks").
+  let signingClock: any SigningClock
   /// Raises `enrollment_response_refused` for the request with this id, refused for this reason.
   let alertResponseRefused: @Sendable (UUID, String) -> Void
   let logger: Logger
@@ -89,7 +92,7 @@ package struct DeviceEnrollment {
 
   package init(
     stateDirectory: String, kind: IdentityKind = .node, pin: any EnrollmentPin,
-    transport: any EnrollmentTransport, wallClock: any WallClock,
+    transport: any EnrollmentTransport, wallClock: any VerifyingClock, signingClock: any SigningClock,
     alertResponseRefused: @escaping @Sendable (UUID, String) -> Void, logger: Logger,
     adoptionLimit: Int = EnrollmentFiles.adoptionLimit
   ) {
@@ -98,6 +101,7 @@ package struct DeviceEnrollment {
     self.pin = pin
     self.transport = transport
     self.wallClock = wallClock
+    self.signingClock = signingClock
     self.alertResponseRefused = alertResponseRefused
     self.logger = logger
     files = EnrollmentFiles(stateDirectory: stateDirectory, adoptionLimit: adoptionLimit)
@@ -330,7 +334,7 @@ package struct DeviceEnrollment {
       let newest = documents.last?.version ?? 0
       if newest < held.response.rosterVersion {
         let signer = RosterKeySigner(
-          id: pending.claim.id, key: try enrollingKey(), fleetID: pending.claim.fleetID, clock: wallClock)
+          id: pending.claim.id, key: try enrollingKey(), fleetID: pending.claim.fleetID, clock: signingClock)
         let request: SignedObject
         do {
           request = try signer.sign(

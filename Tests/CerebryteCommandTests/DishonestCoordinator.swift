@@ -38,19 +38,21 @@ extension CommandScene {
     let handlers = RecordedHandlers()
     let queue = queue
     let store = SessionStore(
-      settings: SessionSettings(), clock: coordinatorClock, roster: { queue.heldRoster },
+      settings: SessionSettings(), clock: clockGuard.clock, signingClock: clockGuard.rawClock,
+      roster: { queue.heldRoster },
       replayStore: queue.replayStore, metrics: queue.metrics,
       alerts: AlertSink(metrics: queue.metrics, clock: coordinatorClock, logger: log.logger),
       logger: log.logger)
     let sessions = SessionService(
       store: store,
-      responder: ResponderIdentity(queue: queue, loadKey: { _ in key }, clock: coordinatorClock),
+      responder: ResponderIdentity(queue: queue, loadKey: { _ in key }, clock: clockGuard.clock),
       handlers: handlers, logger: log.logger)
     let router = Router()
-    try CoordinatorAPI(queue: queue, sessions: sessions, logger: log.logger).registerHandlers(
-      on: SubstitutingTransport(
-        transport: RecordingTransport(transport: router, recorded: handlers), substitution: substitution),
-      middlewares: [ErrorHandlingMiddleware()])
+    try CoordinatorAPI(queue: queue, clockGuard: clockGuard, sessions: sessions, logger: log.logger)
+      .registerHandlers(
+        on: SubstitutingTransport(
+          transport: RecordingTransport(transport: router, recorded: handlers), substitution: substitution),
+        middlewares: [ErrorHandlingMiddleware()])
     // The API holds the session service weakly; the application holds it, as the coordinator's does.
     return Application(
       router: router, configuration: .init(address: .hostname("localhost", port: 0)),

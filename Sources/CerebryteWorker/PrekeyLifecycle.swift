@@ -34,14 +34,16 @@ extension WorkerEngine {
   /// Makes a new prekey when none is valid, the current one is 24 hours old, the roster raised the epoch, or the
   /// coordinator holds one of this node's that the worker does not (its state directory was put back from a copy),
   /// then publishes the current one when the coordinator holds another. Needs a roster to sign under, and a node
-  /// the roster keeps in service.
+  /// the roster keeps in service. Makes none while the clock refuses new work: signed at raw time, ahead of guarded
+  /// time while a step settles, it would not be current yet, and the next pass would make another.
   func maintainPrekeys() throws {
     guard let held = heldRoster, !standing.isOutOfService else { return }
     let now = currentTime
     let current = currentPrekey
-    if current == nil || now >= current?.expiresAt ?? 0
-      || now - (current?.issuedAt ?? now) >= Self.prekeyRotationInterval
-      || (current?.epoch ?? 0) < held.highestEpochSeen || replacesStranger()
+    if clockRefusal == nil,
+      current == nil || now >= current?.expiresAt ?? 0
+        || now - (current?.issuedAt ?? now) >= Self.prekeyRotationInterval
+        || (current?.epoch ?? 0) < held.highestEpochSeen || replacesStranger()
     {
       try makePrekey(under: held)
     }

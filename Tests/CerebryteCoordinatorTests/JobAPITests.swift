@@ -202,7 +202,7 @@ import Testing
 
 @Test(.timeLimit(.minutes(1))) func readsAnswerTheSessionsPrincipalOwnJobsOnly() async throws {
   let coordinator = try Coordinator()
-  let api = CoordinatorAPI(queue: coordinator.queue)
+  let api = coordinator.api()
   guard case .created(let mine) = try await coordinator.queue.submit(try coordinator.fleet.jobSpec()),
     case .created(let theirs) = try await coordinator.queue.submit(
       try coordinator.fleet.jobSpec(by: Fleet.agent))
@@ -275,7 +275,7 @@ import Testing
     #expect(try heartbeat.json(HeartbeatBody.self).maximum_claim_wait_seconds == 25)
 
     try await RequestPrincipal.$current.withValue(Fleet.laptop) {
-      let read = try await CoordinatorAPI(queue: coordinator.queue).getSchedulingTuning(.init())
+      let read = try await coordinator.api().getSchedulingTuning(.init())
       let body = try read.ok.body.json
       #expect(body.tuning.map { Data($0.content_hash.data) } != previous)
       #expect(body.bounds?.retry_backoff_seconds?.max_steps == 3)
@@ -361,7 +361,7 @@ enum CoordinatorTestError: Error {
 /// refusals are not.
 @Test(.timeLimit(.minutes(1))) func aRequestRefusedForARosterChangeIsLogged() async throws {
   let log = CapturedLog()
-  let api = CoordinatorAPI(queue: try Coordinator().queue, logger: Logger(label: "test") { _ in log })
+  let api = try Coordinator().api(logger: Logger(label: "test") { _ in log })
   let refusals: [(String, ObjectType?, APIProblem)] = [
     (Operations.startAttempt.id, .attemptStart, .queue(.rosterChanged(checked: 1, current: 2))),
     (

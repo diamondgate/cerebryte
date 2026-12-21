@@ -5,11 +5,19 @@ import CerebryteStorage
 import Foundation
 
 /// Signs the worker's requests as its node: under the roster version and epoch it holds, version 0 and epoch 0
-/// before it holds any, so a reply or an authenticated refusal carries the chain from version 1.
+/// before it holds any, so a reply or an authenticated refusal carries the chain from version 1. Requests are
+/// signed at raw time, what the node's clock reads (docs/spec/time.md): the signer is made from the clock guard and
+/// takes its raw clock, so it is never given guarded time.
 struct RequestSigner: Sendable {
   let identity: NodeIdentity
   let fleetID: UUID
-  let clock: any WallClock
+  private let clock: RawClock
+
+  init(identity: NodeIdentity, fleetID: UUID, signingBy clockGuard: ClockGuard) {
+    self.identity = identity
+    self.fleetID = fleetID
+    clock = clockGuard.rawClock
+  }
 
   /// How long each request stays valid: long enough to ride out a short outage resending the same bytes.
   static func lifetime(of type: ObjectType) -> Int64 { type == .attemptResult ? 600 : 120 }

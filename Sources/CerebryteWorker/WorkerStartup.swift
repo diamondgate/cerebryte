@@ -22,6 +22,8 @@ public enum WorkerStartupError: Error, Equatable, CustomStringConvertible {
   case adoption(String)
   /// Stopped before the worker was enrolled; the next start resumes the enrollment.
   case stopped
+  /// The clock mark could not be read.
+  case clockMark(String)
 
   public var description: String {
     switch self {
@@ -41,6 +43,7 @@ public enum WorkerStartupError: Error, Equatable, CustomStringConvertible {
     case .enrollment(let error): "\(error)"
     case .adoption(let error): "the enrolled roster chain could not be stored: \(error)"
     case .stopped: "stopped before the worker was enrolled"
+    case .clockMark(let error): "clock mark: \(error)"
     }
   }
 }
@@ -50,31 +53,39 @@ public enum WorkerStartup {
   /// Opens the worker in `stateDirectory`, with the fleet trust file there and the stored roster chain re-verified
   /// against it, and detects its capacity net of the system reserve: `systemReserveBytes`, or the computed one. A
   /// directory with no node id and no trust file enrolls first, from the bundle `enroll` hands over, which may take
-  /// as long as the operator does. Logs `worker_started`, or `roster_load_failed` when the chain fails. The
-  /// worker's metrics start here, once it is enrolled.
+  /// as long as the operator does. The engine judges time by the clock guard `clocks` makes on the worker's
+  /// database, which a clock behind its mark still opens. Logs `worker_started`, or `roster_load_failed` when the
+  /// chain fails. The worker's metrics start here, once it is enrolled, stamped at raw time.
   public static func open(
     stateDirectory: String, coordinator: CoordinatorAddress, systemReserveBytes: Int64?,
     alertThresholds: WorkerAlertThresholds, limits: WorkerLimits, detector: some CapacityDetector,
-    memory: any MemoryWatch, wallClock: any WallClock, clock: any Clock<Duration>, logger: Logger
+    memory: any MemoryWatch, clocks: NodeClocks, clock: any Clock<Duration>, logger: Logger
   ) async throws(WorkerStartupError) -> WorkerEngine {
     try await open(
       stateDirectory: stateDirectory, coordinator: coordinator,
       transport: HTTPCoordinatorTransport(
         address: coordinator, claimWaitMaximumSeconds: limits.claimWaitMaximumSeconds, logger: logger),
       systemReserveBytes: systemReserveBytes, alertThresholds: alertThresholds, limits: limits,
-      detector: detector, memory: memory, wallClock: wallClock, clock: clock, logger: logger)
+      detector: detector, memory: memory, clocks: clocks, clock: clock, logger: logger)
   }
 
   static func open(
     stateDirectory: String, coordinator: CoordinatorAddress,
     transport: some CoordinatorTransport & EnrollmentTransport, systemReserveBytes: Int64?,
     alertThresholds: WorkerAlertThresholds, limits: WorkerLimits, detector: some CapacityDetector,
-    memory: any MemoryWatch, wallClock: any WallClock, clock: any Clock<Duration>, logger: Logger
+    memory: any MemoryWatch, clocks: NodeClocks, clock: any Clock<Duration>, logger: Logger
   ) async throws(WorkerStartupError) -> WorkerEngine {
-    let database = try openDatabase(in: stateDirectory, at: wholeSeconds(wallClock.now()))
+    let database = try openDatabase(in: stateDirectory, at: wholeSeconds(clocks.system.now()))
+    let clockGuard: ClockGuard
+    do {
+      clockGuard = try clocks.clockGuard(on: database)
+    } catch {
+      throw .clockMark("\(error)")
+    }
     if try WorkerEnrollment.isNeeded(stateDirectory: stateDirectory, database: database) {
+      // Enrollment judges the bundle by guarded time, as everything the worker verifies.
       var enrollment = WorkerEnrollment(
-        stateDirectory: stateDirectory, database: database, transport: transport, wallClock: wallClock,
+        stateDirectory: stateDirectory, database: database, transport: transport, clockGuard: clockGuard,
         alerts: alertLogger(logger), logger: logger)
       try await enrollment.run(clock: clock)
     }
@@ -97,7 +108,8 @@ public enum WorkerStartup {
       throw .capacity(error)
     }
     let metrics = MetricRegistry(
-      role: .worker, nodeID: MetricNodeID(identity.nodeID), startedAt: wallClock.now().timeIntervalSince1970)
+      role: .worker, nodeID: MetricNodeID(identity.nodeID),
+      startedAt: clockGuard.rawClock.now().timeIntervalSince1970)
     let engine: WorkerEngine
     do throws(WorkerStartupError) {
       engine = try WorkerEngine(
@@ -105,7 +117,7 @@ public enum WorkerStartup {
           identity: identity, trust: trust, database: database,
           prekeyFiles: PrekeyFiles(stateDirectory: stateDirectory), capacity: capacity, metrics: metrics,
           transport: transport,
-          executor: DiagnosticExecutor(clock: clock), memory: memory, wallClock: wallClock, clock: clock,
+          executor: DiagnosticExecutor(clock: clock), memory: memory, clockGuard: clockGuard, clock: clock,
           alertThresholds: alertThresholds, limits: limits, alerts: alertLogger(logger), logger: logger))
     } catch {
       if case .rosterLoad(let error) = error {
@@ -165,6 +177,8 @@ extension WorkerAlert {
     case .coordinatorUnreachable: "coordinator_unreachable"
     case .attemptsFencedRepeatedly: "attempts_fenced_repeatedly"
     case .clockSkewSuspected: "clock_skew_suspected"
+    case .clockBehind: "clock_behind"
+    case .clockSteppedForward: "clock_stepped_forward"
     case .prekeyUnpublished: "prekey_unpublished"
     case .payloadUnsealFailed: "payload_unseal_failed"
     case .prekeyChurn: "prekey_churn"
@@ -196,6 +210,10 @@ extension WorkerAlert {
       ["count": "\(count)", "window_seconds": "\(window)"]
     case .clockSkewSuspected(let reason):
       ["reason": "\(reason)"]
+    case .clockBehind(let behindSeconds, let highWater):
+      ["behind_seconds": "\(behindSeconds)", "high_water": "\(highWater)"]
+    case .clockSteppedForward(let stepSeconds, let settleSeconds):
+      ["step_seconds": "\(stepSeconds)", "settle_seconds": "\(settleSeconds)"]
     case .prekeyUnpublished(let unpublished):
       ["unpublished_seconds": "\(unpublished)"]
     case .payloadUnsealFailed(let jobID, let attempt):

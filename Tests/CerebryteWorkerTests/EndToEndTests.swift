@@ -102,11 +102,14 @@ private final class EndToEnd {
   /// Serves the coordinator on its port. Until the worker has been given the port, one taken since it was picked
   /// is replaced with a fresh one, served from the same queue.
   func startCoordinator() async throws {
-    let queue = try await openQueue()
+    let opened = try await openQueue()
+    let queue = opened.queue
+    let clockGuard = opened.clockGuard
     for _ in 1...3 {
       let running = Flag()
       let application = try CoordinatorServer.makeApplication(
-        queue: queue, alerts: AlertSink(metrics: queue.metrics, clock: fleet.clock, logger: Self.quiet),
+        queue: queue, clockGuard: clockGuard,
+        alerts: AlertSink(metrics: queue.metrics, clock: fleet.clock, logger: Self.quiet),
         configuration: .init(port: port), logger: Self.quiet,
         onServerRunning: { running.set() })
       let ended = Flag()
@@ -134,12 +137,13 @@ private final class EndToEnd {
   }
 
   /// Opens the queue as `serve` does, once a coordinator stopped before has let go of the database.
-  private func openQueue() async throws -> JobQueue {
-    var opened: JobQueue?
+  private func openQueue() async throws -> OpenedQueue {
+    var opened: OpenedQueue?
     try await eventually {
       do throws(CoordinatorStartupError) {
         opened = try await CoordinatorServer.openQueue(
-          stateDirectory: coordinatorDirectory.path, clock: fleet.clock, sleeper: ContinuousClock(),
+          stateDirectory: coordinatorDirectory.path, clocks: .coordinator(following: fleet.clock),
+          sleeper: ContinuousClock(),
           alerts: { _ in }, metrics: .forTests(), logger: Self.quiet)
         return true
       } catch .storage(.alreadyOpenInThisProcess) {
@@ -201,7 +205,8 @@ private final class EndToEnd {
           stateDirectory: workerDirectory.path, coordinator: address, systemReserveBytes: nil,
           alertThresholds: .standard, limits: .standard,
           detector: FixedCapacityDetector(physicalMemoryBytes: 32 << 30, processorCount: 8, hasGPU: false),
-          memory: FakeMemoryWatch(), wallClock: fleet.clock, clock: workerClock, logger: workerLog.logger)
+          memory: FakeMemoryWatch(), clocks: .worker(following: fleet.clock), clock: workerClock,
+          logger: workerLog.logger)
         return true
       } catch .storage(.alreadyOpenInThisProcess) {
         return false

@@ -53,7 +53,7 @@ extension PendingEnrollment {
 }
 
 /// The time an object was issued at, for checks that are not about its time.
-private struct IssuedAtClock: WallClock {
+private struct IssuedAtClock: VerifyingClock {
   let seconds: Int64
   func now() -> Date { Date(timeIntervalSince1970: TimeInterval(seconds)) }
 }

@@ -46,7 +46,7 @@ private func sampleSnapshot() -> MetricsSnapshot {
     }
   }
   coordinator.roster.replace(with: RosterHolder.Trust(roster: suspended, highestEpochSeen: 1))
-  let api = CoordinatorAPI(queue: coordinator.queue)
+  let api = coordinator.api()
   let json = try await RequestPrincipal.$current.withValue(Fleet.laptop) { try await api.getMetrics(.init()) }
   let text = try await RequestPrincipal.$current.withValue(Fleet.laptop) {
     try await api.getMetricsText(.init())

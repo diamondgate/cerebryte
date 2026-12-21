@@ -1,7 +1,9 @@
 import CerebryteJobs
 import CerebryteProtocol
+import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CerebryteQueue
@@ -50,6 +52,30 @@ private func elapse(
   #expect(job.notBefore == harness.clock.unixSeconds + 30)
   #expect(job.attempts.map(\.state) == [.lost])
   #expect(job.attempts.map(\.endReason) == [.runtimeExceeded])
+}
+
+/// What the clock guard says of its refusals, set by hand.
+private final class SetRefusals: Sendable {
+  private let held = Mutex(ClockRefusals.neverRefused)
+
+  var value: ClockRefusals {
+    get { held.withLock { $0 } }
+    set { held.withLock { $0 = newValue } }
+  }
+}
+
+/// Only what lived through a refusal is pushed out for it: an attempt running since before the clock took work
+/// again has its runtime deadline pushed out by the time refused; one started since keeps its own.
+@Test(.timeLimit(.minutes(1))) func onlyAnAttemptRunningBeforeARefusalEndedIsPushedOutForIt() async throws {
+  let refusals = SetRefusals()
+  let harness = try Harness(clockRefusals: { refusals.value })
+  let before = try await harness.running()
+  harness.clock.advance(by: 10)
+  let since = try await harness.running()
+  refusals.value = ClockRefusals(refusedSeconds: 1_000, takingWorkSince: harness.clock.unixSeconds)
+  try await elapse(901, in: harness, running: [reference(before), reference(since)])
+  #expect(try await harness.job(before.jobID).state == .running)
+  #expect(try await harness.job(since.jobID).stateReason == .runtimeExceeded)
 }
 
 @Test(.timeLimit(.minutes(1))) func theRuntimeGraceIsTunable() async throws {

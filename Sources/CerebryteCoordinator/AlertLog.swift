@@ -70,6 +70,7 @@ extension QueueAlert {
     case .jobWithoutRecipient: .jobWithoutRecipient
     case .sealingCheckFailed: .sealingCheckFailed
     case .enrollmentWithoutToken: .enrollmentWithoutToken
+    case .clockRefusalsRepeated: .clockRefusalsRepeated
     }
   }
 
@@ -103,6 +104,8 @@ extension QueueAlert {
       ["check": "\(check.rawValue)", "reason": "\(reason)"]
     case .enrollmentWithoutToken(let tokenID, let suppressed):
       ["token_id": "\(tokenID)", "suppressed": "\(suppressed)"]
+    case .clockRefusalsRepeated(let node, let jobID, let refusals):
+      ["node_id": "\(node)", "job_id": "\(jobID)", "refusals": "\(refusals)"]
     }
   }
 }

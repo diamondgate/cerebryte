@@ -4,6 +4,7 @@ import CerebryteDeviceEnrollment
 import CerebryteEnrollment
 import CerebryteProtocol
 import CerebryteScrape
+import CerebryteStorage
 import CerebryteWorker
 import Dispatch
 import Foundation
@@ -135,16 +136,55 @@ enum EnrollError: Error, CustomStringConvertible {
   }
 }
 
+/// The clock guard's settings (docs/spec/time.md), each refused outside its range.
+struct ClockGuardOptions: ParsableArguments {
+  @Option(
+    help: """
+      Seconds the system clock may be behind the latest time this node has trusted before new work is refused; \
+      a forward step this large or larger waits to settle. From 1 to 60.
+      """)
+  var clockBackwardsLimitSeconds = ClockGuardSettings.defaults.backwardsLimitSeconds
+
+  @Option(help: "Seconds a forward step must hold before its time is adopted. From 30 to 3600.")
+  var clockStepSettleSeconds = ClockGuardSettings.defaults.stepSettleSeconds
+
+  @Option(
+    help: """
+      Parts per million of elapsed time by which the clock may gain without counting toward a step. From 100 \
+      to 1000.
+      """)
+  var clockDriftDrainPpm = ClockGuardSettings.defaults.driftDrainPPM
+
+  /// The settings as given.
+  var settings: ClockGuardSettings {
+    var settings = ClockGuardSettings()
+    settings.backwardsLimitSeconds = clockBackwardsLimitSeconds
+    settings.stepSettleSeconds = clockStepSettleSeconds
+    settings.driftDrainPPM = clockDriftDrainPpm
+    return settings
+  }
+
+  func validate() throws {
+    do {
+      try settings.validate()
+    } catch {
+      throw ValidationError(error.description)
+    }
+  }
+}
+
 struct Run: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Heartbeat, claim and run jobs until stopped with SIGINT or SIGTERM.",
     discussion: """
       A state directory that is not enrolled waits for `enroll` to hand it a bundle, then enrolls before it runs. \
-      Each limit, alert threshold and scrape setting below is refused outside its range, and one set to other \
-      than its default is logged as worker_setting_changed at start (docs/operations.md).
+      Each limit, alert threshold, clock setting and scrape setting below is refused outside its range, and one \
+      set to other than its default is logged as worker_setting_changed at start (docs/operations.md).
       """)
 
   @OptionGroup var state: StateDirectoryOption
+
+  @OptionGroup var clockGuard: ClockGuardOptions
 
   @Option(help: "The coordinator's address: plain HTTP to a loopback address of this host.")
   var coordinator = CoordinatorAddress.standard
@@ -195,6 +235,11 @@ struct Run: AsyncParsableCommand {
     help:
       "Answer a prekey id the coordinator names that this node does not hold at most once within this long.")
   var unknownPrekeyReplacementIntervalSeconds = WorkerLimits.standard.unknownPrekeyReplacementIntervalSeconds
+
+  /// The machine's clocks, the guard on them made with the clock settings as given.
+  var clocks: NodeClocks {
+    .machine(settings: clockGuard.settings, markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  }
 
   @Option(help: "Send the coordinator the worker's metrics this often.")
   var metricsReportIntervalSeconds = WorkerLimits.standard.metricsReportIntervalSeconds
@@ -297,6 +342,7 @@ struct Run: AsyncParsableCommand {
     let limits = try limits
     let stateDirectory = state.stateDir
     let systemReserveBytes = systemReserveBytes
+    let clocks = clocks
     // Made before anything starts, so a token that cannot be read or written stops the command.
     let scrape = try metricsListen.map { address in
       ScrapeListener.Configuration(
@@ -309,7 +355,9 @@ struct Run: AsyncParsableCommand {
         engine = try await WorkerStartup.open(
           stateDirectory: stateDirectory, coordinator: coordinator, systemReserveBytes: systemReserveBytes,
           alertThresholds: alertThresholds, limits: limits, detector: SystemCapacityDetector(),
-          memory: SystemMemoryWatch(), wallClock: SystemWallClock(), clock: ContinuousClock(), logger: logger)
+          memory: SystemMemoryWatch(),
+          clocks: clocks,
+          clock: ContinuousClock(), logger: logger)
       } catch .stopped {
         return
       } catch {

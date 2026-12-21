@@ -34,7 +34,7 @@ struct Environment: Sendable {
   var terminal: any Terminal
   var variables: [String: String]
   var homeDirectory: String
-  var wallClock: any WallClock
+  var wallClock: any VerifyingClock & SigningClock
   /// What the command sleeps on between polls.
   var sleeper: any Clock<Duration>
   /// How long it waits between polls of an enrollment or a job.
@@ -48,7 +48,7 @@ struct Environment: Sendable {
   static var standard: Environment {
     Environment(
       terminal: StandardTerminal(), variables: ProcessInfo.processInfo.environment,
-      homeDirectory: NSHomeDirectory(), wallClock: SystemWallClock(), sleeper: ContinuousClock(),
+      homeDirectory: NSHomeDirectory(), wallClock: UnguardedSystemClock(), sleeper: ContinuousClock(),
       pollInterval: .seconds(2),
       connect: { address, logger in APICarrier(address: address, logger: logger) })
   }

@@ -63,14 +63,16 @@ struct SessionFleet {
       audience: SessionHandshake.audience, roster: roster, clock: clock, uniqueID: uniqueID)
     return SessionInitiator(
       hello: hello, responder: SessionFleet.responder, identity: identity(id),
-      verifier: HandshakeVerifier(roster: roster, highestEpochSeen: 1, clock: clock), ephemeral: key)
+      verifier: HandshakeVerifier(roster: roster, highestEpochSeen: 1, clock: clock),
+      signingClock: clock, ephemeral: key)
   }
 
   func responder(
     as id: String = SessionFleet.responder, replayStore: any ReplayStore = InMemoryReplayStore()
   ) -> SessionResponder {
     SessionResponder(
-      identity: identity(id), roster: roster, highestEpochSeen: 1, clock: clock, replayStore: replayStore)
+      identity: identity(id), roster: roster, highestEpochSeen: 1, clock: clock, signingClock: clock,
+      replayStore: replayStore)
   }
 
   /// A whole handshake between ``initiator`` and ``responder``.

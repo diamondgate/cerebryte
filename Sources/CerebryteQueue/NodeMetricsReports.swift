@@ -14,6 +14,9 @@ public struct NodeMetricsReport: Equatable, Sendable {
   public let collectedAt: Int64
   /// When the coordinator took it, on its own clock.
   public let receivedAt: Int64
+  /// When the coordinator took it, in whole seconds of its monotonic clock (``JobQueue/elapsedSeconds``): what the
+  /// report's age is measured from, which no step of the system clock moves.
+  public let receivedElapsed: Int64
   public let samples: [ReportedSample]
   public let encoded: Data
 
@@ -69,7 +72,7 @@ struct NodeMetricsReports: Sendable {
     let room = max(0, Self.maximumSamples - others)
     reports[report.nodeID] = NodeMetricsReport(
       nodeID: report.nodeID, runID: report.runID, startedAt: report.startedAt, sequence: report.sequence,
-      collectedAt: report.collectedAt, receivedAt: report.receivedAt,
+      collectedAt: report.collectedAt, receivedAt: report.receivedAt, receivedElapsed: report.receivedElapsed,
       samples: Array(report.samples.prefix(room)),
       encoded: report.encoded)
     return max(0, report.samples.count - room)
@@ -119,7 +122,7 @@ extension JobQueue {
     let report = NodeMetricsReport(
       nodeID: node, runID: body.runID, startedAt: body.startedAt, sequence: body.sequence,
       collectedAt: body.collectedAt,
-      receivedAt: now, samples: checked.kept, encoded: request.encoded)
+      receivedAt: now, receivedElapsed: elapsedSeconds, samples: checked.kept, encoded: request.encoded)
     if let held = nodeMetrics.withLock({ $0.reports[node] }), !report.supersedes(held) { throw .staleReport }
     guard try accept(request, { _, _ in () }) != nil else { throw .object(.replayed) }
     let (dropped, kept, runChanged) = nodeMetrics.withLock { reports in
@@ -159,15 +162,16 @@ extension JobQueue {
   public static let defaultNodeMetricsStaleAfter: Int64 = 180
   public static let nodeMetricsStaleAfterRange: ClosedRange<Int64> = 60...3_600
 
-  /// The reports held, by node id, each stale once taken more than ``nodeMetricsStaleAfter`` ago.
+  /// The reports held, by node id, each stale once taken more than ``nodeMetricsStaleAfter`` ago on the monotonic
+  /// clock.
   nonisolated func nodeReports() -> [MetricsSnapshot.NodeReport] {
-    let now = wallSeconds
+    let now = elapsedSeconds
     let held = nodeMetrics.withLock { $0.reports.values.sorted { $0.nodeID < $1.nodeID } }
     return held.compactMap { report in
       guard let node = MetricNodeID(report.nodeID) else { return nil }
       return MetricsSnapshot.NodeReport(
         nodeID: report.nodeID, startedAt: report.startedAt, sequence: report.sequence,
-        receivedAt: report.receivedAt, stale: now - report.receivedAt > nodeMetricsStaleAfter,
+        receivedAt: report.receivedAt, stale: now - report.receivedElapsed > nodeMetricsStaleAfter,
         families: MetricsSnapshot.families(of: report.samples, node: node))
     }
   }

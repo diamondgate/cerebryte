@@ -253,6 +253,25 @@ func aLapseAfterALoweredThresholdAlreadyExcludedTheNodeIsNotCounted() async thro
 
 // MARK: Gauges
 
+/// While the clock refuses new work the sweep changes nothing in the queue, not even an offer past its timeout, and
+/// runs no sealing check, but still reads the gauges and raises a stale roster, so what the coordinator reports stays
+/// current.
+@Test(.timeLimit(.minutes(1))) func aSweepWhileTheClockRefusesWorkReportsButChangesNothing() async throws {
+  let harness = try Harness(clockRefusals: { ClockRefusals(refusedSeconds: 0, takingWorkSince: nil) })
+  _ = try await harness.submit()
+  let offer = try await harness.offer()
+  _ = try await harness.submit(by: Fleet.agent)
+  try await harness.queue.sweep()
+  harness.clock.advance(by: 3_600)
+  try await harness.heartbeat()
+  try await harness.queue.sweep()
+  #expect(harness.counted(MetricCatalogue.queueJobs)[["state": "queued"]] == 1)
+  #expect(harness.counted(MetricCatalogue.queueJobs)[["state": "assigned"]] == 1)
+  #expect(try await harness.queue.job(offer.jobID, for: Fleet.laptop).attempts.map(\.state) == [.offered])
+  #expect(harness.alerts.everything.contains { if case .rosterStale = $0 { true } else { false } })
+  #expect(!harness.alerts.everything.contains { if case .nodeWithoutPrekey = $0 { true } else { false } })
+}
+
 @Test(.timeLimit(.minutes(1))) func gaugesFromTheDatabaseAreReadBySweepsAndNotBefore() async throws {
   let harness = try Harness()
   _ = try await harness.submit()

@@ -266,6 +266,11 @@ public struct ResultBody: Codable, Equatable, Sendable {
     case exitCode = "exit_code"
     case reason
   }
+
+  /// The `reason` of the `refused` a worker answers an offer with while its clock refuses new work
+  /// (docs/spec/time.md, "In the coordinator and the worker"): the coordinator offers the job again at once and never
+  /// counts it toward excluding the node.
+  public static let clockRefusedReason = "clock_refused"
 }
 
 extension Capacity {

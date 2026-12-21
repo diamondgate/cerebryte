@@ -22,7 +22,7 @@ private func recorded(_ coordinator: Coordinator) throws -> (
 ) {
   let router = Router()
   let handlers = RecordedHandlers()
-  try CoordinatorAPI(queue: coordinator.queue).registerHandlers(
+  try coordinator.api().registerHandlers(
     on: RecordingTransport(transport: router, recorded: handlers), middlewares: [ErrorHandlingMiddleware()])
   return (router, handlers)
 }
@@ -156,7 +156,7 @@ private func call(
   let roster = scene.roster
   let instruments = sessionInstruments(Logger(label: "test"))
   let sessions = SessionStore(
-    settings: SessionSettings(), clock: scene.clock, roster: { roster.current },
+    settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
     logger: Logger(label: "test"))
   let handshake = try scene.initiator()

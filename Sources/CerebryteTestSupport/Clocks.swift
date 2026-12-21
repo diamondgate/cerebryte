@@ -2,8 +2,9 @@ import CerebryteProtocol
 import Foundation
 import Synchronization
 
-/// A wall clock the test moves by hand.
-public final class ManualClock: WallClock {
+/// A wall clock the test moves by hand. It is either kind of clock, so a test can build a verifier or a signer on
+/// it.
+public final class ManualClock: VerifyingClock, SigningClock {
   private let seconds: Mutex<TimeInterval>
 
   public init(_ seconds: Int64) { self.seconds = Mutex(TimeInterval(seconds)) }

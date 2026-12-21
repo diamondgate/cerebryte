@@ -83,7 +83,7 @@ public enum AuthorityPrekey {
   /// Checks `encoded` and the served `authorityKey` (RFC 10073 encoding) against `bundle`: the key's hash, then
   /// every signed-object check under that key except replay, then the signer, then the body.
   public static func check(
-    _ encoded: Data, authorityKey: Data, bundle: EnrollmentBundle, clock: any WallClock
+    _ encoded: Data, authorityKey: Data, bundle: EnrollmentBundle, clock: any VerifyingClock
   ) throws(AuthorityRejection) -> VerifiedAuthority {
     guard EnrollmentBundle.authorityKeyHash(of: authorityKey) == bundle.authorityKeyHash,
       let key = try? CompositePublicKey(rawRepresentation: authorityKey)
@@ -95,7 +95,7 @@ public enum AuthorityPrekey {
   /// its own prekey when it restores it, and a router to one it is to serve, under the key the roster or the fleet
   /// trust gives its signer.
   public static func verify(
-    _ encoded: Data, key: CompositePublicKey, fleetID: UUID, clock: any WallClock
+    _ encoded: Data, key: CompositePublicKey, fleetID: UUID, clock: any VerifyingClock
   ) throws(AuthorityRejection) -> VerifiedAuthority {
     let header: SignedObjectHeader
     do {
@@ -173,7 +173,8 @@ struct PinnedSigner: SignerDirectory {
   /// Every signed-object check under this one key, against the enrollment audience, recording nothing: the device
   /// checks each object once, against what it already holds.
   func check(
-    _ encoded: Data, expecting type: ObjectType, fleetID: UUID, maximumLifetime: Int64, clock: any WallClock
+    _ encoded: Data, expecting type: ObjectType, fleetID: UUID, maximumLifetime: Int64,
+    clock: any VerifyingClock
   ) throws(SignedObjectRejection) -> SignedObject {
     let verifier = SignedObjectVerifier(
       policy: VerifierPolicy(

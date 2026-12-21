@@ -23,8 +23,9 @@ public struct WorkerEnvironment: Sendable {
   public let executor: any TaskExecutor
   /// The host's memory pressure and swap, watched while attempts run.
   public let memory: any MemoryWatch
-  /// For signed-object times and roster staleness.
-  public let wallClock: any WallClock
+  /// Its guarded time judges every object, roster staleness and all time-driven work; its raw clock is what the
+  /// worker signs with (docs/spec/time.md, "Two clocks").
+  public let clockGuard: ClockGuard
   /// For the heartbeat cadence and back-off: never the wall clock, which can step.
   public let clock: any Clock<Duration>
   public let alertThresholds: WorkerAlertThresholds
@@ -38,7 +39,7 @@ public struct WorkerEnvironment: Sendable {
     identity: NodeIdentity, trust: FleetTrust, database: Database, prekeyFiles: PrekeyFiles,
     capacity: Capacity, metrics: MetricRegistry,
     transport: any CoordinatorTransport, executor: any TaskExecutor, memory: any MemoryWatch,
-    wallClock: any WallClock,
+    clockGuard: ClockGuard,
     clock: any Clock<Duration>, alertThresholds: WorkerAlertThresholds = .standard,
     limits: WorkerLimits = .standard, alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
     random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) }
@@ -52,7 +53,7 @@ public struct WorkerEnvironment: Sendable {
     self.transport = transport
     self.executor = executor
     self.memory = memory
-    self.wallClock = wallClock
+    self.clockGuard = clockGuard
     self.clock = clock
     self.alertThresholds = alertThresholds
     self.limits = limits
@@ -129,6 +130,8 @@ public actor WorkerEngine {
   /// Since when, in uptime, the coordinator has held no valid prekey of this node; nil while it holds one.
   var unpublishedSince: Int64? = 0
   var unpublishedRaised = false
+  /// What the clock events written so far have logged and raised.
+  private var clockReport: ClockReport
 
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
@@ -142,12 +145,12 @@ public actor WorkerEngine {
     self.environment = environment
     metrics = environment.metrics
     requestSigner = RequestSigner(
-      identity: environment.identity, fleetID: environment.trust.fleetID, clock: environment.wallClock)
+      identity: environment.identity, fleetID: environment.trust.fleetID, signingBy: environment.clockGuard)
+    let guarded = environment.clockGuard.clock
     roster = WorkerRoster(
-      store: RosterStore(
-        database: environment.database, trust: environment.trust, clock: environment.wallClock),
+      store: RosterStore(database: environment.database, trust: environment.trust, clock: guarded),
       identity: environment.identity, replayStore: SQLiteReplayStore(database: environment.database),
-      clock: environment.wallClock, alerts: environment.alerts, logger: environment.logger)
+      clock: guarded, alerts: environment.alerts, logger: environment.logger)
     uptime = Uptime(environment.clock)
     do {
       prekeys = Dictionary(
@@ -162,6 +165,14 @@ public actor WorkerEngine {
     } catch {
       throw .rosterLoad(error)
     }
+    // The start's clock event and a mark with the boot clock beside it are written at once.
+    var report = ClockReport(settings: environment.clockGuard.settings)
+    do {
+      Self.record(try environment.clockGuard.checkpoint(), in: &report, environment)
+    } catch {
+      environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
+    }
+    clockReport = report
     gaugeCapacity()
   }
 
@@ -255,26 +266,25 @@ public actor WorkerEngine {
   ) throws -> @Sendable () async throws -> Void {
     let application = try ScrapeListener.makeApplication(
       configuration: configuration, metrics: metrics,
-      snapshot: { [self] in labeledSnapshot(collectedAt: $0) }, clock: environment.wallClock,
+      snapshot: { [self] in labeledSnapshot(collectedAt: $0) }, clock: environment.clockGuard.rawClock,
       uptime: environment.clock, logger: environment.logger, onServerRunning: onListening)
     return { try await application.run() }
   }
 
-  /// Warns of each limit, alert threshold and scrape setting not at its default, so a change to one is seen in the
-  /// log.
+  /// Warns of each limit, alert threshold, clock guard setting and scrape setting not at its default, so a change to
+  /// one is seen in the log.
   private func warnOfChangedSettings(scrape: ScrapeSettings?) {
     let settings = environment.alertThresholds.settings + environment.limits.settings
     let defaults = WorkerAlertThresholds.standard.settings + WorkerLimits.standard.settings
-    var changed = zip(settings, defaults).filter { $0.value != $1.value }.map {
-      ($0.name, $0.value, $1.value)
-    }
-    for setting in scrape?.values ?? [] where setting.value != setting.standard {
-      changed.append((setting.name, setting.value, setting.standard))
-    }
-    for (name, value, standard) in changed {
+    var changed = zip(settings, defaults).map { (name: $0.name, value: $0.value, standard: $1.value) }
+    changed.append(contentsOf: environment.clockGuard.settings.values)
+    changed.append(contentsOf: scrape?.values ?? [])
+    for setting in changed where setting.value != setting.standard {
       environment.logger.warning(
         "worker_setting_changed",
-        metadata: ["setting": "\(name)", "value": "\(value)", "default": "\(standard)"])
+        metadata: [
+          "setting": "\(setting.name)", "value": "\(setting.value)", "default": "\(setting.standard)",
+        ])
     }
   }
 
@@ -303,11 +313,47 @@ public actor WorkerEngine {
     (error as? SQLiteError)?.kind == .busy
   }
 
-  /// Stops the runs in this process unrecorded, as a crash would: they are recovered at the next start.
+  /// Stops the runs in this process unrecorded, as a crash would: they are recovered at the next start. The clock
+  /// mark is written whatever its interval.
   func shutdown() {
     for execution in executions.values { execution.cancel() }
     deliveryTask?.cancel()
     publicationTask?.cancel()
+    writeClockMark { try environment.clockGuard.flush() }
+  }
+
+  /// Writes the clock mark and its pending events: when due at a watch, every heartbeat interval, and whatever the
+  /// interval at shutdown. A write that fails is logged and tried again at the next watch: the events wait, and
+  /// the mark only lags.
+  private func writeClockMark(_ write: () throws -> [ClockEvent]) {
+    do {
+      Self.record(try write(), in: &clockReport, environment)
+    } catch {
+      environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
+    }
+  }
+
+  /// Logs the clock events just written, oldest first, and raises their alerts.
+  private static func record(
+    _ events: [ClockEvent], in report: inout ClockReport, _ environment: WorkerEnvironment
+  ) {
+    let (lines, alerts) = report.report(events)
+    for line in lines {
+      let metadata = line.metadata.mapValues { Logger.MetadataValue.string($0) }
+      if line.isWarning {
+        environment.logger.warning("\(line.token)", metadata: metadata)
+      } else {
+        environment.logger.info("\(line.token)", metadata: metadata)
+      }
+    }
+    for alert in alerts {
+      switch alert {
+      case .clockBehind(let behindSeconds, let highWater):
+        environment.alerts(.clockBehind(behindSeconds: behindSeconds, highWater: highWater))
+      case .clockSteppedForward(let stepSeconds, let settleSeconds):
+        environment.alerts(.clockSteppedForward(stepSeconds: stepSeconds, settleSeconds: settleSeconds))
+      }
+    }
   }
 
   /// Settles what the worker's last process left: an attempt never asked to start is dropped, and one asked to start
@@ -440,6 +486,7 @@ public actor WorkerEngine {
   /// prunes results answered long enough ago, and raises an outage once no heartbeat has been accepted for longer
   /// than the configured threshold.
   func watch() {
+    writeClockMark { try environment.clockGuard.checkpoint() }
     roster.raiseStaleness(at: now)
     // Entries expire while the coordinator is out of reach too.
     do {
@@ -648,7 +695,9 @@ public actor WorkerEngine {
   /// Sends one claim, if the worker may claim, and returns its answer. The same bytes are sent again after a
   /// failure while they are valid, so a lost answer gets the same offer again.
   func claim() async throws -> ClaimOutcome {
-    guard maximumClaimWait != nil, standingRefusal == nil, roster.permitsClaims(at: now), try hasRoom() else {
+    guard maximumClaimWait != nil, standingRefusal == nil, clockRefusal == nil, roster.permitsClaims(at: now),
+      try hasRoom()
+    else {
       return .notClaiming
     }
     let wait = claimWait
@@ -672,6 +721,8 @@ public actor WorkerEngine {
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }
+      // The clock may have come to refuse new work during the back-off.
+      guard clockRefusal == nil else { return .notClaiming }
       if request.expiresAt <= now {
         request = try requestSigner.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
       }
@@ -703,7 +754,11 @@ public actor WorkerEngine {
 
   func isActive(_ id: String, at time: Int64) -> Bool { roster.isActive(id, at: time) }
 
-  private var now: Int64 { wholeSeconds(environment.wallClock.now()) }
+  private var now: Int64 { wholeSeconds(environment.clockGuard.clock.now()) }
+
+  /// Why the clock's state refuses new work now, nil while it takes work (docs/spec/time.md, "States"): the worker
+  /// then claims nothing, refuses offers and starts for the clock, and makes no prekey, and goes on with the rest.
+  var clockRefusal: String? { environment.clockGuard.status.state.refusalReason }
 
   /// The `Retry-After` a refusal gives, held to the configured ceiling: a coordinator cannot park the worker.
   func honoredRetryAfter(_ problem: CoordinatorProblem) -> Int64? {
@@ -746,6 +801,7 @@ enum ClaimOutcome: Equatable, Sendable {
   case offer(Offer)
   case noOffer
   case refused(String)
-  /// No claim was sent: no heartbeat answered yet, the roster does not let the node claim, or it has no room.
+  /// No claim was sent: no heartbeat answered yet, the roster does not let the node claim, its clock refuses new
+  /// work, or it has no room.
   case notClaiming
 }

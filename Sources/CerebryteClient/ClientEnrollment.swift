@@ -14,14 +14,16 @@ public struct ClientEnrollment {
   private var enrollment: DeviceEnrollment
 
   public init(
-    stateDirectory: String, database: Database, transport: any EnrollmentTransport, wallClock: any WallClock,
+    stateDirectory: String, database: Database, transport: any EnrollmentTransport,
+    wallClock: any VerifyingClock & SigningClock,
     logger: Logger
   ) {
     enrollment = DeviceEnrollment(
       stateDirectory: stateDirectory, kind: .operatorDevice,
       pin: ClientPin(
         stateDirectory: stateDirectory, database: database, wallClock: wallClock, logger: logger),
-      transport: transport, wallClock: wallClock,
+      // A client has no clock guard: it judges and signs by the one clock.
+      transport: transport, wallClock: wallClock, signingClock: wallClock,
       alertResponseRefused: { requestID, reason in
         logger.warning(
           "enrollment_response_refused",
@@ -55,7 +57,7 @@ public struct ClientEnrollment {
 private struct ClientPin: EnrollmentPin {
   let stateDirectory: String
   let database: Database
-  let wallClock: any WallClock
+  let wallClock: any VerifyingClock
   let logger: Logger
 
   func isPinned() async throws(DeviceEnrollmentError) -> Bool {

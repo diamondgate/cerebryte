@@ -21,7 +21,8 @@ private final class NotingService: Service {
   let coordinator = try Coordinator()
   let noting = NotingService()
   let application = try CoordinatorServer.makeApplication(
-    queue: coordinator.queue, alerts: alertSink(Logger(label: "test"), metrics: coordinator.queue.metrics),
+    queue: coordinator.queue, clockGuard: coordinator.clockGuard,
+    alerts: alertSink(Logger(label: "test"), metrics: coordinator.queue.metrics),
     configuration: .init(port: 0), services: [noting])
   try await application.test(.live) { client in
     #expect(try await client.execute(uri: "/health", method: .get).status == .ok)

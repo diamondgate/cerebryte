@@ -27,12 +27,15 @@ public actor JobQueue {
   var checkpoint: VerifiedCheckpoint?
   /// The staleness bounds the roster is past, each raised once when crossed.
   private var staleBoundsRaised: Set<Int64> = []
-  private let clock: any WallClock
+  private let clock: any VerifyingClock
   private let sleeper: any Clock<Duration>
   let alerts: @Sendable (QueueAlert) -> Void
   let notices: @Sendable (QueueNotice) -> Void
   /// How long an alive node that may run jobs goes without a valid prekey before `node_without_prekey` is raised.
   public nonisolated let nodeWithoutPrekeyAfter: Int64
+  /// How many of a job's offers a node may refuse because its clock refuses new work before it is excluded from the
+  /// job.
+  public nonisolated let clockRefusalsExclusionThreshold: Int64
   /// Alive nodes that may run jobs and hold no valid prekey: since when, for `node_without_prekey`.
   var prekeyMissing: [String: PrekeyAbsence] = [:]
   /// Queued jobs none of whose recipients could be offered them, as of the last check: `queue_jobs_without_recipient`.
@@ -62,6 +65,13 @@ public actor JobQueue {
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
   /// lost at restart.
   private let startedAt: Int64
+  /// How long the coordinator's clock has refused new work (docs/spec/time.md, "In the coordinator and the worker").
+  private let clockRefusals: @Sendable () -> ClockRefusals
+  /// Time on the monotonic clock since the queue's clock guard was made, which measures how long ago the reports
+  /// held were taken.
+  private nonisolated let elapsed: @Sendable () -> Duration
+  /// The refused seconds every live attempt's deadlines have been pushed out by.
+  private var refusedSecondsMadeUp: Int64 = 0
   private var waiters: [UUID: Waiter] = [:]
   private var arrivals: UInt64 = 0
 
@@ -85,16 +95,26 @@ public actor JobQueue {
   ///     `enrollment_request_refused` lines for one reason; what falls between is counted.
   ///   - nodeWithoutPrekeyAfter: seconds an alive node that may run jobs goes without a valid prekey before
   ///     `node_without_prekey` is raised.
+  ///   - clockRefusals: how long the clock guard behind `clock` has refused new work. The sweep changes nothing
+  ///     while it refuses, and once it takes work again node silence is measured from then and every live
+  ///     attempt's deadlines are pushed out by the time refused.
+  ///   - clockRefusalsExclusionThreshold: offers of one job a node may refuse with `clock_refused` before it is
+  ///     excluded from the job and `clock_refusals_repeated` is raised.
   ///   - nodeMetricsStaleAfter: seconds after the coordinator took a node's metrics report that it is stale.
   ///   - exportsNodeReports: whether the text output carries the series of the nodes' reports.
+  ///   - elapsed: time on the monotonic clock of the guard behind `clock`, which measures how long ago a report was
+  ///     taken; with none, `clock` measures it, for a queue whose clock is not guarded.
   public init(
-    database: Database, roster: RosterHolder, clock: any WallClock, sleeper: any Clock<Duration>,
+    database: Database, roster: RosterHolder, clock: any VerifyingClock, sleeper: any Clock<Duration>,
     metrics: MetricRegistry, policy: QueuePolicy = QueuePolicy(),
     alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
     notices: @escaping @Sendable (QueueNotice) -> Void = { _ in },
     enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
     nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter,
-    nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true
+    clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused },
+    clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold,
+    nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true,
+    elapsed: (@Sendable () -> Duration)? = nil
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -111,12 +131,21 @@ public actor JobQueue {
     self.nodeMetricsStaleAfter = nodeMetricsStaleAfter
     self.exportsNodeReports = exportsNodeReports
     self.startedAt = wholeSeconds(clock.now())
+    self.clockRefusals = clockRefusals
+    self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
+    self.elapsed = elapsed ?? { .seconds(clock.now().timeIntervalSince1970) }
   }
+
+  /// An honest worker refuses an offer of one job for its clock at most once each time its clock refuses work, so
+  /// it reaches the default only across three separate refusals of its clock, which rarely happens. Lapsed offers
+  /// are counted apart.
+  public static let defaultClockRefusalsExclusionThreshold: Int64 = 3
+  public static let clockRefusalsExclusionThresholdRange: ClosedRange<Int64> = 2...10
 
   var now: Int64 { wholeSeconds(clock.now()) }
 
-  /// ``now``, read outside the actor.
-  nonisolated var wallSeconds: Int64 { wholeSeconds(clock.now()) }
+  /// Whole seconds of ``elapsed``.
+  nonisolated var elapsedSeconds: Int64 { elapsed().components.seconds }
 
   // MARK: Submit
 
@@ -220,6 +249,7 @@ public actor JobQueue {
   func cancel(_ request: CheckedRequest<CancelBody>) throws(QueueRejection) -> JobRecord {
     try requireCheckedUnderCurrentRoster(request)
     try refreshPolicy()
+    try makeUpForRefusals()
     let job = try ownJob(request.body.jobID, submitter: request.signer.id)
     try authorize(
       .jobsCancel, request, attributes: RequestAttributes(jobClass: job.schedule.jobClass, own: true))
@@ -294,6 +324,7 @@ public actor JobQueue {
     try requireCheckedUnderCurrentRoster(request)
     // Against the limit in force under the roster now, which a tuning or a new roster may just have lowered.
     try refreshPolicy()
+    try makeUpForRefusals()
     guard (0...policy.maximumClaimWait).contains(request.body.waitSeconds) else {
       throw .invalidBody("wait_seconds must be 0 to \(policy.maximumClaimWait)")
     }
@@ -381,7 +412,8 @@ public actor JobQueue {
           cpuMillis: capacity.cpuMillis - inUse.cpuMillis,
           gpus: capacity.gpus - inUse.gpus, macosVMSlots: capacity.macosVMSlots - inUse.macosVMSlots),
         excluded: try connection.jobsExcluded(
-          for: node, abandonedThreshold: policy.abandonedOffersBeforeExclusion),
+          for: node, abandonedThreshold: policy.abandonedOffersBeforeExclusion,
+          clockRefusedThreshold: clockRefusalsExclusionThreshold),
         sealedTo: try connection.jobsSealed(to: node))
       let identities = Dictionary(
         roster.document.identities.map { ($0.id, $0.kind) }, uniquingKeysWith: { first, _ in first })
@@ -470,6 +502,7 @@ public actor JobQueue {
   func start(_ request: CheckedRequest<AttemptReference>) throws(QueueRejection) -> JobRecord {
     try requireCheckedUnderCurrentRoster(request)
     try refreshPolicy()
+    try makeUpForRefusals()
     // Before the attempt is looked up, so a node that may run nothing learns nothing about attempts.
     try authorize(.nodeJobsRun, request, attributes: nil)
     let (job, attempt) = try nodeAttempt(request.body, node: request.signer.id)
@@ -586,6 +619,7 @@ public actor JobQueue {
     let toldStarted = try read { try $0.wasToldStarted(job: job.id, attempt: attempt.number) }
     let unacknowledged = !toldStarted && outcome != .refused
     let late = attempt.state == .lost
+    let refusedForTheClock = outcome == .refused && request.body.reason == ResultBody.clockRefusedReason
     if let rejection = Self.rejection(of: outcome, for: attempt, of: job, toldStarted: toldStarted) {
       if unacknowledged,
         let alert = try write({ try violation(by: attempt.nodeID, of: attempt, at: now, in: $0) })
@@ -604,8 +638,9 @@ public actor JobQueue {
       if late {
         let event: QueueEvent
         if outcome == .refused {
-          // It never ran, on its node's signed word: the job goes where it was headed, and never to that node.
-          try refuse(job.id, by: attempt.nodeID, at: now, in: connection)
+          // It never ran, on its node's signed word: the job goes where it was headed, and never to that node,
+          // unless the node refused it only for its clock.
+          if !refusedForTheClock { try refuse(job.id, by: attempt.nodeID, at: now, in: connection) }
           event =
             job.cancelObject != nil
             ? .lateRefusalCancelled : now > job.expiresAt ? .lateRefusalExpired : .lateRefusal
@@ -623,6 +658,14 @@ public actor JobQueue {
         try applyExpected(
           job.cancelObject == nil ? .neverRanExpired : .neverRanCancelled, to: &job, attempt: attempt.number,
           node: attempt.nodeID, at: now, in: connection)
+      } else if refusedForTheClock {
+        // Not taken while the node's clock refuses new work: offered again at once and, like a start not
+        // permitted, never counted toward excluding the node.
+        try end(
+          &attempt, as: .abandoned, reason: .clockRefused, at: now, result: request.encoded, in: connection)
+        try applyExpected(
+          .offerAbandoned(.clockRefused), to: &job, attempt: attempt.number, node: attempt.nodeID, at: now,
+          in: connection)
       } else if outcome == .refused {
         try refuse(job.id, by: attempt.nodeID, at: now, in: connection)
         try end(
@@ -715,6 +758,7 @@ public actor JobQueue {
     try requireCheckedUnderCurrentRoster(request)
     guard !request.isRepeat else { throw .object(.replayed) }
     try refreshPolicy()
+    try makeUpForRefusals()
     try authorize(.nodeHeartbeat, request, attributes: RequestAttributes())
     let node = request.signer.id
     let labels = Set(request.signer.labels)
@@ -1194,17 +1238,28 @@ public actor JobQueue {
 
   /// Applies what time alone decides: node liveness, spec expiry, offer timeouts, runtime deadlines, prekeys
   /// that expired or whose node did, and the retention of development-key acceptances, each by the policy in force
-  /// now. Run every ``QueuePolicy/Tuning/sweepInterval`` seconds.
+  /// now. Run every ``QueuePolicy/Tuning/sweepInterval`` seconds. Changes nothing while the clock refuses new work,
+  /// and runs no sealing check: it would judge a clock the guard does not trust, and take the nodes whose
+  /// heartbeats are refused for lost. It still raises a stale roster and reads the gauges, so what the coordinator
+  /// reports stays current.
   public func sweep() throws(QueueRejection) {
+    guard let takingWorkSince = clockRefusals().takingWorkSince else {
+      raiseStaleness(at: now)
+      refreshMetrics(at: now)
+      return
+    }
     try refreshPolicy()
+    try makeUpForRefusals()
     let now = self.now
+    // Heartbeats were refused while the clock refused work, so silence counts from when it took work again.
+    let silentSince = max(startedAt, takingWorkSince)
     raiseStaleness(at: now)
     let requeued = try write { connection in
       try connection.pruneDevelopmentKeyAcceptances()
       try connection.sweepEnrollment(at: now)
       var requeued = false
       for var node in try connection.nodes() {
-        let silence = now - max(node.lastHeartbeatReceivedAt, startedAt)
+        let silence = now - max(node.lastHeartbeatReceivedAt, silentSince)
         let liveness: Liveness =
           silence > policy.nodeLostAfter ? .lost : silence > policy.nodeSuspectAfter ? .suspect : .alive
         guard liveness > node.liveness else { continue }
@@ -1269,6 +1324,21 @@ public actor JobQueue {
     refreshMetrics(at: now)
   }
 
+  /// Pushes out every live attempt's offer timeout and runtime deadline by the guarded time the clock has refused
+  /// new work since this was last done: no node could start, heartbeat or report meanwhile, so none is held to
+  /// that time. Done before anything judges those deadlines or places an offer. Only an attempt offered, or
+  /// started, before the clock last took work again lived through the refusal; one placed since, by a claim that
+  /// waited through it, did not.
+  private func makeUpForRefusals() throws(QueueRejection) {
+    let refusals = clockRefusals()
+    guard let resumed = refusals.takingWorkSince, refusals.refusedSeconds > refusedSecondsMadeUp else {
+      return
+    }
+    let owed = refusals.refusedSeconds - refusedSecondsMadeUp
+    try write { try $0.extendLiveAttempts(by: owed, before: resumed) }
+    refusedSecondsMadeUp = refusals.refusedSeconds
+  }
+
   // MARK: Scheduling policy
 
   /// Applies a signed `scheduling-tuning` (docs/spec/job-queue.md, "Tunable values"), or answers an identical
@@ -1329,11 +1399,14 @@ public actor JobQueue {
     return try schedulingState(for: principal, under: roster)
   }
 
-  /// The process's metrics as they are now, with the nodes' reports held, if `principal`'s grants let it read them.
-  /// Read from memory only, with the grant decided against the roster held: it runs no query.
-  public func metricsSnapshot(for principal: String) throws(QueueRejection) -> MetricsSnapshot {
+  /// The process's metrics as of `collectedAt`, a Unix time the caller reads at raw time, as a scrape's is, with the
+  /// nodes' reports held, if `principal`'s grants let it read them. Read from memory only, with the grant decided
+  /// against the roster held: it runs no query.
+  public func metricsSnapshot(for principal: String, collectedAt: Double) throws(QueueRejection)
+    -> MetricsSnapshot
+  {
     try requireMetricsRead(by: principal)
-    var snapshot = metrics.snapshot(collectedAt: clock.now().timeIntervalSince1970)
+    var snapshot = metrics.snapshot(collectedAt: collectedAt)
     snapshot.nodes = nodeReports()
     return snapshot
   }

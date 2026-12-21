@@ -33,11 +33,11 @@ final class ResponderIdentity: Sendable {
 
   private let queue: JobQueue
   private let loadKey: KeyLoader?
-  private let clock: any WallClock
+  private let clock: any VerifyingClock
   private let held = Mutex(Held.unread)
 
   /// - Parameter loadKey: loads the key in the coordinator's state directory; nil for a coordinator that has none.
-  init(queue: JobQueue, loadKey: KeyLoader?, clock: any WallClock) {
+  init(queue: JobQueue, loadKey: KeyLoader?, clock: any VerifyingClock) {
     self.queue = queue
     self.loadKey = loadKey
     self.clock = clock

@@ -78,6 +78,11 @@ extension WorkerEngine {
   /// Whether a relayed cancel is obeyed: verified against the roster held, then recorded against replay with its
   /// content hash on this attempt alone, in one transaction. One that fails is not obeyed and the run goes on.
   ///
+  /// Checked and spent at guarded time whatever the clock's state, which is safe against replay since guarded time
+  /// never goes back (docs/spec/time.md, "In the coordinator and the worker"). While a forward step settles, a cancel
+  /// issued on the new time is not yet valid by the old timeline: it is held, neither spent nor refused, and checked
+  /// again when the coordinator relays it with a later reply.
+  ///
   /// Two exchanges may check the same cancel at once; the one that finds it already kept for this attempt takes it
   /// as obeyed rather than raising it as a replay.
   func obey(_ cancel: Data, for attempt: WorkerAttempt) async throws -> Bool {
@@ -89,6 +94,14 @@ extension WorkerEngine {
     switch await Self.check(cancel, for: target, with: verifier) {
     case .success(let checked):
       accepted = checked
+    case .failure(.object(.notYetValid)) where environment.clockGuard.status.state == .unconfirmed:
+      environment.logger.info(
+        "stop_not_obeyed",
+        metadata: [
+          "job_id": "\(attempt.reference.jobID)", "attempt": "\(attempt.reference.attempt)",
+          "reason": "\(ClockState.unconfirmed.refusalReason ?? "")",
+        ])
+      return false
     case .failure(let refusal):
       return try notObeyed(cancel, for: attempt.reference, refusal)
     }
@@ -222,19 +235,22 @@ extension WorkerEngine {
     environment.alerts(.attemptsFencedRepeatedly(count: Int(fenced), windowSeconds: window))
   }
 
-  /// Answers `refused` for an attempt asked to start and never told started.
-  func refuseUnstarted(_ reference: AttemptReference, reason: String) throws {
+  /// Answers `refused` for an attempt never told started: asked to start, or, while the clock refuses new work,
+  /// admitted. False when it was no longer in `phase`.
+  @discardableResult
+  func refuseUnstarted(
+    _ reference: AttemptReference, from phase: AttemptPhase = .startRequested, reason: String
+  ) throws -> Bool {
     let now = currentTime
     let refused = try environment.database.withConnection { connection in
       try connection.transaction { () throws -> Bool in
-        guard try connection.move(reference, from: .startRequested, to: .refusing, at: now) else {
-          return false
-        }
+        guard try connection.move(reference, from: phase, to: .refusing, at: now) else { return false }
         try queueRefusal(of: reference, reason: reason, in: connection, at: now)
         return true
       }
     }
     if refused { scheduleDelivery() }
+    return refused
   }
 
   /// Applies the roster held to the attempts not yet ended: a node out of service stops all its work, and a

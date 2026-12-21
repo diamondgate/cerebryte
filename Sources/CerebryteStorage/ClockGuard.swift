@@ -24,6 +24,11 @@ public struct ClockGuardSettings: Equatable, Sendable {
 
   public static let defaults = ClockGuardSettings()
 
+  /// Each setting's name, its value here and its default, in the order of ``settings``.
+  public var values: [(name: String, value: Int64, standard: Int64)] {
+    Self.settings.map { ($0.name, self[keyPath: $0.keyPath], Self.defaults[keyPath: $0.keyPath]) }
+  }
+
   public static let settings: [Setting] = [
     Setting(name: "clock_backwards_limit_seconds", range: 1...60, keyPath: \.backwardsLimitSeconds),
     Setting(name: "clock_step_settle_seconds", range: 30...3_600, keyPath: \.stepSettleSeconds),
@@ -85,13 +90,23 @@ public enum ClockResetRefusal: String, Error, Equatable, Sendable, CaseIterable 
 }
 
 /// The clock every verifier, the replay store and all time-driven work judge time by: the system clock, never
-/// earlier than this node's mark. Signing and measuring use the system clock itself.
-public struct GuardedClock: WallClock {
+/// earlier than this node's mark. Signing and measuring use ``RawClock``. It is no ``SigningClock``.
+public struct GuardedClock: VerifyingClock {
   private let clockGuard: ClockGuard
 
   init(_ clockGuard: ClockGuard) { self.clockGuard = clockGuard }
 
   public func now() -> Date { clockGuard.now() }
+}
+
+/// The system clock the guard reads, for what the node signs and measures: an object says what the signer's clock
+/// reads. It is no ``VerifyingClock``.
+public struct RawClock: SigningClock {
+  private let system: any WallClock
+
+  init(_ system: any WallClock) { self.system = system }
+
+  public func now() -> Date { system.now() }
 }
 
 /// Keeps a node's time from running backwards (docs/spec/time.md): guarded time is `max(system clock, mark)`, the
@@ -121,6 +136,8 @@ public final class ClockGuard: Sendable {
     let monotonic: Duration
   }
 
+  /// The settings it was made with, validated.
+  public let settings: ClockGuardSettings
   private let store: ClockMarkStore
   private let system: any WallClock
   private let boot: any BootClock
@@ -147,14 +164,46 @@ public final class ClockGuard: Sendable {
   }
 
   /// Any monotonic and boot clock, for tests that move them by hand.
-  init<Monotonic: Clock<Duration>>(
+  convenience init<Monotonic: Clock<Duration>>(
     store: ClockMarkStore, system: any WallClock, monotonic: Monotonic, boot: any BootClock,
     settings: ClockGuardSettings = .defaults, markWriteInterval: Duration
   ) throws {
-    try settings.validate()
     let start = monotonic.now
-    let elapsed: @Sendable () -> Duration = { start.duration(to: monotonic.now) }
+    try self.init(
+      store: store, system: system, elapsed: { start.duration(to: monotonic.now) }, boot: boot,
+      settings: settings, markWriteInterval: markWriteInterval)
+  }
+
+  /// A guard whose monotonic and boot clocks follow the system clock forward and stand still while it is behind
+  /// the furthest it has read, for tests that move one wall clock by hand and mean each move forward as time
+  /// passing: no move forward is a step, a restart is within one boot, and a move back is guarded as any is.
+  @_spi(Testing) public convenience init(
+    store: ClockMarkStore, followingSystem system: any WallClock, settings: ClockGuardSettings = .defaults,
+    markWriteInterval: Duration
+  ) throws {
+    let furthest = Mutex(system.now().timeIntervalSince1970)
+    let start = furthest.withLock { $0 }
+    let elapsed: @Sendable () -> Duration = {
+      let now = system.now().timeIntervalSince1970
+      let reached = furthest.withLock { furthest in
+        furthest = max(furthest, now)
+        return furthest
+      }
+      return .seconds(reached - start)
+    }
+    try self.init(
+      store: store, system: system, elapsed: elapsed,
+      boot: FollowingBootClock(elapsed: { .seconds(start) + elapsed() }), settings: settings,
+      markWriteInterval: markWriteInterval)
+  }
+
+  private init(
+    store: ClockMarkStore, system: any WallClock, elapsed: @escaping @Sendable () -> Duration,
+    boot: any BootClock, settings: ClockGuardSettings, markWriteInterval: Duration
+  ) throws {
+    try settings.validate()
     let stored = try store.load()
+    self.settings = settings
     self.store = store
     self.system = system
     self.boot = boot
@@ -171,10 +220,27 @@ public final class ClockGuard: Sendable {
   /// Guarded time, for every verifier and all time-driven work.
   public var clock: GuardedClock { GuardedClock(self) }
 
+  /// Raw time, the system clock the guard reads, for what the node signs and measures: an object says what the
+  /// signer's clock reads.
+  public var rawClock: RawClock { RawClock(system) }
+
+  /// Time on the monotonic clock since the guard was made, for how long ago something in this process happened:
+  /// neither guarded time, which stands at the mark while the system clock is behind it, nor raw time, which can go
+  /// back, measures that.
+  public var elapsed: Duration { monotonic() }
+
   public var status: ClockStatus {
     held.withLock { held in
       _ = observe(&held)
       return held.reckoning.status
+    }
+  }
+
+  /// How long the state has refused new work, as of a reading now.
+  public var refusals: ClockRefusals {
+    held.withLock { held in
+      _ = observe(&held)
+      return held.reckoning.refusals
     }
   }
 

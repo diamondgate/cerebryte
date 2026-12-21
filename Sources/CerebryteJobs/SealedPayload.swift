@@ -89,8 +89,9 @@ public struct DirectoryPrekeys: Sendable {
   public let prekeys: [VerifiedPrekey]
   public let refused: [Refused]
 
-  public init(_ encoded: [Data], under roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any WallClock)
-  {
+  public init(
+    _ encoded: [Data], under roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any VerifyingClock
+  ) {
     let verifier = PrekeyVerifier(roster: roster, highestEpochSeen: highestEpochSeen, clock: clock)
     let nodes = Set(roster.document.identities.filter { $0.kind == .node }.map(\.id))
     var seenContent: Set<Data> = []

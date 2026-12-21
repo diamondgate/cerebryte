@@ -11,18 +11,20 @@ import ServiceLifecycle
 /// a bundle `cerebryte-coordinator enroll` hands over, each call answered by this coordinator's own handlers in
 /// process, and the id pinned in its queue database.
 enum CoordinatorEnrollment {
-  /// Enrolls into `trust`, the trust `queue` loaded unless told otherwise.
+  /// Enrolls into `trust`, the trust `queue` loaded unless told otherwise, judging by the guarded time of
+  /// `clockGuard`, the guard the queue judges by, and signing at its raw time.
   static func make(
-    stateDirectory: String, queue: JobQueue, trust: FleetTrust? = nil, wallClock: any WallClock,
+    stateDirectory: String, queue: JobQueue, trust: FleetTrust? = nil, clockGuard: ClockGuard,
     alerts: AlertSink, logger: Logger
   ) -> DeviceEnrollment {
-    DeviceEnrollment(
+    let wallClock = clockGuard.clock
+    return DeviceEnrollment(
       stateDirectory: stateDirectory,
       pin: CoordinatorPin(
         queue: queue, trust: trust ?? queue.fleetTrust, wallClock: wallClock, logger: logger),
       transport: InProcessEnrollmentTransport(
-        api: CoordinatorAPI(queue: queue, logger: logger), logger: logger),
-      wallClock: wallClock,
+        api: CoordinatorAPI(queue: queue, clockGuard: clockGuard, logger: logger), logger: logger),
+      wallClock: wallClock, signingClock: clockGuard.rawClock,
       alertResponseRefused: { requestID, reason in
         alerts.raise(
           .enrollmentResponseRefused,
@@ -56,7 +58,7 @@ struct CoordinatorPin: EnrollmentPin {
   /// The trust the queue loaded at start, which every roster it serves verifies from: the only trust the coordinator
   /// enrolls into. The trust file on disk is never consulted again, nor written.
   let trust: FleetTrust
-  let wallClock: any WallClock
+  let wallClock: any VerifyingClock
   let logger: Logger
 
   func isPinned() async throws(DeviceEnrollmentError) -> Bool {

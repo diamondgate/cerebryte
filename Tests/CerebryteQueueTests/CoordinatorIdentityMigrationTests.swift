@@ -65,7 +65,11 @@ private let requestID = UUID(
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
     #expect(
-      after.filter { !before.contains($0) && !addedByReplaceRefusal.contains($0) }
+      after.filter {
+        !before.contains($0)
+          && ![addedByReplaceRefusal, addedByRefusedSeconds, addedByClockMigration]
+            .joined().contains($0)
+      }
         == addedByCoordinatorIdentity)
 
     let queue = JobQueue(
@@ -86,7 +90,8 @@ private let requestID = UUID(
   #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
 }
 
-/// A migration that fails part way leaves no table and no ledger entry, and applies in full when retried.
+/// A migration that fails part way leaves no table and no ledger entry, and applies in full when retried. The clock's
+/// migration, which applies first, stays applied.
 @Test(.timeLimit(.minutes(1))) func anInterruptedIdentityMigrationLeavesNoTraceAndAppliesWhenRetried()
   async throws
 {
@@ -104,13 +109,15 @@ private let requestID = UUID(
     try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
   }
   let interrupted = try objects(
-    of: StateDatabase.open(sixthRelease, in: directory.path, at: Fleet.start + 20))
+    of: StateDatabase.open(withClockMigration(sixthRelease), in: directory.path, at: Fleet.start + 20))
+  #expect(interrupted.contains("clock 1"))
   #expect(!interrupted.contains("table coordinator_identity"))
   #expect(!interrupted.contains("trigger coordinator_identity_no_update"))
   #expect(!interrupted.contains("trigger coordinator_identity_no_replace"))
   #expect(!interrupted.contains("queue 6"))
   do {
-    let database = try StateDatabase.open(sixthRelease, in: directory.path, at: Fleet.start + 30)
+    let database = try StateDatabase.open(
+      withClockMigration(sixthRelease), in: directory.path, at: Fleet.start + 30)
     try database.withConnection { try $0.execute("DROP TRIGGER coordinator_identity_no_delete") }
   }
   let retried = try objects(
@@ -127,7 +134,9 @@ private let requestID = UUID(
   let queued = try await sixthReleaseDatabase(in: directory.path, fleet: fleet)
   let before = try objects(of: StateDatabase.open(sixthRelease, in: directory.path, at: Fleet.start + 5))
   do {
-    let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
+    // The release that added the migration went back by a restore; the clock migration after it, which a restore
+    // never drops, is left out (ClockMigrationTests).
+    let database = try StateDatabase.open(releaseBeforeClock, in: directory.path, at: Fleet.start + 10)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
       sleeper: ManualSleepClock(), metrics: .forTests())

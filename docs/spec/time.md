@@ -1,13 +1,15 @@
 # Time
 
-Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. Neither the coordinator nor the worker uses it yet, so neither refuses work on its account. Measuring clock offset between nodes, the operating limits, and the signed `clock-reset` object are designed, not implemented, and are not yet specified here.
+Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. Measuring clock offset between nodes, the operating limits, and the signed `clock-reset` object are designed, not implemented, and are not yet specified here; until the reset exists, nothing applies one, so no node is ever `quarantined`.
 
 Every signed object is judged against the verifier's clock, within a 120 s tolerance either way ([signed-object.md](signed-object.md#verification)). A clock turned back far enough would make an expired object fresh again, revive an expired signer or prekey, and, once the object's replay record has been pruned, let the same object be accepted twice. The guard keeps a node's judgment of time from going backwards, whatever its system clock does.
 
 ## Two clocks
 
 - **Guarded time** is the system clock, never earlier than the node's **mark**: the latest second this node's clock has shown. Every verifier, the replay store and all time-driven work (expiries, offer timeouts, liveness, pruning) read guarded time. No expiry, signer expiry, prekey validity, checkpoint age or replay record is judged against a time earlier than one already seen.
-- **Raw time** is the system clock itself. Signing uses it, and so does measuring: an object says what the signer's clock reads.
+- **Raw time** is the system clock itself. Signing uses it, on the coordinator as on a worker (a worker's requests, the coordinator's session accepts, either's directory requests while enrolling), and so does measuring: an object says what the signer's clock reads.
+
+The two are kept apart by type: every verifier takes a `VerifyingClock` and every signer a `SigningClock`. On the coordinator and a worker the only clocks of either kind that read the present are the guard's guarded clock, which is no `SigningClock`, and its raw clock, which is no `VerifyingClock`, so handing a verifier the raw clock, or a signer the guarded one, does not compile. The only other verifying clocks are stopped at one second, for checks that are not about the present: the fixed time a restore re-verifies stored rosters at, with the node stopped, and the time a saved enrollment's authority prekey was issued at, re-read only to check its signature. Tests read every source in the package to hold these lists closed, and the package builds no library another package could link. A process without a guard, such as a client, judges and signs by one clock of both kinds.
 
 Guarded time never decreases, including between concurrent readers. The only way the mark goes down is a [reset](#reset).
 
@@ -59,17 +61,37 @@ The bucket is stored with the mark. A restart within one boot drains it by the t
 
 A clock that runs ahead more slowly than the drain is never caught: the mark can creep about the drain rate times the time, about 43 s a day at 500 parts per million. For a worker, the planned measurement of its offset against the coordinator bounds that drift, and while the coordinator disputes a worker's clock the worker's guarded time is to advance only at its monotonic clock's pace. The coordinator has no clock to compare with, so for it this drift remains.
 
+## In the coordinator and the worker
+
+Each process builds its guard on its own state database as it starts, before it loads its roster chain, and hands its guarded time to everything that judges time. A guard that cannot be built, because its tables cannot be read or a setting is out of range, stops the start; a clock behind the mark never does. While the state refuses new work, each process gives the state as its reason: `clock_behind`, `clock_unconfirmed` or `clock_quarantined`.
+
+The coordinator:
+
+- answers every operation of the control API except `getHealth` with 503, the reason and `Retry-After`, before anything about the request is checked or recorded. A client, or a worker, waits and sends again, as for an unavailable store; its own enrollment, which goes through the same API, waits too. The scrape listener, a listener of its own, still serves the metrics, so the clock's state can be read meanwhile;
+- changes nothing in the queue at its sweep, and runs no sealing check, so no offer lapses, no expired job is ended and no node is taken for lost on a clock it does not trust, least of all nodes whose heartbeats it is refusing. The sweep still raises a stale roster and reads the gauges, sessions are still swept, and the mark still written;
+- once it takes work again, makes up for the refusal before anything judges a deadline or places an offer. Node silence is measured from then, so every node has its full suspect and lost windows to heartbeat again. The timeout of every offer standing since before then, and the runtime deadline of every attempt running since before then, is pushed out by the guarded time the refusal lasted, so nothing lapses or overruns for time in which no node could start, heartbeat or report. An offer placed since, such as for a claim that waited through the refusal, keeps its own timeout. That time includes a forward step the refusal settled, and, after a start that could not tell time that passed from a step, the time the coordinator was stopped. A spec's own expiry is never pushed out: it is the submitter's signed word.
+
+A worker:
+
+- claims nothing, and refuses an offer it is given with the reason `clock_refused`, signed at what its clock reads, without checking it. The coordinator ends the attempt and offers the job again at once, without counting it toward the exclusion lapsed offers cause, so a job only that node can take still runs there once its clock is back. A node that refuses one job for its clock `clock_refusals_exclusion_threshold` times (3 by default) is excluded from it, and `clock_refusals_repeated` is raised ([job-queue.md](job-queue.md#offer-then-start)). An honest worker sends one at most each time its clock refuses work, so it rarely gets there: with the default, only across three separate times its clock refused. Nothing else of the offer is recorded;
+- refuses an attempt it admitted but has not asked to start the same way;
+- makes and rotates no prekey ([worker.md](worker.md#prekeys));
+- still checks a cancel relayed for a running attempt, and obeys and spends it, at guarded time, which never goes back, so no cancel can be obeyed twice. While a forward step settles, a cancel issued on the new time is not yet valid by the old timeline: it is held, neither spent nor refused, logging `stop_not_obeyed` with `clock_unconfirmed`; the same cancel comes with every heartbeat reply and is checked again once the step settles;
+- carries on with everything else: heartbeats, starts already sent, running attempts and their results, and its metrics reports, signed at what its clock reads; a report's `started_at` and `collected_at` are read from that clock too ([metrics.md](metrics.md#worker-reports)).
+
+Both take new work again by themselves once the state allows it, with nothing done by hand.
+
 ## The mark
 
 The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log. Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)). In such a database it seeds the mark from the latest time a migration was applied there, a time the node's clock has shown, so even the first start after the upgrade has a mark: one whose system clock is `clock_backwards_limit_seconds` or more ahead of it starts `unconfirmed` ([At start](#at-start)).
 
 Reading guarded time never touches the database. The mark is written:
 
-- at a checkpoint, which the coordinator makes with each sweep and a worker with each heartbeat, when the mark has advanced and its write interval has passed since the last write: 5 s on the coordinator, 15 s on a worker;
+- at a checkpoint, which the coordinator makes with each sweep and a worker every heartbeat interval, 15 s, when the mark has advanced and its write interval has passed since the last write: 5 s on the coordinator, 15 s on a worker;
 - at every state change, with the change's event;
 - at shutdown.
 
-Writes are therefore never closer together than the write interval, and never further apart than the write interval and one sweep or heartbeat: 35 s on a coordinator at the longest sweep interval, 30 s on a worker. A crash loses at most that much of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory put back from a copy takes its mark back with it; a restore from a snapshot never does ([Operations](../operations.md#snapshots)): it keeps the greater of the two marks, and a pending quarantine of either.
+Writes are therefore never closer together than the write interval, and never further apart than the write interval and one sweep or heartbeat interval: 65 s on a coordinator at the longest sweep interval, 60 s, and 30 s on a worker. A crash loses at most that much of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory put back from a copy takes its mark back with it; a restore from a snapshot never does ([Operations](../operations.md#snapshots)): it keeps the greater of the two marks, and a pending quarantine of either.
 
 The stored mark is never lowered except by a reset recorded in the same transaction, and a quarantine starts only with a reset and ends only with its completion; triggers refuse any other change, and any deletion or replace of a row in either table.
 

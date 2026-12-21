@@ -39,6 +39,43 @@ struct StateDirectoryOption: ParsableArguments {
   }
 }
 
+/// The clock guard's settings (docs/spec/time.md), each refused outside its range.
+struct ClockGuardOptions: ParsableArguments {
+  @Option(
+    help: """
+      Seconds the system clock may be behind the latest time this node has trusted before new work is refused; \
+      a forward step this large or larger waits to settle. From 1 to 60.
+      """)
+  var clockBackwardsLimitSeconds = ClockGuardSettings.defaults.backwardsLimitSeconds
+
+  @Option(help: "Seconds a forward step must hold before its time is adopted. From 30 to 3600.")
+  var clockStepSettleSeconds = ClockGuardSettings.defaults.stepSettleSeconds
+
+  @Option(
+    help: """
+      Parts per million of elapsed time by which the clock may gain without counting toward a step. From 100 \
+      to 1000.
+      """)
+  var clockDriftDrainPpm = ClockGuardSettings.defaults.driftDrainPPM
+
+  /// The settings as given.
+  var settings: ClockGuardSettings {
+    var settings = ClockGuardSettings()
+    settings.backwardsLimitSeconds = clockBackwardsLimitSeconds
+    settings.stepSettleSeconds = clockStepSettleSeconds
+    settings.driftDrainPPM = clockDriftDrainPpm
+    return settings
+  }
+
+  func validate() throws {
+    do {
+      try settings.validate()
+    } catch {
+      throw ValidationError(error.description)
+    }
+  }
+}
+
 struct Serve: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Serve the control API (the default).",
@@ -48,6 +85,8 @@ struct Serve: AsyncParsableCommand {
       """)
 
   @OptionGroup var state: StateDirectoryOption
+
+  @OptionGroup var clockGuard: ClockGuardOptions
 
   @Option(help: "Address to listen on: a loopback address only, in 127.0.0.0/8 or ::1.")
   var host = CoordinatorServer.defaultHost
@@ -67,6 +106,13 @@ struct Serve: AsyncParsableCommand {
       Raise node_without_prekey once an alive node that may run jobs has held no valid prekey for this long.
       """)
   var nodeWithoutPrekeyAfterSeconds = JobQueue.defaultNodeWithoutPrekeyAfter
+
+  @Option(
+    help: """
+      Offers of one job a node may refuse because its clock refuses new work before it is excluded from the job and \
+      clock_refusals_repeated is raised. From 2 to 10.
+      """)
+  var clockRefusalsExclusionThreshold = JobQueue.defaultClockRefusalsExclusionThreshold
 
   @Option(
     help: """
@@ -145,6 +191,11 @@ struct Serve: AsyncParsableCommand {
     return settings
   }
 
+  /// The machine's clocks, the guard on them made with the clock settings as given.
+  var clocks: NodeClocks {
+    .machine(settings: clockGuard.settings, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+  }
+
   /// The session settings as given.
   var sessionSettings: SessionSettings {
     var settings = SessionSettings()
@@ -168,6 +219,9 @@ struct Serve: AsyncParsableCommand {
     try Self.check(
       "node_without_prekey_after_seconds", nodeWithoutPrekeyAfterSeconds, JobQueue.nodeWithoutPrekeyAfterRange
     )
+    try Self.check(
+      "clock_refusals_exclusion_threshold", clockRefusalsExclusionThreshold,
+      JobQueue.clockRefusalsExclusionThresholdRange)
     try Self.check(
       "node_metrics_stale_after_seconds", nodeMetricsStaleAfterSeconds, JobQueue.nodeMetricsStaleAfterRange)
     do {
@@ -204,25 +258,29 @@ struct Serve: AsyncParsableCommand {
         address: address, token: try ScrapeToken.loadOrCreate(inStateDirectory: state.stateDir),
         settings: scrapeSettings)
     }
-    let clock = SystemWallClock()
+    let clocks = clocks
     let metrics = MetricRegistry(
-      role: .coordinator, nodeID: nil, startedAt: clock.now().timeIntervalSince1970)
-    let alerts = AlertSink(metrics: metrics, clock: clock, logger: logger)
-    let queue = try await CoordinatorServer.openQueue(
-      stateDirectory: state.stateDir, clock: clock, sleeper: ContinuousClock(),
+      role: .coordinator, nodeID: nil, startedAt: clocks.system.now().timeIntervalSince1970)
+    let alerts = AlertSink(metrics: metrics, clock: clocks.system, logger: logger)
+    let opened = try await CoordinatorServer.openQueue(
+      stateDirectory: state.stateDir, clocks: clocks, sleeper: ContinuousClock(),
       alerts: alerts.queueAlerts, metrics: metrics, logger: logger,
       enrollmentLogWindow: enrollmentAlertWindowSeconds,
       nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds,
+      clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold,
       nodeMetricsStaleAfter: nodeMetricsStaleAfterSeconds, exportsNodeReports: metricsExportNodeReports == .on
     )
+    let queue = opened.queue
     await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)
     let enrollment = EnrollmentService(
       enrollment: CoordinatorEnrollment.make(
-        stateDirectory: state.stateDir, queue: queue, wallClock: clock, alerts: alerts, logger: logger),
+        stateDirectory: state.stateDir, queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
+        logger: logger),
       sleeper: ContinuousClock(), logger: logger)
     let stateDirectory = state.stateDir
     try await CoordinatorServer.makeApplication(
-      queue: queue, alerts: alerts, configuration: .init(host: host, port: port), clock: clock,
+      queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
+      configuration: .init(host: host, port: port),
       sessionSettings: sessionSettings,
       responderKey: { _ in try NodeKey.load(in: stateDirectory) }, scrape: scrape, logger: logger,
       services: [enrollment]

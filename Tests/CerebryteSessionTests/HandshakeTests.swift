@@ -303,7 +303,7 @@ private final class KeysMade {
     highestEpochSeen: 1, clock: fleet.clock)
   let responder = SessionResponder(
     identity: fleet.identity(SessionFleet.responder), roster: roster, highestEpochSeen: 1, clock: fleet.clock,
-    replayStore: InMemoryReplayStore())
+    signingClock: fleet.clock, replayStore: InMemoryReplayStore())
   let pending = try responder.accept(initiator.hello)
   fleet.clock.advance(by: 11)
   #expect(throws: SessionRejection.responderNotRouting) { try initiator.accept(pending.accept) }

@@ -12,13 +12,13 @@ public struct FleetTrust: Sendable {
   }
 
   /// Rosters for this fleet, addressed to `fleet`, with the catalogue's console-only permissions.
-  public func rosterVerifier(clock: any WallClock, replayStore: any ReplayStore) -> RosterVerifier {
+  public func rosterVerifier(clock: any VerifyingClock, replayStore: any ReplayStore) -> RosterVerifier {
     RosterVerifier(
       fleetID: fleetID, audiences: [RosterVerifier.audience], trust: rosters,
       consoleOnlyPermissions: Permission.consoleOnly, clock: clock, replayStore: replayStore)
   }
 
-  public func checkpointVerifier(clock: any WallClock, replayStore: any ReplayStore)
+  public func checkpointVerifier(clock: any VerifyingClock, replayStore: any ReplayStore)
     -> RosterCheckpointVerifier
   {
     RosterCheckpointVerifier(fleetID: fleetID, trust: rosters, clock: clock, replayStore: replayStore)

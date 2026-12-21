@@ -99,6 +99,8 @@ struct CatalogueTests {
     "handshakes_total", "handshake_seconds", "sessions_active", "envelope_rejects_total",
     "replay_rejects_total", "authz_decisions_total",
     "enrollment_attempts_total", "enrollment_pending",
+    "clock_state", "clock_high_water_timestamp_seconds", "clock_behind_seconds", "clock_events_total",
+    "clock_work_refused_total",
   ]
 
   @Test(.timeLimit(.minutes(1))) func everyReservedNameOfTheOperationsGuideHasAFamily() throws {
@@ -128,6 +130,9 @@ struct CatalogueTests {
       "enrollment_attempts_total": ["result"],
       "authz_roster_version": ["verifier"],
       "authz_roster_age_seconds": ["verifier"],
+      "clock_state": ["state"],
+      "clock_events_total": ["event"],
+      "clock_work_refused_total": ["operation"],
     ]
     for (name, labels) in expected {
       #expect(MetricCatalogue.family(named: name)?.labels.map(\.name) == labels, "\(name)")

@@ -22,7 +22,8 @@ private func store(
   let logger = Logger(label: "test") { _ in log }
   let instruments = sessionInstruments(logger)
   return SessionStore(
-    settings: settings, clock: scene.clock, roster: { roster.current }, replayStore: replayStore,
+    settings: settings, clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
+    replayStore: replayStore,
     metrics: instruments.metrics, alerts: instruments.alerts, logger: logger, interleaving: interleaving)
 }
 
@@ -108,7 +109,8 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   let logger = Logger(label: "test") { _ in log }
   let instruments = sessionInstruments(logger)
   let sessions = SessionStore(
-    settings: SessionSettings(), clock: scene.clock, roster: { nil }, replayStore: InMemoryReplayStore(),
+    settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { nil },
+    replayStore: InMemoryReplayStore(),
     metrics: instruments.metrics, alerts: instruments.alerts, logger: logger)
   #expect(throws: SessionRefusal.rosterUnavailable) {
     try sessions.open(try scene.initiator().hello, as: scene.identity)

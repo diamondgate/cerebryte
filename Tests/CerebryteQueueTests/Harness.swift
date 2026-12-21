@@ -23,6 +23,8 @@ struct Harness {
   init(
     trust: Fleet.Trust = .development, policy: QueuePolicy = QueuePolicy(), roster: RosterHolder? = nil,
     published: Bool = true, nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter,
+    clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused },
+    clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold,
     nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true
   ) throws {
     fleet = try Fleet(trust: trust)
@@ -32,6 +34,7 @@ struct Harness {
       database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, metrics: .forTests(),
       policy: policy,
       alerts: alerts.record, notices: notices.record, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter,
+      clockRefusals: clockRefusals, clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold,
       nodeMetricsStaleAfter: nodeMetricsStaleAfter, exportsNodeReports: exportsNodeReports)
   }
 

@@ -227,18 +227,25 @@ extension Connection {
       .text(node), .integer(now))
   }
 
-  /// Jobs never to be offered to `node` again: those it refused, and those whose offers it let lapse
-  /// `abandonedThreshold` times.
-  func jobsExcluded(for node: String, abandonedThreshold: Int64) throws -> Set<Data> {
+  /// Jobs never to be offered to `node` again: those it refused, those whose offers it let lapse
+  /// `abandonedThreshold` times, and those whose offers it refused for its clock `clockRefusedThreshold` times.
+  func jobsExcluded(for node: String, abandonedThreshold: Int64, clockRefusedThreshold: Int64) throws -> Set<
+    Data
+  > {
     Set(
       try rows(
         """
         SELECT job_id FROM job_refusals WHERE node_id = ?1
         UNION
         SELECT job_id FROM attempts
-        WHERE node_id = ?1 AND state = 'abandoned' AND end_reason IS NOT 'start_not_permitted'
+        WHERE node_id = ?1 AND state = 'abandoned'
+          AND end_reason NOT IN ('start_not_permitted', 'clock_refused')
         GROUP BY job_id HAVING count(*) >= ?2
-        """, [.text(node), .integer(abandonedThreshold)]
+        UNION
+        SELECT job_id FROM attempts
+        WHERE node_id = ?1 AND state = 'abandoned' AND end_reason = 'clock_refused'
+        GROUP BY job_id HAVING count(*) >= ?3
+        """, [.text(node), .integer(abandonedThreshold), .integer(clockRefusedThreshold)]
       ) { try $0.blob(0) })
   }
 
@@ -375,15 +382,27 @@ extension Connection {
       """, [.text(node), .integer(now)], attemptRow)
   }
 
-  /// Running attempts past their job's `max_runtime_seconds` plus `grace`.
+  /// Running attempts past their job's `max_runtime_seconds` plus `grace`, each deadline pushed out by the seconds
+  /// the coordinator refused work while it ran.
   func overdueAttempts(grace: Int64, at now: Int64) throws -> [AttemptRow] {
     try rows(
       """
       SELECT a.job_id, a.number, a.node_id, a.claim_unique_id, a.state, a.offered_at, a.offer_expires_at,
         a.started_at, a.ended_at, a.end_reason, a.result_object
       FROM attempts a JOIN jobs j ON j.job_id = a.job_id
-      WHERE a.state = 'running' AND a.started_at + j.max_runtime_seconds + ?1 < ?2
+      WHERE a.state = 'running' AND a.started_at + j.max_runtime_seconds + a.refused_seconds + ?1 < ?2
       """, [.integer(grace), .integer(now)], attemptRow)
+  }
+
+  /// Pushes out by `seconds` the offer timeout of every standing offer made before `resumed`, and the runtime
+  /// deadline of every running attempt started before it.
+  func extendLiveAttempts(by seconds: Int64, before resumed: Int64) throws {
+    try run(
+      "UPDATE attempts SET offer_expires_at = offer_expires_at + ?1 WHERE state = 'offered' AND offered_at < ?2",
+      .integer(seconds), .integer(resumed))
+    try run(
+      "UPDATE attempts SET refused_seconds = refused_seconds + ?1 WHERE state = 'running' AND started_at < ?2",
+      .integer(seconds), .integer(resumed))
   }
 
   func expiredOffers(at now: Int64) throws -> [AttemptRow] {

@@ -18,9 +18,14 @@ import Testing
   #expect(
     schema == [
       "index attempts_open", "index outbox_pending", "index replay_entries_by_retain_until",
-      "table attempts", "table node", "table outbox", "table replay_entries", "table roster_checkpoint",
+      "table attempts", "table clock_events", "table clock_mark", "table node", "table outbox",
+      "table replay_entries", "table roster_checkpoint",
       "table rosters", "table schema_migrations", "table worker_events",
-      "trigger attempts_ended_are_final", "trigger node_no_delete", "trigger node_no_replace",
+      "trigger attempts_ended_are_final", "trigger clock_events_no_delete", "trigger clock_events_no_replace",
+      "trigger clock_events_no_update", "trigger clock_mark_lowered_only_by_a_reset",
+      "trigger clock_mark_no_delete", "trigger clock_mark_no_replace",
+      "trigger clock_mark_quarantined_only_by_its_events",
+      "trigger node_no_delete", "trigger node_no_replace",
       "trigger node_no_update", "trigger outbox_answers_are_final",
       "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_replace",
       "trigger rosters_no_update", "trigger worker_events_no_delete", "trigger worker_events_no_replace",
@@ -33,17 +38,21 @@ import Testing
   let database = try inMemoryWorkerDatabase()
   let checksums = try database.withConnection { connection throws in
     try connection.rows(
-      "SELECT version, lower(hex(checksum)) FROM schema_migrations WHERE component = 'worker' ORDER BY version"
-    ) { "\(try $0.integer(0)) \(try $0.text(1))" }
+      """
+      SELECT component, version, lower(hex(checksum)) FROM schema_migrations WHERE component IN ('worker', 'clock')
+      ORDER BY component, version
+      """
+    ) { "\(try $0.text(0)) \(try $0.integer(1)) \(try $0.text(2))" }
   }
   #expect(
     checksums == [
-      "1 4946006b9d6ea418a3fbcf57d2dfc67ef9e9165e677b0ed9d4619aac661fba38",
-      "2 919828df80386ac68485be6c8cc0ed13be41d0449c7cb25cc4360daf91e5667a",
+      "clock 1 c281e0973945c4c132ad095dc45e23220278443ce19998a150b526ae2e263757",
+      "worker 1 4946006b9d6ea418a3fbcf57d2dfc67ef9e9165e677b0ed9d4619aac661fba38",
+      "worker 2 919828df80386ac68485be6c8cc0ed13be41d0449c7cb25cc4360daf91e5667a",
     ])
   #expect(
     WorkerDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
-      "replay 1", "roster 1", "roster 2", "worker 1", "worker 2",
+      "replay 1", "clock 1", "roster 1", "roster 2", "worker 1", "worker 2",
     ])
 }
 
@@ -51,11 +60,11 @@ import Testing
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
-    #expect(try ledgerRows(in: database) == 5)
+    #expect(try ledgerRows(in: database) == 6)
     try database.withConnection { try $0.appendEvent(at: Fleet.start, .admitted, reason: "kept") }
   }
   let reopened = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 5)
-  #expect(try ledgerRows(in: reopened) == 5)
+  #expect(try ledgerRows(in: reopened) == 6)
   #expect(try reopened.withConnection { try $0.events() }.map(\.reason) == ["kept"])
   #expect(try Snapshots.list(WorkerDatabase.kind, in: directory.path).isEmpty)
   #expect(WorkerDatabase.applicationID == 0x4342_574B)
@@ -74,17 +83,18 @@ import Testing
 }
 
 /// The worker migration runs in one transaction with its ledger row: one that fails part-way leaves nothing,
-/// and the next open runs it again from the start.
+/// and the next open runs it again from the start. The clock's and roster migration 2, which run before it, stay
+/// applied.
 @Test(.timeLimit(.minutes(1))) func anInterruptedWorkerMigrationLeavesNothingAndRunsAgain() throws {
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
     name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
     migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1)))
-  // Roster migration 2 runs before the worker's and commits on its own, so the earlier engine refuses the
-  // database left, which is read here as one with every roster migration.
+  // The clock's migration and roster migration 2 run before the worker's and commit on their own, so the earlier
+  // engine refuses the database left, which is read here as one with those too.
   let beforeWorker = DatabaseKind(
     name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
-    migrations: SQLiteReplayStore.migrations + RosterStore.migrations)
+    migrations: SQLiteReplayStore.migrations + ClockMarkStore.migrations + RosterStore.migrations)
   do {
     let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
     // A table in the way makes the migration fail after it has created the tables before it.
@@ -99,12 +109,12 @@ import Testing
   do {
     let database = try StateDatabase.open(beforeWorker, in: directory.path, at: Fleet.start + 2)
     #expect(try tableCount("attempts", in: database) == 0)
-    #expect(try ledgerRows(in: database) == 3)
+    #expect(try ledgerRows(in: database) == 4)
     try database.withConnection { try $0.execute("DROP TABLE worker_events") }
   }
   let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 3)
   #expect(try tableCount("attempts", in: database) == 1)
-  #expect(try ledgerRows(in: database) == 5)
+  #expect(try ledgerRows(in: database) == 6)
 }
 
 @Test(.timeLimit(.minutes(1))) func theEventLogAndThePinnedNodeAreAppendOnly() throws {
@@ -135,9 +145,13 @@ import Testing
     try connection.execute(
       """
       INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
-      VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0)
+      VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0);
+      INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'started', 0, 'ok')
       """)
-    #expect(try appendOnlyTables(in: connection) == ["node", "rosters", "worker_events"])
+    #expect(
+      try appendOnlyTables(in: connection) == [
+        "clock_events", "clock_mark", "node", "rosters", "worker_events",
+      ])
     #expect(try checkReplaceGuards(in: connection) == .passed)
   }
 }
@@ -215,6 +229,64 @@ private let pinnedNode: StaticString =
     try RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock).load().chainLength == 1)
 }
 
+/// Clock migration 1 adds the guard's mark to a worker database of the release before, after a snapshot, seeded
+/// from the time that release last migrated; the pinned node, rosters and events are kept, and the first start
+/// after it is unconfirmed, as a system clock past the seed cannot be told from a step.
+@Test(.timeLimit(.minutes(1))) func theClockMigrationAppliesToAnExistingWorkerDatabase() throws {
+  let directory = try TemporaryDirectory()
+  let fleet = try Fleet()
+  let earlier = DatabaseKind(
+    name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
+    migrations: WorkerDatabase.kind.migrations.filter { $0.component != "clock" })
+  let kept: [String]
+  do {
+    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
+    try database.withConnection { connection throws in
+      try NodeIdentity.pin(
+        Fleet.mac, publicKey: try SoftwareCompositeSigningKey().publicKey, in: connection, at: 0)
+      try connection.appendEvent(at: Fleet.start, .admitted, reason: "kept")
+    }
+    #expect(
+      try RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock)
+        .adopt(fleet.roster.encoded, onto: nil).adopted)
+    kept = try workerRows(of: database)
+  }
+  fleet.clock.advance(by: 600)
+  do {
+    let database = try StateDatabase.open(
+      WorkerDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
+    #expect(try Snapshots.list(WorkerDatabase.kind, in: directory.path).count == 1)
+    #expect(try workerRows(of: database) == kept)
+    #expect(
+      try database.withConnection { connection throws in
+        try connection.row("SELECT high_water FROM clock_mark WHERE slot = 1") { try $0.integer(0) }
+      } == Fleet.start)
+    let clockGuard = try NodeClocks.worker(following: fleet.clock).clockGuard(on: database)
+    #expect(clockGuard.status.state == .unconfirmed)
+  }
+  #expect(throws: StorageError.schemaNewerThanEngine(component: "clock", version: 1)) {
+    try StateDatabase.open(earlier, in: directory.path, at: fleet.clock.unixSeconds)
+  }
+}
+
+/// The clock's migration applies right after the replay store's, before the roster's and the worker's the same
+/// upgrade brings, so it seeds the mark from when an earlier start last migrated, not from the upgrade's own rows:
+/// a worker upgraded an hour later starts unconfirmed, at that mark.
+@Test(.timeLimit(.minutes(1))) func anUpgradeSeedsTheWorkersMarkFromTheReleaseBefore() throws {
+  let directory = try TemporaryDirectory()
+  let fleet = try Fleet()
+  let earlier = DatabaseKind(
+    name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1))
+      + Array(WorkerDatabase.workerMigrations.prefix(1)))
+  _ = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
+  fleet.clock.advance(by: 3_600)
+  let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
+  let clockGuard = try NodeClocks.worker(following: fleet.clock).clockGuard(on: database)
+  #expect(clockGuard.status.state == .unconfirmed)
+  #expect(clockGuard.status.highWater == Fleet.start)
+}
+
 /// Every row of the pinned node, the event log and the roster chain.
 private func workerRows(of database: Database) throws -> [String] {
   try database.withConnection { connection throws in
@@ -227,7 +299,7 @@ private func workerRows(of database: Database) throws -> [String] {
 
 /// The phase table of docs/spec/worker.md, written out independently of the code.
 private let allowedMoves: Set<String> = [
-  "admitted start_requested", "admitted dropped",
+  "admitted start_requested", "admitted dropped", "admitted refusing",
   "start_requested told_started", "start_requested dropped", "start_requested refusing",
   "told_started executing", "told_started finished", "told_started fenced",
   "executing finished", "executing fenced",

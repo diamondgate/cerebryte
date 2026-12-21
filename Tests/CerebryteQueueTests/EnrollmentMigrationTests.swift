@@ -64,7 +64,10 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    let later = addedByCoordinatorIdentity + addedByReplaceRefusal
+    let later = [
+      addedByCoordinatorIdentity, addedByReplaceRefusal, addedByRefusedSeconds, addedByClockMigration,
+    ]
+    .flatMap { $0 }
     #expect(after.filter { !before.contains($0) && !later.contains($0) } == addedByEnrollment)
 
     let queue = JobQueue(
@@ -82,7 +85,8 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
   #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
 }
 
-/// A migration that fails part way leaves no table and no ledger entry, and applies in full when retried.
+/// A migration that fails part way leaves no table and no ledger entry, and applies in full when retried. The clock's
+/// migration, which applies first, stays applied.
 @Test(.timeLimit(.minutes(1))) func anInterruptedEnrollmentMigrationLeavesNoTraceAndAppliesWhenRetried()
   async throws
 {
@@ -97,12 +101,14 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
     try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
   }
   let interrupted = try objects(
-    of: StateDatabase.open(fifthRelease, in: directory.path, at: Fleet.start + 20))
+    of: StateDatabase.open(withClockMigration(fifthRelease), in: directory.path, at: Fleet.start + 20))
+  #expect(interrupted.contains("clock 1"))
   #expect(!interrupted.contains("table enrollment_prekey"))
   #expect(!interrupted.contains("table enrollment_tokens"))
   #expect(!interrupted.contains("queue 5"))
   do {
-    let database = try StateDatabase.open(fifthRelease, in: directory.path, at: Fleet.start + 30)
+    let database = try StateDatabase.open(
+      withClockMigration(fifthRelease), in: directory.path, at: Fleet.start + 30)
     try database.withConnection { try $0.execute("DROP TABLE enrollment_requests") }
   }
   let retried = try objects(
@@ -119,7 +125,9 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
   let queued = try await fifthReleaseDatabase(in: directory.path, fleet: fleet)
   let before = try objects(of: StateDatabase.open(fifthRelease, in: directory.path, at: Fleet.start + 5))
   do {
-    let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
+    // The release that added the migration went back by a restore; the clock migration after it, which a restore
+    // never drops, is left out (ClockMigrationTests).
+    let database = try StateDatabase.open(releaseBeforeClock, in: directory.path, at: Fleet.start + 10)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
       sleeper: ManualSleepClock(), metrics: .forTests())

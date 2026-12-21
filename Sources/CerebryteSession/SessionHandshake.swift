@@ -189,11 +189,11 @@ func sealableKey(_ publicKey: Data) throws(SessionRejection) -> XWingMLKEM768X25
 struct HandshakeVerifier: Sendable {
   let roster: VerifiedRoster
   let highestEpochSeen: UInt64
-  let clock: any WallClock
+  let clock: any VerifyingClock
 
   /// - Parameter highestEpochSeen: raise it only from vault-signed rosters. The roster's own epoch is a floor under
   ///   it.
-  init(roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any WallClock) {
+  init(roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any VerifyingClock) {
     self.roster = roster
     self.highestEpochSeen = max(highestEpochSeen, roster.document.epoch)
     self.clock = clock
@@ -227,7 +227,8 @@ extension SessionIdentity {
   /// Signs a handshake message by this identity's key, under its roster's version and epoch, for the handshake
   /// lifetime.
   func sign(
-    _ type: ObjectType, body: some Encodable, audience: String, roster: VerifiedRoster, clock: any WallClock,
+    _ type: ObjectType, body: some Encodable, audience: String, roster: VerifiedRoster,
+    clock: any SigningClock,
     uniqueID: UUID = SignedObjectHeader.newUniqueID()
   ) throws(SessionRejection) -> SignedObject {
     let issuedAt = wholeSeconds(clock.now())

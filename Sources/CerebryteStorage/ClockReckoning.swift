@@ -24,6 +24,17 @@ public enum ClockState: String, Sendable, CaseIterable {
     case .behind, .unconfirmed, .quarantined: true
     }
   }
+
+  /// The reason a node gives for the new work it refuses in this state: the API's problem reason on the
+  /// coordinator, and what the worker logs; nil while it takes work.
+  public var refusalReason: String? {
+    switch self {
+    case .ok, .holding: nil
+    case .behind: "clock_behind"
+    case .unconfirmed: "clock_unconfirmed"
+    case .quarantined: "clock_quarantined"
+    }
+  }
 }
 
 /// The guard's standing at one reading.
@@ -39,6 +50,25 @@ public struct ClockStatus: Equatable, Sendable {
     self.highWater = highWater
     self.behindSeconds = behindSeconds
   }
+}
+
+/// How long the guard's state has refused new work, in guarded time (docs/spec/time.md, "In the coordinator and the
+/// worker"): what the coordinator's queue makes up for once it takes work again.
+public struct ClockRefusals: Equatable, Sendable {
+  /// Guarded seconds spent refusing new work since the guard was made, in refusals that have ended. A forward step's
+  /// refusal includes the step, and a refusal that ends below where it began counts nothing.
+  public let refusedSeconds: Int64
+  /// Since when, in guarded time, the node has taken new work: when the guard was made, or when its latest refusal
+  /// ended. Nil while it refuses.
+  public let takingWorkSince: Int64?
+
+  public init(refusedSeconds: Int64, takingWorkSince: Int64?) {
+    self.refusedSeconds = refusedSeconds
+    self.takingWorkSince = takingWorkSince
+  }
+
+  /// A clock that has never refused work: one with no guard.
+  public static let neverRefused = ClockRefusals(refusedSeconds: 0, takingWorkSince: .min)
 }
 
 /// One entry of the guard's event log, as `clock_events` stores it.
@@ -121,6 +151,9 @@ struct ClockReckoning: Sendable {
   private var last: Observation
   /// Events not yet written, oldest first.
   var pending: [ClockEvent]
+  /// The refusals that have ended, and guarded time when the one under way began; nil while taking work.
+  private(set) var refusals = ClockRefusals(refusedSeconds: 0, takingWorkSince: nil)
+  private var refusingSince: Int64?
 
   /// A start whose system clock is the backwards limit or more ahead of the stored mark begins `unconfirmed`,
   /// unless the boot clock shows, within one boot, that the time passed while the node was stopped. The drift
@@ -141,6 +174,7 @@ struct ClockReckoning: Sendable {
       drift = 0
       condition = .ok
       pending.append(event(.started, to: state))
+      beginRefusals()
       return
     }
     let limit = TimeInterval(settings.backwardsLimitSeconds)
@@ -176,6 +210,32 @@ struct ClockReckoning: Sendable {
     }
     pending.append(event(.started, to: state, seconds: difference(whole(system), stored.highWater)))
     if let cause { pending.append(event(cause.kind, seconds: cause.seconds)) }
+    beginRefusals()
+  }
+
+  /// At the start: a refusal under way from guarded time now, or work taken since then.
+  private mutating func beginRefusals() {
+    if state.refusesWork {
+      refusingSince = mark
+    } else {
+      refusals = ClockRefusals(refusedSeconds: 0, takingWorkSince: mark)
+    }
+  }
+
+  /// After a reading or a quarantine's end that may have changed whether the state refuses work.
+  private mutating func noteRefusal(from before: ClockState) {
+    switch (before.refusesWork, state.refusesWork) {
+    case (false, true):
+      refusingSince = mark
+      refusals = ClockRefusals(refusedSeconds: refusals.refusedSeconds, takingWorkSince: nil)
+    case (true, false):
+      let span = max(0, difference(mark, refusingSince ?? mark))
+      let (total, overflow) = refusals.refusedSeconds.addingReportingOverflow(span)
+      refusals = ClockRefusals(refusedSeconds: overflow ? .max : total, takingWorkSince: mark)
+      refusingSince = nil
+    default:
+      break
+    }
   }
 
   /// What a start knows of the time since the mark was written, within one boot: how long the node was stopped,
@@ -284,7 +344,10 @@ struct ClockReckoning: Sendable {
     return event(.quarantineCompleted, from: .quarantined, to: ended.state)
   }
 
-  mutating func endQuarantine() { quarantined = false }
+  mutating func endQuarantine() {
+    quarantined = false
+    noteRefusal(from: .quarantined)
+  }
 
   /// A reset's event: from `behind` to quarantined, at the latest reading, lowering the mark to the system clock.
   var resetEvent: ClockEvent {
@@ -297,6 +360,7 @@ struct ClockReckoning: Sendable {
     let after = state
     guard after != before else { return }
     pending.append(event(.stateChanged, from: before, to: after, seconds: status.behindSeconds))
+    noteRefusal(from: before)
   }
 
   private func event(

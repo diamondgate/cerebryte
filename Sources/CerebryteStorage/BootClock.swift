@@ -56,3 +56,10 @@ struct SystemBootClock: BootClock {
     return id.isEmpty ? nil : id
   }
 }
+
+/// One boot, its time since boot read from `elapsed`: for a guard whose clocks follow the system clock.
+struct FollowingBootClock: BootClock {
+  let elapsed: @Sendable () -> Duration
+
+  func now() -> BootReading? { BootReading(bootID: "following", elapsed: elapsed()) }
+}

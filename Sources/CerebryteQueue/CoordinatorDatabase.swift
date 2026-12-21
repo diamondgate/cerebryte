@@ -2,14 +2,20 @@ import CerebryteProtocol
 import CerebryteStorage
 
 /// The coordinator's database: `coordinator.sqlite` in its state directory, with the job queue, the replay
-/// store of the objects it has accepted, the roster chain, the nodes' prekeys and the coordinator's own identity.
+/// store of the objects it has accepted, the roster chain, the nodes' prekeys, the coordinator's own identity and
+/// its clock mark.
 public enum CoordinatorDatabase {
   /// "CBCO" in the file header.
   public static let applicationID: Int32 = 0x4342_434F
 
+  /// The clock's migrations come before the queue's: clock migration 1 seeds the mark from the latest time a
+  /// migration was applied, which must be one an earlier start applied, never queue 8, which ships with it.
   public static let kind = DatabaseKind(
     name: "coordinator", applicationID: applicationID,
-    migrations: SQLiteReplayStore.migrations + queueMigrations + RosterStore.migrations,
+    migrations: [
+      SQLiteReplayStore.migrations, ClockMarkStore.migrations, queueMigrations, RosterStore.migrations,
+    ]
+    .flatMap { $0 },
     replayHolds: replayHolds, carriesRosters: true)
 
   /// What a restore must keep spent: every replay record still held, and the (submitter, unique id) of each
@@ -345,6 +351,13 @@ public enum CoordinatorDatabase {
         CREATE TRIGGER scheduling_policy_events_no_replace BEFORE INSERT ON scheduling_policy_events
         WHEN EXISTS (SELECT 1 FROM scheduling_policy_events WHERE sequence = NEW.sequence)
         BEGIN SELECT RAISE(ABORT, 'scheduling_policy_events is append-only'); END;
+        """),
+    // The guarded seconds the coordinator refused new work while an attempt ran (docs/spec/time.md, "In the
+    // coordinator and the worker"), by which its runtime deadline is pushed out.
+    Migration(
+      component: "queue", version: 8,
+      sql: """
+        ALTER TABLE attempts ADD COLUMN refused_seconds INTEGER NOT NULL DEFAULT 0 CHECK (refused_seconds >= 0);
         """),
   ]
 }

@@ -153,12 +153,12 @@ public struct WorkerVerifier: Sendable {
   public let highestEpochSeen: UInt64
   /// This worker's roster id.
   public let node: String
-  private let clock: any WallClock
+  private let clock: any VerifyingClock
   private let replayStore: any ReplayStore
   private let verifier: SignedObjectVerifier
 
   public init(
-    roster: VerifiedRoster, highestEpochSeen: UInt64, node: String, clock: any WallClock,
+    roster: VerifiedRoster, highestEpochSeen: UInt64, node: String, clock: any VerifyingClock,
     replayStore: any ReplayStore
   ) {
     self.roster = roster

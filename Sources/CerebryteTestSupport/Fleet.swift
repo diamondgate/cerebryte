@@ -286,11 +286,13 @@ public struct Fleet: Sendable {
   }
 
   public func result(
-    _ jobID: String, attempt: Int64, outcome: Outcome, by node: String = Fleet.mac, exitCode: Int64? = nil
+    _ jobID: String, attempt: Int64, outcome: Outcome, by node: String = Fleet.mac, exitCode: Int64? = nil,
+    reason: String? = nil
   ) throws -> Data {
     try sign(
       .attemptResult,
-      body: encode(ResultBody(jobID: jobID, attempt: attempt, outcome: outcome, exitCode: exitCode)),
+      body: encode(
+        ResultBody(jobID: jobID, attempt: attempt, outcome: outcome, exitCode: exitCode, reason: reason)),
       by: node,
       lifetime: 300)
   }

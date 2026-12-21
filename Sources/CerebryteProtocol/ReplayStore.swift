@@ -1,12 +1,32 @@
 import Foundation
 import Synchronization
 
-/// The verifier's clock. Injected so tests and simulations never sleep.
+/// A wall clock. Injected so tests and simulations never sleep.
 public protocol WallClock: Sendable {
   func now() -> Date
 }
 
+/// A clock signed objects are judged by. Every verifier takes one. On the coordinator and a worker the only one that
+/// reads the present is the clock guard's guarded time, which never goes back (docs/spec/time.md, "Two clocks"), so
+/// a node's raw clock cannot be handed to a verifier. The others are stopped at one second, for checks that are not
+/// about the present.
+public protocol VerifyingClock: WallClock {}
+
+/// A clock signed objects are issued at: the signer's clock as it reads. Every signer takes one. On the coordinator
+/// and a worker the only one is the clock guard's raw time, so a node's guarded time cannot be handed to a signer.
+/// A test's hand-moved clock is both kinds, and is held out of the engine by the tests that read its sources.
+public protocol SigningClock: WallClock {}
+
+/// The system clock, for what neither judges nor signs an object, such as a log's or a metric's time.
 public struct SystemWallClock: WallClock {
+  public init() {}
+  public func now() -> Date { Date() }
+}
+
+/// The system clock of a process with no clock guard, such as a client or the vault's tools, which judges and signs
+/// by the one clock. The coordinator and a worker never use it: they judge by their guard's guarded time and sign at
+/// its raw time.
+public struct UnguardedSystemClock: VerifyingClock, SigningClock {
   public init() {}
   public func now() -> Date { Date() }
 }

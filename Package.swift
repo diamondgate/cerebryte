@@ -271,7 +271,7 @@ var targets: [Target] = [
       name: "cerebryte-worker",
       dependencies: [
         "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment", "CerebryteProtocol",
-        "CerebryteScrape", "CerebryteWorker",
+        "CerebryteScrape", "CerebryteStorage", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
       ],
@@ -292,7 +292,8 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteWorkerCommandTests",
       dependencies: [
-        "cerebryte-worker", "CerebryteDeviceEnrollment", "CerebryteScrape", "CerebryteWorker",
+        "cerebryte-worker", "CerebryteDeviceEnrollment", "CerebryteScrape", "CerebryteStorage",
+        "CerebryteTestSupport", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ],
       swiftSettings: strict

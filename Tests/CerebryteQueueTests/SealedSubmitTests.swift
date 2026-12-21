@@ -102,6 +102,24 @@ import Testing
   #expect(withoutRecipient(harness.alerts) == [offer.jobID])
 }
 
+/// A job whose only recipient refused it for its clock is raised only once those refusals exclude the recipient.
+@Test(.timeLimit(.minutes(1))) func aJobItsOnlyRecipientRefusedForItsClockIsRaisedAtTheThreshold()
+  async throws
+{
+  let harness = try Harness()
+  _ = try await harness.submit(try harness.fleet.jobSpec(sealedTo: [Fleet.mac]))
+  for refusals in 1...JobQueue.defaultClockRefusalsExclusionThreshold {
+    let offer = try await harness.offer(to: Fleet.mac)
+    _ = try await harness.queue.report(
+      try harness.fleet.result(
+        offer.jobID, attempt: offer.attempt, outcome: .refused, reason: ResultBody.clockRefusedReason),
+      jobID: offer.jobID, attempt: offer.attempt)
+    try await harness.sweep(after: 1)
+    let excluded = refusals == JobQueue.defaultClockRefusalsExclusionThreshold
+    #expect(withoutRecipient(harness.alerts) == (excluded ? [offer.jobID] : []))
+  }
+}
+
 /// Whether placement could offer a job to a recipient follows the roster: activity, kind, caps, labels and grant.
 @Test(.timeLimit(.minutes(1))) func aRecipientCouldBeOfferedTheJobOnlyAsPlacementWould() async throws {
   let harness = try Harness()

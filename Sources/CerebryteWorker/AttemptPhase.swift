@@ -9,7 +9,8 @@ public enum AttemptPhase: String, Sendable, CaseIterable {
   case executing
   /// Ended; its result waits in the outbox.
   case finished
-  /// Never run and told to stop; its refusal waits in the outbox.
+  /// Never run, and told to stop or not asked to start while the clock refused new work; its refusal waits in the
+  /// outbox.
   case refusing
   /// Its result was answered.
   case reported
@@ -20,7 +21,7 @@ public enum AttemptPhase: String, Sendable, CaseIterable {
 
   /// The moves an attempt may make; every other is refused.
   private static let moves: [AttemptPhase: Set<AttemptPhase>] = [
-    .admitted: [.startRequested, .dropped],
+    .admitted: [.startRequested, .dropped, .refusing],
     .startRequested: [.toldStarted, .dropped, .refusing],
     .toldStarted: [.executing, .finished, .fenced],
     .executing: [.finished, .fenced],

@@ -153,13 +153,13 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   private let trust: FleetTrust
   private let responseTrust: ResponseTrust
   private let signer: EnrollmentSigner
-  private let clock: any WallClock
+  private let clock: any VerifyingClock & SigningClock
   private let state: Mutex<State>
   private let maximumResponseCount: Int
 
   /// - Parameter ledger: what an earlier authority stored, or an empty one.
   public convenience init(
-    trust: FleetTrust, signer: EnrollmentSigner, clock: any WallClock,
+    trust: FleetTrust, signer: EnrollmentSigner, clock: any VerifyingClock & SigningClock,
     ledger: EnrollmentLedger = EnrollmentLedger()
   ) throws(EnrollmentAuthorityError) {
     try self.init(
@@ -168,7 +168,8 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   }
 
   init(
-    trust: FleetTrust, signer: EnrollmentSigner, clock: any WallClock, ledger: EnrollmentLedger,
+    trust: FleetTrust, signer: EnrollmentSigner, clock: any VerifyingClock & SigningClock,
+    ledger: EnrollmentLedger,
     maximumResponseCount: Int
   ) throws(EnrollmentAuthorityError) {
     guard let responseTrust = ResponseTrust(trust) else { throw .signerNotAuthority }

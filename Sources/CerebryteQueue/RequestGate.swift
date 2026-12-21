@@ -27,7 +27,7 @@ struct CheckedRequest<Body: Sendable>: Sendable {
 /// bytes again, so this only drops junk and gives the queue an authenticated signer.
 struct RequestGate: Sendable {
   let roster: RosterHolder
-  let clock: any WallClock
+  let clock: any VerifyingClock
   let replayStore: any ReplayStore
 
   /// Every check of docs/spec/signed-object.md except recording the object against replay, then the

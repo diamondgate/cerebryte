@@ -75,7 +75,11 @@ private let addedBySealing = [
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    let later = addedByEnrollment + addedByCoordinatorIdentity + addedByReplaceRefusal
+    let later = [
+      addedByEnrollment, addedByCoordinatorIdentity, addedByReplaceRefusal, addedByRefusedSeconds,
+      addedByClockMigration,
+    ]
+    .flatMap { $0 }
     #expect(after.filter { !before.contains($0) && !later.contains($0) } == addedBySealing)
 
     let queue = JobQueue(
@@ -111,7 +115,8 @@ private let addedBySealing = [
   #expect(try await harness.queue.job(jobID, for: Fleet.laptop).state == .expired)
 }
 
-/// A migration that fails part way leaves no table and no ledger entry, and applies in full when retried.
+/// A migration that fails part way leaves no table and no ledger entry, and applies in full when retried. The clock's
+/// migration, which applies first, stays applied.
 @Test(.timeLimit(.minutes(1))) func anInterruptedSealingMigrationLeavesNoTraceAndAppliesWhenRetried() throws {
   let directory = try TemporaryDirectory()
   do {
@@ -123,11 +128,13 @@ private let addedBySealing = [
     try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
   }
   let interrupted = try objects(
-    of: StateDatabase.open(fourthRelease, in: directory.path, at: Fleet.start + 20))
+    of: StateDatabase.open(withClockMigration(fourthRelease), in: directory.path, at: Fleet.start + 20))
+  #expect(interrupted.contains("clock 1"))
   #expect(!interrupted.contains("table job_recipients"))
   #expect(!interrupted.contains("queue 4"))
   do {
-    let database = try StateDatabase.open(fourthRelease, in: directory.path, at: Fleet.start + 30)
+    let database = try StateDatabase.open(
+      withClockMigration(fourthRelease), in: directory.path, at: Fleet.start + 30)
     try database.withConnection { try $0.execute("DROP TABLE node_prekeys") }
   }
   let retried = try objects(

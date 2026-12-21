@@ -10,7 +10,7 @@ import Foundation
 func deviceRequest(
   _ issued: DevelopmentFleet.IssuedToken, id: String, key: SoftwareCompositeSigningKey,
   fleetDirectory: String,
-  clock: any WallClock
+  clock: any VerifyingClock & SigningClock
 ) throws -> (pending: PendingEnrollment, replyKey: PrekeyPrivateKey) {
   let replyKey = try PrekeyPrivateKey()
   let authority = try AuthorityPrekey.check(
@@ -30,7 +30,7 @@ func deviceRequest(
 func enrollNode(
   _ id: String, key: SoftwareCompositeSigningKey, labels: [String] = ["macos"],
   caps: CapacityCaps = CapacityCaps(memoryBytes: 32 << 30, cpuMillis: 8_000), fleetDirectory: String,
-  clock: any WallClock
+  clock: any VerifyingClock & SigningClock
 ) throws -> DevelopmentFleet.Approved {
   let grant = EnrollmentGrant(
     kind: .node, id: id, owner: "operator", deviceClass: "mac", labels: labels,

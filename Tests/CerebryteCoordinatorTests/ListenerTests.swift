@@ -58,7 +58,8 @@ func theScrapeAndTheAPIAreServedOnlyOnTheirOwnListeners() async throws {
   ]
   let scrapePort = Mutex<Int?>(nil)
   let application = try CoordinatorServer.makeApplication(
-    queue: coordinator.queue, alerts: alertSink(Logger(label: "test"), metrics: coordinator.queue.metrics),
+    queue: coordinator.queue, clockGuard: coordinator.clockGuard,
+    alerts: alertSink(Logger(label: "test"), metrics: coordinator.queue.metrics),
     configuration: .init(port: 0),
     scrape: .init(address: try ScrapeAddress(host: "127.0.0.1", port: 0), token: token),
     onScrapeListening: { port in scrapePort.withLock { $0 = port } })

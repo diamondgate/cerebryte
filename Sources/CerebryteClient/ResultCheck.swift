@@ -178,7 +178,7 @@ enum ResultRefusal: Error {
 }
 
 /// A wall clock stopped at the second an object was signed.
-struct SignedAt: WallClock {
+private struct SignedAt: VerifyingClock {
   let seconds: Int64
 
   func now() -> Date { Date(timeIntervalSince1970: TimeInterval(seconds)) }

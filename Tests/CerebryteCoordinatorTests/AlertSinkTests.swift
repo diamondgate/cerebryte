@@ -30,10 +30,11 @@ private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
   case .jobWithoutRecipient: .jobWithoutRecipient(jobID: "cd")
   case .sealingCheckFailed: .sealingCheckFailed(check: .dropPrekeys, reason: "store_unavailable")
   case .enrollmentWithoutToken: .enrollmentWithoutToken(tokenID: "ef", suppressed: 0)
+  case .clockRefusalsRepeated: .clockRefusalsRepeated(node: Fleet.mac, jobID: "ab", refusals: 3)
   case .coordinatorUnreachable, .attemptsFencedRepeatedly, .clockSkewSuspected, .identityKeyMismatch,
     .cancelRefused, .resultDeliveryUnconfirmed, .prekeyUnpublished, .prekeyChurn, .payloadUnsealFailed,
     .sessionFrameRejected, .sessionHandshakeRefusals, .sessionCapacityReached, .sessionSuiteBelowFloor,
-    .enrollmentResponseRefused:
+    .enrollmentResponseRefused, .clockBehind, .clockSteppedForward:
     nil
   }
 }
@@ -58,7 +59,7 @@ private func registry() -> MetricRegistry { MetricRegistry(role: .coordinator, n
   for token in AlertLabel.allCases {
     if let alert = queueAlert(token) { #expect(alert.token == token) }
   }
-  #expect(everyQueueAlert.count == 11)
+  #expect(everyQueueAlert.count == 12)
 }
 
 @Test(.timeLimit(.minutes(1))) func eachQueueAlertIsLoggedUnderItsTokenWithAlertTrue() {

@@ -269,6 +269,22 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
   }
 }
 
+/// A metrics read is collected at what the coordinator's clock reads, as a scrape is, not at its guarded time: one
+/// holding at its mark still says when it read its metrics.
+@Test(.timeLimit(.minutes(1))) func aMetricsReadIsCollectedAtWhatTheClockReads() async throws {
+  let scene = try await ServedScene()
+  let clock = scene.fleet.clock
+  clock.advance(by: 4)
+  _ = scene.coordinator.clockGuard.status
+  clock.advance(by: -4)
+  #expect(scene.coordinator.clockGuard.status.state == .holding)
+  try await scene.application().test(.router) { client in
+    let laptop = try await client.openSession(try scene.initiator())
+    let json = try #require(try await client.read("/metrics", in: laptop))
+    #expect(try json.json(MetricsSnapshot.self).process.collectedAt == clock.now().timeIntervalSince1970)
+  }
+}
+
 /// A node's report is read inside a session only, by a peer holding `metrics.read`: as the node signed it, for the
 /// client to verify. The reports held are listed in the JSON and carried in the text. Each read is counted.
 @Test(.timeLimit(.minutes(1))) func aNodesReportIsReadAsSignedInsideASession() async throws {
@@ -500,7 +516,8 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
   let roster = elsewhere.roster
   let instruments = sessionInstruments(Logger(label: "test"))
   let otherStore = SessionStore(
-    settings: SessionSettings(), clock: elsewhere.clock, roster: { roster.current },
+    settings: SessionSettings(), clock: elsewhere.clock, signingClock: elsewhere.clock,
+    roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
     logger: Logger(label: "test"))
   let handshake = try elsewhere.initiator()
@@ -515,13 +532,15 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
   let queue = scene.coordinator.queue
   let sessions = SessionService(
     store: SessionStore(
-      settings: SessionSettings(), clock: scene.fleet.clock, roster: { queue.heldRoster },
+      settings: SessionSettings(), clock: scene.fleet.clock, signingClock: scene.fleet.clock,
+      roster: { queue.heldRoster },
       replayStore: queue.replayStore, metrics: queue.metrics,
       alerts: alertSink(Logger(label: "test"), metrics: queue.metrics), logger: Logger(label: "test")),
     responder: ResponderIdentity(queue: queue, loadKey: { _ in key }, clock: scene.fleet.clock),
     handlers: RecordedHandlers(),
     logger: Logger(label: "test"))
-  let api = CoordinatorAPI(queue: queue, sessions: sessions, logger: Logger(label: "test"))
+  let api = CoordinatorAPI(
+    queue: queue, clockGuard: scene.coordinator.clockGuard, sessions: sessions, logger: Logger(label: "test"))
   let output = try await api.exchangeSessionFrame(
     .init(
       body: .application_vnd_period_cerebryte_period_session_hyphen_frame(

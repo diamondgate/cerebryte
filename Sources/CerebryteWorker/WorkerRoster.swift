@@ -39,7 +39,7 @@ struct WorkerRoster {
   private let store: RosterStore
   private let identity: NodeIdentity
   private let replayStore: any ReplayStore
-  private let clock: any WallClock
+  private let clock: any VerifyingClock
   private let alerts: @Sendable (WorkerAlert) -> Void
   private let logger: Logger
 
@@ -52,7 +52,7 @@ struct WorkerRoster {
   private var keyMismatchRaised: Set<Data> = []
 
   init(
-    store: RosterStore, identity: NodeIdentity, replayStore: any ReplayStore, clock: any WallClock,
+    store: RosterStore, identity: NodeIdentity, replayStore: any ReplayStore, clock: any VerifyingClock,
     alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger
   ) {
     self.store = store

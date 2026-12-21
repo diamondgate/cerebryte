@@ -2,6 +2,7 @@ import CerebryteCoordinator
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Hummingbird
@@ -14,17 +15,30 @@ struct Coordinator {
   let fleet: Fleet
   let roster: RosterHolder
   let queue: JobQueue
+  /// The fleet's clock under a guard that follows it; the queue judges time by it.
+  let clockGuard: ClockGuard
 
-  /// - Parameter published: whether the fleet's genesis roster is held; otherwise none is yet.
+  /// - Parameters:
+  ///   - published: whether the fleet's genesis roster is held; otherwise none is yet.
+  ///   - clockAheadOfMark: how far the fleet's clock is moved past the new database's mark before the guard starts.
+  ///     The backwards limit or more starts it `unconfirmed`, as a start that cannot tell a step from time passed.
   init(
     roster: RosterHolder? = nil, published: Bool = true, trust: Fleet.Trust = .development,
-    sleeper: any Clock<Duration> = ManualSleepClock()
+    sleeper: any Clock<Duration> = ManualSleepClock(), clockAheadOfMark: TimeInterval = 0
   ) throws {
     fleet = try Fleet(trust: trust)
     self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
+    let database = try inMemoryCoordinatorDatabase()
+    fleet.clock.advance(by: clockAheadOfMark)
+    clockGuard = try NodeClocks.coordinator(following: fleet.clock).clockGuard(on: database)
     queue = JobQueue(
-      database: try inMemoryCoordinatorDatabase(), roster: self.roster, clock: fleet.clock, sleeper: sleeper,
-      metrics: .forTests())
+      database: database, roster: self.roster, clock: clockGuard.clock, sleeper: sleeper, metrics: .forTests()
+    )
+  }
+
+  /// The API over the queue, gated on the guard, as the application serves it.
+  func api(logger: Logger = Logger(label: "cerebryte-coordinator")) -> CoordinatorAPI {
+    CoordinatorAPI(queue: queue, clockGuard: clockGuard, logger: logger)
   }
 
   func application(
@@ -35,8 +49,9 @@ struct Coordinator {
     let logger =
       log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator")
     return try CoordinatorServer.makeApplication(
-      queue: queue, alerts: alertSink(logger, metrics: queue.metrics), configuration: configuration,
-      clock: fleet.clock, sessionSettings: sessionSettings, responderKey: responderKey, logger: logger)
+      queue: queue, clockGuard: clockGuard, alerts: alertSink(logger, metrics: queue.metrics),
+      configuration: configuration, sessionSettings: sessionSettings, responderKey: responderKey,
+      logger: logger)
   }
 }
 

@@ -36,13 +36,14 @@ private struct Scene {
   func coordinator<T: Sendable>(
     _ body: @Sendable (any TestClientProtocol) async throws -> T
   ) async throws -> T {
-    let queue = try await CoordinatorServer.openQueue(
-      stateDirectory: coordinatorState.path, clock: fleet.clock, sleeper: ManualSleepClock(),
-      alerts: { _ in },
+    let opened = try await CoordinatorServer.openQueue(
+      stateDirectory: coordinatorState.path, clocks: .coordinator(following: fleet.clock),
+      sleeper: ManualSleepClock(), alerts: { _ in },
       metrics: .forTests()
     )
     return try await CoordinatorServer.makeApplication(
-      queue: queue, alerts: alertSink(Logger(label: "test"), metrics: queue.metrics)
+      queue: opened.queue, clockGuard: opened.clockGuard,
+      alerts: alertSink(Logger(label: "test"), metrics: opened.queue.metrics)
     ).test(.router) { try await body($0) }
   }
 
