@@ -281,3 +281,30 @@ private let laterClockNodeKind = DatabaseKind(
   let node = try GuardedNode(in: directory, system: system)
   #expect(try node.storedMark()?.highWater == Fleet.start + 100)
 }
+
+/// A restore keeps the count of a node behind its mark: the mark it carries is written with the clocks read when the
+/// node fell behind, so a start within the boot still sees a clock set back since then (docs/spec/time.md, "Reset").
+@Test(.timeLimit(.minutes(1))) func aRestoreKeepsTheCountOfANodeBehindItsMark() throws {
+  let directory = try TemporaryDirectory()
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start), boot: boot)
+    _ = try node.clockGuard.flush()
+  }
+  let system: ManualClock
+  let withheld: ClockReset
+  do {
+    let corrected = try CorrectedNode(in: directory, boot: boot, kind: laterClockNodeKind)
+    withheld = try corrected.reset(issuedAt: corrected.raw)
+    corrected.node.pass(1_000)
+    corrected.node.step(-990)
+    _ = try corrected.node.clockGuard.flush()
+    system = corrected.node.system
+  }
+  _ = try Snapshots.restore(laterClockNodeKind, in: directory.path, snapshot: nil, at: system.unixSeconds)
+  let restored = try GuardedNode(in: directory, system: system, boot: boot, kind: laterClockNodeKind)
+  #expect(restored.state == .behind)
+  #expect(throws: ClockResetRefusal.clockSetBack) {
+    try restored.clockGuard.applyReset(withheld, nodeID: Fleet.mac, agreementLimit: .seconds(5))
+  }
+}

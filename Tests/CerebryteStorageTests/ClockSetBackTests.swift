@@ -178,9 +178,10 @@ func aRestartWhileBehindGoesOnWithTheDriftTheNodeHad(restarted: Bool) throws {
   } else {
     node = try fallenBehindWithDrift(in: directory, system: system, boot: boot)
   }
-  // Stepped to a second short of the mark: back within the limit, so the mark is written with the node's own level.
-  node.step(999)
-  #expect(node.state == .holding)
+  // Stepped to the mark and passing it, which ends the count, so the mark is written with the node's own level.
+  node.step(1_000)
+  node.pass(1)
+  #expect(node.state == .ok)
   _ = try node.clockGuard.flush()
   #expect(try storedDrift(of: node) == 2_000)
 }
@@ -196,4 +197,65 @@ private func fallenBehindWithDrift(
   #expect(node.state == .behind)
   node.pass(2_000)
   return node
+}
+
+/// The count goes on for as long as the mark stands: a clock stepped to within the limit of the mark, which is taken
+/// at once, or to the mark itself, and back has still gone back since the node fell behind. A reset withheld while
+/// the node was behind is refused, however long ago true time expired it.
+@Test(.timeLimit(.minutes(1)), arguments: [(3, ClockState.holding), (0, .ok)] as [(Int64, ClockState)])
+func aStepToTheMarkAndBackHidesNoSetBack(short: Int64, at state: ClockState) throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  let withheld = try corrected.reset(issuedAt: corrected.raw)
+  corrected.node.pass(1_000)
+  corrected.node.step(corrected.mark - short - corrected.node.system.unixSeconds)
+  #expect(corrected.node.state == state)
+  corrected.node.step(corrected.raw + 10 - (corrected.mark - short))
+  #expect(corrected.node.state == .behind)
+  #expect(throws: ClockResetRefusal.clockSetBack) { try corrected.apply(withheld) }
+  #expect(corrected.node.clockGuard.status.highWater == corrected.mark)
+}
+
+/// The count ends once the mark is raised past the one the node fell behind of, by a step within the limit or by
+/// one that settles: a reset of the old mark no longer matches, and the count starts again behind the new one.
+@Test(.timeLimit(.minutes(1)), arguments: [(1, 0), (100, 121)] as [(Int64, Int64)])
+func aMarkRaisedPastEndsTheCount(past: Int64, settling: Int64) throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  let withheld = try corrected.reset(issuedAt: corrected.raw)
+  corrected.node.pass(1_000)
+  corrected.node.step(corrected.mark + past - corrected.node.system.unixSeconds)
+  corrected.node.pass(settling)
+  #expect(corrected.node.state == .ok)
+  let raised = corrected.node.clockGuard.status.highWater
+  #expect(raised > corrected.mark)
+  corrected.node.step(corrected.raw + 10 - corrected.node.system.unixSeconds)
+  #expect(corrected.node.state == .behind)
+  #expect(throws: ClockResetRefusal.markMismatch) { try corrected.apply(withheld) }
+  try corrected.apply(try corrected.reset(replaces: raised, issuedAt: corrected.node.system.unixSeconds))
+  #expect(corrected.node.state == .quarantined)
+}
+
+/// A node that came back within the limit of its mark writes it with the clocks read when it fell behind, so a
+/// restart within the boot keeps the count.
+@Test(.timeLimit(.minutes(1))) func aRestartWhileHoldingKeepsTheCount() throws {
+  let directory = try TemporaryDirectory()
+  let boot = ManualBootClock()
+  let fleet: Fleet
+  let (mark, raw): (Int64, Int64)
+  let withheld: ClockReset
+  do {
+    let corrected = try CorrectedNode(in: directory, boot: boot)
+    withheld = try corrected.reset(issuedAt: corrected.raw)
+    corrected.node.pass(1_000)
+    corrected.node.step(corrected.mark - 3 - corrected.node.system.unixSeconds)
+    #expect(corrected.node.state == .holding)
+    _ = try corrected.node.clockGuard.flush()
+    (fleet, mark, raw) = (corrected.fleet, corrected.mark, corrected.raw)
+  }
+  let restarted = try GuardedNode(in: directory, system: fleet.clock, boot: boot)
+  #expect(restarted.state == .holding)
+  restarted.step(raw + 10 - (mark - 3))
+  #expect(restarted.state == .behind)
+  #expect(throws: ClockResetRefusal.clockSetBack) { try apply(withheld, to: restarted) }
 }
