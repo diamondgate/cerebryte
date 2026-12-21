@@ -17,14 +17,17 @@ private let excursion: TimeInterval = 172_800
 
 /// What an excursion and a reset leave: the sweep run at the ahead time, every replay record pruned there as the
 /// next insert would have pruned it, then the clock back where it was, the reset applied at that time and the
-/// coordinator's quarantine carried out.
-private func excursionAndReset(_ harness: Harness) async throws {
+/// coordinator's quarantine carried out. Returns the time the reset was applied.
+@discardableResult
+private func excursionAndReset(_ harness: Harness) async throws -> Int64 {
   harness.clock.advance(by: excursion)
   try await harness.queue.sweep()
   try harness.database.withConnection { try $0.execute("DELETE FROM replay_entries") }
   harness.clock.advance(by: -excursion + 1)
-  harness.resetFloor.set(harness.clock.unixSeconds)
+  let applied = harness.clock.unixSeconds
+  harness.resetFloor.set(applied)
   _ = try await harness.queue.quarantineDatedAhead(loweredBy: Int64(excursion) - 1)
+  return applied
 }
 
 @Test(.timeLimit(.minutes(1))) func aJobSpecAcceptedBeforeAResetMakesNoSecondJob() async throws {
@@ -76,11 +79,11 @@ private func excursionAndReset(_ harness: Harness) async throws {
   harness.clock.advance(by: 15)
   let last = try harness.fleet.heartbeat()
   _ = try await harness.queue.heartbeat(last)
-  try await excursionAndReset(harness)
+  let applied = try await excursionAndReset(harness)
   for copy in [first, last] {
     await expectRejection(.signedBeforeReset) { try await harness.queue.heartbeat(copy) }
   }
-  let atTheReset = try harness.fleet.heartbeat(issuedAt: try #require(harness.resetFloor.current))
+  let atTheReset = try harness.fleet.heartbeat(issuedAt: applied)
   _ = try await harness.queue.heartbeat(atTheReset)
 }
 
@@ -174,11 +177,11 @@ private func excursionAndReset(_ harness: Harness) async throws {
   _ = try await harness.heartbeat(Fleet.mac)
   let empty = try harness.fleet.claim(by: Fleet.mac)
   #expect(try await harness.queue.claim(empty) == .noWork)
-  try await excursionAndReset(harness)
+  let applied = try await excursionAndReset(harness)
   _ = try await harness.heartbeat(Fleet.mac)
   let waiting = try await harness.submit()
   await expectRejection(.signedBeforeReset) { try await harness.queue.claim(empty) }
-  let atTheReset = try harness.fleet.claim(by: Fleet.mac, issuedAt: try #require(harness.resetFloor.current))
+  let atTheReset = try harness.fleet.claim(by: Fleet.mac, issuedAt: applied)
   guard case .offer(let drawn) = try await harness.queue.claim(atTheReset) else {
     Issue.record("a claim signed at the reset drew no offer")
     return
