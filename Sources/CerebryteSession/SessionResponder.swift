@@ -10,16 +10,20 @@ public struct SessionResponder: Sendable {
   public let identity: SessionIdentity
   let verifier: HandshakeVerifier
   let replayStore: any ReplayStore
+  private let signingClock: any WallClock
 
   /// The roster, highest epoch seen, clock and replay store are those the responder checks signed requests with.
   ///
   /// - Parameter highestEpochSeen: raise it only from vault-signed rosters, never from other objects.
+  /// - Parameter signingClock: what the accept is issued at: the responder's own clock as it reads, which may be
+  ///   behind the clock it judges by (docs/spec/time.md, "Two clocks").
   public init(
     identity: SessionIdentity, roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any WallClock,
-    replayStore: any ReplayStore
+    signingClock: any WallClock, replayStore: any ReplayStore
   ) {
     self.identity = identity
     verifier = HandshakeVerifier(roster: roster, highestEpochSeen: highestEpochSeen, clock: clock)
+    self.signingClock = signingClock
     self.replayStore = replayStore
   }
 
@@ -71,7 +75,7 @@ public struct SessionResponder: Sendable {
       .sessionAccept,
       body: SessionAcceptBody(
         helloHash: helloHash, publicKey: responderKey, encapsulation: sender.encapsulatedKey),
-      audience: initiator, roster: verifier.roster, clock: verifier.clock)
+      audience: initiator, roster: verifier.roster, clock: signingClock)
     return PendingSession(
       accept: accept.encoded, sessionID: Transcript.sessionID(of: hello), initiator: initiator,
       state: PendingSession.State(

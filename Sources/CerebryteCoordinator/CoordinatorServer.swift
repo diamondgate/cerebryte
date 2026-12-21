@@ -88,7 +88,8 @@ public enum CoordinatorServer {
     let handlers = RecordedHandlers()
     let clock = clockGuard.clock
     let store = SessionStore(
-      settings: sessionSettings, clock: clock, roster: { queue.heldRoster }, replayStore: queue.replayStore,
+      settings: sessionSettings, clock: clock, signingClock: clockGuard.rawClock,
+      roster: { queue.heldRoster }, replayStore: queue.replayStore,
       metrics: queue.metrics, alerts: alerts, logger: logger)
     let sessions = SessionService(
       store: store, responder: ResponderIdentity(queue: queue, loadKey: responderKey, clock: clock),

@@ -21,7 +21,8 @@ public struct ClientEnrollment {
       stateDirectory: stateDirectory, kind: .operatorDevice,
       pin: ClientPin(
         stateDirectory: stateDirectory, database: database, wallClock: wallClock, logger: logger),
-      transport: transport, wallClock: wallClock,
+      // A client has no clock guard: it judges and signs by the one clock.
+      transport: transport, wallClock: wallClock, signingClock: wallClock,
       alertResponseRefused: { requestID, reason in
         logger.warning(
           "enrollment_response_refused",

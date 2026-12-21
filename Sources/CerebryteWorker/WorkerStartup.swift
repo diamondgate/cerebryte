@@ -84,7 +84,7 @@ public enum WorkerStartup {
     if try WorkerEnrollment.isNeeded(stateDirectory: stateDirectory, database: database) {
       // Enrollment judges the bundle by guarded time, as everything the worker verifies.
       var enrollment = WorkerEnrollment(
-        stateDirectory: stateDirectory, database: database, transport: transport, wallClock: clockGuard.clock,
+        stateDirectory: stateDirectory, database: database, transport: transport, clockGuard: clockGuard,
         alerts: alertLogger(logger), logger: logger)
       try await enrollment.run(clock: clock)
     }

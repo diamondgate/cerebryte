@@ -11,8 +11,8 @@ import ServiceLifecycle
 /// a bundle `cerebryte-coordinator enroll` hands over, each call answered by this coordinator's own handlers in
 /// process, and the id pinned in its queue database.
 enum CoordinatorEnrollment {
-  /// Enrolls into `trust`, the trust `queue` loaded unless told otherwise, judging and signing by the guarded time
-  /// of `clockGuard`, the guard the queue judges by.
+  /// Enrolls into `trust`, the trust `queue` loaded unless told otherwise, judging by the guarded time of
+  /// `clockGuard`, the guard the queue judges by, and signing at its raw time.
   static func make(
     stateDirectory: String, queue: JobQueue, trust: FleetTrust? = nil, clockGuard: ClockGuard,
     alerts: AlertSink, logger: Logger
@@ -24,7 +24,7 @@ enum CoordinatorEnrollment {
         queue: queue, trust: trust ?? queue.fleetTrust, wallClock: wallClock, logger: logger),
       transport: InProcessEnrollmentTransport(
         api: CoordinatorAPI(queue: queue, clockGuard: clockGuard, logger: logger), logger: logger),
-      wallClock: wallClock,
+      wallClock: wallClock, signingClock: clockGuard.rawClock,
       alertResponseRefused: { requestID, reason in
         alerts.raise(
           .enrollmentResponseRefused,

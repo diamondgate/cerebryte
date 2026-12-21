@@ -13,15 +13,15 @@ struct WorkerEnrollment {
   private var enrollment: DeviceEnrollment
 
   init(
-    stateDirectory: String, database: Database, transport: any EnrollmentTransport, wallClock: any WallClock,
+    stateDirectory: String, database: Database, transport: any EnrollmentTransport, clockGuard: ClockGuard,
     alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
     adoptionLimit: Int = EnrollmentFiles.adoptionLimit
   ) {
     enrollment = DeviceEnrollment(
       stateDirectory: stateDirectory,
       pin: WorkerPin(
-        stateDirectory: stateDirectory, database: database, wallClock: wallClock, logger: logger),
-      transport: transport, wallClock: wallClock,
+        stateDirectory: stateDirectory, database: database, wallClock: clockGuard.clock, logger: logger),
+      transport: transport, wallClock: clockGuard.clock, signingClock: clockGuard.rawClock,
       alertResponseRefused: { alerts(.enrollmentResponseRefused(requestID: $0, reason: $1)) }, logger: logger,
       adoptionLimit: adoptionLimit)
   }
