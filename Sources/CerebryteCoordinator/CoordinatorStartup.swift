@@ -39,7 +39,7 @@ extension CoordinatorServer {
   /// the stored roster chain, re-verified from version 1. The queue judges time by the guard, and a clock behind
   /// its mark still opens. An empty store starts with no roster, answering `roster_unavailable` until the first
   /// roster is published. `enrollmentLogWindow` and `nodeWithoutPrekeyAfter` are passed to `JobQueue.init`, and
-  /// each one not at its default is logged as `coordinator_setting_changed`.
+  /// each one not at its default, or of the clock guard's settings, is logged as `coordinator_setting_changed`.
   public static func openQueue(
     stateDirectory: String, clocks: NodeClocks, sleeper: any Clock<Duration>,
     alerts: @escaping @Sendable (QueueAlert) -> Void,
@@ -76,7 +76,7 @@ extension CoordinatorServer {
       [
         ("enrollment_alert_window_seconds", enrollmentLogWindow, JobQueue.defaultEnrollmentLogWindow),
         ("node_without_prekey_after_seconds", nodeWithoutPrekeyAfter, JobQueue.defaultNodeWithoutPrekeyAfter),
-      ], logger: logger)
+      ] + clockGuard.settings.values, logger: logger)
     let started = ContinuousClock.now
     let loaded: RosterLoad
     do {

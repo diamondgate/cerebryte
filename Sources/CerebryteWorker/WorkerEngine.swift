@@ -118,6 +118,8 @@ public actor WorkerEngine {
   /// Since when, in uptime, the coordinator has held no valid prekey of this node; nil while it holds one.
   var unpublishedSince: Int64? = 0
   var unpublishedRaised = false
+  /// What the clock events written so far have logged and raised.
+  private var clockReport: ClockReport
 
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
@@ -151,11 +153,13 @@ public actor WorkerEngine {
       throw .rosterLoad(error)
     }
     // The start's clock event and a mark with the boot clock beside it are written at once.
+    var report = ClockReport(settings: environment.clockGuard.settings)
     do {
-      _ = try environment.clockGuard.checkpoint()
+      Self.record(try environment.clockGuard.checkpoint(), in: &report, environment)
     } catch {
       environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
     }
+    clockReport = report
   }
 
   /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until cancelled. Refuses to
@@ -188,10 +192,14 @@ public actor WorkerEngine {
   private func warnOfChangedSettings() {
     let settings = environment.alertThresholds.settings + environment.limits.settings
     let defaults = WorkerAlertThresholds.standard.settings + WorkerLimits.standard.settings
-    for (setting, standard) in zip(settings, defaults) where setting.value != standard.value {
+    var changed = zip(settings, defaults).map { (name: $0.name, value: $0.value, standard: $1.value) }
+    changed.append(contentsOf: environment.clockGuard.settings.values)
+    for setting in changed where setting.value != setting.standard {
       environment.logger.warning(
         "worker_setting_changed",
-        metadata: ["setting": "\(setting.name)", "value": "\(setting.value)", "default": "\(standard.value)"])
+        metadata: [
+          "setting": "\(setting.name)", "value": "\(setting.value)", "default": "\(setting.standard)",
+        ])
     }
   }
 
@@ -234,9 +242,32 @@ public actor WorkerEngine {
   /// the mark only lags.
   private func writeClockMark(_ write: () throws -> [ClockEvent]) {
     do {
-      _ = try write()
+      Self.record(try write(), in: &clockReport, environment)
     } catch {
       environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
+    }
+  }
+
+  /// Logs the clock events just written, oldest first, and raises their alerts.
+  private static func record(
+    _ events: [ClockEvent], in report: inout ClockReport, _ environment: WorkerEnvironment
+  ) {
+    let (lines, alerts) = report.report(events)
+    for line in lines {
+      let metadata = line.metadata.mapValues { Logger.MetadataValue.string($0) }
+      if line.isWarning {
+        environment.logger.warning("\(line.token)", metadata: metadata)
+      } else {
+        environment.logger.info("\(line.token)", metadata: metadata)
+      }
+    }
+    for alert in alerts {
+      switch alert {
+      case .clockBehind(let behindSeconds, let highWater):
+        environment.alerts(.clockBehind(behindSeconds: behindSeconds, highWater: highWater))
+      case .clockSteppedForward(let stepSeconds, let settleSeconds):
+        environment.alerts(.clockSteppedForward(stepSeconds: stepSeconds, settleSeconds: settleSeconds))
+      }
     }
   }
 

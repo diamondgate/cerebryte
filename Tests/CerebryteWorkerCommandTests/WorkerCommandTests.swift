@@ -1,5 +1,6 @@
 import ArgumentParser
 import CerebryteDeviceEnrollment
+import CerebryteStorage
 import Testing
 
 @testable import CerebryteWorker
@@ -87,6 +88,38 @@ func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
     try Run.parse(["--state-dir", "/private/tmp/worker"] + arguments)
   } throws: { error in
     Run.message(for: error) == message
+  }
+}
+
+/// Without the options the clock guard runs on its defaults; each of its settings is an option of its name in
+/// dashes, taken at each end of its range and refused, naming it and its range, just outside it.
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionsTheClockSettingsAreTheDefaults() throws {
+  #expect(try Run.parse(["--state-dir", "/private/tmp/worker"]).clockGuard.settings == .defaults)
+  let defaults = ClockGuardSettings.defaults
+  #expect(
+    [defaults.backwardsLimitSeconds, defaults.stepSettleSeconds, defaults.driftDrainPPM] == [5, 120, 500])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ClockGuardSettings.settings)
+func aClockSettingInRangeIsTaken(setting: ClockGuardSettings.Setting) throws {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  #expect(Run.helpMessage(columns: 400).contains(option))
+  for value in [setting.range.lowerBound, setting.range.upperBound] {
+    let parsed = try Run.parse(["--state-dir", "/private/tmp/worker"] + [option, "\(value)"])
+    #expect(parsed.clockGuard.settings[keyPath: setting.keyPath] == value)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ClockGuardSettings.settings)
+func aClockSettingOutOfRangeIsRefused(setting: ClockGuardSettings.Setting) {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
+    #expect {
+      try Run.parse(["--state-dir", "/private/tmp/worker"] + ["\(option)=\(value)"])
+    } throws: { error in
+      Run.message(for: error)
+        == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
+    }
   }
 }
 

@@ -102,7 +102,8 @@ public enum CoordinatorServer {
       .registerHandlers(
         on: RecordingTransport(transport: router, recorded: handlers),
         middlewares: [ErrorHandlingMiddleware()])
-    let coordinatorClock = CoordinatorClock(clockGuard: clockGuard, logger: logger)
+    let coordinatorClock = CoordinatorClock(
+      clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger)
     // The start's clock event and a mark with the boot clock beside it are written at once.
     coordinatorClock.checkpoint()
     let sweep: any Service = SweepService(

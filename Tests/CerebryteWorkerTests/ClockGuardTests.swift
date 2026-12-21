@@ -5,7 +5,7 @@ import CerebryteTestSupport
 import Foundation
 import Testing
 
-@testable import CerebryteStorage
+@_spi(Testing) @testable import CerebryteStorage
 @testable import CerebryteWorker
 
 // The worker judges time by its clock guard and signs by its system clock (docs/spec/time.md): what it verifies
@@ -314,4 +314,78 @@ private func pass(_ seconds: Int64, _ fleet: Fleet, _ monotonic: ManualSleepCloc
   try await setup.transport.next { if case .claim = $0 { return true } else { return false } }.answer(
     .noOffer)
   #expect(try await value(of: claim) == .noOffer)
+}
+
+// MARK: - Logs and alerts
+
+/// A worker that goes behind its mark logs the change and raises `clock_behind` at its next watch, once per
+/// episode; its clock back at the mark is logged at info, and a second episode raises it again.
+@Test(.timeLimit(.minutes(1))) func aWorkerBehindItsMarkRaisesClockBehindOncePerEpisode() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let marked = Fleet.start + 600
+  setup.fleet.clock.advance(by: 600)
+  await engine.watch()
+  setup.fleet.clock.advance(by: -600)
+  await engine.watch()
+  await engine.watch()
+  #expect(setup.alerts.all == [.clockBehind(behindSeconds: 600, highWater: marked)])
+  let changed = setup.log.all.filter { $0.message == "clock_state_changed" }
+  #expect(changed.map(\.level) == [.warning])
+  #expect(changed.first?.metadata["to"] == "behind")
+
+  setup.fleet.clock.advance(by: 600)
+  await engine.watch()
+  #expect(setup.log.all.last { $0.message == "clock_state_changed" }?.level == .info)
+  setup.fleet.clock.advance(by: -600)
+  await engine.watch()
+  #expect(
+    setup.alerts.all == [
+      .clockBehind(behindSeconds: 600, highWater: marked),
+      .clockBehind(behindSeconds: 600, highWater: marked),
+    ])
+}
+
+/// A forward step is logged and raises `clock_stepped_forward` at the worker's next watch, with the step and the
+/// settle it waits for.
+@Test(.timeLimit(.minutes(1))) func aWorkerRaisesClockSteppedForwardAtItsNextWatch() async throws {
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let setup = try EngineSetup(fleet, clocks: steppingClocks(fleet, monotonic: monotonic))
+  let engine = try await setup.readyEngine()
+  fleet.clock.advance(by: 3_600)
+  await engine.watch()
+  #expect(setup.alerts.all == [.clockSteppedForward(stepSeconds: 3_600, settleSeconds: 120)])
+  let line = setup.log.all.first { $0.message == "clock_stepped_forward" }
+  #expect(line?.level == .warning)
+  #expect(line?.metadata["cause"] == "step")
+}
+
+/// A start logs how far its clock is ahead of the stored mark, and the state it starts in: within the backwards
+/// limit it is `ok`; past it, with nothing to tell time that passed from a step, `unconfirmed`, which raises nothing.
+@Test(.timeLimit(.minutes(1)), arguments: [(3, "ok"), (30, "unconfirmed")] as [(TimeInterval, String)])
+func aWorkerLogsItsClockGapAtStart(ahead: TimeInterval, state: String) throws {
+  let setup = try EngineSetup()
+  setup.fleet.clock.advance(by: ahead)
+  _ = try setup.engine()
+  let gap = setup.log.all.first { $0.message == "clock_gap_at_start" }
+  #expect(gap?.metadata["gap_seconds"] == "\(Int64(ahead))")
+  #expect(gap?.metadata["state"] == "\(state)")
+  #expect(setup.alerts.all.isEmpty)
+}
+
+/// A clock setting other than its default is logged at start, as every worker setting is.
+@Test(.timeLimit(.minutes(1))) func aClockSettingOtherThanItsDefaultIsLoggedAtStart() async throws {
+  let fleet = try Fleet()
+  var settings = ClockGuardSettings()
+  settings.backwardsLimitSeconds = 10
+  let clocks = NodeClocks.following(
+    fleet.clock, settings: settings, markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  let setup = try EngineSetup(fleet, clocks: clocks)
+  let engine = try setup.engine()
+  let running = Task { try? await engine.run() }
+  defer { running.cancel() }
+  _ = try await setup.transport.nextHeartbeat()
+  let changed = setup.log.all.filter { $0.message == "worker_setting_changed" }.map(\.metadata)
+  #expect(changed == [["setting": "clock_backwards_limit_seconds", "value": "10", "default": "5"]])
 }

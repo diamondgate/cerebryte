@@ -2,6 +2,7 @@ import ArgumentParser
 import CerebryteCoordinator
 import CerebryteDeviceEnrollment
 import CerebryteQueue
+import CerebryteStorage
 import CerebryteTestSupport
 import Testing
 
@@ -107,6 +108,38 @@ func aSessionSettingInRangeIsTaken(setting: SessionSettings.Setting) throws {
 /// range. The idle and age limits cannot be raised past the decided values.
 @Test(.timeLimit(.minutes(1)), arguments: SessionSettings.settings)
 func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
+    #expect {
+      try Serve.parse(stateDir + ["\(option)=\(value)"])
+    } throws: { error in
+      Serve.message(for: error)
+        == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
+    }
+  }
+}
+
+/// Without the options the clock guard runs on its defaults; each of its settings is an option of its name in
+/// dashes, taken at each end of its range and refused, naming it and its range, just outside it.
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionsTheClockSettingsAreTheDefaults() throws {
+  #expect(try Serve.parse(stateDir).clockGuard.settings == .defaults)
+  let defaults = ClockGuardSettings.defaults
+  #expect(
+    [defaults.backwardsLimitSeconds, defaults.stepSettleSeconds, defaults.driftDrainPPM] == [5, 120, 500])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ClockGuardSettings.settings)
+func aClockSettingInRangeIsTaken(setting: ClockGuardSettings.Setting) throws {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  #expect(Serve.helpMessage(columns: 400).contains(option))
+  for value in [setting.range.lowerBound, setting.range.upperBound] {
+    let parsed = try Serve.parse(stateDir + [option, "\(value)"])
+    #expect(parsed.clockGuard.settings[keyPath: setting.keyPath] == value)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ClockGuardSettings.settings)
+func aClockSettingOutOfRangeIsRefused(setting: ClockGuardSettings.Setting) {
   let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
   for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
     #expect {

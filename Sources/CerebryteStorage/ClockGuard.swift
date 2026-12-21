@@ -24,6 +24,11 @@ public struct ClockGuardSettings: Equatable, Sendable {
 
   public static let defaults = ClockGuardSettings()
 
+  /// Each setting's name, its value here and its default, in the order of ``settings``.
+  public var values: [(name: String, value: Int64, standard: Int64)] {
+    Self.settings.map { ($0.name, self[keyPath: $0.keyPath], Self.defaults[keyPath: $0.keyPath]) }
+  }
+
   public static let settings: [Setting] = [
     Setting(name: "clock_backwards_limit_seconds", range: 1...60, keyPath: \.backwardsLimitSeconds),
     Setting(name: "clock_step_settle_seconds", range: 30...3_600, keyPath: \.stepSettleSeconds),
@@ -121,6 +126,8 @@ public final class ClockGuard: Sendable {
     let monotonic: Duration
   }
 
+  /// The settings it was made with, validated.
+  public let settings: ClockGuardSettings
   private let store: ClockMarkStore
   private let system: any WallClock
   private let boot: any BootClock
@@ -186,6 +193,7 @@ public final class ClockGuard: Sendable {
   ) throws {
     try settings.validate()
     let stored = try store.load()
+    self.settings = settings
     self.store = store
     self.system = system
     self.boot = boot

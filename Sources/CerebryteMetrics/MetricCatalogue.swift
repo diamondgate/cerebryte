@@ -143,6 +143,25 @@ public enum MetricCatalogue {
   public static let enrollmentPending = MetricFamily(
     "enrollment_pending", .gauge, "Enrollment requests held with no response whose slot has not expired.")
 
+  // MARK: Clock
+
+  public static let clockState = MetricFamily(
+    "clock_state", .gauge, "1 for the clock guard's state, 0 for every other.",
+    labels: [.enumeration("state", ClockStateLabel.self)])
+  public static let clockHighWaterTimestampSeconds = MetricFamily(
+    "clock_high_water_timestamp_seconds", .gauge, unit: .seconds,
+    "Unix time of the clock guard's mark: the latest time the node has trusted.")
+  public static let clockBehindSeconds = MetricFamily(
+    "clock_behind_seconds", .gauge, unit: .seconds, "How far the system clock is behind the mark; 0 when not."
+  )
+  public static let clockEventsTotal = MetricFamily(
+    "clock_events_total", .counter, "Clock guard events written to its event log, by kind.",
+    labels: [.enumeration("event", ClockEventLabel.self)])
+  public static let clockWorkRefusedTotal = MetricFamily(
+    "clock_work_refused_total", .counter,
+    "Requests refused while the clock guard refuses new work, by operation.",
+    labels: [.enumeration("operation", OperationLabel.self)])
+
   // MARK: Alerts
 
   public static let alertsTotal = MetricFamily(
@@ -205,6 +224,7 @@ public enum MetricCatalogue {
     directoryRequestsTotal, sealingChecksFailedTotal,
     handshakesTotal, handshakeSeconds, sessionsActive, envelopeRejectsTotal, replayRejectsTotal,
     enrollmentAttemptsTotal, enrollmentPending,
+    clockState, clockHighWaterTimestampSeconds, clockBehindSeconds, clockEventsTotal, clockWorkRefusedTotal,
     alertsTotal, alertLastRaisedTimestampSeconds,
     workerSystemReserveBytes, workerMemoryPressureEventsTotal, workerSwapUsedBytes, workerRequestsResentTotal,
     workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,

@@ -510,6 +510,7 @@ extension CoordinatorAPI {
     // Nothing is judged, recorded or answered against a clock the guard does not trust (docs/spec/time.md,
     // "States"): the client waits, as for an unavailable store.
     if let reason = clockGuard.status.state.refusalReason {
+      queue.metrics.increment(MetricCatalogue.clockWorkRefusedTotal, labels: [LabelValue(operation)])
       let refusal = APIProblem.clockRefused(reason: reason)
       return problem(refusal.status, refusal.response)
     }

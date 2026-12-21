@@ -260,7 +260,7 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteWorkerCommandTests",
       dependencies: [
-        "cerebryte-worker", "CerebryteDeviceEnrollment", "CerebryteWorker",
+        "cerebryte-worker", "CerebryteDeviceEnrollment", "CerebryteStorage", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ],
       swiftSettings: strict

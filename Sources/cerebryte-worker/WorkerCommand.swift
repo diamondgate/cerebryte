@@ -135,6 +135,43 @@ enum EnrollError: Error, CustomStringConvertible {
   }
 }
 
+/// The clock guard's settings (docs/spec/time.md), each refused outside its range.
+struct ClockGuardOptions: ParsableArguments {
+  @Option(
+    help: """
+      Seconds the system clock may be behind the latest time this node has trusted before new work is refused; \
+      a forward step this large or larger waits to settle. From 1 to 60.
+      """)
+  var clockBackwardsLimitSeconds = ClockGuardSettings.defaults.backwardsLimitSeconds
+
+  @Option(help: "Seconds a forward step must hold before its time is adopted. From 30 to 3600.")
+  var clockStepSettleSeconds = ClockGuardSettings.defaults.stepSettleSeconds
+
+  @Option(
+    help: """
+      Parts per million of elapsed time by which the clock may gain without counting toward a step. From 100 \
+      to 1000.
+      """)
+  var clockDriftDrainPpm = ClockGuardSettings.defaults.driftDrainPPM
+
+  /// The settings as given.
+  var settings: ClockGuardSettings {
+    var settings = ClockGuardSettings()
+    settings.backwardsLimitSeconds = clockBackwardsLimitSeconds
+    settings.stepSettleSeconds = clockStepSettleSeconds
+    settings.driftDrainPPM = clockDriftDrainPpm
+    return settings
+  }
+
+  func validate() throws {
+    do {
+      try settings.validate()
+    } catch {
+      throw ValidationError(error.description)
+    }
+  }
+}
+
 struct Run: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Heartbeat, claim and run jobs until stopped with SIGINT or SIGTERM.",
@@ -145,6 +182,8 @@ struct Run: AsyncParsableCommand {
       """)
 
   @OptionGroup var state: StateDirectoryOption
+
+  @OptionGroup var clockGuard: ClockGuardOptions
 
   @Option(help: "The coordinator's address: plain HTTP to a loopback address of this host.")
   var coordinator = CoordinatorAddress.standard
@@ -243,6 +282,7 @@ struct Run: AsyncParsableCommand {
     let limits = try limits
     let stateDirectory = state.stateDir
     let systemReserveBytes = systemReserveBytes
+    let clockSettings = clockGuard.settings
     let running = Task {
       let engine: WorkerEngine
       do throws(WorkerStartupError) {
@@ -250,7 +290,7 @@ struct Run: AsyncParsableCommand {
           stateDirectory: stateDirectory, coordinator: coordinator, systemReserveBytes: systemReserveBytes,
           alertThresholds: alertThresholds, limits: limits, detector: SystemCapacityDetector(),
           memory: SystemMemoryWatch(),
-          clocks: .machine(settings: .defaults, markWriteInterval: ClockGuard.workerMarkWriteInterval),
+          clocks: .machine(settings: clockSettings, markWriteInterval: ClockGuard.workerMarkWriteInterval),
           clock: ContinuousClock(), logger: logger)
       } catch .stopped {
         return

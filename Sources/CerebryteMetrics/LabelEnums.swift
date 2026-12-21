@@ -348,4 +348,23 @@ public enum AlertLabel: String, MetricLabelEnum {
   case startedWithoutAcknowledgement = "started_without_acknowledgement"
   case schedulingSettingChanged = "scheduling_setting_changed"
   case livenessThresholdsAtEngineDefaults = "liveness_thresholds_at_engine_defaults"
+  case clockBehind = "clock_behind"
+  case clockSteppedForward = "clock_stepped_forward"
+}
+
+/// A clock guard's state (docs/spec/time.md, "States").
+public enum ClockStateLabel: String, MetricLabelEnum {
+  case ok, holding, behind, unconfirmed, quarantined
+}
+
+/// A kind of event a clock guard writes to its event log.
+public enum ClockEventLabel: String, MetricLabelEnum {
+  case started
+  case stateChanged = "state_changed"
+  case steppedForward = "stepped_forward"
+  case startUnconfirmed = "start_unconfirmed"
+  case restored
+  case driftDetected = "drift_detected"
+  case resetApplied = "reset_applied"
+  case quarantineCompleted = "quarantine_completed"
 }

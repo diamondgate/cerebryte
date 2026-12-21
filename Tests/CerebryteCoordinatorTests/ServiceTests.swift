@@ -24,7 +24,7 @@ import Testing
   let service = Task {
     await SweepService(
       queue: queue, sessions: nil,
-      clock: CoordinatorClock(clockGuard: coordinator.clockGuard, logger: Logger(label: "test")),
+      clock: testClock(coordinator.clockGuard),
       sleeper: sleeper, logger: Logger(label: "test")
     ).run()
   }

@@ -82,6 +82,9 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 | `sessions_pending` | 64 | 8 to 512 | Pending sessions held at most. A hello beyond it is refused `session_capacity`. |
 | `session_refusal_alert_threshold` | 20 | 5 to 1 000 | Raise `session_handshake_refusals` once more handshakes than this are refused within the window. |
 | `session_refusal_alert_window_seconds` | 60 | 10 to 3 600 | The window of the refusal alert, and the least time between two of it or of `session_suite_below_floor`. |
+| `clock_backwards_limit_seconds` | 5 | 1 to 60 | How far the system clock may be behind the latest time the node has trusted before it refuses new work; a forward step this large or larger waits to settle ([Time sync](#time-sync)). |
+| `clock_step_settle_seconds` | 120 | 30 to 3 600 | How long a forward step must hold before its time is adopted; the node refuses new work meanwhile. |
+| `clock_drift_drain_ppm` | 500 | 100 to 1 000 | Parts per million of elapsed time by which the clock may gain without counting toward a step. The default is the kernel's limit on a time service's frequency correction. |
 
 `serve` listens on a loopback address only, `127.0.0.1` by default: `--host` takes an IPv4 address in 127.0.0.0/8 written out in full, or `::1`, and refuses anything else, a name such as `localhost` included, before anything starts. Every byte of the API, sessions included, is nevertheless the one a relay would carry.
 
@@ -184,6 +187,9 @@ The worker's alert thresholds and safety limits can be set when it starts, each 
 | `clock_skew_backoff_floor_seconds` | 60 | 10 to 300, and at most the cap | The first wait after the coordinator refuses a request for its time window (`expired`, `not_yet_valid`). |
 | `clock_skew_backoff_cap_seconds` | 900 | 60 to 3 600 | The longest such wait; the waits double from the floor. |
 | `unknown_prekey_replacement_interval_seconds` | 900 | 60 to 86 400 | Answer a prekey id the coordinator names that the worker does not hold with a new prekey at most once within this long. Ids named faster raise `prekey_churn` instead. The caps of eight prekeys held and 64 ids remembered are fixed. |
+| `clock_backwards_limit_seconds` | 5 | 1 to 60 | How far the system clock may be behind the latest time the node has trusted before it refuses new work; a forward step this large or larger waits to settle ([Time sync](#time-sync)). |
+| `clock_step_settle_seconds` | 120 | 30 to 3 600 | How long a forward step must hold before its time is adopted; the node refuses new work meanwhile. |
+| `clock_drift_drain_ppm` | 500 | 100 to 1 000 | Parts per million of elapsed time by which the clock may gain without counting toward a step. The default is the kernel's limit on a time service's frequency correction. |
 
 `--system-reserve-bytes` replaces the computed system reserve ([scheduling.md](scheduling.md#reserves)); it must not be negative, and must be below physical memory. `--coordinator` names the coordinator's address: plain HTTP to a loopback address of this Mac only, by default `http://127.0.0.1:23732`. The host must be an IPv4 address in 127.0.0.0/8 written out in full, such as `127.0.0.1`, or `[::1]`. A name such as `localhost`, a shortened or numeric form, an IPv4-mapped address or a zone id is refused. The port must be 1 to 65535. The address is only a scheme, a host and a port. The worker follows no redirects and uses no proxy. The roster staleness bounds are compiled in, not settings ([permissions.md](permissions.md#roster-staleness)).
 
@@ -279,6 +285,10 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `enrollment_attempts_total` | `result` | enrollment requests, by `received`, `repeated` or `refused` |
 | `enrollment_pending` | none | requests held without a response whose slot has not expired |
 | `alerts_total`, `alert_last_raised_timestamp_seconds` | `alert` | alerts raised, and when each was last |
+| `clock_state` | `state` | 1 for the clock guard's state (`ok`, `holding`, `behind`, `unconfirmed`, `quarantined`), 0 for each other, at each sweep ([Time sync](#time-sync)) |
+| `clock_high_water_timestamp_seconds`, `clock_behind_seconds` | none | the guard's mark, and how far the system clock is behind it, at each sweep |
+| `clock_events_total` | `event` | events the guard wrote to its event log, by kind |
+| `clock_work_refused_total` | `operation` | requests answered 503 while the guard refuses new work, by API operation id |
 
 Per-node families keep at most 64 nodes ([metrics](spec/metrics.md)); the coordinator keeps the series of the nodes its roster lists, so the per-node counters of a node that leaves the roster are dropped, and start again from zero if it returns.
 
@@ -293,6 +303,8 @@ Until the alert webhook exists, every alert of the coordinator goes through one 
 | `started_without_acknowledgement` | `node_id`, `job_id`, `attempt` | a node reported a result for an attempt it was never told `started`; once per attempt |
 | `scheduling_setting_changed` | `reason` (`bounds_clamped`, `bounds_widened`, `tuning_pinned_by_roster`, `engine_default_changed`), `setting`, `old_value`, `new_value`, `roster_version` | a new roster or a new engine default moved a setting in force; once per setting moved ([Tuning the queue](#tuning-the-queue)) |
 | `liveness_thresholds_at_engine_defaults` | `roster_version` | the roster bounds one node liveness threshold so that no valid pair exists, and both fall back to the engine defaults |
+| `clock_behind` | `behind_seconds`, `high_water` | the system clock went more than `clock_backwards_limit_seconds` behind the mark, at start or while running; once per episode, which ends once the clock is `ok` ([Time sync](#time-sync)) |
+| `clock_stepped_forward` | `step_seconds`, `settle_seconds` | the system clock stepped forward by the backwards limit or more, or smaller steps added up to it; every time |
 
 The roster, sealing, session and enrollment alerts are in their own sections below.
 
@@ -370,6 +382,8 @@ Until the alert webhook exists, the worker logs each alert as a warning under it
 | `roster_refused` | `reason`, `source`, `claimed_version` | a roster from a reply refused once its signatures verified, and not a copy |
 | `roster_checkpoint_refused` | `reason`, `source` | likewise for a checkpoint, or the stored one dropped at start (`source` `load`) |
 | `roster_fork_detected` | `version`, `held_hash`, `published_hash` | two rosters with valid signatures at one version; every time |
+| `clock_behind` | `behind_seconds`, `high_water` | as the coordinator's ([Time sync](#time-sync)); once per episode |
+| `clock_stepped_forward` | `step_seconds`, `settle_seconds` | as the coordinator's; every time |
 
 Reserved worker metric names, exported with the metrics endpoint: `worker_system_reserve_bytes`, `worker_memory_pressure_events_total{level}`, `worker_swap_used_bytes` and `worker_requests_resent_total{object_type,reason}`, beside the roster metrics above. Until it exists, the worker counts them in memory.
 

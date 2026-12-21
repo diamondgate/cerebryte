@@ -38,6 +38,43 @@ struct StateDirectoryOption: ParsableArguments {
   }
 }
 
+/// The clock guard's settings (docs/spec/time.md), each refused outside its range.
+struct ClockGuardOptions: ParsableArguments {
+  @Option(
+    help: """
+      Seconds the system clock may be behind the latest time this node has trusted before new work is refused; \
+      a forward step this large or larger waits to settle. From 1 to 60.
+      """)
+  var clockBackwardsLimitSeconds = ClockGuardSettings.defaults.backwardsLimitSeconds
+
+  @Option(help: "Seconds a forward step must hold before its time is adopted. From 30 to 3600.")
+  var clockStepSettleSeconds = ClockGuardSettings.defaults.stepSettleSeconds
+
+  @Option(
+    help: """
+      Parts per million of elapsed time by which the clock may gain without counting toward a step. From 100 \
+      to 1000.
+      """)
+  var clockDriftDrainPpm = ClockGuardSettings.defaults.driftDrainPPM
+
+  /// The settings as given.
+  var settings: ClockGuardSettings {
+    var settings = ClockGuardSettings()
+    settings.backwardsLimitSeconds = clockBackwardsLimitSeconds
+    settings.stepSettleSeconds = clockStepSettleSeconds
+    settings.driftDrainPPM = clockDriftDrainPpm
+    return settings
+  }
+
+  func validate() throws {
+    do {
+      try settings.validate()
+    } catch {
+      throw ValidationError(error.description)
+    }
+  }
+}
+
 struct Serve: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Serve the control API (the default).",
@@ -47,6 +84,8 @@ struct Serve: AsyncParsableCommand {
       """)
 
   @OptionGroup var state: StateDirectoryOption
+
+  @OptionGroup var clockGuard: ClockGuardOptions
 
   @Option(help: "Address to listen on: a loopback address only, in 127.0.0.0/8 or ::1.")
   var host = CoordinatorServer.defaultHost
@@ -136,7 +175,7 @@ struct Serve: AsyncParsableCommand {
     // version 1, and a chain that fails stops the start.
     let logger = Logger(label: "cerebryte-coordinator")
     let clocks = NodeClocks.machine(
-      settings: .defaults, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+      settings: clockGuard.settings, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
     let metrics = MetricRegistry(
       role: .coordinator, nodeID: nil, startedAt: clocks.system.now().timeIntervalSince1970)
     let alerts = AlertSink(metrics: metrics, clock: clocks.system, logger: logger)
