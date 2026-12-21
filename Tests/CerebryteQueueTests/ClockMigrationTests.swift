@@ -15,13 +15,16 @@ let releaseBeforeClock = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
   migrations: CoordinatorDatabase.kind.migrations.filter { $0.component != "clock" })
 
-/// `release` and the clock's migration, which an upgrade from it applies first, right after the replay store's.
+/// `release` and the migrations an upgrade from it applies first, right after the replay store's: the clock's, and
+/// the request floors' when it has none.
 func withClockMigration(_ release: DatabaseKind) -> DatabaseKind {
   let replay = release.migrations.prefix { $0.component == "replay" }
   let rest = release.migrations.dropFirst(replay.count)
+  let floors = rest.contains { $0.component == "request_floor" } ? [] : RequestFloorStore.migrations
   return DatabaseKind(
     name: release.name, applicationID: release.applicationID,
-    migrations: Array(replay) + ClockMarkStore.migrations + Array(rest), replayHolds: release.replayHolds,
+    migrations: Array(replay) + ClockMarkStore.migrations + floors + Array(rest),
+    replayHolds: release.replayHolds,
     carriesRosters: release.carriesRosters)
 }
 

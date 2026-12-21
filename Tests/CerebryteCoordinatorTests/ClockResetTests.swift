@@ -181,10 +181,10 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     ]] == 5)
 }
 
-/// Once a reset naming the coordinator is applied, a claim or heartbeat signed before it is refused 409
-/// `signed_before_reset`, and counted with the queue's refusals, not as refused by the clock; one signed at its time
-/// is taken.
-@Test(.timeLimit(.minutes(1))) func theAPIRefusesAClaimOrHeartbeatSignedBeforeTheCoordinatorsReset()
+/// Once a reset naming the coordinator is applied, a claim or heartbeat from a node signed no later than the latest
+/// the coordinator took from it before is refused 409 `signed_before_reset`, and counted with the queue's refusals,
+/// not as refused by the clock; one signed later is taken.
+@Test(.timeLimit(.minutes(1))) func theAPIRefusesAClaimOrHeartbeatSignedNoLaterThanItsNodesFloor()
   async throws
 {
   let coordinator = try Coordinator()
@@ -193,11 +193,14 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     case .pinned = try await coordinator.queue.pinCoordinatorIdentity(
       nodeID: Fleet.otherMac, publicKey: fleet.key(Fleet.otherMac).publicKey, requestID: UUID())
   else { throw CoordinatorTestError.unexpected }
+  let heard = Fleet.start - 1
+  _ = try await coordinator.queue.heartbeat(try fleet.heartbeat(by: Fleet.mac, issuedAt: heard))
+  #expect(try await coordinator.queue.claim(try fleet.claim(by: Fleet.mac, issuedAt: heard)) == .noWork)
   fleet.clock.advance(by: 3_600)
   _ = coordinator.clockGuard.status
   fleet.clock.advance(by: -3_600)
-  let claim = try fleet.claim(by: Fleet.mac, issuedAt: Fleet.start - 1)
-  let heartbeat = try fleet.heartbeat(by: Fleet.mac, issuedAt: Fleet.start - 1)
+  let claim = try fleet.claim(by: Fleet.mac, issuedAt: heard)
+  let heartbeat = try fleet.heartbeat(by: Fleet.mac, issuedAt: heard)
   try await coordinator.application().test(.router) { client in
     let applied = try await client.put(
       "/nodes/\(Fleet.otherMac)/clock-reset", try fleet.clockReset(for: Fleet.otherMac, replaces: futureMark))
