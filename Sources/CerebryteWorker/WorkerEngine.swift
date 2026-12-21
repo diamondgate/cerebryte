@@ -169,56 +169,84 @@ public actor WorkerEngine {
   /// start when what the last process left cannot be settled.
   ///
   /// - Parameters:
-  ///   - scrape: the scrape listener, run beside the engine over its metrics; a listener that fails, such as one
-  ///     that cannot bind its address, stops the worker. Its settings not at their defaults are logged as
+  ///   - scrape: the scrape listener, run beside the engine over its metrics. It binds first, before the worker
+  ///     settles what the last process left or sends anything, and a listener that fails, such as one that cannot
+  ///     bind its address, stops the worker. Its settings not at their defaults are logged as
   ///     `worker_setting_changed`. `onScrapeListening` is called with its port once it listens.
   public func run(
     scrape: ScrapeListener.Configuration? = nil,
     onScrapeListening: @escaping @Sendable (Int?) async -> Void = { _ in }
   ) async throws(WorkerStartError) {
+    let (listening, signal) = AsyncStream<Void>.makeStream()
     let listener: (@Sendable () async throws -> Void)?
     do {
-      listener = try scrape.map { try scrapeListener($0, onListening: onScrapeListening) }
+      listener = try scrape.map { configuration in
+        try scrapeListener(configuration) { port in
+          await onScrapeListening(port)
+          signal.yield()
+        }
+      }
     } catch {
       throw .scrapeListenerFailed(error)
     }
     warnOfChangedSettings(scrape: scrape?.settings)
     do {
-      try await Self.retryingTransient(on: environment.clock, random: environment.random) {
-        try self.recover()
-      }
-    } catch is CancellationError {
-      shutdown()
-      return
-    } catch {
-      // Whatever recovery started, such as delivering a result it settled, stops with the worker.
-      shutdown()
-      environment.logger.error("worker_recovery_failed", metadata: ["error": "\(error)"])
-      throw .recoveryFailed(error)
-    }
-    do {
       try await withThrowingDiscardingTaskGroup { group in
-        group.addTask { await self.heartbeatLoop() }
-        group.addTask { await self.claimLoop() }
-        group.addTask { await self.watchLoop() }
-        group.addTask { await self.watchMemoryPressure() }
-        group.addTask { await self.reportLoop() }
         if let listener {
           group.addTask {
+            defer { signal.finish() }
             do {
               try await listener()
             } catch  where Task.isCancelled {
               return
             }
           }
+          // A listener that ends before it listens has failed, or was cancelled: either way the worker stops.
+          guard await Self.signaled(listening) else { return }
         }
+        try await self.recoverAtStart()
+        // The listener may have failed meanwhile: then no loop starts.
+        guard !group.isCancelled else { return }
+        group.addTask { await self.heartbeatLoop() }
+        group.addTask { await self.claimLoop() }
+        group.addTask { await self.watchLoop() }
+        group.addTask { await self.watchMemoryPressure() }
+        group.addTask { await self.reportLoop() }
       }
+    } catch let error as WorkerStartError {
+      shutdown()
+      throw error
+    } catch is CancellationError {
+      shutdown()
+      return
     } catch {
       shutdown()
       environment.logger.error("metrics_listener_failed", metadata: ["error": "\(error)"])
       throw .scrapeListenerFailed(error)
     }
     shutdown()
+  }
+
+  /// Whether `stream` yields before it finishes.
+  private static func signaled(_ stream: AsyncStream<Void>) async -> Bool {
+    for await _ in stream { return true }
+    return false
+  }
+
+  /// Settles what the last process left, trying a transient failure again; a failure that is not is logged as
+  /// `worker_recovery_failed` and refuses the start.
+  private func recoverAtStart() async throws {
+    do {
+      try await Self.retryingTransient(on: environment.clock, random: environment.random) {
+        try self.recover()
+      }
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      // Whatever recovery started, such as delivering a result it settled, stops with the worker.
+      environment.logger.error("worker_recovery_failed", metadata: ["error": "\(error)"])
+      throw WorkerStartError.recoveryFailed(error)
+    }
   }
 
   /// The scrape listener over the worker's metrics, labeled with its node id, ready to run.
