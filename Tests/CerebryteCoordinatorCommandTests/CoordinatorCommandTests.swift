@@ -2,6 +2,7 @@ import ArgumentParser
 import CerebryteCoordinator
 import CerebryteDeviceEnrollment
 import CerebryteQueue
+import CerebryteScrape
 import CerebryteTestSupport
 import Testing
 
@@ -107,6 +108,71 @@ func aSessionSettingInRangeIsTaken(setting: SessionSettings.Setting) throws {
 /// range. The idle and age limits cannot be raised past the decided values.
 @Test(.timeLimit(.minutes(1)), arguments: SessionSettings.settings)
 func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
+    #expect {
+      try Serve.parse(stateDir + ["\(option)=\(value)"])
+    } throws: { error in
+      Serve.message(for: error)
+        == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
+    }
+  }
+}
+
+// MARK: - metrics scrape
+
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionThereIsNoScrapeListener() throws {
+  let serve = try Serve.parse(stateDir)
+  #expect(serve.metricsListen == nil)
+  #expect(serve.scrapeSettings == ScrapeSettings())
+  #expect(Serve.helpMessage(columns: 400).contains("--metrics-listen"))
+}
+
+@Test(.timeLimit(.minutes(1))) func theScrapeListenerTakesALoopbackAddress() throws {
+  let serve = try Serve.parse(stateDir + ["--metrics-listen", "127.0.0.1:9464"])
+  #expect(serve.metricsListen == (try ScrapeAddress(parsing: "127.0.0.1:9464")))
+  let six = try Serve.parse(stateDir + ["--metrics-listen", "[::1]:9464"])
+  #expect(six.metricsListen?.host == "::1")
+}
+
+/// An address off loopback refuses the command before anything is opened.
+@Test(
+  .timeLimit(.minutes(1)), arguments: ["0.0.0.0:9464", "192.168.1.10:9464", "localhost:9464", "[::]:9464"])
+func aScrapeListenerOffLoopbackIsRefused(address: String) {
+  #expect {
+    try Serve.parse(stateDir + ["--metrics-listen", address])
+  } throws: { error in
+    Serve.message(for: error)
+      == "--metrics-listen is \(address); the scrape listener listens on a literal loopback address only, in "
+      + "127.0.0.0/8 or ::1"
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536"])
+func aScrapeAddressNotInTheFormIsRefused(address: String) throws {
+  let refusal = try #require(throws: ScrapeAddress.Refusal.self) { try ScrapeAddress(parsing: address) }
+  #expect {
+    try Serve.parse(stateDir + ["--metrics-listen", address])
+  } throws: { error in
+    Serve.message(for: error) == refusal.description
+  }
+}
+
+/// Each scrape setting is an option of its name in dashes, taken at each end of its range.
+@Test(.timeLimit(.minutes(1)), arguments: ScrapeSettings.settings.map(\.name))
+func aScrapeSettingInRangeIsTaken(name: String) throws {
+  let setting = try #require(ScrapeSettings.settings.first { $0.name == name })
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  #expect(Serve.helpMessage(columns: 400).contains(option))
+  for value in [setting.range.lowerBound, setting.range.upperBound] {
+    let serve = try Serve.parse(stateDir + [option, "\(value)"])
+    #expect(serve.scrapeSettings[keyPath: setting.keyPath] == value)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ScrapeSettings.settings.map(\.name))
+func aScrapeSettingOutOfRangeIsRefused(name: String) throws {
+  let setting = try #require(ScrapeSettings.settings.first { $0.name == name })
   let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
   for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
     #expect {

@@ -69,6 +69,6 @@ struct LocalAPIGuardTests {
     #expect(Set(responses.keys) == ["200", "401", "400"])
     let ok = try #require(responses["200"] as? [String: Any])
     let content = try #require(ok["content"] as? [String: Any])
-    #expect(Set(content.keys) == ["text/plain"])
+    #expect(Set(content.keys) == ["text/plain; version=0.0.4"])
   }
 }
