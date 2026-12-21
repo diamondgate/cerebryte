@@ -46,6 +46,9 @@ jobs:
     runs-on: macos-26
     # Runs take 2-3 minutes warm; a cold build of the server dependencies takes longer.
     timeout-minutes: 20
+    env:
+      # The tests that drive a real coordinator or worker; see the Test steps.
+      REAL_PROCESS_TESTS: ^(CerebryteWorkerTests|CerebryteCoordinatorTests)\.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
@@ -66,12 +69,8 @@ jobs:
       # so every test runs in exactly one of them.
       - name: Test (everything but a real coordinator or worker)
         run: swift test --skip "$REAL_PROCESS_TESTS"
-        env:
-          REAL_PROCESS_TESTS: ^(CerebryteWorkerTests|CerebryteCoordinatorTests)\.
       - name: Test (a real coordinator or worker)
         run: swift test --filter "$REAL_PROCESS_TESTS"
-        env:
-          REAL_PROCESS_TESTS: ^(CerebryteWorkerTests|CerebryteCoordinatorTests)\.
 
   linux:
     name: linux (portable core)
