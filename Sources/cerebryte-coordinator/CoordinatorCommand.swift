@@ -147,10 +147,9 @@ struct Serve: AsyncParsableCommand {
     )
     let queue = opened.queue
     await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)
-    // The coordinator judges and signs by guarded time, its enrollment included.
     let enrollment = EnrollmentService(
       enrollment: CoordinatorEnrollment.make(
-        stateDirectory: state.stateDir, queue: queue, wallClock: opened.clockGuard.clock, alerts: alerts,
+        stateDirectory: state.stateDir, queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
         logger: logger),
       sleeper: ContinuousClock(), logger: logger)
     let stateDirectory = state.stateDir

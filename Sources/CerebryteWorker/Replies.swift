@@ -68,6 +68,16 @@ extension WorkerEngine {
       try stop(reference, .cancelled(reason: "job_expired"))
     case .cancelled:
       guard let cancel else { return }
+      // Not checked while the clock refuses new work (docs/spec/time.md, "States"), so not spent: the coordinator
+      // relays it with each reply, and it is checked once the clock takes work again.
+      if let refusal = clockRefusal {
+        environment.logger.info(
+          "stop_not_obeyed",
+          metadata: [
+            "job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "reason": "\(refusal)",
+          ])
+        return
+      }
       if try await obey(cancel, for: attempt) { try stop(reference, .cancelled(reason: nil)) }
     }
   }

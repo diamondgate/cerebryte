@@ -12,6 +12,9 @@ enum AdmissionOutcome: Equatable, Sendable {
   case duplicate
   /// The offer expired while the worker waited for a roster or its store; nothing is sent.
   case lapsed
+  /// Not admitted while the worker's clock refuses new work, for `reason`: nothing is sent, so the offer lapses
+  /// and the node is not excluded from the job.
+  case withheld(String)
 }
 
 /// The worker's checks of an offer, before anything is recorded.
@@ -61,6 +64,7 @@ extension WorkerEngine {
     while true {
       try Task.checkCancellation()
       if try isRecorded(offer.reference) { return duplicate(offer) }
+      if let reason = clockRefusal { return withhold(offer, reason: reason) }
       let outcome: RecordOutcome
       switch try await check(offer) {
       case .refused(let reason, let detail):
@@ -232,6 +236,15 @@ extension WorkerEngine {
     }
   }
 
+  private func withhold(_ offer: Offer, reason: String) -> AdmissionOutcome {
+    environment.logger.info(
+      "offer_withheld",
+      metadata: [
+        "job_id": "\(offer.reference.jobID)", "attempt": "\(offer.reference.attempt)", "reason": "\(reason)",
+      ])
+    return .withheld(reason)
+  }
+
   private func duplicate(_ offer: Offer) -> AdmissionOutcome {
     environment.logger.info(
       "duplicate_offer", metadata: ["job_id": "\(offer.jobID)", "attempt": "\(offer.attempt)"])
@@ -243,6 +256,7 @@ extension WorkerEngine {
   /// Asks the coordinator to start an admitted attempt; only once told `started` may it run. Sent again unchanged
   /// after a failure while valid, then signed afresh. A heartbeat reply may settle the attempt meanwhile.
   func start(_ reference: AttemptReference) async throws -> StartOutcome {
+    if let reason = clockRefusal { return try drop(reference, from: .admitted, reason: reason) }
     guard try transition(reference, from: .admitted, to: .startRequested, nil) else { return .settled }
     var backoff = Backoff()
     var request = try requestSigner.sign(.attemptStart, body: reference, under: heldRoster)
@@ -263,16 +277,7 @@ extension WorkerEngine {
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: honoredRetryAfter(problem), random: environment.random))
       case .refused(let problem):
-        guard try transition(reference, from: .startRequested, to: .dropped, (.dropped, problem.reason))
-        else {
-          return .settled
-        }
-        environment.logger.info(
-          "attempt_dropped",
-          metadata: [
-            "job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "reason": "\(problem.reason)",
-          ])
-        return .dropped(problem.reason)
+        return try drop(reference, from: .startRequested, reason: problem.reason)
       case .unreachable, .heartbeat, .offer, .noOffer, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
@@ -281,6 +286,18 @@ extension WorkerEngine {
         request = try requestSigner.sign(.attemptStart, body: reference, under: heldRoster)
       }
     }
+  }
+
+  /// Drops an attempt that never ran, for `reason`: one the coordinator refused to start, or one the worker does not
+  /// ask to start while its clock refuses new work.
+  private func drop(_ reference: AttemptReference, from phase: AttemptPhase, reason: String) throws
+    -> StartOutcome
+  {
+    guard try transition(reference, from: phase, to: .dropped, (.dropped, reason)) else { return .settled }
+    environment.logger.info(
+      "attempt_dropped",
+      metadata: ["job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "reason": "\(reason)"])
+    return .dropped(reason)
   }
 
   /// Moves an attempt and records why, in one transaction; false when it was no longer in `from`.

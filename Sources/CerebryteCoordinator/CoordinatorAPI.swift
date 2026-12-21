@@ -4,6 +4,7 @@ import CerebryteEnrollment
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteStorage
 import Foundation
 import Logging
 import OpenAPIRuntime
@@ -22,17 +23,23 @@ public struct CoordinatorAPI: APIProtocol {
   static let defaultPageSize: Int64 = 50
 
   let queue: JobQueue
+  /// The guard whose guarded time the queue judges by: while its state refuses new work, so does every operation
+  /// but `getHealth`.
+  let clockGuard: ClockGuard
   /// Nil when nothing serves sessions: the session operations answer `session_unavailable`. Weak, as the session
   /// service holds the handlers made of this API; the application holds it (``SessionShutdown``).
   weak var sessions: SessionService?
   let logger: Logger
 
-  public init(queue: JobQueue, logger: Logger = Logger(label: "cerebryte-coordinator")) {
-    self.init(queue: queue, sessions: nil, logger: logger)
+  public init(
+    queue: JobQueue, clockGuard: ClockGuard, logger: Logger = Logger(label: "cerebryte-coordinator")
+  ) {
+    self.init(queue: queue, clockGuard: clockGuard, sessions: nil, logger: logger)
   }
 
-  init(queue: JobQueue, sessions: SessionService?, logger: Logger) {
+  init(queue: JobQueue, clockGuard: ClockGuard, sessions: SessionService?, logger: Logger) {
     self.queue = queue
+    self.clockGuard = clockGuard
     self.sessions = sessions
     self.logger = logger
   }
@@ -500,6 +507,12 @@ extension CoordinatorAPI {
     _ operation: OperationLabel, or problem: (Int, Components.Responses.Problem) -> Output,
     _ body: () async throws(APIProblem) -> Output
   ) async -> Output {
+    // Nothing is judged, recorded or answered against a clock the guard does not trust (docs/spec/time.md,
+    // "States"): the client waits, as for an unavailable store.
+    if let reason = clockGuard.status.state.refusalReason {
+      let refusal = APIProblem.clockRefused(reason: reason)
+      return problem(refusal.status, refusal.response)
+    }
     do {
       return try await body()
     } catch {

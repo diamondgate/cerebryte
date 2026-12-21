@@ -567,7 +567,9 @@ public actor WorkerEngine {
   /// Sends one claim, if the worker may claim, and returns its answer. The same bytes are sent again after a
   /// failure while they are valid, so a lost answer gets the same offer again.
   func claim() async throws -> ClaimOutcome {
-    guard maximumClaimWait != nil, standingRefusal == nil, roster.permitsClaims(at: now), try hasRoom() else {
+    guard maximumClaimWait != nil, standingRefusal == nil, clockRefusal == nil, roster.permitsClaims(at: now),
+      try hasRoom()
+    else {
       return .notClaiming
     }
     let wait = claimWait
@@ -624,6 +626,10 @@ public actor WorkerEngine {
 
   private var now: Int64 { wholeSeconds(environment.clockGuard.clock.now()) }
 
+  /// Why the clock's state refuses new work now, nil while it takes work (docs/spec/time.md, "States"): the worker
+  /// then claims nothing, admits no offer, starts nothing and obeys no relayed cancel, and goes on with the rest.
+  var clockRefusal: String? { environment.clockGuard.status.state.refusalReason }
+
   /// The `Retry-After` a refusal gives, held to the configured ceiling: a coordinator cannot park the worker.
   func honoredRetryAfter(_ problem: CoordinatorProblem) -> Int64? {
     problem.retryAfterSeconds.map { min($0, environment.limits.retryAfterCeilingSeconds) }
@@ -659,7 +665,8 @@ enum ClaimOutcome: Equatable, Sendable {
   case offer(Offer)
   case noOffer
   case refused(String)
-  /// No claim was sent: no heartbeat answered yet, the roster does not let the node claim, or it has no room.
+  /// No claim was sent: no heartbeat answered yet, the roster does not let the node claim, its clock refuses new
+  /// work, or it has no room.
   case notClaiming
 }
 

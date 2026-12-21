@@ -24,6 +24,17 @@ public enum ClockState: String, Sendable, CaseIterable {
     case .behind, .unconfirmed, .quarantined: true
     }
   }
+
+  /// The reason a node gives for the new work it refuses in this state: the API's problem reason on the
+  /// coordinator, and what the worker logs; nil while it takes work.
+  public var refusalReason: String? {
+    switch self {
+    case .ok, .holding: nil
+    case .behind: "clock_behind"
+    case .unconfirmed: "clock_unconfirmed"
+    case .quarantined: "clock_quarantined"
+    }
+  }
 }
 
 /// The guard's standing at one reading.

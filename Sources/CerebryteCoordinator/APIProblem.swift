@@ -32,6 +32,9 @@ enum APIProblem: Error {
   case unsupportedMediaType
   /// The queue returned a value the spec cannot express: a build defect.
   case unrepresentable
+  /// The coordinator's clock refuses new work, for `reason`: `clock_behind`, `clock_unconfirmed` or
+  /// `clock_quarantined` (docs/spec/time.md, "States").
+  case clockRefused(reason: String)
 
   /// Seconds a client waits before retrying a 503.
   static let retryAfter: Int64 = 5
@@ -51,6 +54,7 @@ enum APIProblem: Error {
     case .bodyUnreadable: "body_unreadable"
     case .unsupportedMediaType: "unsupported_media_type"
     case .unrepresentable: "internal_error"
+    case .clockRefused(let reason): reason
     }
   }
 
@@ -84,7 +88,9 @@ enum APIProblem: Error {
     case .bodyTooLarge: 413
     case .unsupportedMediaType: 415
     case .queue(.quotaExceeded): 429
-    case .queue(.rosterUnavailable), .queue(.storeUnavailable), .sessionUnavailable, .sessionCapacity: 503
+    case .queue(.rosterUnavailable), .queue(.storeUnavailable), .sessionUnavailable, .sessionCapacity,
+      .clockRefused:
+      503
     case .unrepresentable, .responseTooLarge: 500
     }
   }

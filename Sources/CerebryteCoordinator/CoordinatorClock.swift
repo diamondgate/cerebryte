@@ -6,6 +6,9 @@ struct CoordinatorClock: Sendable {
   let clockGuard: ClockGuard
   let logger: Logger
 
+  /// Whether the clock's state refuses new work now (docs/spec/time.md, "States").
+  var refusesWork: Bool { clockGuard.status.state.refusesWork }
+
   /// Writes the mark and the pending events when due. A write that fails is logged and tried again at the next
   /// sweep: the events wait, and the mark only lags.
   func checkpoint() { write { try clockGuard.checkpoint() } }
