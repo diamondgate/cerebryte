@@ -151,6 +151,23 @@ func aClockSettingOutOfRangeIsRefused(setting: ClockGuardSettings.Setting) {
   }
 }
 
+/// The clock options given reach the guard the command starts with, not only the parsed options.
+@Test(.timeLimit(.minutes(1))) func theClockSettingsGivenReachTheGuard() throws {
+  let parsed = try Serve.parse(
+    stateDir + [
+      "--clock-backwards-limit-seconds", "10", "--clock-step-settle-seconds", "600",
+      "--clock-drift-drain-ppm", "250",
+    ])
+  var expected = ClockGuardSettings()
+  expected.backwardsLimitSeconds = 10
+  expected.stepSettleSeconds = 600
+  expected.driftDrainPPM = 250
+  let clockGuard = try parsed.clocks.clockGuard(on: try inMemoryCoordinatorDatabase())
+  #expect(clockGuard.settings == expected)
+  #expect(
+    try Serve.parse(stateDir).clocks.clockGuard(on: try inMemoryCoordinatorDatabase()).settings == .defaults)
+}
+
 // MARK: - enroll
 
 @Test(.timeLimit(.minutes(1))) func enrollIsASubcommand() {

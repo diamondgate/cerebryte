@@ -1,6 +1,7 @@
 import ArgumentParser
 import CerebryteDeviceEnrollment
 import CerebryteStorage
+import CerebryteTestSupport
 import Testing
 
 @testable import CerebryteWorker
@@ -121,6 +122,26 @@ func aClockSettingOutOfRangeIsRefused(setting: ClockGuardSettings.Setting) {
         == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
     }
   }
+}
+
+/// The clock options given reach the guard the command starts with, not only the parsed options.
+@Test(.timeLimit(.minutes(1))) func theClockSettingsGivenReachTheGuard() throws {
+  let state = ["--state-dir", "/private/tmp/worker"]
+  let parsed = try Run.parse(
+    state + [
+      "--clock-backwards-limit-seconds", "10", "--clock-step-settle-seconds", "600",
+      "--clock-drift-drain-ppm", "250",
+    ])
+  var expected = ClockGuardSettings()
+  expected.backwardsLimitSeconds = 10
+  expected.stepSettleSeconds = 600
+  expected.driftDrainPPM = 250
+  let directory = try TemporaryDirectory()
+  let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
+  #expect(try parsed.clocks.clockGuard(on: database).settings == expected)
+  let other = try TemporaryDirectory()
+  let defaults = try StateDatabase.open(WorkerDatabase.kind, in: other.path, at: Fleet.start)
+  #expect(try Run.parse(state).clocks.clockGuard(on: defaults).settings == .defaults)
 }
 
 @Test(.timeLimit(.minutes(1))) func theStateDirectoryMustBeAbsolute() {
