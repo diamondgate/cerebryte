@@ -90,16 +90,19 @@ public struct ClockMarkStore: Sendable {
 
   public init(database: Database) { self.database = database }
 
-  /// The stored mark; nil before the first write.
-  /// The content hash of the latest reset applied, nil before any.
-  func latestAppliedReset() throws -> Data? {
+  /// The latest reset applied, nil before any.
+  func latestAppliedReset() throws -> LatestReset? {
     try database.withConnection { connection in
       try connection.row(
-        "SELECT reset_hash FROM clock_events WHERE reset_hash IS NOT NULL ORDER BY sequence DESC LIMIT 1"
-      ) { try $0.blob(0) }
+        """
+        SELECT reset_hash, replaced_high_water, high_water FROM clock_events WHERE reset_hash IS NOT NULL
+        ORDER BY sequence DESC LIMIT 1
+        """
+      ) { LatestReset(hash: try $0.blob(0), lowered: difference(try $0.integer(1), try $0.integer(2))) }
     }
   }
 
+  /// The stored mark; nil before the first write.
   func load() throws -> StoredMark? {
     try database.withConnection { try Self.load(in: $0) }
   }
@@ -321,6 +324,19 @@ func milliseconds(_ duration: Duration) -> Int64 {
 }
 
 /// A reset as the store records it: its event, the mark it replaces, and the object's exact bytes and content hash.
+/// The latest reset applied to a node's mark.
+public struct LatestReset: Equatable, Sendable {
+  /// Its content hash.
+  public let hash: Data
+  /// How far it lowered the mark: the mark it replaced less the one it set.
+  public let lowered: Int64
+
+  public init(hash: Data, lowered: Int64) {
+    self.hash = hash
+    self.lowered = lowered
+  }
+}
+
 struct AppliedReset {
   let event: ClockEvent
   let replacedHighWater: Int64

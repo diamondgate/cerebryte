@@ -358,7 +358,9 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
 
 /// An attempt started while the coordinator's clock ran ahead keeps the runtime it has had: the quarantine moves its
 /// start back by as far as the reset lowered the mark.
-@Test(.timeLimit(.minutes(1))) func aCoordinatorsQuarantineKeepsTheRuntimeOfAnAttemptStartedAhead() async throws {
+@Test(.timeLimit(.minutes(1))) func aCoordinatorsQuarantineKeepsTheRuntimeOfAnAttemptStartedAhead()
+  async throws
+{
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
   _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)

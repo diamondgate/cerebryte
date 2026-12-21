@@ -219,10 +219,11 @@ extension JobQueue {
   ///   than the clock tolerance after the coordinator's time: each would keep a newer genuine one out. A node whose
   ///   prekey is dropped is told it holds none, and publishes its current one again;
   /// - brings back every time of a live job, attempt or node the coordinator stamped by its own clock after the new
-  ///   time, which only a clock that ran ahead stamped. A time something started at becomes the new time; an
-  ///   offer's timeout keeps its window, counted from the new time. Then the times held in memory, the queue's own
-  ///   start among them, the same way.
-  public func quarantineDatedAhead() throws(QueueRejection) -> DatedAhead {
+  ///   time, which only a clock that ran ahead stamped. A running attempt's start moves back by `lowered`, how far
+  ///   the reset lowered the mark, so it keeps the runtime it has had, never to after the new time; another time
+  ///   something started at becomes the new time; an offer's timeout keeps its window, counted from the new time.
+  ///   Then the times held in memory, the queue's own start among them, the same way.
+  public func quarantineDatedAhead(loweredBy lowered: Int64) throws(QueueRejection) -> DatedAhead {
     let now = self.now
     let limit = now + SignedObjectVerifier.clockTolerance
     let (dropped, moved) = try write { connection -> ([DroppedAhead], [MovedAhead]) in
@@ -240,7 +241,7 @@ extension JobQueue {
       var dropped = prekeys
       dropped.append(contentsOf: authority)
       if let checkpoint { dropped.append(checkpoint) }
-      return (dropped, try Self.bringBack(to: now, in: connection))
+      return (dropped, try Self.bringBack(to: now, loweredBy: lowered, in: connection))
     }
     if dropped.contains(where: { $0.objectType == .rosterCheckpoint }) { checkpoint = nil }
     startedAt = min(startedAt, now)
@@ -252,13 +253,16 @@ extension JobQueue {
   }
 
   /// The stored times of what is still live that the coordinator stamped after `now`. An ended job or attempt keeps
-  /// its times, as its history does: nothing judges them again.
-  private static func bringBack(to now: Int64, in connection: Connection) throws -> [MovedAhead] {
+  /// its times, as its history does: nothing judges them again. Each lands at or before `now`, so carrying the
+  /// quarantine out again moves nothing further.
+  private static func bringBack(
+    to now: Int64, loweredBy lowered: Int64, in connection: Connection
+  ) throws -> [MovedAhead] {
     let at = SQLiteValue.integer(now)
-    let statements: [(String, StaticString)] = [
+    let statements: [(String, StaticString, [SQLiteValue])] = [
       (
         "nodes.last_heartbeat_received_at",
-        "UPDATE nodes SET last_heartbeat_received_at = ?1 WHERE last_heartbeat_received_at > ?1"
+        "UPDATE nodes SET last_heartbeat_received_at = ?1 WHERE last_heartbeat_received_at > ?1", [at]
       ),
       // SQLite reads every right-hand side from the row as it was, so the window is the offer's own.
       (
@@ -266,11 +270,14 @@ extension JobQueue {
         """
         UPDATE attempts SET offer_expires_at = ?1 + (offer_expires_at - offered_at), offered_at = ?1
         WHERE state IN ('offered', 'running') AND offered_at > ?1
-        """
+        """, [at]
       ),
+      // The coordinator stamped the start by its guarded time, never past the mark the reset replaced, so moved
+      // back by as far as the reset lowered it, it lands no later than the new mark.
       (
         "attempts.started_at",
-        "UPDATE attempts SET started_at = ?1 WHERE state = 'running' AND started_at > ?1"
+        "UPDATE attempts SET started_at = min(started_at - ?2, ?1) WHERE state = 'running' AND started_at > ?1",
+        [at, .integer(lowered)]
       ),
       // Placement orders a band's jobs by submission, so a live job submitted ahead would wait behind every one
       // submitted since the reset. Those brought back are ordered among themselves by job id.
@@ -279,19 +286,21 @@ extension JobQueue {
         """
         UPDATE jobs SET submitted_at = ?1
         WHERE state NOT IN ('succeeded', 'failed', 'cancelled', 'expired') AND submitted_at > ?1
-        """
+        """, [at]
       ),
+      // A back-off moved back by as far as the reset lowered the mark could still end after the new time, and the
+      // quarantine carried out again would move it back a second time, so it ends at the new time instead.
       (
         "jobs.not_before",
         """
         UPDATE jobs SET not_before = ?1
         WHERE state NOT IN ('succeeded', 'failed', 'cancelled', 'expired') AND not_before > ?1
-        """
+        """, [at]
       ),
     ]
     var moved: [MovedAhead] = []
-    for (column, sql) in statements {
-      try connection.run(sql, at)
+    for (column, sql, values) in statements {
+      try connection.run(sql, values)
       if connection.changes > 0 { moved.append(MovedAhead(column: column, count: connection.changes)) }
     }
     return moved

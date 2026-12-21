@@ -133,8 +133,8 @@ public final class ClockGuard: Sendable {
     var writtenHighWater: Int64?
     /// When the mark was last written, on the monotonic clock.
     var writtenAt: Duration?
-    /// The content hash of the latest reset applied.
-    var appliedReset: Data?
+    /// The latest reset applied.
+    var latestReset: LatestReset?
   }
 
   /// What one write stores.
@@ -212,7 +212,7 @@ public final class ClockGuard: Sendable {
   ) throws {
     try settings.validate()
     let stored = try store.load()
-    let appliedReset = try store.latestAppliedReset()
+    let latestReset = try store.latestAppliedReset()
     self.settings = settings
     self.store = store
     self.system = system
@@ -224,7 +224,7 @@ public final class ClockGuard: Sendable {
         reckoning: ClockReckoning(
           stored: stored, system: system.now().timeIntervalSince1970, boot: boot.now(), monotonic: elapsed(),
           settings: settings),
-        writtenHighWater: stored?.highWater, writtenAt: nil, appliedReset: appliedReset))
+        writtenHighWater: stored?.highWater, writtenAt: nil, latestReset: latestReset))
   }
 
   /// Guarded time, for every verifier and all time-driven work.
@@ -248,7 +248,11 @@ public final class ClockGuard: Sendable {
 
   /// The content hash of the latest reset applied to this node's mark, nil before any: what its heartbeats report, so
   /// that the coordinator knows a heartbeat older than its last was signed after the reset.
-  public var appliedReset: Data? { held.withLock { $0.appliedReset } }
+  public var appliedReset: Data? { latestReset?.hash }
+
+  /// The latest reset applied to this node's mark, nil before any: its hash, and how far it lowered the mark, by
+  /// which the coordinator's quarantine moves back the starts it stamped ahead (docs/spec/time.md, "Quarantine").
+  public var latestReset: LatestReset? { held.withLock { $0.latestReset } }
 
   /// How long the state has refused new work, as of a reading now.
   public var refusals: ClockRefusals {
@@ -312,7 +316,8 @@ public final class ClockGuard: Sendable {
         held.reckoning.reset(to: applied.event.highWater)
         held.writtenHighWater = applied.event.highWater
         held.writtenAt = now
-        held.appliedReset = applied.hash
+        held.latestReset = LatestReset(
+          hash: applied.hash, lowered: difference(applied.replacedHighWater, applied.event.highWater))
       }
       return events + [applied.event]
     }
