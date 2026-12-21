@@ -13,8 +13,8 @@ import Testing
 // The worker's scrape listener: the coordinator's, run by the worker over its own registry (docs/operations.md,
 // "Scraping the metrics"). These start real listeners, so they run with the other real-process tests.
 
-/// The worker's text, to a caller with the token and to no other, while the coordinator never answers: every series carries the
-/// node's id, and the scrape is counted like any other.
+/// The worker's text, to a caller with the token and to no other, while the coordinator never answers: every
+/// series carries the node's id, and the scrape is counted like any other.
 @Test(.timeLimit(.minutes(1))) func theWorkerServesItsMetricsWhileTheCoordinatorIsUnreachable() async throws {
   let setup = try EngineSetup()
   let engine = try setup.engine()

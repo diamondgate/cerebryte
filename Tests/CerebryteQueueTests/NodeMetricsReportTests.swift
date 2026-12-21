@@ -8,8 +8,8 @@ import Testing
 @testable import CerebryteQueue
 
 // Worker reports (docs/spec/metrics.md, "Worker reports"): a node's signed `node-metrics`, checked like any node
-// request, authorized by `node.heartbeat`, de-duplicated by (started_at, sequence) and kept in memory. Every field
-// of a report is untrusted input: nothing it carries becomes a label value, and its size is capped.
+// request, authorized by `node.heartbeat`, de-duplicated by run and sequence and kept in memory. Every field of a
+// report is untrusted input: nothing it carries becomes a label value, and its size and times are bounded.
 
 private func offers(_ count: Int64, reason: String = "none") -> NodeMetricSample {
   NodeMetricSample(

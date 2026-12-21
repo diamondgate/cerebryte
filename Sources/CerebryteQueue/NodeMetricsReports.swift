@@ -88,10 +88,10 @@ struct NodeMetricsReports: Sendable {
 
 extension JobQueue {
   /// Takes a node's signed `node-metrics` (docs/spec/job-queue.md, "Worker reports"): checked as every node request
-  /// is, and authorized by `node.heartbeat`. The same object again is `replayed`; one of the held report's run no
-  /// later than it by sequence is `stale_report` and changes nothing, while one of another run replaces it. The samples the catalogue
-  /// does not hold are dropped and counted. Every report is counted by result, and a refusal once its signer is
-  /// known is noticed with its node.
+  /// is, and authorized by `node.heartbeat`. The same object again is `replayed`; one of the held report's run
+  /// no later than it by sequence is `stale_report` and changes nothing, while one of another run replaces it.
+  /// The samples the catalog does not hold are dropped and counted. Every report is counted by result, and a
+  /// refusal once its signer is known is noticed with its node.
   public nonisolated func reportNodeMetrics(_ encoded: Data) async throws(QueueRejection) {
     do throws(QueueRejection) {
       let request = try gate.check(encoded, as: .nodeMetrics, from: [.node], body: NodeMetricsBody.self)

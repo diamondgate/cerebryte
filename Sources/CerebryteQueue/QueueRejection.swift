@@ -42,7 +42,7 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case heartbeatRequired
   /// The heartbeat is older than the node's last accepted one.
   case staleHeartbeat
-  /// A metrics report no later, by (started_at, sequence), than the node's held one.
+  /// A metrics report of the held one's run, no later than it by sequence.
   case staleReport
   /// The coordinator has no roster yet, so it cannot check signers.
   case rosterUnavailable
