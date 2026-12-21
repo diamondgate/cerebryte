@@ -14,8 +14,13 @@ private func keys(_ text: String) -> [Key] {
 }
 
 private func pasted(_ text: String) -> String? {
-  guard case .paste(let result) = keys(pasteStart + Array(text.utf8) + pasteEnd).first else { return nil }
+  guard case .paste(let result, _) = keys(pasteStart + Array(text.utf8) + pasteEnd).first else { return nil }
   return result
+}
+
+private func truncated(_ text: String) -> Bool? {
+  guard case .paste(_, let flag) = keys(pasteStart + Array(text.utf8) + pasteEnd).first else { return nil }
+  return flag
 }
 
 @Test func decodesArrowsAndControl() {
@@ -97,28 +102,57 @@ private func pasted(_ text: String) -> String? {
 }
 
 @Test func bracketedPasteIsOneKey() {
-  #expect(keys(pasteStart + Array("ls\n\u{1B}[2J".utf8) + pasteEnd) == [.paste("ls\n\u{1B}[2J")])
+  #expect(
+    keys(pasteStart + Array("ls\n\u{1B}[2J".utf8) + pasteEnd) == [.paste("ls\n\u{1B}[2J", truncated: false)])
 }
 
 @Test func pasteKeepsPartialEndMarkers() {
   #expect(pasted("a\u{1B}[20\u{1B}\u{1B}[201x") == "a\u{1B}[20\u{1B}\u{1B}[201x")
 }
 
-@Test func pasteSurvivesSplitFeedsAndEscapeFlush() {
+@Test func pasteSurvivesSplitFeeds() {
   var decoder = KeyDecoder()
-  #expect(decoder.feed(pasteStart + Array("ab\u{1B}".utf8)) == [])
+  #expect(decoder.feed(pasteStart + Array("ab\r".utf8)) == [])
+  #expect(decoder.feed(Array("\n\u{1B}".utf8)) == [])
+  #expect(decoder.feed(Array("[201~c".utf8)) == [.paste("ab\n", truncated: false), .character("c")])
+}
+
+@Test func pasteNormalizesCarriageReturns() {
+  #expect(keys(pasteStart + Array("a\r\nb\rc".utf8) + pasteEnd) == [.paste("a\nb\nc", truncated: false)])
+  #expect(pasted("a\r\r\n\nb") == "a\n\n\nb")
+}
+
+@Test func idleFlushEndsUnterminatedPaste() {
+  var decoder = KeyDecoder()
+  #expect(decoder.feed(pasteStart + Array("abc".utf8)) == [])
+  #expect(decoder.flushPendingEscape() == [.paste("abc", truncated: false)])
+  #expect(decoder.feed([0x03]) == [.controlC])
   #expect(decoder.flushPendingEscape() == [])
-  #expect(decoder.feed(Array("[201~c".utf8)) == [.paste("ab"), .character("c")])
+}
+
+@Test func idleFlushKeepsAPartialEndMarker() {
+  var decoder = KeyDecoder()
+  #expect(decoder.feed(pasteStart + Array("ab\u{1B}[20".utf8)) == [])
+  #expect(decoder.flushPendingEscape() == [.paste("ab\u{1B}[20", truncated: false)])
 }
 
 @Test func oversizedPasteIsTruncated() {
   let text =
     String(repeating: "a", count: KeyDecoder.maximumPasteBytes - 1) + String(repeating: "é", count: 500_000)
   #expect(pasted(text) == String(repeating: "a", count: KeyDecoder.maximumPasteBytes - 1))
+  #expect(truncated(text) == true)
   #expect(pasted(String(repeating: "a", count: 1 << 20))?.utf8.count == KeyDecoder.maximumPasteBytes)
+  #expect(truncated(String(repeating: "a", count: 1 << 20)) == true)
+  #expect(truncated(String(repeating: "a", count: KeyDecoder.maximumPasteBytes)) == false)
+}
+
+@Test func truncationIsJudgedAfterLineBreaksAreNormalized() {
+  #expect(truncated(String(repeating: "a\r\n", count: 30_000)) == false)
+  #expect(truncated(String(repeating: "a\r\n", count: 40_000)) == true)
 }
 
 @Test func truncationDoesNotSplitAJoinedEmoji() {
   let lead = String(repeating: "a", count: KeyDecoder.maximumPasteBytes - 5)
   #expect(pasted(lead + "👨\u{200D}👩\u{200D}👧") == lead)
+  #expect(truncated(lead + "👨\u{200D}👩\u{200D}👧") == true)
 }

@@ -22,6 +22,7 @@ public struct KeyDecoder: Sendable {
 
   private var state = State.ground
   private var pasted: [UInt8] = []
+  private var pasteFollowsCarriageReturn = false
 
   public init() {}
 
@@ -34,7 +35,8 @@ public struct KeyDecoder: Sendable {
   }
 
   /// Settles an ESC that nothing followed. Call it once input has been quiet for 50 ms: a lone ESC becomes
-  /// `.escape`, and an unfinished escape sequence is abandoned. A paste in progress is left alone.
+  /// `.escape`, an unfinished escape sequence is abandoned, and a paste whose end marker has not arrived is
+  /// delivered as it stands, so that a lost marker cannot swallow all later input.
   public mutating func flushPendingEscape() -> [Key] {
     switch state {
     case .escape:
@@ -43,7 +45,10 @@ public struct KeyDecoder: Sendable {
     case .controlSequence, .singleShift:
       state = .ground
       return []
-    case .ground, .utf8, .paste:
+    case .paste(let matched):
+      keep(Self.pasteEnd[..<matched])
+      return [finishPaste()]
+    case .ground, .utf8:
       return []
     }
   }
@@ -107,7 +112,7 @@ public struct KeyDecoder: Sendable {
   private mutating func finishControlSequence(parameters: String, final: UInt8, into keys: inout [Key]) {
     switch (parameters, Character(Unicode.Scalar(final))) {
     case ("200", "~"):
-      pasted = []
+      pasteFollowsCarriageReturn = false
       state = .paste(matchedEndBytes: 0)
     case ("1", "~"), ("7", "~"): keys.append(.home)
     case ("4", "~"), ("8", "~"): keys.append(.end)
@@ -142,9 +147,7 @@ public struct KeyDecoder: Sendable {
       if matched + 1 < Self.pasteEnd.count {
         state = .paste(matchedEndBytes: matched + 1)
       } else {
-        keys.append(.paste(Self.truncatedPaste(pasted)))
-        pasted = []
-        state = .ground
+        keys.append(finishPaste())
       }
       return
     }
@@ -157,22 +160,31 @@ public struct KeyDecoder: Sendable {
     }
   }
 
+  /// Line breaks are normalized here, before the limit applies: a carriage return becomes a line feed, and a line
+  /// feed that follows one is dropped.
   private mutating func keep(_ bytes: some Collection<UInt8>) {
-    let room = Self.maximumPasteBytes + Self.pasteOverrunBytes - pasted.count
-    pasted.append(contentsOf: bytes.prefix(max(room, 0)))
+    for byte in bytes {
+      let completesLineBreak = pasteFollowsCarriageReturn && byte == UInt8(ascii: "\n")
+      pasteFollowsCarriageReturn = byte == UInt8(ascii: "\r")
+      if !completesLineBreak && pasted.count < Self.maximumPasteBytes + Self.pasteOverrunBytes {
+        pasted.append(pasteFollowsCarriageReturn ? UInt8(ascii: "\n") : byte)
+      }
+    }
   }
 
-  /// The whole characters of `bytes` that fit in `maximumPasteBytes`.
-  private static func truncatedPaste(_ bytes: [UInt8]) -> String {
-    let text = String(decoding: bytes, as: UTF8.self)
+  /// Ends the paste with the whole characters that fit in `maximumPasteBytes`.
+  private mutating func finishPaste() -> Key {
+    let text = String(decoding: pasted, as: UTF8.self)
+    pasted = []
+    state = .ground
     var end = text.startIndex
     var count = 0
     for character in text {
       count += character.utf8.count
-      if count > maximumPasteBytes { break }
+      if count > Self.maximumPasteBytes { break }
       end = text.index(after: end)
     }
-    return String(text[..<end])
+    return .paste(String(text[..<end]), truncated: end < text.endIndex)
   }
 
   private static func controlKey(_ byte: UInt8) -> Key? {
