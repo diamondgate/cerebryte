@@ -156,3 +156,44 @@ private func stoppedBehind(in directory: TemporaryDirectory, boot: ManualBootClo
   try apply(try reset(fleet, replacing: mark), to: restarted)
   #expect(restarted.state == .quarantined)
 }
+
+/// The stored drift bucket's level, in milliseconds.
+private func storedDrift(of node: GuardedNode) throws -> Int64? {
+  try ClockMarkStore(database: node.database).load()?.writtenAt.driftMilliseconds
+}
+
+/// The mark written while behind carries the clocks read when the node fell behind, so a restart drains the drift
+/// bucket by the time since then; the level written makes up for it, and a restart within the boot goes on with the
+/// level the node had.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aRestartWhileBehindGoesOnWithTheDriftTheNodeHad(restarted: Bool) throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  let node: GuardedNode
+  if restarted {
+    do { _ = try fallenBehindWithDrift(in: directory, system: system, boot: boot).clockGuard.flush() }
+    node = try GuardedNode(in: directory, system: system, boot: boot)
+    #expect(node.state == .behind)
+  } else {
+    node = try fallenBehindWithDrift(in: directory, system: system, boot: boot)
+  }
+  // Stepped to a second short of the mark: back within the limit, so the mark is written with the node's own level.
+  node.step(999)
+  #expect(node.state == .holding)
+  _ = try node.clockGuard.flush()
+  #expect(try storedDrift(of: node) == 2_000)
+}
+
+/// A node whose bucket held 3 s when it fell behind, and which has been behind for 2 000 s: at 500 parts per million
+/// that drains 1 s.
+private func fallenBehindWithDrift(
+  in directory: TemporaryDirectory, system: ManualClock, boot: ManualBootClock
+) throws -> GuardedNode {
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  node.slew(10, ppm: 300_000)
+  node.step(-3_000)
+  #expect(node.state == .behind)
+  node.pass(2_000)
+  return node
+}
