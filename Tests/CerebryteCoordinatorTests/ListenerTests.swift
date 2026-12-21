@@ -148,14 +148,30 @@ private func exerciseScrape(bearer: HTTPFields, reported: borrowing Mutex<Int?>,
   try? await elsewhere.shutdown()
 }
 
-/// Whether this host has an IPv6 loopback address to bind: some containers have none.
-private let ipv6LoopbackIsUsable: Bool = bindsIPv6Loopback()
+/// Whether this host can use its IPv6 loopback address as these tests do: `::1` resolves as the listener's bind
+/// resolves it (no hints) and as the test client's connect does (a TCP stream), and a socket binds it. A container
+/// with no IPv6 address but loopback can bind `::1` and still fail to resolve it, as glibc's getaddrinfo then
+/// answers EAI_ADDRFAMILY.
+private let ipv6LoopbackIsUsable: Bool =
+  resolvesIPv6Loopback(hinted: false) && resolvesIPv6Loopback(hinted: true)
+  && bindsIPv6Loopback()
 
 #if canImport(Glibc)
   private let streamSocket = Int32(SOCK_STREAM.rawValue)
 #else
   private let streamSocket = SOCK_STREAM
 #endif
+
+private func resolvesIPv6Loopback(hinted: Bool) -> Bool {
+  var hints = addrinfo()
+  hints.ai_socktype = streamSocket
+  hints.ai_protocol = Int32(IPPROTO_TCP)
+  var found: UnsafeMutablePointer<addrinfo>?
+  let result = hinted ? getaddrinfo("::1", "0", &hints, &found) : getaddrinfo("::1", "0", nil, &found)
+  defer { if let found { freeaddrinfo(found) } }
+  guard result == 0, let found else { return false }
+  return found.pointee.ai_family == AF_INET6
+}
 
 private func bindsIPv6Loopback() -> Bool {
   let descriptor = socket(AF_INET6, streamSocket, 0)
