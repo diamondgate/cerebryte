@@ -22,7 +22,7 @@ private func excursionAndReset(_ harness: Harness) async throws {
   try await harness.queue.sweep()
   try harness.database.withConnection { try $0.execute("DELETE FROM replay_entries") }
   harness.clock.advance(by: -excursion + 1)
-  _ = try await harness.queue.dropDatedAhead()
+  _ = try await harness.queue.quarantineDatedAhead()
 }
 
 @Test(.timeLimit(.minutes(1))) func aJobSpecAcceptedBeforeAResetMakesNoSecondJob() async throws {
@@ -183,4 +183,123 @@ private func excursionAndReset(_ harness: Harness) async throws {
     return
   }
   #expect(drawn.jobID == waiting.jobID)
+}
+
+// MARK: The coordinator's own times
+
+/// How far ahead the coordinator's clock ran while it took work: a time source that put it and its workers ahead
+/// together.
+private let ranAhead: TimeInterval = 1_800
+
+/// Runs the coordinator's clock ahead, does `during` there, then corrects it and carries out the quarantine: what
+/// the quarantine moved back.
+private func aheadAndReset(_ harness: Harness, during: () async throws -> Void) async throws -> [MovedAhead] {
+  harness.clock.advance(by: ranAhead)
+  try await during()
+  harness.clock.advance(by: -ranAhead + 1)
+  return try await harness.queue.quarantineDatedAhead().moved
+}
+
+private func liveness(of node: String, _ harness: Harness) throws -> String? {
+  try harness.database.withConnection { connection in
+    try connection.row("SELECT liveness FROM nodes WHERE node_id = ?1", [.text(node)]) { try $0.text(0) }
+  }
+}
+
+/// A heartbeat taken at the ahead time counts as taken at the new time, so a node silent since is lost on time.
+@Test(.timeLimit(.minutes(1))) func aNodeHeardAtTheAheadTimeIsLostOnTimeAfterTheReset() async throws {
+  let harness = try Harness(trust: .production)
+  let moved = try await aheadAndReset(harness) { _ = try await harness.heartbeat(Fleet.mac) }
+  #expect(moved == [MovedAhead(column: "nodes.last_heartbeat_received_at", count: 1)])
+  try await harness.sweep(after: 120)
+  #expect(try liveness(of: Fleet.mac, harness) == "suspect")
+  try await harness.sweep(after: 61)
+  #expect(try liveness(of: Fleet.mac, harness) == "lost")
+}
+
+/// An offer placed at the ahead time gets its whole window again from the new time, and lapses at its end. The
+/// node, whose heartbeats ran ahead too, sends none until its own reset.
+@Test(.timeLimit(.minutes(1))) func anOfferPlacedAtTheAheadTimeLapsesAWindowAfterTheReset() async throws {
+  let harness = try Harness(trust: .production)
+  _ = try await harness.submit()
+  let moved = try await aheadAndReset(harness) { _ = try await harness.offer(to: Fleet.mac) }
+  #expect(moved.contains(MovedAhead(column: "attempts.offered_at", count: 1)))
+  let now = harness.clock.unixSeconds
+  let window = QueuePolicy().offerTimeout
+  #expect(try harness.scalar("SELECT offered_at FROM attempts") == now)
+  #expect(try harness.scalar("SELECT offer_expires_at FROM attempts") == now + window)
+  try await harness.sweep(after: TimeInterval(window))
+  #expect(try harness.scalar("SELECT count(*) FROM attempts WHERE state = 'offered'") == 1)
+  try await harness.sweep(after: 1)
+  #expect(try harness.scalar("SELECT count(*) FROM attempts WHERE state = 'offered'") == 0)
+}
+
+/// An attempt started at the ahead time runs its deadline from the new time, and a job requeued there waits out no
+/// back-off dated ahead.
+@Test(.timeLimit(.minutes(1))) func anAttemptStartedAndAJobRequeuedAtTheAheadTimeCountFromTheNewTime()
+  async throws
+{
+  let harness = try Harness(trust: .production)
+  let moved = try await aheadAndReset(harness) {
+    _ = try await harness.running(on: Fleet.mac)
+    _ = try await harness.running(on: Fleet.linux)
+    // Linux falls silent there: its attempt is lost, and its job requeued behind a back-off.
+    for _ in 0..<13 {
+      harness.clock.advance(by: 15)
+      _ = try await harness.heartbeat(Fleet.mac, running: try runningAttempts(of: Fleet.mac, harness))
+      try await harness.queue.sweep()
+    }
+  }
+  let now = SQLiteValue.integer(harness.clock.unixSeconds)
+  #expect(
+    try harness.scalar("SELECT count(*) FROM attempts WHERE state = 'running' AND started_at = ?1", [now])
+      == 1)
+  #expect(
+    try harness.scalar("SELECT count(*) FROM jobs WHERE state = 'queued' AND not_before = ?1", [now]) == 1)
+  #expect(moved.contains(MovedAhead(column: "attempts.started_at", count: 1)))
+  #expect(moved.contains(MovedAhead(column: "jobs.submitted_at", count: 2)))
+  #expect(moved.contains(MovedAhead(column: "jobs.not_before", count: 2)))
+  #expect(try await harness.claim(Fleet.mac) != nil)
+}
+
+private func runningAttempts(of node: String, _ harness: Harness) throws -> [AttemptReference] {
+  try harness.database.withConnection { connection in
+    try connection.rows(
+      "SELECT job_id, number FROM attempts WHERE node_id = ?1 AND state = 'running'", [.text(node)]
+    ) { AttemptReference(jobID: try $0.blob(0).lowercaseHex, attempt: try $0.integer(1)) }
+  }
+}
+
+/// A coordinator started while its clock was ahead counts node silence from no earlier than its start. After the
+/// reset that start is the new time, so a node silent since is lost on time.
+@Test(.timeLimit(.minutes(1))) func aCoordinatorStartedAheadTakesASilentNodeForLostAfterTheReset()
+  async throws
+{
+  let harness = try Harness(trust: .production)
+  _ = try await harness.heartbeat(Fleet.mac)
+  harness.clock.advance(by: ranAhead)
+  let restarted = JobQueue(
+    database: harness.database, roster: harness.roster, clock: harness.fleet.clock, sleeper: harness.sleeper,
+    metrics: .forTests())
+  harness.clock.advance(by: -ranAhead + 1)
+  _ = try await restarted.quarantineDatedAhead()
+  harness.clock.advance(by: 181)
+  try await restarted.sweep()
+  #expect(try liveness(of: Fleet.mac, harness) == "lost")
+}
+
+/// What the coordinator holds in memory of its own times: a node's report taken, and since when an alive node has
+/// had no prekey, which raises `node_without_prekey` a window after the new time.
+@Test(.timeLimit(.minutes(1))) func timesHeldInMemoryCountFromTheNewTime() async throws {
+  let harness = try Harness(trust: .production, nodeWithoutPrekeyAfter: 30)
+  _ = try await aheadAndReset(harness) {
+    _ = try await harness.heartbeat(Fleet.mac)
+    try await harness.queue.reportNodeMetrics(try harness.fleet.nodeMetrics())
+    try await harness.queue.sweep()
+  }
+  #expect(harness.queue.nodeReports().map(\.receivedAt) == [harness.clock.unixSeconds])
+  try await harness.sweep(after: 29)
+  #expect(!harness.alerts.everything.contains { if case .nodeWithoutPrekey = $0 { true } else { false } })
+  try await harness.sweep(after: 1)
+  #expect(harness.alerts.everything.contains { if case .nodeWithoutPrekey = $0 { true } else { false } })
 }
