@@ -1,0 +1,135 @@
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteProtocol
+import Foundation
+
+/// A worker's newest report, as the coordinator holds it in memory: what it took of the samples, and the exact
+/// signed bytes, for a client to verify against its own roster (docs/spec/metrics.md, "Worker reports").
+public struct NodeMetricsReport: Equatable, Sendable {
+  public let nodeID: String
+  public let startedAt: Int64
+  public let sequence: Int64
+  public let collectedAt: Int64
+  /// When the coordinator took it, on its own clock.
+  public let receivedAt: Int64
+  public let samples: [ReportedSample]
+  public let encoded: Data
+
+  /// What a body's samples come to: those the catalogue holds, each series once and in the order sent, and how
+  /// many were dropped.
+  struct Checked: Equatable {
+    var kept: [ReportedSample]
+    var dropped: Int
+  }
+
+  /// The samples of `body` the coordinator takes; the body is refused whole only for its own rules.
+  static func checked(_ body: NodeMetricsBody) throws(JobBodyError) -> Checked {
+    try body.validated()
+    var seen: Set<SeriesKey> = []
+    var kept: [ReportedSample] = []
+    for sample in body.samples {
+      guard let taken = ReportedSample(name: sample.name, labels: sample.labels, value: sample.value),
+        seen.insert(SeriesKey(family: taken.family.name, labels: taken.labels)).inserted
+      else { continue }
+      kept.append(taken)
+    }
+    return Checked(kept: kept, dropped: body.samples.count - kept.count)
+  }
+
+  private struct SeriesKey: Hashable {
+    let family: String
+    let labels: [String: String]
+  }
+
+  /// Whether this report is later than `held`: the greater (started_at, sequence).
+  func supersedes(_ held: NodeMetricsReport) -> Bool {
+    (startedAt, sequence) > (held.startedAt, held.sequence)
+  }
+}
+
+/// The newest report of each node, capped as a process's series are: at most 64 nodes, and 5 000 samples in all.
+struct NodeMetricsReports: Sendable {
+  static let maximumNodes = MetricRegistry.maximumNodesPerFamily
+  static let maximumSamples = MetricRegistry.maximumSeries
+
+  private(set) var reports: [String: NodeMetricsReport] = [:]
+
+  /// Holds `report` in place of its node's, keeping the samples that fit the caps; returns how many did not. A
+  /// node past the 64th is held no report, so all its samples count.
+  mutating func keep(_ report: NodeMetricsReport) -> Int {
+    guard reports[report.nodeID] != nil || reports.count < Self.maximumNodes else {
+      return report.samples.count
+    }
+    let others = reports.filter { $0.key != report.nodeID }.values.map(\.samples.count).reduce(0, +)
+    let room = max(0, Self.maximumSamples - others)
+    reports[report.nodeID] = NodeMetricsReport(
+      nodeID: report.nodeID, startedAt: report.startedAt, sequence: report.sequence,
+      collectedAt: report.collectedAt, receivedAt: report.receivedAt,
+      samples: Array(report.samples.prefix(room)),
+      encoded: report.encoded)
+    return max(0, report.samples.count - room)
+  }
+
+  /// Drops the reports of nodes not in `nodes`, the nodes of the current roster.
+  mutating func retain(_ nodes: Set<String>) {
+    reports = reports.filter { nodes.contains($0.key) }
+  }
+}
+
+extension JobQueue {
+  /// Takes a node's signed `node-metrics` (docs/spec/job-queue.md, "Worker reports"): checked as every node request
+  /// is, and authorized by `node.heartbeat`. The same object again is `replayed`; one no later than the node's
+  /// held report, by (started_at, sequence), is `stale_report` and changes nothing. The samples the catalogue
+  /// does not hold are dropped and counted. Every report is counted by result, and a refusal once its signer is
+  /// known is noticed with its node.
+  public nonisolated func reportNodeMetrics(_ encoded: Data) async throws(QueueRejection) {
+    do throws(QueueRejection) {
+      let request = try gate.check(encoded, as: .nodeMetrics, from: [.node], body: NodeMetricsBody.self)
+      do throws(QueueRejection) {
+        try await keepNodeMetrics(request)
+      } catch {
+        notices(.metricsReportRefused(node: request.signer.id, reason: error.reason))
+        throw error
+      }
+      metrics.increment(
+        MetricCatalogue.nodeMetricsReportsTotal, labels: [LabelValue(HandlingResult.accepted)])
+    } catch {
+      metrics.increment(MetricCatalogue.nodeMetricsReportsTotal, labels: [LabelValue(HandlingResult.refused)])
+      throw error
+    }
+  }
+
+  func keepNodeMetrics(_ request: CheckedRequest<NodeMetricsBody>) throws(QueueRejection) {
+    let checked = try Self.checkedSamples(of: request.body)
+    try requireCheckedUnderCurrentRoster(request)
+    guard !request.isRepeat else { throw .object(.replayed) }
+    try authorize(.nodeHeartbeat, request, attributes: RequestAttributes())
+    let node = request.signer.id
+    let body = request.body
+    let report = NodeMetricsReport(
+      nodeID: node, startedAt: body.startedAt, sequence: body.sequence, collectedAt: body.collectedAt,
+      receivedAt: now, samples: checked.kept, encoded: request.encoded)
+    if let held = nodeMetrics.reports[node], !report.supersedes(held) { throw .staleReport }
+    guard try accept(request, { _, _ in () }) != nil else { throw .object(.replayed) }
+    let dropped = checked.dropped + nodeMetrics.keep(report)
+    if dropped > 0, let id = MetricNodeID(node) {
+      metrics.increment(
+        MetricCatalogue.nodeMetricsSamplesDroppedTotal, by: UInt64(dropped), labels: [LabelValue(node: id)])
+    }
+  }
+
+  /// One return per branch: no `let` assigned in a `do` with a typed `catch`, which a Swift 6.3 optimizer pass
+  /// crashes on.
+  private static func checkedSamples(of body: NodeMetricsBody) throws(QueueRejection)
+    -> NodeMetricsReport.Checked
+  {
+    do {
+      return try NodeMetricsReport.checked(body)
+    } catch {
+      throw QueueRejection(error)
+    }
+  }
+
+  /// Each node's newest report held.
+  var heldNodeMetrics: [String: NodeMetricsReport] { nodeMetrics.reports }
+}

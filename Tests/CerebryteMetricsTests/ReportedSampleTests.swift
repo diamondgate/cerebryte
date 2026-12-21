@@ -7,8 +7,8 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct ReportedSampleTests {
   @Test(.timeLimit(.minutes(1))) func aWorkerSampleOfTheCatalogueIsTaken() throws {
-    let sample = try #require(
-      ReportedSample(name: "worker_offers_total", labels: ["result": "refused", "reason": "stale_offer"], value: 3))
+    let labels = ["result": "refused", "reason": "stale_offer"]
+    let sample = try #require(ReportedSample(name: "worker_offers_total", labels: labels, value: 3))
     #expect(sample.family == MetricCatalogue.workerOffersTotal)
     #expect(sample.labels == ["result": "refused", "reason": "stale_offer"])
     #expect(sample.value == 3)
@@ -46,10 +46,11 @@ struct ReportedSampleTests {
   /// A report's samples as families: each family once, by exported name, every sample labeled with the node.
   @Test(.timeLimit(.minutes(1))) func reportedSamplesBecomeFamiliesLabeledWithTheirNode() throws {
     let node = try #require(MetricNodeID("mac-1"))
+    let offers = "worker_offers_total"
     let samples = try [
-      ReportedSample(name: "worker_offers_total", labels: ["result": "refused", "reason": "stale_offer"], value: 2),
+      ReportedSample(name: offers, labels: ["result": "refused", "reason": "stale_offer"], value: 2),
       ReportedSample(name: "worker_attempts_running", labels: [:], value: 1),
-      ReportedSample(name: "worker_offers_total", labels: ["result": "admitted", "reason": "none"], value: 5),
+      ReportedSample(name: offers, labels: ["result": "admitted", "reason": "none"], value: 5),
     ].map { try #require($0) }
     let families = MetricsSnapshot.families(of: samples, node: node)
     #expect(families.map(\.name) == ["cerebryte_worker_attempts_running", "cerebryte_worker_offers_total"])

@@ -239,8 +239,8 @@ extension EngineSetup {
   try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply()))
   for wait in [Duration.milliseconds(500), .seconds(1)] {
     try await setup.transport.next(where: isClaim).answer(.offer(offer))
-    // The heartbeat, the watch and the claim loop's back-off.
-    try await eventually { setup.clock.sleeperCount == 3 }
+    // The heartbeat, the watch, the report and the claim loop's back-off.
+    try await eventually { setup.clock.sleeperCount == 4 }
     setup.clock.advance(by: wait - .milliseconds(1))
     #expect(!setup.transport.hasPending(where: isClaim))
     setup.clock.advance(by: .milliseconds(1))
@@ -265,7 +265,7 @@ extension EngineSetup {
   try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply(maximumClaimWaitSeconds: 10)))
   let claimed = { try await setup.transport.next(where: isClaim) }
   let backedOff = { (wait: Duration) in
-    try await eventually { setup.clock.sleeperCount == 3 }
+    try await eventually { setup.clock.sleeperCount == 4 }
     setup.clock.advance(by: wait - .milliseconds(1))
     #expect(!setup.transport.hasPending(where: isClaim))
     setup.clock.advance(by: .milliseconds(1))

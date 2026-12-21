@@ -72,7 +72,7 @@ struct NodeMetricsVectorFile: Codable {
     NodeMetricsVectorFile(
       description: """
         node-metrics bodies and what a coordinator takes of each: the samples it keeps, how many it drops as \
-        unknown, or the reason it refuses the report whole. Samples are kept in the order sent. See \
+        unknown or repeated, or the reason it refuses the report whole. Samples are kept in the order sent. See \
         docs/spec/metrics.md, "Worker reports".
         """,
       maximumSamples: NodeMetricsBody.maximumSamples,
@@ -101,6 +101,9 @@ struct NodeMetricsVectorFile: Codable {
             sample("worker_attempts_running", ["node": "mac-2"], 1),
             sample("worker_outbox_retries_total", ["reason": "job 3f9a"], 1),
           ]),
+        .init(
+          "a series sent twice kept once, as first sent",
+          samples: [sample("worker_outbox_results", [:], 2), sample("worker_outbox_results", [:], 5)]),
         .init(
           "negative values dropped",
           samples: [sample("worker_swap_used_bytes", [:], -1), sample("worker_outbox_results", [:], 0)]),
@@ -146,7 +149,9 @@ struct NodeMetricsVectorCase: Codable {
   static func taken(of body: NodeMetricsBody) -> Taken {
     switch Result(catching: { () throws(JobBodyError) in try NodeMetricsReport.checked(body) }) {
     case .success(let checked):
-      let kept = checked.kept.map { NodeMetricSample(name: $0.family.name, labels: $0.labels, value: $0.value) }
+      let kept = checked.kept.map {
+        NodeMetricSample(name: $0.family.name, labels: $0.labels, value: $0.value)
+      }
       return Taken(refused: nil, kept: kept, dropped: checked.dropped)
     case .failure(let error):
       return Taken(refused: error.reason, kept: [], dropped: 0)

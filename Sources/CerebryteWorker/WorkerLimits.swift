@@ -11,6 +11,7 @@ public struct WorkerLimits: Equatable, Sendable {
   public static let clockSkewBackoffFloorRange: ClosedRange<Int64> = 10...300
   public static let clockSkewBackoffCapRange: ClosedRange<Int64> = 60...3_600
   public static let unknownPrekeyReplacementIntervalRange: ClosedRange<Int64> = 60...86_400
+  public static let metricsReportIntervalRange: ClosedRange<Int64> = 15...600
 
   /// How long a result is kept in the outbox once the coordinator has answered it.
   public let answeredResultRetentionSeconds: Int64
@@ -27,12 +28,14 @@ public struct WorkerLimits: Equatable, Sendable {
   /// A prekey id the coordinator names that the worker does not hold is answered with a new prekey at most this
   /// often, so a coordinator naming ids faster cannot make the worker fill its disk with prekeys.
   public let unknownPrekeyReplacementIntervalSeconds: Int64
+  /// How often the worker sends the coordinator its metrics.
+  public let metricsReportIntervalSeconds: Int64
 
   public static let standard = WorkerLimits(
     unchecked: 86_400, retryAfterCeilingSeconds: 300, claimWaitMinimumSeconds: 1,
     claimWaitMaximumSeconds: 25,
     clockSkewBackoffFloorSeconds: 60, clockSkewBackoffCapSeconds: 900,
-    unknownPrekeyReplacementIntervalSeconds: 900)
+    unknownPrekeyReplacementIntervalSeconds: 900, metricsReportIntervalSeconds: 60)
 
   public init(
     answeredResultRetentionSeconds: Int64 = standard.answeredResultRetentionSeconds,
@@ -41,7 +44,8 @@ public struct WorkerLimits: Equatable, Sendable {
     claimWaitMaximumSeconds: Int64 = standard.claimWaitMaximumSeconds,
     clockSkewBackoffFloorSeconds: Int64 = standard.clockSkewBackoffFloorSeconds,
     clockSkewBackoffCapSeconds: Int64 = standard.clockSkewBackoffCapSeconds,
-    unknownPrekeyReplacementIntervalSeconds: Int64 = standard.unknownPrekeyReplacementIntervalSeconds
+    unknownPrekeyReplacementIntervalSeconds: Int64 = standard.unknownPrekeyReplacementIntervalSeconds,
+    metricsReportIntervalSeconds: Int64 = standard.metricsReportIntervalSeconds
   ) throws(WorkerLimitError) {
     try Self.check(
       "answered_result_retention_seconds", answeredResultRetentionSeconds, Self.answeredResultRetentionRange)
@@ -58,18 +62,21 @@ public struct WorkerLimits: Equatable, Sendable {
     try Self.check(
       "unknown_prekey_replacement_interval_seconds", unknownPrekeyReplacementIntervalSeconds,
       Self.unknownPrekeyReplacementIntervalRange)
+    try Self.check(
+      "metrics_report_interval_seconds", metricsReportIntervalSeconds, Self.metricsReportIntervalRange)
     self.init(
       unchecked: answeredResultRetentionSeconds, retryAfterCeilingSeconds: retryAfterCeilingSeconds,
       claimWaitMinimumSeconds: claimWaitMinimumSeconds, claimWaitMaximumSeconds: claimWaitMaximumSeconds,
       clockSkewBackoffFloorSeconds: clockSkewBackoffFloorSeconds,
       clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds,
-      unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds)
+      unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
+      metricsReportIntervalSeconds: metricsReportIntervalSeconds)
   }
 
   private init(
     unchecked retention: Int64, retryAfterCeilingSeconds: Int64, claimWaitMinimumSeconds: Int64,
     claimWaitMaximumSeconds: Int64, clockSkewBackoffFloorSeconds: Int64, clockSkewBackoffCapSeconds: Int64,
-    unknownPrekeyReplacementIntervalSeconds: Int64
+    unknownPrekeyReplacementIntervalSeconds: Int64, metricsReportIntervalSeconds: Int64
   ) {
     answeredResultRetentionSeconds = retention
     self.retryAfterCeilingSeconds = retryAfterCeilingSeconds
@@ -78,6 +85,7 @@ public struct WorkerLimits: Equatable, Sendable {
     self.clockSkewBackoffFloorSeconds = clockSkewBackoffFloorSeconds
     self.clockSkewBackoffCapSeconds = clockSkewBackoffCapSeconds
     self.unknownPrekeyReplacementIntervalSeconds = unknownPrekeyReplacementIntervalSeconds
+    self.metricsReportIntervalSeconds = metricsReportIntervalSeconds
   }
 
   private static func check(
@@ -96,6 +104,7 @@ public struct WorkerLimits: Equatable, Sendable {
       ("clock_skew_backoff_floor_seconds", clockSkewBackoffFloorSeconds),
       ("clock_skew_backoff_cap_seconds", clockSkewBackoffCapSeconds),
       ("unknown_prekey_replacement_interval_seconds", unknownPrekeyReplacementIntervalSeconds),
+      ("metrics_report_interval_seconds", metricsReportIntervalSeconds),
     ]
   }
 

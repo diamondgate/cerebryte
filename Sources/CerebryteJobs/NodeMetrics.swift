@@ -1,0 +1,55 @@
+/// `node-metrics`: a worker's metrics, its totals since it started, never deltas (docs/spec/metrics.md, "Worker
+/// reports"). The signer is the node reported on; the body names no node. The coordinator checks each sample
+/// against the catalogue itself, so a sample it does not know costs that sample, not the report.
+public struct NodeMetricsBody: Codable, Equatable, Sendable {
+  /// The most samples one report holds.
+  public static let maximumSamples = 512
+  /// The most a worker's encoded body holds, leaving the header and signatures room within the coordinator's
+  /// 64 KiB request limit.
+  public static let maximumEncodedCount = 56 << 10
+
+  /// When the worker started, in Unix seconds: its counters count from then.
+  public var startedAt: Int64
+  /// From 1, rising with each report since `startedAt`.
+  public var sequence: Int64
+  /// When the samples were read, in Unix seconds.
+  public var collectedAt: Int64
+  public var samples: [NodeMetricSample]
+
+  public init(startedAt: Int64, sequence: Int64, collectedAt: Int64, samples: [NodeMetricSample]) {
+    self.startedAt = startedAt
+    self.sequence = sequence
+    self.collectedAt = collectedAt
+    self.samples = samples
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case startedAt = "started_at"
+    case sequence
+    case collectedAt = "collected_at"
+    case samples
+  }
+
+  /// Refuses a report whole only for what dropping a sample cannot mend.
+  public func validated() throws(JobBodyError) {
+    guard sequence >= 1 else { throw .invalidBody("sequence starts at 1") }
+    guard startedAt >= 0 else { throw .invalidBody("started_at is not negative") }
+    guard collectedAt >= 0 else { throw .invalidBody("collected_at is not negative") }
+    guard samples.count <= Self.maximumSamples else {
+      throw .invalidBody("samples lists at most \(Self.maximumSamples)")
+    }
+  }
+}
+
+/// One series of a report: a family of the catalogue by its name without the namespace, its labels, and its value.
+public struct NodeMetricSample: Codable, Equatable, Sendable {
+  public var name: String
+  public var labels: [String: String]
+  public var value: Int64
+
+  public init(name: String, labels: [String: String], value: Int64) {
+    self.name = name
+    self.labels = labels
+    self.value = value
+  }
+}

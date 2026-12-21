@@ -15,6 +15,7 @@ public enum JobObjects {
     .attemptStart: 120,
     .heartbeat: 120,
     .attemptResult: 600,
+    .nodeMetrics: 120,
     .schedulingTuning: 300,
   ]
 

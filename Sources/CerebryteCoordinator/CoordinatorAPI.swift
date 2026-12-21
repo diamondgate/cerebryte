@@ -180,6 +180,20 @@ public struct CoordinatorAPI: APIProtocol {
     }
   }
 
+  public func reportNodeMetrics(
+    _ input: Operations.reportNodeMetrics.Input
+  ) async throws -> Operations.reportNodeMetrics.Output {
+    await respond(.reportNodeMetrics, or: Operations.reportNodeMetrics.Output.default) {
+      () async throws(APIProblem) in
+      let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      try await loggingRosterChange(of: Operations.reportNodeMetrics.id, objectType: .nodeMetrics) {
+        () async throws(APIProblem) in
+        try await queued { try await queue.reportNodeMetrics(object) }
+      }
+      return .noContent(.init())
+    }
+  }
+
   public func getSchedulingTuning(
     _ input: Operations.getSchedulingTuning.Input
   ) async throws -> Operations.getSchedulingTuning.Output {

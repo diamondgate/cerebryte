@@ -82,6 +82,12 @@ public actor WorkerEngine {
   var recoveredResults: Set<AttemptReference> = []
   /// Why the last send of each result waiting did not settle; its next send is counted as a retry under it.
   var unsettledResults: [AttemptReference: Reason] = [:]
+  /// The last metrics report's sequence since the worker started.
+  var reportSequence: Int64 = 0
+  /// Why reports were refused since one was last taken, each logged once.
+  var reportRefusals: Set<String> = []
+  /// Whether a report has had to leave samples out.
+  var reportTrimmed = false
   /// The cancels not obeyed, by attempt, while the attempt lasts.
   var cancelRefusals: [AttemptReference: CancelRefusals] = [:]
   var deliveryTask: Task<Void, Never>?
@@ -194,6 +200,7 @@ public actor WorkerEngine {
         group.addTask { await self.claimLoop() }
         group.addTask { await self.watchLoop() }
         group.addTask { await self.watchMemoryPressure() }
+        group.addTask { await self.reportLoop() }
         if let listener {
           group.addTask {
             do {
@@ -526,7 +533,7 @@ public actor WorkerEngine {
 
   /// A failure of the worker's own state, not the coordinator's: logged, then the loop goes on after a heartbeat
   /// interval.
-  private func pause(after error: any Error) async {
+  func pause(after error: any Error) async {
     environment.logger.error("worker_loop_failed", metadata: ["error": "\(error)"])
     try? await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
   }

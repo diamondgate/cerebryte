@@ -177,7 +177,7 @@ extension EngineSetup {
 
   /// Moves the sleep clock a heartbeat interval once the running engine's loops all wait.
   func advanceHeartbeat() async throws {
-    try await eventually { clock.sleeperCount == 3 }
+    try await eventually { clock.sleeperCount == 4 }
     clock.advance(by: .seconds(JobObjects.heartbeatInterval))
   }
 }

@@ -1,0 +1,3865 @@
+{
+  "cases" : [
+    {
+      "body" : {
+        "collected_at" : 1800000060,
+        "samples" : [
+          {
+            "labels" : {
+              "reason" : "none",
+              "result" : "admitted"
+            },
+            "name" : "worker_offers_total",
+            "value" : 12
+          },
+          {
+            "labels" : {
+              "reason" : "insufficient_capacity",
+              "result" : "refused"
+            },
+            "name" : "worker_offers_total",
+            "value" : 2
+          },
+          {
+            "labels" : {
+              "kind" : "interrupted_run"
+            },
+            "name" : "worker_restart_recoveries_total",
+            "value" : 1
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 1
+          }
+        ],
+        "sequence" : 1,
+        "started_at" : 1800000000
+      },
+      "dropped" : 0,
+      "kept" : [
+        {
+          "labels" : {
+            "reason" : "none",
+            "result" : "admitted"
+          },
+          "name" : "worker_offers_total",
+          "value" : 12
+        },
+        {
+          "labels" : {
+            "reason" : "insufficient_capacity",
+            "result" : "refused"
+          },
+          "name" : "worker_offers_total",
+          "value" : 2
+        },
+        {
+          "labels" : {
+            "kind" : "interrupted_run"
+          },
+          "name" : "worker_restart_recoveries_total",
+          "value" : 1
+        },
+        {
+          "labels" : {
+
+          },
+          "name" : "worker_attempts_running",
+          "value" : 1
+        }
+      ],
+      "name" : "every sample known"
+    },
+    {
+      "body" : {
+        "collected_at" : 1800000060,
+        "samples" : [
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_gpu_temperature_celsius",
+            "value" : 61
+          },
+          {
+            "labels" : {
+              "state" : "queued"
+            },
+            "name" : "queue_jobs",
+            "value" : 3
+          }
+        ],
+        "sequence" : 1,
+        "started_at" : 1800000000
+      },
+      "dropped" : 2,
+      "kept" : [
+        {
+          "labels" : {
+
+          },
+          "name" : "worker_attempts_running",
+          "value" : 0
+        }
+      ],
+      "name" : "unknown names dropped"
+    },
+    {
+      "body" : {
+        "collected_at" : 1800000060,
+        "samples" : [
+          {
+            "labels" : {
+              "level" : "warning"
+            },
+            "name" : "worker_memory_pressure_events_total",
+            "value" : 4
+          },
+          {
+            "labels" : {
+              "level" : "severe"
+            },
+            "name" : "worker_memory_pressure_events_total",
+            "value" : 1
+          },
+          {
+            "labels" : {
+              "result" : "admitted"
+            },
+            "name" : "worker_offers_total",
+            "value" : 1
+          },
+          {
+            "labels" : {
+              "node" : "mac-2"
+            },
+            "name" : "worker_attempts_running",
+            "value" : 1
+          },
+          {
+            "labels" : {
+              "reason" : "job 3f9a"
+            },
+            "name" : "worker_outbox_retries_total",
+            "value" : 1
+          }
+        ],
+        "sequence" : 1,
+        "started_at" : 1800000000
+      },
+      "dropped" : 4,
+      "kept" : [
+        {
+          "labels" : {
+            "level" : "warning"
+          },
+          "name" : "worker_memory_pressure_events_total",
+          "value" : 4
+        }
+      ],
+      "name" : "labels outside their sets dropped"
+    },
+    {
+      "body" : {
+        "collected_at" : 1800000060,
+        "samples" : [
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_outbox_results",
+            "value" : 2
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_outbox_results",
+            "value" : 5
+          }
+        ],
+        "sequence" : 1,
+        "started_at" : 1800000000
+      },
+      "dropped" : 1,
+      "kept" : [
+        {
+          "labels" : {
+
+          },
+          "name" : "worker_outbox_results",
+          "value" : 2
+        }
+      ],
+      "name" : "a series sent twice kept once, as first sent"
+    },
+    {
+      "body" : {
+        "collected_at" : 1800000060,
+        "samples" : [
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_swap_used_bytes",
+            "value" : -1
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_outbox_results",
+            "value" : 0
+          }
+        ],
+        "sequence" : 1,
+        "started_at" : 1800000000
+      },
+      "dropped" : 1,
+      "kept" : [
+        {
+          "labels" : {
+
+          },
+          "name" : "worker_outbox_results",
+          "value" : 0
+        }
+      ],
+      "name" : "negative values dropped"
+    },
+    {
+      "body" : {
+        "collected_at" : 1800000060,
+        "samples" : [
+
+        ],
+        "sequence" : 0,
+        "started_at" : 1800000000
+      },
+      "dropped" : 0,
+      "kept" : [
+
+      ],
+      "name" : "sequence below 1 refused",
+      "refused" : "invalid_body"
+    },
+    {
+      "body" : {
+        "collected_at" : 1800000060,
+        "samples" : [
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          },
+          {
+            "labels" : {
+
+            },
+            "name" : "worker_attempts_running",
+            "value" : 0
+          }
+        ],
+        "sequence" : 1,
+        "started_at" : 1800000000
+      },
+      "dropped" : 0,
+      "kept" : [
+
+      ],
+      "name" : "more than the maximum samples refused",
+      "refused" : "invalid_body"
+    }
+  ],
+  "description" : "node-metrics bodies and what a coordinator takes of each: the samples it keeps, how many it drops as unknown or repeated, or the reason it refuses the report whole. Samples are kept in the order sent. See docs/spec/metrics.md, \"Worker reports\".",
+  "maximum_samples" : 512
+}

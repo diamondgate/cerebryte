@@ -50,6 +50,8 @@ public actor JobQueue {
   let enrollmentReports: Mutex<EventWindow>
   /// The sealing checks whose failure was raised, until each next succeeds.
   var failingSealingChecks: Set<SealingCheck> = []
+  /// Each node's newest metrics report, in memory only: a restart loses them, and the next reports refill them.
+  var nodeMetrics = NodeMetricsReports()
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node

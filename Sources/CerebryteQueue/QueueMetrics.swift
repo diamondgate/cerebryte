@@ -244,6 +244,7 @@ extension JobQueue {
   private func refreshNodeMetrics(_ rows: [NodeRow], under roster: VerifiedRoster, at now: Int64) {
     let listed = Set(roster.document.identities.filter { $0.kind == .node }.map(\.id))
     metrics.retainNodes(Set(listed.compactMap(MetricNodeID.init)))
+    nodeMetrics.retain(listed)
     var counts: [Liveness: Int] = [:]
     for node in rows where listed.contains(node.nodeID) {
       counts[node.liveness, default: 0] += 1

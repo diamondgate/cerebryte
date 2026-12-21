@@ -1,7 +1,6 @@
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
-import CerebryteQueue
 import CerebryteTestSupport
 import Foundation
 import HummingbirdTesting
@@ -9,6 +8,7 @@ import Logging
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteQueue
 
 // `reportNodeMetrics`, PUT /nodes/metrics (docs/spec/job-queue.md, "Worker reports"): a node's signed report, taken
 // with 204, refused with its problem and counted like every refusal of the API.

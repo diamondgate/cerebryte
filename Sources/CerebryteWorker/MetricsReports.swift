@@ -1,0 +1,112 @@
+import CerebryteDeviceEnrollment
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteProtocol
+import Foundation
+
+// The worker's reports to the coordinator (docs/spec/worker.md, "Metrics reports"): its totals since it started,
+// signed as `node-metrics`. Nothing is queued: each report is complete, so one that does not get through is
+// followed by another, never resent once the totals have moved.
+
+extension WorkerEngine {
+  /// Reports every interval on the worker's own clock, on a task of its own, so a report waiting for an answer
+  /// holds up no heartbeat and no work.
+  func reportLoop() async {
+    while !Task.isCancelled {
+      do {
+        try await environment.clock.sleep(for: .seconds(environment.limits.metricsReportIntervalSeconds))
+        try await reportMetrics()
+      } catch is CancellationError {
+        return
+      } catch {
+        await pause(after: error)
+      }
+    }
+  }
+
+  /// Sends one report until it is answered: a new one, with the totals as they are then, after no answer or a
+  /// refusal worth trying again; the same bytes after `roster_changed` while they are valid. Any other refusal
+  /// ends the round, logged once for each reason until a report is taken.
+  func reportMetrics() async throws {
+    var backoff = Backoff()
+    var request = try signedReport()
+    while true {
+      try Task.checkCancellation()
+      switch await environment.transport.send(.reportMetrics(request.encoded)) {
+      case .accepted:
+        reportRefusals = []
+        return
+      case .refused(let problem) where problem.isRetryable:
+        if problem.isRosterChanged { countResend(of: .nodeMetrics) }
+        try await environment.clock.sleep(
+          for: backoff.next(retryAfterSeconds: honoredRetryAfter(problem), random: environment.random))
+        if !problem.isRosterChanged || request.expiresAt <= currentTime { request = try signedReport() }
+      case .refused(let problem):
+        if reportRefusals.insert(problem.reason).inserted {
+          environment.logger.warning("metrics_report_refused", metadata: ["reason": "\(problem.reason)"])
+        }
+        return
+      case .unreachable, .heartbeat, .offer, .noOffer, .prekeyHeld:
+        try await environment.clock.sleep(
+          for: backoff.next(retryAfterSeconds: nil, random: environment.random))
+        request = try signedReport()
+      }
+    }
+  }
+
+  /// The next report: every series of the worker's families now, under the next sequence.
+  private func signedReport() throws -> SignedRequest {
+    reportSequence += 1
+    let snapshot = metrics.snapshot(collectedAt: environment.wallClock.now().timeIntervalSince1970)
+    let body = try fitted(
+      NodeMetricsBody(
+        startedAt: Int64(snapshot.process.startedAt.rounded(.down)), sequence: reportSequence,
+        collectedAt: currentTime, samples: Self.reportedSamples(of: snapshot)))
+    return try requestSigner.sign(.nodeMetrics, body: body, under: heldRoster)
+  }
+
+  /// The samples of the worker's families, by their names without the namespace. Every value is a whole number:
+  /// counts, bytes, thousandths of a core and seconds.
+  static func reportedSamples(of snapshot: MetricsSnapshot) -> [NodeMetricSample] {
+    let names = Dictionary(uniqueKeysWithValues: MetricCatalogue.reported.map { ($0.exportedName, $0.name) })
+    return snapshot.families.flatMap { family -> [NodeMetricSample] in
+      guard let name = names[family.name] else { return [] }
+      return family.samples.compactMap { sample in
+        sample.value.flatMap { Int64(exactly: $0) }.map {
+          NodeMetricSample(name: name, labels: sample.labels, value: $0)
+        }
+      }
+    }
+  }
+
+  /// `body` within what the coordinator takes, 512 samples and the encoded budget: the most samples, in order,
+  /// that fit, found by halving; the rest are left out, and that is logged once.
+  private func fitted(_ body: NodeMetricsBody) throws -> NodeMetricsBody {
+    // `fitting` fits and `tooMany` does not, until they meet.
+    var fitting = min(body.samples.count, NodeMetricsBody.maximumSamples)
+    if try !Self.fits(body, first: fitting) {
+      var tooMany = fitting
+      fitting = 0
+      while tooMany - fitting > 1 {
+        let middle = (fitting + tooMany) / 2
+        if try Self.fits(body, first: middle) { fitting = middle } else { tooMany = middle }
+      }
+    }
+    var fitted = body
+    fitted.samples = Array(body.samples.prefix(fitting))
+    if fitted.samples.count < body.samples.count, !reportTrimmed {
+      reportTrimmed = true
+      environment.logger.warning(
+        "metrics_report_trimmed",
+        metadata: ["samples": "\(body.samples.count)", "sent": "\(fitted.samples.count)"])
+    }
+    return fitted
+  }
+
+  /// Whether `body` with its first `count` samples is within the encoded budget.
+  private static func fits(_ body: NodeMetricsBody, first count: Int) throws -> Bool {
+    var prefix = body
+    prefix.samples = Array(body.samples.prefix(count))
+    return try JSONEncoder().encode(prefix).count <= NodeMetricsBody.maximumEncodedCount
+  }
+}

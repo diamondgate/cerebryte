@@ -166,6 +166,7 @@ public enum Reason: String, MetricLabelEnum {
   case rosterStaleForWork = "roster_stale_for_work"
   /// No answer came back: a transport error or a timeout.
   case unreachable
+  case staleReport = "stale_report"
 }
 
 extension Reason {
@@ -256,6 +257,7 @@ public enum ObjectTypeLabel: String, MetricLabelEnum {
   case jobCancel = "job-cancel"
   case jobClaim = "job-claim"
   case jobSpec = "job-spec"
+  case nodeMetrics = "node-metrics"
   case prekey
   case roster
   case rosterCheckpoint = "roster-checkpoint"
@@ -268,7 +270,8 @@ public enum ObjectTypeLabel: String, MetricLabelEnum {
 /// A control API operation, by its operation id.
 public enum OperationLabel: String, MetricLabelEnum {
   case getHealth, submitJob, listJobs, getJob, cancelJob, claimJob, startAttempt, reportAttemptResult
-  case reportHeartbeat, getSchedulingTuning, setSchedulingTuning, readDirectory, publishRoster
+  case reportHeartbeat, reportNodeMetrics, getSchedulingTuning, setSchedulingTuning, readDirectory,
+    publishRoster
   case publishRosterCheckpoint, publishPrekey, getEnrollmentAuthority, publishEnrollmentPrekey
   case openEnrollmentToken, submitEnrollmentRequest, listPendingEnrollmentRequests
   case storeEnrollmentResponse, getEnrollmentResponse, getSessionResponder, openSession

@@ -54,6 +54,8 @@ public struct ObjectType: Hashable, Sendable {
   public static let attemptStart = ObjectType(unchecked: "attempt-start")
   public static let heartbeat = ObjectType(unchecked: "heartbeat")
   public static let attemptResult = ObjectType(unchecked: "attempt-result")
+  /// A worker's metrics, its totals since it started (docs/spec/metrics.md, "Worker reports").
+  public static let nodeMetrics = ObjectType(unchecked: "node-metrics")
   /// The queue's tuning within the roster's bounds (docs/spec/job-spec.md).
   public static let schedulingTuning = ObjectType(unchecked: "scheduling-tuning")
   /// A node's public key for sealed boxes (docs/spec/sealed-box.md, "Prekeys").

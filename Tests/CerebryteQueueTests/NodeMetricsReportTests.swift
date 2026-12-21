@@ -13,17 +13,18 @@ import Testing
 
 private func offers(_ count: Int64, reason: String = "none") -> NodeMetricSample {
   NodeMetricSample(
-    name: "worker_offers_total", labels: ["result": reason == "none" ? "admitted" : "refused", "reason": reason],
+    name: "worker_offers_total",
+    labels: ["result": reason == "none" ? "admitted" : "refused", "reason": reason],
     value: count)
 }
 
-private let running = NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 1)
+private let oneRunning = NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 1)
 
 extension Harness {
   @discardableResult
   func report(
     by node: String = Fleet.mac, startedAt: Int64 = Fleet.start, sequence: Int64 = 1,
-    samples: [NodeMetricSample] = [running]
+    samples: [NodeMetricSample] = [oneRunning]
   ) async throws -> Data {
     let report = try fleet.nodeMetrics(by: node, startedAt: startedAt, sequence: sequence, samples: samples)
     try await queue.reportNodeMetrics(report)
@@ -40,19 +41,21 @@ extension Harness {
 @Test(.timeLimit(.minutes(1))) func aNodesReportIsKeptWithItsSignedBytes() async throws {
   let harness = try Harness()
   harness.clock.advance(by: 30)
-  let report = try await harness.report(sequence: 1, samples: [offers(2), running])
+  let report = try await harness.report(sequence: 1, samples: [offers(2), oneRunning])
   let held = try #require(await harness.held())
   #expect(held.nodeID == Fleet.mac)
   #expect(held.startedAt == Fleet.start)
   #expect(held.sequence == 1)
   #expect(held.receivedAt == Fleet.start + 30)
   #expect(held.encoded == report)
-  #expect(held.samples.map(\.family) == [MetricCatalogue.workerOffersTotal, MetricCatalogue.workerAttemptsRunning])
+  #expect(
+    held.samples.map(\.family) == [MetricCatalogue.workerOffersTotal, MetricCatalogue.workerAttemptsRunning])
   #expect(harness.reported(.accepted) == 1)
   #expect(
     harness.queue.metrics.value(
       MetricCatalogue.authzDecisionsTotal,
-      ["verifier": "coordinator", "permission": "node.heartbeat", "result": "allowed", "reason": "none"]) == 1)
+      ["verifier": "coordinator", "permission": "node.heartbeat", "result": "allowed", "reason": "none"]) == 1
+  )
 }
 
 /// Reports are totals, not deltas: one lost on the way loses no count, since the next carries it.
@@ -70,7 +73,9 @@ extension Harness {
   let harness = try Harness()
   try await harness.report(sequence: 3, samples: [offers(7)])
   for sequence: Int64 in [2, 3] {
-    await expectRejection(.staleReport) { try await harness.report(sequence: sequence, samples: [offers(99)]) }
+    await expectRejection(.staleReport) {
+      try await harness.report(sequence: sequence, samples: [offers(99)])
+    }
   }
   await expectRejection(.staleReport) {
     try await harness.report(startedAt: Fleet.start - 1, sequence: 50, samples: [offers(99)])
@@ -132,7 +137,8 @@ extension Harness {
     NodeMetricSample(name: "worker_attempts_running", labels: ["node": Fleet.otherMac], value: 1),
   ])
   #expect(await harness.held()?.samples.map(\.labels) == [["result": "admitted", "reason": "none"]])
-  #expect(harness.queue.metrics.value(MetricCatalogue.nodeMetricsSamplesDroppedTotal, ["node": Fleet.mac]) == 4)
+  #expect(
+    harness.queue.metrics.value(MetricCatalogue.nodeMetricsSamplesDroppedTotal, ["node": Fleet.mac]) == 4)
   let exported = harness.queue.metrics.snapshot(collectedAt: 0).families.flatMap(\.samples).flatMap(\.labels)
   #expect(!exported.contains { $0.value.contains("0123456789abcdef") })
 }
@@ -140,7 +146,7 @@ extension Harness {
 @Test(.timeLimit(.minutes(1))) func aReportOverItsSampleLimitIsRefusedWhole() async throws {
   let harness = try Harness()
   await expectRejection(.invalidBody("samples lists at most 512")) {
-    try await harness.report(samples: Array(repeating: running, count: NodeMetricsBody.maximumSamples + 1))
+    try await harness.report(samples: Array(repeating: oneRunning, count: NodeMetricsBody.maximumSamples + 1))
   }
   #expect(await harness.held() == nil)
 }
@@ -170,7 +176,8 @@ private func report(
   _ node: String, samples count: Int, sequence: Int64 = 1
 ) throws -> NodeMetricsReport {
   NodeMetricsReport(
-    nodeID: node, startedAt: Fleet.start, sequence: sequence, collectedAt: Fleet.start, receivedAt: Fleet.start,
+    nodeID: node, startedAt: Fleet.start, sequence: sequence, collectedAt: Fleet.start,
+    receivedAt: Fleet.start,
     samples: Array(
       repeating: try #require(ReportedSample(name: "worker_attempts_running", labels: [:], value: 1)),
       count: count),

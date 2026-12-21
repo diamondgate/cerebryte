@@ -79,6 +79,11 @@ public struct HTTPCoordinatorTransport: CoordinatorTransport {
       case .ok(let ok): return .prekeyHeld(try Self.prekeyID(try ok.body.json.prekey_id))
       case .default(let status, let problem): return try Self.refused(status, problem)
       }
+    case .reportMetrics:
+      switch try await client.reportNodeMetrics(body: body) {
+      case .noContent: return .accepted
+      case .default(let status, let problem): return try Self.refused(status, problem)
+      }
     }
   }
 

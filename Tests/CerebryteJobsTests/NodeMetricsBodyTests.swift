@@ -21,23 +21,26 @@ private func body(_ json: String) throws -> NodeMetricsBody {
       == NodeMetricsBody(
         startedAt: 1_800_000_000, sequence: 2, collectedAt: 1_800_000_120,
         samples: [
-          NodeMetricSample(name: "worker_offers_total", labels: ["result": "admitted", "reason": "none"], value: 4)
+          NodeMetricSample(
+            name: "worker_offers_total", labels: ["result": "admitted", "reason": "none"], value: 4)
         ]))
   #expect(throws: Never.self) { try decoded.validated() }
 }
 
+/// A body of `samples`, the JSON of its sample list.
+private func reportJSON(samples: String, extra: String = "") -> String {
+  #"{"started_at": 1, "sequence": 1, "collected_at": 1, "samples": \#(samples)\#(extra)}"#
+}
+
 @Test(.timeLimit(.minutes(1))) func aReportBodyWithAFieldItDoesNotDefineIsRefused() {
   #expect(throws: StrictJSONBodyError.unknownField) {
-    try body(#"{"started_at": 1, "sequence": 1, "collected_at": 1, "samples": [], "node_id": "mac-2"}"#)
+    try body(reportJSON(samples: "[]", extra: #", "node_id": "mac-2""#))
   }
   #expect(throws: StrictJSONBodyError.unknownField) {
-    try body(
-      #"{"started_at": 1, "sequence": 1, "collected_at": 1, "samples": [{"name": "x", "labels": {}, "value": 1, "unit": "s"}]}"#
-    )
+    try body(reportJSON(samples: #"[{"name": "x", "labels": {}, "value": 1, "unit": "s"}]"#))
   }
   #expect(throws: StrictJSONBodyError.nonIntegerNumber) {
-    try body(
-      #"{"started_at": 1, "sequence": 1, "collected_at": 1, "samples": [{"name": "x", "labels": {}, "value": 0.5}]}"#)
+    try body(reportJSON(samples: #"[{"name": "x", "labels": {}, "value": 0.5}]"#))
   }
 }
 
@@ -46,8 +49,12 @@ private func body(_ json: String) throws -> NodeMetricsBody {
   .timeLimit(.minutes(1)),
   arguments: [
     (NodeMetricsBody(startedAt: 1, sequence: 0, collectedAt: 1, samples: []), "sequence starts at 1"),
-    (NodeMetricsBody(startedAt: -1, sequence: 1, collectedAt: 1, samples: []), "started_at is not negative"),
-    (NodeMetricsBody(startedAt: 1, sequence: 1, collectedAt: -1, samples: []), "collected_at is not negative"),
+    (
+      NodeMetricsBody(startedAt: -1, sequence: 1, collectedAt: 1, samples: []), "started_at is not negative"
+    ),
+    (
+      NodeMetricsBody(startedAt: 1, sequence: 1, collectedAt: -1, samples: []), "collected_at is not negative"
+    ),
     (
       NodeMetricsBody(
         startedAt: 1, sequence: 1, collectedAt: 1,

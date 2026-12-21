@@ -18,7 +18,9 @@ extension EngineSetup {
   }
 
   /// Runs one report round, answering its first send with `answer`, and returns what was sent.
-  func reportRound(_ engine: WorkerEngine, answer: CoordinatorAnswer = .accepted) async throws -> ScriptedRequest {
+  func reportRound(_ engine: WorkerEngine, answer: CoordinatorAnswer = .accepted) async throws
+    -> ScriptedRequest
+  {
     let round = Task { try await engine.reportMetrics() }
     let sent = try await nextReport()
     sent.answer(answer)
@@ -112,12 +114,16 @@ private let admitted = ["result": "admitted", "reason": "none"]
   let denied = CoordinatorAnswer.refused(CoordinatorProblem(status: 403, reason: "permission_not_granted"))
   _ = try await setup.reportRound(engine, answer: denied)
   _ = try await setup.reportRound(engine, answer: denied)
-  _ = try await setup.reportRound(engine, answer: .refused(CoordinatorProblem(status: 409, reason: "stale_report")))
+  _ = try await setup.reportRound(
+    engine, answer: .refused(CoordinatorProblem(status: 409, reason: "stale_report")))
   _ = try await setup.reportRound(engine)
   _ = try await setup.reportRound(engine, answer: denied)
   let refused = setup.log.entries("metrics_report_refused")
   #expect(refused.map(\.level) == [.warning, .warning, .warning])
-  #expect(refused.map { $0.metadata["reason"] } == ["permission_not_granted", "stale_report", "permission_not_granted"])
+  #expect(
+    refused.map { $0.metadata["reason"] } == [
+      "permission_not_granted", "stale_report", "permission_not_granted",
+    ])
 }
 
 /// Reports go every interval on the worker's own clock, on a task of their own: one waiting for an answer holds
@@ -137,7 +143,8 @@ private let admitted = ["result": "admitted", "reason": "none"]
   try await eventually { setup.clock.sleeperCount >= 2 }
   setup.clock.advance(by: .seconds(15))
   let next = try await setup.transport.nextHeartbeat()
-  #expect(setup.transport.hasPending { if case .reportMetrics = $0 { true } else { false } })
+  // The report still waits for its answer, and no other has been sent.
+  #expect(!setup.transport.hasPending { if case .reportMetrics = $0 { true } else { false } })
   running.cancel()
   next.answer(.unreachable)
   report.answer(.unreachable)
@@ -156,4 +163,29 @@ private let admitted = ["result": "admitted", "reason": "none"]
       throws: WorkerLimitError(name: "metrics_report_interval_seconds", value: value, allowed: range)
     ) { try WorkerLimits(metricsReportIntervalSeconds: value) }
   }
+}
+
+/// A worker with more series than a report holds sends what fits, at most 512 samples within the encoded budget,
+/// and says so once: the coordinator would refuse a larger report whole.
+@Test(.timeLimit(.minutes(1))) func aReportHoldsWhatFitsAndSaysSoOnce() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  for objectType in ObjectTypeLabel.allCases {
+    for reason in Reason.allCases.prefix(30) {
+      engine.metrics.increment(
+        MetricCatalogue.workerVerificationFailuresTotal, labels: [LabelValue(objectType), LabelValue(reason)])
+    }
+  }
+  let first = try await setup.reportRound(engine)
+  let sent = try first.report
+  #expect((400...NodeMetricsBody.maximumSamples).contains(sent.samples.count))
+  #expect(try first.object.body.count <= NodeMetricsBody.maximumEncodedCount)
+  // The next sample would not have fitted.
+  var larger = sent
+  larger.samples = Array(
+    WorkerEngine.reportedSamples(of: engine.metrics.snapshot(collectedAt: 0)).prefix(sent.samples.count + 1))
+  #expect(try JSONEncoder().encode(larger).count > NodeMetricsBody.maximumEncodedCount)
+  #expect(first.request.object.count <= 64 << 10)
+  _ = try await setup.reportRound(engine)
+  #expect(setup.log.entries("metrics_report_trimmed").count == 1)
 }

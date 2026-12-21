@@ -196,6 +196,9 @@ struct Run: AsyncParsableCommand {
       "Answer a prekey id the coordinator names that this node does not hold at most once within this long.")
   var unknownPrekeyReplacementIntervalSeconds = WorkerLimits.standard.unknownPrekeyReplacementIntervalSeconds
 
+  @Option(help: "Send the coordinator the worker's metrics this often.")
+  var metricsReportIntervalSeconds = WorkerLimits.standard.metricsReportIntervalSeconds
+
   /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
   @Option(
     help: ArgumentHelp(
@@ -252,7 +255,8 @@ struct Run: AsyncParsableCommand {
         claimWaitMaximumSeconds: claimWaitMaximumSeconds,
         clockSkewBackoffFloorSeconds: clockSkewBackoffFloorSeconds,
         clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds,
-        unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds)
+        unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
+        metricsReportIntervalSeconds: metricsReportIntervalSeconds)
     }
   }
 

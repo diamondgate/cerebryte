@@ -130,6 +130,9 @@ private struct Scene {
     case "reportHeartbeat":
       return try await signed(
         "/nodes/heartbeat", try fleet.heartbeat(running: [AttemptReference(jobID: offered, attempt: 1)]))
+    case "reportNodeMetrics":
+      let response = try await client.put("/nodes/metrics", try fleet.nodeMetrics())
+      return Outcome(status: Int(response.status.code), reason: response.problem?.reason)
     case "readDirectory": return try await signed("/directory", try fleet.directoryRequest())
     case "getSchedulingTuning":
       let output = try await asLaptop { try await api.getSchedulingTuning(.init()) }

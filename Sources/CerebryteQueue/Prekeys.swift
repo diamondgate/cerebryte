@@ -57,6 +57,8 @@ public enum QueueNotice: Equatable, Sendable {
   case prekeyDropped(node: String, prekeyID: UUID, reason: PrekeyDropReason)
   /// The sweep could not read the database to refresh the metrics' gauges, which keep their last values.
   case metricsRefreshFailed(reason: String)
+  /// A node's metrics report was refused once its signature verified, so the node is known.
+  case metricsReportRefused(node: String, reason: String)
 }
 
 /// One of the queue's sealing checks, which run after the work they follow and never hold it up.

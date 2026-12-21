@@ -14,9 +14,9 @@ import Testing
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let running = Task { try? await engine.run() }
-  // The heartbeat and the claim wait on a coordinator that never answers; only the watch sleeps.
+  // The heartbeat and the claim wait on a coordinator that never answers; only the watch and the report sleep.
   let heartbeat = try await setup.transport.nextHeartbeat()
-  try await eventually { setup.clock.sleeperCount == 1 }
+  try await eventually { setup.clock.sleeperCount == 2 }
   // Staleness is judged on the wall clock, the outage on the worker's own.
   setup.fleet.clock.advance(by: 86_401)
   setup.clock.advance(by: .seconds(86_401))

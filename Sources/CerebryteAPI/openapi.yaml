@@ -432,6 +432,41 @@ paths:
                 $ref: "#/components/schemas/HeartbeatResponse"
         default:
           $ref: "#/components/responses/Problem"
+  /nodes/metrics:
+    put:
+      operationId: reportNodeMetrics
+      summary: Report a worker's metrics
+      description: |
+        Takes a `node-metrics` signed by a node: its worker's metric totals
+        since it started, under `started_at` and a `sequence` counting from 1
+        (docs/spec/metrics.md, "Worker reports"). Reports are totals, never
+        deltas, so one lost loses no count. The coordinator keeps the newest
+        report of each node in memory, with its exact signed bytes; one no
+        later by (`started_at`, `sequence`) than the one it holds is refused
+        with 409 `stale_report` and changes nothing, and the same object
+        again with 409 `replayed`. At most 512 samples (400 `invalid_body`)
+        and 64 KiB (413 `body_too_large`). A sample whose name is not a
+        worker family of the catalogue, or whose labels are not exactly the
+        family's with each value in its set, is dropped and counted in
+        `node_metrics_samples_dropped_total`, not refused. A report checked
+        under a roster replaced before it was applied is refused with 409
+        `roster_changed`; send it again.
+      x-cerebryte-authz:
+        permission: node.heartbeat
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+        session: optional
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "204":
+          description: Taken.
+        default:
+          $ref: "#/components/responses/Problem"
   /scheduling/tuning:
     get:
       operationId: getSchedulingTuning
