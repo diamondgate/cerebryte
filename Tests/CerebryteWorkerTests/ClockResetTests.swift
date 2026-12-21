@@ -205,6 +205,8 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   let handoff = ClockResetHandoff(stateDirectory: setup.stateDirectory.path)
   try handoff.handOff(try setup.fleet.clockReset(for: Fleet.otherMac, replaces: mark))
   await engine.watch()
+  // Refused for good: removed.
+  #expect(!handoff.isWaiting)
   // One byte more than the 64 KiB docs/spec/time.md allows.
   try handoff.handOff(Data(repeating: 0x7b, count: (64 << 10) + 1))
   await engine.watch()
@@ -213,6 +215,73 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   #expect(refused.map { $0["reason"] } == ["other_node", "too_large"])
   #expect(refused.map { $0["source"] } == ["handoff", "handoff"])
   #expect(await engine.environment.clockGuard.status.highWater == mark)
+}
+
+/// A worker that has adopted no roster yet, its clock behind: a reset handed to it is refused `roster_unavailable`,
+/// which passes once a roster arrives.
+private func behindWithoutARoster(_ setup: EngineSetup) async throws -> (engine: WorkerEngine, mark: Int64) {
+  let engine = try setup.engine()
+  setup.fleet.clock.advance(by: excursion)
+  await engine.watch()
+  let mark = setup.fleet.clock.unixSeconds
+  setup.fleet.clock.advance(by: -excursion)
+  #expect(await engine.environment.clockGuard.status.state == .behind)
+  return (engine, mark)
+}
+
+/// A reset refused for a reason that passes by itself is kept, refused once in the log, and tried again at each
+/// check: a refusal at start, before the roster arrives, does not use up the operator's copy.
+@Test(.timeLimit(.minutes(1))) func aResetHandedOverRefusedForAPassingReasonIsKeptUntilItApplies()
+  async throws
+{
+  let setup = try EngineSetup()
+  let (engine, mark) = try await behindWithoutARoster(setup)
+  let handoff = ClockResetHandoff(stateDirectory: setup.stateDirectory.path)
+  try handoff.handOff(try setup.fleet.clockReset(for: Fleet.mac, replaces: mark))
+  await engine.watch()
+  await engine.watch()
+  #expect(handoff.isWaiting)
+  #expect(setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] } == ["roster_unavailable"])
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  await engine.watch()
+  #expect(!handoff.isWaiting)
+  #expect(await engine.environment.clockGuard.status.highWater == Fleet.start)
+}
+
+/// A reset kept for a passing refusal is removed once it has expired by the worker's clock, refused `expired`.
+@Test(.timeLimit(.minutes(1))) func aResetKeptForAPassingRefusalIsRemovedOnceExpired() async throws {
+  let setup = try EngineSetup()
+  let (engine, mark) = try await behindWithoutARoster(setup)
+  let handoff = ClockResetHandoff(stateDirectory: setup.stateDirectory.path)
+  try handoff.handOff(try setup.fleet.clockReset(for: Fleet.mac, replaces: mark))
+  await engine.watch()
+  setup.fleet.clock.advance(by: 300)
+  await engine.watch()
+  #expect(handoff.isWaiting)
+  setup.fleet.clock.advance(by: 1)
+  await engine.watch()
+  #expect(!handoff.isWaiting)
+  #expect(
+    setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] } == [
+      "roster_unavailable", "expired",
+    ])
+}
+
+/// What a hand-over that a crash interrupted left beside the file is removed as the worker starts; a reset waiting
+/// is not.
+@Test(.timeLimit(.minutes(1))) func whatAnInterruptedHandOverLeftIsRemovedAtStart() throws {
+  let setup = try EngineSetup()
+  let handoff = ClockResetHandoff(stateDirectory: setup.stateDirectory.path)
+  try handoff.handOff(Data("reset".utf8))
+  let leftover = "\(setup.stateDirectory.path)/.\(ClockResetHandoff.name).\(UUID().uuidString).tmp"
+  let other = "\(setup.stateDirectory.path)/.other.\(UUID().uuidString).tmp"
+  for path in [leftover, other] {
+    #expect(FileManager.default.createFile(atPath: path, contents: Data("partial".utf8)))
+  }
+  _ = try setup.engine()
+  #expect(!FileManager.default.fileExists(atPath: leftover))
+  #expect(FileManager.default.fileExists(atPath: other))
+  #expect(handoff.isWaiting)
 }
 
 /// A file another user could have written is never taken up: it is logged once and left for the operator.
@@ -225,7 +294,10 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   await engine.watch()
   await engine.watch()
   #expect(handoff.isWaiting)
-  #expect(setup.log.entries("clock_reset_handoff_unreadable").count == 1)
+  let unreadable = setup.log.entries("clock_reset_handoff_unreadable").map(\.metadata)
+  #expect(unreadable.count == 1)
+  #expect(unreadable.first?["reason"] == "insecure_permissions")
+  #expect(unreadable.first?["path"] == "\(setup.stateDirectory.path)/\(ClockResetHandoff.name)")
   #expect(await engine.environment.clockGuard.status.highWater == mark)
 }
 
@@ -241,6 +313,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   try await eventually { clock.sleeperCount > 0 }
   clock.advance(by: .seconds(2))
   #expect(await waiting.value == false)
-  #expect(try handoff.take() == Data("reset".utf8))
+  #expect(try handoff.read() == Data("reset".utf8))
+  try handoff.remove()
   #expect(await handoff.awaitTakenUp(within: .seconds(1), polling: .milliseconds(250), clock: clock))
 }
