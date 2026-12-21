@@ -13,6 +13,8 @@ public enum CoordinatorStartupError: Error, Equatable, CustomStringConvertible {
   case rosterLoad(RosterLoadError)
   /// The stored roster `version` loaded, but applying it to the queue failed.
   case rosterApply(version: UInt64, QueueRejection)
+  /// The clock mark could not be read.
+  case clockMark(String)
 
   public var description: String {
     switch self {
@@ -21,24 +23,33 @@ public enum CoordinatorStartupError: Error, Equatable, CustomStringConvertible {
     case .rosterLoad(let error): "stored \(error); see docs/operations.md, \"Coordinator state\""
     case .rosterApply(let version, let rejection):
       "applying stored roster version \(version): \(rejection.reason)"
+    case .clockMark(let error): "clock mark: \(error)"
     }
   }
 }
 
+/// The coordinator's queue, judging time by its clock guard, and the guard.
+public struct OpenedQueue: Sendable {
+  public let queue: JobQueue
+  public let clockGuard: ClockGuard
+}
+
 extension CoordinatorServer {
-  /// Opens the coordinator's state for `serve`: the fleet trust file, the database, then the stored roster
-  /// chain, re-verified from version 1. An empty store starts with no roster, answering `roster_unavailable`
-  /// until the first roster is published. `enrollmentLogWindow` and `nodeWithoutPrekeyAfter` are passed to
-  /// `JobQueue.init`, and each one not at its default is logged as `coordinator_setting_changed`.
+  /// Opens the coordinator's state for `serve`: the fleet trust file, the database, the clock guard on it, then
+  /// the stored roster chain, re-verified from version 1. The queue judges time by the guard, and a clock behind
+  /// its mark still opens. An empty store starts with no roster, answering `roster_unavailable` until the first
+  /// roster is published. `enrollmentLogWindow` and `nodeWithoutPrekeyAfter` are passed to `JobQueue.init`, and
+  /// each one not at its default is logged as `coordinator_setting_changed`.
   public static func openQueue(
-    stateDirectory: String, clock: any WallClock, sleeper: any Clock<Duration>,
+    stateDirectory: String, clocks: NodeClocks, sleeper: any Clock<Duration>,
     alerts: @escaping @Sendable (QueueAlert) -> Void,
     metrics: MetricRegistry, logger: Logger = Logger(label: "cerebryte-coordinator"),
     enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
     nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
-  ) async throws(CoordinatorStartupError) -> JobQueue {
+  ) async throws(CoordinatorStartupError) -> OpenedQueue {
     let trust: FleetTrust
     let database: Database
+    let clockGuard: ClockGuard
     do {
       trust = try FleetTrustFile.load(from: stateDirectory)
     } catch {
@@ -46,10 +57,16 @@ extension CoordinatorServer {
     }
     do {
       database = try StateDatabase.open(
-        CoordinatorDatabase.kind, in: stateDirectory, at: wholeSeconds(clock.now()))
+        CoordinatorDatabase.kind, in: stateDirectory, at: wholeSeconds(clocks.system.now()))
     } catch {
       throw .storage(error)
     }
+    do {
+      clockGuard = try clocks.clockGuard(on: database)
+    } catch {
+      throw .clockMark("\(error)")
+    }
+    let clock = clockGuard.clock
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: trust), clock: clock, sleeper: sleeper,
       metrics: metrics,
@@ -79,7 +96,7 @@ extension CoordinatorServer {
     }
     let elapsed = ContinuousClock.now - started
     logger.info("roster_loaded", metadata: loaded.metadata(at: wholeSeconds(clock.now()), loadTime: elapsed))
-    return queue
+    return OpenedQueue(queue: queue, clockGuard: clockGuard)
   }
 }
 

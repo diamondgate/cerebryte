@@ -240,7 +240,7 @@ var targets: [Target] = [
       name: "cerebryte-worker",
       dependencies: [
         "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment", "CerebryteProtocol",
-        "CerebryteWorker",
+        "CerebryteStorage", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
       ],

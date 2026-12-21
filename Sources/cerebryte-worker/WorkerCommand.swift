@@ -3,6 +3,7 @@ import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteEnrollment
 import CerebryteProtocol
+import CerebryteStorage
 import CerebryteWorker
 import Dispatch
 import Foundation
@@ -248,7 +249,9 @@ struct Run: AsyncParsableCommand {
         engine = try await WorkerStartup.open(
           stateDirectory: stateDirectory, coordinator: coordinator, systemReserveBytes: systemReserveBytes,
           alertThresholds: alertThresholds, limits: limits, detector: SystemCapacityDetector(),
-          memory: SystemMemoryWatch(), wallClock: SystemWallClock(), clock: ContinuousClock(), logger: logger)
+          memory: SystemMemoryWatch(),
+          clocks: .machine(settings: .defaults, markWriteInterval: ClockGuard.workerMarkWriteInterval),
+          clock: ContinuousClock(), logger: logger)
       } catch .stopped {
         return
       } catch {

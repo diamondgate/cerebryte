@@ -147,13 +147,44 @@ public final class ClockGuard: Sendable {
   }
 
   /// Any monotonic and boot clock, for tests that move them by hand.
-  init<Monotonic: Clock<Duration>>(
+  convenience init<Monotonic: Clock<Duration>>(
     store: ClockMarkStore, system: any WallClock, monotonic: Monotonic, boot: any BootClock,
     settings: ClockGuardSettings = .defaults, markWriteInterval: Duration
   ) throws {
-    try settings.validate()
     let start = monotonic.now
-    let elapsed: @Sendable () -> Duration = { start.duration(to: monotonic.now) }
+    try self.init(
+      store: store, system: system, elapsed: { start.duration(to: monotonic.now) }, boot: boot,
+      settings: settings, markWriteInterval: markWriteInterval)
+  }
+
+  /// A guard whose monotonic and boot clocks follow the system clock forward and stand still while it is behind
+  /// the furthest it has read, for tests that move one wall clock by hand and mean each move forward as time
+  /// passing: no move forward is a step, a restart is within one boot, and a move back is guarded as any is.
+  @_spi(Testing) public convenience init(
+    store: ClockMarkStore, followingSystem system: any WallClock, settings: ClockGuardSettings = .defaults,
+    markWriteInterval: Duration
+  ) throws {
+    let furthest = Mutex(system.now().timeIntervalSince1970)
+    let start = furthest.withLock { $0 }
+    let elapsed: @Sendable () -> Duration = {
+      let now = system.now().timeIntervalSince1970
+      let reached = furthest.withLock { furthest in
+        furthest = max(furthest, now)
+        return furthest
+      }
+      return .seconds(reached - start)
+    }
+    try self.init(
+      store: store, system: system, elapsed: elapsed,
+      boot: FollowingBootClock(elapsed: { .seconds(start) + elapsed() }), settings: settings,
+      markWriteInterval: markWriteInterval)
+  }
+
+  private init(
+    store: ClockMarkStore, system: any WallClock, elapsed: @escaping @Sendable () -> Duration,
+    boot: any BootClock, settings: ClockGuardSettings, markWriteInterval: Duration
+  ) throws {
+    try settings.validate()
     let stored = try store.load()
     self.store = store
     self.system = system
@@ -170,6 +201,10 @@ public final class ClockGuard: Sendable {
 
   /// Guarded time, for every verifier and all time-driven work.
   public var clock: GuardedClock { GuardedClock(self) }
+
+  /// Raw time, the system clock the guard reads, for what the node signs and measures: an object says what the
+  /// signer's clock reads.
+  public var rawClock: any WallClock { system }
 
   public var status: ClockStatus {
     held.withLock { held in

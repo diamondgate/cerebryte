@@ -3,14 +3,17 @@ import CerebryteStorage
 
 /// The worker's database: `worker.sqlite` in its state directory, with the replay store of the objects it has
 /// accepted, the roster chain it holds, its pinned node id, the attempts it admitted, the results it has still to
-/// deliver, and its own event log.
+/// deliver, its own event log and its clock mark.
 public enum WorkerDatabase {
   /// "CBWK" in the file header.
   public static let applicationID: Int32 = 0x4342_574B
 
   public static let kind = DatabaseKind(
     name: "worker", applicationID: applicationID,
-    migrations: SQLiteReplayStore.migrations + RosterStore.migrations + workerMigrations)
+    migrations: [
+      SQLiteReplayStore.migrations, RosterStore.migrations, workerMigrations, ClockMarkStore.migrations,
+    ]
+    .flatMap { $0 })
 
   static let workerMigrations = [
     Migration(

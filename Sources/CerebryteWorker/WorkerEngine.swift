@@ -19,8 +19,9 @@ public struct WorkerEnvironment: Sendable {
   public let executor: any TaskExecutor
   /// The host's memory pressure and swap, watched while attempts run.
   public let memory: any MemoryWatch
-  /// For signed-object times and roster staleness.
-  public let wallClock: any WallClock
+  /// Its guarded time judges every object, roster staleness and all time-driven work; its raw clock is what the
+  /// worker signs with (docs/spec/time.md, "Two clocks").
+  public let clockGuard: ClockGuard
   /// For the heartbeat cadence and back-off: never the wall clock, which can step.
   public let clock: any Clock<Duration>
   public let alertThresholds: WorkerAlertThresholds
@@ -34,7 +35,7 @@ public struct WorkerEnvironment: Sendable {
     identity: NodeIdentity, trust: FleetTrust, database: Database, prekeyFiles: PrekeyFiles,
     capacity: Capacity,
     transport: any CoordinatorTransport, executor: any TaskExecutor, memory: any MemoryWatch,
-    wallClock: any WallClock,
+    clockGuard: ClockGuard,
     clock: any Clock<Duration>, alertThresholds: WorkerAlertThresholds = .standard,
     limits: WorkerLimits = .standard, alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
     random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) }
@@ -47,7 +48,7 @@ public struct WorkerEnvironment: Sendable {
     self.transport = transport
     self.executor = executor
     self.memory = memory
-    self.wallClock = wallClock
+    self.clockGuard = clockGuard
     self.clock = clock
     self.alertThresholds = alertThresholds
     self.limits = limits
@@ -129,12 +130,12 @@ public actor WorkerEngine {
   public init(_ environment: WorkerEnvironment) throws(WorkerStartupError) {
     self.environment = environment
     requestSigner = RequestSigner(
-      identity: environment.identity, fleetID: environment.trust.fleetID, clock: environment.wallClock)
+      identity: environment.identity, fleetID: environment.trust.fleetID, signingBy: environment.clockGuard)
+    let guarded = environment.clockGuard.clock
     roster = WorkerRoster(
-      store: RosterStore(
-        database: environment.database, trust: environment.trust, clock: environment.wallClock),
+      store: RosterStore(database: environment.database, trust: environment.trust, clock: guarded),
       identity: environment.identity, replayStore: SQLiteReplayStore(database: environment.database),
-      clock: environment.wallClock, alerts: environment.alerts, logger: environment.logger)
+      clock: guarded, alerts: environment.alerts, logger: environment.logger)
     uptime = Uptime(environment.clock)
     do {
       prekeys = Dictionary(
@@ -148,6 +149,12 @@ public actor WorkerEngine {
       try roster.load()
     } catch {
       throw .rosterLoad(error)
+    }
+    // The start's clock event and a mark with the boot clock beside it are written at once.
+    do {
+      _ = try environment.clockGuard.checkpoint()
+    } catch {
+      environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
     }
   }
 
@@ -213,11 +220,24 @@ public actor WorkerEngine {
     (error as? SQLiteError)?.kind == .busy
   }
 
-  /// Stops the runs in this process unrecorded, as a crash would: they are recovered at the next start.
+  /// Stops the runs in this process unrecorded, as a crash would: they are recovered at the next start. The clock
+  /// mark is written whatever its interval.
   func shutdown() {
     for execution in executions.values { execution.cancel() }
     deliveryTask?.cancel()
     publicationTask?.cancel()
+    writeClockMark { try environment.clockGuard.flush() }
+  }
+
+  /// Writes the clock mark and its pending events: when due at a watch, every heartbeat interval, and whatever the
+  /// interval at shutdown. A write that fails is logged and tried again at the next watch: the events wait, and
+  /// the mark only lags.
+  private func writeClockMark(_ write: () throws -> [ClockEvent]) {
+    do {
+      _ = try write()
+    } catch {
+      environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
+    }
   }
 
   /// Settles what the worker's last process left: an attempt never asked to start is dropped, and one asked to start
@@ -341,6 +361,7 @@ public actor WorkerEngine {
   /// prunes results answered long enough ago, and raises an outage once no heartbeat has been accepted for longer
   /// than the configured threshold.
   func watch() {
+    writeClockMark { try environment.clockGuard.checkpoint() }
     roster.raiseStaleness(at: now)
     // Entries expire while the coordinator is out of reach too.
     do {
@@ -601,7 +622,7 @@ public actor WorkerEngine {
 
   func isActive(_ id: String, at time: Int64) -> Bool { roster.isActive(id, at: time) }
 
-  private var now: Int64 { wholeSeconds(environment.wallClock.now()) }
+  private var now: Int64 { wholeSeconds(environment.clockGuard.clock.now()) }
 
   /// The `Retry-After` a refusal gives, held to the configured ceiling: a coordinator cannot park the worker.
   func honoredRetryAfter(_ problem: CoordinatorProblem) -> Int64? {

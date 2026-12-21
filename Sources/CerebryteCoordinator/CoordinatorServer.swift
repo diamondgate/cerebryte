@@ -1,6 +1,7 @@
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteStorage
 import Hummingbird
 import Logging
 import OpenAPIHummingbird
@@ -66,15 +67,17 @@ public enum CoordinatorServer {
   /// instead.
   ///
   /// - Parameters:
-  ///   - clock: wall time for sessions' lifetimes; the queue's own clock is passed to the queue.
+  ///   - clockGuard: the guard whose guarded time the queue was made with: sessions judge time by it too, and the
+  ///     sweep writes its mark.
   ///   - sessionSettings: refused when one is outside its range; each one not at its default is logged as
   ///     `coordinator_setting_changed`.
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
   public static func makeApplication(
-    queue: JobQueue, alerts: AlertSink, configuration: Configuration = Configuration(),
-    clock: any WallClock = SystemWallClock(), sessionSettings: SessionSettings = SessionSettings(),
+    queue: JobQueue, clockGuard: ClockGuard, alerts: AlertSink,
+    configuration: Configuration = Configuration(),
+    sessionSettings: SessionSettings = SessionSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     logger: Logger = Logger(label: "cerebryte-coordinator"), services: [any Service] = [],
     onServerRunning: @escaping @Sendable () async -> Void = {}
@@ -83,6 +86,7 @@ public enum CoordinatorServer {
     try sessionSettings.validate()
     warnOfChangedSettings(sessionSettings.values, logger: logger)
     let handlers = RecordedHandlers()
+    let clock = clockGuard.clock
     let store = SessionStore(
       settings: sessionSettings, clock: clock, roster: { queue.heldRoster }, replayStore: queue.replayStore,
       metrics: queue.metrics, alerts: alerts, logger: logger)
@@ -96,8 +100,11 @@ public enum CoordinatorServer {
     // their 4xx status instead of a 500. Each handler is also recorded, for a session's requests.
     try CoordinatorAPI(queue: queue, sessions: sessions, logger: logger).registerHandlers(
       on: RecordingTransport(transport: router, recorded: handlers), middlewares: [ErrorHandlingMiddleware()])
+    let coordinatorClock = CoordinatorClock(clockGuard: clockGuard, logger: logger)
+    // The start's clock event and a mark with the boot clock beside it are written at once.
+    coordinatorClock.checkpoint()
     let sweep: any Service = SweepService(
-      queue: queue, sessions: store, sleeper: ContinuousClock(), logger: logger)
+      queue: queue, sessions: store, clock: coordinatorClock, sleeper: ContinuousClock(), logger: logger)
     return Application(
       router: router,
       server: .http1(configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds))),

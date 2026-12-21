@@ -2,14 +2,18 @@ import CerebryteProtocol
 import CerebryteStorage
 
 /// The coordinator's database: `coordinator.sqlite` in its state directory, with the job queue, the replay
-/// store of the objects it has accepted, the roster chain, the nodes' prekeys and the coordinator's own identity.
+/// store of the objects it has accepted, the roster chain, the nodes' prekeys, the coordinator's own identity and
+/// its clock mark.
 public enum CoordinatorDatabase {
   /// "CBCO" in the file header.
   public static let applicationID: Int32 = 0x4342_434F
 
   public static let kind = DatabaseKind(
     name: "coordinator", applicationID: applicationID,
-    migrations: SQLiteReplayStore.migrations + queueMigrations + RosterStore.migrations,
+    migrations: [
+      SQLiteReplayStore.migrations, queueMigrations, RosterStore.migrations, ClockMarkStore.migrations,
+    ]
+    .flatMap { $0 },
     replayHolds: replayHolds, carriesRosters: true)
 
   /// What a restore must keep spent: every replay record still held, and the (submitter, unique id) of each

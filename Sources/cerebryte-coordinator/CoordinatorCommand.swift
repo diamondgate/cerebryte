@@ -135,23 +135,28 @@ struct Serve: AsyncParsableCommand {
     // fleet-trust.json in the state directory is required; the stored roster chain is re-verified from
     // version 1, and a chain that fails stops the start.
     let logger = Logger(label: "cerebryte-coordinator")
-    let clock = SystemWallClock()
+    let clocks = NodeClocks.machine(
+      settings: .defaults, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
     let metrics = MetricRegistry(
-      role: .coordinator, nodeID: nil, startedAt: clock.now().timeIntervalSince1970)
-    let alerts = AlertSink(metrics: metrics, clock: clock, logger: logger)
-    let queue = try await CoordinatorServer.openQueue(
-      stateDirectory: state.stateDir, clock: clock, sleeper: ContinuousClock(),
+      role: .coordinator, nodeID: nil, startedAt: clocks.system.now().timeIntervalSince1970)
+    let alerts = AlertSink(metrics: metrics, clock: clocks.system, logger: logger)
+    let opened = try await CoordinatorServer.openQueue(
+      stateDirectory: state.stateDir, clocks: clocks, sleeper: ContinuousClock(),
       alerts: alerts.queueAlerts, metrics: metrics, logger: logger,
       enrollmentLogWindow: enrollmentAlertWindowSeconds, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds
     )
+    let queue = opened.queue
     await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)
+    // The coordinator judges and signs by guarded time, its enrollment included.
     let enrollment = EnrollmentService(
       enrollment: CoordinatorEnrollment.make(
-        stateDirectory: state.stateDir, queue: queue, wallClock: clock, alerts: alerts, logger: logger),
+        stateDirectory: state.stateDir, queue: queue, wallClock: opened.clockGuard.clock, alerts: alerts,
+        logger: logger),
       sleeper: ContinuousClock(), logger: logger)
     let stateDirectory = state.stateDir
     try await CoordinatorServer.makeApplication(
-      queue: queue, alerts: alerts, configuration: .init(host: host, port: port), clock: clock,
+      queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
+      configuration: .init(host: host, port: port),
       sessionSettings: sessionSettings,
       responderKey: { _ in try NodeKey.load(in: stateDirectory) }, logger: logger, services: [enrollment]
     ).runService()
