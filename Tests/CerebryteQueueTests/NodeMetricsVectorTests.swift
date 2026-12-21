@@ -109,6 +109,9 @@ struct NodeMetricsVectorFile: Codable {
           samples: [sample("worker_swap_used_bytes", [:], -1), sample("worker_outbox_results", [:], 0)]),
         .init("sequence below 1 refused", sequence: 0, samples: []),
         .init(
+          "run_id not 32 lowercase hex digits refused", runID: "0F1E2D3C4B5A69788796A5B4C3D2E1F0", samples: []
+        ),
+        .init(
           "more than the maximum samples refused",
           samples: Array(
             repeating: sample("worker_attempts_running", [:], 0), count: NodeMetricsBody.maximumSamples + 1)),
@@ -134,10 +137,13 @@ struct NodeMetricsVectorCase: Codable {
   var kept: [NodeMetricSample]
   var dropped: Int
 
-  init(_ name: String, sequence: Int64 = 1, samples: [NodeMetricSample]) {
+  init(
+    _ name: String, runID: String = "0f1e2d3c4b5a69788796a5b4c3d2e1f0", sequence: Int64 = 1,
+    samples: [NodeMetricSample]
+  ) {
     self.name = name
     body = NodeMetricsBody(
-      runID: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", startedAt: 1_800_000_000, sequence: sequence,
+      runID: runID, startedAt: 1_800_000_000, sequence: sequence,
       collectedAt: 1_800_000_060, samples: samples)
     let taken = Self.taken(of: body)
     refused = taken.refused

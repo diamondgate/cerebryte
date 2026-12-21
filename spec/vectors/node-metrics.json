@@ -3,6 +3,7 @@
     {
       "body" : {
         "collected_at" : 1800000060,
+        "run_id" : "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         "samples" : [
           {
             "labels" : {
@@ -76,6 +77,7 @@
     {
       "body" : {
         "collected_at" : 1800000060,
+        "run_id" : "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         "samples" : [
           {
             "labels" : {
@@ -117,6 +119,7 @@
     {
       "body" : {
         "collected_at" : 1800000060,
+        "run_id" : "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         "samples" : [
           {
             "labels" : {
@@ -172,6 +175,7 @@
     {
       "body" : {
         "collected_at" : 1800000060,
+        "run_id" : "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         "samples" : [
           {
             "labels" : {
@@ -206,6 +210,7 @@
     {
       "body" : {
         "collected_at" : 1800000060,
+        "run_id" : "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         "samples" : [
           {
             "labels" : {
@@ -240,6 +245,7 @@
     {
       "body" : {
         "collected_at" : 1800000060,
+        "run_id" : "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         "samples" : [
 
         ],
@@ -256,6 +262,24 @@
     {
       "body" : {
         "collected_at" : 1800000060,
+        "run_id" : "0F1E2D3C4B5A69788796A5B4C3D2E1F0",
+        "samples" : [
+
+        ],
+        "sequence" : 1,
+        "started_at" : 1800000000
+      },
+      "dropped" : 0,
+      "kept" : [
+
+      ],
+      "name" : "run_id not 32 lowercase hex digits refused",
+      "refused" : "invalid_body"
+    },
+    {
+      "body" : {
+        "collected_at" : 1800000060,
+        "run_id" : "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         "samples" : [
           {
             "labels" : {

@@ -1,3 +1,6 @@
+import CerebryteProtocol
+import Foundation
+
 /// `node-metrics`: a worker's metrics, its totals since it started, never deltas (docs/spec/metrics.md, "Worker
 /// reports"). The signer is the node reported on; the body names no node. The coordinator checks each sample
 /// against the catalogue itself, so a sample it does not know costs that sample, not the report.
@@ -8,22 +11,34 @@ public struct NodeMetricsBody: Codable, Equatable, Sendable {
   /// 64 KiB request limit.
   public static let maximumEncodedCount = 56 << 10
 
+  /// This run of the worker: 16 random bytes as 32 lowercase hex digits, new at each start, so a restart is told
+  /// from a report out of order without trusting the clock.
+  public var runID: String
   /// When the worker started, in Unix seconds: its counters count from then.
   public var startedAt: Int64
-  /// From 1, rising with each report since `startedAt`.
+  /// From 1, rising with each report of the run.
   public var sequence: Int64
   /// When the samples were read, in Unix seconds.
   public var collectedAt: Int64
   public var samples: [NodeMetricSample]
 
-  public init(startedAt: Int64, sequence: Int64, collectedAt: Int64, samples: [NodeMetricSample]) {
+  public init(
+    runID: String, startedAt: Int64, sequence: Int64, collectedAt: Int64, samples: [NodeMetricSample]
+  ) {
+    self.runID = runID
     self.startedAt = startedAt
     self.sequence = sequence
     self.collectedAt = collectedAt
     self.samples = samples
   }
 
+  /// A run id for a new start of the worker.
+  public static func newRunID() -> String { randomBytes(count: runIDByteCount).lowercaseHex }
+
+  private static let runIDByteCount = 16
+
   enum CodingKeys: String, CodingKey {
+    case runID = "run_id"
     case startedAt = "started_at"
     case sequence
     case collectedAt = "collected_at"
@@ -32,6 +47,9 @@ public struct NodeMetricsBody: Codable, Equatable, Sendable {
 
   /// Refuses a report whole only for what dropping a sample cannot mend.
   public func validated() throws(JobBodyError) {
+    guard Data(lowercaseHex: runID, count: Self.runIDByteCount) != nil else {
+      throw .invalidBody("run_id is 32 lowercase hex digits")
+    }
     guard sequence >= 1 else { throw .invalidBody("sequence starts at 1") }
     guard startedAt >= 0 else { throw .invalidBody("started_at is not negative") }
     guard collectedAt >= 0 else { throw .invalidBody("collected_at is not negative") }

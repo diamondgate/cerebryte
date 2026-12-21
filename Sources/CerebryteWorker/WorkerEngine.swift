@@ -82,7 +82,9 @@ public actor WorkerEngine {
   var recoveredResults: Set<AttemptReference> = []
   /// Why the last send of each result waiting did not settle; its next send is counted as a retry under it.
   var unsettledResults: [AttemptReference: Reason] = [:]
-  /// The last metrics report's sequence since the worker started.
+  /// This engine's run, named in each metrics report so the coordinator tells a restart without the clock.
+  let reportRunID = NodeMetricsBody.newRunID()
+  /// The last metrics report's sequence in this run.
   var reportSequence: Int64 = 0
   /// Why reports were refused since one was last taken, each logged once.
   var reportRefusals: Set<String> = []

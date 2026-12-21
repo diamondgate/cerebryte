@@ -60,7 +60,8 @@ extension WorkerEngine {
     let snapshot = metrics.snapshot(collectedAt: environment.wallClock.now().timeIntervalSince1970)
     let body = try fitted(
       NodeMetricsBody(
-        startedAt: Int64(snapshot.process.startedAt.rounded(.down)), sequence: reportSequence,
+        runID: reportRunID, startedAt: Int64(snapshot.process.startedAt.rounded(.down)),
+        sequence: reportSequence,
         collectedAt: currentTime, samples: Self.reportedSamples(of: snapshot)))
     return try requestSigner.sign(.nodeMetrics, body: body, under: heldRoster)
   }

@@ -8,6 +8,7 @@ import Synchronization
 /// signed bytes, for a client to verify against its own roster (docs/spec/metrics.md, "Worker reports").
 public struct NodeMetricsReport: Equatable, Sendable {
   public let nodeID: String
+  public let runID: String
   public let startedAt: Int64
   public let sequence: Int64
   public let collectedAt: Int64
@@ -42,9 +43,10 @@ public struct NodeMetricsReport: Equatable, Sendable {
     let labels: [String: String]
   }
 
-  /// Whether this report is later than `held`: the greater (started_at, sequence).
+  /// Whether this report replaces `held`: any report of another run, since the worker restarted and its clock
+  /// may have stepped back, or a later sequence of the same run.
   func supersedes(_ held: NodeMetricsReport) -> Bool {
-    (startedAt, sequence) > (held.startedAt, held.sequence)
+    runID != held.runID || sequence > held.sequence
   }
 }
 
@@ -64,7 +66,7 @@ struct NodeMetricsReports: Sendable {
     let others = reports.filter { $0.key != report.nodeID }.values.map(\.samples.count).reduce(0, +)
     let room = max(0, Self.maximumSamples - others)
     reports[report.nodeID] = NodeMetricsReport(
-      nodeID: report.nodeID, startedAt: report.startedAt, sequence: report.sequence,
+      nodeID: report.nodeID, runID: report.runID, startedAt: report.startedAt, sequence: report.sequence,
       collectedAt: report.collectedAt, receivedAt: report.receivedAt,
       samples: Array(report.samples.prefix(room)),
       encoded: report.encoded)
@@ -79,8 +81,8 @@ struct NodeMetricsReports: Sendable {
 
 extension JobQueue {
   /// Takes a node's signed `node-metrics` (docs/spec/job-queue.md, "Worker reports"): checked as every node request
-  /// is, and authorized by `node.heartbeat`. The same object again is `replayed`; one no later than the node's
-  /// held report, by (started_at, sequence), is `stale_report` and changes nothing. The samples the catalogue
+  /// is, and authorized by `node.heartbeat`. The same object again is `replayed`; one of the held report's run no
+  /// later than it by sequence is `stale_report` and changes nothing, while one of another run replaces it. The samples the catalogue
   /// does not hold are dropped and counted. Every report is counted by result, and a refusal once its signer is
   /// known is noticed with its node.
   public nonisolated func reportNodeMetrics(_ encoded: Data) async throws(QueueRejection) {
@@ -108,7 +110,8 @@ extension JobQueue {
     let node = request.signer.id
     let body = request.body
     let report = NodeMetricsReport(
-      nodeID: node, startedAt: body.startedAt, sequence: body.sequence, collectedAt: body.collectedAt,
+      nodeID: node, runID: body.runID, startedAt: body.startedAt, sequence: body.sequence,
+      collectedAt: body.collectedAt,
       receivedAt: now, samples: checked.kept, encoded: request.encoded)
     if let held = nodeMetrics.withLock({ $0.reports[node] }), !report.supersedes(held) { throw .staleReport }
     guard try accept(request, { _, _ in () }) != nil else { throw .object(.replayed) }

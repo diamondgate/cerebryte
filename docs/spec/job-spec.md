@@ -142,15 +142,16 @@ A worker runs an attempt only once told `started`: this request answered with HT
 
 ```json
 {
-  "started_at": 1800000000, "sequence": 3, "collected_at": 1800000120,
+  "run_id": "<32 lowercase hex digits>", "started_at": 1800000000, "sequence": 3, "collected_at": 1800000120,
   "samples": [{ "name": "worker_offers_total", "labels": { "result": "admitted", "reason": "none" }, "value": 12 }]
 }
 ```
 
 | Field | Type | Rule |
 |---|---|---|
+| `run_id` | string | 32 lowercase hex digits: 16 random bytes, new at each start of the worker. |
 | `started_at` | integer | The worker's start, Unix seconds. |
-| `sequence` | integer | At least 1; counts the reports of one start. |
+| `sequence` | integer | At least 1; counts the reports of one run. |
 | `collected_at` | integer | When its totals were read, Unix seconds. |
 | `samples` | array | At most 512, each a `name`, a `labels` object of strings and an integer `value`, with no other field. |
 
