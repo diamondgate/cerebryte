@@ -4,10 +4,19 @@ import Foundation
 import Hummingbird
 import HummingbirdTesting
 import Logging
+import ServiceLifecycle
 import Synchronization
 import Testing
 
 @testable import CerebryteScrape
+
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#elseif canImport(Musl)
+  import Musl
+#endif
 
 // The scrape listener (docs/operations.md, "Scraping the metrics"): the token before anything else, then one read,
 // the metrics as text; every refusal counted and logged at most once per window for each reason.
@@ -60,11 +69,11 @@ struct Scene: @unchecked Sendable {
   }
 
   func application(
-    settings: ScrapeSettings = ScrapeSettings(), port: Int = 0,
+    settings: ScrapeSettings = ScrapeSettings(), host: String = "127.0.0.1",
     onServerRunning: @escaping @Sendable (Int?) async -> Void = { _ in }
   ) throws -> some ApplicationProtocol {
     let configuration = ScrapeListener.Configuration(
-      address: try ScrapeAddress(host: "127.0.0.1", port: port),
+      address: try ScrapeAddress(host: host, port: 0),
       token: try ScrapeToken.loadOrCreate(inStateDirectory: state.path), settings: settings)
     let log = self.log
     return try ScrapeListener.makeApplication(
@@ -282,15 +291,66 @@ func aListenerWithASettingOutOfRangeIsNotMade(name: String) throws {
   #expect(ScrapeSettings().values.allSatisfy { $0.value == $0.standard })
 }
 
-/// Bound to a real loopback socket, it answers as in process, and reports the port it listens on.
-@Test(.timeLimit(.minutes(1))) func theListenerServesOnALoopbackSocket() async throws {
+/// Run as the coordinator runs it, the listener binds the address it was given: it answers there, on the port it
+/// reports, and not on the other family's loopback address. (HummingbirdTesting's live mode would bind its own.)
+@Test(.timeLimit(.minutes(1))) func theListenerBindsTheIPv4LoopbackAddressItIsGiven() async throws {
+  try await expectBound(to: "127.0.0.1", notTo: ipv6LoopbackIsAvailable ? "::1" : nil)
+}
+
+@Test(.timeLimit(.minutes(1)), .enabled(if: ipv6LoopbackIsAvailable))
+func theListenerBindsTheIPv6LoopbackAddressItIsGiven() async throws {
+  try await expectBound(to: "::1", notTo: "127.0.0.1")
+}
+
+private func expectBound(to host: String, notTo other: String?) async throws {
   let scene = try Scene()
   let reported = Mutex<Int?>(nil)
-  try await scene.application(onServerRunning: { port in reported.withLock { $0 = port } }).test(.live) {
-    client in
-    #expect(try await client.execute(uri: "/metrics", method: .get).status == .unauthorized)
-    let answer = try await client.execute(uri: "/metrics", method: .get, headers: scene.authorized)
-    #expect(answer.status == .ok)
-    #expect(reported.withLock { $0 } == client.port)
+  let application = try scene.application(host: host) { port in reported.withLock { $0 = port } }
+  let group = ServiceGroup(
+    configuration: .init(services: [application], logger: Logger(label: "test")))
+  try await withThrowingTaskGroup(of: Void.self) { tasks in
+    tasks.addTask { try await group.run() }
+    let outcome = await Result { () async throws in
+      try await eventually { reported.withLock { $0 } != nil }
+      let port = try #require(reported.withLock { $0 })
+      let client = TestClient(host: host, port: port, configuration: .init(timeout: .seconds(20)))
+      client.connect()
+      let refused = try await client.get("/metrics")
+      let served = try await client.get("/metrics", headers: scene.authorized)
+      try await client.shutdown()
+      #expect(refused.status == .unauthorized)
+      #expect(served.status == .ok)
+      guard let other else { return }
+      let elsewhere = TestClient(host: other, port: port, configuration: .init(timeout: .seconds(20)))
+      elsewhere.connect()
+      await #expect(throws: (any Error).self) { _ = try await elsewhere.get("/metrics") }
+      try? await elsewhere.shutdown()
+    }
+    await group.triggerGracefulShutdown()
+    try await tasks.waitForAll()
+    try outcome.get()
   }
 }
+
+/// Whether this host has an IPv6 loopback address to bind: some containers have none.
+private let ipv6LoopbackIsAvailable: Bool = {
+  #if canImport(Glibc)
+    let stream = Int32(SOCK_STREAM.rawValue)
+  #else
+    let stream = SOCK_STREAM
+  #endif
+  let descriptor = socket(AF_INET6, stream, 0)
+  guard descriptor >= 0 else { return false }
+  defer { close(descriptor) }
+  var address = sockaddr_in6()
+  #if canImport(Darwin)
+    address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+  #endif
+  address.sin6_family = sa_family_t(AF_INET6)
+  address.sin6_addr = in6addr_loopback
+  return withUnsafePointer(to: &address) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+      bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) == 0
+    }
+  }
+}()
