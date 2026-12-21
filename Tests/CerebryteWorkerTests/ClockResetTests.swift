@@ -317,3 +317,49 @@ private func behindWithoutARoster(_ setup: EngineSetup) async throws -> (engine:
   try handoff.remove()
   #expect(await handoff.awaitTakenUp(within: .seconds(1), polling: .milliseconds(250), clock: clock))
 }
+
+/// A worker that started while its clock ran ahead reported its start at that time. Once a reset sets its clock back
+/// before that start, its reports begin a new run at the new time, so each stays valid: `collected_at` is never
+/// before `started_at`.
+@Test(.timeLimit(.minutes(1))) func aWorkerStartedAheadReportsANewRunAfterItsReset() async throws {
+  let setup = try EngineSetup()
+  setup.fleet.clock.advance(by: excursion)
+  let engine = try await setup.readyEngine()
+  let ahead = try await setup.reportRound(engine).report
+  await engine.watch()
+  setup.fleet.clock.advance(by: 130)
+  await engine.watch()
+  let mark = setup.fleet.clock.unixSeconds
+  setup.fleet.clock.advance(by: -excursion - 130)
+  _ = try await round(setup, engine, carrying: try setup.fleet.clockReset(for: Fleet.mac, replaces: mark))
+  #expect(await engine.environment.clockGuard.status.highWater < mark)
+  setup.fleet.clock.advance(by: 30)
+  let sent = try await setup.reportRound(engine)
+  let report = try sent.report
+  #expect(throws: Never.self) { try report.validated(issuedAt: try sent.object.header.issuedAt) }
+  #expect(report.runID != ahead.runID)
+  #expect(report.sequence == 1)
+  #expect(report.startedAt == report.collectedAt)
+  setup.fleet.clock.advance(by: 30)
+  let next = try await setup.reportRound(engine).report
+  #expect(next.runID == report.runID)
+  #expect(next.sequence == 2)
+  #expect(next.startedAt == report.startedAt)
+}
+
+/// So does any clock set back before the worker's start, a forward step undone among them; a clock set back that
+/// stays past the start keeps the run.
+@Test(.timeLimit(.minutes(1)), arguments: [(-excursion, true), (-60, false)] as [(TimeInterval, Bool)])
+func aClockSetBackBeforeTheStartBeginsANewReportRun(by back: TimeInterval, newRun: Bool) async throws {
+  let setup = try EngineSetup()
+  setup.fleet.clock.advance(by: excursion)
+  let engine = try await setup.readyEngine()
+  setup.fleet.clock.advance(by: 120)
+  let first = try await setup.reportRound(engine).report
+  setup.fleet.clock.advance(by: back)
+  let sent = try await setup.reportRound(engine)
+  let report = try sent.report
+  #expect(throws: Never.self) { try report.validated(issuedAt: try sent.object.header.issuedAt) }
+  #expect((report.runID != first.runID) == newRun)
+  #expect(report.sequence == (newRun ? 1 : 2))
+}
