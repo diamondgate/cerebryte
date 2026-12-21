@@ -203,7 +203,7 @@ For every other object, something besides the replay record refuses a second cop
 | `job-cancel` | The job's state: a cancelled job is terminal, and a copy changes nothing. A worker keeps the cancel with the attempt it stopped, which has ended |
 | `job-claim` | Nothing of its own: a copy is taken as a new claim. It may draw an offer the node never sees, at most `unstarted_offers_per_node` at a time, which lapses at its timeout and counts toward excluding the node from that job, as any lapsed offer does ([job-queue.md](job-queue.md#offers-that-lapse)). A claim lives 120 s at most, so only a reset applied within that, and the tolerance, of the claim leaves one to copy |
 | `attempt-start`, `attempt-result` | The attempt's state: a started or ended attempt changes nothing |
-| `heartbeat` | The node's last accepted `issued_at`: a copy issued before it is `stale_heartbeat`. A copy of the last one itself is accepted again, and only renews the node's liveness from a heartbeat at most its 120 s lifetime old |
+| `heartbeat` | The node's last accepted `issued_at`: a copy issued before it is `stale_heartbeat`. A copy of the last one itself, at most its 120 s lifetime old, is accepted again as the node's next heartbeat, and the coordinator acts on what it lists as on any: a held `side_effects` offer it does not list is taken as never run, though the node may have started it since. That is tracked in #74 |
 | `node-metrics` | The run's `sequence`: a copy is `stale_report` |
 | `scheduling-tuning` | The tuning chain: a copy no longer follows the tuning in force, and nothing is recorded |
 | `roster` | The roster chain: a copy of a version held is no successor, and changes nothing |
