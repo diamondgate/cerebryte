@@ -738,3 +738,20 @@ private final class ForgetfulReplayStore: ReplayStore {
   #expect(refused.count == 1)
   #expect(refused.first?["peer"]?.description == Fleet.laptop)
 }
+
+/// A whole handshake copied after its replay records were pruned, as after a reset (docs/spec/time.md,
+/// "Quarantine"): the hello is answered with a new accept, under new keys, and the copied finish was sealed under the
+/// first handshake's, so no session opens.
+@Test(.timeLimit(.minutes(1))) func aHandshakeCopiedOnceItsRecordsArePrunedOpensNoSession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let handshake = try scene.initiator()
+  let first = store(scene, log: log)
+  let (_, finish) = try handshake.accept(try first.open(handshake.hello, as: scene.identity))
+  guard case .opened = try first.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+
+  let afterReset = store(scene, log: log)
+  _ = try afterReset.open(handshake.hello, as: scene.identity)
+  #expect(throws: SessionRefusal.handshake(.frame(.unsealFailed))) { try afterReset.receive(finish) }
+  #expect(log.lines("session_opened").count == 1)
+}

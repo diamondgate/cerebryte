@@ -157,3 +157,27 @@ private func excursionAndReset(_ harness: Harness) async throws {
   try await excursionAndReset(harness)
   #expect(try await harness.queue.holdClockReset(reset, for: Fleet.mac).isNew == false)
 }
+
+/// A claim that drew an offer is recorded on its attempt, so a copy gets that offer again while it stands, and none
+/// once it has lapsed. Otherwise a copy is taken as a new claim: it may draw an offer the node never sees, which
+/// lapses at its timeout, as an offer to a node that stopped waiting does. A claim lives 120 s at most.
+@Test(.timeLimit(.minutes(1))) func aClaimAcceptedBeforeAResetGetsTheSameOfferOrNone() async throws {
+  let harness = try Harness(trust: .production)
+  _ = try await harness.heartbeat(Fleet.mac)
+  let empty = try harness.fleet.claim(by: Fleet.mac)
+  #expect(try await harness.queue.claim(empty) == .noWork)
+  _ = try await harness.submit()
+  let claim = try harness.fleet.claim(by: Fleet.mac)
+  guard case .offer(let offer) = try await harness.queue.claim(claim) else {
+    Issue.record("no offer")
+    return
+  }
+  try await excursionAndReset(harness)
+  _ = try await harness.heartbeat(Fleet.mac)
+  // The offer lapsed and the job expired at the ahead time: the copy draws nothing.
+  #expect(try await harness.queue.claim(claim) == .noWork)
+  #expect(try harness.scalar("SELECT count(*) FROM attempts") == 1)
+  #expect(offer.attempt == 1)
+  // The copy of the claim that drew nothing draws nothing either while no other job waits.
+  #expect(try await harness.queue.claim(empty) == .noWork)
+}

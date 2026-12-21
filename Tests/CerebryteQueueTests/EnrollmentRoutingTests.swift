@@ -475,3 +475,22 @@ private struct Routing {
     }
   }
 }
+
+/// After a reset lowers the coordinator's mark (docs/spec/time.md, "Quarantine"), a copy of a response it took
+/// before its clock ran ahead, its replay record pruned there, changes nothing: the response is held with its
+/// request, and a request swept at the ahead time is not held at all.
+@Test(.timeLimit(.minutes(1))) func aResponseTakenBeforeAResetChangesNothingAgain() async throws {
+  let routing = try await Routing(trust: .production)
+  let (_, pending, _) = try await routing.announcedRequest()
+  _ = try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded)
+  let approval = try await routing.approve(pending)
+  _ = try await routing.queue.storeEnrollmentResponse(approval.response, requestID: pending.requestID)
+  routing.harness.clock.advance(by: 172_800)
+  try await routing.queue.sweep()
+  try routing.harness.database.withConnection { try $0.execute("DELETE FROM replay_entries") }
+  routing.harness.clock.advance(by: -172_799)
+  // The request was swept at the ahead time, past its slot.
+  await expectRejection(.notFound) {
+    try await routing.queue.storeEnrollmentResponse(approval.response, requestID: pending.requestID)
+  }
+}
