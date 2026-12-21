@@ -67,6 +67,8 @@ public actor JobQueue {
   var startedAt: Int64
   /// How long the coordinator's clock has refused new work (docs/spec/time.md, "In the coordinator and the worker").
   private let clockRefusals: @Sendable () -> ClockRefusals
+  /// When the coordinator's latest clock reset was applied, if one was (docs/spec/time.md, "Quarantine").
+  private nonisolated let clockResetFloor: @Sendable () -> Int64?
   /// Time on the monotonic clock since the queue's clock guard was made, which measures how long ago the reports
   /// held were taken.
   private nonisolated let elapsed: @Sendable () -> Duration
@@ -104,6 +106,8 @@ public actor JobQueue {
   ///   - exportsNodeReports: whether the text output carries the series of the nodes' reports.
   ///   - elapsed: time on the monotonic clock of the guard behind `clock`, which measures how long ago a report was
   ///     taken; with none, `clock` measures it, for a queue whose clock is not guarded.
+  ///   - clockResetFloor: when the latest reset of the guard behind `clock` was applied, nil before any. A claim or
+  ///     heartbeat signed before it is refused `signed_before_reset`.
   public init(
     database: Database, roster: RosterHolder, clock: any VerifyingClock, sleeper: any Clock<Duration>,
     metrics: MetricRegistry, policy: QueuePolicy = QueuePolicy(),
@@ -114,7 +118,7 @@ public actor JobQueue {
     clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused },
     clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold,
     nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true,
-    elapsed: (@Sendable () -> Duration)? = nil
+    elapsed: (@Sendable () -> Duration)? = nil, clockResetFloor: @escaping @Sendable () -> Int64? = { nil }
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -134,6 +138,7 @@ public actor JobQueue {
     self.clockRefusals = clockRefusals
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
     self.elapsed = elapsed ?? { .seconds(clock.now().timeIntervalSince1970) }
+    self.clockResetFloor = clockResetFloor
   }
 
   /// An honest worker refuses an offer of one job for its clock at most once each time its clock refuses work, so
@@ -333,6 +338,7 @@ public actor JobQueue {
     let node = request.signer.id
     let claimID = request.object.header.uniqueID.bytes
     if request.isRepeat { return try repeatedClaim(node: node, claimID: claimID) }
+    try requireSignedSinceReset(request)
     guard try read({ try $0.node(node) })?.liveness == .alive else { throw .heartbeatRequired }
     guard try accept(request, { _, _ in true }) != nil else {
       return try repeatedClaim(node: node, claimID: claimID)
@@ -731,6 +737,13 @@ public actor JobQueue {
     }
   }
 
+  /// Refuses a claim or heartbeat signed before the coordinator's latest reset was applied. Its clock ran ahead
+  /// before that reset and pruned the replay records it held then, so nothing else tells a copy from the first:
+  /// a copied claim would draw an offer its node never sees, and a copied heartbeat would be acted on as the next.
+  private func requireSignedSinceReset<Body>(_ request: CheckedRequest<Body>) throws(QueueRejection) {
+    if let floor = clockResetFloor(), request.object.header.issuedAt < floor { throw .signedBeforeReset }
+  }
+
   // MARK: Heartbeat
 
   /// Records a node's liveness and capacity, and answers each attempt it lists, in the order listed.
@@ -765,6 +778,7 @@ public actor JobQueue {
     try refreshPolicy()
     try makeUpForRefusals()
     try authorize(.nodeHeartbeat, request, attributes: RequestAttributes())
+    try requireSignedSinceReset(request)
     let node = request.signer.id
     let labels = Set(request.signer.labels)
     let refusal = { [self] (job: JobRow, connection: Connection) throws -> TransitionReason? in

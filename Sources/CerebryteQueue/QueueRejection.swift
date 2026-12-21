@@ -42,6 +42,9 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case heartbeatRequired
   /// The heartbeat is older than the node's last accepted one.
   case staleHeartbeat
+  /// A claim or heartbeat signed before the coordinator's latest clock reset was applied: its replay record may
+  /// have been pruned while the clock ran ahead, so it may be a copy.
+  case signedBeforeReset
   /// A metrics report of the held one's run, no later than it by sequence.
   case staleReport
   /// The coordinator has no roster yet, so it cannot check signers.
@@ -109,6 +112,7 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .outcomeNotAllowed: "outcome_not_allowed"
     case .heartbeatRequired: "heartbeat_required"
     case .staleHeartbeat: "stale_heartbeat"
+    case .signedBeforeReset: "signed_before_reset"
     case .staleReport: "stale_report"
     case .rosterUnavailable: "roster_unavailable"
     case .storeUnavailable: "store_unavailable"

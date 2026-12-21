@@ -317,7 +317,8 @@ public final class ClockGuard: Sendable {
         held.writtenHighWater = applied.event.highWater
         held.writtenAt = now
         held.latestReset = LatestReset(
-          hash: applied.hash, lowered: difference(applied.replacedHighWater, applied.event.highWater))
+          hash: applied.hash, lowered: difference(applied.replacedHighWater, applied.event.highWater),
+          appliedAt: applied.event.at)
       }
       return events + [applied.event]
     }

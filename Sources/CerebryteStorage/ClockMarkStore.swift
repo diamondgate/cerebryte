@@ -95,10 +95,14 @@ public struct ClockMarkStore: Sendable {
     try database.withConnection { connection in
       try connection.row(
         """
-        SELECT reset_hash, replaced_high_water, high_water FROM clock_events WHERE reset_hash IS NOT NULL
+        SELECT reset_hash, replaced_high_water, high_water, at FROM clock_events WHERE reset_hash IS NOT NULL
         ORDER BY sequence DESC LIMIT 1
         """
-      ) { LatestReset(hash: try $0.blob(0), lowered: difference(try $0.integer(1), try $0.integer(2))) }
+      ) { row in
+        LatestReset(
+          hash: try row.blob(0), lowered: difference(try row.integer(1), try row.integer(2)),
+          appliedAt: try row.integer(3))
+      }
     }
   }
 
@@ -328,10 +332,13 @@ public struct LatestReset: Equatable, Sendable {
   public let hash: Data
   /// How far it lowered the mark: the mark it replaced less the one it set.
   public let lowered: Int64
+  /// When it was applied: the time of its `reset_applied` event, which a restore carries.
+  public let appliedAt: Int64
 
-  public init(hash: Data, lowered: Int64) {
+  public init(hash: Data, lowered: Int64, appliedAt: Int64) {
     self.hash = hash
     self.lowered = lowered
+    self.appliedAt = appliedAt
   }
 }
 
