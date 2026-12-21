@@ -288,7 +288,8 @@ extension SessionVectorFile {
     case .hello:
       let checker = SessionResponder(
         identity: SessionIdentity(id: responder, key: try SoftwareCompositeSigningKey()), roster: roster,
-        highestEpochSeen: roster.document.epoch, clock: clock, replayStore: InMemoryReplayStore())
+        highestEpochSeen: roster.document.epoch, clock: clock, signingClock: clock,
+        replayStore: InMemoryReplayStore())
       for step in vectorCase.steps {
         let hello = try object(step.object)
         do {

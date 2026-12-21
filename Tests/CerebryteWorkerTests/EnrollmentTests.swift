@@ -79,6 +79,8 @@ private struct Enrolling {
   let scene: EnrollmentScene
   let directory: TemporaryDirectory
   let database: Database
+  /// The worker's clock guard on `database`, following the fleet's clock: what it judges and signs by.
+  let clockGuard: ClockGuard
   let coordinator = EnrollmentCoordinator()
   let log = CapturedLog()
   let alerts = CapturedAlerts()
@@ -100,6 +102,7 @@ private struct Enrolling {
       try EnrollmentFiles(stateDirectory: directory.path).markTakenUp(at: fleet.clock.unixSeconds)
     }
     database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
+    clockGuard = try NodeClocks.worker(following: fleet.clock).clockGuard(on: database)
     bundle = try scene.issue(grant).bundle
     let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
     let genesis = fleet.roster.encoded
@@ -114,7 +117,7 @@ private struct Enrolling {
   /// An enrollment as a fresh start of the worker makes it: it knows only what the state directory holds.
   func enrollment(adoptionLimit: Int = EnrollmentFiles.adoptionLimit) -> WorkerEnrollment {
     WorkerEnrollment(
-      stateDirectory: directory.path, database: database, transport: coordinator, wallClock: fleet.clock,
+      stateDirectory: directory.path, database: database, transport: coordinator, clockGuard: clockGuard,
       alerts: alerts.sink, logger: log.logger, adoptionLimit: adoptionLimit)
   }
 
@@ -303,6 +306,26 @@ private let fingerprintKeys = "words-0"
       try #require(request.signatures.first).signature, for: request.signatureInput,
       context: request.header.objectType.signatureContext(major: request.header.protocolVersion.major))
   }
+}
+
+/// The worker judges the enrollment by its mark and signs its directory requests at what its clock reads: with its
+/// clock turned back within the limit, each request is issued at the clock, not the mark.
+@Test(.timeLimit(.minutes(1))) func theWorkerSignsItsDirectoryRequestsAtItsClockNotItsMark() async throws {
+  let enrolling = try Enrolling()
+  enrolling.fleet.clock.advance(by: 300)
+  #expect(enrolling.clockGuard.status.state == .ok)
+  enrolling.fleet.clock.advance(by: -4)
+  #expect(enrolling.clockGuard.status.state == .holding)
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  #expect(try await enrolling.settle(&enrollment) == .enrolled)
+  let issued = try enrolling.coordinator.state.withLock { $0.directoryRequests }.map {
+    try SignedObject(parsing: $0).header.issuedAt
+  }
+  #expect(!issued.isEmpty)
+  #expect(issued.allSatisfy { $0 == Fleet.start + 296 })
 }
 
 /// A restart after any step resumes from what the state directory holds; the answer is fetched again.

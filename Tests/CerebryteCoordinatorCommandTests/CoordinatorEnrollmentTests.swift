@@ -604,7 +604,8 @@ private final class FailingPin: EnrollmentPin, Sendable {
     stateDirectory: enrolling.directory.path, pin: pin,
     transport: InProcessEnrollmentTransport(
       api: CoordinatorAPI(queue: queue, clockGuard: opened.clockGuard, logger: logger), logger: logger),
-    wallClock: enrolling.fleet.clock, alertResponseRefused: { _, _ in }, logger: logger)
+    wallClock: opened.clockGuard.clock, signingClock: opened.clockGuard.rawClock,
+    alertResponseRefused: { _, _ in }, logger: logger)
   let sleeper = ManualSleepClock()
   let service = EnrollmentService(enrollment: enrollment, sleeper: sleeper, logger: logger)
   let running = Task { await service.run() }

@@ -34,7 +34,8 @@ extension CommandScene {
     let handlers = RecordedHandlers()
     let queue = queue
     let store = SessionStore(
-      settings: SessionSettings(), clock: clockGuard.clock, roster: { queue.heldRoster },
+      settings: SessionSettings(), clock: clockGuard.clock, signingClock: clockGuard.rawClock,
+      roster: { queue.heldRoster },
       replayStore: queue.replayStore, metrics: queue.metrics,
       alerts: AlertSink(metrics: queue.metrics, clock: coordinatorClock, logger: log.logger),
       logger: log.logger)

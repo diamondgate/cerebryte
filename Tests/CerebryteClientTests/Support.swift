@@ -257,7 +257,7 @@ final class SessionCoordinator: SessionCarrier {
       }
       let responder = SessionResponder(
         identity: identity, roster: state.roster, highestEpochSeen: state.roster.document.epoch, clock: clock,
-        replayStore: replayStore)
+        signingClock: clock, replayStore: replayStore)
       switch Result(catching: { () throws(SessionRejection) in try responder.accept(hello) }) {
       case .success(let pending):
         state.pending = state.pendingToForget > 0 ? nil : pending

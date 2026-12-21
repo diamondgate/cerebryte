@@ -70,7 +70,8 @@ struct SessionFleet {
     as id: String = SessionFleet.responder, replayStore: any ReplayStore = InMemoryReplayStore()
   ) -> SessionResponder {
     SessionResponder(
-      identity: identity(id), roster: roster, highestEpochSeen: 1, clock: clock, replayStore: replayStore)
+      identity: identity(id), roster: roster, highestEpochSeen: 1, clock: clock, signingClock: clock,
+      replayStore: replayStore)
   }
 
   /// A whole handshake between ``initiator`` and ``responder``.

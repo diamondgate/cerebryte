@@ -156,7 +156,7 @@ private func call(
   let roster = scene.roster
   let instruments = sessionInstruments(Logger(label: "test"))
   let sessions = SessionStore(
-    settings: SessionSettings(), clock: scene.clock, roster: { roster.current },
+    settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
     logger: Logger(label: "test"))
   let handshake = try scene.initiator()

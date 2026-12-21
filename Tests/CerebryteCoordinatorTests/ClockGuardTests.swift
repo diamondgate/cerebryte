@@ -154,9 +154,12 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
   }
 }
 
-/// The coordinator signs its session accept by its mark, as everything it judges: the accept a clock turned back
-/// within the limit answers with is issued at the mark, not at the system clock.
-@Test(.timeLimit(.minutes(1))) func theCoordinatorSignsItsAcceptByItsMark() async throws {
+/// The coordinator judges a hello by its mark but signs its session accept at what its clock reads, so the accept
+/// says the coordinator's clock: with its clock turned back within the limit, a hello fresh by the clock but expired
+/// at the mark is refused, and the accept to a fresh one is issued at the clock, not the mark.
+@Test(.timeLimit(.minutes(1))) func theCoordinatorJudgesAHelloByItsMarkAndSignsItsAcceptByItsClock()
+  async throws
+{
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
   _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)
@@ -177,7 +180,15 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
       clock: fleet.clock)
     let accepted = try await client.post("/sessions", initiator.hello)
     #expect(accepted.status == .ok)
-    #expect(try SignedObject(parsing: Data(buffer: accepted.body)).header.issuedAt == Fleet.start + 300)
+    #expect(try SignedObject(parsing: Data(buffer: accepted.body)).header.issuedAt == Fleet.start + 296)
+
+    // Fresh until 298 by its expiry and the tolerance: fresh by the clock, expired at the mark.
+    let stale = try SessionInitiator(
+      identity: SessionIdentity(id: Fleet.laptop, key: fleet.key(Fleet.laptop)),
+      responder: SessionScene.coordinatorID, roster: routing, highestEpochSeen: routing.document.epoch,
+      clock: ManualClock(Fleet.start + 58))
+    let refused = try await client.post("/sessions", stale.hello)
+    #expect(refused.problem?.reason == "expired")
   }
 }
 
