@@ -7,8 +7,8 @@ import Testing
 
 // A node judges by its guard's guarded time and signs at its raw time (docs/spec/time.md, "Two clocks"). Verifiers
 // take a `VerifyingClock` and signers a `SigningClock`, so handing a verifier the raw clock, or a signer the guarded
-// one, does not compile. These hold the two kinds apart, and read the package's sources so that no node gets a clock
-// of either kind any other way.
+// one, does not compile. These hold the two kinds apart, and read every source in the package so that no node gets
+// a clock of either kind any other way.
 
 @Test(.timeLimit(.minutes(1))) func theRawClockIsNoVerifyingClockAndTheGuardedClockIsNoSigningClock() throws {
   let clockGuard = try NodeClocks.worker(following: ManualClock(Fleet.start)).clockGuard(
@@ -24,39 +24,69 @@ import Testing
   #expect(!(system is any SigningClock))
 }
 
+/// The raw clock a node's migrations, snapshots and logs are stamped with is no `VerifyingClock` either, even when
+/// the clock under it is one, as a test's is.
+@Test(.timeLimit(.minutes(1))) func theNodeClocksSystemClockIsNoVerifyingClock() {
+  let machine: Any = NodeClocks.machine(settings: .defaults, markWriteInterval: .seconds(15)).system
+  let following: Any = NodeClocks.worker(following: ManualClock(Fleet.start)).system
+  #expect(!(machine is any VerifyingClock))
+  #expect(!(following is any VerifyingClock))
+  #expect(following is any SigningClock)
+}
+
 private let packageDirectory = URL(fileURLWithPath: #filePath)
   .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-/// The sources the coordinator and a worker are built from, beyond the libraries a client shares.
-private let nodeSourceDirectories = [
-  "Sources/CerebryteCoordinator", "Sources/CerebryteQueue", "Sources/CerebryteStorage",
-  "Sources/CerebryteWorker",
-  "Sources/cerebryte-coordinator", "Sources/cerebryte-worker",
+/// Every library and executable is read, so a new one is held to the rule until it is listed here. Only the test
+/// support is left out: no library or executable imports it, which ``noSourceButTheTestSupportImportsIt()`` holds.
+private let testSupportDirectory = "Sources/CerebryteTestSupport"
+
+/// Where the unguarded system clock may be used: the clients' executables, which no node links, besides its
+/// declaration.
+private let unguardedClockUsers: Set<String> = [
+  "Sources/CerebryteProtocol/ReplayStore.swift", "Sources/cerebryte", "Sources/cerebryte-dev",
 ]
 
-/// The only clocks of either kind node sources declare: the guard's two, and the fixed time a restore re-verifies
-/// rosters at, with the node stopped, applying no clock rule.
-private let declaredInNodeSources: Set<String> = [
+/// Every clock of either kind the sources declare, and why each is safe on a node:
+/// - the guard's two, guarded and raw time;
+/// - the unguarded system clock, for clients, which no node source uses;
+/// - three private clocks stopped at one second, which judge no object's freshness against the present: the
+///   fixed time a restore re-verifies stored rosters at, with the node stopped; the time a saved enrollment's
+///   authority prekey was issued at, re-read only to check its signature; and the second a job's result was
+///   signed at, which a client checks it by.
+private let declaredInSources: Set<String> = [
   "CerebryteStorage/ClockGuard.swift GuardedClock", "CerebryteStorage/ClockGuard.swift RawClock",
+  "CerebryteProtocol/ReplayStore.swift UnguardedSystemClock",
   "CerebryteStorage/RosterStore.swift FixedWallClock",
+  "CerebryteEnrollment/SavedEnrollment.swift IssuedAtClock",
+  "CerebryteClient/ResultCheck.swift SignedAt",
 ]
 
-@Test(.timeLimit(.minutes(1))) func noNodeSourceGetsAVerifyingOrSigningClockButFromItsGuard() throws {
+@Test(.timeLimit(.minutes(1))) func noSourceGetsAVerifyingOrSigningClockButThoseListed() throws {
   var declared: Set<String> = []
   var files = 0
-  for directory in nodeSourceDirectories {
-    for file in try swiftFiles(under: directory) {
-      files += 1
-      let source = try String(contentsOf: file, encoding: .utf8)
-      let path = relativePath(of: file)
-      if unguardedClockUses(in: source) > 0 { Issue.record("\(path) uses the unguarded system clock") }
-      for name in clockKindDeclarations(in: source) {
-        declared.insert("\(path.dropFirst("Sources/".count)) \(name)")
-      }
+  for file in try swiftFiles(under: "Sources") where !relativePath(of: file).hasPrefix(testSupportDirectory) {
+    files += 1
+    let source = try String(contentsOf: file, encoding: .utf8)
+    let path = relativePath(of: file)
+    if unguardedClockUses(in: source) > 0, !unguardedClockUsers.contains(where: { isWithin(path, $0) }) {
+      Issue.record("\(path) uses the unguarded system clock")
+    }
+    for name in clockKindDeclarations(in: source) {
+      declared.insert("\(path.dropFirst("Sources/".count)) \(name)")
     }
   }
-  #expect(files > 40, "found only \(files) node sources under \(packageDirectory.path)")
-  #expect(declared == declaredInNodeSources)
+  #expect(files > 150, "found only \(files) sources under \(packageDirectory.path)")
+  #expect(declared == declaredInSources)
+}
+
+@Test(.timeLimit(.minutes(1))) func noSourceButTheTestSupportImportsIt() throws {
+  for file in try swiftFiles(under: "Sources") where !relativePath(of: file).hasPrefix(testSupportDirectory) {
+    let source = try String(contentsOf: file, encoding: .utf8)
+    if !source.matches(of: /\bCerebryteTestSupport\b/.wordBoundaryKind(.simple)).isEmpty {
+      Issue.record("\(relativePath(of: file)) names the test support")
+    }
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func theClockGuardsFindEveryFormOfTheUseAndTheDeclaration() {
@@ -73,8 +103,15 @@ private let declaredInNodeSources: Set<String> = [
     extension C: VerifyingClock, SigningClock {}
     struct D<Clock: VerifyingClock> {
     enum E: WallClock {
+    protocol F: VerifyingClock {}
+    public typealias G = VerifyingClock
+    typealias H = WallClock & SigningClock
+    extension I: @retroactive SigningClock {}
+    typealias J = GuardedClock
     """
-  #expect(clockKindDeclarations(in: declarations) == ["A", "B", "C", "D"])
+  #expect(clockKindDeclarations(in: declarations) == ["A", "B", "C", "D", "F", "G", "H", "I"])
+  #expect(isWithin("Sources/cerebryte/Environment.swift", "Sources/cerebryte"))
+  #expect(!isWithin("Sources/cerebryte-worker/Run.swift", "Sources/cerebryte"))
 }
 
 // Both count a match in a comment or string too, so the guards fail closed.
@@ -83,11 +120,18 @@ private func unguardedClockUses(in source: String) -> Int {
   source.matches(of: /\bUnguardedSystemClock\b/.wordBoundaryKind(.simple)).count
 }
 
+/// Types and protocols that conform or refine, and aliases that name either kind, in the order they appear.
 private func clockKindDeclarations(in source: String) -> [String] {
   source.matches(
-    of: /\b(?:struct|class|enum|actor|extension)\s+(\w+)[^{]*\b(?:VerifyingClock|SigningClock)\b[^{]*\{/
+    of:
+      /\b(?:struct|class|enum|actor|extension|protocol)\s+(\w+)[^{]*\b(?:VerifyingClock|SigningClock)\b[^{]*\{|\btypealias\s+(\w+)\s*=[^\n]*\b(?:VerifyingClock|SigningClock)\b/
       .wordBoundaryKind(.simple)
-  ).map { String($0.1) }
+  ).compactMap { match in (match.1 ?? match.2).map(String.init) }
+}
+
+/// Whether `path` is the file `entry`, or within the directory `entry`.
+private func isWithin(_ path: String, _ entry: String) -> Bool {
+  path == entry || path.hasPrefix(entry + "/")
 }
 
 private func swiftFiles(under directory: String) throws -> [URL] {

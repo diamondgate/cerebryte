@@ -4,12 +4,13 @@ import CerebryteProtocol
 /// made over it on the node's state database, whose guarded time every verifier and all time-driven work judge by.
 /// A process is composed from one, so its raw and guarded clocks are always the same system clock's.
 public struct NodeClocks: Sendable {
-  /// Raw time: what the node signs and measures with, and stamps its migrations and snapshots with.
-  public let system: any WallClock
+  /// Raw time: what the node signs and measures with, and stamps its migrations and snapshots with. A
+  /// ``RawClock``, so it can never judge an object, even in a test, whose system clock is also a ``VerifyingClock``.
+  public let system: RawClock
   private let makeGuard: @Sendable (ClockMarkStore) throws -> ClockGuard
 
   init(system: any WallClock, makeGuard: @escaping @Sendable (ClockMarkStore) throws -> ClockGuard) {
-    self.system = system
+    self.system = RawClock(system)
     self.makeGuard = makeGuard
   }
 
