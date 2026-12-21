@@ -13,7 +13,7 @@ public struct NodeMetricsReport: Equatable, Sendable {
   public let sequence: Int64
   public let collectedAt: Int64
   /// When the coordinator took it, on its own clock.
-  public let receivedAt: Int64
+  public internal(set) var receivedAt: Int64
   /// When the coordinator took it, in whole seconds of its monotonic clock (``JobQueue/elapsedSeconds``): what the
   /// report's age is measured from, which no step of the system clock moves.
   public let receivedElapsed: Int64
@@ -76,6 +76,13 @@ struct NodeMetricsReports: Sendable {
       samples: Array(report.samples.prefix(room)),
       encoded: report.encoded)
     return max(0, report.samples.count - room)
+  }
+
+  /// Takes every report taken after `now`, by a clock that ran ahead, as taken at `now`.
+  mutating func bringBack(to now: Int64) {
+    for node in reports.keys where reports[node].map({ $0.receivedAt > now }) == true {
+      reports[node]?.receivedAt = now
+    }
   }
 
   /// Drops the reports of nodes not in `nodes`, the active nodes of the current roster.

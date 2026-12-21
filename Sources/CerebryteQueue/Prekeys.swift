@@ -220,7 +220,7 @@ extension JobQueue {
 
 /// Since when an alive node has had no valid prekey, and whether that was raised.
 struct PrekeyAbsence: Sendable {
-  let since: Int64
+  var since: Int64
   var raised = false
 }
 

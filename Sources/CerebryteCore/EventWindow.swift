@@ -8,9 +8,10 @@ package struct EventWindow: Sendable {
   package init(seconds: Int64) { self.seconds = seconds }
 
   /// The number of `kind` suppressed since the last let through, when this one is let through at `now`; nil when it
-  /// is suppressed. The kinds are a fixed set of names, so what is kept is bounded.
+  /// is suppressed. The kinds are a fixed set of names, so what is kept is bounded. A window that began after `now`,
+  /// by a clock a reset took back, is over.
   package mutating func admit(_ kind: String, at now: Int64) -> Int? {
-    guard let held = kinds[kind], now - held.lastLetThrough < seconds else {
+    guard let held = kinds[kind], (0..<seconds).contains(now - held.lastLetThrough) else {
       let suppressed = kinds[kind]?.suppressed ?? 0
       kinds[kind] = (now, 0)
       return suppressed

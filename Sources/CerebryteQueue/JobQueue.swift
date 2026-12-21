@@ -63,8 +63,8 @@ public actor JobQueue {
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
-  /// lost at restart.
-  private let startedAt: Int64
+  /// lost at restart. Brought back by a quarantine when the start read a clock that ran ahead.
+  var startedAt: Int64
   /// How long the coordinator's clock has refused new work (docs/spec/time.md, "In the coordinator and the worker").
   private let clockRefusals: @Sendable () -> ClockRefusals
   /// Time on the monotonic clock since the queue's clock guard was made, which measures how long ago the reports

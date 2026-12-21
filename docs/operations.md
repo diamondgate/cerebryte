@@ -265,6 +265,7 @@ Both processes log:
 | `clock_mark_write_failed` | error | `error`; the mark and its events are written again at the next checkpoint, and the mark only lags |
 | `clock_reset_refused` | info on the coordinator, warning on a worker | `reason` ([time.md](spec/time.md#reset), or the reason any signed object is refused for); on the coordinator `node_id`, the path's, or `invalid` when it could be no roster id; on a worker `source` (`heartbeat` or `handoff`), and logged once per reset relayed, every time for one handed over |
 | `dated_ahead_dropped` | info | `object_type`, `issued_at`; on the coordinator `node_id` for a node's prekey. Dropped by the quarantine after a reset ([time.md](spec/time.md#quarantine)) |
+| `dated_ahead_moved` | info | `column`, `count`. The coordinator's quarantine brought back that many times it stamped after the new time ([time.md](spec/time.md#quarantine)) |
 | `clock_quarantine_failed` | error | `reason` on the coordinator, `error` on a worker; the quarantine is carried out again at the next sweep or check, and the node takes no work until it completes |
 
 The coordinator also logs `clock_reset_published` (info) with `node_id`, `replaces_high_water` and `outcome` (`held` or `applied`) for every reset it takes, the same one again included, and a worker `clock_reset_handoff_unreadable` (error, `error`) once for a reset handed over that it cannot read, which it leaves in place.

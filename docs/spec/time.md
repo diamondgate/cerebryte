@@ -174,7 +174,21 @@ The coordinator:
 
 1. ends every session, logging `session_closed` with `reason` `clock_reset`; a client opens a new one;
 2. drops every node's prekey, the authority's enrollment prekey and the checkpoint that are dated ahead, logging `dated_ahead_dropped` with `object_type`, `issued_at` and, for a node's prekey, `node_id`. Each would otherwise shadow the newer genuine one published next. A node whose prekey was dropped is told it holds none (no `prekey_id` in its heartbeat answer) and publishes its own again;
-3. records the completion.
+3. brings back every time it stamped by its own clock after the new time, in the same transaction as step 2, logging `dated_ahead_moved` with the `column` and the `count` of rows moved. Only a clock that ran ahead stamped those times, and each would otherwise hold off what it times until true time passed it. Then it does the same with the times it holds in memory;
+4. records the completion.
+
+The coordinator cannot tell how far ahead its clock was when it stamped each time: the clock may have stepped once or crept. So a time something began at becomes the new time, which gives it the whole of its window from the reset, as the coordinator's refusals do ([In the coordinator and the worker](#in-the-coordinator-and-the-worker)). An offer's timeout keeps its own length from the new time, rather than becoming the new time: that would lapse every offer standing at once and count each against a node that did nothing wrong. Times signed into an object are the signer's word and never move, nor do the times of a job or an attempt that has ended, or of a history:
+
+| Time | At the quarantine |
+|---|---|
+| `nodes.last_heartbeat_received_at` | The new time, so a node is suspect and lost the usual windows after the reset |
+| `attempts.offered_at`, `offer_expires_at`, of an offer standing or an attempt running | The new time, and the new time plus the offer's own timeout |
+| `attempts.started_at`, of an attempt running | The new time, so its runtime deadline counts from the reset |
+| `jobs.submitted_at`, `not_before`, of a job not ended | The new time, so a job waits out no retry back-off dated ahead and is placed before any submitted after the reset. The jobs brought back are placed among themselves by job id |
+| The coordinator's start, from which node silence is measured | The new time, when it started while its clock was ahead |
+| When a node's report was taken, and since when an alive node has had no prekey, held in memory | The new time, so a report taken ahead goes stale on time and `node_without_prekey` is raised the usual window after the reset |
+| When a rate-limited log line or alert was last let through, and the handshake refusals counted toward `session_handshake_refusals`, held in memory | A window begun after the new time is over, and a refusal counted after it is forgotten |
+| `attempts.ended_at`, `job_refusals.refused_at`, `jobs.issued_at` and `expires_at`, `nodes.last_heartbeat_issued_at`, `enrollment_tokens.opened_at` and `expires_at`, `enrollment_requests.received_at` and `expires_at`, `rosters.accepted_at`, `roster_checkpoint.accepted_at`, `replay_entries.retain_until`, `clock_resets.received_at`, `clock_reset_reports.received_at`, `coordinator_identity.pinned_at`, and the `at` of `job_events`, `node_events`, `development_key_acceptances`, `scheduling_tunings.applied_at` and `scheduling_policy_events` | Kept. Each is a record, an ended row, a signed time, or one taken from a signed time; nothing judges a deadline from them again. A request's `received_at` only orders a listing, and a table of history never changes. A replay record's `retain_until` follows from its object's signed expiry |
 
 For every other object, something besides the replay record refuses a second copy, or takes it without a second effect. Each is tested with a copy taken before an excursion and sent again after the reset, its record pruned:
 
