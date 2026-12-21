@@ -117,8 +117,9 @@ public actor JobQueue {
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
   }
 
-  /// An honest worker refuses an offer for its clock at most once each time its clock refuses work, so a node
-  /// refusing one job this often is bouncing it.
+  /// An honest worker refuses an offer of one job for its clock at most once each time its clock refuses work, so
+  /// it reaches the default only across three separate refusals of its clock, which rarely happens. Lapsed offers
+  /// are counted apart.
   public static let defaultClockRefusalsExclusionThreshold: Int64 = 3
   public static let clockRefusalsExclusionThresholdRange: ClosedRange<Int64> = 2...10
 

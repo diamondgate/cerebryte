@@ -75,7 +75,7 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 | Setting | Default | Range | What it does |
 |---|---|---|---|
 | `enrollment_alert_window_seconds` | 900 | 60 to 86 400 | Raise `enrollment_without_token`, and log `enrollment_request_refused` for each reason, at most once within this long ([Enrollment](#enrollment)). |
-| `clock_refusals_exclusion_threshold` | 3 | 2 to 10 | Exclude a node from a job once it has refused this many offers of it with `clock_refused`, and raise `clock_refusals_repeated`. An honest worker sends one at most each time its clock refuses work ([Time sync](#time-sync)). |
+| `clock_refusals_exclusion_threshold` | 3 | 2 to 10 | Exclude a node from a job once it has refused this many offers of it with `clock_refused`, and raise `clock_refusals_repeated`. An honest worker sends one at most each time its clock refuses work ([Time sync](#time-sync)), so it rarely gets there: with the default, only across three separate times its clock refused. Lapsed offers are counted apart, so with the defaults a node can bounce one job at most four times, two lapses and two clock refusals, before it is excluded. |
 | `node_without_prekey_after_seconds` | 30 | 30 to 3 600 | Raise `node_without_prekey` once an alive node holding `node.jobs.run` has held no valid prekey for this long. The default is two heartbeat intervals. |
 | `session_pending_seconds` | 30 | 5 to 120 | End a pending session whose finish has not arrived within this long ([Sessions](#sessions)). |
 | `session_idle_seconds` | 3 600 | 60 to 3 600 | End a session with no frame either way for this long. The default is the decided ceiling, so it can only be lowered. |
@@ -335,7 +335,7 @@ Until the alert webhook exists, every alert of the coordinator goes through one 
 | `liveness_thresholds_at_engine_defaults` | `roster_version` | the roster bounds one node liveness threshold so that no valid pair exists, and both fall back to the engine defaults |
 | `clock_behind` | `behind_seconds`, `high_water` | the system clock went more than `clock_backwards_limit_seconds` behind the mark, at start or while running; once per episode, which ends once the clock is `ok` ([Time sync](#time-sync)) |
 | `clock_stepped_forward` | `step_seconds`, `settle_seconds` | the system clock stepped forward by the backwards limit or more, or smaller steps added up to it; every time |
-| `clock_refusals_repeated` | `node_id`, `job_id`, `refusals` | a node refused one job's offers with `clock_refused` `clock_refusals_exclusion_threshold` times, more than an honest worker would, and is excluded from the job; once per node and job |
+| `clock_refusals_repeated` | `node_id`, `job_id`, `refusals` | a node refused one job's offers with `clock_refused` `clock_refusals_exclusion_threshold` times, which an honest worker rarely does (only across that many separate times its clock refused work), and is excluded from the job; once per node and job |
 
 The roster, sealing, session and enrollment alerts are in their own sections below.
 
