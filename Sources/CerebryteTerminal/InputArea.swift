@@ -11,17 +11,20 @@ public struct InputArea: Sendable {
 
   public init() {}
 
-  /// Replaces what was drawn before and leaves the cursor at the editor's.
-  public mutating func redraw(editor: LineEditor, status: String?, width: Int) -> String {
+  /// Replaces what was drawn before and leaves the cursor at the editor's. Input too tall for the terminal is shown
+  /// as a window around the cursor, because rows scrolled off the screen cannot be erased.
+  public mutating func redraw(editor: LineEditor, status: String?, width: Int, height: Int) -> String {
     let erasure = clear()
     let input = layout(editor, width: width - Self.promptWidth)
-    var rows = input.rows.enumerated().map { index, row in (index == 0 ? Self.prompt : Self.indent) + row }
+    let allRows = input.rows.enumerated().map { index, row in (index == 0 ? Self.prompt : Self.indent) + row }
+    // One row is left for the status and one for the scrollback.
+    var (rows, cursorRow) = window(allRows, cursorRow: input.cursorRow, limit: max(height - 2, 1))
     if let status {
       rows.append("\u{1B}[2m" + truncated(SafeText.printable(status), width: width) + "\u{1B}[0m")
     }
 
-    rowsAboveCursor = input.cursorRow
-    return erasure + rows.joined(separator: "\r\n") + up(rows.count - 1 - input.cursorRow) + "\r"
+    rowsAboveCursor = cursorRow
+    return erasure + rows.joined(separator: "\r\n") + up(rows.count - 1 - cursorRow) + "\r"
       + "\u{1B}[\(Self.promptWidth + input.cursorColumn)C"
   }
 
@@ -32,16 +35,31 @@ public struct InputArea: Sendable {
     return erasure
   }
 
+  /// Makes the next draw a first one, erasing nothing above the cursor. The caller calls it after a resize, having
+  /// written `\r\n`, because reflow makes the remembered rows wrong.
+  public mutating func forgetDrawnRows() {
+    rowsAboveCursor = 0
+  }
+
   /// Prints `rendered`, which ends with a line break, above the area.
   public mutating func printAbove(
-    _ rendered: String, editor: LineEditor, status: String?, width: Int
+    _ rendered: String, editor: LineEditor, status: String?, width: Int, height: Int
   ) -> String {
-    clear() + rendered + redraw(editor: editor, status: status, width: width)
+    clear() + rendered + redraw(editor: editor, status: status, width: width, height: height)
   }
 
   /// A count of zero is left out, because a terminal takes it to mean one.
   private func up(_ count: Int) -> String {
     count > 0 ? "\u{1B}[\(count)A" : ""
+  }
+
+  /// At most `limit` of the rows, the cursor's among them, and the cursor's place in those. A first row of `…`
+  /// stands for the rows hidden above, unless there is room for the cursor's row only.
+  private func window(_ rows: [String], cursorRow: Int, limit: Int) -> (rows: [String], cursorRow: Int) {
+    guard rows.count > limit else { return (rows, cursorRow) }
+    guard cursorRow >= limit else { return (Array(rows[..<limit]), cursorRow) }
+    guard limit > 1 else { return ([rows[cursorRow]], 0) }
+    return ([Self.indent + "…"] + rows[(cursorRow - limit + 2)...cursorRow], limit - 1)
   }
 
   /// The editor's text as rows of at most `width` columns, and the cell its cursor is in.
