@@ -259,3 +259,17 @@ func aMarkRaisedPastEndsTheCount(past: Int64, settling: Int64) throws {
   #expect(restarted.state == .behind)
   #expect(throws: ClockResetRefusal.clockSetBack) { try apply(withheld, to: restarted) }
 }
+
+/// A reset ends the count: a node that falls behind the mark the reset set counts again from then.
+@Test(.timeLimit(.minutes(1))) func aResetEndsTheCount() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  try corrected.apply(try current(corrected))
+  try corrected.node.clockGuard.completeQuarantine()
+  corrected.node.pass(100)
+  let lowered = corrected.node.clockGuard.status.highWater
+  corrected.node.step(-1_000)
+  #expect(corrected.node.state == .behind)
+  try corrected.apply(try corrected.reset(replaces: lowered, issuedAt: corrected.node.system.unixSeconds))
+  #expect(corrected.node.state == .quarantined)
+}
