@@ -350,5 +350,12 @@ public enum CoordinatorDatabase {
         WHEN EXISTS (SELECT 1 FROM scheduling_policy_events WHERE sequence = NEW.sequence)
         BEGIN SELECT RAISE(ABORT, 'scheduling_policy_events is append-only'); END;
         """),
+    // The guarded seconds the coordinator refused new work while an attempt ran (docs/spec/time.md, "In the
+    // coordinator and the worker"), by which its runtime deadline is pushed out.
+    Migration(
+      component: "queue", version: 8,
+      sql: """
+        ALTER TABLE attempts ADD COLUMN refused_seconds INTEGER NOT NULL DEFAULT 0 CHECK (refused_seconds >= 0);
+        """),
   ]
 }

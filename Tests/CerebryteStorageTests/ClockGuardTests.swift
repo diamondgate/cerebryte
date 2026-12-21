@@ -708,6 +708,56 @@ func theMarkIsWrittenAtMostOncePerIntervalButAtEveryStateChangeAndAtShutdown(int
     ])
 }
 
+// MARK: - Refusals
+
+/// The guard counts, in guarded time, how long each refusal of new work lasted once it ends, and says since when the
+/// node has taken work: from the guard's making, or the latest refusal's end. A forward step's span covers the step.
+@Test(.timeLimit(.minutes(1))) func theGuardCountsTheGuardedTimeEachRefusalLasted() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  #expect(node.clockGuard.refusals == ClockRefusals(refusedSeconds: 0, takingWorkSince: Fleet.start))
+  node.pass(10)
+  node.step(600)
+  #expect(node.clockGuard.refusals == ClockRefusals(refusedSeconds: 0, takingWorkSince: nil))
+  node.pass(120)
+  #expect(node.state == .ok)
+  #expect(node.clockGuard.refusals == ClockRefusals(refusedSeconds: 720, takingWorkSince: Fleet.start + 730))
+  // Behind: guarded time stands at the mark while the system clock catches up, then goes on past it.
+  node.step(-60)
+  #expect(node.clockGuard.refusals == ClockRefusals(refusedSeconds: 720, takingWorkSince: nil))
+  node.pass(70)
+  #expect(node.state == .ok)
+  #expect(node.clockGuard.refusals == ClockRefusals(refusedSeconds: 730, takingWorkSince: Fleet.start + 740))
+}
+
+/// A node that starts refusing work, unable to tell time that passed from a step, counts from its stored mark.
+@Test(.timeLimit(.minutes(1))) func aStartThatRefusesWorkCountsItsRefusalFromTheMark() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    _ = try node.clockGuard.flush()
+  }
+  system.advance(by: 600)
+  boot.reboot()
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.clockGuard.refusals == ClockRefusals(refusedSeconds: 0, takingWorkSince: nil))
+  node.pass(120)
+  #expect(node.clockGuard.refusals == ClockRefusals(refusedSeconds: 720, takingWorkSince: Fleet.start + 720))
+}
+
+/// A refusal through a reset and its quarantine ends with guarded time below where it began: it counts nothing.
+@Test(.timeLimit(.minutes(1))) func aRefusalEndingBelowWhereItBeganCountsNothing() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  try corrected.apply(try corrected.reset())
+  #expect(corrected.node.clockGuard.refusals == ClockRefusals(refusedSeconds: 0, takingWorkSince: nil))
+  try corrected.node.clockGuard.completeQuarantine()
+  #expect(
+    corrected.node.clockGuard.refusals == ClockRefusals(refusedSeconds: 0, takingWorkSince: corrected.raw))
+}
+
 // MARK: - Concurrency
 
 @Test(.timeLimit(.minutes(1))) func guardedTimeNeverGoesBackUnderConcurrentReads() async throws {

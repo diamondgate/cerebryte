@@ -71,7 +71,7 @@ extension CoordinatorServer {
       database: database, roster: RosterHolder(fleet: trust), clock: clock, sleeper: sleeper,
       metrics: metrics,
       alerts: alerts, notices: noticeLogger(logger), enrollmentLogWindow: enrollmentLogWindow,
-      nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter)
+      nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter, clockRefusals: { clockGuard.refusals })
     warnOfChangedSettings(
       [
         ("enrollment_alert_window_seconds", enrollmentLogWindow, JobQueue.defaultEnrollmentLogWindow),

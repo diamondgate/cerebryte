@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
@@ -287,7 +288,7 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
 }
 
 /// While the clock refuses new work, the sweep lapses no offer, though guarded time has run past its timeout on the
-/// old timeline; once the step settles, the next sweep does.
+/// old timeline. Once the step settles, the offer's timeout is pushed out by the time refused, and lapses only then.
 @Test(.timeLimit(.minutes(1))) func theSweepChangesNothingWhileTheClockRefusesWork() async throws {
   let fleet = try Fleet()
   let database = try inMemoryCoordinatorDatabase()
@@ -311,7 +312,7 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
   #expect(clockGuard.status.state == .unconfirmed)
   let queue = JobQueue(
     database: database, roster: fleet.rosterHolder(), clock: clockGuard.clock, sleeper: ManualSleepClock(),
-    metrics: .forTests())
+    metrics: .forTests(), clockRefusals: { clockGuard.refusals })
   let sleeper = ManualSleepClock()
   let service = Task {
     await SweepService(
@@ -331,6 +332,12 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
 
   fleet.clock.advance(by: 30)
   #expect(clockGuard.status.state == .ok)
+  #expect(clockGuard.refusals.refusedSeconds == 730)
+  sleeper.advance(by: interval)
+  try await eventually { sleeper.sleeperCount == 1 }
+  #expect(try await queue.job(job.jobID, for: Fleet.laptop).state == .assigned)
+
+  fleet.clock.advance(by: 61)
   sleeper.advance(by: interval)
   try await eventually { try await queue.job(job.jobID, for: Fleet.laptop).state == .queued }
 }
@@ -377,6 +384,193 @@ private struct NoBootClock: BootClock {
     #expect(settled.status == .ok)
   }
   #expect(clockGuard.status == ClockStatus(state: .ok, highWater: fleet.clock.unixSeconds, behindSeconds: 0))
+}
+
+// MARK: - After a refusal
+
+/// A coordinator started on `directory` as `serve` starts it, its system clock the fleet's and its monotonic clock
+/// its own, with no boot clock.
+private struct SteppedCoordinator {
+  let clockGuard: ClockGuard
+  let queue: JobQueue
+  let system: ManualClock
+  let monotonic = ManualSleepClock()
+
+  init(_ directory: TemporaryDirectory, _ fleet: Fleet) async throws {
+    let system = fleet.clock
+    let monotonic = self.monotonic
+    let clocks = NodeClocks(system: system) { store in
+      try ClockGuard(
+        store: store, system: system, monotonic: monotonic, boot: NoBootClock(),
+        markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+    }
+    let opened = try await CoordinatorServer.openQueue(
+      stateDirectory: directory.path, clocks: clocks, sleeper: ManualSleepClock(), alerts: { _ in },
+      metrics: .forTests())
+    self.system = system
+    clockGuard = opened.clockGuard
+    queue = opened.queue
+  }
+
+  /// Time passes, on the system clock and the monotonic clock alike, and the coordinator reads its clock.
+  func pass(_ seconds: Int64) {
+    system.advance(by: TimeInterval(seconds))
+    monotonic.advance(by: .seconds(seconds))
+    _ = clockGuard.status
+  }
+
+  /// Settles a forward step: the guard takes work again.
+  func settle() {
+    pass(ClockGuardSettings.defaults.stepSettleSeconds)
+  }
+}
+
+/// A job submitted by the laptop, offered to `node` and, unless `started` is false, started there. Answers its
+/// offer.
+private func offeredJob(
+  on queue: JobQueue, to node: String = Fleet.mac, schedule: Schedule = Fleet.defaultSchedule,
+  started: Bool = true, _ fleet: Fleet
+) async throws -> Offer {
+  guard case .created = try await queue.submit(try fleet.jobSpec(schedule: schedule)) else {
+    throw CoordinatorTestError.notCreated
+  }
+  _ = try await queue.heartbeat(try fleet.heartbeat(by: node))
+  guard case .offer(let offer) = try await queue.claim(try fleet.claim(by: node)) else {
+    throw CoordinatorTestError.unexpected
+  }
+  if started {
+    _ = try await queue.start(
+      try fleet.start(offer.jobID, attempt: offer.attempt, by: node), jobID: offer.jobID,
+      attempt: offer.attempt)
+  }
+  return offer
+}
+
+/// A coordinator restarted after `downtime`, unable to tell it from a step, refuses heartbeats until it settles. Once
+/// it takes work again its nodes have a full window to heartbeat before they are suspect, so the job running on one
+/// carries on; silence from then counts as usual.
+@Test(.timeLimit(.minutes(1)), arguments: [30, 90, 600] as [Int64])
+func aCoordinatorRestartedUnconfirmedTakesNoNodeForLost(downtime: Int64) async throws {
+  let fleet = try Fleet()
+  let directory = try coordinatorState(fleet)
+  let running: Offer
+  do {
+    let before = try await SteppedCoordinator(directory, fleet)
+    running = try await offeredJob(on: before.queue, fleet)
+    try before.clockGuard.flush()
+  }
+  fleet.clock.advance(by: TimeInterval(downtime))
+  let coordinator = try await SteppedCoordinator(directory, fleet)
+  #expect(coordinator.clockGuard.status.state == .unconfirmed)
+  coordinator.settle()
+  #expect(coordinator.clockGuard.status.state == .ok)
+  try await coordinator.queue.sweep()
+  #expect(try await coordinator.queue.job(running.jobID, for: Fleet.laptop).state == .running)
+  coordinator.pass(QueuePolicy().nodeLostAfter)
+  try await coordinator.queue.sweep()
+  #expect(try await coordinator.queue.job(running.jobID, for: Fleet.laptop).state == .running)
+  coordinator.pass(1)
+  try await coordinator.queue.sweep()
+  #expect(try await coordinator.queue.job(running.jobID, for: Fleet.laptop).stateReason == .nodeLost)
+}
+
+/// A forward step while a job runs on one node and another node holds an offer: the coordinator refuses their
+/// heartbeats and the offer's start while it settles. Once it takes work again neither node is suspect, the job is
+/// still running, and the offer, pushed out by the time refused, can still be started.
+@Test(.timeLimit(.minutes(1)), arguments: [10, 61, 600] as [Int64])
+func aForwardStepTakesNoNodeForSuspectAndLapsesNoOffer(step: Int64) async throws {
+  let fleet = try Fleet()
+  let directory = try coordinatorState(fleet)
+  let coordinator = try await SteppedCoordinator(directory, fleet)
+  let running = try await offeredJob(on: coordinator.queue, fleet)
+  let offered = try await offeredJob(on: coordinator.queue, to: Fleet.otherMac, started: false, fleet)
+  fleet.clock.advance(by: TimeInterval(step))
+  #expect(coordinator.clockGuard.status.state == .unconfirmed)
+  try await coordinator.queue.sweep()
+  coordinator.settle()
+  try await coordinator.queue.sweep()
+  #expect(try await coordinator.queue.job(running.jobID, for: Fleet.laptop).state == .running)
+  #expect(try await coordinator.queue.job(offered.jobID, for: Fleet.laptop).state == .assigned)
+  let started = try await coordinator.queue.start(
+    try fleet.start(offered.jobID, attempt: offered.attempt, by: Fleet.otherMac), jobID: offered.jobID,
+    attempt: offered.attempt)
+  #expect(started.state == .running)
+}
+
+/// The first request after a refusal that judges an offer's timeout.
+enum FirstAfterRefusal: CaseIterable, Sendable {
+  case sweep, start, heartbeat, cancel
+}
+
+/// Whichever request judges an offer's timeout first once the clock takes work again, it finds the offer standing,
+/// its timeout pushed out by the time refused: the sweep lapses nothing, a start is taken, a heartbeat listing the
+/// offer starts it, and a cancel of a side-effects job ends the offer at once rather than holding it as lapsed.
+@Test(.timeLimit(.minutes(1)), arguments: FirstAfterRefusal.allCases)
+func theFirstRequestAfterARefusalFindsTheOfferStanding(first: FirstAfterRefusal) async throws {
+  let fleet = try Fleet()
+  let directory = try coordinatorState(fleet)
+  let coordinator = try await SteppedCoordinator(directory, fleet)
+  var schedule = Fleet.defaultSchedule
+  if first == .cancel { schedule.retrySafety = .sideEffects }
+  let offer = try await offeredJob(on: coordinator.queue, schedule: schedule, started: false, fleet)
+  let queue = coordinator.queue
+  fleet.clock.advance(by: 600)
+  #expect(coordinator.clockGuard.status.state == .unconfirmed)
+  coordinator.settle()
+  switch first {
+  case .sweep:
+    try await queue.sweep()
+    #expect(try await queue.job(offer.jobID, for: Fleet.laptop).state == .assigned)
+  case .start:
+    let started = try await queue.start(
+      try fleet.start(offer.jobID, attempt: offer.attempt), jobID: offer.jobID, attempt: offer.attempt)
+    #expect(started.state == .running)
+  case .heartbeat:
+    let reply = try await queue.heartbeat(
+      try fleet.heartbeat(running: [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)]))
+    #expect(reply.attempts.map(\.status) == [.started])
+  case .cancel:
+    let cancelled = try await queue.cancel(try fleet.cancel(offer.jobID), jobID: offer.jobID)
+    #expect(cancelled.state == .cancelled)
+  }
+}
+
+/// The runtime deadline of a job running through a forward step is pushed out by the guarded time the coordinator
+/// spent refusing work, and stays pushed out across a restart.
+@Test(.timeLimit(.minutes(1))) func aRunningJobIsNotOverdueForTimeTheCoordinatorRefusedWork() async throws {
+  let fleet = try Fleet()
+  let directory = try coordinatorState(fleet)
+  let step: Int64 = 3_600
+  let settle = ClockGuardSettings.defaults.stepSettleSeconds
+  let deadline =
+    Fleet.start + Fleet.defaultSchedule.maxRuntimeSeconds + QueuePolicy().runtimeGrace + step + settle
+  let attempt: AttemptReference
+  do {
+    let coordinator = try await SteppedCoordinator(directory, fleet)
+    let running = try await offeredJob(on: coordinator.queue, fleet)
+    attempt = AttemptReference(jobID: running.jobID, attempt: running.attempt)
+    coordinator.pass(10)
+    fleet.clock.advance(by: TimeInterval(step))
+    #expect(coordinator.clockGuard.status.state == .unconfirmed)
+    coordinator.settle()
+    #expect(coordinator.clockGuard.refusals.refusedSeconds == step + settle)
+    // Heartbeats keep the node alive until the deadline.
+    while wholeSeconds(coordinator.clockGuard.clock.now()) < deadline {
+      _ = try await coordinator.queue.heartbeat(try fleet.heartbeat(running: [attempt]))
+      try await coordinator.queue.sweep()
+      #expect(try await coordinator.queue.job(attempt.jobID, for: Fleet.laptop).state == .running)
+      coordinator.pass(min(30, deadline - wholeSeconds(coordinator.clockGuard.clock.now())))
+    }
+    try coordinator.clockGuard.flush()
+  }
+  let restarted = try await start(directory, fleet).queue
+  _ = try await restarted.heartbeat(try fleet.heartbeat(running: [attempt]))
+  try await restarted.sweep()
+  #expect(try await restarted.job(attempt.jobID, for: Fleet.laptop).state == .running)
+  fleet.clock.advance(by: 1)
+  try await restarted.sweep()
+  #expect(
+    try await restarted.job(attempt.jobID, for: Fleet.laptop).attempts.last?.endReason == .runtimeExceeded)
 }
 
 // MARK: - Logs, alerts and metrics

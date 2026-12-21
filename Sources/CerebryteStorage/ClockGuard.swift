@@ -231,6 +231,14 @@ public final class ClockGuard: Sendable {
     }
   }
 
+  /// How long the state has refused new work, as of a reading now.
+  public var refusals: ClockRefusals {
+    held.withLock { held in
+      _ = observe(&held)
+      return held.reckoning.refusals
+    }
+  }
+
   func now() -> Date { Date(timeIntervalSince1970: held.withLock { observe(&$0) }) }
 
   /// Writes the pending events, and the mark if it has advanced and the write interval has passed since the last

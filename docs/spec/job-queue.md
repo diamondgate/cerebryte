@@ -117,7 +117,7 @@ A result other than `refused` for an attempt its node was never told `started` (
 
 ### Runtime deadline
 
-A running attempt is overdue once it has run longer than its job's `max_runtime_seconds` plus the runtime grace (300 s). The sweep then treats it as an infrastructure failure of that attempt (`runtime_exceeded`): the attempt is `lost`, and the job is retried with back-off if `idempotent` or `checkpointed`, `outcome_unknown` if `side_effects` (never re-run), or `cancelled` if a cancel was pending. A node that keeps heartbeating attempts it never finishes therefore cannot hold them, or its share of the live-attempt limit, beyond the deadline. Its attempt is fenced only once a newer attempt exists or the job is terminal; for `outcome_unknown`, its late result still resolves the job.
+A running attempt is overdue once it has run longer than its job's `max_runtime_seconds` plus the runtime grace (300 s), plus the time the coordinator's clock refused new work while it ran ([time.md](time.md#in-the-coordinator-and-the-worker)). The sweep then treats it as an infrastructure failure of that attempt (`runtime_exceeded`): the attempt is `lost`, and the job is retried with back-off if `idempotent` or `checkpointed`, `outcome_unknown` if `side_effects` (never re-run), or `cancelled` if a cancel was pending. A node that keeps heartbeating attempts it never finishes therefore cannot hold them, or its share of the live-attempt limit, beyond the deadline. Its attempt is fenced only once a newer attempt exists or the job is terminal; for `outcome_unknown`, its late result still resolves the job.
 
 A node must have sent a heartbeat and be alive to claim (`heartbeat_required`).
 
@@ -236,7 +236,7 @@ The thresholds below are the defaults ([Tunable values](#tunable-values)).
 | suspect | 60 s without a heartbeat | Its offers are abandoned and the jobs requeued, except `side_effects` offers, which stay [held](#offers-that-lapse). Running attempts continue. |
 | lost | 180 s without a heartbeat | Its running attempts are `lost`: an infrastructure failure. Its held `side_effects` offers are `lost` and their jobs `outcome_unknown`. |
 
-Silence is measured from the later of the last heartbeat and the coordinator's own start, so a coordinator restart does not make every node lost. A heartbeat issued before the last one accepted is `stale_heartbeat`.
+Silence is measured from the latest of the last heartbeat, the coordinator's own start, and the end of the latest time its clock refused new work ([time.md](time.md#in-the-coordinator-and-the-worker)), so neither a coordinator restart nor a refusal, during which every heartbeat is answered 503, makes every node suspect or lost. A heartbeat issued before the last one accepted is `stale_heartbeat`.
 
 The coordinator applies time-based changes (liveness, then spec expiry, so a [held](#offers-that-lapse) offer is judged by its node's current liveness; then offer timeouts, runtime deadlines and log retention) every sweep interval, and checks expiry again when a node starts an attempt.
 

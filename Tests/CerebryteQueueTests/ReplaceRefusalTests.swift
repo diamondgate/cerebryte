@@ -335,7 +335,10 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
     after = migrated.objects
     #expect(before.objects.allSatisfy(after.contains))
     #expect(
-      after.filter { !before.objects.contains($0) && !addedByClockMigration.contains($0) }
+      after.filter {
+        !before.objects.contains($0) && !addedByRefusedSeconds.contains($0)
+          && !addedByClockMigration.contains($0)
+      }
         == addedByReplaceRefusal)
     #expect(migrated.rows == before.rows)
     #expect(

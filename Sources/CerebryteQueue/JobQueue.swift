@@ -55,6 +55,10 @@ public actor JobQueue {
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
   /// lost at restart.
   private let startedAt: Int64
+  /// How long the coordinator's clock has refused new work (docs/spec/time.md, "In the coordinator and the worker").
+  private let clockRefusals: @Sendable () -> ClockRefusals
+  /// The refused seconds every live attempt's deadlines have been pushed out by.
+  private var refusedSecondsMadeUp: Int64 = 0
   private var waiters: [UUID: Waiter] = [:]
   private var arrivals: UInt64 = 0
 
@@ -78,13 +82,17 @@ public actor JobQueue {
   ///     `enrollment_request_refused` lines for one reason; what falls between is counted.
   ///   - nodeWithoutPrekeyAfter: seconds an alive node that may run jobs goes without a valid prekey before
   ///     `node_without_prekey` is raised.
+  ///   - clockRefusals: how long the clock guard behind `clock` has refused new work. The sweep changes nothing
+  ///     while it refuses, and once it takes work again node silence is measured from then and every live
+  ///     attempt's deadlines are pushed out by the time refused.
   public init(
     database: Database, roster: RosterHolder, clock: any VerifyingClock, sleeper: any Clock<Duration>,
     metrics: MetricRegistry, policy: QueuePolicy = QueuePolicy(),
     alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
     notices: @escaping @Sendable (QueueNotice) -> Void = { _ in },
     enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
-    nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
+    nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter,
+    clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused }
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -99,6 +107,7 @@ public actor JobQueue {
     self.enrollmentReports = Mutex(EventWindow(seconds: enrollmentLogWindow))
     self.nodeWithoutPrekeyAfter = nodeWithoutPrekeyAfter
     self.startedAt = wholeSeconds(clock.now())
+    self.clockRefusals = clockRefusals
   }
 
   var now: Int64 { wholeSeconds(clock.now()) }
@@ -205,6 +214,7 @@ public actor JobQueue {
   func cancel(_ request: CheckedRequest<CancelBody>) throws(QueueRejection) -> JobRecord {
     try requireCheckedUnderCurrentRoster(request)
     try refreshPolicy()
+    try makeUpForRefusals()
     let job = try ownJob(request.body.jobID, submitter: request.signer.id)
     try authorize(
       .jobsCancel, request, attributes: RequestAttributes(jobClass: job.schedule.jobClass, own: true))
@@ -455,6 +465,7 @@ public actor JobQueue {
   func start(_ request: CheckedRequest<AttemptReference>) throws(QueueRejection) -> JobRecord {
     try requireCheckedUnderCurrentRoster(request)
     try refreshPolicy()
+    try makeUpForRefusals()
     // Before the attempt is looked up, so a node that may run nothing learns nothing about attempts.
     try authorize(.nodeJobsRun, request, attributes: nil)
     let (job, attempt) = try nodeAttempt(request.body, node: request.signer.id)
@@ -700,6 +711,7 @@ public actor JobQueue {
     try requireCheckedUnderCurrentRoster(request)
     guard !request.isRepeat else { throw .object(.replayed) }
     try refreshPolicy()
+    try makeUpForRefusals()
     try authorize(.nodeHeartbeat, request, attributes: RequestAttributes())
     let node = request.signer.id
     let labels = Set(request.signer.labels)
@@ -1179,17 +1191,22 @@ public actor JobQueue {
 
   /// Applies what time alone decides: node liveness, spec expiry, offer timeouts, runtime deadlines, prekeys
   /// that expired or whose node did, and the retention of development-key acceptances, each by the policy in force
-  /// now. Run every ``QueuePolicy/Tuning/sweepInterval`` seconds.
+  /// now. Run every ``QueuePolicy/Tuning/sweepInterval`` seconds. Changes nothing while the clock refuses new work:
+  /// it would judge a clock the guard does not trust, and take the nodes whose heartbeats are refused for lost.
   public func sweep() throws(QueueRejection) {
+    guard let takingWorkSince = clockRefusals().takingWorkSince else { return }
     try refreshPolicy()
+    try makeUpForRefusals()
     let now = self.now
+    // Heartbeats were refused while the clock refused work, so silence counts from when it took work again.
+    let silentSince = max(startedAt, takingWorkSince)
     raiseStaleness(at: now)
     let requeued = try write { connection in
       try connection.pruneDevelopmentKeyAcceptances()
       try connection.sweepEnrollment(at: now)
       var requeued = false
       for var node in try connection.nodes() {
-        let silence = now - max(node.lastHeartbeatReceivedAt, startedAt)
+        let silence = now - max(node.lastHeartbeatReceivedAt, silentSince)
         let liveness: Liveness =
           silence > policy.nodeLostAfter ? .lost : silence > policy.nodeSuspectAfter ? .suspect : .alive
         guard liveness > node.liveness else { continue }
@@ -1252,6 +1269,17 @@ public actor JobQueue {
     // After the queue's own work, which a failure here must never hold up.
     if let roster = gate.roster.current?.roster { sweepSealing(under: roster, at: now) }
     refreshMetrics(at: now)
+  }
+
+  /// Pushes out every live attempt's offer timeout and runtime deadline by the guarded time the clock has refused
+  /// new work since this was last done: no node could start, heartbeat or report meanwhile, so none is held to
+  /// that time. Done before anything judges those deadlines.
+  private func makeUpForRefusals() throws(QueueRejection) {
+    let refused = clockRefusals().refusedSeconds
+    guard refused > refusedSecondsMadeUp else { return }
+    let owed = refused - refusedSecondsMadeUp
+    try write { try $0.extendLiveAttempts(by: owed) }
+    refusedSecondsMadeUp = refused
   }
 
   // MARK: Scheduling policy
