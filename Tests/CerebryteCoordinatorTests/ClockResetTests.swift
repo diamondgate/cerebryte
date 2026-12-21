@@ -121,8 +121,12 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     let answer = try await client.post("/nodes/heartbeat", try fleet.heartbeat(clock: behind()))
     #expect(try answer.json(CarriedReset.self).reset == nil)
   }
+  // Each reason is logged once within the window: the second `not_found` is only counted.
   let refused = log.all.filter { $0.1 == "clock_reset_refused" }.map(\.2)
-  let reasons: [Logger.MetadataValue?] = refusals.map { .string($0.3) }
+  var reasons: [Logger.MetadataValue?] = []
+  for (_, _, _, reason) in refusals where !reasons.contains(.string(reason)) {
+    reasons.append(.string(reason))
+  }
   #expect(refused.map { $0["reason"] } == reasons)
   #expect(refused.first?["node_id"] == "\(Fleet.mac)")
   let counted = coordinator.queue.metrics.series(MetricCatalogue.clockResetRefusedTotal)
@@ -153,6 +157,28 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
       try fleet.clockReset(for: Fleet.mac, replaces: futureMark, rosterVersion: 2))
     #expect(active.status == .ok)
   }
+}
+
+/// Anyone can publish a reset, so `clock_reset_refused` is logged at most once per reason within its window, 60 s
+/// by default, with how many were suppressed since the last; every refusal is counted.
+@Test(.timeLimit(.minutes(1))) func refusedResetsAreLoggedOncePerReasonWithinTheWindow() async throws {
+  let coordinator = try Coordinator()
+  let log = CapturedLog()
+  let garbage = Data("not a signed object".utf8)
+  try await coordinator.application(log: log).test(.router) { client in
+    for _ in 0..<3 { _ = try await client.put("/nodes/\(Fleet.mac)/clock-reset", garbage) }
+    coordinator.fleet.clock.advance(by: 59)
+    _ = try await client.put("/nodes/\(Fleet.mac)/clock-reset", garbage)
+    coordinator.fleet.clock.advance(by: 1)
+    _ = try await client.put("/nodes/\(Fleet.mac)/clock-reset", garbage)
+  }
+  let lines = log.lines("clock_reset_refused")
+  #expect(lines.map { $0["suppressed"] } == ["0", "3"])
+  let reason = try #require(lines.first?["reason"]).description
+  #expect(
+    coordinator.queue.metrics.series(MetricCatalogue.clockResetRefusedTotal)[[
+      "reason": Reason(token: reason).rawValue
+    ]] == 5)
 }
 
 /// A coordinator behind its mark refuses every reset but one naming itself, which its guard applies at once.

@@ -25,6 +25,31 @@ func testClock(_ clockGuard: ClockGuard) -> CoordinatorClock {
     clockGuard: clockGuard, alerts: alertSink(logger, metrics: metrics), metrics: metrics, logger: logger)
 }
 
+/// `clock_reset_refused` is logged once per reason within its window, which is measured on the monotonic clock: it
+/// passes while the coordinator is behind its mark, its guarded time standing still.
+@Test(.timeLimit(.minutes(1))) func theResetRefusalLogWindowPassesWhileTheCoordinatorIsBehind() throws {
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let clockGuard = try ClockGuard(
+    store: ClockMarkStore(database: try inMemoryCoordinatorDatabase()), system: fleet.clock,
+    monotonic: monotonic,
+    boot: NoBootClock(), markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+  let logger = Logger(label: "test")
+  let metrics = MetricRegistry.forTests()
+  let clock = CoordinatorClock(
+    clockGuard: clockGuard, alerts: alertSink(logger, metrics: metrics), metrics: metrics, logger: logger,
+    resetRefusalLogWindow: 30)
+  fleet.clock.advance(by: -3_600)
+  #expect(clockGuard.status.state == .behind)
+  var admitted = [clock.resetRefusalToLog("mark_mismatch"), clock.resetRefusalToLog("mark_mismatch")]
+  admitted.append(clock.resetRefusalToLog("expired"))
+  monotonic.advance(by: .seconds(29))
+  admitted.append(clock.resetRefusalToLog("mark_mismatch"))
+  monotonic.advance(by: .seconds(1))
+  admitted.append(clock.resetRefusalToLog("mark_mismatch"))
+  #expect(admitted == [0, nil, 0, nil, 2])
+}
+
 /// A coordinator state directory holding the fleet's trust file and its genesis roster with a checkpoint.
 private func coordinatorState(_ fleet: Fleet) throws -> TemporaryDirectory {
   let directory = try TemporaryDirectory()
