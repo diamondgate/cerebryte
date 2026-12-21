@@ -13,6 +13,8 @@ import Logging
 enum ClockResetSource: String, Sendable {
   /// A heartbeat's answer, or a heartbeat refused `stale_heartbeat`.
   case heartbeat
+  /// `cerebryte-worker clock-reset`, through the state directory.
+  case handoff
 }
 
 extension HeartbeatClock {
@@ -68,6 +70,27 @@ extension WorkerEngine {
     return true
   }
 
+  /// Takes up and applies a reset handed over, if one waits. One the worker cannot read is left, and logged once
+  /// until it is taken up.
+  func takeHandedOverReset() {
+    let taken: Data?
+    do {
+      taken = try environment.clockResetHandoff.take()
+    } catch .tooLarge {
+      refuseClockReset(Data(), reason: "too_large", from: .handoff)
+      return
+    } catch {
+      if !handoffUnreadable {
+        environment.logger.error("clock_reset_handoff_unreadable", metadata: ["error": "\(error)"])
+      }
+      handoffUnreadable = true
+      return
+    }
+    handoffUnreadable = false
+    guard let taken else { return }
+    applyClockReset(taken, from: .handoff)
+  }
+
   /// `encoded` verified against the roster held; refused with `roster_unavailable` before one is.
   private func verifiedClockReset(_ encoded: Data) throws(ClockResetVerificationRefusal) -> VerifiedClockReset
   {
@@ -83,8 +106,9 @@ extension WorkerEngine {
   }
 
   private func refuseClockReset(_ encoded: Data, reason: String, from source: ClockResetSource) {
+    // Each handed over is the operator's own attempt: logged every time.
     let key = (try? SignedObject(parsing: encoded))?.contentHash ?? encoded
-    guard refusedResets.insert(key) else { return }
+    guard refusedResets.insert(key) || source == .handoff else { return }
     metrics.increment(MetricCatalogue.clockResetRefusedTotal, labels: [LabelValue(Reason(token: reason))])
     environment.logger.warning(
       "clock_reset_refused", metadata: ["reason": "\(reason)", "source": "\(source.rawValue)"])

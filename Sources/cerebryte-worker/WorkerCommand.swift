@@ -16,7 +16,7 @@ struct WorkerCommand: AsyncParsableCommand {
     commandName: "cerebryte-worker",
     abstract: "Run a Cerebryte worker agent.",
     version: CerebryteVersion.current,
-    subcommands: [Enroll.self, Run.self]
+    subcommands: [Enroll.self, Run.self, HandOverClockReset.self]
   )
 }
 
@@ -133,6 +133,76 @@ enum EnrollError: Error, CustomStringConvertible {
       trying until the token closes
       """
     }
+  }
+}
+
+struct HandOverClockReset: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "clock-reset",
+    abstract: "Hand a signed clock reset to the worker service, for a worker no coordinator can relay it to.",
+    discussion: """
+      The reset is left in the state directory as \(ClockResetHandoff.name). `cerebryte-worker run` on that \
+      directory takes it up at its next check, within 15 s, or when it starts, and applies it under the same \
+      checks as one the coordinator relays (docs/spec/time.md, "Reset"): it logs clock_reset_applied or \
+      clock_reset_refused. The file carries no authority: the reset's signatures do.
+      """)
+
+  @OptionGroup var state: StateDirectoryOption
+
+  @Option(help: "The signed clock-reset object, as a file, or - to read it from standard input.")
+  var object: String
+
+  @Option(help: "How long to wait for the worker service to take the reset up.")
+  var waitSeconds: Int64 = 60
+
+  func validate() throws {
+    guard waitSeconds > 0 else { throw ValidationError("--wait-seconds must be positive.") }
+  }
+
+  func run() async throws {
+    let bytes = try readObject()
+    guard let parsed = try? SignedObject(parsing: bytes), parsed.header.objectType == .clockReset else {
+      throw ValidationError("--object is not a signed clock-reset object.")
+    }
+    let handoff = ClockResetHandoff(stateDirectory: state.stateDir)
+    try handoff.handOff(bytes)
+    guard
+      await handoff.awaitTakenUp(
+        within: .seconds(waitSeconds), polling: .milliseconds(250), clock: ContinuousClock())
+    else { throw HandOverClockResetError.notTakenUp }
+    print(
+      """
+      The worker took the reset up. Its log says whether it applied it (clock_reset_applied) or refused it \
+      (clock_reset_refused, with the reason).
+      """)
+  }
+
+  /// At most one byte more than a reset may be, so a larger one is refused rather than read whole.
+  private func readObject() throws -> Data {
+    let limit = ClockResetHandoff.limit + 1
+    let bytes: Data
+    if object == "-" {
+      bytes = FileHandle.standardInput.readData(ofLength: limit)
+    } else {
+      guard let handle = FileHandle(forReadingAtPath: object) else {
+        throw ValidationError("--object \(object) cannot be read.")
+      }
+      defer { try? handle.close() }
+      bytes = handle.readData(ofLength: limit)
+    }
+    guard bytes.count < limit else { throw ValidationError("--object is larger than any clock reset.") }
+    return bytes
+  }
+}
+
+enum HandOverClockResetError: Error, CustomStringConvertible {
+  case notTakenUp
+
+  var description: String {
+    """
+    no worker took the reset up within the wait: it waits in the state directory, and `cerebryte-worker run` \
+    takes it up when it starts
+    """
   }
 }
 

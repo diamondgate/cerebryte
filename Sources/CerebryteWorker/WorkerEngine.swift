@@ -15,6 +15,8 @@ public struct WorkerEnvironment: Sendable {
   public let database: Database
   /// Where the private prekeys are kept.
   public let prekeyFiles: PrekeyFiles
+  /// Where `cerebryte-worker clock-reset` leaves a reset for the worker.
+  public let clockResetHandoff: ClockResetHandoff
   /// The allocatable capacity detected at start.
   public let capacity: Capacity
   /// The worker's own metrics, served by its scrape listener.
@@ -37,7 +39,7 @@ public struct WorkerEnvironment: Sendable {
 
   public init(
     identity: NodeIdentity, trust: FleetTrust, database: Database, prekeyFiles: PrekeyFiles,
-    capacity: Capacity, metrics: MetricRegistry,
+    clockResetHandoff: ClockResetHandoff, capacity: Capacity, metrics: MetricRegistry,
     transport: any CoordinatorTransport, executor: any TaskExecutor, memory: any MemoryWatch,
     clockGuard: ClockGuard,
     clock: any Clock<Duration>, alertThresholds: WorkerAlertThresholds = .standard,
@@ -48,6 +50,7 @@ public struct WorkerEnvironment: Sendable {
     self.trust = trust
     self.database = database
     self.prekeyFiles = prekeyFiles
+    self.clockResetHandoff = clockResetHandoff
     self.capacity = capacity
     self.metrics = metrics
     self.transport = transport
@@ -134,6 +137,8 @@ public actor WorkerEngine {
   private var clockReport: ClockReport
   /// The resets refused lately, by content hash, or exact bytes for one that does not parse.
   var refusedResets = RecentContentHashes(capacity: WorkerEngine.refusedResetsRemembered)
+  /// Whether a reset handed over could not be read, logged once until one is taken up.
+  var handoffUnreadable = false
 
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
@@ -500,6 +505,7 @@ public actor WorkerEngine {
   /// than the configured threshold.
   func watch() {
     writeClockMark { try environment.clockGuard.checkpoint() }
+    takeHandedOverReset()
     roster.raiseStaleness(at: now)
     // Entries expire while the coordinator is out of reach too.
     do {

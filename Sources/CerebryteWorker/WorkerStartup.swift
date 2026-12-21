@@ -115,7 +115,9 @@ public enum WorkerStartup {
       engine = try WorkerEngine(
         WorkerEnvironment(
           identity: identity, trust: trust, database: database,
-          prekeyFiles: PrekeyFiles(stateDirectory: stateDirectory), capacity: capacity, metrics: metrics,
+          prekeyFiles: PrekeyFiles(stateDirectory: stateDirectory),
+          clockResetHandoff: ClockResetHandoff(stateDirectory: stateDirectory), capacity: capacity,
+          metrics: metrics,
           transport: transport,
           executor: DiagnosticExecutor(clock: clock), memory: memory, clockGuard: clockGuard, clock: clock,
           alertThresholds: alertThresholds, limits: limits, alerts: alertLogger(logger), logger: logger))

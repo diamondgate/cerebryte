@@ -366,7 +366,7 @@ struct EngineSetup {
     try WorkerEngine(
       WorkerEnvironment(
         identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, prekeyFiles: prekeyFiles,
-        capacity: capacity,
+        clockResetHandoff: ClockResetHandoff(stateDirectory: stateDirectory.path), capacity: capacity,
         metrics: MetricRegistry(
           role: .worker, nodeID: MetricNodeID(Fleet.mac), startedAt: Double(fleet.clock.unixSeconds)),
         transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), memory: memory,
