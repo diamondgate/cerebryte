@@ -803,24 +803,27 @@ struct CorrectedNode {
   let mark: Int64
   let raw: Int64
 
-  init(in directory: TemporaryDirectory, kind: DatabaseKind = clockNodeKind) throws {
+  init(
+    in directory: TemporaryDirectory, boot: ManualBootClock = ManualBootClock(),
+    kind: DatabaseKind = clockNodeKind
+  ) throws {
     fleet = try Fleet()
-    node = try GuardedNode(in: directory, system: fleet.clock, kind: kind)
+    node = try GuardedNode(in: directory, system: fleet.clock, boot: boot, kind: kind)
     node.pass(100)
     node.step(-3600)
     mark = Fleet.start + 100
     raw = Fleet.start + 100 - 3600
   }
 
-  /// A reset of `node`'s `replaces`, as the authority signs it at `issuedAt`.
+  /// A reset of `node`'s `replaces`, as the authority signs it at `issuedAt`, verified against the roster.
   func reset(
-    for node: String = Fleet.mac, replaces: Int64? = nil, issuedAt: Int64? = nil
+    for node: String = Fleet.mac, replaces: Int64? = nil, issuedAt: Int64? = nil, lifetime: Int64 = 300
   ) throws -> ClockReset {
-    let encoded = try fleet.sign(
-      try ObjectType("clock-reset"), body: Data("{}".utf8), by: Fleet.vault, issuedAt: issuedAt ?? raw,
-      lifetime: 300, audience: "fleet")
-    return ClockReset(
-      object: try SignedObject(parsing: encoded), nodeID: node, replacesHighWater: replaces ?? mark)
+    let encoded = try fleet.clockReset(
+      for: node, replaces: replaces ?? mark, issuedAt: issuedAt ?? raw, lifetime: lifetime)
+    let verifier = ClockResetVerifier(
+      fleetID: Fleet.fleetID, trust: fleet.fleetTrust.rosters, clock: fleet.clock)
+    return ClockReset(try verifier.verify(encoded, current: fleet.roster, highestEpochSeen: 1))
   }
 
   func apply(_ reset: ClockReset) throws(ClockResetRefusal) {
@@ -839,7 +842,8 @@ struct CorrectedNode {
     (try corrected.reset(replaces: corrected.mark - 1), .markMismatch),
     (try corrected.reset(replaces: corrected.mark + 1), .markMismatch),
     (try corrected.reset(issuedAt: corrected.raw + 6), .clockDisagrees),
-    (try corrected.reset(issuedAt: corrected.raw - 6), .clockDisagrees),
+    (try corrected.reset(issuedAt: corrected.raw - 301), .expired),
+    (try corrected.reset(issuedAt: corrected.raw - 11, lifetime: 10), .expired),
   ]
   for (reset, refusal) in refusals {
     #expect(throws: refusal) { try corrected.apply(reset) }
@@ -882,20 +886,48 @@ struct CorrectedNode {
   #expect(corrected.node.state == .quarantined)
 }
 
-/// However wide the agreement limit a caller asks for, the clocks must agree within the backwards limit.
+/// However wide the agreement limit a caller asks for, a reset may be issued no further ahead of the node's clock
+/// than the backwards limit.
 @Test(.timeLimit(.minutes(1))) func theAgreementLimitIsNeverWiderThanTheBackwardsLimit() throws {
   let directory = try TemporaryDirectory()
   let corrected = try CorrectedNode(in: directory)
-  for offset: Int64 in [6, -6] {
-    #expect(throws: ClockResetRefusal.clockDisagrees) {
-      try corrected.node.clockGuard.applyReset(
-        try corrected.reset(issuedAt: corrected.raw + offset), nodeID: Fleet.mac, agreementLimit: .seconds(60)
-      )
-    }
+  #expect(throws: ClockResetRefusal.clockDisagrees) {
+    try corrected.node.clockGuard.applyReset(
+      try corrected.reset(issuedAt: corrected.raw + 6), nodeID: Fleet.mac, agreementLimit: .seconds(60))
+  }
+  #expect(throws: ClockResetRefusal.clockDisagrees) {
+    try corrected.node.clockGuard.applyReset(
+      try corrected.reset(issuedAt: corrected.raw + 2), nodeID: Fleet.mac, agreementLimit: .seconds(1))
   }
   try corrected.node.clockGuard.applyReset(
     try corrected.reset(issuedAt: corrected.raw + 5), nodeID: Fleet.mac, agreementLimit: .seconds(60))
   #expect(corrected.node.state == .quarantined)
+}
+
+/// A reset reaches a node some time after it is signed: one issued up to its whole lifetime ago is applied, the
+/// lifetime and the mark it names bounding how late.
+@Test(.timeLimit(.minutes(1))) func aResetSignedEarlierInItsLifetimeIsApplied() throws {
+  for age: Int64 in [6, 299, 300] {
+    let directory = try TemporaryDirectory()
+    let corrected = try CorrectedNode(in: directory)
+    try corrected.apply(try corrected.reset(issuedAt: corrected.raw - age))
+    #expect(corrected.node.state == .quarantined)
+  }
+}
+
+/// Applying a reset returns what it wrote, for the node to log and alert on, and so does completing a quarantine.
+@Test(.timeLimit(.minutes(1))) func applyingAResetReturnsTheEventsItWrote() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  let applied = try corrected.node.clockGuard.applyReset(
+    try corrected.reset(), nodeID: Fleet.mac, agreementLimit: .seconds(5))
+  // Those the guard held unwritten come first: its start and its change to behind.
+  #expect(applied.map(\.kind) == [.started, .stateChanged, .resetApplied])
+  #expect(applied.last?.replacedHighWater == corrected.mark)
+  #expect(applied.last?.highWater == corrected.raw)
+  let completed = try corrected.node.clockGuard.completeQuarantine()
+  #expect(completed.map(\.kind) == [.quarantineCompleted])
+  #expect(try corrected.node.clockGuard.completeQuarantine().isEmpty)
 }
 
 /// A reset lowers the mark to the system clock and puts the node in quarantine, which outlives a restart and ends
@@ -946,6 +978,54 @@ func anAppliedResetLowersTheMarkAndQuarantinesTheNodeUntilItsQuarantineIsComplet
   // Completing it again changes nothing, so a quarantine interrupted part-way can simply be run again.
   try restarted.clockGuard.completeQuarantine()
   #expect(try restarted.events().count == 5)
+}
+
+/// The guard says which reset it applied last, by content hash, for the node's heartbeats to report; a restart
+/// reads it from the event log. None before any is applied.
+@Test(.timeLimit(.minutes(1))) func theGuardNamesTheLatestResetItApplied() throws {
+  let directory = try TemporaryDirectory()
+  let system: ManualClock
+  let second: ClockReset
+  do {
+    let corrected = try CorrectedNode(in: directory)
+    #expect(corrected.node.clockGuard.appliedReset == nil)
+    let first = try corrected.reset()
+    try corrected.apply(first)
+    #expect(corrected.node.clockGuard.appliedReset == first.object.contentHash)
+    try corrected.node.clockGuard.completeQuarantine()
+    corrected.node.pass(100)
+    corrected.node.step(-3600)
+    second = try corrected.reset(replaces: corrected.raw + 100, issuedAt: corrected.raw - 3500)
+    try corrected.apply(second)
+    #expect(corrected.node.clockGuard.appliedReset == second.object.contentHash)
+    system = corrected.node.system
+  }
+  let restarted = try GuardedNode(in: directory, system: system)
+  #expect(restarted.clockGuard.appliedReset == second.object.contentHash)
+}
+
+/// The guard says how far the latest reset lowered its mark, for the coordinator's quarantine to move back what it
+/// stamped ahead, and when it was applied, before which the coordinator takes no claim or heartbeat
+/// (docs/spec/time.md, "Quarantine"), after a restart too.
+@Test(.timeLimit(.minutes(1))) func theGuardSaysHowFarTheLatestResetLoweredTheMark() throws {
+  let directory = try TemporaryDirectory()
+  let system: ManualClock
+  let reset: ClockReset
+  do {
+    let corrected = try CorrectedNode(in: directory)
+    #expect(corrected.node.clockGuard.latestReset == nil)
+    reset = try corrected.reset()
+    try corrected.apply(reset)
+    let latest = LatestReset(
+      hash: reset.object.contentHash, lowered: corrected.mark - corrected.raw, appliedAt: corrected.raw)
+    #expect(corrected.node.clockGuard.latestReset == latest)
+    system = corrected.node.system
+  }
+  system.advance(by: 600)
+  let restarted = try GuardedNode(in: directory, system: system)
+  #expect(restarted.clockGuard.latestReset?.lowered == 3_600)
+  #expect(restarted.clockGuard.latestReset?.hash == reset.object.contentHash)
+  #expect(restarted.clockGuard.latestReset?.appliedAt == Fleet.start + 100 - 3_600)
 }
 
 /// A reset names the mark it replaces, which it changes: it works once.

@@ -141,6 +141,14 @@ struct WorkerRoster {
     }
   }
 
+  /// Drops the checkpoint held when it was issued after `time` (docs/spec/time.md, "Quarantine"); the issue time
+  /// of the one dropped.
+  mutating func dropCheckpoint(issuedAfter time: Int64) throws(RosterStoreError) -> Int64? {
+    guard let held, let dropped = try store.dropCheckpoint(issuedAfter: time) else { return nil }
+    self.held = HeldRoster(head: held.head, checkpoint: nil)
+    return dropped
+  }
+
   private mutating func hold(_ newer: HeldRoster?) {
     let headChanged = newer?.head.contentHash != held?.head.contentHash
     held = newer

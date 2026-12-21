@@ -15,6 +15,8 @@ public struct WorkerEnvironment: Sendable {
   public let database: Database
   /// Where the private prekeys are kept.
   public let prekeyFiles: PrekeyFiles
+  /// Where `cerebryte-worker clock-reset` leaves a reset for the worker.
+  public let clockResetHandoff: ClockResetHandoff
   /// The allocatable capacity detected at start.
   public let capacity: Capacity
   /// The worker's own metrics, served by its scrape listener.
@@ -37,7 +39,7 @@ public struct WorkerEnvironment: Sendable {
 
   public init(
     identity: NodeIdentity, trust: FleetTrust, database: Database, prekeyFiles: PrekeyFiles,
-    capacity: Capacity, metrics: MetricRegistry,
+    clockResetHandoff: ClockResetHandoff, capacity: Capacity, metrics: MetricRegistry,
     transport: any CoordinatorTransport, executor: any TaskExecutor, memory: any MemoryWatch,
     clockGuard: ClockGuard,
     clock: any Clock<Duration>, alertThresholds: WorkerAlertThresholds = .standard,
@@ -48,6 +50,7 @@ public struct WorkerEnvironment: Sendable {
     self.trust = trust
     self.database = database
     self.prekeyFiles = prekeyFiles
+    self.clockResetHandoff = clockResetHandoff
     self.capacity = capacity
     self.metrics = metrics
     self.transport = transport
@@ -83,10 +86,8 @@ public actor WorkerEngine {
   var recoveredResults: Set<AttemptReference> = []
   /// Why the last send of each result waiting did not settle; its next send is counted as a retry under it.
   var unsettledResults: [AttemptReference: Reason] = [:]
-  /// This engine's run, named in each metrics report so the coordinator tells a restart without the clock.
-  let reportRunID = NodeMetricsBody.newRunID()
-  /// The last metrics report's sequence in this run.
-  var reportSequence: Int64 = 0
+  /// The run of metrics reports the last belonged to; nil before the first.
+  var reportRun: MetricsReportRun?
   /// Why reports were refused since one was last taken, each logged once.
   var reportRefusals: Set<String> = []
   /// Whether a report has had to leave samples out.
@@ -132,6 +133,13 @@ public actor WorkerEngine {
   var unpublishedRaised = false
   /// What the clock events written so far have logged and raised.
   private var clockReport: ClockReport
+  /// The resets refused lately, by content hash, or exact bytes for one that does not parse.
+  var refusedResets = RecentContentHashes(capacity: WorkerEngine.refusedResetsRemembered)
+  /// Whether a reset handed over could not be read, logged once until one is taken up.
+  var handoffUnreadable = false
+  /// The reset handed over that is kept for a refusal that passes by itself, and that refusal, logged once while
+  /// it waits.
+  var keptHandoff: KeptHandoff?
 
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
@@ -160,6 +168,8 @@ public actor WorkerEngine {
     } catch {
       throw .prekeys(error)
     }
+    environment.clockResetHandoff.removeLeftovers(
+      writtenBy: environment.clockGuard.rawClock.now().addingTimeInterval(-ClockResetHandoff.leftoverAge))
     do {
       try roster.load()
     } catch {
@@ -168,11 +178,14 @@ public actor WorkerEngine {
     // The start's clock event and a mark with the boot clock beside it are written at once.
     var report = ClockReport(settings: environment.clockGuard.settings)
     do {
-      Self.record(try environment.clockGuard.checkpoint(), in: &report, environment)
+      let events = try environment.clockGuard.checkpoint()
+      Self.record(events, in: &report, environment)
+      environment.metrics.countClockEvents(events)
     } catch {
       environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
     }
     clockReport = report
+    metrics.exportClock(environment.clockGuard.status)
     gaugeCapacity()
   }
 
@@ -327,10 +340,18 @@ public actor WorkerEngine {
   /// the mark only lags.
   private func writeClockMark(_ write: () throws -> [ClockEvent]) {
     do {
-      Self.record(try write(), in: &clockReport, environment)
+      recordClockEvents(try write())
     } catch {
       environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
+      metrics.exportClock(environment.clockGuard.status)
     }
+  }
+
+  /// Logs, counts and raises the clock events just written, and gauges the guard.
+  func recordClockEvents(_ events: [ClockEvent]) {
+    Self.record(events, in: &clockReport, environment)
+    metrics.countClockEvents(events)
+    metrics.exportClock(environment.clockGuard.status)
   }
 
   /// Logs the clock events just written, oldest first, and raises their alerts.
@@ -487,6 +508,8 @@ public actor WorkerEngine {
   /// than the configured threshold.
   func watch() {
     writeClockMark { try environment.clockGuard.checkpoint() }
+    takeHandedOverReset()
+    carryOutClockQuarantine()
     roster.raiseStaleness(at: now)
     // Entries expire while the coordinator is out of reach too.
     do {
@@ -641,9 +664,11 @@ public actor WorkerEngine {
       } else {
         readSwap()
         listed = try listedAttempts()
-        request = try requestSigner.sign(
-          .heartbeat, body: HeartbeatBody(capacity: environment.capacity, running: listed), under: roster.held
-        )
+        let body = HeartbeatBody(
+          capacity: environment.capacity, running: listed,
+          clock: HeartbeatClock(
+            environment.clockGuard.status, appliedReset: environment.clockGuard.appliedReset))
+        request = try requestSigner.sign(.heartbeat, body: body, under: roster.held)
       }
       again = nil
       switch await environment.transport.send(.heartbeat(request.encoded)) {
@@ -655,8 +680,9 @@ public actor WorkerEngine {
           max(reply.maximumClaimWaitSeconds, environment.limits.claimWaitBounds.lowerBound),
           environment.limits.claimWaitBounds.upperBound
         )
-        // Rosters first, so the answers are judged under the newest roster.
+        // Rosters first, so the answers and a reset are judged under the newest roster.
         let moved = roster.receive(reply.rosters)
+        if let reset = reply.clockReset { applyClockReset(reset, from: .heartbeat) }
         try await settle(reply.attempts, listed: Set(listed))
         guard moved, (roster.held?.head.rosterVersion ?? 0) < reply.rosters.rosterVersion else { return }
         backoff = Backoff()
@@ -665,6 +691,8 @@ public actor WorkerEngine {
         // A worker with no roster yet signs under epoch 0, which is always stale: expected, not a warning.
         let bootstrapping = roster.held == nil && problem.reason == "stale_epoch"
         let moved = problem.rosters.map { roster.receive($0) } ?? false
+        // A reset applied lowers the mark: the next heartbeat reports it, and is accepted (docs/spec/time.md).
+        let reset = problem.clockReset.map { applyClockReset($0, from: .heartbeat) } ?? false
         if problem.isRosterChanged {
           countResend(of: .heartbeat)
           again = (request, listed)
@@ -681,7 +709,7 @@ public actor WorkerEngine {
             level: bootstrapping ? .info : .warning, "heartbeat_refused",
             metadata: ["reason": "\(problem.reason)"])
         }
-        guard moved else { return }
+        guard moved || reset else { return }
         backoff = Backoff()
       case .unreachable, .offer, .noOffer, .accepted, .prekeyHeld:
         try await environment.clock.sleep(
@@ -741,6 +769,11 @@ public actor WorkerEngine {
   // MARK: Helpers
 
   var heldRoster: HeldRoster? { roster.held }
+
+  /// Drops the checkpoint held when it was issued after `time`; the issue time of the one dropped.
+  func dropCheckpoint(issuedAfter time: Int64) throws(RosterStoreError) -> Int64? {
+    try roster.dropCheckpoint(issuedAfter: time)
+  }
 
   /// The version of the roster held; nil before the first.
   var heldRosterVersion: UInt64? { roster.held?.head.rosterVersion }

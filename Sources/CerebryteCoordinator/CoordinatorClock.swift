@@ -1,4 +1,7 @@
+import CerebryteCore
+import CerebryteJobs
 import CerebryteMetrics
+import CerebryteQueue
 import CerebryteStorage
 import Logging
 import Synchronization
@@ -11,13 +14,27 @@ final class CoordinatorClock: Sendable {
   private let metrics: MetricRegistry
   private let logger: Logger
   private let report: Mutex<ClockReport>
+  private let resetRefusals: Mutex<EventWindow>
 
-  init(clockGuard: ClockGuard, alerts: AlertSink, metrics: MetricRegistry, logger: Logger) {
+  init(
+    clockGuard: ClockGuard, alerts: AlertSink, metrics: MetricRegistry, logger: Logger,
+    resetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow
+  ) {
     self.clockGuard = clockGuard
     self.alerts = alerts
     self.metrics = metrics
     self.logger = logger
     report = Mutex(ClockReport(settings: clockGuard.settings))
+    resetRefusals = Mutex(EventWindow(seconds: resetRefusalLogWindow))
+  }
+
+  /// The number of `clock_reset_refused` lines for `reason` suppressed since the last one logged, when this one is
+  /// logged; nil when it is suppressed. Anyone can publish a reset, and the coordinator takes one naming itself even
+  /// while its clock refuses work, so the window is measured on the monotonic clock, which passes while guarded time
+  /// stands at the mark.
+  func resetRefusalToLog(_ reason: String) -> Int? {
+    let now = clockGuard.elapsed.components.seconds
+    return resetRefusals.withLock { $0.admit(reason, at: now) }
   }
 
   /// Writes the mark and the pending events when due. A write that fails is logged and tried again at the next
@@ -27,20 +44,59 @@ final class CoordinatorClock: Sendable {
   /// Writes the mark and the pending events whatever the interval, as the coordinator stops.
   func flush() { write { try clockGuard.flush() } }
 
+  /// Applies `reset` to this coordinator's mark (docs/spec/time.md, "Reset"), as `nodeID`, its enrolled id, with
+  /// the clocks' agreement held to the backwards limit. What it writes is logged, counted and raised at once.
+  func apply(_ reset: ClockReset, as nodeID: String) throws(ClockResetRefusal) {
+    let limit = Duration.seconds(clockGuard.settings.backwardsLimitSeconds)
+    let events = try clockGuard.applyReset(reset, nodeID: nodeID, agreementLimit: limit)
+    metrics.increment(MetricCatalogue.clockResetAppliedTotal)
+    record(events)
+    metrics.exportClock(clockGuard.status)
+    alerts.raise(
+      .clockResetApplied,
+      [
+        "replaced_high_water": "\(reset.replacesHighWater)", "high_water": "\(clockGuard.status.highWater)",
+        "reset_hash": "\(reset.object.contentHash.lowercaseHex)",
+      ])
+  }
+
+  /// Carries out the quarantine a reset began, if one is pending (docs/spec/time.md, "Quarantine"): ends every
+  /// session, drops what is dated ahead of the new time, then ends the quarantine. A step that fails is logged and
+  /// the whole is carried out again at the next sweep; each step done changes nothing the second time.
+  func carryOutQuarantine(queue: JobQueue, sessions: SessionStore?) async {
+    guard clockGuard.status.state == .quarantined else { return }
+    sessions?.closeAll(.clockReset)
+    do throws(QueueRejection) {
+      let dated = try await queue.quarantineDatedAhead(loweredBy: clockGuard.latestReset?.lowered ?? 0)
+      for moved in dated.moved {
+        logger.info("dated_ahead_moved", metadata: ["column": "\(moved.column)", "count": "\(moved.count)"])
+      }
+      for dropped in dated.dropped {
+        var metadata: Logger.Metadata = [
+          "object_type": "\(dropped.objectType.name)", "issued_at": "\(dropped.issuedAt)",
+        ]
+        if let node = dropped.nodeID { metadata["node_id"] = "\(node)" }
+        logger.info("dated_ahead_dropped", metadata: metadata)
+      }
+    } catch {
+      logger.error("clock_quarantine_failed", metadata: ["reason": "\(error.reason)"])
+      return
+    }
+    write { try clockGuard.completeQuarantine() }
+  }
+
   private func write(_ body: () throws -> [ClockEvent]) {
     do {
       record(try body())
     } catch {
       logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
     }
-    export(clockGuard.status)
+    metrics.exportClock(clockGuard.status)
   }
 
   /// Counts, logs and raises the alerts of the events just written, oldest first.
   private func record(_ events: [ClockEvent]) {
-    for event in events {
-      metrics.increment(MetricCatalogue.clockEventsTotal, labels: [LabelValue(ClockEventLabel(event.kind))])
-    }
+    metrics.countClockEvents(events)
     let (lines, raised) = report.withLock { $0.report(events) }
     for line in lines {
       let metadata = line.metadata.mapValues { Logger.MetadataValue.string($0) }
@@ -58,42 +114,6 @@ final class CoordinatorClock: Sendable {
         alerts.raise(
           .clockSteppedForward, ["step_seconds": "\(stepSeconds)", "settle_seconds": "\(settleSeconds)"])
       }
-    }
-  }
-
-  private func export(_ status: ClockStatus) {
-    let current = ClockStateLabel(status.state)
-    for state in ClockStateLabel.allCases {
-      metrics.set(MetricCatalogue.clockState, to: state == current ? 1 : 0, labels: [LabelValue(state)])
-    }
-    metrics.set(MetricCatalogue.clockHighWaterTimestampSeconds, to: Double(status.highWater))
-    metrics.set(MetricCatalogue.clockBehindSeconds, to: Double(status.behindSeconds))
-  }
-}
-
-extension ClockStateLabel {
-  init(_ state: ClockState) {
-    switch state {
-    case .ok: self = .ok
-    case .holding: self = .holding
-    case .behind: self = .behind
-    case .unconfirmed: self = .unconfirmed
-    case .quarantined: self = .quarantined
-    }
-  }
-}
-
-extension ClockEventLabel {
-  init(_ kind: ClockEvent.Kind) {
-    switch kind {
-    case .started: self = .started
-    case .stateChanged: self = .stateChanged
-    case .steppedForward: self = .steppedForward
-    case .startUnconfirmed: self = .startUnconfirmed
-    case .restored: self = .restored
-    case .driftDetected: self = .driftDetected
-    case .resetApplied: self = .resetApplied
-    case .quarantineCompleted: self = .quarantineCompleted
     }
   }
 }

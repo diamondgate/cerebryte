@@ -77,7 +77,7 @@ private let addedBySealing = [
     #expect(before.allSatisfy(after.contains))
     let later = [
       addedByEnrollment, addedByCoordinatorIdentity, addedByReplaceRefusal, addedByRefusedSeconds,
-      addedByClockMigration,
+      addedByClockMigration, addedByClockResets,
     ]
     .flatMap { $0 }
     #expect(after.filter { !before.contains($0) && !later.contains($0) } == addedBySealing)

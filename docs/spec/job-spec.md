@@ -132,11 +132,17 @@ A worker runs an attempt only once told `started`: this request answered with HT
 ```json
 {
   "capacity": { "memory_bytes": 17179869184, "cpu_millis": 8000, "gpus": 1, "macos_vm_slots": 2 },
-  "running": [{ "job_id": "<64 lowercase hex digits>", "attempt": 1 }]
+  "running": [{ "job_id": "<64 lowercase hex digits>", "attempt": 1 }],
+  "clock": {
+    "state": "quarantined", "high_water": 1767225600,
+    "applied_reset": "<base64 of the 32-byte content hash>"
+  }
 }
 ```
 
 `capacity` is what the node detects it can allocate to jobs, all four fields required; `gpus` is at most 1 and `macos_vm_slots` at most 2. `running` lists every attempt the node has started and not yet reported; it may be empty, and lists at most 256 distinct attempts (duplicates are ignored). Listing an offer asks to start it, and is never a violation in itself. The reply answers each listed attempt with `started`, `withdrawn` or `stop` and a reason ([job-queue.md](job-queue.md#fencing)); the worker runs an offer only once told `started`, and never runs a `withdrawn` one.
+
+`clock` is optional: the state of the node's clock guard (`ok`, `holding`, `behind`, `unconfirmed` or `quarantined`) and its mark, `high_water`, in whole Unix seconds, an I-JSON integer ([time.md](time.md#states)), and, once the node has applied a [reset](time.md#reset), `applied_reset`: the content hash of the latest it applied, base64, 32 bytes. A worker sends it in every heartbeat. Inside the signed body, it is the node's own word: the coordinator relays a reset only of the mark a heartbeat reports, to a node that reports `behind`, and accepts a heartbeat older than the last only when it names a reset held for its node ([time.md](time.md#delivery)); the node checks a reset against its own mark again. `state` and `high_water` are required when `clock` is present; it is refused with an unknown member or a `null`, as every signed body is. Later members it may gain are optional, so a heartbeat without them stays valid. The vectors in [`spec/vectors/heartbeat.json`](../../spec/vectors/heartbeat.json) give heartbeat bodies as exact bytes, with and without `clock` and `applied_reset`, and the clock a coordinator takes from each or the reason it refuses the body.
 
 ## `node-metrics`
 
@@ -149,8 +155,8 @@ A worker runs an attempt only once told `started`: this request answered with HT
 
 | Field | Type | Rule |
 |---|---|---|
-| `run_id` | string | 32 lowercase hex digits: 16 random bytes, new at each start of the worker. |
-| `started_at` | integer | The worker's start, Unix seconds: at least 0, at most the header's `issued_at` + 120. |
+| `run_id` | string | 32 lowercase hex digits: 16 random bytes, new at each start of the worker and whenever its clock reads before the run's start ([metrics.md](metrics.md#worker-reports)). |
+| `started_at` | integer | The run's start, Unix seconds: at least 0, at most the header's `issued_at` + 120. |
 | `sequence` | integer | At least 1 and at most 2^53 − 1; counts the reports of one run. |
 | `collected_at` | integer | When its totals were read, Unix seconds: from `started_at` to the header's `issued_at` + 120. |
 | `samples` | array | At most 512, each a `name`, a `labels` object of strings and an integer `value`, with no other field; no `value` past 2^53 − 1. |

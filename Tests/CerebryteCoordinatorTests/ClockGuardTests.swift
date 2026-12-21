@@ -25,6 +25,31 @@ func testClock(_ clockGuard: ClockGuard) -> CoordinatorClock {
     clockGuard: clockGuard, alerts: alertSink(logger, metrics: metrics), metrics: metrics, logger: logger)
 }
 
+/// `clock_reset_refused` is logged once per reason within its window, which is measured on the monotonic clock: it
+/// passes while the coordinator is behind its mark, its guarded time standing still.
+@Test(.timeLimit(.minutes(1))) func theResetRefusalLogWindowPassesWhileTheCoordinatorIsBehind() throws {
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let clockGuard = try ClockGuard(
+    store: ClockMarkStore(database: try inMemoryCoordinatorDatabase()), system: fleet.clock,
+    monotonic: monotonic,
+    boot: NoBootClock(), markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+  let logger = Logger(label: "test")
+  let metrics = MetricRegistry.forTests()
+  let clock = CoordinatorClock(
+    clockGuard: clockGuard, alerts: alertSink(logger, metrics: metrics), metrics: metrics, logger: logger,
+    resetRefusalLogWindow: 30)
+  fleet.clock.advance(by: -3_600)
+  #expect(clockGuard.status.state == .behind)
+  var admitted = [clock.resetRefusalToLog("mark_mismatch"), clock.resetRefusalToLog("mark_mismatch")]
+  admitted.append(clock.resetRefusalToLog("expired"))
+  monotonic.advance(by: .seconds(29))
+  admitted.append(clock.resetRefusalToLog("mark_mismatch"))
+  monotonic.advance(by: .seconds(1))
+  admitted.append(clock.resetRefusalToLog("mark_mismatch"))
+  #expect(admitted == [0, nil, 0, nil, 2])
+}
+
 /// A coordinator state directory holding the fleet's trust file and its genesis roster with a checkpoint.
 private func coordinatorState(_ fleet: Fleet) throws -> TemporaryDirectory {
   let directory = try TemporaryDirectory()
@@ -249,13 +274,15 @@ private func refusing(_ state: ClockState) throws -> Coordinator {
 }
 
 /// While the clock refuses new work, every operation but the health check answers 503 with the state's reason and
-/// `Retry-After`, before anything about the request is checked; the health check answers as ever.
+/// `Retry-After`, before anything about the request is checked; the health check answers as ever. Publishing a clock
+/// reset is gated in its handler instead, which answers the same for a reset of any node but the coordinator, as
+/// here, and takes one of its own (ClockResetTests).
 @Test(.timeLimit(.minutes(1)), arguments: [ClockState.behind, .unconfirmed])
 func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockState) async throws {
   let coordinator = try refusing(state)
   #expect(coordinator.clockGuard.status.state == state)
   let operations = try routedOperations()
-  #expect(operations.count == 29)
+  #expect(operations.count == 30)
   let key = coordinator.fleet.key(SessionScene.coordinatorID)
   try await coordinator.application(responderKey: { _ in key }).test(.router) { client in
     for operation in operations {
@@ -773,4 +800,62 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   for state in ClockState.allCases { #expect(ClockStateLabel(state).rawValue == state.rawValue) }
   #expect(ClockEventLabel.allCases.count == ClockEvent.Kind.allCases.count)
   for kind in ClockEvent.Kind.allCases { #expect(ClockEventLabel(kind).rawValue == kind.rawValue) }
+}
+
+/// A coordinator whose clock ran an hour ahead, its mark set back by a reset naming it, the quarantine carried out.
+private func resetAfterAnHourAhead(_ opened: OpenedQueue, _ fleet: Fleet) async throws {
+  let clock = testClock(opened.clockGuard)
+  clock.checkpoint()
+  fleet.clock.advance(by: 3_600)
+  _ = opened.clockGuard.status
+  fleet.clock.advance(by: -3_600)
+  let verified = try ClockResetVerifier(
+    fleetID: Fleet.fleetID, trust: fleet.fleetTrust.rosters, clock: opened.clockGuard.clock
+  ).verify(
+    try fleet.clockReset(for: Fleet.otherMac, replaces: Fleet.start + 3_600), current: fleet.roster,
+    highestEpochSeen: 1)
+  try clock.apply(ClockReset(verified), as: Fleet.otherMac)
+  await clock.carryOutQuarantine(queue: opened.queue, sessions: nil)
+  #expect(opened.clockGuard.status.state == .ok)
+}
+
+/// The coordinator takes no claim or heartbeat signed before its latest reset was applied, and takes one signed at
+/// that time, after a restart and after a restore of a snapshot taken before the reset too: the time is that of
+/// the reset's `reset_applied` event, which both keep (docs/spec/time.md, "Quarantine").
+@Test(.timeLimit(.minutes(1))) func theTimeOfTheLatestResetHoldsAcrossARestartAndARestore() async throws {
+  let fleet = try Fleet()
+  let directory = try coordinatorState(fleet)
+  let snapshot = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start)
+    .withConnection {
+      try Snapshots.take(
+        of: $0, kind: CoordinatorDatabase.kind, in: directory.path, label: "before-the-reset", at: Fleet.start
+      )
+    }
+  let claim = try fleet.claim(by: Fleet.mac, issuedAt: Fleet.start - 1)
+  let heartbeat = try fleet.heartbeat(by: Fleet.mac, issuedAt: Fleet.start - 1)
+  let refusesWhatWasSignedBefore = { (queue: JobQueue) async in
+    await #expect(throws: QueueRejection.signedBeforeReset) { try await queue.claim(claim) }
+    await #expect(throws: QueueRejection.signedBeforeReset) { try await queue.heartbeat(heartbeat) }
+    await #expect(throws: Never.self) {
+      try await queue.heartbeat(try fleet.heartbeat(by: Fleet.mac, issuedAt: Fleet.start))
+    }
+  }
+  do {
+    let opened = try await start(directory, fleet)
+    try await resetAfterAnHourAhead(opened, fleet)
+    #expect(opened.clockGuard.latestReset?.appliedAt == Fleet.start)
+    await refusesWhatWasSignedBefore(opened.queue)
+    _ = try opened.clockGuard.flush()
+  }
+  do {
+    let restarted = try await start(directory, fleet)
+    #expect(restarted.clockGuard.latestReset?.appliedAt == Fleet.start)
+    await refusesWhatWasSignedBefore(restarted.queue)
+  }
+  _ = try Snapshots.restore(
+    CoordinatorDatabase.kind, in: directory.path, snapshot: snapshot, at: Fleet.start, trust: fleet.fleetTrust
+  )
+  let restored = try await start(directory, fleet)
+  #expect(restored.clockGuard.latestReset?.appliedAt == Fleet.start)
+  await refusesWhatWasSignedBefore(restored.queue)
 }

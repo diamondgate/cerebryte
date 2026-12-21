@@ -223,6 +223,10 @@ A session opens with three object types, each at most 120 seconds long and signe
 
 An accept and a finish are checked with every check above except replay and are never recorded: each opens a context only with a key made for one hello. Their rules and rejection reasons are in [session.md](session.md). The two contexts' `info` strings, `cerebryte/v1/session/r2i` and `cerebryte/v1/session/i2r`, lie outside the signed-object space.
 
+## Clock resets
+
+A `clock-reset`, audience `fleet`, at most 300 seconds long, is the fleet authority's replacement of a node's clock mark left in the future by a clock that ran ahead ([time.md](time.md#reset)). It is signed as a roster is: by a vault node's identity key with a `console` identity's presence key, or by the development key alone under development trust (`signers_not_authorized`). It gets every check above except two: none of its times is compared with the verifier's clock, its signers' standing being judged at its `issued_at`, and nothing is recorded against replay. The node it names judges its times against its raw clock as it applies it, and it applies once because it names the mark it replaces. Its rules and refusals are in [time.md](time.md#reset), its vectors in [`spec/vectors/clock-reset.json`](../../spec/vectors/clock-reset.json).
+
 ## Test vectors
 
 [`spec/vectors/signed-object.json`](../../spec/vectors/signed-object.json) holds a `verifier` block (fleet id, audiences, minimum suite, expected object type, maximum lifetime, `now`, highest epoch seen, roster version and signers with base64 public keys and status), an `objects` map from name to base64 object, holding each distinct object once, and a list of cases. Run each case with a fresh replay store, processing its steps in order. Each step names an entry in `objects` and has an `expect` value: `accepted` or a rejection reason from the tables above. Accepted steps also carry the hex `content_hash`.

@@ -102,6 +102,30 @@ enum DevelopmentFleet {
       rosterVersion: document.version, lifetime: checkpointLifetime, key: key, at: now)
   }
 
+  /// Signs a `clock-reset` replacing `nodeID`'s mark `replacesHighWater`, under the newest signed roster, for as long
+  /// as a reset may last. The node must be listed there.
+  static func signClockReset(
+    fleetDirectory: String, nodeID: String, replacesHighWater: Int64, reason: String, at now: Int64
+  ) throws -> Data {
+    let body = ClockResetBody(nodeID: nodeID, replacesHighWater: replacesHighWater, reason: reason)
+    guard body.isValid else { throw DevelopmentFleetError.invalidClockReset }
+    return try withEnrollmentLock(fleetDirectory: fleetDirectory) {
+      let latest = try latestRoster(in: fleetDirectory)
+      guard let identity = latest.document.identities.first(where: { $0.id == nodeID }) else {
+        throw DevelopmentFleetError.identityNotListed(nodeID)
+      }
+      // Only a node keeps a mark, a worker or the coordinator, which is listed as one.
+      guard identity.kind == .node else {
+        throw DevelopmentFleetError.identityNotANode(nodeID, kind: identity.kind.rawValue)
+      }
+      return try sign(
+        .clockReset, body: try JSONEncoder().encode(body), fleetID: latest.document.fleetID,
+        epoch: latest.document.epoch, rosterVersion: latest.document.version,
+        lifetime: ClockResetVerifier.maximumLifetime, key: try loadKey(fleetDirectory: fleetDirectory),
+        at: now)
+    }
+  }
+
   static func loadKey(fleetDirectory: String) throws -> SoftwareCompositeSigningKey {
     let path = "\(fleetDirectory)/\(keyFileName)"
     guard FileManager.default.fileExists(atPath: path) else { throw DevelopmentFleetError.noKey(path) }
@@ -186,11 +210,13 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case notOwnerOnly(String)
   case invalidRequestID(String)
   case identityNotListed(String)
+  case identityNotANode(String, kind: String)
   case identityRevoked(String)
   case statusUnchanged(String, String)
   case authorityRefused(String)
   case approvalUnfinished(String)
   case malformedApproval(String)
+  case invalidClockReset
 
   var description: String {
     switch self {
@@ -217,6 +243,8 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
       "\(path) is not a regular file of ours closed to others; nothing was written"
     case .invalidRequestID(let id): "\(id) is not a request id: a UUID"
     case .identityNotListed(let id): "the newest signed roster does not list \(id); nothing was written"
+    case .identityNotANode(let id, let kind):
+      "\(id) is a \(kind), which keeps no clock mark: a reset names a node or the coordinator; nothing was written"
     case .identityRevoked(let id):
       "\(id) is revoked, which is final: enroll a new id instead; nothing was written"
     case .statusUnchanged(let id, let status): "\(id) is \(status) already; nothing was written"
@@ -227,6 +255,9 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
         + "`cerebryte-dev enrollment approve --request \(id)` again to finish it; nothing was changed"
     case .malformedApproval(let path):
       "\(path) is not an unfinished approval this version reads; nothing was changed"
+    case .invalidClockReset:
+      "a reset's node is a roster id, its mark 0 to 2^53 - 1, and its reason 1 to 256 printable ASCII characters; "
+        + "nothing was written"
     }
   }
 }

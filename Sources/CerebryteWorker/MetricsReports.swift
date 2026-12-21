@@ -8,6 +8,14 @@ import Foundation
 // signed as `node-metrics`. Nothing is queued: each report is complete, so one that does not get through is
 // followed by another, never resent once the totals have moved.
 
+/// A run of metrics reports: its id, which the coordinator tells a restart by without the clock, its start, and the
+/// last report's sequence in it.
+struct MetricsReportRun {
+  let id = NodeMetricsBody.newRunID()
+  let startedAt: Int64
+  var sequence: Int64 = 0
+}
+
 extension WorkerEngine {
   /// Reports every interval on the worker's own clock, on a task of its own, so a report waiting for an answer
   /// holds up no heartbeat and no work.
@@ -68,15 +76,22 @@ extension WorkerEngine {
 
   /// The next report: every series of the worker's families now, under the next sequence. It is collected at raw
   /// time, as it is signed: the coordinator holds `collected_at` to its `issued_at`, which guarded time can be past.
+  ///
+  /// The first run starts with the process. A raw clock that reads before the run's start, as after a reset or a
+  /// forward step undone since the worker started, would put `collected_at` before `started_at`, which the
+  /// coordinator refuses, so a new run starts at the time it reads.
   private func signedReport() throws -> SignedRequest {
-    reportSequence += 1
     let collectedAt = environment.clockGuard.rawClock.now()
+    let collected = wholeSeconds(collectedAt)
     let snapshot = metrics.snapshot(collectedAt: collectedAt.timeIntervalSince1970)
+    var run = reportRun ?? MetricsReportRun(startedAt: Int64(snapshot.process.startedAt.rounded(.down)))
+    if collected < run.startedAt { run = MetricsReportRun(startedAt: collected) }
+    run.sequence += 1
+    reportRun = run
     let body = try fitted(
       NodeMetricsBody(
-        runID: reportRunID, startedAt: Int64(snapshot.process.startedAt.rounded(.down)),
-        sequence: reportSequence,
-        collectedAt: wholeSeconds(collectedAt), samples: Self.reportedSamples(of: snapshot)))
+        runID: run.id, startedAt: run.startedAt, sequence: run.sequence, collectedAt: collected,
+        samples: Self.reportedSamples(of: snapshot)))
     return try requestSigner.sign(.nodeMetrics, body: body, under: heldRoster)
   }
 

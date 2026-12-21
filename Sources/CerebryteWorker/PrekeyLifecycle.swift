@@ -203,6 +203,27 @@ extension WorkerEngine {
     }
   }
 
+  /// Deletes every private prekey no attempt not yet ended was sealed to, after a clock reset (docs/spec/time.md,
+  /// "Quarantine"): no box sealed to one before the reset opens here again.
+  func deletePrekeysForQuarantine() throws {
+    let now = currentTime
+    let sealedTo = try prekeysOfUnfinishedAttempts()
+    for prekey in prekeys.values.sorted(by: { $0.isOlder(than: $1) }) where !sealedTo.contains(prekey.id) {
+      try environment.prekeyFiles.delete(prekey.id)
+      prekeys[prekey.id] = nil
+      // The new prekey made next answers the coordinator naming this one: it is no stranger to replace again.
+      strangersReplaced = Array((strangersReplaced + [prekey.id]).suffix(Self.strangersRemembered))
+      try environment.database.withConnection {
+        try $0.appendEvent(at: now, .prekeyDeleted, reason: prekey.id.lowercased)
+      }
+      environment.logger.info(
+        "prekey_deleted",
+        metadata: [
+          "prekey_id": "\(prekey.id.lowercased)", "expired_at": "\(prekey.expiresAt)", "cause": "clock_reset",
+        ])
+    }
+  }
+
   /// The prekeys of this node that the payloads of attempts not yet ended were sealed to.
   private func prekeysOfUnfinishedAttempts() throws -> Set<UUID> {
     let node = environment.identity.nodeID

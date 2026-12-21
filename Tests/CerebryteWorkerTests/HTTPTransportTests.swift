@@ -60,6 +60,7 @@ private func job() throws -> Data {
   let cancel = Data("cancel".utf8)
   let roster = Data("roster".utf8)
   let checkpoint = Data("checkpoint".utf8)
+  let reset = Data("reset".utf8)
   let stub = StubCoordinator([
     "/nodes/heartbeat": .init(
       status: 200,
@@ -74,7 +75,7 @@ private func job() throws -> Data {
           ["job_id": jobID, "attempt": 4, "status": "stop", "reason": "superseded"],
         ],
         "maximum_claim_wait_seconds": 20, "rosters": [roster.base64EncodedString()], "roster_version": 2,
-        "roster_checkpoint": checkpoint.base64EncodedString(),
+        "roster_checkpoint": checkpoint.base64EncodedString(), "clock_reset": reset.base64EncodedString(),
       ]))
   ])
   let answer = await (try makeTransport(stub)).send(.heartbeat(Data("heartbeat".utf8)))
@@ -90,7 +91,8 @@ private func job() throws -> Data {
             AttemptAnswer(reference: reference(4), status: .stop(.superseded, cancel: nil)),
           ],
           maximumClaimWaitSeconds: 20,
-          rosters: DeliveredRosters(rosters: [roster], rosterVersion: 2, checkpoint: checkpoint))))
+          rosters: DeliveredRosters(rosters: [roster], rosterVersion: 2, checkpoint: checkpoint),
+          clockReset: reset)))
   #expect(stub.requests.map(\.path) == ["/nodes/heartbeat"])
 }
 
@@ -110,9 +112,10 @@ private func job() throws -> Data {
 }
 
 /// A refusal keeps its status, reason and `Retry-After`; one for a heartbeat refused after its signatures
-/// verified keeps the rosters it carries.
+/// verified keeps the rosters and the clock reset it carries.
 @Test(.timeLimit(.minutes(1))) func aRefusalIsReadAsAProblem() async throws {
   let roster = Data("roster".utf8)
+  let reset = Data("reset".utf8)
   let stub = StubCoordinator([
     "/attempts/claim": .init(
       status: 503, headers: ["Content-Type": "application/json", "Retry-After": "5"],
@@ -122,6 +125,7 @@ private func job() throws -> Data {
       body: try json([
         "reason": "roster_changed", "detail": "checked under 1, current 2",
         "rosters": [roster.base64EncodedString()], "roster_version": 2,
+        "clock_reset": reset.base64EncodedString(),
       ])),
     "/jobs/\(jobID)/attempts/1/start": .init(status: 403, body: try json(["reason": "out_of_scope"])),
   ])
@@ -134,7 +138,8 @@ private func job() throws -> Data {
       == .refused(
         CoordinatorProblem(
           status: 409, reason: "roster_changed",
-          rosters: DeliveredRosters(rosters: [roster], rosterVersion: 2, checkpoint: nil))))
+          rosters: DeliveredRosters(rosters: [roster], rosterVersion: 2, checkpoint: nil), clockReset: reset))
+  )
   #expect(
     await transport.send(.start(Data(), AttemptReference(jobID: jobID, attempt: 1)))
       == .refused(CoordinatorProblem(status: 403, reason: "out_of_scope")))

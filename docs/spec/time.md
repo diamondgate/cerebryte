@@ -1,6 +1,6 @@
 # Time
 
-Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. Measuring clock offset between nodes, the operating limits, and the signed `clock-reset` object are designed, not implemented, and are not yet specified here; until the reset exists, nothing applies one, so no node is ever `quarantined`.
+Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. The signed `clock-reset` object, a node's checks before it applies one, its delivery and the quarantine after it are implemented as [Reset](#reset) and [Quarantine](#quarantine) say. Measuring clock offset between nodes and the operating limits are designed, not implemented, and are not yet specified here.
 
 Every signed object is judged against the verifier's clock, within a 120 s tolerance either way ([signed-object.md](signed-object.md#verification)). A clock turned back far enough would make an expired object fresh again, revive an expired signer or prekey, and, once the object's replay record has been pruned, let the same object be accepted twice. The guard keeps a node's judgment of time from going backwards, whatever its system clock does.
 
@@ -67,7 +67,7 @@ Each process builds its guard on its own state database as it starts, before it 
 
 The coordinator:
 
-- answers every operation of the control API except `getHealth` with 503, the reason and `Retry-After`, before anything about the request is checked or recorded. A client, or a worker, waits and sends again, as for an unavailable store; its own enrollment, which goes through the same API, waits too. The scrape listener, a listener of its own, still serves the metrics, so the clock's state can be read meanwhile;
+- answers every operation of the control API except `getHealth` with 503, the reason and `Retry-After`, as soon as the request reaches the operation, and records nothing of it; only the media type and parameters the API's decoding checks come first. The one exception is a reset ([Delivery](#delivery)): one of the coordinator's own mark is taken, and for one naming another node the coordinator first reads the body, within its limit, and its own id, to tell which it is. A client, or a worker, waits and sends again, as for an unavailable store; its own enrollment, which goes through the same API, waits too. The scrape listener, a listener of its own, still serves the metrics, so the clock's state can be read meanwhile;
 - changes nothing in the queue at its sweep, and runs no sealing check, so no offer lapses, no expired job is ended and no node is taken for lost on a clock it does not trust, least of all nodes whose heartbeats it is refusing. The sweep still raises a stale roster and reads the gauges, sessions are still swept, and the mark still written;
 - once it takes work again, makes up for the refusal before anything judges a deadline or places an offer. Node silence is measured from then, so every node has its full suspect and lost windows to heartbeat again. The timeout of every offer standing since before then, and the runtime deadline of every attempt running since before then, is pushed out by the guarded time the refusal lasted, so nothing lapses or overruns for time in which no node could start, heartbeat or report. An offer placed since, such as for a claim that waited through the refusal, keeps its own timeout. That time includes a forward step the refusal settled, and, after a start that could not tell time that passed from a step, the time the coordinator was stopped. A spec's own expiry is never pushed out: it is the submitter's signed word.
 
@@ -91,26 +91,142 @@ Reading guarded time never touches the database. The mark is written:
 - at every state change, with the change's event;
 - at shutdown.
 
-Writes are therefore never closer together than the write interval, and never further apart than the write interval and one sweep or heartbeat interval: 65 s on a coordinator at the longest sweep interval, 60 s, and 30 s on a worker. A crash loses at most that much of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory put back from a copy takes its mark back with it; a restore from a snapshot never does ([Operations](../operations.md#snapshots)): it keeps the greater of the two marks, and a pending quarantine of either.
+From when the node falls `behind` for as long as that mark stands, the mark is written with the system and boot clocks read when it fell behind, rather than at the write, so a start within the boot can tell whether the system clock has gone back since ([Reset](#reset)); the drift bucket is written with what the boot time since will drain added back.
+
+Writes are therefore never closer together than the write interval, and never further apart than the write interval and one sweep or heartbeat interval: 65 s on a coordinator at the longest sweep interval, 60 s, and 30 s on a worker. A crash loses at most that much of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory put back from a copy takes its mark back with it; a restore from a snapshot never does ([Operations](../operations.md#snapshots)): it keeps the greater of the two marks, a pending quarantine of either, and every reset either applied, recorded again as it was. The mark is written with the clocks the replaced database last wrote it at, whichever mark is the greater, never the snapshot's, so a start within the boot goes on from that write as the live node would have, a set back counted since it fell behind included.
 
 The stored mark is never lowered except by a reset recorded in the same transaction, and a quarantine starts only with a reset and ends only with its completion; triggers refuse any other change, and any deletion or replace of a row in either table.
 
 ## Reset
 
-A mark far in the future, left by a clock that was ahead and was then corrected, would keep the node `behind` until true time passes it. A reset, signed by the fleet's authority, replaces it. The node applies a reset only when all of these hold, and otherwise changes nothing:
+A mark far in the future, left by a clock that was ahead and was then corrected, would keep the node `behind` until true time passes it. A reset, signed by the fleet's authority, replaces it.
+
+A reset is a [signed object](signed-object.md) of type `clock-reset`, audience `fleet`, with a lifetime of at most 300 s. It is signed as a roster is: by the identity key of a vault node in the node's current roster with the presence key of a `console` identity in it, or, under development trust, by the development key alone. A signer's standing is judged at its `issued_at`, as a roster's is ([roster.md](roster.md)). Its body is strict I-JSON:
+
+| Member | Value |
+|---|---|
+| `node_id` | The roster id of the node whose mark it replaces |
+| `replaces_high_water` | That mark, Unix seconds: an integer from 0 to 2^53 - 1 |
+| `reason` | Why, for the record: 1 to 256 printable ASCII characters, spaces included |
+
+An unknown member, a `null`, or a member twice refuses it, as for every signed body. Verifying it against the roster compares none of its times with any clock, and records nothing against replay: it is the one object judged against the node's raw clock, since the node's guarded time is the very mark it replaces, and it works once because it names that mark. The vectors in `spec/vectors/clock-reset.json` cover the object and the checks below.
+
+The node applies a verified reset only when all of these hold, in this order, and otherwise changes nothing:
 
 | Check | Refusal |
 |---|---|
 | It names this node | `other_node` |
 | No quarantine from an earlier reset is pending. A quarantined node still reports how far its clock is behind its mark | `quarantine_pending` |
 | It replaces the mark this node holds | `mark_mismatch` |
-| Its `issued_at` and this node's raw clock agree within the agreement limit, never wider than `clock_backwards_limit_seconds`: the authority's clock and the node's agree | `clock_disagrees` |
+| Its `issued_at` is no more than `clock_backwards_limit_seconds` ahead of this node's raw clock: the authority's clock and the node's agree | `clock_disagrees` |
+| This node's raw clock is not past its `expires_at` | `expired` |
 | The node is `behind` | `not_behind` |
+| Within this boot, its raw clock has not gone back since the node fell behind: against its monotonic clock, by no more than `clock_backwards_limit_seconds` and what `clock_drift_drain_ppm` lets a time service slew it by in the time | `clock_set_back` |
 | It was never applied here: no reset with its content hash is in `clock_events`, checked in the transaction that records it. A node whose clock ran ahead to the same mark again, and was turned back to agree with the same `issued_at`, would otherwise take it twice | `already_applied` |
 
 Its signers are checked against the roster before it reaches these checks. A reset that cannot be recorded is `store_unavailable`.
 
-Applying a reset records the object's exact bytes and its content hash in `clock_events`. The bytes carry its protected header, which names its signers, and their signatures, so the log alone shows who authorized each reset; there is no separate signer column. The content hash covers the header and body but not the signature bytes, so a copy with a re-encoded signature is still the same reset, and still `already_applied`. Applying it lowers the mark to the node's raw clock, and puts the node in `quarantined`. A clock that ran ahead also pruned replay records of objects still fresh in true time, so before taking work again the node carries out a quarantine that refuses any second copy of those objects, and then records its completion. The quarantine outlives a restart. Completing it again does nothing, so a quarantine interrupted part-way is carried out and completed again.
+Only one side of the clock agreement is bounded by the limit. A reset reaches a node some time after it was signed, relayed in a heartbeat answer or brought by hand, so its `issued_at` is normally behind the node's raw clock; how far behind is bounded by its lifetime, judged by the same raw clock. Bounding that side by the limit too would refuse a reset delivered more than a few seconds late. It would add no protection either. A reset lowers the mark to the node's raw clock, so the danger is a raw clock behind true time. If the authority's clock is right and the reset is a seconds old in true time as the node applies it, a node whose clock lags true time by d reads its raw clock a - d past `issued_at`. Refusing an `issued_at` more than the limit ahead caps d at a plus the limit, the same cap both sides together give; nothing a node holds tells it a reset's true age, so no check against its clock caps d further. A node whose clock is ahead of the authority's only loses as much of the reset's lifetime.
+
+What bounds the harm is that a reset applies once, to the one node and mark it names, and only while that node is `behind` that mark, and that it lowers the mark no earlier than its `issued_at` less the limit. Its expiry bounds nothing against someone who can set the node's clock, since it is judged by that clock. A reset never delivered, withheld by someone who saw it on its way, could be replayed to its node while the node is still behind the same mark, with the node's clock set back to agree with it: the node's time would go back to about the reset's issue, and it could accept again what expired since. So within one boot a node refuses a reset when its raw clock has gone back since it fell behind (`clock_set_back`, above). The count starts when the node falls behind and goes on for as long as that mark stands: through `holding`, through `ok` at the mark itself, and through a step past the mark that is undone before it settles, so stepping the clock up to the mark and back again does not start it afresh. It ends only when the mark is raised past the one the node fell behind of, which a reset of the old mark then no longer matches (`mark_mismatch`), or when a reset lowers it. The mark is written meanwhile with the clocks read when the node fell behind, so a restart within the boot keeps the count, and so does a restore from a snapshot. A reboot loses it: nothing says how far the clock moved while the machine was down, so a clock set back across a reboot is not seen. A withheld reset therefore stays usable by someone who can both set the node's clock and reboot the node, or wait for it to reboot, while it is behind the same mark. Every application raises `clock_reset_applied` with the reset's hash and the mark it replaced, so one nobody expected shows. A second correction back while a node is behind, such as a time source that steps it back twice, is refused the same way; the node then takes a reset only after a reboot, or once true time passes its mark.
+
+Applying a reset records the object's exact bytes and its content hash in `clock_events`. The bytes carry its protected header, which names its signers, and their signatures, so the log alone shows who authorized each reset; there is no separate signer column. The content hash covers the header and body but not the signature bytes, so a copy with a re-encoded signature is still the same reset, and still `already_applied`. Applying it lowers the mark to the node's raw clock, and puts the node in `quarantined`. A clock that ran ahead also pruned replay records of objects still fresh in true time, so before taking work again the node carries out a [quarantine](#quarantine) that keeps a second copy of those objects from having a second effect, and then records its completion. The quarantine outlives a restart. Completing it again does nothing, so a quarantine interrupted part-way is carried out and completed again. Every application raises the alert `clock_reset_applied`, and every refusal is counted and logged as `clock_reset_refused` with its reason ([Operations](../operations.md#time-sync)). Anyone who can reach the API can publish a reset, so the coordinator logs a refusal at most once per reason within `clock_reset_refusal_log_window_seconds`, measured on its monotonic clock, which passes while its guarded time stands at the mark; the line says how many it suppressed since the last.
+
+### Delivery
+
+The authority publishes a reset to the coordinator with `PUT /nodes/{nodeId}/clock-reset`, `{nodeId}` being the node it names (`path_body_mismatch` otherwise). The coordinator checks it against its current roster as its node will, its signers and body, and its validity by the coordinator's own clock, then:
+
+- **A reset naming the coordinator** is applied by the coordinator's own guard, with the checks above, answered `applied`, or 409 with the refusal. The coordinator then carries out its quarantine at once. This is the one request the coordinator answers while its clock refuses new work; every other is answered 503 as [above](#in-the-coordinator-and-the-worker). A coordinator not enrolled under its own id cannot be named.
+- **Any other** must name an active `node` identity (404 `not_found` otherwise). It is kept, append-only, in `clock_resets`, and answered `held`; the same reset again changes nothing. While the coordinator's clock refuses new work, it is answered 503 like every other request.
+
+The coordinator does not lower or raise anything for a reset it holds: it relays it. A worker reports its clock in every heartbeat, as `clock` (`state`, `high_water` and, once it has applied a reset, `applied_reset`, [job-spec.md](job-spec.md#heartbeat)). While a heartbeat reports `behind`, its answer carries the newest reset held for that node that replaces exactly the reported mark and has not expired by the coordinator's clock, as `clock_reset`. Nothing is recorded of the relay: once the node applies the reset, it reports another mark, and nothing is relayed to it again.
+
+A worker whose clock ran ahead signed heartbeats ahead of true time, and the coordinator refuses a heartbeat issued before the last one it accepted (`stale_heartbeat`, [job-queue.md](job-queue.md#node-liveness)). So a `stale_heartbeat` refusal carries the reset its answer would have carried too, and the worker that applies it heartbeats again at once. The coordinator accepts that heartbeat, older than the last, once per reset: when a reset it holds for the node has not been reported yet, and the heartbeat's `clock` names it as `applied_reset`, the content hash of the latest reset the node applied ([job-spec.md](job-spec.md#heartbeat)). The node signs that only once it has applied the reset, so only a heartbeat signed since can name it. A lower mark is no proof: a heartbeat signed while the node's clock was ahead, earlier in its excursion, reports one too, and one withheld then and sent once the reset is held would otherwise take the exception and leave the node's own heartbeats `stale_heartbeat`. The report is recorded in `clock_reset_reports`, append-only, in the transaction that accepts the heartbeat, and from then on the node's heartbeats are judged against that one as before.
+
+A worker no coordinator can relay to, such as one whose coordinator is itself waiting for a reset, is handed one with `cerebryte-worker clock-reset` ([cli.md](../cli.md#cerebryte-worker)). It leaves the object in the worker's state directory as `clock-reset.object`, mode 0600, at most 64 KiB; the worker service takes it up at its next check, within 15 s, or as it starts, and applies it with the same checks. The file carries no authority of its own, only the reset's signatures do. It is deleted once the reset is applied or refused for good, and only if it is still the file the worker read: a reset handed over in its place since is left waiting. A refusal that passes by itself (`roster_unavailable` or `roster_stale` before the worker holds the roster that signs it, `store_unavailable`, `quarantine_pending`, or `clock_disagrees` while the operator is still correcting the node's clock) keeps it, logged once, and the worker tries it again at each check until it applies, is refused for another reason, or has expired by the worker's raw clock, when it is refused `expired`: the file is the operator's only copy, and a refusal as the worker starts, before its roster is loaded, would otherwise use it up. One that cannot be read, such as one other users could write, is left in place and logged once as `clock_reset_handoff_unreadable`, with what is wrong and its path; one too large is deleted and refused `too_large`. What a hand-over interrupted by a crash left beside the file, `.clock-reset.object.<id>.tmp`, is deleted as the worker starts, once it was last written a minute or more before by the worker's raw clock: a younger one may be a hand-over still being written.
+
+A worker logs each refusal of a reset relayed to it once per reset, since the coordinator relays one with every heartbeat answer, and every refusal of one handed to it; each refusal is counted in `clock_reset_refused_total`.
+
+```mermaid
+flowchart TD
+  A["Authority signs<br/>clock-reset for<br/>node and mark"] --> P["PUT /nodes/{nodeId}/<br/>clock-reset"]
+  P --> C{"Names the<br/>coordinator?"}
+  C -- yes --> G["Coordinator's guard<br/>checks and applies"]
+  C -- no --> H["Held for<br/>the node"]
+  H --> R["Relayed in heartbeat<br/>answers while the node<br/>reports that mark, behind"]
+  A -. no coordinator<br/>reaches the node .-> F["cerebryte-worker<br/>clock-reset hands<br/>it over in the<br/>state directory"]
+  R --> W["Worker's guard<br/>checks and applies"]
+  F --> W
+  G --> Q["quarantined: mark<br/>lowered to the<br/>raw clock"]
+  W --> Q
+  Q --> D["Quarantine carried out,<br/>then completed"]
+  D --> O["Takes work again"]
+```
+
+## Quarantine
+
+A reset lowers the mark, and the clock that ran ahead pruned replay records of objects that are fresh again once the mark is back in true time. The quarantine keeps a second copy of any of them from having a second effect, then records `quarantine_completed`, and the node takes work again as its clock allows. It is carried out at once after a reset is applied, and, while one is pending, at the coordinator's every sweep and a worker's every check, the first of each at start, so one a restart or a failure interrupted is finished. A step that fails is logged as `clock_quarantine_failed` and carried out again at the next.
+
+An object is **dated ahead** when its `issued_at` is more than the 120 s clock tolerance past the new time: a node whose clock had been right all along would refuse it as `not_yet_valid`. An object within the tolerance is valid at the new time, and is kept.
+
+A worker:
+
+1. deletes every private prekey, with its file, that no attempt not yet ended was sealed to, logging `prekey_deleted` with `cause` `clock_reset`. A job spec sealed to one of them no longer opens here: an offer of it is refused `prekey_not_held` ([worker.md](worker.md#verifying-an-offer)). The prekeys attempts not yet ended were sealed to are kept, so they still run, or settle after a restart;
+2. drops its checkpoint if it is dated ahead, logging `dated_ahead_dropped` with `object_type` `roster-checkpoint` and its `issued_at`. It claims no work until it adopts a current one;
+3. records the completion, then makes a new prekey and publishes it, as for a worker that holds none ([worker.md](worker.md#prekeys)).
+
+The coordinator:
+
+1. ends every session, logging `session_closed` with `reason` `clock_reset`; a client opens a new one;
+2. drops every node's prekey, the authority's enrollment prekey and the checkpoint that are dated ahead, logging `dated_ahead_dropped` with `object_type`, `issued_at` and, for a node's prekey, `node_id`. Each would otherwise shadow the newer genuine one published next. A node whose prekey was dropped is told it holds none (no `prekey_id` in its heartbeat answer) and publishes its own again;
+3. brings back every time it stamped by its own clock after the new time, in the same transaction as step 2, logging `dated_ahead_moved` with the `column` and the `count` of rows moved. Only a clock that ran ahead stamped those times, and each would otherwise hold off what it times until true time passed it. Then it does the same with the times it holds in memory;
+4. records the completion.
+
+The coordinator cannot tell how far ahead its clock was when it stamped each time: the clock may have stepped once or crept. It does know how far the reset lowered its mark, the mark replaced less the new one, and it stamped every time by its guarded time, which never passed the replaced mark, so a time moved back by that much lands no later than the new time; for a clock that stepped ahead once and stayed there it lands where true time was. A running attempt's start is moved back so, which keeps the runtime it has had: a fresh window would let an attempt run past its deadline by as long as it had run ahead. Moved back by more than its clock was ahead, as after a clock that crept, it has had a little more runtime counted than it ran. Any other time something began at becomes the new time, which gives it the whole of its window from the reset, as the coordinator's refusals do ([In the coordinator and the worker](#in-the-coordinator-and-the-worker)). A job's `not_before` is the end of a retry back-off rather than a start: moved back, it could still be after the new time, and the quarantine, carried out again after an interruption, would move it back a second time. So it becomes the new time, and a job requeued while the clock was ahead loses at most the rest of one back-off. An offer's timeout keeps its own length from the new time, rather than becoming the new time: that would lapse every offer standing at once and count each against a node that did nothing wrong. Times signed into an object are the signer's word and never move, nor do the times of a job or an attempt that has ended, or of a history:
+
+| Time | At the quarantine |
+|---|---|
+| `nodes.last_heartbeat_received_at` | The new time, so a node is suspect and lost the usual windows after the reset |
+| `attempts.offered_at`, `offer_expires_at`, of an offer standing or an attempt running | The new time, and the new time plus the offer's own timeout |
+| `attempts.started_at`, of an attempt running | Moved back by as far as the reset lowered the mark, never to after the new time, so its runtime deadline keeps the runtime it has had |
+| `jobs.submitted_at`, `not_before`, of a job not ended | The new time, so a job waits out no retry back-off dated ahead and is placed before any submitted after the reset. The jobs brought back are placed among themselves by job id |
+| The coordinator's start, from which node silence is measured | The new time, when it started while its clock was ahead |
+| When a node's report was taken, and since when an alive node has had no prekey, held in memory | The new time, so a report taken ahead goes stale on time and `node_without_prekey` is raised the usual window after the reset |
+| When a rate-limited log line or alert was last let through, and the handshake refusals counted toward `session_handshake_refusals`, held in memory | A window begun after the new time is over, and a refusal counted after it is forgotten |
+| `attempts.ended_at`, `job_refusals.refused_at`, `jobs.issued_at` and `expires_at`, `nodes.last_heartbeat_issued_at`, `enrollment_tokens.opened_at` and `expires_at`, `enrollment_requests.received_at` and `expires_at`, `rosters.accepted_at`, `roster_checkpoint.accepted_at`, `replay_entries.retain_until`, `clock_resets.received_at`, `clock_reset_reports.received_at`, `coordinator_identity.pinned_at`, and the `at` of `job_events`, `node_events`, `development_key_acceptances`, `scheduling_tunings.applied_at` and `scheduling_policy_events` | Kept. Each is a record, an ended row, a signed time, or one taken from a signed time; nothing judges a deadline from them again. A request's `received_at` only orders a listing, and a table of history never changes. A replay record's `retain_until` follows from its object's signed expiry |
+
+For every other object, something besides the replay record refuses a second copy, or takes it without a second effect. Each is tested with a copy taken before an excursion and sent again after the reset, its record pruned:
+
+| Object type | What a second copy meets |
+|---|---|
+| `job-spec` | Its job id is its content hash: a copy is the job that exists. A worker no longer holds the prekey it was sealed to, unless an attempt not yet ended was sealed to it |
+| `job-cancel` | The job's state: a cancelled job is terminal, and a copy changes nothing. A worker keeps the cancel with the attempt it stopped, which has ended |
+| `job-claim` | The coordinator's latest reset: a copy signed before it is `signed_before_reset`; one signed at a time that ran ahead along with the coordinator's is not ([Claims and heartbeats signed before a reset](#claims-and-heartbeats-signed-before-a-reset), #75) |
+| `attempt-start`, `attempt-result` | The attempt's state: a started or ended attempt changes nothing |
+| `heartbeat` | The coordinator's latest reset: a copy signed before it is `signed_before_reset`, the node's last accepted one too; one signed at a time that ran ahead along with the coordinator's is not ([Claims and heartbeats signed before a reset](#claims-and-heartbeats-signed-before-a-reset), #75). A heartbeat held in transit rather than copied, signed after the reset, can still release a held `side_effects` offer it does not list though the node may have started it since; that is tracked in #74 |
+| `node-metrics` | The run's `sequence`: a copy is `stale_report` |
+| `scheduling-tuning` | The tuning chain: a copy no longer follows the tuning in force, and nothing is recorded |
+| `roster` | The roster chain: a copy of a version held is no successor, and changes nothing |
+| `roster-checkpoint` | The newest is held, and one dated ahead dropped: a copy is no newer than the one held |
+| `prekey`, `enrollment-prekey` | The newest is held for each node, and for the authority, and one dated ahead dropped: a copy is the one held, or older |
+| `enrollment-token` | The token's slot: swept at the ahead time, it may open again, but only until the token's own expiry, and the authority, which closed the token at its first use, answers a second request under it `token_used` |
+| `enrollment-response` | Held with its request: a copy is the response held, and a request swept at the ahead time is not held at all (`not_found`) |
+| `enrollment-pending`, `directory-request` | Reads: a copy is answered as a new one would be, and changes nothing |
+| `session-hello`, `session-finish` | Every session was ended. A copied hello is answered with an accept under new keys, and the copied finish was sealed under the first handshake's, so no session opens. A `session-accept` is checked by the client, which keeps no mark |
+| `clock-reset` | Its content hash: the coordinator holds it once, and a node never applies it twice (`already_applied`), besides naming a mark the node no longer holds |
+
+### Claims and heartbeats signed before a reset
+
+A copy of a claim or a heartbeat has nothing of its own to refuse it once its replay record is gone. A copied claim would be taken as a new one, and draw an offer the node never sees, which lapses at its timeout and counts toward excluding the node from that job ([job-queue.md](job-queue.md#offers-that-lapse)). A copy of the node's last heartbeat would be taken as its next, and the coordinator would act on what it lists. So the coordinator refuses a `job-claim` or a `heartbeat` signed before its latest reset was applied: its `issued_at` is before the time of the reset's `reset_applied` event. The reason is `signed_before_reset` (HTTP 409), and the refusal is counted in `queue_rejections_total`. The time is the event's, which is stored, so a restart keeps it, and a restore carries every reset applied ([The mark](#the-mark)). An `attempt-start` is not held to it: an offer standing from before the reset survives the quarantine and may still be started, and the attempt's state refuses a second start.
+
+This refuses a copy signed by a node whose clock was right while the coordinator's ran ahead. It does not refuse every copy: a node whose clock ran ahead with the coordinator's, from the same wrong time source, signed its claims and heartbeats at the ahead time, after the reset's. Once true time comes within the 120 s tolerance of such a copy it is fresh again, its replay record is gone, and it is taken. That is tracked in #75.
+
+The cost falls on a node whose clock is behind the coordinator's. The coordinator takes a request signed as long before its own time as the request's lifetime, at most 120 s, and the 120 s tolerance, so it serves a node lagging up to 240 s. After a reset that node's claims and heartbeats are refused until its own clock passes the reset's time: for as long as it lags, up to 240 s. A worker signs a new claim at its next round and a new heartbeat at its next interval, so it takes work again once its clock passes that time. Meanwhile the coordinator hears nothing from it, and treats that as any silence ([job-queue.md](job-queue.md#node-liveness)):
+
+- past the suspect window, 60 s by default, the node is suspect and its unstarted offers are abandoned;
+- past the lost window, 180 s by default, it is lost. A node lagging about 165 to 185 s may reach it, depending on when its heartbeats, every 15 s, and the coordinator's sweeps, every 5 s by default, fall; one lagging more always does. Its running attempts are lost, an infrastructure failure: an idempotent or checkpointed job is retried on another node, though the attempt may still be running on this one, and a `side_effects` job, running or held as an offer, ends `outcome_unknown` for the operator to resolve ([failure-and-retries.md](../failure-and-retries.md#outcome-unknown)).
+
+The operating limit on clock offset that #23 tracks is meant to keep healthy nodes far inside this.
 
 ## Event log
 

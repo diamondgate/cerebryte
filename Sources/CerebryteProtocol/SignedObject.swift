@@ -67,6 +67,9 @@ public struct ObjectType: Hashable, Sendable {
   public static let sessionHello = ObjectType(unchecked: "session-hello")
   public static let sessionAccept = ObjectType(unchecked: "session-accept")
   public static let sessionFinish = ObjectType(unchecked: "session-finish")
+  /// The authority's replacement of a node's clock mark that a clock running ahead left in the future
+  /// (docs/spec/time.md, "Reset").
+  public static let clockReset = ObjectType(unchecked: "clock-reset")
 
   /// Composite signature context for this type under a protocol major version (docs/spec/signed-object.md).
   /// The `object/` namespace leaves room for other kinds of signature later.

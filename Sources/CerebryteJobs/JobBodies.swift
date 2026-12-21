@@ -205,11 +205,48 @@ public struct DirectoryRequestBody: Codable, Equatable, Sendable {
 public struct HeartbeatBody: Codable, Equatable, Sendable {
   public var capacity: Capacity
   public var running: [AttemptReference]
+  /// The node's clock guard as it signs (docs/spec/time.md, "Reset"); absent from a node that does not report it.
+  public var clock: HeartbeatClock?
 
-  public init(capacity: Capacity, running: [AttemptReference]) {
+  public init(capacity: Capacity, running: [AttemptReference], clock: HeartbeatClock? = nil) {
     self.capacity = capacity
     self.running = running
+    self.clock = clock
   }
+}
+
+/// A heartbeat's `clock`: the state of the node's clock guard and its mark. The coordinator relays a reset of
+/// exactly this mark to a node that says it is `behind`.
+public struct HeartbeatClock: Codable, Equatable, Sendable {
+  public var state: HeartbeatClockState
+  /// The mark, Unix seconds.
+  public var highWater: Int64
+  /// The content hash of the latest reset the node applied, base64; absent before any.
+  public var appliedReset: Data?
+
+  public init(state: HeartbeatClockState, highWater: Int64, appliedReset: Data? = nil) {
+    self.state = state
+    self.highWater = highWater
+    self.appliedReset = appliedReset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case state
+    case highWater = "high_water"
+    case appliedReset = "applied_reset"
+  }
+
+  public func validated() throws(JobBodyError) {
+    guard isIJSONInteger(highWater) else { throw .invalidBody("high_water out of range") }
+    guard appliedReset.map({ $0.count == 32 }) ?? true else {
+      throw .invalidBody("applied_reset is not a content hash")
+    }
+  }
+}
+
+/// A clock guard's state as a heartbeat names it.
+public enum HeartbeatClockState: String, Codable, Sendable, CaseIterable {
+  case ok, holding, behind, unconfirmed, quarantined
 }
 
 /// A node's allocatable capacity, as it detects it.

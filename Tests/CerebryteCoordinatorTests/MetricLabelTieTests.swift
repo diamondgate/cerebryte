@@ -3,6 +3,7 @@ import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteSession
+import CerebryteStorage
 import Foundation
 import Testing
 import Yams
@@ -44,6 +45,8 @@ struct MetricLabelTieTests {
       "RosterRejection": everyRosterRejection.map(\.reason),
       "RosterCheckpointRejection": everyCheckpointRejection.map(\.reason),
       "PrekeyRejection": everyPrekeyRejection.map(\.reason),
+      "ClockResetRejection": everyClockResetRejection.map(\.reason),
+      "ClockResetRefusal": ClockResetRefusal.allCases.map(\.rawValue),
       "AuthorityRejection": everyAuthorityRejection.map(\.reason),
       "EnrollmentRequestRejection": everyEnrollmentRequestRejection.map(\.reason),
       "PayloadSealRejection": everyPayloadSealRejection.map(\.reason),
@@ -67,6 +70,7 @@ struct MetricLabelTieTests {
     #expect(Set(everyRosterRejection.map(caseName)).count == everyRosterRejection.count)
     #expect(Set(everyCheckpointRejection.map(caseName)).count == everyCheckpointRejection.count)
     #expect(Set(everyPrekeyRejection.map(caseName)).count == everyPrekeyRejection.count)
+    #expect(Set(everyClockResetRejection.map(caseName)).count == everyClockResetRejection.count)
     #expect(Set(everyAuthorityRejection.map(caseName)).count == everyAuthorityRejection.count)
     #expect(Set(everyEnrollmentRequestRejection.map(caseName)).count == everyEnrollmentRequestRejection.count)
     #expect(Set(everyPayloadSealRejection.map(caseName)).count == everyPayloadSealRejection.count)

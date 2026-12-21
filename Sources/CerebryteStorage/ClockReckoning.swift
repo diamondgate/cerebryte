@@ -133,9 +133,15 @@ struct ClockReckoning: Sendable {
     }
   }
 
-  private struct Observation {
+  struct Observation: Equatable {
     let system: TimeInterval
     let monotonic: Duration
+  }
+
+  /// The clocks when the node fell `behind`, and the mark it fell behind of.
+  struct FellBehind: Equatable {
+    let clocks: Observation
+    let mark: Int64
   }
 
   let backwardsLimit: Int64
@@ -154,6 +160,11 @@ struct ClockReckoning: Sendable {
   /// The refusals that have ended, and guarded time when the one under way began; nil while taking work.
   private(set) var refusals = ClockRefusals(refusedSeconds: 0, takingWorkSince: nil)
   private var refusingSince: Int64?
+  /// When the node fell `behind` of its mark, kept for as long as that mark stands: through `holding`, `ok` at the
+  /// mark itself, and a step past it that is undone before it settles, so stepping the clock to the mark and back
+  /// cannot hide a set back. A mark raised past it, which a reset of the old mark no longer matches, or lowered by a
+  /// reset ends it.
+  private(set) var behindSince: FellBehind?
 
   /// A start whose system clock is the backwards limit or more ahead of the stored mark begins `unconfirmed`,
   /// unless the boot clock shows, within one boot, that the time passed while the node was stopped. The drift
@@ -210,7 +221,36 @@ struct ClockReckoning: Sendable {
     }
     pending.append(event(.started, to: state, seconds: difference(whole(system), stored.highWater)))
     if let cause { pending.append(event(cause.kind, seconds: cause.seconds)) }
+    behindSince = Self.fellBehind(of: stored, sinceWrite: sinceWrite, at: monotonic, limit: backwardsLimit)
+    noteBehind()
     beginRefusals()
+  }
+
+  /// When a node that starts within the boot of its last write fell behind, if it had: a mark is written, for as
+  /// long as the node's count goes on, with the clocks read when it fell behind ([``reading(of:)``]), its system
+  /// clock then more than the limit short of the mark, which no other write leaves.
+  private static func fellBehind(
+    of stored: StoredMark, sinceWrite: SinceWrite?, at monotonic: Duration, limit: Int64
+  ) -> FellBehind? {
+    let written = TimeInterval(stored.writtenAt.systemMilliseconds) / 1000
+    guard let sinceWrite, difference(stored.highWater, whole(written)) > limit else { return nil }
+    return FellBehind(
+      clocks: Observation(system: written, monotonic: monotonic - .seconds(sinceWrite.stopped)),
+      mark: stored.highWater)
+  }
+
+  /// Notes the node falling behind its mark, and the mark raised past the one it fell behind of.
+  private mutating func noteBehind() {
+    if let since = behindSince, mark > since.mark { behindSince = nil }
+    if behindSince == nil, condition == .behind { behindSince = FellBehind(clocks: last, mark: mark) }
+  }
+
+  /// Whether the system clock has gone back since the node fell behind: against the monotonic clock, by more than
+  /// the backwards limit and what a time service may slew it by in the time, at the drift drain rate.
+  var setBackSinceBehind: Bool {
+    guard let since = behindSince?.clocks else { return false }
+    let elapsed = Self.seconds(last.monotonic - since.monotonic)
+    return last.system - since.system < elapsed - TimeInterval(backwardsLimit) - drainRate * elapsed
   }
 
   /// At the start: a refusal under way from guarded time now, or work taken since then.
@@ -279,6 +319,7 @@ struct ClockReckoning: Sendable {
   /// Guarded time at a reading of the system clock `system` and the monotonic clock `monotonic`: the system clock,
   /// never below an earlier reading, and kept on its old timeline while a forward step settles.
   mutating func observe(system: TimeInterval, monotonic: Duration) -> TimeInterval {
+    defer { noteBehind() }
     let before = state
     let limit = TimeInterval(backwardsLimit)
     let elapsed = Self.seconds(monotonic - last.monotonic)
@@ -335,6 +376,8 @@ struct ClockReckoning: Sendable {
     self.highWater = TimeInterval(highWater)
     condition = Self.standing(of: last.system, against: self.highWater, limit: backwardsLimit)
     quarantined = true
+    behindSince = nil
+    noteBehind()
   }
 
   /// The event that ends the quarantine, to be stored before ``endQuarantine()``.

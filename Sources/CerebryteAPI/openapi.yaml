@@ -65,7 +65,8 @@ info:
     (`session_capacity`). While its clock guard refuses new work, every
     operation but `getHealth` is 503 `clock_behind`, `clock_unconfirmed` or
     `clock_quarantined` with `Retry-After`, before the request is checked
-    (docs/spec/time.md).
+    (docs/spec/time.md); `publishClockReset` still takes a reset naming the
+    coordinator itself.
 
     A signed request is checked against the roster held when it arrives and
     applied under the roster held when the queue takes it. If a roster was
@@ -285,7 +286,9 @@ paths:
         A claim checked under a roster replaced before it was recorded is refused
         unrecorded with 409 `roster_changed`, without waiting; send it again. A
         claim already waiting is not refused: each placement judges the node
-        under the roster held then.
+        under the roster held then. A claim signed before the coordinator's
+        latest clock reset was applied is refused 409 `signed_before_reset`,
+        since it may be a copy (docs/spec/time.md); sign a new one.
       x-cerebryte-authz:
         permission: node.jobs.run
         scopes: [job_classes, node_labels]
@@ -406,14 +409,24 @@ paths:
         the same in its `Problem` when the current roster lists its signer as
         an active, unexpired `node`, so a node behind an epoch rise catches up,
         then signs again under the new epoch; a suspended, revoked or expired
-        node is told the reason alone, and no other refusal carries them. A heartbeat outside its
+        node is told the reason alone, and no other refusal carries them. A
+        heartbeat whose optional `clock` says its node is `behind` its mark is
+        answered, with `clock_reset`, the newest valid reset
+        (`publishClockReset`) held for that node that replaces exactly that
+        mark, and a `stale_heartbeat` refusal carries the same. A heartbeat
+        issued before the node's last accepted one is still accepted once it
+        reports a mark below one such reset replaced, signed no more than 60 s
+        before that reset: the node applied it after a clock that had run
+        ahead was corrected. A heartbeat outside its
         validity on the coordinator's clock (issued more than 120 s ahead, or
         expired more than 120 s ago) carries none, and is refused 400
         `not_yet_valid` or `expired` instead of the reason found first, so a
         node whose clock is out of step learns of it. A heartbeat
         checked under a roster replaced before it was applied is refused with
         409 `roster_changed`, changing nothing: apply the rosters it carries,
-        then send it again.
+        then send it again. A heartbeat signed before the coordinator's latest
+        clock reset was applied is refused 409 `signed_before_reset`, without
+        rosters, since it may be a copy (docs/spec/time.md); sign a new one.
       x-cerebryte-authz:
         permission: node.heartbeat
         also_requires: [node.jobs.run]
@@ -1121,6 +1134,60 @@ paths:
                 type: string
         default:
           $ref: "#/components/responses/Problem"
+  /nodes/{nodeId}/clock-reset:
+    put:
+      operationId: publishClockReset
+      summary: Publish a reset of a node's clock mark
+      description: |
+        Takes a signed `clock-reset` (docs/spec/time.md, "Reset"), at most
+        64 KiB: the fleet authority's replacement of the clock mark a clock
+        that ran ahead left in the future on the node it names, which must be
+        the path's (400 `path_body_mismatch`). Signed as a roster is: a vault
+        node's identity key with a console's presence key, or under
+        development trust the development key alone. Answered while the
+        coordinator's clock refuses new work, for a reset naming the
+        coordinator itself, and for nothing else.
+
+        A reset naming the coordinator's own enrolled id is applied by its
+        clock guard at once, with the checks every node makes (409 with the
+        guard's reason, such as `not_behind` or `mark_mismatch`); the
+        coordinator then ends every session and drops what is dated ahead of
+        its new time, and takes work again. Any other is held, append-only,
+        for the node it names, which must be an active `node` identity (404
+        `not_found`), while it is valid by the coordinator's clock: it is
+        relayed in that node's heartbeat answers while the node reports the
+        mark it replaces. The same bytes again change nothing. The
+        coordinator verifies a reset only to hold or apply it; the node it
+        names verifies it again against its own roster.
+      x-cerebryte-authz:
+        permission: roster-signers
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+        session: optional
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          description: The roster id of the node the reset names.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "200":
+          description: Applied by the coordinator, or held for its node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClockResetPublication"
+        default:
+          $ref: "#/components/responses/Problem"
   /nodes/{nodeId}/metrics-report:
     get:
       operationId: getNodeMetricsReport
@@ -1387,6 +1454,12 @@ components:
           type: string
           contentEncoding: base64
           description: With `rosters`, the newest checkpoint naming the current roster, if held.
+        clock_reset:
+          type: string
+          contentEncoding: base64
+          description: |
+            With `rosters`, on a `stale_heartbeat` refusal only, the signed
+            `clock-reset` the heartbeat's answer would have carried.
     Band:
       type: string
       enum: [urgent, interactive, ci, batch, background]
@@ -1641,6 +1714,30 @@ components:
             The unique id of the prekey the coordinator holds for the node,
             lowercase. Absent when it holds no valid one. A node whose current
             prekey is another publishes it again.
+        clock_reset:
+          type: string
+          contentEncoding: base64
+          description: |
+            A signed `clock-reset` held for the node that replaces exactly the
+            mark the heartbeat's `clock` reports, while it reports `behind`.
+            The node verifies it against its own roster before applying it.
+    ClockResetPublication:
+      type: object
+      required: [node_id, replaces_high_water, outcome]
+      properties:
+        node_id:
+          type: string
+          description: The node the reset names.
+        replaces_high_water:
+          type: integer
+          format: int64
+          description: The mark it replaces, Unix seconds.
+        outcome:
+          type: string
+          enum: [applied, held]
+          description: |
+            `applied` when the reset named the coordinator and its clock guard
+            applied it; `held` when it is held for its node's heartbeats.
     Directory:
       type: object
       required: [rosters, roster_version, prekeys]

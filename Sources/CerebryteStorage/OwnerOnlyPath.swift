@@ -69,8 +69,24 @@ package enum OwnerOnlyPath {
   /// Reads an existing owner-only file through the descriptor its checks were made on: at most `limit` bytes,
   /// or nil when it is longer.
   package static func contents(of path: String, limit: Int) throws(StorageError) -> Data? {
+    try contentsAndIdentity(of: path, limit: limit).contents
+  }
+
+  /// Which file a path named as it was read: its device and inode.
+  package struct FileIdentity: Equatable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+  }
+
+  /// ``contents(of:limit:)``, and which file was read.
+  package static func contentsAndIdentity(of path: String, limit: Int) throws(StorageError) -> (
+    contents: Data?, identity: FileIdentity
+  ) {
     let descriptor = try openChecked(path, flags: O_RDONLY)
     defer { close(descriptor) }
+    var info = stat()
+    guard fstat(descriptor, &info) == 0 else { throw .io(path: path, errno: errno) }
+    let identity = FileIdentity(device: info.st_dev, inode: info.st_ino)
     var contents = Data()
     var buffer = [UInt8](repeating: 0, count: 4096)
     while contents.count <= limit {
@@ -79,10 +95,22 @@ package enum OwnerOnlyPath {
         guard errno == EINTR else { throw .io(path: path, errno: errno) }
         continue
       }
-      if count == 0 { return contents }
+      if count == 0 { return (contents, identity) }
       contents.append(contentsOf: buffer[0..<count])
     }
-    return nil
+    return (nil, identity)
+  }
+
+  /// Removes the file at `path` only while it is still the one `identity` names, so a file put in its place since
+  /// it was read is left. Nothing there, or another file, is no error.
+  package static func remove(_ path: String, ifStill identity: FileIdentity) throws(StorageError) {
+    var info = stat()
+    guard lstat(path, &info) == 0 else {
+      guard errno == ENOENT else { throw .io(path: path, errno: errno) }
+      return
+    }
+    guard FileIdentity(device: info.st_dev, inode: info.st_ino) == identity else { return }
+    guard unlink(path) == 0 || errno == ENOENT else { throw .io(path: path, errno: errno) }
   }
 
   /// Places a new file with mode 0600 at `path`, whole or not at all, and durably; fails if anything exists

@@ -275,6 +275,8 @@ public struct HeartbeatReply: Equatable, Sendable {
   /// The prekey the coordinator holds for the node, when it holds a valid one: a node that holds another
   /// publishes its own again.
   public let prekeyID: UUID?
+  /// A `clock-reset` held for the node that replaces the mark its heartbeat reports, exact bytes.
+  public let clockReset: Data?
 }
 
 /// What a heartbeat reply carries for the node's roster (docs/spec/job-queue.md, "Heartbeat").

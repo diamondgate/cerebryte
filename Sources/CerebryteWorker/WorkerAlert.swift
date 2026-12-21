@@ -43,6 +43,9 @@ public enum WorkerAlert: Equatable, Sendable {
   /// The system clock stepped forward, or creeping steps added up to a step: the new time is adopted once it has
   /// held for `settleSeconds`, and the worker takes no new work meanwhile. Raised every time.
   case clockSteppedForward(stepSeconds: Int64, settleSeconds: Int64)
+  /// A signed clock reset replaced the mark `replacedHighWater` with `highWater`, the system clock when applied
+  /// (docs/spec/time.md, "Reset"). `resetHash` is the reset's content hash, lowercase hex. Raised every time.
+  case clockResetApplied(replacedHighWater: Int64, highWater: Int64, resetHash: String)
   /// The coordinator has held no valid prekey of this node for `unpublishedSeconds`, at least 15 minutes: no new
   /// job can be sealed to the node. Raised once per episode, unless the roster takes the node out of service.
   case prekeyUnpublished(unpublishedSeconds: Int64)

@@ -207,6 +207,15 @@ Everything the coordinator sends is printed with every character a terminal woul
 
 Every command but `enroll` opens one encrypted session with the coordinator ([session.md](spec/session.md#the-client)), sends everything through it, and closes it at exit, whatever the outcome. Before the handshake it checks that its roster is fresh, catching up through the directory when it is not, and that its roster lists the coordinator as an active node that may route. Nothing of a session is written to disk. A coordinator restarted while a command runs costs one new handshake; the request is sent again only when the coordinator's answer shows it was not carried out.
 
+## Clock resets
+
+`cerebryte` signs no clock reset: a reset is the fleet authority's, signed as a roster is, and replaces the mark a clock that ran ahead left in the future on one node ([time.md](spec/time.md#reset)). Two other tools carry one, as [Operations](operations.md#recovering-a-mark-in-the-future) describes:
+
+| Command | Does |
+|---|---|
+| `cerebryte-dev clock reset --dir <fleet> --node <id> --replaces <mark> --reason <why> --output <file>` | Development fleets only. Signs a reset with the development key, under the newest signed roster in the fleet directory, for a node it lists, a worker or the coordinator, valid for 300 s; an identity of any other kind keeps no mark and is refused. Never replaces `--output`. `--send` also publishes it with `PUT /nodes/<id>/clock-reset` to the loopback coordinator at `--coordinator` and prints the answer, exiting 1 if it is refused. A reason is 1 to 256 printable ASCII characters, and the mark is the node's exactly |
+| `cerebryte-worker clock-reset --state-dir <dir> --object <file or ->` | Hands a signed reset to the worker service on that state directory, for a worker no coordinator can relay it to. Checks only that it is a `clock-reset` object, at most 64 KiB (exit code 64 otherwise), leaves it as `clock-reset.object`, and waits up to `--wait-seconds` (60 by default) for the worker to take it up, removing the file once it has applied it or refused it for good: exit code 0 once it has, 1 if it has not, the reset still waiting, or if another handed over is still waiting. A reset still waits when no worker runs on the directory, when the worker cannot read the file (`clock_reset_handoff_unreadable`), or when it refused it for a reason that passes by itself, such as no roster held yet, which it tries again at each check until the reset expires. The worker's log says which, and whether it applied it |
+
 ## Logging
 
 With `--verbose`, the client logs to standard error, one event per line: `<level> <token> <key>=<value> ...`. Without it, only warnings and errors appear. The tokens are in [operations.md](operations.md#client-log). The client never logs a key, a frame's plaintext, a bundle or a fingerprint word.

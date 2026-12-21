@@ -554,6 +554,18 @@ extension CapturedLog {
   #expect(alarms.suiteBelowFloor(at: 161) == nil)
 }
 
+/// Refusals counted, and an alert raised, at a time a clock that ran ahead read count for nothing once a reset took
+/// it back: the alert is raised again for refusals after the reset, not held off until true time reaches the old.
+@Test(.timeLimit(.minutes(1))) func handshakeRefusalsDatedAheadOfTheClockAreForgotten() {
+  var settings = SessionSettings()
+  settings.refusalAlertThreshold = 5
+  var alarms = SessionAlarms(settings)
+  for second in 0..<6 { _ = alarms.refusal(at: 10_000 + Int64(second)) }
+  var raised: [Bool] = []
+  for second in 0...5 { raised.append(alarms.refusal(at: 8_200 + Int64(second))) }
+  #expect(raised == [false, false, false, false, false, true])
+}
+
 /// No session line carries a key, a frame's plaintext or anything but the fields documented.
 @Test(.timeLimit(.minutes(1))) func sessionLinesCarryOnlyTheirFields() throws {
   let scene = try SessionScene()
@@ -737,4 +749,21 @@ private final class ForgetfulReplayStore: ReplayStore {
   let refused = log.lines("session_refused").filter { $0["reason"]?.description == "frame_unseal_failed" }
   #expect(refused.count == 1)
   #expect(refused.first?["peer"]?.description == Fleet.laptop)
+}
+
+/// A whole handshake copied after its replay records were pruned, as after a reset (docs/spec/time.md,
+/// "Quarantine"): the hello is answered with a new accept, under new keys, and the copied finish was sealed under the
+/// first handshake's, so no session opens.
+@Test(.timeLimit(.minutes(1))) func aHandshakeCopiedOnceItsRecordsArePrunedOpensNoSession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let handshake = try scene.initiator()
+  let first = store(scene, log: log)
+  let (_, finish) = try handshake.accept(try first.open(handshake.hello, as: scene.identity))
+  guard case .opened = try first.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+
+  let afterReset = store(scene, log: log)
+  _ = try afterReset.open(handshake.hello, as: scene.identity)
+  #expect(throws: SessionRefusal.handshake(.frame(.unsealFailed))) { try afterReset.receive(finish) }
+  #expect(log.lines("session_opened").count == 1)
 }

@@ -63,10 +63,12 @@ public actor JobQueue {
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
-  /// lost at restart.
-  private let startedAt: Int64
+  /// lost at restart. Brought back by a quarantine when the start read a clock that ran ahead.
+  var startedAt: Int64
   /// How long the coordinator's clock has refused new work (docs/spec/time.md, "In the coordinator and the worker").
   private let clockRefusals: @Sendable () -> ClockRefusals
+  /// When the coordinator's latest clock reset was applied, if one was (docs/spec/time.md, "Quarantine").
+  private nonisolated let clockResetFloor: @Sendable () -> Int64?
   /// Time on the monotonic clock since the queue's clock guard was made, which measures how long ago the reports
   /// held were taken.
   private nonisolated let elapsed: @Sendable () -> Duration
@@ -104,6 +106,8 @@ public actor JobQueue {
   ///   - exportsNodeReports: whether the text output carries the series of the nodes' reports.
   ///   - elapsed: time on the monotonic clock of the guard behind `clock`, which measures how long ago a report was
   ///     taken; with none, `clock` measures it, for a queue whose clock is not guarded.
+  ///   - clockResetFloor: when the latest reset of the guard behind `clock` was applied, nil before any. A claim or
+  ///     heartbeat signed before it is refused `signed_before_reset`.
   public init(
     database: Database, roster: RosterHolder, clock: any VerifyingClock, sleeper: any Clock<Duration>,
     metrics: MetricRegistry, policy: QueuePolicy = QueuePolicy(),
@@ -114,7 +118,7 @@ public actor JobQueue {
     clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused },
     clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold,
     nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true,
-    elapsed: (@Sendable () -> Duration)? = nil
+    elapsed: (@Sendable () -> Duration)? = nil, clockResetFloor: @escaping @Sendable () -> Int64? = { nil }
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -134,6 +138,7 @@ public actor JobQueue {
     self.clockRefusals = clockRefusals
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
     self.elapsed = elapsed ?? { .seconds(clock.now().timeIntervalSince1970) }
+    self.clockResetFloor = clockResetFloor
   }
 
   /// An honest worker refuses an offer of one job for its clock at most once each time its clock refuses work, so
@@ -333,6 +338,7 @@ public actor JobQueue {
     let node = request.signer.id
     let claimID = request.object.header.uniqueID.bytes
     if request.isRepeat { return try repeatedClaim(node: node, claimID: claimID) }
+    try requireSignedSinceReset(request)
     guard try read({ try $0.node(node) })?.liveness == .alive else { throw .heartbeatRequired }
     guard try accept(request, { _, _ in true }) != nil else {
       return try repeatedClaim(node: node, claimID: claimID)
@@ -731,6 +737,13 @@ public actor JobQueue {
     }
   }
 
+  /// Refuses a claim or heartbeat signed before the coordinator's latest reset was applied. Its clock ran ahead
+  /// before that reset and pruned the replay records it held then, so nothing else tells a copy from the first:
+  /// a copied claim would draw an offer its node never sees, and a copied heartbeat would be acted on as the next.
+  private func requireSignedSinceReset<Body>(_ request: CheckedRequest<Body>) throws(QueueRejection) {
+    if let floor = clockResetFloor(), request.object.header.issuedAt < floor { throw .signedBeforeReset }
+  }
+
   // MARK: Heartbeat
 
   /// Records a node's liveness and capacity, and answers each attempt it lists, in the order listed.
@@ -749,6 +762,11 @@ public actor JobQueue {
     guard listed.count <= QueuePolicy.maximumListedAttempts else {
       throw .invalidBody("running lists at most \(QueuePolicy.maximumListedAttempts) attempts")
     }
+    do {
+      try request.body.clock?.validated()
+    } catch {
+      throw QueueRejection(error)
+    }
     return try await heartbeat(request, listing: listed)
   }
 
@@ -760,6 +778,7 @@ public actor JobQueue {
     try refreshPolicy()
     try makeUpForRefusals()
     try authorize(.nodeHeartbeat, request, attributes: RequestAttributes())
+    try requireSignedSinceReset(request)
     let node = request.signer.id
     let labels = Set(request.signer.labels)
     let refusal = { [self] (job: JobRow, connection: Connection) throws -> TransitionReason? in
@@ -770,8 +789,15 @@ public actor JobQueue {
       return try Self.capacityShortfall(of: node, under: request.trust.roster, in: connection)
     }
     let issuedAt = request.object.header.issuedAt
+    let clock = request.body.clock
     let known = try read { try $0.node(node) }
-    if let known, issuedAt < known.lastHeartbeatIssuedAt { throw .staleHeartbeat }
+    // A node whose clock was ahead when it signed its last heartbeat is accepted earlier than that only once it
+    // reports a reset held for it applied (docs/spec/time.md, "Reset").
+    if let known, issuedAt < known.lastHeartbeatIssuedAt,
+      try !read({ try acceptsAfterReset(from: node, reporting: clock, in: $0) })
+    {
+      throw .staleHeartbeat
+    }
     let wasSuspect = known.map { $0.liveness != .alive } ?? false
     let now = self.now
     let replies = try accept(request) { connection, _ in
@@ -779,6 +805,7 @@ public actor JobQueue {
         NodeRow(
           nodeID: node, lastHeartbeatIssuedAt: issuedAt, lastHeartbeatReceivedAt: now,
           capacity: request.body.capacity, liveness: .alive))
+      try recordClockResetReports(from: node, reporting: clock, issuedAt: issuedAt, at: now, in: connection)
       // Attempts the node does not list are left alone: their results may still be on the way.
       let replies = try listed.map { reference in
         try reply(
@@ -803,10 +830,16 @@ public actor JobQueue {
     }
     guard let replies else { throw .object(.replayed) }
     wakeWaiters()
-    let prekey = try read { try servedPrekey(of: node, under: request.trust.roster, at: now, in: $0) }
+    let (prekey, reset) = try read { connection in
+      (
+        try servedPrekey(of: node, under: request.trust.roster, at: now, in: connection),
+        try relayedClockReset(to: node, reporting: clock, at: now, in: connection)
+      )
+    }
     return HeartbeatReply(
       attempts: replies, maximumClaimWait: policy.maximumClaimWait,
-      roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID)
+      roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID,
+      clockReset: reset)
   }
 
   /// The most raw roster bytes one heartbeat reply carries; at least one roster goes whatever its size.
@@ -848,6 +881,18 @@ public actor JobQueue {
       let late = header.validityRejection(at: now)
     else { return rejection }
     return .object(late)
+  }
+
+  /// For a heartbeat refused `stale_heartbeat`, which carries rosters, the reset its answer would have relayed. A
+  /// node whose clock ran ahead while the coordinator took its heartbeats is refused so until it applies one.
+  public func clockReset(forRefused request: Data, _ rejection: QueueRejection) -> Data? {
+    guard rejection == .staleHeartbeat, let header = verifiedRequest(request, refusedFor: rejection),
+      header.validityRejection(at: now) == nil, case .rosterKey(let node) = header.signer,
+      let object = try? SignedObject(parsing: request),
+      let body = try? StrictJSONBody.decode(HeartbeatBody.self, from: object.body)
+    else { return nil }
+    let now = self.now
+    return try? read { try relayedClockReset(to: node, reporting: body.clock, at: now, in: $0) }
   }
 
   /// The header of a heartbeat or directory request refused after its signatures verified, for a refusal that

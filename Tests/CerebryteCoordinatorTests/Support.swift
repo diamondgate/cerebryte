@@ -31,9 +31,11 @@ struct Coordinator {
     let database = try inMemoryCoordinatorDatabase()
     fleet.clock.advance(by: clockAheadOfMark)
     clockGuard = try NodeClocks.coordinator(following: fleet.clock).clockGuard(on: database)
+    let clockGuard = clockGuard
     queue = JobQueue(
-      database: database, roster: self.roster, clock: clockGuard.clock, sleeper: sleeper, metrics: .forTests()
-    )
+      database: database, roster: self.roster, clock: clockGuard.clock, sleeper: sleeper,
+      metrics: .forTests(),
+      clockResetFloor: { clockGuard.latestReset?.appliedAt })
   }
 
   /// The API over the queue, gated on the guard, as the application serves it.

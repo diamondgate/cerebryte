@@ -42,6 +42,9 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case heartbeatRequired
   /// The heartbeat is older than the node's last accepted one.
   case staleHeartbeat
+  /// A claim or heartbeat signed before the coordinator's latest clock reset was applied: its replay record may
+  /// have been pruned while the clock ran ahead, so it may be a copy.
+  case signedBeforeReset
   /// A metrics report of the held one's run, no later than it by sequence.
   case staleReport
   /// The coordinator has no roster yet, so it cannot check signers.
@@ -71,6 +74,8 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case checkpoint(RosterCheckpointRejection)
   /// A published prekey was refused for a prekey's own rules; the prekey reason is used as is.
   case prekey(PrekeyRejection)
+  /// A published `clock-reset` was refused; the reset reason is used as is.
+  case clockReset(ClockResetRejection)
   /// A job spec's payload is not a sealed box whose header the coordinator can read; the reason is the box's.
   case sealedPayload(PayloadSealRejection)
   /// An object only the enrollment authority signs is not signed by one identity key alone, of a vault node of the
@@ -107,6 +112,7 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .outcomeNotAllowed: "outcome_not_allowed"
     case .heartbeatRequired: "heartbeat_required"
     case .staleHeartbeat: "stale_heartbeat"
+    case .signedBeforeReset: "signed_before_reset"
     case .staleReport: "stale_report"
     case .rosterUnavailable: "roster_unavailable"
     case .storeUnavailable: "store_unavailable"
@@ -120,6 +126,7 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .rosterOutOfOrder: RosterRejection.notBasedOnCurrentRoster.reason
     case .checkpoint(let rejection): rejection.reason
     case .prekey(let rejection): rejection.reason
+    case .clockReset(let rejection): rejection.reason
     case .sealedPayload(let rejection): rejection.reason
     case .signersNotAuthorized: "signers_not_authorized"
     case .enrollmentPrekey(let rejection): rejection.reason

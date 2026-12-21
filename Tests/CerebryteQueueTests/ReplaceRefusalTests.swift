@@ -31,11 +31,17 @@ let addedByReplaceRefusal = [
       VALUES (1, 'coordinator-1', x'00', zeroblob(16), 0);
       INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
       VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0);
-      INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'started', 0, 'ok')
+      INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'started', 0, 'ok');
+      INSERT INTO clock_resets (content_hash, node_id, replaces_high_water, issued_at, expires_at, object,
+        received_at)
+      VALUES (zeroblob(32), 'mac-1', 1, 0, 300, x'00', 0);
+      INSERT INTO clock_reset_reports (content_hash, reported_high_water, heartbeat_issued_at, received_at)
+      VALUES (zeroblob(32), 0, 0, 0)
       """)
     #expect(
       try appendOnlyTables(in: connection) == [
-        "clock_events", "clock_mark", "coordinator_identity", "development_key_acceptances", "job_events",
+        "clock_events", "clock_mark", "clock_reset_reports", "clock_resets", "coordinator_identity",
+        "development_key_acceptances", "job_events",
         "node_events", "rosters",
         "scheduling_policy_events", "scheduling_tunings",
       ])
@@ -337,7 +343,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
     #expect(
       after.filter {
         !before.objects.contains($0) && !addedByRefusedSeconds.contains($0)
-          && !addedByClockMigration.contains($0)
+          && !addedByClockMigration.contains($0) && !addedByClockResets.contains($0)
       }
         == addedByReplaceRefusal)
     #expect(migrated.rows == before.rows)

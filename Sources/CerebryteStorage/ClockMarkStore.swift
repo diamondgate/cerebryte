@@ -90,6 +90,22 @@ public struct ClockMarkStore: Sendable {
 
   public init(database: Database) { self.database = database }
 
+  /// The latest reset applied, nil before any.
+  func latestAppliedReset() throws -> LatestReset? {
+    try database.withConnection { connection in
+      try connection.row(
+        """
+        SELECT reset_hash, replaced_high_water, high_water, at FROM clock_events WHERE reset_hash IS NOT NULL
+        ORDER BY sequence DESC LIMIT 1
+        """
+      ) { row in
+        LatestReset(
+          hash: try row.blob(0), lowered: difference(try row.integer(1), try row.integer(2)),
+          appliedAt: try row.integer(3))
+      }
+    }
+  }
+
   /// The stored mark; nil before the first write.
   func load() throws -> StoredMark? {
     try database.withConnection { try Self.load(in: $0) }
@@ -177,19 +193,45 @@ public struct ClockMarkStore: Sendable {
       .integer(reading.driftMilliseconds))
   }
 
-  /// The mark of the database a restore replaces, read before the snapshot is copied over it; nil when it has
-  /// none.
-  static func carriable(from connection: Connection) throws -> StoredMark? {
-    guard try hasClockTables(connection) else { return nil }
-    return try load(in: connection)
+  /// The mark of the database a restore replaces and the resets applied to it, read before the snapshot is copied
+  /// over it; nil when it has no mark.
+  static func carriable(from connection: Connection) throws -> CarriableClock? {
+    guard try hasClockTables(connection), let mark = try load(in: connection) else { return nil }
+    let resets = try connection.rows(
+      """
+      SELECT at, high_water, from_state, to_state, replaced_high_water, reset_object, reset_hash FROM clock_events
+      WHERE event = 'reset_applied' ORDER BY sequence
+      """
+    ) { row in
+      [
+        SQLiteValue.integer(try row.integer(0)), .integer(try row.integer(1)), .text(try row.text(2)),
+        .text(try row.text(3)), .integer(try row.integer(4)), .blob(try row.blob(5)), .blob(try row.blob(6)),
+      ]
+    }
+    return CarriableClock(mark: mark, resets: resets)
   }
 
-  /// Carries `live`'s mark into the restored database, inside the restore's transaction, so a restore never
-  /// lowers the mark or drops a pending quarantine: the restored mark is the greater of the two, quarantined if
-  /// either is, and a `restored` event records how far the carry raised it. The boot clock is not carried, so the
-  /// restored node's next start cannot take the time since either write as passed.
-  static func carry(_ live: StoredMark, into connection: Connection, at now: Int64) throws {
+  /// Carries `live`'s mark and resets into the restored database, inside the restore's transaction, so a restore
+  /// never lowers the mark, drops a pending quarantine or forgets a reset: each reset applied that the restored
+  /// database does not hold is recorded again as it was, its exact bytes and hash with it, so it still applies only
+  /// once and the log still shows who signed it. The restored mark is the greater of the two, quarantined if either
+  /// is, and a `restored` event records how far the carry raised it. It is written with the live node's last
+  /// reading, its boot clock with it, whichever mark is the greater: the live node's writes are the only readings
+  /// of this boot, so a start within it counts a set back from the live node's count, or, behind a snapshot's
+  /// greater mark, from its last write. The snapshot's own reading is never carried, so the restored node's next
+  /// start cannot take the time since that write as passed.
+  static func carry(_ carried: CarriableClock, into connection: Connection, at now: Int64) throws {
     guard try hasClockTables(connection) else { throw StorageError.restoreWouldDropClockMark }
+    for reset in carried.resets {
+      try connection.run(
+        """
+        INSERT INTO clock_events (at, event, high_water, from_state, to_state, replaced_high_water, reset_object,
+          reset_hash)
+        SELECT ?1, 'reset_applied', ?2, ?3, ?4, ?5, ?6, ?7
+        WHERE NOT EXISTS (SELECT 1 FROM clock_events WHERE reset_hash = ?7)
+        """, reset)
+    }
+    let live = carried.mark
     let restored = try load(in: connection)
     let highWater = max(live.highWater, restored?.highWater ?? live.highWater)
     try insert(
@@ -198,9 +240,10 @@ public struct ClockMarkStore: Sendable {
         seconds: difference(highWater, restored?.highWater ?? highWater), replacedHighWater: nil),
       object: nil, hash: nil, in: connection)
     let drift = max(live.writtenAt.driftMilliseconds, restored?.writtenAt.driftMilliseconds ?? 0)
-    try raise(
-      to: highWater, at: MarkReading(systemMilliseconds: now * 1000, boot: nil, driftMilliseconds: drift),
-      in: connection)
+    let written = MarkReading(
+      systemMilliseconds: live.writtenAt.systemMilliseconds, boot: live.writtenAt.boot,
+      driftMilliseconds: drift)
+    try raise(to: highWater, at: written, in: connection)
     if live.quarantined {
       try connection.run("UPDATE clock_mark SET quarantined = 1 WHERE slot = 1")
     }
@@ -237,6 +280,13 @@ public struct ClockMarkStore: Sendable {
 
 /// A reset whose hash is already in the event log.
 struct ResetAlreadyApplied: Error {}
+
+/// What a restore carries of the clock from the database it replaces: its mark, and the columns of each
+/// `reset_applied` event, oldest first.
+struct CarriableClock {
+  let mark: StoredMark
+  let resets: [[SQLiteValue]]
+}
 
 /// The mark as stored.
 struct StoredMark: Equatable {
@@ -276,6 +326,22 @@ func milliseconds(_ duration: Duration) -> Int64 {
 }
 
 /// A reset as the store records it: its event, the mark it replaces, and the object's exact bytes and content hash.
+/// The latest reset applied to a node's mark.
+public struct LatestReset: Equatable, Sendable {
+  /// Its content hash.
+  public let hash: Data
+  /// How far it lowered the mark: the mark it replaced less the one it set.
+  public let lowered: Int64
+  /// When it was applied: the time of its `reset_applied` event, which a restore carries.
+  public let appliedAt: Int64
+
+  public init(hash: Data, lowered: Int64, appliedAt: Int64) {
+    self.hash = hash
+    self.lowered = lowered
+    self.appliedAt = appliedAt
+  }
+}
+
 struct AppliedReset {
   let event: ClockEvent
   let replacedHighWater: Int64

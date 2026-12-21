@@ -165,7 +165,7 @@ Each heartbeat reply names the prekey the coordinator holds for the node (`preke
 
 Private prekeys never go in the database. Each is an owner-only file (mode 0600) in `prekeys/` in the state directory (mode 0700), named by the prekey's id: a type tag, the key's 64-byte integrity-checked representation, then its signed prekey. A file that is damaged, belongs to another node, or is open to others stops the worker from starting, naming the file; one left half written by a crash is removed at start ([Operations](../operations.md#worker-state)).
 
-A prekey is deleted, with its file, once more than 86 640 s have passed since it expired: the longest a job spec may live after it was sealed, plus the clock tolerances. A prekey that an attempt not yet ended was sealed to is kept until that attempt ends, so the attempt can still be opened. Each deletion is logged as `prekey_deleted`, with an event.
+A prekey is deleted, with its file, once more than 86 640 s have passed since it expired: the longest a job spec may live after it was sealed, plus the clock tolerances. A prekey that an attempt not yet ended was sealed to is kept until that attempt ends, so the attempt can still be opened. Each deletion is logged as `prekey_deleted`, with an event. The quarantine after a [clock reset](time.md#quarantine) deletes every prekey no attempt not yet ended was sealed to at once, expired or not (`cause` `clock_reset`), then makes and publishes a new one; a heartbeat reply still naming a deleted one is answered by that new prekey, not by another.
 
 When the coordinator has held no valid prekey of this node, one the worker holds and inside its validity, for 15 minutes of the worker's uptime by default (`run --prekey-unpublished-after-seconds`, 60 to 86,400 seconds), the worker raises `prekey_unpublished`, once until it is published again, unless the roster takes the node out of service or the coordinator refuses its heartbeats for its standing ([Claiming](#claiming)).
 
@@ -253,6 +253,8 @@ Every heartbeat lists the attempts the worker holds and has not reported. The re
 | `stop`, reason `job_expired` | Obeyed only once the worker's own clock is past the spec's expiry plus 120 s. An attempt that never ran reports `refused`. |
 | `stop`, reason `superseded`, `not_assigned_to_node` or `unknown_attempt` | Fencing: the run stops and the attempt is `fenced`. No result is sent, since the coordinator has given the work to another attempt or never had it. |
 | an attempt the worker did not list | Ignored, and logged as `unexpected_attempt_reply`. |
+
+Every heartbeat also reports the worker's clock (`clock`, [job-spec.md](job-spec.md#heartbeat)). A reply carrying a `clock_reset` is checked and applied as [time.md](time.md#reset) says, and a `stale_heartbeat` refusal carrying one too, after which the worker heartbeats again at once. A reset it refuses is logged once, however often it is relayed.
 
 ## Capacity
 

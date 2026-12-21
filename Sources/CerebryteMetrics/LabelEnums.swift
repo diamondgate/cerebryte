@@ -86,6 +86,7 @@ public enum Reason: String, MetricLabelEnum {
   case outcomeNotAllowed = "outcome_not_allowed"
   case heartbeatRequired = "heartbeat_required"
   case staleHeartbeat = "stale_heartbeat"
+  case signedBeforeReset = "signed_before_reset"
   case rosterUnavailable = "roster_unavailable"
   case storeUnavailable = "store_unavailable"
   case invalidQuery = "invalid_query"
@@ -167,6 +168,14 @@ public enum Reason: String, MetricLabelEnum {
   /// No answer came back: a transport error or a timeout.
   case unreachable
   case staleReport = "stale_report"
+  // A node's refusals of a clock reset (CerebryteStorage's `ClockResetRefusal`).
+  case otherNode = "other_node"
+  case quarantinePending = "quarantine_pending"
+  case markMismatch = "mark_mismatch"
+  case clockDisagrees = "clock_disagrees"
+  case notBehind = "not_behind"
+  case clockSetBack = "clock_set_back"
+  case alreadyApplied = "already_applied"
 }
 
 extension Reason {
@@ -258,6 +267,7 @@ public enum ObjectTypeLabel: String, MetricLabelEnum {
   case jobCancel = "job-cancel"
   case jobClaim = "job-claim"
   case jobSpec = "job-spec"
+  case clockReset = "clock-reset"
   case nodeMetrics = "node-metrics"
   case prekey
   case roster
@@ -276,7 +286,7 @@ public enum OperationLabel: String, MetricLabelEnum {
   case publishRosterCheckpoint, publishPrekey, getEnrollmentAuthority, publishEnrollmentPrekey
   case openEnrollmentToken, submitEnrollmentRequest, listPendingEnrollmentRequests
   case storeEnrollmentResponse, getEnrollmentResponse, getSessionResponder, openSession
-  case exchangeSessionFrame, getMetrics, getMetricsText, getNodeMetricsReport
+  case exchangeSessionFrame, getMetrics, getMetricsText, getNodeMetricsReport, publishClockReset
 }
 
 /// One of the queue's sealing checks.
@@ -393,6 +403,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   case clockBehind = "clock_behind"
   case clockSteppedForward = "clock_stepped_forward"
   case clockRefusalsRepeated = "clock_refusals_repeated"
+  case clockResetApplied = "clock_reset_applied"
 }
 
 /// A clock guard's state (docs/spec/time.md, "States").

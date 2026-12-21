@@ -219,6 +219,47 @@ private let laterClockNodeKind = DatabaseKind(
   #expect(restored.state == .quarantined)
 }
 
+/// A reset applied since the snapshot is carried into the restored database, its exact bytes and hash with it: the
+/// log still shows who authorized it, and it is still applied only once.
+@Test(.timeLimit(.minutes(1))) func aRestoreKeepsTheResetsAppliedSinceTheSnapshot() throws {
+  let directory = try TemporaryDirectory()
+  do {
+    let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+    _ = try node.clockGuard.flush()
+  }
+  let system: ManualClock
+  let mark: Int64
+  let reset: ClockReset
+  do {
+    let corrected = try CorrectedNode(in: directory, kind: laterClockNodeKind)
+    reset = try corrected.reset()
+    try corrected.apply(reset)
+    try corrected.node.clockGuard.completeQuarantine()
+    (system, mark) = (corrected.node.system, corrected.mark)
+  }
+  _ = try Snapshots.restore(laterClockNodeKind, in: directory.path, snapshot: nil, at: system.unixSeconds)
+  let restored = try GuardedNode(in: directory, system: system, kind: laterClockNodeKind)
+  let kept = try restored.database.withConnection { connection in
+    try connection.rows(
+      "SELECT replaced_high_water, reset_object, reset_hash FROM clock_events WHERE event = 'reset_applied'"
+    ) { (try $0.integer(0), try $0.blob(1), try $0.blob(2)) }
+  }
+  #expect(kept.map(\.0) == [mark])
+  #expect(kept.map(\.1) == [reset.object.encoded])
+  #expect(kept.map(\.2) == [reset.object.contentHash])
+  #expect(restored.clockGuard.appliedReset == reset.object.contentHash)
+  #expect(restored.clockGuard.latestReset?.appliedAt == mark - 3_600)
+  // Behind the same mark again, with a clock that agrees with the reset: it is not applied twice.
+  restored.step(3_480)
+  restored.pass(120)
+  #expect(restored.now == mark)
+  restored.step(-3_600)
+  #expect(restored.state == .behind)
+  #expect(throws: ClockResetRefusal.alreadyApplied) {
+    try restored.clockGuard.applyReset(reset, nodeID: Fleet.mac, agreementLimit: .seconds(5))
+  }
+}
+
 /// A snapshot from before the clock component cannot replace a database that holds a mark, which would lose it;
 /// the database is left as it was.
 @Test(.timeLimit(.minutes(1))) func aRestoreThatWouldDropTheMarkIsRefused() throws {
@@ -240,4 +281,90 @@ private let laterClockNodeKind = DatabaseKind(
   }
   let node = try GuardedNode(in: directory, system: system)
   #expect(try node.storedMark()?.highWater == Fleet.start + 100)
+}
+
+/// A restore keeps the count of a node behind its mark: the mark it carries is written with the clocks read when the
+/// node fell behind, so a start within the boot still sees a clock set back since then (docs/spec/time.md, "Reset").
+@Test(.timeLimit(.minutes(1))) func aRestoreKeepsTheCountOfANodeBehindItsMark() throws {
+  let directory = try TemporaryDirectory()
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start), boot: boot)
+    _ = try node.clockGuard.flush()
+  }
+  let system: ManualClock
+  let withheld: ClockReset
+  do {
+    let corrected = try CorrectedNode(in: directory, boot: boot, kind: laterClockNodeKind)
+    withheld = try corrected.reset(issuedAt: corrected.raw)
+    corrected.node.pass(1_000)
+    corrected.node.step(-990)
+    _ = try corrected.node.clockGuard.flush()
+    system = corrected.node.system
+  }
+  _ = try Snapshots.restore(laterClockNodeKind, in: directory.path, snapshot: nil, at: system.unixSeconds)
+  let restored = try GuardedNode(in: directory, system: system, boot: boot, kind: laterClockNodeKind)
+  #expect(restored.state == .behind)
+  #expect(throws: ClockResetRefusal.clockSetBack) {
+    try restored.clockGuard.applyReset(withheld, nodeID: Fleet.mac, agreementLimit: .seconds(5))
+  }
+}
+
+/// A snapshot taken before a reset brings its mark back, and the restored node is behind it: its mark is written
+/// with the live node's last reading, so a start within the boot counts a set back from then. A second reset of that
+/// mark, signed after the first and withheld, is refused once the clock is set back while the node is stopped. The
+/// first is `already_applied`, so the node takes no work until a new reset of that mark is signed.
+@Test(.timeLimit(.minutes(1))) func aRestoreOfASnapshotTakenBeforeAResetKeepsTheCount() throws {
+  let directory = try TemporaryDirectory()
+  let boot = ManualBootClock()
+  let fleet = try Fleet()
+  do {
+    let node = try GuardedNode(in: directory, system: fleet.clock, boot: boot)
+    node.pass(100)
+    _ = try node.clockGuard.flush()
+  }
+  let mark = Fleet.start + 100
+  let verifier = ClockResetVerifier(
+    fleetID: Fleet.fleetID, trust: fleet.fleetTrust.rosters, clock: fleet.clock)
+  let reset = { (issuedAt: Int64) in
+    ClockReset(
+      try verifier.verify(
+        try fleet.clockReset(for: Fleet.mac, replaces: mark, issuedAt: issuedAt), current: fleet.roster,
+        highestEpochSeen: 1))
+  }
+  let first: ClockReset
+  let withheld: ClockReset
+  let raw: Int64
+  do {
+    let node = try GuardedNode(in: directory, system: fleet.clock, boot: boot, kind: laterClockNodeKind)
+    node.step(-3_600)
+    #expect(node.state == .behind)
+    raw = node.system.unixSeconds
+    first = try reset(raw)
+    withheld = try reset(raw + 1)
+    try node.clockGuard.applyReset(first, nodeID: Fleet.mac, agreementLimit: .seconds(5))
+    try node.clockGuard.completeQuarantine()
+    node.pass(200)
+    _ = try node.clockGuard.flush()
+  }
+  // Stopped for 50 s before the restore: time that passed, no set back.
+  fleet.clock.advance(by: 50)
+  boot.advance(by: .seconds(50))
+  _ = try Snapshots.restore(
+    laterClockNodeKind, in: directory.path, snapshot: nil, at: fleet.clock.unixSeconds)
+  do {
+    let restored = try GuardedNode(in: directory, system: fleet.clock, boot: boot, kind: laterClockNodeKind)
+    #expect(restored.clockGuard.status.highWater == mark)
+    #expect(restored.state == .behind)
+    #expect(throws: ClockResetRefusal.alreadyApplied) {
+      try restored.clockGuard.applyReset(first, nodeID: Fleet.mac, agreementLimit: .seconds(5))
+    }
+  }
+  // Set back, while the restored node is stopped, to agree with the withheld reset.
+  fleet.clock.advance(by: -249)
+  let restored = try GuardedNode(in: directory, system: fleet.clock, boot: boot, kind: laterClockNodeKind)
+  #expect(restored.state == .behind)
+  #expect(throws: ClockResetRefusal.clockSetBack) {
+    try restored.clockGuard.applyReset(withheld, nodeID: Fleet.mac, agreementLimit: .seconds(5))
+  }
 }

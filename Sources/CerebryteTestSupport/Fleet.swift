@@ -239,8 +239,10 @@ public struct Fleet: Sendable {
       .jobCancel, body: encode(CancelBody(jobID: jobID)), by: signer, lifetime: 300, presenceKey: presenceKey)
   }
 
-  public func claim(by node: String = Fleet.mac, waitSeconds: Int64 = 0) throws -> Data {
-    try sign(.jobClaim, body: encode(ClaimBody(waitSeconds: waitSeconds)), by: node)
+  public func claim(by node: String = Fleet.mac, waitSeconds: Int64 = 0, issuedAt: Int64? = nil) throws
+    -> Data
+  {
+    try sign(.jobClaim, body: encode(ClaimBody(waitSeconds: waitSeconds)), by: node, issuedAt: issuedAt)
   }
 
   public func start(_ jobID: String, attempt: Int64, by node: String = Fleet.mac) throws -> Data {
@@ -255,13 +257,16 @@ public struct Fleet: Sendable {
   public static let defaultCaps = CapacityCaps(
     memoryBytes: 64 << 30, cpuMillis: 16_000, gpus: 1, macosVMSlots: 2)
 
-  /// - Parameter rosterVersion: the roster the node holds; a reply carries every roster after it.
+  /// - Parameters:
+  ///   - rosterVersion: the roster the node holds; a reply carries every roster after it.
+  ///   - clock: the node's clock guard as the heartbeat reports it; none by default.
   public func heartbeat(
     by node: String = Fleet.mac, capacity: Capacity = Fleet.defaultCapacity, running: [AttemptReference] = [],
-    issuedAt: Int64? = nil, rosterVersion: UInt64 = 1, signingKey: SoftwareCompositeSigningKey? = nil
+    issuedAt: Int64? = nil, rosterVersion: UInt64 = 1, signingKey: SoftwareCompositeSigningKey? = nil,
+    clock: HeartbeatClock? = nil
   ) throws -> Data {
     try sign(
-      .heartbeat, body: encode(HeartbeatBody(capacity: capacity, running: running)), by: node,
+      .heartbeat, body: encode(HeartbeatBody(capacity: capacity, running: running, clock: clock)), by: node,
       issuedAt: issuedAt, rosterVersion: rosterVersion, signingKey: signingKey)
   }
 
@@ -320,6 +325,36 @@ public struct Fleet: Sendable {
       .prekey, body: encode(PrekeyBody(publicKey: key.publicKeyRepresentation)), by: node, issuedAt: issuedAt,
       lifetime: lifetime, audience: RosterVerifier.audience, uniqueID: uniqueID, epoch: epoch,
       rosterVersion: rosterVersion)
+  }
+
+  /// A `clock-reset` of `node`'s mark `replaces`, signed as a roster is: by the development key alone, or by the
+  /// vault node with the console's presence key.
+  public func clockReset(
+    for node: String = Fleet.mac, replaces: Int64, reason: String = "clock corrected after running ahead",
+    issuedAt: Int64? = nil, lifetime: Int64 = 300, epoch: UInt64 = 1, rosterVersion: UInt64 = 1
+  ) throws -> Data {
+    try clockReset(
+      body: encode(ClockResetBody(nodeID: node, replacesHighWater: replaces, reason: reason)),
+      issuedAt: issuedAt, lifetime: lifetime, epoch: epoch, rosterVersion: rosterVersion)
+  }
+
+  /// A `clock-reset` with `body` as its exact bytes, signed as ``clockReset(for:replaces:reason:issuedAt:lifetime:epoch:rosterVersion:)``.
+  public func clockReset(
+    body: Data, issuedAt: Int64? = nil, lifetime: Int64 = 300, epoch: UInt64 = 1, rosterVersion: UInt64 = 1
+  ) throws -> Data {
+    let issued = issuedAt ?? clock.unixSeconds
+    let development = trust == .development
+    let signer: SignerReference = development ? .developmentKey : .rosterKey(Self.vault)
+    let header = SignedObjectHeader(
+      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .clockReset,
+      fleetID: Self.fleetID, uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued,
+      expiresAt: issued + lifetime, epoch: epoch, rosterVersion: rosterVersion, signer: signer,
+      presenceSigner: development ? nil : .rosterKey(Self.console), audience: RosterVerifier.audience)
+    let signers: [ObjectSigner] =
+      development
+      ? [.identity(.developmentKey, developmentKey)]
+      : [.identity(signer, key(Self.vault)), .presence(.rosterKey(Self.console), consolePresenceKey)]
+    return try SignedObject.sign(header: header, body: body, signers: signers).encoded
   }
 
   /// Bounds for every setting that hold every default, so a test may tune any setting.

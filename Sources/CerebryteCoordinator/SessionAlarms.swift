@@ -22,12 +22,14 @@ struct SessionAlarms: Sendable {
   }
 
   /// Whether a handshake refused at `now` raises `session_handshake_refusals`: more than the threshold within the
-  /// window, and none raised within it.
+  /// window, and none raised within it. Refusals and a raise after `now`, by a clock a reset took back, count for
+  /// nothing.
   mutating func refusal(at now: Int64) -> Bool {
+    refusals.removeAll { $0 > now }
     refusals.append(now)
     if refusals.count > threshold + 1 { refusals.removeFirst(refusals.count - threshold - 1) }
     guard refusals.count > threshold, let oldest = refusals.first, now - oldest < window,
-      refusalsRaisedAt.map({ now - $0 >= window }) ?? true
+      refusalsRaisedAt.map({ !(0..<window).contains(now - $0) }) ?? true
     else { return false }
     refusalsRaisedAt = now
     return true
