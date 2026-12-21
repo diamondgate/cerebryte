@@ -35,16 +35,16 @@ public enum ReportCheck {
       {
         throw .reason(denial.rawValue)
       }
-      return .verified(try body(object.body), signedAt: signedAt)
+      return .verified(try body(object.body, signedAt: signedAt), signedAt: signedAt)
     } catch {
       return .unverified(error.reason)
     }
   }
 
-  private static func body(_ body: Data) throws(ResultRefusal) -> NodeMetricsBody {
+  private static func body(_ body: Data, signedAt: Int64) throws(ResultRefusal) -> NodeMetricsBody {
     let decoded = try strictlyDecoded(body)
     do {
-      try decoded.validated()
+      try decoded.validated(issuedAt: signedAt)
     } catch {
       throw .reason(error.reason)
     }

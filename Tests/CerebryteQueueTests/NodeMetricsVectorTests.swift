@@ -123,7 +123,7 @@ struct NodeMetricsVectorFile: Codable {
         .init(
           "started_at past issued_at + 120 refused", startedAt: 1_800_000_121, collectedAt: 1_800_000_121),
         .init("collected_at past issued_at + 120 refused", collectedAt: 1_800_000_121),
-        .init("collected_at before started_at refused", collectedAt: 1_799_999_999),
+        .init("collected_at before started_at refused", collectedAt: 1_799_999_939),
         .init(
           "started_at and collected_at at issued_at + 120 taken", startedAt: 1_800_000_120,
           collectedAt: 1_800_000_120),

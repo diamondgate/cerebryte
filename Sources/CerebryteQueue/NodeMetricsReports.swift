@@ -24,9 +24,10 @@ public struct NodeMetricsReport: Equatable, Sendable {
     var dropped: Int
   }
 
-  /// The samples of `body` the coordinator takes; the body is refused whole only for its own rules.
-  static func checked(_ body: NodeMetricsBody) throws(JobBodyError) -> Checked {
-    try body.validated()
+  /// The samples of `body` the coordinator takes; the body is refused whole only for its own rules, its times
+  /// bounded by its header's `issuedAt`.
+  static func checked(_ body: NodeMetricsBody, issuedAt: Int64) throws(JobBodyError) -> Checked {
+    try body.validated(issuedAt: issuedAt)
     var seen: Set<SeriesKey> = []
     var kept: [ReportedSample] = []
     for sample in body.samples {
@@ -103,7 +104,7 @@ extension JobQueue {
   }
 
   func keepNodeMetrics(_ request: CheckedRequest<NodeMetricsBody>) throws(QueueRejection) {
-    let checked = try Self.checkedSamples(of: request.body)
+    let checked = try Self.checkedSamples(of: request.body, issuedAt: request.object.header.issuedAt)
     try requireCheckedUnderCurrentRoster(request)
     guard !request.isRepeat else { throw .object(.replayed) }
     try authorize(.nodeHeartbeat, request, attributes: RequestAttributes())
@@ -130,11 +131,11 @@ extension JobQueue {
 
   /// One return per branch: no `let` assigned in a `do` with a typed `catch`, which a Swift 6.3 optimizer pass
   /// crashes on.
-  private static func checkedSamples(of body: NodeMetricsBody) throws(QueueRejection)
+  private static func checkedSamples(of body: NodeMetricsBody, issuedAt: Int64) throws(QueueRejection)
     -> NodeMetricsReport.Checked
   {
     do {
-      return try NodeMetricsReport.checked(body)
+      return try NodeMetricsReport.checked(body, issuedAt: issuedAt)
     } catch {
       throw QueueRejection(error)
     }

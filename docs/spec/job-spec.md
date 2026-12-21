@@ -150,9 +150,9 @@ A worker runs an attempt only once told `started`: this request answered with HT
 | Field | Type | Rule |
 |---|---|---|
 | `run_id` | string | 32 lowercase hex digits: 16 random bytes, new at each start of the worker. |
-| `started_at` | integer | The worker's start, Unix seconds. |
+| `started_at` | integer | The worker's start, Unix seconds: at least 0, at most the header's `issued_at` + 120. |
 | `sequence` | integer | At least 1; counts the reports of one run. |
-| `collected_at` | integer | When its totals were read, Unix seconds. |
+| `collected_at` | integer | When its totals were read, Unix seconds: from `started_at` to the header's `issued_at` + 120. |
 | `samples` | array | At most 512, each a `name`, a `labels` object of strings and an integer `value`, with no other field. |
 
 The body says nothing of its node: the coordinator takes it from the signer. A sample the coordinator does not take is dropped and counted, never a reason to refuse the body ([metrics.md](metrics.md#worker-reports)).

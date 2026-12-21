@@ -45,14 +45,24 @@ public struct NodeMetricsBody: Codable, Equatable, Sendable {
     case samples
   }
 
-  /// Refuses a report whole only for what dropping a sample cannot mend.
-  public func validated() throws(JobBodyError) {
+  /// How far past its header's `issued_at` a time in the body may run: a report's longest lifetime, so clock skew
+  /// is allowed for but a time far ahead cannot pin the report its node holds.
+  public static let maximumSecondsPastIssue: Int64 = 120
+
+  /// Refuses a report whole only for what dropping a sample cannot mend; `issuedAt` is its header's.
+  public func validated(issuedAt: Int64) throws(JobBodyError) {
     guard Data(lowercaseHex: runID, count: Self.runIDByteCount) != nil else {
       throw .invalidBody("run_id is 32 lowercase hex digits")
     }
     guard sequence >= 1 else { throw .invalidBody("sequence starts at 1") }
     guard startedAt >= 0 else { throw .invalidBody("started_at is not negative") }
     guard collectedAt >= 0 else { throw .invalidBody("collected_at is not negative") }
+    let bound = issuedAt.addingReportingOverflow(Self.maximumSecondsPastIssue)
+    let latest = bound.overflow ? Int64.max : bound.partialValue
+    guard startedAt <= latest else { throw .invalidBody("started_at is at most issued_at + 120") }
+    guard startedAt <= collectedAt, collectedAt <= latest else {
+      throw .invalidBody("collected_at is from started_at to issued_at + 120")
+    }
     guard samples.count <= Self.maximumSamples else {
       throw .invalidBody("samples lists at most \(Self.maximumSamples)")
     }
