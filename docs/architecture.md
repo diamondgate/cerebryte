@@ -131,7 +131,7 @@ sequenceDiagram
 
 ## Clients and interfaces
 
-Every interface is a client of the same OpenAPI API. No undocumented or hidden endpoints. The one other surface is node-local and documented the same way: a process's metrics scrape listener, off by default, on a loopback address of its own Mac only and never relayed, which serves the metrics as text to a scraper holding the token on that Mac and nothing else (`Sources/CerebryteLocalAPI/openapi.yaml`, [permissions.md](permissions.md#node-local-operations)).
+Every interface is a client of the same OpenAPI API. No undocumented or hidden endpoints. The one other surface is node-local and documented the same way: a process's metrics scrape listener, the coordinator's or a worker's, off by default, on a loopback address of its own Mac only and never relayed, which serves that process's metrics as text to a scraper holding the token on that Mac and nothing else (`Sources/CerebryteLocalAPI/openapi.yaml`, [permissions.md](permissions.md#node-local-operations)).
 
 | Client | Status | Notes |
 |---|---|---|

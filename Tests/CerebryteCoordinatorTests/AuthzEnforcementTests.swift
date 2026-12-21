@@ -67,7 +67,7 @@ private struct Scene {
   static func subject(of operation: String) -> String {
     [
       "listJobs", "getJob", "cancelJob", "getSchedulingTuning", "setSchedulingTuning", "readDirectory",
-      "getMetrics", "getMetricsText",
+      "getMetrics", "getMetricsText", "getNodeMetricsReport",
     ].contains(operation) ? Fleet.laptop : Fleet.mac
   }
 
@@ -130,6 +130,9 @@ private struct Scene {
     case "reportHeartbeat":
       return try await signed(
         "/nodes/heartbeat", try fleet.heartbeat(running: [AttemptReference(jobID: offered, attempt: 1)]))
+    case "reportNodeMetrics":
+      let response = try await client.put("/nodes/metrics", try fleet.nodeMetrics())
+      return Outcome(status: Int(response.status.code), reason: response.problem?.reason)
     case "readDirectory": return try await signed("/directory", try fleet.directoryRequest())
     case "getSchedulingTuning":
       let output = try await asLaptop { try await api.getSchedulingTuning(.init()) }
@@ -141,6 +144,12 @@ private struct Scene {
       return Outcome(status: status, reason: try problem.body.json.reason)
     case "getMetricsText":
       let output = try await asLaptop { try await api.getMetricsText(.init()) }
+      guard case .default(let status, let problem) = output else { return Outcome(status: 200) }
+      return Outcome(status: status, reason: try problem.body.json.reason)
+    case "getNodeMetricsReport":
+      let output = try await asLaptop {
+        try await api.getNodeMetricsReport(.init(path: .init(nodeId: Fleet.mac)))
+      }
       guard case .default(let status, let problem) = output else { return Outcome(status: 200) }
       return Outcome(status: status, reason: try problem.body.json.reason)
     case "setSchedulingTuning":

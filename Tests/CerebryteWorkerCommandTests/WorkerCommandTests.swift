@@ -1,5 +1,6 @@
 import ArgumentParser
 import CerebryteDeviceEnrollment
+import CerebryteScrape
 import Testing
 
 @testable import CerebryteWorker
@@ -115,5 +116,72 @@ func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
   }
   #expect(throws: (any Error).self) {
     try Enroll.parse(["--state-dir", "worker", "--bundle", "-", "--node-id", "mac-10"])
+  }
+}
+
+// MARK: - The scrape listener
+
+private let stateDir = ["--state-dir", "/private/tmp/worker"]
+
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionTheWorkerHasNoScrapeListener() throws {
+  let run = try Run.parse(stateDir)
+  #expect(run.metricsListen == nil)
+  #expect(run.scrapeSettings == ScrapeSettings())
+  #expect(Run.helpMessage(columns: 400).contains("--metrics-listen"))
+}
+
+@Test(.timeLimit(.minutes(1))) func theWorkersScrapeListenerTakesALoopbackAddress() throws {
+  let run = try Run.parse(stateDir + ["--metrics-listen", "127.0.0.1:9465"])
+  #expect(run.metricsListen == (try ScrapeAddress(parsing: "127.0.0.1:9465")))
+  #expect(try Run.parse(stateDir + ["--metrics-listen", "[::1]:9465"]).metricsListen?.host == "::1")
+}
+
+/// The address is the listener's own check, parsed as the option is read: off loopback, or not in the form, the
+/// command is refused before anything is opened.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: ["0.0.0.0:9465", "192.168.1.10:9465", "localhost:9465", "[::]:9465", "127.0.0.1", "127.0.0.1:0"])
+func aWorkerScrapeAddressItCannotTakeIsRefused(address: String) throws {
+  let refusal = try #require(throws: ScrapeAddress.Refusal.self) { try ScrapeAddress(parsing: address) }
+  #expect {
+    try Run.parse(stateDir + ["--metrics-listen", address])
+  } throws: { error in
+    Run.message(for: error)
+      == "The value '\(address)' is invalid for '--metrics-listen <address:port>': \(refusal.reason)"
+  }
+}
+
+/// The coordinator's own address is not the worker's to listen on: while the coordinator is down, a worker bound
+/// there would answer the worker's own requests, and take the coordinator's port when it comes back.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ([] as [String], "127.0.0.1:23732"),
+    (["--coordinator", "http://[::1]:24000"], "[::1]:24000"),
+  ])
+func aWorkerScrapeListenerOnTheCoordinatorsAddressIsRefused(options: [String], address: String) {
+  #expect {
+    try Run.parse(stateDir + options + ["--metrics-listen", address])
+  } throws: { error in
+    Run.message(for: error).hasPrefix(
+      "--metrics-listen is \(address), the coordinator's own address and port")
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ScrapeSettings.settings.map(\.name))
+func aWorkerScrapeSettingIsTakenInItsRangeAndRefusedOutside(name: String) throws {
+  let setting = try #require(ScrapeSettings.settings.first { $0.name == name })
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  #expect(Run.helpMessage(columns: 400).contains(option))
+  for value in [setting.range.lowerBound, setting.range.upperBound] {
+    #expect(try Run.parse(stateDir + [option, "\(value)"]).scrapeSettings[keyPath: setting.keyPath] == value)
+  }
+  for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
+    #expect {
+      try Run.parse(stateDir + ["\(option)=\(value)"])
+    } throws: { error in
+      Run.message(for: error)
+        == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
+    }
   }
 }

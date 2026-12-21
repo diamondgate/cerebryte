@@ -74,6 +74,7 @@ final class RecordedHandlers: Sendable {
           .post, "/jobs/{jobId}/attempts/{attempt}/result", "reportAttemptResult", "node.results.report",
           .optional),
         route(.post, "/nodes/heartbeat", "reportHeartbeat", "node.heartbeat", .optional),
+        route(.put, "/nodes/metrics", "reportNodeMetrics", "node.heartbeat", .optional),
         route(.get, "/scheduling/tuning", "getSchedulingTuning", "policy.read", .required),
         route(.put, "/scheduling/tuning", "setSchedulingTuning", "schedule.tuning.write", .optional),
         route(.post, "/directory", "readDirectory", "roster.read", .optional),
@@ -95,6 +96,7 @@ final class RecordedHandlers: Sendable {
         route(.post, "/sessions/frames", "exchangeSessionFrame", "session-peer", .never),
         route(.get, "/metrics", "getMetrics", "metrics.read", .required),
         route(.get, "/metrics/text", "getMetricsText", "metrics.read", .required),
+        route(.get, "/nodes/{nodeId}/metrics-report", "getNodeMetricsReport", "metrics.read", .required),
       ])
   }()
 

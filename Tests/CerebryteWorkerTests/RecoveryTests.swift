@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -27,6 +28,9 @@ import Testing
       == .init(outcome: .infrastructureFailure, exitCode: nil, reason: "worker_restarted"))
   #expect(try setup.attempt(offer.reference)?.phase == .finished)
   #expect(executor.runs == 1)
+  #expect(
+    restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal) == [["kind": "interrupted_run"]: 1]
+  )
   running.cancel()
   result.answer(.unreachable)
   _ = await running.value
@@ -52,6 +56,9 @@ import Testing
     .heartbeat(try setup.reply(attempts: [AttemptAnswer(reference: offer.reference, status: .started)])))
   try await eventually { executor.runs == 1 }
   #expect(try setup.attempt(offer.reference)?.phase == .executing)
+  #expect(
+    restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal) == [["kind": "confirmed_start"]: 1]
+  )
   running.cancel()
   _ = await running.value
 }
@@ -72,6 +79,7 @@ import Testing
   try await eventually { try setup.attempt(offer.reference)?.phase == .fenced }
   #expect(executor.runs == 0)
   #expect(await restarted.awaitingConfirmation.isEmpty)
+  #expect(restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal).isEmpty)
   running.cancel()
   _ = await running.value
 }
@@ -95,6 +103,8 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
   #expect(body.outcome == .cancelled)
   #expect(executor.runs == 0)
+  #expect(
+    restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal) == [["kind": "cancelled_run"]: 1])
   running.cancel()
   result.answer(.unreachable)
   _ = await running.value
@@ -119,6 +129,10 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   heartbeat.answer(
     .heartbeat(try setup.reply(attempts: [AttemptAnswer(reference: asked.reference, status: .started)])))
   try await eventually { try setup.attempt(asked.reference)?.phase == .executing }
+  // The start sent before the restart is settled by the reply as any start is: no recovery of the worker's own.
+  #expect(
+    restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal) == [["kind": "dropped_attempt"]: 1]
+  )
   running.cancel()
   _ = await running.value
 }
@@ -138,8 +152,11 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   let running = Task { try? await restarted.run() }
   let result = try await setup.transport.next { if case .result = $0 { return true } else { return false } }
   #expect(result.request.object == lost.request.object)
+  #expect(restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal).isEmpty)
   result.answer(.accepted)
-  try await eventually { try setup.database.withConnection { try $0.pendingResults() }.isEmpty }
+  try await eventually {
+    restarted.metrics.value(MetricCatalogue.workerRestartRecoveriesTotal, ["kind": "delivered_result"]) == 1
+  }
   running.cancel()
   _ = await running.value
 }
@@ -160,7 +177,7 @@ extension EngineSetup {
 
   /// Moves the sleep clock a heartbeat interval once the running engine's loops all wait.
   func advanceHeartbeat() async throws {
-    try await eventually { clock.sleeperCount == 3 }
+    try await eventually { clock.sleeperCount == 4 }
     clock.advance(by: .seconds(JobObjects.heartbeatInterval))
   }
 }

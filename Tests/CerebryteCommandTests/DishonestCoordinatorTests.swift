@@ -1,3 +1,5 @@
+import CerebryteJobs
+import CerebryteTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -160,5 +162,36 @@ func metricsTextCannotDriveTheTerminal() async throws {
     #expect(ran.status == 5)
     #expect(ran.output.isEmpty)
     #expect(ran.error.contains("invalid_response"))
+  }
+}
+
+/// The coordinator relays a node's report and holds no authority over it: whatever it serves in place of the
+/// node's own, altered, another node's or signed with its own key, `--verify` refuses, and prints nothing of it.
+@Test(.timeLimit(.minutes(1)))
+func aReportTheNodeDidNotSignFailsVerification() async throws {
+  let scene = try await CommandScene()
+  let samples = [NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 9)]
+  // The node's genuine report is held, so the coordinator answers as for one, with another in its place.
+  try await scene.queue.reportNodeMetrics(try scene.fleet.nodeMetrics(samples: samples))
+  var altered = try scene.fleet.nodeMetrics(samples: samples)
+  altered[altered.count - 1] ^= 0x01
+  let body = try JSONEncoder().encode(
+    NodeMetricsBody(
+      runID: Fleet.metricsRunID, startedAt: Fleet.start, sequence: 1, collectedAt: Fleet.start,
+      samples: samples))
+  let forged = try scene.fleet.sign(
+    .nodeMetrics, body: body, by: Fleet.mac, lifetime: 120, signingKey: scene.coordinatorKey)
+  let cases: [(Data, String)] = [
+    (altered, "invalid_signature"),
+    (try scene.fleet.nodeMetrics(by: Fleet.otherMac, samples: samples), "report_node_mismatch"),
+    (forged, "invalid_signature"),
+  ]
+  for (served, reason) in cases {
+    try await serving(scene, making: .nodeMetricsReport(served)) { coordinator in
+      let ran = await scene.run(["metrics", "--node", Fleet.mac, "--verify"], at: coordinator)
+      #expect(ran.status == 1)
+      #expect(ran.output.isEmpty)
+      #expect(ran.error.hasPrefix("cerebryte: refused: report_unverified; \(reason): "), "\(ran.error)")
+    }
   }
 }

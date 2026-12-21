@@ -265,6 +265,26 @@ public struct Fleet: Sendable {
       issuedAt: issuedAt, rosterVersion: rosterVersion, signingKey: signingKey)
   }
 
+  /// The run id of every report a test signs unless it names another: one run of the worker.
+  public static let metricsRunID = String(repeating: "5a", count: 16)
+
+  /// `node`'s `node-metrics` report: its totals since `startedAt`, collected now unless told otherwise.
+  public func nodeMetrics(
+    by node: String = Fleet.mac, runID: String = Fleet.metricsRunID, startedAt: Int64 = Fleet.start,
+    sequence: Int64 = 1,
+    collectedAt: Int64? = nil, samples: [NodeMetricSample] = [], issuedAt: Int64? = nil,
+    rosterVersion: UInt64 = 1
+  ) throws -> Data {
+    try sign(
+      .nodeMetrics,
+      body: encode(
+        NodeMetricsBody(
+          runID: runID, startedAt: startedAt, sequence: sequence,
+          collectedAt: collectedAt ?? clock.unixSeconds,
+          samples: samples)),
+      by: node, issuedAt: issuedAt, lifetime: 120, rosterVersion: rosterVersion)
+  }
+
   public func result(
     _ jobID: String, attempt: Int64, outcome: Outcome, by node: String = Fleet.mac, exitCode: Int64? = nil
   ) throws -> Data {

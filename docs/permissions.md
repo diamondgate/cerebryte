@@ -122,12 +122,12 @@ Permissions in the registry so far:
 | `jobs.status.read` | read and list one's own jobs | coordinator |
 | `jobs.cancel` | cancel one's own job | coordinator, worker |
 | `node.jobs.run` | claim work, start an attempt (also by a heartbeat listing a standing offer) | coordinator |
-| `node.heartbeat` | report liveness and capacity | coordinator |
+| `node.heartbeat` | report liveness and capacity, and the worker's metrics ([metrics](spec/metrics.md#worker-reports)) | coordinator |
 | `node.results.report` | report how an attempt ended | coordinator |
 | `node.route` | none: it carries ciphertext and authorizes nothing, so no operation names it | |
 | `schedule.tuning.write` | tune the queue within the roster's scheduling bounds, with a touch | coordinator |
 | `policy.read` | read the scheduling bounds, the current tuning and the values in force | coordinator |
-| `metrics.read` | read the coordinator's metrics, as JSON or as text, inside a session only ([metrics](spec/metrics.md#export)) | coordinator |
+| `metrics.read` | read the coordinator's metrics, as JSON or as text, and a worker's report as it signed it, inside a session only ([metrics](spec/metrics.md#export)) | coordinator |
 | `roster.read` | read the rosters and the nodes' prekeys, to seal a job's payload ([job-queue.md](spec/job-queue.md#the-directory)) | coordinator |
 
 The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions other than `node.route`, `schedule.tuning.write`, `policy.read`, `metrics.read` and `roster.read`. `jobs.submit` is evaluated by the workers and the vault, and workers check cancels again ([spec/worker.md](spec/worker.md)). The worker agent runs those checks on every job it is offered and every cancel relayed to it, so `submitJob` and `cancelJob` are fully enforced; the vault will check `jobs.submit` too once it exists.
@@ -138,7 +138,7 @@ The coordinator's grant checks are scheduling-plane control only: they give it n
 
 ## Node-local operations
 
-A process may also serve a node-local surface, on a listener of its own, described by a document of its own, `Sources/CerebryteLocalAPI/openapi.yaml`, with the same `x-cerebryte-authz` annotation. Its one operation is the metrics scrape, `getLocalMetrics` ([operations.md](operations.md#scraping-the-metrics)). Its registry holds one value, `local-scrape`: the scrape token, which whoever can read the token file on the process's Mac holds. It is not a roster grant, and no grant reaches it. Its transport is `node-local`, and its session use `never`.
+A process may also serve a node-local surface, on a listener of its own, described by a document of its own, `Sources/CerebryteLocalAPI/openapi.yaml`, with the same `x-cerebryte-authz` annotation. Its one operation is the metrics scrape, `getLocalMetrics` ([operations.md](operations.md#scraping-the-metrics)), which the coordinator and the worker each serve, of their own metrics, on their own Mac, so its verifiers are `coordinator` and `worker` ([operations.md](operations.md#worker-metrics)). Its registry holds one value, `local-scrape`: the scrape token, which whoever can read the token file on the process's Mac holds. It is not a roster grant, and no grant reaches it. Its transport is `node-local`, and its session use `never`.
 
 A guard test holds the node-local document to that: every operation annotated and fully enforced, `local-scrape` its only registry value, the scrape its only operation, read-only and outside any session; and the control API names neither `local-scrape` nor the `node-local` transport. `metrics.read` and `local-scrape` reach the same series: the roster governs the first, the file's permissions on the Mac the second.
 

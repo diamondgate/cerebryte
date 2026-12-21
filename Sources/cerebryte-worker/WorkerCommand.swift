@@ -3,6 +3,7 @@ import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteEnrollment
 import CerebryteProtocol
+import CerebryteScrape
 import CerebryteWorker
 import Dispatch
 import Foundation
@@ -139,8 +140,8 @@ struct Run: AsyncParsableCommand {
     abstract: "Heartbeat, claim and run jobs until stopped with SIGINT or SIGTERM.",
     discussion: """
       A state directory that is not enrolled waits for `enroll` to hand it a bundle, then enrolls before it runs. \
-      Each limit and alert threshold below is refused outside its range, and one set to other than its default \
-      is logged as worker_setting_changed at start (docs/operations.md).
+      Each limit, alert threshold and scrape setting below is refused outside its range, and one set to other \
+      than its default is logged as worker_setting_changed at start (docs/operations.md).
       """)
 
   @OptionGroup var state: StateDirectoryOption
@@ -195,6 +196,42 @@ struct Run: AsyncParsableCommand {
       "Answer a prekey id the coordinator names that this node does not hold at most once within this long.")
   var unknownPrekeyReplacementIntervalSeconds = WorkerLimits.standard.unknownPrekeyReplacementIntervalSeconds
 
+  @Option(help: "Send the coordinator the worker's metrics this often.")
+  var metricsReportIntervalSeconds = WorkerLimits.standard.metricsReportIntervalSeconds
+
+  /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
+  @Option(
+    help: ArgumentHelp(
+      """
+      Serve the worker's metrics to a local scraper on this address and port, a loopback address only, as \
+      127.0.0.1:9465 or [::1]:9465. The scraper presents the token in metrics-scrape-token in the state \
+      directory, made on the first start with it. It answers whether or not the coordinator does. Off unless \
+      given.
+      """, valueName: "address:port"),
+    transform: Self.scrapeAddress)
+  var metricsListen: ScrapeAddress?
+
+  @Option(help: "Seconds one rendering of the metrics answers every scrape for.")
+  var metricsScrapeCacheSeconds = ScrapeSettings().cacheSeconds
+
+  @Option(help: "Log metrics_scrape_refused at most once within this long for each reason.")
+  var metricsScrapeRefusalLogWindowSeconds = ScrapeSettings().refusalLogWindowSeconds
+
+  private static func scrapeAddress(_ text: String) throws -> ScrapeAddress {
+    do {
+      return try ScrapeAddress(parsing: text)
+    } catch {
+      throw ValidationError(error.reason)
+    }
+  }
+
+  var scrapeSettings: ScrapeSettings {
+    var settings = ScrapeSettings()
+    settings.cacheSeconds = metricsScrapeCacheSeconds
+    settings.refusalLogWindowSeconds = metricsScrapeRefusalLogWindowSeconds
+    return settings
+  }
+
   var coordinatorAddress: CoordinatorAddress {
     get throws { try CoordinatorAddress(coordinator) }
   }
@@ -218,7 +255,8 @@ struct Run: AsyncParsableCommand {
         claimWaitMaximumSeconds: claimWaitMaximumSeconds,
         clockSkewBackoffFloorSeconds: clockSkewBackoffFloorSeconds,
         clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds,
-        unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds)
+        unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
+        metricsReportIntervalSeconds: metricsReportIntervalSeconds)
     }
   }
 
@@ -226,13 +264,30 @@ struct Run: AsyncParsableCommand {
     if let systemReserveBytes, systemReserveBytes < 0 {
       throw ValidationError("--system-reserve-bytes must not be negative.")
     }
+    let coordinator: CoordinatorAddress
     do {
-      _ = try coordinatorAddress
+      coordinator = try coordinatorAddress
       _ = try alertThresholds
       _ = try limits
+      try scrapeSettings.validate()
     } catch {
       throw ValidationError("\(error)")
     }
+    if let metricsListen, Self.collides(metricsListen, with: coordinator) {
+      throw ValidationError(
+        """
+        --metrics-listen is \(metricsListen), the coordinator's own address and port (--coordinator \
+        \(coordinator.url.absoluteString)); give the scrape listener a port of its own
+        """)
+    }
+  }
+
+  /// Whether the listener would take the coordinator's socket on this host: while the coordinator is down, the
+  /// worker's own requests would reach it, and the coordinator could not bind when it came back.
+  private static func collides(_ address: ScrapeAddress, with coordinator: CoordinatorAddress) -> Bool {
+    let components = URLComponents(url: coordinator.url, resolvingAgainstBaseURL: false)
+    let host = (components?.percentEncodedHost ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    return address.collides(withHost: host, port: components?.port ?? 80)
   }
 
   func run() async throws {
@@ -242,6 +297,12 @@ struct Run: AsyncParsableCommand {
     let limits = try limits
     let stateDirectory = state.stateDir
     let systemReserveBytes = systemReserveBytes
+    // Made before anything starts, so a token that cannot be read or written stops the command.
+    let scrape = try metricsListen.map { address in
+      ScrapeListener.Configuration(
+        address: address, token: try ScrapeToken.loadOrCreate(inStateDirectory: stateDirectory),
+        settings: scrapeSettings)
+    }
     let running = Task {
       let engine: WorkerEngine
       do throws(WorkerStartupError) {
@@ -254,7 +315,7 @@ struct Run: AsyncParsableCommand {
       } catch {
         throw error
       }
-      try await engine.run()
+      try await engine.run(scrape: scrape)
     }
     // Stopping leaves the worker as a crash would: whatever was running is recovered at the next start.
     let signals = [SIGINT, SIGTERM].map { number in

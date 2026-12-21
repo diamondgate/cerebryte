@@ -1,3 +1,4 @@
+import CerebryteMetrics
 import CerebryteTestSupport
 import Foundation
 import Synchronization
@@ -81,7 +82,8 @@ final class FakeMemoryWatch: MemoryWatch {
   let logged = setup.log.entries("memory_pressure")
   #expect(logged.map(\.level) == [.warning])
   #expect(logged.map { $0.metadata["level"] } == ["warning"])
-  #expect(await engine.memoryPressureEvents == [.warning: 1])
+  #expect(
+    engine.metrics.series(MetricCatalogue.workerMemoryPressureEventsTotal) == [["level": "warning"]: 1])
 }
 
 /// Swap in use is read with each heartbeat and logged while an attempt runs and swap is in use.
@@ -91,7 +93,7 @@ final class FakeMemoryWatch: MemoryWatch {
   setup.memory.setSwap(3 << 30)
   try await setup.heartbeatRound(engine, reply: try setup.reply())
   #expect(setup.log.entries("swap_in_use").isEmpty)
-  #expect(await engine.swapUsedBytes == nil)
+  #expect(engine.metrics.value(MetricCatalogue.workerSwapUsedBytes) == nil)
 
   try await setup.started(try setup.fleet.offer(try setup.fleet.diagnosticSpec()), on: engine)
   try await eventually { await engine.isRunningAttempts }
@@ -101,7 +103,7 @@ final class FakeMemoryWatch: MemoryWatch {
   let logged = setup.log.entries("swap_in_use")
   #expect(logged.map(\.level) == [.info])
   #expect(logged.map { $0.metadata["bytes"] } == ["\(3 << 30)"])
-  #expect(await engine.swapUsedBytes == 0)
+  #expect(engine.metrics.value(MetricCatalogue.workerSwapUsedBytes) == 0)
 }
 
 /// The host's own detector and swap reading give sane values on the build Mac; no exact numbers.

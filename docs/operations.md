@@ -86,10 +86,12 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 | `session_refusal_alert_window_seconds` | 60 | 10 to 3 600 | The window of the refusal alert, and the least time between two of it or of `session_suite_below_floor`. |
 | `metrics_scrape_cache_seconds` | 1 | 1 to 60 | Serve one rendering of the metrics to every scrape for this long ([Scraping the metrics](#scraping-the-metrics)). |
 | `metrics_scrape_refusal_log_window_seconds` | 60 | 1 to 3 600 | Log `metrics_scrape_refused` at most once within this long for each reason. |
+| `node_metrics_stale_after_seconds` | 180 | 60 to 3 600 | Mark a worker's metrics report stale, and leave its series out of the text output, once the coordinator took it this long ago ([Worker metrics](#worker-metrics)). The default is the heartbeat's lost threshold. |
+| `metrics_export_node_reports` | `on` | `on`, `off` | Whether the text output, read in a session or scraped, carries the series of the workers' reports. Turn it off when the workers are scraped themselves. |
 
 `serve` listens on a loopback address only, `127.0.0.1` by default: `--host` takes an IPv4 address in 127.0.0.0/8 written out in full, or `::1`, and refuses anything else, a name such as `localhost` included, before anything starts. Every byte of the API, sessions included, is nevertheless the one a relay would carry.
 
-`--metrics-listen <address:port>` starts the scrape listener beside the API's, on a loopback address only, written `127.0.0.1:9464` or `[::1]:9464`; anything else is refused before anything starts, as is the API's own address and port. Only an address configured on the Mac binds: on macOS that is `127.0.0.1` alone of 127.0.0.0/8, so another address in it passes the check and fails at start. It is off unless given. The two metrics settings apply only with it.
+`--metrics-listen <address:port>` starts the scrape listener beside the API's, on a loopback address only, written `127.0.0.1:9464` or `[::1]:9464`; anything else is refused before anything starts, as is the API's own address and port. Only an address configured on the Mac binds: on macOS that is `127.0.0.1` alone of 127.0.0.0/8, so another address in it passes the check and fails at start. It is off unless given. The two scrape settings apply only with it.
 
 ### Snapshots
 
@@ -139,6 +141,7 @@ A worker keeps everything in the directory given to `cerebryte-worker` with `--s
 - `worker.sqlite`: the node id pinned at enrollment, the roster chain and newest checkpoint the worker adopted, the replay records of the job specs and cancels it acted on, its attempts, its event log (append-only: the database refuses to change, delete or replace an entry) and its result outbox.
 - `fleet-trust.json`: the fleet's trust file, as for the coordinator ([Fleet trust and the roster](#fleet-trust-and-the-roster)), written by enrollment from the authority's response.
 - While it enrolls: `enrollment-bundle.json` (the bundle `enroll` handed over, a secret until used), `enrollment-taken-up.json`, `enrollment-reply-key`, `enrollment-request.json`, `enrollment-sent.json`, `enrollment-adopted.json` and, for a hardware key, `enrollment-hardware-key-attempt`, each mode 0600. Enrollment removes them when it completes or ends ([worker.md](spec/worker.md#enrollment)). Never edit them.
+- With `--metrics-listen`: `metrics-scrape-token`, the scrape listener's token, under the coordinator's rules ([Worker metrics](#worker-metrics)). It is a secret: leave it out of backups you share and out of every repository.
 - `prekeys/`: the node's private prekeys, which open the job payloads sealed to it ([worker.md](spec/worker.md#prekeys)). One file per prekey, named by its id, mode 0600, in a directory of mode 0700; never in the database. The worker creates and deletes them itself: each is deleted once more than 86 640 s have passed since its prekey expired, or later while an attempt sealed to it has not ended. A file left half written by a crash (`.tmp`) is removed at start. A file that is damaged, belongs to another node, or is open to others stops the worker from starting with `prekeys`, naming the file. Never edit these files or copy them to another node. A prekey removed makes every job sealed to it unrunnable here, so remove one only to recover from a damaged file (below), and leave `prekeys/` out of backups (below).
 
 Enrollment pins the node id to the key, once: a node id is never changed, and the key behind it never replaced. The database refuses any change to the pin, a replace included. The roster must list the node under that key; while the roster it holds lists another key for the node, the worker claims nothing and raises `identity_key_mismatch`.
@@ -190,8 +193,13 @@ The worker's alert thresholds and safety limits can be set when it starts, each 
 | `clock_skew_backoff_floor_seconds` | 60 | 10 to 300, and at most the cap | The first wait after the coordinator refuses a request for its time window (`expired`, `not_yet_valid`). |
 | `clock_skew_backoff_cap_seconds` | 900 | 60 to 3 600 | The longest such wait; the waits double from the floor. |
 | `unknown_prekey_replacement_interval_seconds` | 900 | 60 to 86 400 | Answer a prekey id the coordinator names that the worker does not hold with a new prekey at most once within this long. Ids named faster raise `prekey_churn` instead. The caps of eight prekeys held and 64 ids remembered are fixed. |
+| `metrics_report_interval_seconds` | 60 | 15 to 600 | Send the coordinator the worker's metrics this often ([Worker metrics](#worker-metrics)). |
+| `metrics_scrape_cache_seconds` | 1 | 1 to 60 | Serve one rendering of the worker's metrics to every scrape for this long. |
+| `metrics_scrape_refusal_log_window_seconds` | 60 | 1 to 3 600 | Log `metrics_scrape_refused` at most once within this long for each reason. |
 
 `--system-reserve-bytes` replaces the computed system reserve ([scheduling.md](scheduling.md#reserves)); it must not be negative, and must be below physical memory. `--coordinator` names the coordinator's address: plain HTTP to a loopback address of this Mac only, by default `http://127.0.0.1:23732`. The host must be an IPv4 address in 127.0.0.0/8 written out in full, such as `127.0.0.1`, or `[::1]`. A name such as `localhost`, a shortened or numeric form, an IPv4-mapped address or a zone id is refused. The port must be 1 to 65535. The address is only a scheme, a host and a port. The worker follows no redirects and uses no proxy. The roster staleness bounds are compiled in, not settings ([permissions.md](permissions.md#roster-staleness)).
+
+`--metrics-listen <address:port>` starts the worker's scrape listener, on a loopback address only, written `127.0.0.1:9465` or `[::1]:9465`, under the same rules as the coordinator's ([Coordinator settings](#coordinator-settings)); the coordinator's own address and port, as `--coordinator` names it, is refused. It is off unless given. The two scrape settings apply only with it.
 
 ## Client state
 
@@ -285,7 +293,11 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `enrollment_attempts_total` | `result` | enrollment requests, by `received`, `repeated` or `refused` |
 | `enrollment_pending` | none | requests held without a response whose slot has not expired |
 | `alerts_total`, `alert_last_raised_timestamp_seconds` | `alert` | alerts raised, and when each was last |
-| `metrics_reads_total` | `operation`, `result` | reads of the metrics inside a session, `getMetrics` or `getMetricsText`, by `accepted` or `refused` |
+| `metrics_reads_total` | `operation`, `result` | reads of the metrics inside a session, `getMetrics`, `getMetricsText` or `getNodeMetricsReport`, by `accepted` or `refused` |
+| `node_metrics_reports_total` | `result` | workers' metrics reports, by `accepted` or `refused` ([Worker metrics](#worker-metrics)) |
+| `node_metrics_report_age_seconds` | `node` | the time since the coordinator took the node's newest report, at each sweep; only for the reports it holds, of active nodes |
+| `node_metrics_samples_dropped_total` | `node` | samples of the node's reports not kept: unknown to the catalogue, outside their label sets, negative, repeated, or past the caps |
+| `node_metrics_run_changes_total` | `node` | reports that replaced the node's held report of another run: each restart of its worker, or, rising every interval, two processes reporting under one identity |
 | `metrics_scrapes_total` | `result` | every request to the scrape listener, by `served` or the reason it was refused ([Scraping the metrics](#scraping-the-metrics)) |
 
 Per-node families keep at most 64 nodes ([metrics](spec/metrics.md)); the coordinator keeps the series of the nodes its roster lists, so the per-node counters of a node that leaves the roster are dropped, and start again from zero if it returns.
@@ -306,7 +318,7 @@ The roster, sealing, session and enrollment alerts are in their own sections bel
 
 The three scheduling alerts were logged as prose messages (for example `a node reported a result for an attempt it was never told to start`, and one for each cause of a moved setting, now the `reason` metadata); they are now these tokens, so a log rule keyed on the old text must change to the token.
 
-The coordinator also logs `coordinator_setting_changed` (warning) at start, with `setting`, `value` and `default`, for each `serve` setting not at its default ([Coordinator settings](#coordinator-settings)).
+The coordinator also logs `coordinator_setting_changed` (warning) at start, with `setting`, `value` and `default`, for each `serve` setting not at its default ([Coordinator settings](#coordinator-settings)), and `metrics_report_refused` (info), with `node_id` and `reason`, for each worker report refused once its signature verified ([Worker metrics](#worker-metrics)).
 
 Roster log lines carry a stable token as their message:
 
@@ -377,6 +389,27 @@ cerebryte metrics --format text > "$DIR/cerebryte.prom.tmp" && mv "$DIR/cerebryt
 
 Each run opens a session, so it counts a handshake and logs `session_opened` and `session_closed`; once a minute or less often is enough.
 
+### Worker metrics
+
+The worker keeps a registry of its own, made at start, of the catalogue's worker families: `worker_offers_total{result,reason}`, `worker_verification_failures_total{object_type,reason}`, `worker_outbox_results`, `worker_outbox_retries_total{reason}`, `worker_restart_recoveries_total{kind}`, `worker_attempts_running`, `worker_capacity_memory_bytes`, `worker_capacity_cpu_millis`, `worker_system_reserve_bytes`, `worker_coordinator_unanswered_seconds`, `worker_memory_pressure_events_total{level}`, `worker_swap_used_bytes` and `worker_requests_resent_total{object_type,reason}`. When each is counted is in [worker.md](spec/worker.md#metrics-reports). Its counters start from zero with each start, and its series carry its node id as the `node` label. They leave the worker two ways:
+
+- **Its own scrape listener**, off unless `cerebryte-worker` is given `--metrics-listen` ([Worker settings](#worker-settings)). It is the coordinator's listener in every respect ([Scraping the metrics](#scraping-the-metrics)): one operation, `GET /metrics`, behind the token in `metrics-scrape-token` in the worker's state directory, made on the first start with the option, counted in `metrics_scrapes_total`. It answers whether or not the coordinator does. It binds first, before the worker settles what its last process left or sends the coordinator anything, so a listener that cannot bind stops the worker, logged as `metrics_listener_failed`, before it has done anything else.
+- **Signed reports to the coordinator**, every `metrics_report_interval_seconds` ([metrics](spec/metrics.md#worker-reports)). The coordinator holds each node's newest report in memory; its JSON lists them under `nodes`, and its text output, read in a session or scraped, carries the series of each report not older than `node_metrics_stale_after_seconds`, labeled with the node, unless `metrics_export_node_reports` is off. A stale report's series leave the text, so its scraper sees them end; `node_metrics_report_age_seconds{node}` keeps the age. A refusal is logged by the coordinator as `metrics_report_refused` once the report's signature verified; one before that is only counted in `node_metrics_reports_total{result}`.
+
+Scrape the workers, or the coordinator's aggregate, not both, or every worker count is summed twice. Either a Prometheus on each Mac scrapes its own worker, with the coordinator started with `--metrics-export-node-reports off`:
+
+```yaml
+scrape_configs:
+  - job_name: cerebryte-worker
+    static_configs:
+      - targets: ["127.0.0.1:9465"]
+    authorization:
+      type: Bearer
+      credentials_file: /path/to/its/copy-of-the-workers-metrics-scrape-token
+```
+
+Or one Prometheus scrapes the coordinator alone, as in [Scraping the metrics](#scraping-the-metrics), and the workers' series come with its own, each labeled with its `node`, up to an interval old, and absent while a worker's report is stale. Its text is the coordinator's word: to check a worker's report against the worker's own signature, read it with `cerebryte metrics --node <id> --verify` ([cli.md](cli.md#fleet)), which refuses one the worker did not sign.
+
 ### Worker log
 
 The worker logs with a stable token as each line's message:
@@ -413,6 +446,11 @@ The worker logs with a stable token as each line's message:
 | `result_after_fencing` | info | `job_id`, `attempt`, `reason`; the refusal of an attempt fenced before it started, which the coordinator had moved on from |
 | `result_delivery_failed`, `outbox_prune_failed`, `standing_not_applied`, `worker_event_not_recorded`, `worker_loop_failed` | error | `error`; the worker carries on and tries again |
 | `memory_pressure` | warning | `level` (`warning` or `critical`); each memory-pressure event the system signals while an attempt runs |
+| `metrics_listener_failed` | error | `error`; the scrape listener could not start or stopped, and the worker stops with it |
+| `metrics_scrape_refused` | info | `reason`, `suppressed`; as the coordinator's ([Scraping the metrics](#scraping-the-metrics)) |
+| `metrics_report_refused` | warning | `reason`; a metrics report refused for good, once for each reason until a report is taken; past 32 reasons, the rest once as `other` |
+| `metrics_report_trimmed` | warning | `samples`, `sent`; the worker has more series than a report holds, so it sends the first that fit. Once per start |
+| `outbox_not_gauged` | error | `error`; the outbox could not be read for `worker_outbox_results`, which keeps its last value |
 | `swap_in_use` | info | `bytes`; with each heartbeat while an attempt runs and swap is in use |
 
 Until the alert webhook exists, the worker logs each alert as a warning under its token, with `alert` `true` among its metadata:
@@ -430,7 +468,7 @@ Until the alert webhook exists, the worker logs each alert as a warning under it
 | `roster_checkpoint_refused` | `reason`, `source` | likewise for a checkpoint, or the stored one dropped at start (`source` `load`) |
 | `roster_fork_detected` | `version`, `held_hash`, `published_hash` | two rosters with valid signatures at one version; every time |
 
-Reserved worker metric names, exported with the metrics endpoint: `worker_system_reserve_bytes`, `worker_memory_pressure_events_total{level}`, `worker_swap_used_bytes` and `worker_requests_resent_total{object_type,reason}`, beside the roster metrics above. Until it exists, the worker counts them in memory.
+The worker's metrics, its scrape listener and its reports to the coordinator are in [Worker metrics](#worker-metrics). The roster metric names above are reserved for the worker too.
 
 ### Sealing
 

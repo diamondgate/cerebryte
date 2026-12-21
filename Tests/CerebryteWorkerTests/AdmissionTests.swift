@@ -1,5 +1,6 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -197,7 +198,9 @@ func aStartRefusedDefinitivelyDropsTheAttempt(status: Int, reason: String) async
   #expect(third.request.object != first.request.object)
   third.answer(.accepted)
   #expect(try await value(of: start) == .toldStarted)
-  #expect(await engine.resent == [ResendLabels(objectType: .attemptStart, reason: "roster_changed"): 1])
+  #expect(
+    engine.metrics.series(MetricCatalogue.workerRequestsResentTotal)
+      == [["object_type": "attempt-start", "reason": "roster_changed"]: 1])
 }
 
 extension EngineSetup {
@@ -236,8 +239,8 @@ extension EngineSetup {
   try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply()))
   for wait in [Duration.milliseconds(500), .seconds(1)] {
     try await setup.transport.next(where: isClaim).answer(.offer(offer))
-    // The heartbeat, the watch and the claim loop's back-off.
-    try await eventually { setup.clock.sleeperCount == 3 }
+    // The heartbeat, the watch, the report and the claim loop's back-off.
+    try await eventually { setup.clock.sleeperCount == 4 }
     setup.clock.advance(by: wait - .milliseconds(1))
     #expect(!setup.transport.hasPending(where: isClaim))
     setup.clock.advance(by: .milliseconds(1))
@@ -262,7 +265,7 @@ extension EngineSetup {
   try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply(maximumClaimWaitSeconds: 10)))
   let claimed = { try await setup.transport.next(where: isClaim) }
   let backedOff = { (wait: Duration) in
-    try await eventually { setup.clock.sleeperCount == 3 }
+    try await eventually { setup.clock.sleeperCount == 4 }
     setup.clock.advance(by: wait - .milliseconds(1))
     #expect(!setup.transport.hasPending(where: isClaim))
     setup.clock.advance(by: .milliseconds(1))

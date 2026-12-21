@@ -279,3 +279,18 @@ func theRequestTimeoutOutlastsTheLongestClaimWait(maximum: Int64) {
   ])
   #expect(await (try makeTransport(stub)).send(.publishPrekey(Data())) == .unreachable)
 }
+
+/// A report is PUT as its signed bytes; 204 is taken, and a refusal read as its `Problem`.
+@Test(.timeLimit(.minutes(1))) func aMetricsReportIsPutAndItsAnswerRead() async throws {
+  let taken = StubCoordinator(["/nodes/metrics": .init(status: 204)])
+  #expect(await (try makeTransport(taken)).send(.reportMetrics(Data("report".utf8))) == .accepted)
+  #expect(taken.requests.map(\.method) == ["PUT"])
+  #expect(taken.requests.first?.body == Data("report".utf8))
+  #expect(taken.requests.first?.contentType == signedObjectMediaType)
+  let stale = StubCoordinator([
+    "/nodes/metrics": .init(status: 409, body: try json(["reason": "stale_report"]))
+  ])
+  #expect(
+    await (try makeTransport(stale)).send(.reportMetrics(Data()))
+      == .refused(CoordinatorProblem(status: 409, reason: "stale_report")))
+}
