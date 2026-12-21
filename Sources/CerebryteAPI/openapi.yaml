@@ -442,16 +442,15 @@ paths:
         `sequence` counting from 1 (docs/spec/metrics.md, "Worker reports").
         Reports are totals, never deltas, so one lost loses no count. The
         coordinator keeps the newest report of each node in memory, with its
-        exact signed bytes; one of the held report's run no later by
-        `sequence` is refused with 409 `stale_report` and changes nothing,
-        one of another run replaces it, and the same object
-        again with 409 `replayed`. At most 512 samples, each value and the
-        `sequence` at most 2^53 - 1, a `started_at` at most the header's
-        `issued_at` + 120 s and
-        a `collected_at` from `started_at` to that bound (400
-        `invalid_body`), and 64 KiB (413 `body_too_large`). A sample whose name is not a
-        worker family of the catalogue, or whose labels are not exactly the
-        family's with each value in its set, is dropped and counted in
+        exact signed bytes; one of the held report's run no later by `sequence`
+        is refused with 409 `stale_report` and changes nothing, one of another
+        run replaces it, and the same object again with 409 `replayed`. At most
+        512 samples, each value and the `sequence` at most 2^53 - 1, a
+        `started_at` at most the header's `issued_at` + 120 s and a
+        `collected_at` from `started_at` to that bound (400 `invalid_body`), and
+        64 KiB (413 `body_too_large`). A sample whose name is not a worker
+        family of the catalogue, or whose labels are not exactly the family's
+        with each value in its set, is dropped and counted in
         `node_metrics_samples_dropped_total`, not refused. A report checked
         under a roster replaced before it was applied is refused with 409
         `roster_changed`; send it again.
