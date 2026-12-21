@@ -84,6 +84,16 @@ A checkpoint is valid for 10 minutes after signing, so sign it just before publi
 
 The coordinator listens on the loopback address by default, and on loopback only: `--host` takes another loopback address, such as `::1`, and `--port` another port. The state directory's rules, the trust file and restoring from a snapshot are in [Operations](operations.md#coordinator-state).
 
+To let a scraper on this Mac read the coordinator's metrics, start it with `--metrics-listen`, a loopback address and port. On its first start with it, the coordinator writes a token to `metrics-scrape-token` in the state directory, mode 0600, and every scrape must present it. The header is read from a file descriptor here, so the token appears in no process listing:
+
+```sh
+swift run cerebryte-coordinator --state-dir "$HOME/cerebryte-state" --metrics-listen 127.0.0.1:9464
+curl -sS -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$HOME/cerebryte-state/metrics-scrape-token")") \
+  http://127.0.0.1:9464/metrics
+```
+
+Without the token it answers 401 `scrape_token_required`, whatever is asked ([Operations](operations.md#scraping-the-metrics)).
+
 The job API is described by `Sources/CerebryteAPI/openapi.yaml` and specified in [the job queue](spec/job-queue.md). Until a roster is published, every job endpoint answers HTTP 503 `roster_unavailable`. Job requests must be signed by identities in the roster: an enrolled operator device sends them with `cerebryte` ([below](#use-the-fleet-from-an-operator-device)).
 
 ## Run a worker
@@ -163,15 +173,16 @@ swift run cerebryte submit --run-seconds 5 --exit-code 0 --wait
 
 `submit` reads the prekey directory inside the session and checks every prekey against the device's own roster chain, verified from the trust file, never on the coordinator's word. It seals the payload to each node whose grant covers the job and whose prekey passes ([sealed boxes](spec/sealed-box.md)), signs the job spec and submits it, and prints the job id, the nodes it sealed to, and any node left out or prekey refused, with the reason. It signs nothing when no node is left (`no_recipients`), since a job is never sent in cleartext. The coordinator offers the job only to the nodes it was sealed to. The worker logs `offer_admitted` and then `attempt_finished` with the outcome: `succeeded` for exit code 0, `failed` otherwise, and `failed` with `max_runtime_exceeded` for a job that runs past `--max-runtime-seconds` (60 s by default). A job whose `--run-seconds` equals its `--max-runtime-seconds` may fail on the limit too, so leave headroom. A job spec is valid for an hour. With `--wait`, `submit` then prints the job as `status` does.
 
-Read the job back, list the device's jobs and show the scheduling policy:
+Read the job back, list the device's jobs, show the scheduling policy and the coordinator's metrics:
 
 ```sh
 swift run cerebryte status <job id>
 swift run cerebryte jobs --state succeeded --limit 10
 swift run cerebryte policy
+swift run cerebryte metrics
 ```
 
-`status` shows the job's state and attempts, and its result: `verified` only once the worker's signed result checks out against the device's roster, for this job and an attempt the job lists as that worker's, from a node the job was sealed to and allowed to run it, as the device's own record of the spec it signed says; `unverified` with the reason otherwise. The state is the coordinator's word; the verified result is the worker's. `policy` shows each scheduling setting in force with its bounds.
+`status` shows the job's state and attempts, and its result: `verified` only once the worker's signed result checks out against the device's roster, for this job and an attempt the job lists as that worker's, from a node the job was sealed to and allowed to run it, as the device's own record of the spec it signed says; `unverified` with the reason otherwise. The state is the coordinator's word; the verified result is the worker's. `policy` shows each scheduling setting in force with its bounds. `metrics` prints every series the coordinator counts, as Prometheus text, or as JSON with `--json`: the job you submitted shows in `cerebryte_queue_transitions_total`.
 
 Cancel a job (the cancel is valid 5 minutes):
 
@@ -191,11 +202,14 @@ Each command exits 0 when done, 1 when refused (with the reason on standard erro
 | `Sources/CerebryteCore` | Shared types. Linux-portable. |
 | `Sources/CerebryteProtocol` | Signed objects, envelope and roster. Linux-portable. |
 | `Sources/CerebryteAPI` | The OpenAPI spec (source of truth) and generated types, server stubs and client. Linux-portable. |
+| `Sources/CerebryteLocalAPI` | The node-local OpenAPI document, the metrics scrape, and its generated types and server stubs. Linux-portable. |
 | `Sources/CSQLite` | Module map for the system SQLite library. |
 | `Sources/CerebryteStorage` | SQLite wrapper, migrations, snapshots, the persistent replay store, the roster chain and the fleet trust file. Linux-portable. |
 | `Sources/CerebryteJobs` | The job objects and their rules, shared by the coordinator and the worker. Linux-portable. |
 | `Sources/CerebryteSession` | Encrypted sessions: the signed handshake, the two HPKE contexts and the frames. Linux-portable. |
 | `Sources/CerebryteQueue` | The job queue: state machine, placement, fencing. Linux-portable. |
+| `Sources/CerebryteMetrics` | The metric registry, its closed catalogue and the JSON and Prometheus text encoders. Linux-portable. |
+| `Sources/CerebryteScrape` | The metrics scrape listener: its loopback address, its token file and its answers. Linux-portable. |
 | `Sources/CerebryteCoordinator` | Coordinator API handlers and server. Linux-portable. |
 | `Sources/cerebryte-coordinator` | Coordinator executable. macOS only. |
 | `Sources/CerebryteTestSupport` | Throwaway test fleets, clocks and fixtures, for tests only. |

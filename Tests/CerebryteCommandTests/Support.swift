@@ -90,7 +90,8 @@ final class CapturedLog: LogHandler, @unchecked Sendable {
 }
 
 /// The test fleet at roster version 3: an enrolled client, ``client``, an operator device with a software key in
-/// `operator-submit` and a role that reads the policy, and the coordinator's own identity, ``coordinator``. The
+/// `operator-submit` and a role that reads the policy and the metrics, and the coordinator's own identity,
+/// ``coordinator``. The
 /// coordinator holds the rosters, a checkpoint and `mac-1`'s prekey; the client's state directory holds what an
 /// enrollment leaves, versions 1 and 2 of the roster, so the client catches up through the directory.
 final class CommandScene: @unchecked Sendable {
@@ -123,7 +124,10 @@ final class CommandScene: @unchecked Sendable {
       document.roles.append(
         RosterRole(
           name: "policy-reader", builtin: false,
-          grants: [Grant(permission: "policy.read", scope: GrantScope(), condition: .none)]))
+          grants: [
+            Grant(permission: "policy.read", scope: GrantScope(), condition: .none),
+            Grant(permission: "metrics.read", scope: GrantScope(), condition: .none),
+          ]))
       for index in document.identities.indices where document.identities[index].id == Self.client {
         document.identities[index].bindings.append(
           RoleBinding(role: "policy-reader", scope: nil, expires: nil))

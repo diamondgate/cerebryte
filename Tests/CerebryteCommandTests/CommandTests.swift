@@ -388,6 +388,78 @@ func policyShowsEverySettingInForce() async throws {
   }
 }
 
+/// The coordinator's series as Prometheus text by default, or as the API's JSON.
+@Test(.timeLimit(.minutes(1)))
+func metricsPrintsTheCoordinatorsSeriesInEitherFormat() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    for arguments in [["metrics"], ["metrics", "--format", "text"]] {
+      let text = await scene.run(arguments, at: coordinator)
+      #expect(text.status == 0, "\(arguments)")
+      #expect(text.error.isEmpty)
+      let lines = text.output.split(separator: "\n", omittingEmptySubsequences: false)
+      #expect(lines.contains("# TYPE cerebryte_handshakes_total counter"), "\(arguments)")
+      #expect(lines.contains { $0.hasPrefix("cerebryte_handshakes_total{result=\"opened\"} ") })
+      #expect(lines.last == "")
+      #expect(!lines.dropLast().contains(""))
+    }
+    for arguments in [
+      ["metrics", "--format", "json"], ["metrics", "--json"], ["metrics", "--json", "--format", "json"],
+    ] {
+      let json = await scene.run(arguments, at: coordinator)
+      #expect(json.status == 0, "\(arguments)")
+      let object = try json.json
+      let process = try #require(object["process"] as? [String: Any])
+      #expect(process["role"] as? String == "coordinator")
+      let families = try #require(object["families"] as? [[String: Any]])
+      #expect(families.contains { $0["name"] as? String == "cerebryte_handshakes_total" })
+    }
+  }
+}
+
+/// Two formats asked for at once, or one there is not, is a usage error, and nothing is sent.
+@Test(.timeLimit(.minutes(1)))
+func metricsRefusesAFormatItCannotPrint() async throws {
+  let scene = try await CommandScene()
+  for arguments in [["metrics", "--json", "--format", "text"], ["metrics", "--format", "openmetrics"]] {
+    let ran = await scene.run(arguments, at: "http://127.0.0.1:1")
+    #expect(ran.status == 2, "\(arguments)")
+    #expect(ran.output.isEmpty)
+    #expect(!ran.error.contains("coordinator_unreachable"))
+  }
+}
+
+/// Without metrics.read in the roster, the coordinator refuses, and nothing is printed.
+@Test(.timeLimit(.minutes(1)))
+func metricsWithoutTheGrantIsRefused() async throws {
+  let scene = try await CommandScene()
+  try await scene.publish { document in
+    for index in document.roles.indices where document.roles[index].name == "policy-reader" {
+      document.roles[index].grants.removeAll { $0.permission == "metrics.read" }
+    }
+  }
+  try await serving(scene) { coordinator in
+    for arguments in [["metrics"], ["metrics", "--json"]] {
+      let refused = await scene.run(arguments, at: coordinator)
+      #expect(refused.status == 1, "\(arguments)")
+      #expect(refused.output.isEmpty)
+      #expect(refused.error == "cerebryte: refused: permission_not_granted (HTTP 403)\n")
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func metricsWithoutACoordinatorOrAnEnrollmentCarriesNothingOut() async throws {
+  let scene = try await CommandScene()
+  let unreachable = await scene.run(["metrics"], at: "http://127.0.0.1:1")
+  #expect(unreachable.status == 3)
+  #expect(unreachable.output.isEmpty)
+  let empty = try TemporaryDirectory()
+  let notEnrolled = await scene.run(["metrics", "--state-directory", empty.path], at: "http://127.0.0.1:1")
+  #expect(notEnrolled.status == 4)
+  #expect(notEnrolled.error.hasPrefix("cerebryte: not_enrolled: "))
+}
+
 // MARK: Refusals and failures
 
 @Test(.timeLimit(.minutes(1)))
@@ -534,7 +606,7 @@ func aLostReadChangedNothing() async throws {
   try await serving(scene) { coordinator in
     let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
     // The finish, then the read.
-    for arguments in [["status", id], ["jobs"], ["policy"]] {
+    for arguments in [["status", id], ["jobs"], ["policy"], ["metrics"], ["metrics", "--json"]] {
       let ran = await scene.run(
         arguments, at: coordinator, carrier: { address, _ in LosingCarrier(address, losingExchange: 2) })
       #expect(ran.status == 5, "\(arguments)")

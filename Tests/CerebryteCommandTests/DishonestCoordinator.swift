@@ -25,6 +25,8 @@ enum Substitution: Sendable {
   /// An answer about a job, to a read, a submission or a cancel, ends with `keys` added to its JSON, as raw text:
   /// repeated keys among them.
   case appendsKeys(String)
+  /// The metrics text read answers with `bytes`.
+  case metricsText(Data)
 }
 
 extension CommandScene {
@@ -115,6 +117,11 @@ private struct SubstitutingTransport: ServerTransport {
         var bytes = try await Data(collecting: answer, upTo: 1 << 24)
         bytes.insert(
           contentsOf: Data(#""x_note":"\#(value)","#.utf8), at: bytes.index(after: bytes.startIndex))
+        return (response, HTTPBody(bytes))
+      }
+    case (.metricsText(let bytes), .get, "/metrics/text"):
+      return { request, body, metadata in
+        let (response, _) = try await handler(request, body, metadata)
         return (response, HTTPBody(bytes))
       }
     default:

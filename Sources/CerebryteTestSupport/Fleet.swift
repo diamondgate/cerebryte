@@ -338,7 +338,8 @@ public struct Fleet: Sendable {
       RosterRole(name: "client", builtin: true, grants: submitter),
       // The floor of `schedule.tuning.write` needs presence whatever the grant's condition.
       RosterRole(
-        name: "scheduler", builtin: false, grants: [grant("schedule.tuning.write"), grant("policy.read")]),
+        name: "scheduler", builtin: false,
+        grants: [grant("schedule.tuning.write"), grant("policy.read"), grant("metrics.read")]),
     ]
   }()
 

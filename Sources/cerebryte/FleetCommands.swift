@@ -186,3 +186,68 @@ struct Policy: Command {
     return lines
   }
 }
+
+struct Metrics: Command {
+  static let configuration = CommandConfiguration(
+    abstract: "Show the coordinator's metrics: every series it counts, as Prometheus text or as JSON.",
+    discussion: """
+      Needs metrics.read in the roster. --format text, the default, prints the text exposition format, version \
+      0.0.4, which a file-based collector can take on a schedule; --format json, or --json, prints the API's JSON \
+      (docs/spec/metrics.md, "Formats").
+      """)
+
+  enum Format: String, ExpressibleByArgument, CaseIterable {
+    case text
+    case json
+  }
+
+  @OptionGroup var global: GlobalOptions
+
+  @Option(help: "text or json. Default: json with --json, else text.")
+  var format: Format?
+
+  func validate() throws {
+    if global.json, format == .text { throw ValidationError("--json and --format text ask for two formats.") }
+  }
+
+  func run(in environment: Environment, logger: Logger) async throws(Failure) {
+    let format = format ?? (global.json ? .json : .text)
+    try await Invocation.run(global, in: environment, logger: logger) {
+      (invocation) async throws(Failure) -> Void in
+      try await invocation.reading { () async throws(Failure) in
+        switch format {
+        case .json: try await Self.showJSON(invocation)
+        case .text: try await Self.showText(invocation)
+        }
+      }
+    }
+  }
+
+  /// The API's JSON, once it decodes as a snapshot.
+  private static func showJSON(_ invocation: Invocation) async throws(Failure) {
+    let answer = try await invocation.call { try await invocation.api.getMetrics() }
+    switch answer {
+    case .ok(let ok): _ = try invocation.decoded { try ok.body.json }
+    case .default(let status, let problem): throw Invocation.refusal(status, problem)
+    }
+    try invocation.printAnswer()
+  }
+
+  /// The text as it came, each line printed so that it cannot drive the terminal.
+  private static func showText(_ invocation: Invocation) async throws(Failure) {
+    let answer = try await invocation.call { try await invocation.api.getMetricsText() }
+    switch answer {
+    case .ok(let ok): _ = try invocation.decoded { try ok.body.plainText }
+    case .default(let status, let problem): throw Invocation.refusal(status, problem)
+    }
+    guard let text = String(validating: try invocation.lastAnswerBody(), as: UTF8.self) else {
+      throw .outcomeUnknown("invalid_response")
+    }
+    // Lines end at each line feed, as the format has them: as characters, a carriage return and a line feed are one.
+    var lines = text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map {
+      String(String.UnicodeScalarView($0))
+    }
+    if lines.last == "" { lines.removeLast() }
+    invocation.print(lines: lines)
+  }
+}
