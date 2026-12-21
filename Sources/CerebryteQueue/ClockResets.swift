@@ -50,8 +50,9 @@ public struct ClockResetHolding: Equatable, Sendable {
 extension JobQueue {
   /// Verifies a `clock-reset` against the current roster, as its node will: its signers, its body, and every check
   /// a signed object gets except its times and replay, which its node judges against its raw clock. The path's node
-  /// must be the one it names.
-  public func verifyClockReset(_ encoded: Data, for nodeID: String) throws(QueueRejection)
+  /// must be the one it names. Anyone who can reach the API can ask for it, so it runs off the queue, as a roster's
+  /// verification does.
+  public nonisolated func verifyClockReset(_ encoded: Data, for nodeID: String) throws(QueueRejection)
     -> VerifiedClockReset
   {
     guard let held = gate.roster.current else { throw .rosterUnavailable }
@@ -69,10 +70,16 @@ extension JobQueue {
 
   /// Holds a reset of another node's mark for that node's heartbeat answers, append-only: refused unless it is
   /// valid by the coordinator's clock and names an active `node` identity of the current roster. A copy already held
-  /// changes nothing.
-  public func holdClockReset(_ encoded: Data, for nodeID: String) throws(QueueRejection) -> ClockResetHolding
+  /// changes nothing. It is verified off the queue.
+  public nonisolated func holdClockReset(_ encoded: Data, for nodeID: String) async throws(QueueRejection)
+    -> ClockResetHolding
   {
-    let verified = try verifyClockReset(encoded, for: nodeID)
+    try await hold(try verifyClockReset(encoded, for: nodeID), for: nodeID)
+  }
+
+  private func hold(_ verified: VerifiedClockReset, for nodeID: String) throws(QueueRejection)
+    -> ClockResetHolding
+  {
     let now = self.now
     if let late = verified.object.header.validityRejection(at: now) { throw .object(late) }
     guard let roster = gate.roster.current?.roster,

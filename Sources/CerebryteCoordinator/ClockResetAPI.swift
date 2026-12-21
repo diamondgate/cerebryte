@@ -27,7 +27,7 @@ extension CoordinatorAPI {
         return published(nodeID: nodeID, replacing: holding.replacesHighWater, outcome: .held)
       }
       let reset = try await refusedClockReset(for: nodeID) { () async throws(APIProblem) in
-        let verified = try await queued { try await queue.verifyClockReset(object, for: nodeID) }
+        let verified = try await queued { try queue.verifyClockReset(object, for: nodeID) }
         let reset = ClockReset(verified)
         do throws(ClockResetRefusal) {
           try clock.apply(reset, as: nodeID)
