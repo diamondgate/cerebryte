@@ -201,7 +201,7 @@ public actor WorkerEngine {
               return
             }
           }
-          // A listener that ends before it listens has failed, or was cancelled: either way the worker stops.
+          // A listener that ends before it listens has failed, or was canceled: either way the worker stops.
           guard await Self.signaled(listening) else { return }
         }
         try await self.recoverAtStart()
