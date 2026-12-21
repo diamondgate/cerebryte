@@ -55,19 +55,17 @@ public struct ClockGuardSettings: Equatable, Sendable {
 }
 
 /// A `clock-reset` whose signature and signers have been verified against the roster: an authority's statement
-/// that `nodeID`'s mark `replacesHighWater` is wrong (docs/spec/time.md, "Reset"). Only the reset's verifier makes
-/// one.
+/// that `nodeID`'s mark `replacesHighWater` is wrong (docs/spec/time.md, "Reset"). Made only from what
+/// ``ClockResetVerifier`` verified, so nothing applies a reset that skipped verification.
 public struct ClockReset: Sendable {
   public let object: SignedObject
   public let nodeID: String
   public let replacesHighWater: Int64
 
-  // Internal, so nothing outside this module can make a reset that skipped verification: the clock-reset
-  // verifier must live in this module.
-  init(object: SignedObject, nodeID: String, replacesHighWater: Int64) {
-    self.object = object
-    self.nodeID = nodeID
-    self.replacesHighWater = replacesHighWater
+  public init(_ verified: VerifiedClockReset) {
+    object = verified.object
+    nodeID = verified.body.nodeID
+    replacesHighWater = verified.body.replacesHighWater
   }
 }
 
@@ -77,8 +75,11 @@ public enum ClockResetRefusal: String, Error, Equatable, Sendable, CaseIterable 
   case otherNode = "other_node"
   /// It replaces a mark this node does not hold: another, or one a reset already replaced.
   case markMismatch = "mark_mismatch"
-  /// Its `issued_at` and this node's system clock are further apart than the agreement limit.
+  /// Its `issued_at` is further ahead of this node's system clock than the agreement limit: the authority's clock
+  /// and the node's disagree.
   case clockDisagrees = "clock_disagrees"
+  /// This node's system clock is past its expiry.
+  case expired
   /// The node is not `behind`.
   case notBehind = "not_behind"
   /// The node has a quarantine to complete from an earlier reset.
@@ -255,14 +256,15 @@ public final class ClockGuard: Sendable {
   @discardableResult
   public func flush() throws -> [ClockEvent] { try write(ignoringInterval: true) }
 
-  /// Applies a verified reset (docs/spec/time.md, "Reset"): only for this node, replacing the mark it holds, when
-  /// its system clock agrees with the reset's `issued_at` within `agreementLimit`, never wider than the backwards
-  /// limit, and only while `behind`. The mark is lowered to the system clock and the node is quarantined until
-  /// ``completeQuarantine()``.
+  /// Applies a verified reset (docs/spec/time.md, "Reset"): only for this node, replacing the mark it holds, issued
+  /// no more than `agreementLimit` ahead of its system clock, never wider than the backwards limit, not yet expired
+  /// by that clock, and only while `behind`. The mark is lowered to the system clock and the node is quarantined
+  /// until ``completeQuarantine()``. Returns the events written, the reset's last.
+  @discardableResult
   public func applyReset(
     _ reset: ClockReset, nodeID: String, agreementLimit: Duration
-  ) throws(ClockResetRefusal) {
-    try writing.withLock { _ throws(ClockResetRefusal) in
+  ) throws(ClockResetRefusal) -> [ClockEvent] {
+    try writing.withLock { _ throws(ClockResetRefusal) -> [ClockEvent] in
       let (applied, events, written) = try held.withLock {
         held throws(ClockResetRefusal) -> (AppliedReset, [ClockEvent], MarkReading) in
         _ = observe(&held)
@@ -270,11 +272,12 @@ public final class ClockGuard: Sendable {
         guard reset.nodeID == nodeID else { throw .otherNode }
         guard !reckoning.quarantined else { throw .quarantinePending }
         guard reset.replacesHighWater == reckoning.mark else { throw .markMismatch }
-        // D15: never wider than the backwards limit, whatever the caller asks.
+        // Never wider than the backwards limit, whatever the caller asks.
         let limit = min(agreementLimit, Duration.seconds(reckoning.backwardsLimit))
-        guard Self.agree(reset.object.header.issuedAt, reckoning.system, within: limit) else {
+        guard Self.isNotAhead(reset.object.header.issuedAt, of: reckoning.system, by: limit) else {
           throw .clockDisagrees
         }
+        guard reckoning.system <= reset.object.header.expiresAt else { throw .expired }
         guard reckoning.state == .behind else { throw .notBehind }
         let events = reckoning.pending
         held.reckoning.pending = []
@@ -296,13 +299,16 @@ public final class ClockGuard: Sendable {
         held.writtenHighWater = applied.event.highWater
         held.writtenAt = now
       }
+      return events + [applied.event]
     }
   }
 
   /// Ends the quarantine a reset began, once the node has carried it out. Does nothing when there is none, so an
-  /// interrupted quarantine can be carried out and completed again.
-  public func completeQuarantine() throws {
-    try writing.withLock { _ in
+  /// interrupted quarantine can be carried out and completed again. Returns the events written, the completion
+  /// last; none when there was no quarantine.
+  @discardableResult
+  public func completeQuarantine() throws -> [ClockEvent] {
+    try writing.withLock { _ -> [ClockEvent] in
       let write = held.withLock { held -> Write? in
         let now = monotonic()
         _ = held.reckoning.observe(system: system.now().timeIntervalSince1970, monotonic: now)
@@ -313,7 +319,7 @@ public final class ClockGuard: Sendable {
           events: events + [held.reckoning.quarantineCompletion], highWater: held.reckoning.mark,
           reading: reading(of: held.reckoning), monotonic: now)
       }
-      guard let write else { return }
+      guard let write else { return [] }
       do {
         try store.completeQuarantine(write.events, raisingMarkTo: write.highWater, at: write.reading)
       } catch {
@@ -325,6 +331,7 @@ public final class ClockGuard: Sendable {
         held.writtenHighWater = max(held.writtenHighWater ?? write.highWater, write.highWater)
         held.writtenAt = write.monotonic
       }
+      return write.events
     }
   }
 
@@ -369,9 +376,11 @@ public final class ClockGuard: Sendable {
     held.reckoning.observe(system: system.now().timeIntervalSince1970, monotonic: monotonic())
   }
 
-  /// Whether `issuedAt` and the system clock `system` are at most `limit` apart, in whole seconds.
-  private static func agree(_ issuedAt: Int64, _ system: Int64, within limit: Duration) -> Bool {
-    let (apart, overflow) = system.subtractingReportingOverflow(issuedAt)
-    return !overflow && apart.magnitude <= UInt64(max(0, limit.components.seconds))
+  /// Whether `issuedAt` is at most `limit` ahead of the system clock `system`, in whole seconds. Only this side is
+  /// bounded: a reset reaches a node some time after it was signed, by a heartbeat reply or by hand, and how late
+  /// it may be is bounded by its lifetime.
+  private static func isNotAhead(_ issuedAt: Int64, of system: Int64, by limit: Duration) -> Bool {
+    let (ahead, overflow) = issuedAt.subtractingReportingOverflow(system)
+    return overflow ? issuedAt < system : ahead <= max(0, limit.components.seconds)
   }
 }

@@ -1,6 +1,6 @@
 # Time
 
-Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. Measuring clock offset between nodes, the operating limits, and the signed `clock-reset` object are designed, not implemented, and are not yet specified here; until the reset exists, nothing applies one, so no node is ever `quarantined`.
+Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. The signed `clock-reset` object and a node's checks before it applies one are implemented as [Reset](#reset) says; delivering one, and the quarantine after it, are not yet, so no node is ever `quarantined`. Measuring clock offset between nodes and the operating limits are designed, not implemented, and are not yet specified here.
 
 Every signed object is judged against the verifier's clock, within a 120 s tolerance either way ([signed-object.md](signed-object.md#verification)). A clock turned back far enough would make an expired object fresh again, revive an expired signer or prekey, and, once the object's replay record has been pruned, let the same object be accepted twice. The guard keeps a node's judgment of time from going backwards, whatever its system clock does.
 
@@ -97,18 +97,33 @@ The stored mark is never lowered except by a reset recorded in the same transact
 
 ## Reset
 
-A mark far in the future, left by a clock that was ahead and was then corrected, would keep the node `behind` until true time passes it. A reset, signed by the fleet's authority, replaces it. The node applies a reset only when all of these hold, and otherwise changes nothing:
+A mark far in the future, left by a clock that was ahead and was then corrected, would keep the node `behind` until true time passes it. A reset, signed by the fleet's authority, replaces it.
+
+A reset is a [signed object](signed-object.md) of type `clock-reset`, audience `fleet`, with a lifetime of at most 300 s. It is signed as a roster is: by the identity key of a vault node in the node's current roster with the presence key of a `console` identity in it, or, under development trust, by the development key alone. A signer's standing is judged at its `issued_at`, as a roster's is ([roster.md](roster.md)). Its body is strict I-JSON:
+
+| Member | Value |
+|---|---|
+| `node_id` | The roster id of the node whose mark it replaces |
+| `replaces_high_water` | That mark, Unix seconds: an integer from 0 to 2^53 - 1 |
+| `reason` | Why, for the record: 1 to 256 printable ASCII characters, spaces included |
+
+An unknown member, a `null`, or a member twice refuses it, as for every signed body. Verifying it against the roster compares none of its times with any clock, and records nothing against replay: it is the one object judged against the node's raw clock, since the node's guarded time is the very mark it replaces, and it works once because it names that mark. The vectors in `spec/vectors/clock-reset.json` cover the object and the checks below.
+
+The node applies a verified reset only when all of these hold, in this order, and otherwise changes nothing:
 
 | Check | Refusal |
 |---|---|
 | It names this node | `other_node` |
 | No quarantine from an earlier reset is pending. A quarantined node still reports how far its clock is behind its mark | `quarantine_pending` |
 | It replaces the mark this node holds | `mark_mismatch` |
-| Its `issued_at` and this node's raw clock agree within the agreement limit, never wider than `clock_backwards_limit_seconds`: the authority's clock and the node's agree | `clock_disagrees` |
+| Its `issued_at` is no more than `clock_backwards_limit_seconds` ahead of this node's raw clock: the authority's clock and the node's agree | `clock_disagrees` |
+| This node's raw clock is not past its `expires_at` | `expired` |
 | The node is `behind` | `not_behind` |
 | It was never applied here: no reset with its content hash is in `clock_events`, checked in the transaction that records it. A node whose clock ran ahead to the same mark again, and was turned back to agree with the same `issued_at`, would otherwise take it twice | `already_applied` |
 
 Its signers are checked against the roster before it reaches these checks. A reset that cannot be recorded is `store_unavailable`.
+
+Only one side of the clock agreement is bounded by the limit. A reset reaches a node some time after it was signed, relayed in a heartbeat answer or brought by hand, so its `issued_at` is normally behind the node's raw clock; how far behind is bounded by its lifetime, judged by the same raw clock. Bounding that side by the limit too would refuse a reset delivered more than a few seconds late. It would add no protection either. A reset lowers the mark to the node's raw clock, so the danger is a raw clock behind true time. If the authority's clock is right and the reset is a seconds old in true time as the node applies it, a node whose clock lags true time by d reads its raw clock a - d past `issued_at`. Refusing an `issued_at` more than the limit ahead caps d at a plus the limit, the same cap both sides together give; nothing a node holds tells it a reset's true age, so no check against its clock caps d further. What bounds the harm is that a reset applies once, to the one node and mark it names, and only to a node that is `behind`, and that it expires by that node's clock 300 s after it was issued. A node whose clock is ahead of the authority's only loses as much of the reset's lifetime. A reset never delivered could still be replayed to its node, behind the same mark, by a clock set back by about the reset's age; the quarantine covers what such a node could take twice.
 
 Applying a reset records the object's exact bytes and its content hash in `clock_events`. The bytes carry its protected header, which names its signers, and their signatures, so the log alone shows who authorized each reset; there is no separate signer column. The content hash covers the header and body but not the signature bytes, so a copy with a re-encoded signature is still the same reset, and still `already_applied`. Applying it lowers the mark to the node's raw clock, and puts the node in `quarantined`. A clock that ran ahead also pruned replay records of objects still fresh in true time, so before taking work again the node carries out a quarantine that refuses any second copy of those objects, and then records its completion. The quarantine outlives a restart. Completing it again does nothing, so a quarantine interrupted part-way is carried out and completed again.
 
