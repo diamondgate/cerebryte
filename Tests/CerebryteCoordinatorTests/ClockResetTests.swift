@@ -258,7 +258,8 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
 // MARK: Quarantine
 
 /// A coordinator's quarantine ends every session, drops a node's prekey and the checkpoint issued while its clock ran
-/// ahead, which would keep newer genuine ones out, keeps what is not dated ahead, then takes work again.
+/// ahead, which would keep newer genuine ones out, keeps what is not dated ahead, brings back a job submitted there,
+/// then takes work again.
 @Test(.timeLimit(.minutes(1))) func aCoordinatorsQuarantineEndsEverySessionAndDropsWhatIsDatedAhead()
   async throws
 {
@@ -280,6 +281,9 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   _ = try await coordinator.queue.publishPrekey(
     try fleet.prekey(for: Fleet.linux, key: try PrekeyPrivateKey()))
   _ = try await coordinator.queue.publishCheckpoint(try fleet.checkpoint(of: fleet.roster))
+  guard case .created = try await coordinator.queue.submit(try fleet.jobSpec()) else {
+    throw CoordinatorTestError.notCreated
+  }
   fleet.clock.advance(by: -3_600)
 
   let verified = try ClockResetVerifier(
@@ -305,6 +309,9 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   let dropped = log.lines("dated_ahead_dropped")
   #expect(dropped.map { $0["object_type"] } == ["prekey", "roster-checkpoint"])
   #expect(dropped.first?["node_id"] == "\(Fleet.linux)")
+  let moved = log.lines("dated_ahead_moved")
+  #expect(moved.map { $0["column"] } == ["jobs.submitted_at", "jobs.not_before"])
+  #expect(moved.map { $0["count"] } == ["1", "1"])
   #expect(coordinator.clockGuard.status.state == .ok)
   // The prekey not dated ahead is still held; the node whose prekey was dropped is told it holds none.
   let held = try await coordinator.queue.heartbeat(try fleet.heartbeat(by: Fleet.mac))
@@ -314,6 +321,7 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   // Carried out once: a second pass does nothing.
   await clock.carryOutQuarantine(queue: coordinator.queue, sessions: sessions)
   #expect(log.lines("dated_ahead_dropped").count == 2)
+  #expect(log.lines("dated_ahead_moved").count == 2)
 }
 
 /// A quarantine an earlier run left pending, its reset applied before the coordinator stopped, is carried out by the
