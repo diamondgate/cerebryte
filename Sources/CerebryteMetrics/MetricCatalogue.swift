@@ -183,7 +183,7 @@ public enum MetricCatalogue {
     labels: [.enumeration("event", ClockEventLabel.self)])
   public static let clockWorkRefusedTotal = MetricFamily(
     "clock_work_refused_total", .counter,
-    "Requests refused while the clock guard refuses new work, or signed before its latest reset, by operation.",
+    "Requests refused while the clock guard refuses new work, by operation.",
     labels: [.enumeration("operation", OperationLabel.self)])
   public static let clockResetPublishedTotal = MetricFamily(
     "clock_reset_published_total", .counter,

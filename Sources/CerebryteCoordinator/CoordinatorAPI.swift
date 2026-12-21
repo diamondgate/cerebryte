@@ -590,8 +590,7 @@ extension CoordinatorAPI {
 
 extension CoordinatorAPI {
   /// Runs `operation`'s handler body; a refusal becomes the operation's `default` response with a `Problem`. Each
-  /// refusal the queue made is counted once, in `queue_rejections_total`, and one of a request signed before the
-  /// coordinator's latest clock reset in `clock_work_refused_total` too.
+  /// refusal the queue made is counted once, in `queue_rejections_total`.
   ///
   /// - Parameter gatedByClock: false only for `publishClockReset`, which refuses for the clock itself every reset
   ///   but one naming the coordinator.
@@ -612,9 +611,6 @@ extension CoordinatorAPI {
         queue.metrics.increment(
           MetricCatalogue.queueRejectionsTotal,
           labels: [LabelValue(operation), LabelValue(Reason(token: rejection.reason))])
-        if rejection == .signedBeforeReset {
-          queue.metrics.increment(MetricCatalogue.clockWorkRefusedTotal, labels: [LabelValue(operation)])
-        }
       default:
         break
       }
