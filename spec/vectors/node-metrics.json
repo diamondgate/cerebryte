@@ -320,6 +320,41 @@
     },
     {
       "body" : {
+        "collected_at" : 1800000000,
+        "run_id" : "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+        "samples" : [
+
+        ],
+        "sequence" : 9007199254740991,
+        "started_at" : 1799999940
+      },
+      "dropped" : 0,
+      "issued_at" : 1800000000,
+      "kept" : [
+
+      ],
+      "name" : "sequence up to 2^53 - 1 taken"
+    },
+    {
+      "body" : {
+        "collected_at" : 1800000000,
+        "run_id" : "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+        "samples" : [
+
+        ],
+        "sequence" : 9007199254740992,
+        "started_at" : 1799999940
+      },
+      "dropped" : 0,
+      "issued_at" : 1800000000,
+      "kept" : [
+
+      ],
+      "name" : "sequence past 2^53 - 1 refused",
+      "refused" : "invalid_body"
+    },
+    {
+      "body" : {
         "collected_at" : 1800000121,
         "run_id" : "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         "samples" : [

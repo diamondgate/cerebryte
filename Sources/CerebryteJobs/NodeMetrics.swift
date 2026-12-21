@@ -55,6 +55,7 @@ public struct NodeMetricsBody: Codable, Equatable, Sendable {
       throw .invalidBody("run_id is 32 lowercase hex digits")
     }
     guard sequence >= 1 else { throw .invalidBody("sequence starts at 1") }
+    guard sequence <= maximumInteger else { throw .invalidBody("sequence is at most 2^53 - 1") }
     guard startedAt >= 0 else { throw .invalidBody("started_at is not negative") }
     guard collectedAt >= 0 else { throw .invalidBody("collected_at is not negative") }
     let bound = issuedAt.addingReportingOverflow(Self.maximumSecondsPastIssue)

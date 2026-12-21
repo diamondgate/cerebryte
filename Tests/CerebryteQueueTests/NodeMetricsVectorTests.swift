@@ -179,6 +179,8 @@ struct NodeMetricsVectorFile: Codable {
           "a value past 2^53 - 1 refused",
           samples: [sample("worker_swap_used_bytes", [:], NodeMetricSample.maximumValue + 1)]),
         .init("sequence below 1 refused", sequence: 0, samples: []),
+        .init("sequence up to 2^53 - 1 taken", sequence: NodeMetricSample.maximumValue),
+        .init("sequence past 2^53 - 1 refused", sequence: NodeMetricSample.maximumValue + 1),
         .init(
           "started_at past issued_at + 120 refused", startedAt: 1_800_000_121, collectedAt: 1_800_000_121),
         .init("collected_at past issued_at + 120 refused", collectedAt: 1_800_000_121),
