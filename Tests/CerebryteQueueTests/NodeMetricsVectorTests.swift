@@ -47,26 +47,31 @@ import Testing
 }
 
 /// The bytes strict parsing refuses before any rule of the body is looked at, and a body that parses but breaks
-/// one, each with the reason a coordinator answers.
+/// one, each with the reason a coordinator answers; and bytes it takes, in another member order and spacing.
 @Test(.timeLimit(.minutes(1))) func nodeMetricsVectorsCoverTheBytesStrictParsingRefuses() throws {
   let cases = try NodeMetricsVectorFile.load().encodedCases
   #expect(
     Set(cases.compactMap(\.refused))
       == ["unknown_field", "duplicate_member_name", "non_integer_number", "malformed_body", "invalid_body"])
-  #expect(cases.allSatisfy { $0.refused != nil })
-  #expect(cases.count >= 9)
+  #expect(cases.contains { $0.refused == nil && !$0.kept.isEmpty && $0.dropped > 0 })
+  #expect(cases.count >= 10)
 }
 
-/// The coordinator answers each byte-level case with its reason, signed by a node and sent as any report is.
-@Test(.timeLimit(.minutes(1))) func theCoordinatorRefusesEachEncodedCaseForItsReason() async throws {
+/// The coordinator answers each byte-level case as it says, signed by a node and sent as any report is: refused
+/// with its reason, or taken with the samples it keeps, each from a node of its own.
+@Test(.timeLimit(.minutes(1))) func theCoordinatorAnswersEachEncodedCaseAsItSays() async throws {
   let harness = try Harness()
   for encodedCase in try NodeMetricsVectorFile.load().encodedCases {
     let signed = try harness.fleet.sign(
       .nodeMetrics, body: encodedCase.body, by: Fleet.mac, issuedAt: encodedCase.issuedAt, lifetime: 120)
     let reason = await refusal { try await harness.queue.reportNodeMetrics(signed) }
     #expect(reason == encodedCase.refused, "\(encodedCase.name)")
+    guard encodedCase.refused == nil else { continue }
+    let held = await harness.queue.heldNodeMetrics[Fleet.mac]?.samples.map {
+      NodeMetricSample(name: $0.family.name, labels: $0.labels, value: $0.value)
+    }
+    #expect(held == encodedCase.kept, "\(encodedCase.name)")
   }
-  #expect(await harness.queue.heldNodeMetrics.isEmpty)
 }
 
 private func refusal(_ body: () async throws -> Void) async -> String? {
@@ -124,8 +129,8 @@ struct NodeMetricsVectorFile: Codable {
       found.append(vectorCase.name)
     }
     for encodedCase in encodedCases
-    where encodedCase.refused
-      != NodeMetricsEncodedCase.refusal(of: encodedCase.body, issuedAt: encodedCase.issuedAt)
+    where encodedCase.expected
+      != NodeMetricsEncodedCase.taken(of: encodedCase.body, issuedAt: encodedCase.issuedAt)
     {
       found.append(encodedCase.name)
     }
@@ -200,6 +205,18 @@ struct NodeMetricsVectorFile: Codable {
   }
 
   private static let encodedCases: [NodeMetricsEncodedCase] = [
+    .init(
+      "taken in another member order and spacing, an unknown name dropped",
+      """
+      {
+        "samples": [
+          {"value": 3, "labels": {}, "name": "worker_outbox_results"},
+          {"labels": {}, "name": "worker_gpu_temperature_celsius", "value": 61}
+        ],
+        "collected_at": 1800000000, "sequence": 1, "started_at": 1799999940,
+        "run_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+      }
+      """),
     .init("an unknown field", #"{\#(prefix), "samples": [], "node": "mac-1"}"#),
     .init(
       "an unknown sample field",
@@ -297,36 +314,44 @@ struct NodeMetricsVectorCase: Codable {
   }
 }
 
-/// A body as exact bytes, and the reason a coordinator refuses it.
+/// A body as exact bytes, and what a coordinator takes of it: the reason it refuses it, or the samples it keeps
+/// and how many it drops.
 struct NodeMetricsEncodedCase: Codable {
   var name: String
   var issuedAt: Int64
   var bodyBase64: String
   var refused: String?
+  var kept: [NodeMetricSample]
+  var dropped: Int
 
   enum CodingKeys: String, CodingKey {
     case name
     case issuedAt = "issued_at"
     case bodyBase64 = "body_base64"
-    case refused
+    case refused, kept, dropped
   }
 
   init(_ name: String, _ json: String) {
     self.name = name
     issuedAt = 1_800_000_000
     bodyBase64 = Data(json.utf8).base64EncodedString()
-    refused = Self.refusal(of: Data(json.utf8), issuedAt: issuedAt)
+    let taken = Self.taken(of: Data(json.utf8), issuedAt: issuedAt)
+    refused = taken.refused
+    kept = taken.kept
+    dropped = taken.dropped
   }
 
   var body: Data { Data(base64Encoded: bodyBase64) ?? Data() }
 
-  /// The reason the coordinator refuses `body`, strict parsing's first, or nil if it takes it.
-  static func refusal(of body: Data, issuedAt: Int64) -> String? {
+  var expected: NodeMetricsVectorCase.Taken { .init(refused: refused, kept: kept, dropped: dropped) }
+
+  /// What the coordinator takes of `body`: refused for strict parsing's reason first, then for the body's rules.
+  static func taken(of body: Data, issuedAt: Int64) -> NodeMetricsVectorCase.Taken {
     switch Result(catching: { () throws(StrictJSONBodyError) in
       try StrictJSONBody.decode(NodeMetricsBody.self, from: body)
     }) {
-    case .success(let decoded): NodeMetricsVectorCase.taken(of: decoded, issuedAt: issuedAt).refused
-    case .failure(let error): error.rawValue
+    case .success(let decoded): NodeMetricsVectorCase.taken(of: decoded, issuedAt: issuedAt)
+    case .failure(let error): .init(refused: error.rawValue, kept: [], dropped: 0)
     }
   }
 }
