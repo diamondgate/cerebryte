@@ -135,6 +135,12 @@ func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
   #expect(six.metricsListen?.host == "::1")
 }
 
+/// The address is parsed once, as the option is read: an address the listener cannot take refuses the command
+/// before anything is opened, so no later step finds it unparsed and goes without the listener.
+private func refusedListenAddress(_ address: String, because reason: String) -> String {
+  "The value '\(address)' is invalid for '--metrics-listen <address:port>': \(reason)"
+}
+
 /// An address off loopback refuses the command before anything is opened.
 @Test(
   .timeLimit(.minutes(1)), arguments: ["0.0.0.0:9464", "192.168.1.10:9464", "localhost:9464", "[::]:9464"])
@@ -143,8 +149,9 @@ func aScrapeListenerOffLoopbackIsRefused(address: String) {
     try Serve.parse(stateDir + ["--metrics-listen", address])
   } throws: { error in
     Serve.message(for: error)
-      == "--metrics-listen is \(address); the scrape listener listens on a literal loopback address only, in "
-      + "127.0.0.0/8 or ::1"
+      == refusedListenAddress(
+        address,
+        because: "the scrape listener listens on a literal loopback address only, in 127.0.0.0/8 or ::1")
   }
 }
 
@@ -154,7 +161,7 @@ func aScrapeAddressNotInTheFormIsRefused(address: String) throws {
   #expect {
     try Serve.parse(stateDir + ["--metrics-listen", address])
   } throws: { error in
-    Serve.message(for: error) == refusal.description
+    Serve.message(for: error) == refusedListenAddress(address, because: refusal.reason)
   }
 }
 

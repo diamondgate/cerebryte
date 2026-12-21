@@ -16,14 +16,20 @@ public struct ScrapeAddress: Equatable, Sendable, CustomStringConvertible {
     /// The port is not a number from 1 to 65535.
     case portOutOfRange(String)
 
+    /// Why, without what was given.
+    public var reason: String {
+      switch self {
+      case .malformed: "write a loopback address and a port, as 127.0.0.1:9464 or [::1]:9464"
+      case .notLoopback:
+        "the scrape listener listens on a literal loopback address only, in 127.0.0.0/8 or ::1"
+      case .portOutOfRange: "its port must be from 1 to 65535"
+      }
+    }
+
     public var description: String {
       switch self {
-      case .malformed(let text):
-        "--metrics-listen is \(text); write a loopback address and a port, as 127.0.0.1:9464 or [::1]:9464"
-      case .notLoopback(let text):
-        "--metrics-listen is \(text); the scrape listener listens on a literal loopback address only, in "
-          + "127.0.0.0/8 or ::1"
-      case .portOutOfRange(let text): "--metrics-listen is \(text); its port must be from 1 to 65535"
+      case .malformed(let text), .notLoopback(let text), .portOutOfRange(let text):
+        "--metrics-listen is \(text); \(reason)"
       }
     }
   }

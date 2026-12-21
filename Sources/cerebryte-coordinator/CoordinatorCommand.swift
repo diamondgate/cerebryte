@@ -93,15 +93,16 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "The window of session_refusal_alert_threshold, in seconds.")
   var sessionRefusalAlertWindowSeconds = SessionSettings().refusalAlertWindowSeconds
 
+  /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
   @Option(
-    name: .customLong("metrics-listen"),
     help: ArgumentHelp(
       """
       Serve the metrics to a local scraper on this address and port, a loopback address only, as 127.0.0.1:9464 \
       or [::1]:9464. The scraper presents the token in metrics-scrape-token in the state directory, made on the \
       first start with it. Off unless given.
-      """, valueName: "address:port"))
-  var metricsListenText: String?
+      """, valueName: "address:port"),
+    transform: Self.scrapeAddress)
+  var metricsListen: ScrapeAddress?
 
   @Option(help: "Seconds one rendering of the metrics answers every scrape for.")
   var metricsScrapeCacheSeconds = ScrapeSettings().cacheSeconds
@@ -109,8 +110,13 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "Log metrics_scrape_refused at most once within this long for each reason.")
   var metricsScrapeRefusalLogWindowSeconds = ScrapeSettings().refusalLogWindowSeconds
 
-  /// The scrape listener's address, if one was given; checked by `validate()`.
-  var metricsListen: ScrapeAddress? { metricsListenText.flatMap { try? ScrapeAddress(parsing: $0) } }
+  private static func scrapeAddress(_ text: String) throws -> ScrapeAddress {
+    do {
+      return try ScrapeAddress(parsing: text)
+    } catch {
+      throw ValidationError(error.reason)
+    }
+  }
 
   /// The scrape listener's settings as given.
   var scrapeSettings: ScrapeSettings {
@@ -146,7 +152,6 @@ struct Serve: AsyncParsableCommand {
     do {
       try sessionSettings.validate()
       try scrapeSettings.validate()
-      if let metricsListenText { _ = try ScrapeAddress(parsing: metricsListenText) }
     } catch let error as CustomStringConvertible & Error {
       throw ValidationError(error.description)
     }

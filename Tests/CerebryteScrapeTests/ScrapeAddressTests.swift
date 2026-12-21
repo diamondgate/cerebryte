@@ -60,3 +60,16 @@ import Testing
     try ScrapeAddress(host: "0.0.0.0", port: 0)
   }
 }
+
+/// A refusal's description names the option and the value; its reason is the rest, for a parser that names them.
+@Test(.timeLimit(.minutes(1))) func aRefusalSaysWhyApartFromWhatWasGiven() {
+  let refusals: [ScrapeAddress.Refusal] = [.malformed("a"), .notLoopback("b:1"), .portOutOfRange("c:0")]
+  for refusal in refusals {
+    let given =
+      switch refusal {
+      case .malformed(let text), .notLoopback(let text), .portOutOfRange(let text): text
+      }
+    #expect(refusal.description == "--metrics-listen is \(given); \(refusal.reason)")
+  }
+  #expect(ScrapeAddress.Refusal.portOutOfRange("c:0").reason == "its port must be from 1 to 65535")
+}
