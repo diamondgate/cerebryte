@@ -133,10 +133,15 @@ func aReportBodyTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64,
 
 /// A run id is 16 random bytes, new for each start of the worker.
 @Test(.timeLimit(.minutes(1))) func eachRunIDIsNew() throws {
-  let first = NodeMetricsBody.newRunID()
-  let second = NodeMetricsBody.newRunID()
-  #expect(first != second)
-  for runID in [first, second] {
+  // 256 draws: a run id of fewer random bytes than 16 repeats among them, 16 random bytes never in practice, and
+  // every byte position varies.
+  let drawn = (0..<256).map { _ in NodeMetricsBody.newRunID() }
+  #expect(Set(drawn).count == drawn.count)
+  for position in 0..<16 {
+    let start = 2 * position
+    #expect(Set(drawn.map { $0.utf8.dropFirst(start).prefix(2).map { $0 } }).count > 1)
+  }
+  for runID in drawn.prefix(2) {
     #expect(runID.count == 32)
     #expect(runID.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) })
     #expect(throws: Never.self) {
