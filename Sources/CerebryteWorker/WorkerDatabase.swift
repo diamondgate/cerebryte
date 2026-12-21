@@ -8,10 +8,12 @@ public enum WorkerDatabase {
   /// "CBWK" in the file header.
   public static let applicationID: Int32 = 0x4342_574B
 
+  /// The clock's migrations come right after the replay store's: clock migration 1 seeds the mark from the latest
+  /// time a migration was applied, which must be one an earlier start applied, never one the same upgrade brings.
   public static let kind = DatabaseKind(
     name: "worker", applicationID: applicationID,
     migrations: [
-      SQLiteReplayStore.migrations, RosterStore.migrations, workerMigrations, ClockMarkStore.migrations,
+      SQLiteReplayStore.migrations, ClockMarkStore.migrations, RosterStore.migrations, workerMigrations,
     ]
     .flatMap { $0 })
 

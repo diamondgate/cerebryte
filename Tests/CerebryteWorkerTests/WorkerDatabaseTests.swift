@@ -52,7 +52,7 @@ import Testing
     ])
   #expect(
     WorkerDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
-      "replay 1", "roster 1", "roster 2", "worker 1", "worker 2", "clock 1",
+      "replay 1", "clock 1", "roster 1", "roster 2", "worker 1", "worker 2",
     ])
 }
 
@@ -83,17 +83,18 @@ import Testing
 }
 
 /// The worker migration runs in one transaction with its ledger row: one that fails part-way leaves nothing,
-/// and the next open runs it again from the start.
+/// and the next open runs it again from the start. The clock's and roster migration 2, which run before it, stay
+/// applied.
 @Test(.timeLimit(.minutes(1))) func anInterruptedWorkerMigrationLeavesNothingAndRunsAgain() throws {
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
     name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
     migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1)))
-  // Roster migration 2 runs before the worker's and commits on its own, so the earlier engine refuses the
-  // database left, which is read here as one with every roster migration.
+  // The clock's migration and roster migration 2 run before the worker's and commit on their own, so the earlier
+  // engine refuses the database left, which is read here as one with those too.
   let beforeWorker = DatabaseKind(
     name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
-    migrations: SQLiteReplayStore.migrations + RosterStore.migrations)
+    migrations: SQLiteReplayStore.migrations + ClockMarkStore.migrations + RosterStore.migrations)
   do {
     let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
     // A table in the way makes the migration fail after it has created the tables before it.
@@ -108,7 +109,7 @@ import Testing
   do {
     let database = try StateDatabase.open(beforeWorker, in: directory.path, at: Fleet.start + 2)
     #expect(try tableCount("attempts", in: database) == 0)
-    #expect(try ledgerRows(in: database) == 3)
+    #expect(try ledgerRows(in: database) == 4)
     try database.withConnection { try $0.execute("DROP TABLE worker_events") }
   }
   let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 3)
@@ -266,6 +267,24 @@ private let pinnedNode: StaticString =
   #expect(throws: StorageError.schemaNewerThanEngine(component: "clock", version: 1)) {
     try StateDatabase.open(earlier, in: directory.path, at: fleet.clock.unixSeconds)
   }
+}
+
+/// The clock's migration applies right after the replay store's, before the roster's and the worker's the same
+/// upgrade brings, so it seeds the mark from when an earlier start last migrated, not from the upgrade's own rows:
+/// a worker upgraded an hour later starts unconfirmed, at that mark.
+@Test(.timeLimit(.minutes(1))) func anUpgradeSeedsTheWorkersMarkFromTheReleaseBefore() throws {
+  let directory = try TemporaryDirectory()
+  let fleet = try Fleet()
+  let earlier = DatabaseKind(
+    name: WorkerDatabase.kind.name, applicationID: WorkerDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1))
+      + Array(WorkerDatabase.workerMigrations.prefix(1)))
+  _ = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
+  fleet.clock.advance(by: 3_600)
+  let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
+  let clockGuard = try NodeClocks.worker(following: fleet.clock).clockGuard(on: database)
+  #expect(clockGuard.status.state == .unconfirmed)
+  #expect(clockGuard.status.highWater == Fleet.start)
 }
 
 /// Every row of the pinned node, the event log and the roster chain.
