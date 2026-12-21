@@ -1,0 +1,172 @@
+import CerebryteDeviceEnrollment
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@_spi(Testing) @testable import CerebryteStorage
+@testable import CerebryteWorker
+
+// A signed `clock-reset` replaces a mark a clock that ran ahead left in the future (docs/spec/time.md, "Reset"). The
+// coordinator only relays it: the worker applies it only once it verifies against the roster it holds and its guard
+// takes it.
+
+/// How far ahead the worker's clock ran before it was corrected.
+private let excursion: TimeInterval = 3_600
+
+/// A ready worker whose clock ran an hour ahead long enough to write its mark, then was set right: `behind`.
+private func behindWorker(_ setup: EngineSetup) async throws -> (engine: WorkerEngine, mark: Int64) {
+  let engine = try await setup.readyEngine()
+  setup.fleet.clock.advance(by: excursion)
+  await engine.watch()
+  let mark = setup.fleet.clock.unixSeconds
+  setup.fleet.clock.advance(by: -excursion)
+  #expect(await engine.environment.clockGuard.status.state == .behind)
+  return (engine, mark)
+}
+
+/// One heartbeat round whose answer carries `reset`; returns the clock the heartbeat reported.
+private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset: Data) async throws
+  -> HeartbeatClock?
+{
+  let round = Task { try await engine.heartbeat() }
+  let request = try await setup.transport.nextHeartbeat()
+  let reported = try request.body(HeartbeatBody.self).clock
+  request.answer(
+    .heartbeat(
+      HeartbeatReply(
+        attempts: [], maximumClaimWaitSeconds: 25,
+        rosters: DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil),
+        prekeyID: setup.prekeyID, clockReset: reset)))
+  try await value(of: round)
+  return reported
+}
+
+@Test(.timeLimit(.minutes(1))) func aHeartbeatReportsTheWorkersClockGuard() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  let round = Task { try await engine.heartbeat() }
+  let request = try await setup.transport.nextHeartbeat()
+  #expect(
+    try request.body(HeartbeatBody.self).clock == HeartbeatClock(state: .ok, highWater: Fleet.start))
+  request.answer(.heartbeat(try setup.reply(rosters: try setup.chain())))
+  try await value(of: round)
+}
+
+/// A reset relayed in a heartbeat's answer, signed as a roster is, naming this node and its mark, is applied: the
+/// mark is the system clock again, the next heartbeat reports it, and the reset is raised and counted.
+@Test(.timeLimit(.minutes(1))) func aRelayedResetForThisNodesMarkIsApplied() async throws {
+  let setup = try EngineSetup()
+  let (engine, mark) = try await behindWorker(setup)
+  let reset = try setup.fleet.clockReset(for: Fleet.mac, replaces: mark)
+  #expect(try await round(setup, engine, carrying: reset) == HeartbeatClock(state: .behind, highWater: mark))
+  let status = await engine.environment.clockGuard.status
+  #expect(status.highWater == Fleet.start)
+  #expect(status.state == .quarantined)
+  #expect(
+    setup.alerts.all.last
+      == .clockResetApplied(
+        replacedHighWater: mark, highWater: Fleet.start,
+        resetHash: try SignedObject(parsing: reset).contentHash.lowercaseHex))
+  #expect(engine.metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
+  #expect(engine.metrics.value(MetricCatalogue.clockEventsTotal, ["event": "reset_applied"]) == 1)
+  #expect(engine.metrics.value(MetricCatalogue.clockHighWaterTimestampSeconds) == Double(Fleet.start))
+  #expect(engine.metrics.value(MetricCatalogue.clockState, ["state": "quarantined"]) == 1)
+  #expect(setup.log.entries("development_key_accepted").map { $0.metadata["object_type"] } == ["clock-reset"])
+  let next = try await round(setup, engine, carrying: reset)
+  #expect(next == HeartbeatClock(state: .quarantined, highWater: Fleet.start))
+}
+
+/// A heartbeat refused `stale_heartbeat` with a reset is sent again at once once the reset is applied, reporting
+/// the new mark.
+@Test(.timeLimit(.minutes(1))) func aResetCarriedByAStaleHeartbeatRefusalIsAppliedAndTheHeartbeatSentAgain()
+  async throws
+{
+  let setup = try EngineSetup()
+  let (engine, mark) = try await behindWorker(setup)
+  let round = Task { try await engine.heartbeat() }
+  let refused = try await setup.transport.nextHeartbeat()
+  refused.answer(
+    .refused(
+      CoordinatorProblem(
+        status: 409, reason: "stale_heartbeat",
+        rosters: DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil),
+        clockReset: try setup.fleet.clockReset(for: Fleet.mac, replaces: mark))))
+  let again = try await setup.transport.nextHeartbeat()
+  #expect(
+    try again.body(HeartbeatBody.self).clock == HeartbeatClock(state: .quarantined, highWater: Fleet.start))
+  again.answer(.heartbeat(try setup.reply()))
+  try await value(of: round)
+}
+
+/// Each reset the worker's checks refuse leaves the mark as it was, raises nothing, and is logged and counted once
+/// however often it is relayed.
+@Test(.timeLimit(.minutes(1))) func aResetThatFailsAnyCheckIsRefusedAndLoggedOnce() async throws {
+  let setup = try EngineSetup()
+  let (engine, mark) = try await behindWorker(setup)
+  let fleet = setup.fleet
+  let body = try fleet.encode(ClockResetBody(nodeID: Fleet.mac, replacesHighWater: mark, reason: "corrected"))
+  let refusals: [(Data, String)] = [
+    (
+      try fleet.sign(.clockReset, body: body, by: Fleet.laptop, lifetime: 300, audience: "fleet"),
+      "signers_not_authorized"
+    ),
+    (try fleet.clockReset(for: Fleet.otherMac, replaces: mark), "other_node"),
+    (try fleet.clockReset(for: Fleet.mac, replaces: mark - 1), "mark_mismatch"),
+    (try fleet.clockReset(for: Fleet.mac, replaces: mark, issuedAt: Fleet.start + 6), "clock_disagrees"),
+    (try fleet.clockReset(for: Fleet.mac, replaces: mark, issuedAt: Fleet.start - 301), "expired"),
+    (Data("not a signed object".utf8), "malformed"),
+  ]
+  for (reset, _) in refusals {
+    _ = try await round(setup, engine, carrying: reset)
+    _ = try await round(setup, engine, carrying: reset)
+  }
+  #expect(
+    setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] } == refusals.map { .string($0.1) })
+  #expect(engine.metrics.series(MetricCatalogue.clockResetRefusedTotal).values.reduce(0, +) == 6)
+  #expect(await engine.environment.clockGuard.status.highWater == mark)
+  #expect(!setup.alerts.all.contains { if case .clockResetApplied = $0 { true } else { false } })
+}
+
+/// A worker not `behind` its mark applies no reset, and one applied is never applied twice.
+@Test(.timeLimit(.minutes(1))) func aResetIsAppliedOnlyWhileBehindAndOnlyOnce() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let early = try setup.fleet.clockReset(for: Fleet.mac, replaces: Fleet.start)
+  _ = try await round(setup, engine, carrying: early)
+  #expect(setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] } == ["not_behind"])
+
+  setup.fleet.clock.advance(by: excursion)
+  await engine.watch()
+  let mark = setup.fleet.clock.unixSeconds
+  setup.fleet.clock.advance(by: -excursion)
+  let reset = try setup.fleet.clockReset(for: Fleet.mac, replaces: mark)
+  _ = try await round(setup, engine, carrying: reset)
+  // The same reset again, and another naming the mark it replaced, once the clock is ahead again.
+  setup.fleet.clock.advance(by: excursion)
+  await engine.watch()
+  setup.fleet.clock.advance(by: -excursion)
+  _ = try await round(setup, engine, carrying: reset)
+  #expect(
+    setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] } == [
+      "not_behind", "quarantine_pending",
+    ])
+  #expect(engine.metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
+}
+
+/// Under production trust a reset needs a vault node's identity key with a console's presence key, as a roster does.
+@Test(.timeLimit(.minutes(1))) func underProductionTrustAResetIsSignedAsARosterIs() async throws {
+  let setup = try EngineSetup(try Fleet(trust: .production))
+  let (engine, mark) = try await behindWorker(setup)
+  let fleet = setup.fleet
+  let body = try fleet.encode(ClockResetBody(nodeID: Fleet.mac, replacesHighWater: mark, reason: "corrected"))
+  let vaultAlone = try fleet.sign(.clockReset, body: body, by: Fleet.vault, lifetime: 300, audience: "fleet")
+  _ = try await round(setup, engine, carrying: vaultAlone)
+  #expect(
+    setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] } == ["signers_not_authorized"])
+  _ = try await round(setup, engine, carrying: try fleet.clockReset(for: Fleet.mac, replaces: mark))
+  #expect(await engine.environment.clockGuard.status.highWater == Fleet.start)
+  #expect(setup.log.entries("development_key_accepted").isEmpty)
+}

@@ -178,6 +178,8 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   #expect(alert.2["high_water"] == "\(Fleet.start)")
   #expect(alert.2["reset_hash"] == "\(try SignedObject(parsing: own).contentHash.lowercaseHex)")
   #expect(log.all.contains { $0.1 == "clock_state_changed" && $0.2["to"] == "quarantined" })
+  let accepted = log.all.filter { $0.1 == "development_key_accepted" }.map { $0.2["object_type"] }
+  #expect(accepted == ["clock-reset"])
 }
 
 /// A node whose clock was ahead when its last heartbeat was accepted is refused `stale_heartbeat` once corrected,
