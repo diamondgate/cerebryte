@@ -26,6 +26,13 @@ import Testing
   #expect(cases.contains { $0.refused != nil })
 }
 
+@Test(.timeLimit(.minutes(1))) func nodeMetricsVectorsCoverTheLargestValue() throws {
+  let cases = try NodeMetricsVectorFile.load().cases
+  let largest: Int64 = (1 << 53) - 1
+  #expect(cases.contains { $0.refused != nil && $0.body.samples.contains { $0.value > largest } })
+  #expect(cases.contains { $0.kept.contains { $0.value == largest } })
+}
+
 @Test(.timeLimit(.minutes(1))) func nodeMetricsVectorsCoverTheTimeBounds() throws {
   let cases = try NodeMetricsVectorFile.load().cases
   let bound = { (vectorCase: NodeMetricsVectorCase) in vectorCase.issuedAt + 120 }

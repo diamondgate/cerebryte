@@ -48,10 +48,17 @@ private func reportJSON(samples: String, extra: String = "") -> String {
   }
 }
 
-/// The sequence starts at 1; times are Unix seconds; a report holds at most 512 samples.
+/// The sequence starts at 1; times are Unix seconds; a report holds at most 512 samples, each a value JSON carries
+/// exactly, at most 2^53 - 1.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
+    (
+      NodeMetricsBody(
+        runID: validRunID, startedAt: 1, sequence: 1, collectedAt: 1,
+        samples: [NodeMetricSample(name: "worker_swap_used_bytes", labels: [:], value: 1 << 53)]),
+      "a sample's value is at most 2^53 - 1"
+    ),
     (
       NodeMetricsBody(
         runID: String(repeating: "AB", count: 16), startedAt: 1, sequence: 1, collectedAt: 1, samples: []),
@@ -100,6 +107,13 @@ func aReportBodyTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64,
   let timed = NodeMetricsBody(
     runID: validRunID, startedAt: startedAt, sequence: 1, collectedAt: collectedAt, samples: [])
   #expect(throws: JobBodyError.invalidBody(detail)) { try timed.validated(issuedAt: 1_000) }
+}
+
+@Test(.timeLimit(.minutes(1))) func aSampleValueOfTheLargestExactIntegerIsValid() {
+  let largest = NodeMetricsBody(
+    runID: validRunID, startedAt: 1, sequence: 1, collectedAt: 1,
+    samples: [NodeMetricSample(name: "worker_swap_used_bytes", labels: [:], value: (1 << 53) - 1)])
+  #expect(throws: Never.self) { try largest.validated(issuedAt: 1) }
 }
 
 @Test(.timeLimit(.minutes(1))) func aReportBodyTimedUpToItsBoundIsValid() {

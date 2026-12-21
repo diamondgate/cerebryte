@@ -194,3 +194,16 @@ private let admitted = ["result": "admitted", "reason": "none"]
   _ = try await setup.reportRound(engine)
   #expect(setup.log.entries("metrics_report_trimmed").count == 1)
 }
+
+/// A value past 2^53 - 1, which JSON does not carry exactly, is left out of a report rather than cost it the
+/// coordinator's refusal; the largest exact one is sent.
+@Test(.timeLimit(.minutes(1))) func aValuePastTheExactIntegersIsLeftOutOfAReport() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  engine.metrics.set(MetricCatalogue.workerSwapUsedBytes, to: 9_007_199_254_740_992)
+  let past = try await setup.reportRound(engine)
+  #expect(try past.report.value("worker_swap_used_bytes") == nil)
+  #expect(throws: Never.self) { try past.report.validated(issuedAt: try past.object.header.issuedAt) }
+  engine.metrics.set(MetricCatalogue.workerSwapUsedBytes, to: 9_007_199_254_740_991)
+  #expect(try await setup.reportRound(engine).report.value("worker_swap_used_bytes") == 9_007_199_254_740_991)
+}
