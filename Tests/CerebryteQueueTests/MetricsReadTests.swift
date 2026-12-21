@@ -19,9 +19,9 @@ private func decision(_ result: String, _ reason: String) -> [String: String] {
   let harness = try Harness()
   harness.queue.metrics.increment(
     MetricCatalogue.directoryRequestsTotal, labels: [LabelValue(HandlingResult.accepted)])
-  let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop)
+  let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 1_234)
   #expect(snapshot.process.role == .coordinator)
-  #expect(snapshot.process.collectedAt == Double(harness.clock.unixSeconds))
+  #expect(snapshot.process.collectedAt == 1_234)
   let names = Set(snapshot.families.map(\.name))
   #expect(names.contains(MetricCatalogue.directoryRequestsTotal.exportedName))
   #expect(
@@ -31,7 +31,7 @@ private func decision(_ result: String, _ reason: String) -> [String: String] {
 @Test(.timeLimit(.minutes(1))) func anIdentityWithoutMetricsReadIsRefusedAndCounted() async throws {
   let harness = try Harness()
   await expectRejection(.permissionDenied(.permissionNotGranted)) {
-    _ = try await harness.queue.metricsSnapshot(for: Fleet.agent)
+    _ = try await harness.queue.metricsSnapshot(for: Fleet.agent, collectedAt: 0)
   }
   // Every other permission, unrestricted, is not this one.
   let others = Permission.catalogue.filter { $0 != .metricsRead && !$0.nodeOnly }.map {
@@ -39,7 +39,7 @@ private func decision(_ result: String, _ reason: String) -> [String: String] {
   }
   try harness.changeRoster { $0.bind(Fleet.laptop, toRoleWith: others) }
   await expectRejection(.permissionDenied(.permissionNotGranted)) {
-    _ = try await harness.queue.metricsSnapshot(for: Fleet.laptop)
+    _ = try await harness.queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 0)
   }
   #expect(
     harness.queue.metrics.series(MetricCatalogue.authzDecisionsTotal) == [
@@ -51,16 +51,18 @@ private func decision(_ result: String, _ reason: String) -> [String: String] {
   let harness = try Harness()
   try harness.changeRoster { document in document.update(Fleet.laptop) { $0.status = .suspended } }
   await expectRejection(.permissionDenied(.subjectNotActive)) {
-    _ = try await harness.queue.metricsSnapshot(for: Fleet.laptop)
+    _ = try await harness.queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 0)
   }
   await expectRejection(.permissionDenied(.unknownSubject)) {
-    _ = try await harness.queue.metricsSnapshot(for: "nobody")
+    _ = try await harness.queue.metricsSnapshot(for: "nobody", collectedAt: 0)
   }
 }
 
 @Test(.timeLimit(.minutes(1))) func noMetricsAreReadWithoutARoster() async throws {
   let harness = try Harness(published: false)
-  await expectRejection(.rosterUnavailable) { _ = try await harness.queue.metricsSnapshot(for: Fleet.laptop) }
+  await expectRejection(.rosterUnavailable) {
+    _ = try await harness.queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 0)
+  }
 }
 
 /// The database's one connection is held by another thread for the whole read: a read that ran a query would wait
@@ -79,7 +81,7 @@ private func decision(_ result: String, _ reason: String) -> [String: String] {
   defer { release.signal() }
   try await eventually { held.withLock { $0 } }
   let queue = harness.queue
-  let read = Task { try await queue.metricsSnapshot(for: Fleet.laptop) }
+  let read = Task { try await queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 0) }
   let snapshot = try await value(of: read, within: .seconds(10))
   #expect(!snapshot.families.isEmpty)
 }

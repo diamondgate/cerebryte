@@ -282,10 +282,11 @@ extension CoordinatorAPI {
     return output
   }
 
-  /// The registry as it is now, for the session's peer if its grants let it read it.
+  /// The registry as it is now, collected at raw time, for the session's peer if its grants let it read it.
   private func metricsSnapshot() async throws(APIProblem) -> MetricsSnapshot {
     let principal = try RequestPrincipal.required()
-    return try await queued { try await queue.metricsSnapshot(for: principal) }
+    let collectedAt = clockGuard.rawClock.now().timeIntervalSince1970
+    return try await queued { try await queue.metricsSnapshot(for: principal, collectedAt: collectedAt) }
   }
 
   private func countMetricsRead(_ operation: OperationLabel, _ result: HandlingResult) {

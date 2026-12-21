@@ -1399,11 +1399,14 @@ public actor JobQueue {
     return try schedulingState(for: principal, under: roster)
   }
 
-  /// The process's metrics as they are now, with the nodes' reports held, if `principal`'s grants let it read them.
-  /// Read from memory only, with the grant decided against the roster held: it runs no query.
-  public func metricsSnapshot(for principal: String) throws(QueueRejection) -> MetricsSnapshot {
+  /// The process's metrics as of `collectedAt`, a Unix time the caller reads at raw time, as a scrape's is, with the
+  /// nodes' reports held, if `principal`'s grants let it read them. Read from memory only, with the grant decided
+  /// against the roster held: it runs no query.
+  public func metricsSnapshot(for principal: String, collectedAt: Double) throws(QueueRejection)
+    -> MetricsSnapshot
+  {
     try requireMetricsRead(by: principal)
-    var snapshot = metrics.snapshot(collectedAt: clock.now().timeIntervalSince1970)
+    var snapshot = metrics.snapshot(collectedAt: collectedAt)
     snapshot.nodes = nodeReports()
     return snapshot
   }

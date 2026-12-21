@@ -310,7 +310,7 @@ private func report(
   let harness = try Harness()
   harness.clock.advance(by: 30)
   try await harness.report(sequence: 4, samples: [offers(2)])
-  let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop)
+  let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 0)
   let node = try #require(MetricNodeID(Fleet.mac))
   let held = try #require(await harness.held())
   #expect(
@@ -337,10 +337,11 @@ func aReportPastItsBoundIsStale(bound: Int64) async throws {
   let age = { harness.queue.metrics.value(MetricCatalogue.nodeMetricsReportAgeSeconds, ["node": Fleet.mac]) }
   #expect(age() == 0)
   try await harness.sweep(after: TimeInterval(bound))
-  #expect(try await harness.queue.metricsSnapshot(for: Fleet.laptop).nodes?.first?.stale == false)
+  #expect(
+    try await harness.queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 0).nodes?.first?.stale == false)
   #expect(age() == Double(bound))
   try await harness.sweep(after: 1)
-  let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop)
+  let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 0)
   #expect(snapshot.nodes?.first?.stale == true)
   #expect(!PrometheusTextEncoder.encode(harness.queue.textSnapshot(of: snapshot)).contains("worker_offers"))
   #expect(
@@ -350,7 +351,8 @@ func aReportPastItsBoundIsStale(bound: Int64) async throws {
   #expect(age() == Double(bound + 101))
   // The node's next report is fresh again.
   try await harness.report(sequence: 2, samples: [offers(3)])
-  #expect(try await harness.queue.metricsSnapshot(for: Fleet.laptop).nodes?.first?.stale == false)
+  #expect(
+    try await harness.queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 0).nodes?.first?.stale == false)
   #expect(age() == 0)
 }
 
@@ -364,7 +366,7 @@ func aReportPastItsBoundIsStale(bound: Int64) async throws {
 @Test(.timeLimit(.minutes(1))) func withTheExportOffTheTextCarriesNoReport() async throws {
   let harness = try Harness(exportsNodeReports: false)
   try await harness.report(samples: [offers(2)])
-  let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop)
+  let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 0)
   #expect(snapshot.nodes?.count == 1)
   #expect(!PrometheusTextEncoder.encode(harness.queue.textSnapshot(of: snapshot)).contains("worker_offers"))
   #expect(

@@ -269,6 +269,22 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
   }
 }
 
+/// A metrics read is collected at what the coordinator's clock reads, as a scrape is, not at its guarded time: one
+/// holding at its mark still says when it read its metrics.
+@Test(.timeLimit(.minutes(1))) func aMetricsReadIsCollectedAtWhatTheClockReads() async throws {
+  let scene = try await ServedScene()
+  let clock = scene.fleet.clock
+  clock.advance(by: 4)
+  _ = scene.coordinator.clockGuard.status
+  clock.advance(by: -4)
+  #expect(scene.coordinator.clockGuard.status.state == .holding)
+  try await scene.application().test(.router) { client in
+    let laptop = try await client.openSession(try scene.initiator())
+    let json = try #require(try await client.read("/metrics", in: laptop))
+    #expect(try json.json(MetricsSnapshot.self).process.collectedAt == clock.now().timeIntervalSince1970)
+  }
+}
+
 /// A node's report is read inside a session only, by a peer holding `metrics.read`: as the node signed it, for the
 /// client to verify. The reports held are listed in the JSON and carried in the text. Each read is counted.
 @Test(.timeLimit(.minutes(1))) func aNodesReportIsReadAsSignedInsideASession() async throws {
