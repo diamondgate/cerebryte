@@ -212,8 +212,8 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
 }
 
 /// A node whose clock was ahead when its last heartbeat was accepted is refused `stale_heartbeat` once corrected,
-/// with the reset held for it, and accepted earlier than that heartbeat only once it reports the mark the reset
-/// replaced: once, and only for heartbeats signed since the reset.
+/// with the reset held for it, and accepted earlier than that heartbeat only once it reports the reset applied:
+/// once.
 @Test(.timeLimit(.minutes(1))) func theStaleHeartbeatMarkGivesWayOnlyOnceTheNodeReportsTheResetApplied()
   async throws
 {
@@ -234,12 +234,18 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     #expect(try carried.json(CarriedReset.self).reason == "stale_heartbeat")
     #expect(try carried.json(CarriedReset.self).reset == reset)
 
-    // Signed before the reset could have been applied: refused, whatever mark it reports.
+    let hash = try SignedObject(parsing: reset).contentHash
     let quarantined = { (issuedAt: Int64) in
-      try fleet.heartbeat(issuedAt: issuedAt, clock: HeartbeatClock(state: .quarantined, highWater: issuedAt))
+      try fleet.heartbeat(
+        issuedAt: issuedAt,
+        clock: HeartbeatClock(state: .quarantined, highWater: issuedAt, appliedReset: hash))
     }
-    let early = try await client.post("/nodes/heartbeat", try quarantined(Fleet.start + 2 - 61))
-    #expect(early.problem?.reason == "stale_heartbeat")
+    // Naming no reset applied: refused, whatever mark it reports.
+    let unnamed = try await client.post(
+      "/nodes/heartbeat",
+      try fleet.heartbeat(
+        issuedAt: Fleet.start + 3, clock: HeartbeatClock(state: .quarantined, highWater: Fleet.start + 3)))
+    #expect(unnamed.problem?.reason == "stale_heartbeat")
     // The mark still the one replaced: refused.
     let unapplied = try await client.post(
       "/nodes/heartbeat", try fleet.heartbeat(issuedAt: Fleet.start + 3, clock: behind(ahead)))

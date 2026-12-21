@@ -977,6 +977,30 @@ func anAppliedResetLowersTheMarkAndQuarantinesTheNodeUntilItsQuarantineIsComplet
   #expect(try restarted.events().count == 5)
 }
 
+/// The guard says which reset it applied last, by content hash, for the node's heartbeats to report; a restart
+/// reads it from the event log. None before any is applied.
+@Test(.timeLimit(.minutes(1))) func theGuardNamesTheLatestResetItApplied() throws {
+  let directory = try TemporaryDirectory()
+  let system: ManualClock
+  let second: ClockReset
+  do {
+    let corrected = try CorrectedNode(in: directory)
+    #expect(corrected.node.clockGuard.appliedReset == nil)
+    let first = try corrected.reset()
+    try corrected.apply(first)
+    #expect(corrected.node.clockGuard.appliedReset == first.object.contentHash)
+    try corrected.node.clockGuard.completeQuarantine()
+    corrected.node.pass(100)
+    corrected.node.step(-3600)
+    second = try corrected.reset(replaces: corrected.raw + 100, issuedAt: corrected.raw - 3500)
+    try corrected.apply(second)
+    #expect(corrected.node.clockGuard.appliedReset == second.object.contentHash)
+    system = corrected.node.system
+  }
+  let restarted = try GuardedNode(in: directory, system: system)
+  #expect(restarted.clockGuard.appliedReset == second.object.contentHash)
+}
+
 /// A reset names the mark it replaces, which it changes: it works once.
 @Test(.timeLimit(.minutes(1))) func aResetIsAppliedOnce() throws {
   let directory = try TemporaryDirectory()

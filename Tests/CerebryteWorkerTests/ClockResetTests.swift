@@ -77,8 +77,12 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   #expect(engine.metrics.value(MetricCatalogue.clockEventsTotal, ["event": "quarantine_completed"]) == 1)
   #expect(engine.metrics.value(MetricCatalogue.clockState, ["state": "ok"]) == 1)
   #expect(setup.log.entries("development_key_accepted").map { $0.metadata["object_type"] } == ["clock-reset"])
+  // The next heartbeat names it, so the coordinator takes it though it is older than the last one taken.
   let next = try await round(setup, engine, carrying: reset)
-  #expect(next == HeartbeatClock(state: .ok, highWater: Fleet.start))
+  #expect(
+    next
+      == HeartbeatClock(
+        state: .ok, highWater: Fleet.start, appliedReset: try SignedObject(parsing: reset).contentHash))
 }
 
 /// A heartbeat refused `stale_heartbeat` with a reset is sent again at once once the reset is applied, reporting
@@ -90,15 +94,17 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   let (engine, mark) = try await behindWorker(setup)
   let round = Task { try await engine.heartbeat() }
   let refused = try await setup.transport.nextHeartbeat()
+  let reset = try setup.fleet.clockReset(for: Fleet.mac, replaces: mark)
   refused.answer(
     .refused(
       CoordinatorProblem(
         status: 409, reason: "stale_heartbeat",
-        rosters: DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil),
-        clockReset: try setup.fleet.clockReset(for: Fleet.mac, replaces: mark))))
+        rosters: DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil), clockReset: reset)))
   let again = try await setup.transport.nextHeartbeat()
   #expect(
-    try again.body(HeartbeatBody.self).clock == HeartbeatClock(state: .ok, highWater: Fleet.start))
+    try again.body(HeartbeatBody.self).clock
+      == HeartbeatClock(
+        state: .ok, highWater: Fleet.start, appliedReset: try SignedObject(parsing: reset).contentHash))
   again.answer(.heartbeat(try setup.reply()))
   try await value(of: round)
 }
