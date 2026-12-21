@@ -141,7 +141,7 @@ private let admitted = ["result": "admitted", "reason": "none"]
     _ = try await setup.reportRound(engine, answer: .refused(CoordinatorProblem(status: 409, reason: reason)))
   }
   #expect(await engine.reportRefusals.count <= WorkerEngine.maximumReportRefusalsLogged + 1)
-  let logged = setup.log.entries("metrics_report_refused").map { $0.metadata["reason"] }
+  let logged = setup.log.entries("metrics_report_refused").map { $0.metadata["reason"].map { "\($0)" } }
   var expected = Array(invented.prefix(WorkerEngine.maximumReportRefusalsLogged))
   expected.append("other")
   #expect(logged == expected.map { Optional($0) })

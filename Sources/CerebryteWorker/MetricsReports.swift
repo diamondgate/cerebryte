@@ -42,9 +42,7 @@ extension WorkerEngine {
           for: backoff.next(retryAfterSeconds: honoredRetryAfter(problem), random: environment.random))
         if !problem.isRosterChanged || request.expiresAt <= currentTime { request = try signedReport() }
       case .refused(let problem):
-        if reportRefusals.insert(problem.reason).inserted {
-          environment.logger.warning("metrics_report_refused", metadata: ["reason": "\(problem.reason)"])
-        }
+        noteRefusal(problem.reason)
         return
       case .unreachable, .heartbeat, .offer, .noOffer, .prekeyHeld:
         try await environment.clock.sleep(
@@ -53,6 +51,20 @@ extension WorkerEngine {
       }
     }
   }
+
+  /// Logs `reason` once until a report is taken. Past 32 reasons the rest are logged once as `other`, so a
+  /// coordinator inventing reasons cannot grow what the worker remembers.
+  private func noteRefusal(_ reason: String) {
+    let logged =
+      reportRefusals.contains(reason) || reportRefusals.count < Self.maximumReportRefusalsLogged
+      ? reason : "other"
+    if reportRefusals.insert(logged).inserted {
+      environment.logger.warning("metrics_report_refused", metadata: ["reason": "\(logged)"])
+    }
+  }
+
+  /// The most distinct refusal reasons logged until a report is taken.
+  static let maximumReportRefusalsLogged = 32
 
   /// The next report: every series of the worker's families now, under the next sequence.
   private func signedReport() throws -> SignedRequest {

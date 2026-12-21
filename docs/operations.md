@@ -447,7 +447,7 @@ The worker logs with a stable token as each line's message:
 | `memory_pressure` | warning | `level` (`warning` or `critical`); each memory-pressure event the system signals while an attempt runs |
 | `metrics_listener_failed` | error | `error`; the scrape listener could not start or stopped, and the worker stops with it |
 | `metrics_scrape_refused` | info | `reason`, `suppressed`; as the coordinator's ([Scraping the metrics](#scraping-the-metrics)) |
-| `metrics_report_refused` | warning | `reason`; a metrics report refused for good, once for each reason until a report is taken |
+| `metrics_report_refused` | warning | `reason`; a metrics report refused for good, once for each reason until a report is taken; past 32 reasons, the rest once as `other` |
 | `metrics_report_trimmed` | warning | `samples`, `sent`; the worker has more series than a report holds, so it sends the first that fit. Once per start |
 | `outbox_not_gauged` | error | `error`; the outbox could not be read for `worker_outbox_results`, which keeps its last value |
 | `swap_in_use` | info | `bytes`; with each heartbeat while an attempt runs and swap is in use |
