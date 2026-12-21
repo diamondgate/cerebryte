@@ -22,7 +22,7 @@ private func excursionAndReset(_ harness: Harness) async throws {
   try await harness.queue.sweep()
   try harness.database.withConnection { try $0.execute("DELETE FROM replay_entries") }
   harness.clock.advance(by: -excursion + 1)
-  _ = try await harness.queue.quarantineDatedAhead()
+  _ = try await harness.queue.quarantineDatedAhead(loweredBy: Int64(excursion) - 1)
 }
 
 @Test(.timeLimit(.minutes(1))) func aJobSpecAcceptedBeforeAResetMakesNoSecondJob() async throws {
@@ -191,13 +191,16 @@ private func excursionAndReset(_ harness: Harness) async throws {
 /// together.
 private let ranAhead: TimeInterval = 1_800
 
+/// How far the reset lowered the coordinator's mark: how far it ran ahead, less the second that passed meanwhile.
+private let lowered = Int64(ranAhead) - 1
+
 /// Runs the coordinator's clock ahead, does `during` there, then corrects it and carries out the quarantine: what
 /// the quarantine moved back.
 private func aheadAndReset(_ harness: Harness, during: () async throws -> Void) async throws -> [MovedAhead] {
   harness.clock.advance(by: ranAhead)
   try await during()
   harness.clock.advance(by: -ranAhead + 1)
-  return try await harness.queue.quarantineDatedAhead().moved
+  return try await harness.queue.quarantineDatedAhead(loweredBy: lowered).moved
 }
 
 private func liveness(of node: String, _ harness: Harness) throws -> String? {
@@ -234,14 +237,16 @@ private func liveness(of node: String, _ harness: Harness) throws -> String? {
   #expect(try harness.scalar("SELECT count(*) FROM attempts WHERE state = 'offered'") == 0)
 }
 
-/// An attempt started at the ahead time runs its deadline from the new time, and a job requeued there waits out no
-/// back-off dated ahead.
-@Test(.timeLimit(.minutes(1))) func anAttemptStartedAndAJobRequeuedAtTheAheadTimeCountFromTheNewTime()
+/// An attempt started at the ahead time keeps the runtime it has had, its start moved back by as far as the reset
+/// lowered the mark, and a job requeued there waits out no back-off dated ahead.
+@Test(.timeLimit(.minutes(1))) func anAttemptStartedAheadKeepsItsRuntimeAndAJobRequeuedThereWaitsNoBackOff()
   async throws
 {
   let harness = try Harness(trust: .production)
+  var started: Int64 = 0
   let moved = try await aheadAndReset(harness) {
     _ = try await harness.running(on: Fleet.mac)
+    started = try harness.scalar("SELECT started_at FROM attempts WHERE state = 'running'")
     _ = try await harness.running(on: Fleet.linux)
     // Linux falls silent there: its attempt is lost, and its job requeued behind a back-off.
     for _ in 0..<13 {
@@ -251,9 +256,7 @@ private func liveness(of node: String, _ harness: Harness) throws -> String? {
     }
   }
   let now = SQLiteValue.integer(harness.clock.unixSeconds)
-  #expect(
-    try harness.scalar("SELECT count(*) FROM attempts WHERE state = 'running' AND started_at = ?1", [now])
-      == 1)
+  #expect(try harness.scalar("SELECT started_at FROM attempts WHERE state = 'running'") == started - lowered)
   #expect(
     try harness.scalar("SELECT count(*) FROM jobs WHERE state = 'queued' AND not_before = ?1", [now]) == 1)
   #expect(moved.contains(MovedAhead(column: "attempts.started_at", count: 1)))
@@ -282,7 +285,7 @@ private func runningAttempts(of node: String, _ harness: Harness) throws -> [Att
     database: harness.database, roster: harness.roster, clock: harness.fleet.clock, sleeper: harness.sleeper,
     metrics: .forTests())
   harness.clock.advance(by: -ranAhead + 1)
-  _ = try await restarted.quarantineDatedAhead()
+  _ = try await restarted.quarantineDatedAhead(loweredBy: lowered)
   harness.clock.advance(by: 181)
   try await restarted.sweep()
   #expect(try liveness(of: Fleet.mac, harness) == "lost")
@@ -302,4 +305,20 @@ private func runningAttempts(of node: String, _ harness: Harness) throws -> [Att
   #expect(!harness.alerts.everything.contains { if case .nodeWithoutPrekey = $0 { true } else { false } })
   try await harness.sweep(after: 1)
   #expect(harness.alerts.everything.contains { if case .nodeWithoutPrekey = $0 { true } else { false } })
+}
+
+/// A start moved back never lands after the new time, whatever the reset lowered the mark by, and the quarantine
+/// carried out again moves it no further.
+@Test(.timeLimit(.minutes(1))) func anAttemptStartedAheadNeverStartsAfterTheNewTime() async throws {
+  let harness = try Harness(trust: .production)
+  harness.clock.advance(by: ranAhead)
+  _ = try await harness.running(on: Fleet.mac)
+  harness.clock.advance(by: -ranAhead + 1)
+  let now = harness.clock.unixSeconds
+  _ = try await harness.queue.quarantineDatedAhead(loweredBy: 60)
+  #expect(try harness.scalar("SELECT started_at FROM attempts WHERE state = 'running'") == now)
+  harness.clock.advance(by: 5)
+  let again = try await harness.queue.quarantineDatedAhead(loweredBy: 60).moved
+  #expect(!again.contains { $0.column == "attempts.started_at" })
+  #expect(try harness.scalar("SELECT started_at FROM attempts WHERE state = 'running'") == now)
 }

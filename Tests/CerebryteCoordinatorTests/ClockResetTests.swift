@@ -356,6 +356,44 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   #expect(log.lines("dated_ahead_moved").count == 2)
 }
 
+/// An attempt started while the coordinator's clock ran ahead keeps the runtime it has had: the quarantine moves its
+/// start back by as far as the reset lowered the mark.
+@Test(.timeLimit(.minutes(1))) func aCoordinatorsQuarantineKeepsTheRuntimeOfAnAttemptStartedAhead() async throws {
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)
+  let logger = Logger(label: "test") { _ in CapturedLog() }
+  let metrics = coordinator.queue.metrics
+  let clock = CoordinatorClock(
+    clockGuard: coordinator.clockGuard, alerts: alertSink(logger, metrics: metrics), metrics: metrics,
+    logger: logger)
+  clock.checkpoint()
+  fleet.clock.advance(by: 3_600)
+  _ = coordinator.clockGuard.status
+  guard case .created = try await coordinator.queue.submit(try fleet.jobSpec()) else {
+    throw CoordinatorTestError.notCreated
+  }
+  _ = try await coordinator.queue.heartbeat(try fleet.heartbeat(by: Fleet.mac))
+  guard case .offer(let offer) = try await coordinator.queue.claim(try fleet.claim(by: Fleet.mac)) else {
+    throw CoordinatorTestError.unexpected
+  }
+  _ = try await coordinator.queue.start(
+    try fleet.start(offer.jobID, attempt: offer.attempt, by: Fleet.mac), jobID: offer.jobID,
+    attempt: offer.attempt)
+  fleet.clock.advance(by: 600)
+  let mark = coordinator.clockGuard.status.highWater
+  fleet.clock.advance(by: -3_600)
+  let verified = try ClockResetVerifier(
+    fleetID: Fleet.fleetID, trust: fleet.fleetTrust.rosters, clock: coordinator.clockGuard.clock
+  ).verify(
+    try fleet.clockReset(for: Fleet.otherMac, replaces: mark), current: fleet.roster, highestEpochSeen: 1)
+  try clock.apply(ClockReset(verified), as: Fleet.otherMac)
+  await clock.carryOutQuarantine(queue: coordinator.queue, sessions: nil)
+  #expect(coordinator.clockGuard.status.state == .ok)
+  let attempt = try await coordinator.queue.job(offer.jobID, for: Fleet.laptop).attempts.first
+  #expect(attempt?.startedAt == Fleet.start)
+}
+
 /// A quarantine an earlier run left pending, its reset applied before the coordinator stopped, is carried out by the
 /// sweep service before its first sweep.
 @Test(.timeLimit(.minutes(1))) func aQuarantineLeftPendingIsCarriedOutBeforeTheFirstSweep() async throws {
