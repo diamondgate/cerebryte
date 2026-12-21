@@ -51,7 +51,12 @@ public actor JobQueue {
   /// The sealing checks whose failure was raised, until each next succeeds.
   var failingSealingChecks: Set<SealingCheck> = []
   /// Each node's newest metrics report, in memory only: a restart loses them, and the next reports refill them.
-  var nodeMetrics = NodeMetricsReports()
+  /// Changed only by the actor; read outside it by the scrape listener.
+  let nodeMetrics = Mutex(NodeMetricsReports())
+  /// How long after the coordinator took a node's report it is stale.
+  public nonisolated let nodeMetricsStaleAfter: Int64
+  /// Whether the text output carries the series of the nodes' reports.
+  public nonisolated let exportsNodeReports: Bool
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
@@ -80,13 +85,16 @@ public actor JobQueue {
   ///     `enrollment_request_refused` lines for one reason; what falls between is counted.
   ///   - nodeWithoutPrekeyAfter: seconds an alive node that may run jobs goes without a valid prekey before
   ///     `node_without_prekey` is raised.
+  ///   - nodeMetricsStaleAfter: seconds after the coordinator took a node's metrics report that it is stale.
+  ///   - exportsNodeReports: whether the text output carries the series of the nodes' reports.
   public init(
     database: Database, roster: RosterHolder, clock: any WallClock, sleeper: any Clock<Duration>,
     metrics: MetricRegistry, policy: QueuePolicy = QueuePolicy(),
     alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
     notices: @escaping @Sendable (QueueNotice) -> Void = { _ in },
     enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
-    nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
+    nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter,
+    nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -100,10 +108,15 @@ public actor JobQueue {
     self.inForce = Mutex(policy)
     self.enrollmentReports = Mutex(EventWindow(seconds: enrollmentLogWindow))
     self.nodeWithoutPrekeyAfter = nodeWithoutPrekeyAfter
+    self.nodeMetricsStaleAfter = nodeMetricsStaleAfter
+    self.exportsNodeReports = exportsNodeReports
     self.startedAt = wholeSeconds(clock.now())
   }
 
   var now: Int64 { wholeSeconds(clock.now()) }
+
+  /// ``now``, read outside the actor.
+  nonisolated var wallSeconds: Int64 { wholeSeconds(clock.now()) }
 
   // MARK: Submit
 
@@ -1316,16 +1329,30 @@ public actor JobQueue {
     return try schedulingState(for: principal, under: roster)
   }
 
-  /// The process's metrics as they are now, if `principal`'s grants let it read them. Read from memory only, with
-  /// the grant decided against the roster held: it runs no query.
+  /// The process's metrics as they are now, with the nodes' reports held, if `principal`'s grants let it read them.
+  /// Read from memory only, with the grant decided against the roster held: it runs no query.
   public func metricsSnapshot(for principal: String) throws(QueueRejection) -> MetricsSnapshot {
+    try requireMetricsRead(by: principal)
+    var snapshot = metrics.snapshot(collectedAt: clock.now().timeIntervalSince1970)
+    snapshot.nodes = nodeReports()
+    return snapshot
+  }
+
+  /// A node's newest metrics report as it signed it, for a client to verify against its own roster, if
+  /// `principal`'s grants let it read the metrics: `not_found` when none is held. Read from memory only.
+  public func nodeMetricsReport(of node: String, for principal: String) throws(QueueRejection) -> Data {
+    try requireMetricsRead(by: principal)
+    guard let report = nodeMetrics.withLock({ $0.reports[node]?.encoded }) else { throw .notFound }
+    return report
+  }
+
+  private func requireMetricsRead(by principal: String) throws(QueueRejection) {
     let grants = try readGrants()
     if case .denied(let denial) = decided(
       .metricsRead, grants.holds(.metricsRead, by: principal, evidence: .none, at: now))
     {
       throw .permissionDenied(denial)
     }
-    return metrics.snapshot(collectedAt: clock.now().timeIntervalSince1970)
   }
 
   /// The scheduling policy under `roster`, which grants the read and gives the bounds the policy in force is

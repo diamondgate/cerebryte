@@ -130,7 +130,17 @@ extension Components.Schemas.MetricsSnapshot {
       process: .init(
         role: try outgoing(process.role), node_id: process.nodeID, version: process.version,
         started_at: process.startedAt, collected_at: process.collectedAt),
-      families: try snapshot.families.map(Components.Schemas.MetricFamily.init))
+      families: try snapshot.families.map(Components.Schemas.MetricFamily.init),
+      nodes: try snapshot.nodes?.map(Components.Schemas.NodeReport.init))
+  }
+}
+
+extension Components.Schemas.NodeReport {
+  init(_ report: MetricsSnapshot.NodeReport) throws(APIProblem) {
+    self.init(
+      node_id: report.nodeID, started_at: report.startedAt, sequence: report.sequence,
+      received_at: report.receivedAt, stale: report.stale,
+      families: try report.families.map(Components.Schemas.MetricFamily.init))
   }
 }
 

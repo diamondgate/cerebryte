@@ -275,7 +275,7 @@ public enum OperationLabel: String, MetricLabelEnum {
   case publishRosterCheckpoint, publishPrekey, getEnrollmentAuthority, publishEnrollmentPrekey
   case openEnrollmentToken, submitEnrollmentRequest, listPendingEnrollmentRequests
   case storeEnrollmentResponse, getEnrollmentResponse, getSessionResponder, openSession
-  case exchangeSessionFrame, getMetrics, getMetricsText
+  case exchangeSessionFrame, getMetrics, getMetricsText, getNodeMetricsReport
 }
 
 /// One of the queue's sealing checks.

@@ -306,7 +306,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
     #expect(
       scene.coordinator.queue.metrics.series(MetricCatalogue.metricsReadsTotal) == [
         ["operation": "getNodeMetricsReport", "result": "accepted"]: 1,
-        ["operation": "getNodeMetricsReport", "result": "refused"]: 2,
+        ["operation": "getNodeMetricsReport", "result": "refused"]: 3,
         ["operation": "getMetrics", "result": "accepted"]: 1,
         ["operation": "getMetricsText", "result": "accepted"]: 1,
       ])

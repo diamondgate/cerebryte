@@ -96,6 +96,7 @@ final class RecordedHandlers: Sendable {
         route(.post, "/sessions/frames", "exchangeSessionFrame", "session-peer", .never),
         route(.get, "/metrics", "getMetrics", "metrics.read", .required),
         route(.get, "/metrics/text", "getMetricsText", "metrics.read", .required),
+        route(.get, "/nodes/{nodeId}/metrics-report", "getNodeMetricsReport", "metrics.read", .required),
       ])
   }()
 

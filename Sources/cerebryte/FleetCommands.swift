@@ -1,6 +1,8 @@
 import ArgumentParser
 import CerebryteAPI
 import CerebryteClient
+import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import Foundation
 import Logging
@@ -193,7 +195,10 @@ struct Metrics: Command {
     discussion: """
       Needs metrics.read in the roster. --format text, the default, prints the text exposition format, version \
       0.0.4, which a file-based collector can take on a schedule; --format json, or --json, prints the API's JSON \
-      (docs/spec/metrics.md, "Formats").
+      (docs/spec/metrics.md, "Formats"). --node prints one worker's newest report instead, as the coordinator \
+      holds it, as that node's series or as JSON. The coordinator only relays reports: --verify checks the \
+      node's own signature on it against this client's roster, read again from the directory first, and \
+      refuses one that does not verify.
       """)
 
   enum Format: String, ExpressibleByArgument, CaseIterable {
@@ -206,8 +211,21 @@ struct Metrics: Command {
   @Option(help: "text or json. Default: json with --json, else text.")
   var format: Format?
 
+  @Option(help: "Show this node's newest metrics report, as the coordinator holds it.")
+  var node: String?
+
+  @Flag(
+    help: "With --node: verify the node's signature on its report first, and refuse one that does not verify."
+  )
+  var verify = false
+
   func validate() throws {
     if global.json, format == .text { throw ValidationError("--json and --format text ask for two formats.") }
+    if verify, node == nil { throw ValidationError("--verify checks a node's report: give --node.") }
+    // Its series are labeled with it, and `other` is the label of the series past a family's node cap.
+    if let node, MetricNodeID(node) == nil {
+      throw ValidationError("--node must be a node's roster id, and not other.")
+    }
   }
 
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
@@ -215,6 +233,10 @@ struct Metrics: Command {
     try await Invocation.run(global, in: environment, logger: logger) {
       (invocation) async throws(Failure) -> Void in
       try await invocation.reading { () async throws(Failure) in
+        if let node {
+          try await NodeReportView.show(node, verifying: verify, asJSON: format == .json, invocation)
+          return
+        }
         switch format {
         case .json: try await Self.showJSON(invocation)
         case .text: try await Self.showText(invocation)
@@ -249,5 +271,112 @@ struct Metrics: Command {
     }
     if lines.last == "" { lines.removeLast() }
     invocation.print(lines: lines)
+  }
+}
+
+/// One node's newest metrics report, as `metrics --node` prints it (docs/cli.md, "Metrics").
+private enum NodeReportView {
+  static func show(_ node: String, verifying: Bool, asJSON: Bool, _ invocation: Invocation)
+    async throws(Failure)
+  {
+    let report = try await fetched(node, invocation)
+    let read = verifying ? try await verified(report, of: node, invocation) : try unchecked(report, of: node)
+    let kept = read.body.samples.compactMap {
+      ReportedSample(name: $0.name, labels: $0.labels, value: $0.value)
+    }
+    guard let id = MetricNodeID(node) else {
+      throw .usage("--node must be a node's roster id, and not other.")
+    }
+    let families = MetricsSnapshot.families(of: kept, node: id)
+    if asJSON {
+      try printJSON(ReportLine(node: node, read: read, families: families), invocation)
+    } else {
+      let snapshot = MetricsSnapshot(
+        process: .init(
+          role: .worker, nodeID: node, version: "", startedAt: Double(read.body.startedAt),
+          collectedAt: Double(read.body.collectedAt)),
+        families: families)
+      let lines = PrometheusTextEncoder.encode(snapshot).split(separator: "\n").map(String.init)
+      invocation.print(lines: lines)
+    }
+    if !verifying {
+      invocation.warn(
+        "report_not_verified: node \(Text.printable(node))'s report as the coordinator holds it; --verify checks "
+          + "the node's own signature")
+    }
+  }
+
+  /// A report, and when it was signed, with whether the client verified it.
+  struct Read {
+    let body: NodeMetricsBody
+    let signedAt: Int64
+    let verified: Bool
+  }
+
+  /// The report's exact bytes, as the coordinator served them.
+  private static func fetched(_ node: String, _ invocation: Invocation) async throws(Failure) -> Data {
+    let answer = try await invocation.call {
+      try await invocation.api.getNodeMetricsReport(path: .init(nodeId: node))
+    }
+    switch answer {
+    case .ok(let ok):
+      _ = try invocation.decoded { try ok.body.application_vnd_period_cerebryte_period_signed_hyphen_object }
+    case .default(let status, let problem): throw Invocation.refusal(status, problem)
+    }
+    return try invocation.lastAnswerBody()
+  }
+
+  /// The report once it verifies under the roster the directory serves now: one within its freshness bound may
+  /// predate the node's suspension.
+  private static func verified(_ report: Data, of node: String, _ invocation: Invocation)
+    async throws(Failure)
+    -> Read
+  {
+    _ = try await invocation.readDirectory()
+    switch ReportCheck.verdict(on: report, of: node, under: invocation.roster.held) {
+    case .verified(let body, let signedAt):
+      return Read(body: body, signedAt: signedAt, verified: true)
+    case .unverified(let reason):
+      throw .noted(
+        .refused(reason: "report_unverified", status: nil),
+        "\(reason): node \(Text.printable(node))'s report as the coordinator served it does not verify against "
+          + "this client's roster; do not trust it")
+    }
+  }
+
+  /// The report as served, read but not checked.
+  private static func unchecked(_ report: Data, of node: String) throws(Failure) -> Read {
+    guard let object = try? SignedObject(parsing: report),
+      let body = try? StrictJSONBody.decode(NodeMetricsBody.self, from: object.body)
+    else { throw .outcomeUnknown("invalid_response") }
+    return Read(body: body, signedAt: object.header.issuedAt, verified: false)
+  }
+
+  private static func printJSON(_ line: ReportLine, _ invocation: Invocation) throws(Failure) {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    guard let encoded = try? encoder.encode(line) else { throw .outcomeUnknown("invalid_response") }
+    try invocation.printAnswer(encoded)
+  }
+}
+
+/// What `metrics --node --json` prints: the report's own fields, and its series as the API's JSON has them.
+private struct ReportLine: Encodable {
+  let node_id: String
+  let started_at: Int64
+  let sequence: Int64
+  let collected_at: Int64
+  let signed_at: Int64
+  let verified: Bool
+  let families: [MetricsSnapshot.Family]
+
+  init(node: String, read: NodeReportView.Read, families: [MetricsSnapshot.Family]) {
+    node_id = node
+    started_at = read.body.startedAt
+    sequence = read.body.sequence
+    collected_at = read.body.collectedAt
+    signed_at = read.signedAt
+    verified = read.verified
+    self.families = families
   }
 }

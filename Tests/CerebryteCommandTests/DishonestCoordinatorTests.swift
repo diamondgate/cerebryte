@@ -171,6 +171,8 @@ func metricsTextCannotDriveTheTerminal() async throws {
 func aReportTheNodeDidNotSignFailsVerification() async throws {
   let scene = try await CommandScene()
   let samples = [NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 9)]
+  // The node's genuine report is held, so the coordinator answers as for one, with another in its place.
+  try await scene.queue.reportNodeMetrics(try scene.fleet.nodeMetrics(samples: samples))
   var altered = try scene.fleet.nodeMetrics(samples: samples)
   altered[altered.count - 1] ^= 0x01
   let body = try JSONEncoder().encode(

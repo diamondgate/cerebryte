@@ -79,6 +79,9 @@ public enum MetricCatalogue {
   public static let nodeMetricsReportsTotal = MetricFamily(
     "node_metrics_reports_total", .counter, "Workers' metrics reports, by result.",
     labels: [.enumeration("result", HandlingResult.self)])
+  public static let nodeMetricsReportAgeSeconds = MetricFamily(
+    "node_metrics_report_age_seconds", .gauge, unit: .seconds,
+    "Time since the coordinator took the node's newest metrics report.", labels: [.node])
   public static let nodeMetricsSamplesDroppedTotal = MetricFamily(
     "node_metrics_samples_dropped_total", .counter,
     "Samples of a node's reports not kept: unknown to the catalogue, or past the caps.", labels: [.node])
@@ -213,7 +216,7 @@ public enum MetricCatalogue {
     queueRosterChangedTotal,
     nodes, nodeHeartbeatAgeSeconds, nodeOffersLapsedTotal, nodeOverCapacityTotal, nodeExclusionsTotal,
     nodeProtocolViolationsTotal, nodeCapacityMemoryBytes, nodeCapacityCpuMillis, nodeMetricsReportsTotal,
-    nodeMetricsSamplesDroppedTotal,
+    nodeMetricsReportAgeSeconds, nodeMetricsSamplesDroppedTotal,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
     rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,
     rosterDeliveredTotal, rosterDeliveryBytes,

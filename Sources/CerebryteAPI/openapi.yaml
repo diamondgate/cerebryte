@@ -1091,7 +1091,9 @@ paths:
         format, version 0.0.4 (docs/spec/metrics.md, "Formats"): for each
         family one `# HELP` and one `# TYPE` line, then one line per
         sample, `name{label="value",...} value`, a duration as `_sum` and
-        `_count` lines. OpenMetrics is not emitted.
+        `_count` lines. OpenMetrics is not emitted. The series of each
+        node's report not stale follow under the worker's names, with the
+        `node` label, unless `metrics_export_node_reports` is off.
       x-cerebryte-authz:
         permission: metrics.read
         scopes: []
@@ -1108,6 +1110,46 @@ paths:
             text/plain:
               schema:
                 type: string
+        default:
+          $ref: "#/components/responses/Problem"
+  /nodes/{nodeId}/metrics-report:
+    get:
+      operationId: getNodeMetricsReport
+      summary: Read a node's metrics report as it signed it
+      description: |
+        The node's newest `node-metrics` the coordinator holds, exact bytes,
+        so a client can verify it against its own roster (docs/cli.md,
+        "Metrics"): the coordinator relays reports and holds no authority
+        over them, so it can withhold one or serve an older genuine one, but
+        not forge one. Served stale or not; the object carries when it was
+        signed. 404 `not_found` when it holds none for the node. Read from
+        memory, counted in `metrics_reads_total`.
+      x-cerebryte-authz:
+        permission: metrics.read
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+        session: required
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          description: The node's roster id.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+      responses:
+        "200":
+          description: The report.
+          content:
+            application/vnd.cerebryte.signed-object:
+              schema:
+                type: string
+                contentEncoding: binary
         default:
           $ref: "#/components/responses/Problem"
 components:
@@ -1186,6 +1228,43 @@ components:
           $ref: "#/components/schemas/MetricsProcess"
         families:
           type: array
+          items:
+            $ref: "#/components/schemas/MetricFamily"
+        nodes:
+          type: array
+          description: |
+            Each node's newest metrics report the coordinator holds, by node
+            id (docs/spec/metrics.md, "Worker reports"). The coordinator
+            relays them: `getNodeMetricsReport` serves each as the node signed
+            it, for a client to verify.
+          items:
+            $ref: "#/components/schemas/NodeReport"
+    NodeReport:
+      type: object
+      required: [node_id, started_at, sequence, received_at, stale, families]
+      properties:
+        node_id:
+          type: string
+        started_at:
+          type: integer
+          format: int64
+          description: The worker's start, Unix seconds, as it signed it.
+        sequence:
+          type: integer
+          format: int64
+          minimum: 1
+        received_at:
+          type: integer
+          format: int64
+          description: When the coordinator took the report, Unix seconds on its clock.
+        stale:
+          type: boolean
+          description: |
+            Taken longer ago than `node_metrics_stale_after_seconds`: its
+            series are left out of the text output.
+        families:
+          type: array
+          description: Its series, each labeled with its `node`.
           items:
             $ref: "#/components/schemas/MetricFamily"
     MetricsProcess:

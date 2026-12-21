@@ -68,6 +68,25 @@ struct Serve: AsyncParsableCommand {
       """)
   var nodeWithoutPrekeyAfterSeconds = JobQueue.defaultNodeWithoutPrekeyAfter
 
+  @Option(
+    help: """
+      Mark a worker's metrics report stale, and leave its series out of the text output, once it was taken this \
+      long ago.
+      """)
+  var nodeMetricsStaleAfterSeconds = JobQueue.defaultNodeMetricsStaleAfter
+
+  /// On or off.
+  enum Switch: String, ExpressibleByArgument, CaseIterable {
+    case on, off
+  }
+
+  @Option(
+    help: """
+      on or off: whether the text output, read or scraped, carries the series of the workers' reports. Turn it \
+      off when the workers are scraped themselves, so nothing is counted twice.
+      """)
+  var metricsExportNodeReports = Switch.on
+
   @Option(help: "Seconds a pending session waits for its finish.")
   var sessionPendingSeconds = SessionSettings().pendingSeconds
 
@@ -149,6 +168,8 @@ struct Serve: AsyncParsableCommand {
     try Self.check(
       "node_without_prekey_after_seconds", nodeWithoutPrekeyAfterSeconds, JobQueue.nodeWithoutPrekeyAfterRange
     )
+    try Self.check(
+      "node_metrics_stale_after_seconds", nodeMetricsStaleAfterSeconds, JobQueue.nodeMetricsStaleAfterRange)
     do {
       try sessionSettings.validate()
       try scrapeSettings.validate()
@@ -190,7 +211,9 @@ struct Serve: AsyncParsableCommand {
     let queue = try await CoordinatorServer.openQueue(
       stateDirectory: state.stateDir, clock: clock, sleeper: ContinuousClock(),
       alerts: alerts.queueAlerts, metrics: metrics, logger: logger,
-      enrollmentLogWindow: enrollmentAlertWindowSeconds, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds
+      enrollmentLogWindow: enrollmentAlertWindowSeconds,
+      nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds,
+      nodeMetricsStaleAfter: nodeMetricsStaleAfterSeconds, exportsNodeReports: metricsExportNodeReports == .on
     )
     await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)
     let enrollment = EnrollmentService(

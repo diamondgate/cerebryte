@@ -248,7 +248,7 @@ var targets: [Target] = [
       dependencies: [
         "CerebryteAPI", "CerebryteClient", "CerebryteCore", "CerebryteDeviceEnrollment",
         "CerebryteEnrollment",
-        "CerebryteJobs", "CerebryteProtocol", "CerebryteSession", "CerebryteStorage",
+        "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol", "CerebryteSession", "CerebryteStorage",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),

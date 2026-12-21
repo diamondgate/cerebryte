@@ -244,7 +244,16 @@ extension JobQueue {
   private func refreshNodeMetrics(_ rows: [NodeRow], under roster: VerifiedRoster, at now: Int64) {
     let listed = Set(roster.document.identities.filter { $0.kind == .node }.map(\.id))
     metrics.retainNodes(Set(listed.compactMap(MetricNodeID.init)))
-    nodeMetrics.retain(listed)
+    let reports = nodeMetrics.withLock { reports in
+      reports.retain(listed)
+      return reports.reports.values.map { (node: $0.nodeID, receivedAt: $0.receivedAt) }
+    }
+    for report in reports {
+      guard let id = MetricNodeID(report.node) else { continue }
+      metrics.set(
+        MetricCatalogue.nodeMetricsReportAgeSeconds, to: Double(max(0, now - report.receivedAt)),
+        labels: [LabelValue(node: id)])
+    }
     var counts: [Liveness: Int] = [:]
     for node in rows where listed.contains(node.nodeID) {
       counts[node.liveness, default: 0] += 1

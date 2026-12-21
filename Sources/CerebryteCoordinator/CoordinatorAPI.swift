@@ -244,12 +244,33 @@ extension CoordinatorAPI {
   ) async throws -> Operations.getMetricsText.Output {
     let output = await respond(.getMetricsText, or: Operations.getMetricsText.Output.default) {
       () async throws(APIProblem) in
-      .ok(.init(body: .plainText(HTTPBody(PrometheusTextEncoder.encode(try await metricsSnapshot())))))
+      .ok(
+        .init(
+          body: .plainText(
+            HTTPBody(PrometheusTextEncoder.encode(queue.textSnapshot(of: try await metricsSnapshot()))))))
     }
     if case .ok = output {
       countMetricsRead(.getMetricsText, .accepted)
     } else {
       countMetricsRead(.getMetricsText, .refused)
+    }
+    return output
+  }
+
+  public func getNodeMetricsReport(
+    _ input: Operations.getNodeMetricsReport.Input
+  ) async throws -> Operations.getNodeMetricsReport.Output {
+    let output = await respond(.getNodeMetricsReport, or: Operations.getNodeMetricsReport.Output.default) {
+      () async throws(APIProblem) in
+      let principal = try RequestPrincipal.required()
+      let node = input.path.nodeId
+      let report = try await queued { try await queue.nodeMetricsReport(of: node, for: principal) }
+      return .ok(.init(body: .application_vnd_period_cerebryte_period_signed_hyphen_object(HTTPBody(report))))
+    }
+    if case .ok = output {
+      countMetricsRead(.getNodeMetricsReport, .accepted)
+    } else {
+      countMetricsRead(.getNodeMetricsReport, .refused)
     }
     return output
   }

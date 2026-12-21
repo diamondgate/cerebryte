@@ -2,6 +2,7 @@ import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import Foundation
+import Synchronization
 
 /// A worker's newest report, as the coordinator holds it in memory: what it took of the samples, and the exact
 /// signed bytes, for a client to verify against its own roster (docs/spec/metrics.md, "Worker reports").
@@ -109,12 +110,18 @@ extension JobQueue {
     let report = NodeMetricsReport(
       nodeID: node, startedAt: body.startedAt, sequence: body.sequence, collectedAt: body.collectedAt,
       receivedAt: now, samples: checked.kept, encoded: request.encoded)
-    if let held = nodeMetrics.reports[node], !report.supersedes(held) { throw .staleReport }
+    if let held = nodeMetrics.withLock({ $0.reports[node] }), !report.supersedes(held) { throw .staleReport }
     guard try accept(request, { _, _ in () }) != nil else { throw .object(.replayed) }
-    let dropped = checked.dropped + nodeMetrics.keep(report)
-    if dropped > 0, let id = MetricNodeID(node) {
+    let (dropped, kept) = nodeMetrics.withLock { reports in
+      (checked.dropped + reports.keep(report), reports.reports[node] != nil)
+    }
+    guard let id = MetricNodeID(node) else { return }
+    if dropped > 0 {
       metrics.increment(
         MetricCatalogue.nodeMetricsSamplesDroppedTotal, by: UInt64(dropped), labels: [LabelValue(node: id)])
+    }
+    if kept {
+      metrics.set(MetricCatalogue.nodeMetricsReportAgeSeconds, to: 0, labels: [LabelValue(node: id)])
     }
   }
 
@@ -131,5 +138,34 @@ extension JobQueue {
   }
 
   /// Each node's newest report held.
-  var heldNodeMetrics: [String: NodeMetricsReport] { nodeMetrics.reports }
+  var heldNodeMetrics: [String: NodeMetricsReport] { nodeMetrics.withLock { $0.reports } }
+
+  /// The default stale bound: the heartbeat's lost threshold, so a report goes stale as its node is lost.
+  public static let defaultNodeMetricsStaleAfter: Int64 = 180
+  public static let nodeMetricsStaleAfterRange: ClosedRange<Int64> = 60...3_600
+
+  /// The reports held, by node id, each stale once taken more than ``nodeMetricsStaleAfter`` ago.
+  nonisolated func nodeReports() -> [MetricsSnapshot.NodeReport] {
+    let now = wallSeconds
+    let held = nodeMetrics.withLock { $0.reports.values.sorted { $0.nodeID < $1.nodeID } }
+    return held.compactMap { report in
+      guard let node = MetricNodeID(report.nodeID) else { return nil }
+      return MetricsSnapshot.NodeReport(
+        nodeID: report.nodeID, startedAt: report.startedAt, sequence: report.sequence,
+        receivedAt: report.receivedAt, stale: now - report.receivedAt > nodeMetricsStaleAfter,
+        families: MetricsSnapshot.families(of: report.samples, node: node))
+    }
+  }
+
+  /// `snapshot` as the text output carries it: with the series of the fresh reports, unless their export is off.
+  public nonisolated func textSnapshot(of snapshot: MetricsSnapshot) -> MetricsSnapshot {
+    exportsNodeReports ? snapshot.withFreshReports() : snapshot
+  }
+
+  /// The text output's snapshot for the scrape listener, which answers outside any session and checks no grant.
+  public nonisolated func scrapeSnapshot(collectedAt: Double) -> MetricsSnapshot {
+    var snapshot = metrics.snapshot(collectedAt: collectedAt)
+    snapshot.nodes = nodeReports()
+    return textSnapshot(of: snapshot)
+  }
 }
