@@ -213,20 +213,26 @@ public struct DatedAhead: Equatable, Sendable {
 }
 
 extension JobQueue {
-  /// The queue's part of the coordinator's quarantine (docs/spec/time.md, "Quarantine"), in one transaction:
+  /// The queue's part of the coordinator's quarantine after `reset` (docs/spec/time.md, "Quarantine"), in one
+  /// transaction:
   ///
+  /// - keeps, for each node, the latest `issued_at` of a claim or heartbeat taken from it as its floor for `reset`:
+  ///   one signed no later is refused from then on, but for a heartbeat naming a reset of its node signed since
+  ///   (docs/spec/time.md, "Claims and heartbeats signed before a reset");
   /// - drops every prekey of a node, the authority's enrollment prekey and the checkpoint held when issued more
   ///   than the clock tolerance after the coordinator's time: each would keep a newer genuine one out. A node whose
   ///   prekey is dropped is told it holds none, and publishes its current one again;
   /// - brings back every time of a live job, attempt or node the coordinator stamped by its own clock after the new
   ///   time, which only a clock that ran ahead stamped. A running attempt's start moves back by `lowered`, how far
-  ///   the reset lowered the mark, so it keeps the runtime it has had, never to after the new time; another time
+  ///   `reset` lowered the mark, so it keeps the runtime it has had, never to after the new time; another time
   ///   something started at becomes the new time; an offer's timeout keeps its window, counted from the new time.
   ///   Then the times held in memory, the queue's own start among them, the same way.
-  public func quarantineDatedAhead(loweredBy lowered: Int64) throws(QueueRejection) -> DatedAhead {
+  public func quarantineDatedAhead(after reset: LatestReset?) throws(QueueRejection) -> DatedAhead {
     let now = self.now
     let limit = now + SignedObjectVerifier.clockTolerance
+    let lowered = reset?.lowered ?? 0
     let (dropped, moved) = try write { connection -> ([DroppedAhead], [MovedAhead]) in
+      if let reset { try RequestFloorStore.keepFloors(for: reset.hash, in: connection) }
       let prekeys = try connection.rows(
         "SELECT node_id, issued_at FROM node_prekeys WHERE issued_at > ?1 ORDER BY node_id", [.integer(limit)]
       ) { DroppedAhead(objectType: .prekey, issuedAt: try $0.integer(1), nodeID: try $0.text(0)) }

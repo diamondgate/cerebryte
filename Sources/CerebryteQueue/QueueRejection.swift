@@ -42,8 +42,8 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case heartbeatRequired
   /// The heartbeat is older than the node's last accepted one.
   case staleHeartbeat
-  /// A claim or heartbeat signed before the coordinator's latest clock reset was applied: its replay record may
-  /// have been pruned while the clock ran ahead, so it may be a copy.
+  /// A claim or heartbeat signed no later than the latest the coordinator took from its node before a reset of its
+  /// clock mark: its replay record may have been pruned while the clock ran ahead, so it may be a copy.
   case signedBeforeReset
   /// A metrics report of the held one's run, no later than it by sequence.
   case staleReport

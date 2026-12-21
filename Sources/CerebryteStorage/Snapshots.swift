@@ -58,8 +58,9 @@ public enum Snapshots {
   /// The restored database keeps the current one's replay records, and, for a kind that carries rosters,
   /// its newer rosters and checkpoint, re-verified against `trust`; the replay records of rosters and a
   /// checkpoint not carried are not kept, so the genuine objects can be published again. It keeps the greater of
-  /// the two clock marks, and a pending quarantine of either. If any of these cannot be carried, the current
-  /// database is put back and the restore fails.
+  /// the two clock marks, and a pending quarantine of either, and for each node the greater latest time of a claim
+  /// or heartbeat and every request floor of either. If any of these cannot be carried, the current database is put
+  /// back and the restore fails.
   public static func restore(
     _ kind: DatabaseKind, in stateDirectory: String, snapshot name: String?, at now: Int64,
     trust: FleetTrust? = nil, busyTimeoutMilliseconds: Int32 = StateDatabase.defaultBusyTimeoutMilliseconds
@@ -94,6 +95,7 @@ public enum Snapshots {
       rosterTrust == nil ? nil : try RosterStore.carriable(from: live)
     }
     let mark = try StateDatabase.mapped { try ClockMarkStore.carriable(from: live) }
+    let floors = try StateDatabase.mapped { try RequestFloorStore.carriable(from: live) }
     try StateDatabase.mapped { try copy(from: source, to: live) }
     let carried: RosterCarry?
     do {
@@ -105,6 +107,7 @@ public enum Snapshots {
           let uncarried = try rosters.map { try RosterStore.uncarriedReplayKeys(of: $0, in: live) } ?? []
           try SQLiteReplayStore.hold(holds.filter { !uncarried.contains($0.key) }, in: live)
           try mark.map { try ClockMarkStore.carry($0, into: live, at: now) }
+          try floors.map { try RequestFloorStore.carry($0, into: live) }
           return carry
         }
       }

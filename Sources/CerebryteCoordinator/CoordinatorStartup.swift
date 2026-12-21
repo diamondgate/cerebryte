@@ -79,7 +79,7 @@ extension CoordinatorServer {
       clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold,
       nodeMetricsStaleAfter: nodeMetricsStaleAfter,
       exportsNodeReports: exportsNodeReports, elapsed: { clockGuard.elapsed },
-      clockResetFloor: { clockGuard.latestReset?.appliedAt })
+      latestClockReset: { clockGuard.latestReset })
     warnOfChangedSettings(
       [
         ("enrollment_alert_window_seconds", enrollmentLogWindow, JobQueue.defaultEnrollmentLogWindow),
