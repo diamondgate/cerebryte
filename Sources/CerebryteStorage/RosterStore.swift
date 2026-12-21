@@ -278,6 +278,20 @@ public struct RosterStore: Sendable {
     return adoption.kept ? HeldRoster(head: held.head, checkpoint: adoption.checkpoint) : held
   }
 
+  /// Drops the stored checkpoint when it was issued after `time`, in its own transaction: after a clock reset, one
+  /// dated ahead of the new time would keep a newer genuine one out (docs/spec/time.md, "Quarantine"). Returns
+  /// the issue time of the one dropped.
+  public func dropCheckpoint(issuedAfter time: Int64) throws(RosterStoreError) -> Int64? {
+    try write { connection in try Self.dropCheckpoint(issuedAfter: time, in: connection) }
+  }
+
+  /// ``dropCheckpoint(issuedAfter:)`` inside the caller's transaction on `connection`.
+  public static func dropCheckpoint(issuedAfter time: Int64, in connection: Connection) throws -> Int64? {
+    guard let stored = try storedCheckpoint(in: connection), stored.issuedAt > time else { return nil }
+    try connection.run("DELETE FROM roster_checkpoint WHERE slot = 1")
+    return stored.issuedAt
+  }
+
   /// Whether `encoded` is the stored checkpoint, byte for byte.
   public func isStoredCheckpoint(_ encoded: Data) throws(RosterStoreError) -> Bool {
     do {

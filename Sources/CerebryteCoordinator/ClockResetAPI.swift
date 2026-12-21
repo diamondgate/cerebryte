@@ -41,6 +41,7 @@ extension CoordinatorAPI {
         return reset
       }
       queue.metrics.increment(MetricCatalogue.clockResetPublishedTotal)
+      await clock.carryOutQuarantine(queue: queue, sessions: sessions?.store)
       return published(nodeID: nodeID, replacing: reset.replacesHighWater, outcome: .applied)
     }
   }

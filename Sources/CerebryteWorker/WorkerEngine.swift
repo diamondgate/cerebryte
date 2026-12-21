@@ -506,6 +506,7 @@ public actor WorkerEngine {
   func watch() {
     writeClockMark { try environment.clockGuard.checkpoint() }
     takeHandedOverReset()
+    carryOutClockQuarantine()
     roster.raiseStaleness(at: now)
     // Entries expire while the coordinator is out of reach too.
     do {
@@ -764,6 +765,11 @@ public actor WorkerEngine {
   // MARK: Helpers
 
   var heldRoster: HeldRoster? { roster.held }
+
+  /// Drops the checkpoint held when it was issued after `time`; the issue time of the one dropped.
+  func dropCheckpoint(issuedAfter time: Int64) throws(RosterStoreError) -> Int64? {
+    try roster.dropCheckpoint(issuedAfter: time)
+  }
 
   /// The version of the roster held; nil before the first.
   var heldRosterVersion: UInt64? { roster.held?.head.rosterVersion }

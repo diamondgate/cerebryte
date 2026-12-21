@@ -17,7 +17,10 @@ struct SweepService<Sleeper: Clock<Duration>>: Service {
 
   func run() async {
     await cancelWhenGracefulShutdown {
+      // A quarantine an earlier run left pending is carried out before anything else.
+      await clock.carryOutQuarantine(queue: queue, sessions: sessions)
       while (try? await sleeper.sleep(for: .seconds(queue.policy.sweepInterval))) != nil {
+        await clock.carryOutQuarantine(queue: queue, sessions: sessions)
         do throws(QueueRejection) {
           try await queue.sweep()
         } catch {

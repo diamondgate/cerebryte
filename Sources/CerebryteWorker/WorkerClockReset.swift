@@ -67,7 +67,29 @@ extension WorkerEngine {
       .clockResetApplied(
         replacedHighWater: reset.replacesHighWater, highWater: environment.clockGuard.status.highWater,
         resetHash: reset.object.contentHash.lowercaseHex))
+    carryOutClockQuarantine()
     return true
+  }
+
+  /// Carries out the quarantine a reset began, if one is pending (docs/spec/time.md, "Quarantine"): deletes every
+  /// prekey no attempt not yet ended was sealed to, drops a checkpoint dated ahead of the new time, then ends the
+  /// quarantine and makes and publishes a new prekey. A step that fails is logged and the whole is carried out
+  /// again at the next check; each step done changes nothing the second time.
+  func carryOutClockQuarantine() {
+    guard environment.clockGuard.status.state == .quarantined else { return }
+    do {
+      try deletePrekeysForQuarantine()
+      // Ahead by more than the clock tolerance: one the node would now refuse as not yet valid.
+      if let issuedAt = try dropCheckpoint(issuedAfter: currentTime + SignedObjectVerifier.clockTolerance) {
+        environment.logger.info(
+          "dated_ahead_dropped",
+          metadata: ["object_type": "\(ObjectType.rosterCheckpoint.name)", "issued_at": "\(issuedAt)"])
+      }
+      recordClockEvents(try environment.clockGuard.completeQuarantine())
+      try maintainPrekeys()
+    } catch {
+      environment.logger.error("clock_quarantine_failed", metadata: ["error": "\(error)"])
+    }
   }
 
   /// Takes up and applies a reset handed over, if one waits. One the worker cannot read is left, and logged once

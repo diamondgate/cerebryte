@@ -188,3 +188,40 @@ extension Connection {
       .blob(contentHash), .integer(reportedHighWater), .integer(heartbeatIssuedAt), .integer(now))
   }
 }
+
+/// Something dated ahead of the coordinator's new time that the quarantine after a reset dropped.
+public struct DroppedAhead: Equatable, Sendable {
+  public let objectType: ObjectType
+  public let issuedAt: Int64
+  /// The node whose prekey it was; nil for the authority's enrollment prekey and the checkpoint.
+  public let nodeID: String?
+}
+
+extension JobQueue {
+  /// Drops every prekey of a node, the authority's enrollment prekey and the checkpoint held when issued more than
+  /// the clock tolerance after the coordinator's time, in one transaction: after a reset of the coordinator's mark,
+  /// each would keep a newer genuine one out (docs/spec/time.md, "Quarantine"). A node whose prekey is dropped is
+  /// told it holds none, and publishes its current one again.
+  public func dropDatedAhead() throws(QueueRejection) -> [DroppedAhead] {
+    let limit = now + SignedObjectVerifier.clockTolerance
+    let dropped = try write { connection -> [DroppedAhead] in
+      let prekeys = try connection.rows(
+        "SELECT node_id, issued_at FROM node_prekeys WHERE issued_at > ?1 ORDER BY node_id", [.integer(limit)]
+      ) { DroppedAhead(objectType: .prekey, issuedAt: try $0.integer(1), nodeID: try $0.text(0)) }
+      try connection.run("DELETE FROM node_prekeys WHERE issued_at > ?1", .integer(limit))
+      let authority = try connection.rows(
+        "SELECT issued_at FROM enrollment_prekey WHERE issued_at > ?1", [.integer(limit)]
+      ) { DroppedAhead(objectType: .enrollmentPrekey, issuedAt: try $0.integer(0), nodeID: nil) }
+      try connection.run("DELETE FROM enrollment_prekey WHERE issued_at > ?1", .integer(limit))
+      let checkpoint = try RosterStore.dropCheckpoint(issuedAfter: limit, in: connection).map {
+        DroppedAhead(objectType: .rosterCheckpoint, issuedAt: $0, nodeID: nil)
+      }
+      var dropped = prekeys
+      dropped.append(contentsOf: authority)
+      if let checkpoint { dropped.append(checkpoint) }
+      return dropped
+    }
+    if dropped.contains(where: { $0.objectType == .rosterCheckpoint }) { checkpoint = nil }
+    return dropped
+  }
+}

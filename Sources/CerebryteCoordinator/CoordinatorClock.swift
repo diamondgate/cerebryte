@@ -1,5 +1,6 @@
 import CerebryteJobs
 import CerebryteMetrics
+import CerebryteQueue
 import CerebryteStorage
 import Logging
 import Synchronization
@@ -42,6 +43,27 @@ final class CoordinatorClock: Sendable {
         "replaced_high_water": "\(reset.replacesHighWater)", "high_water": "\(clockGuard.status.highWater)",
         "reset_hash": "\(reset.object.contentHash.lowercaseHex)",
       ])
+  }
+
+  /// Carries out the quarantine a reset began, if one is pending (docs/spec/time.md, "Quarantine"): ends every
+  /// session, drops what is dated ahead of the new time, then ends the quarantine. A step that fails is logged and
+  /// the whole is carried out again at the next sweep; each step done changes nothing the second time.
+  func carryOutQuarantine(queue: JobQueue, sessions: SessionStore?) async {
+    guard clockGuard.status.state == .quarantined else { return }
+    sessions?.closeAll(.clockReset)
+    do throws(QueueRejection) {
+      for dropped in try await queue.dropDatedAhead() {
+        var metadata: Logger.Metadata = [
+          "object_type": "\(dropped.objectType.name)", "issued_at": "\(dropped.issuedAt)",
+        ]
+        if let node = dropped.nodeID { metadata["node_id"] = "\(node)" }
+        logger.info("dated_ahead_dropped", metadata: metadata)
+      }
+    } catch {
+      logger.error("clock_quarantine_failed", metadata: ["reason": "\(error.reason)"])
+      return
+    }
+    write { try clockGuard.completeQuarantine() }
   }
 
   private func write(_ body: () throws -> [ClockEvent]) {

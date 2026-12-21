@@ -20,6 +20,8 @@ enum SessionCloseReason: String, Sendable, CaseIterable {
   case sealingFailed = "sealing_failed"
   case evicted
   case shutdown
+  /// A clock reset applied to the coordinator's mark: every session ends in its quarantine.
+  case clockReset = "clock_reset"
 
   init(_ end: SessionEnd) {
     switch end {
