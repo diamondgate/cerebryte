@@ -79,9 +79,10 @@ import Testing
 }
 
 /// The listener binds before the worker settles what the last process left or says anything to the coordinator: a
-/// port another process holds stops the worker with nothing sent and nothing recovered.
-@Test(.timeLimit(.minutes(1)), .enabled(if: FileManager.default.isExecutableFile(atPath: PortHolder.perl)))
-func aScrapePortAnotherProcessHoldsStopsTheWorkerBeforeItSendsAnything() async throws {
+/// port another listener holds stops the worker with nothing sent and nothing recovered.
+@Test(.timeLimit(.minutes(1))) func aScrapePortAnotherListenerHoldsStopsTheWorkerBeforeItSendsAnything()
+  async throws
+{
   let executor = CountingExecutor()
   let setup = try EngineSetup(executor: executor)
   let first = try await setup.readyEngine()
@@ -91,7 +92,7 @@ func aScrapePortAnotherProcessHoldsStopsTheWorkerBeforeItSendsAnything() async t
   let sentBefore = setup.transport.sent
 
   let holder = try PortHolder()
-  defer { holder.stop() }
+  defer { holder.close() }
   let (token, _) = try scrapeToken(in: setup.stateDirectory.path)
   let restarted = try setup.engine()
   await #expect {
@@ -106,41 +107,34 @@ func aScrapePortAnotherProcessHoldsStopsTheWorkerBeforeItSendsAnything() async t
   #expect(restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal).isEmpty)
 }
 
-/// Another process listening on a port of 127.0.0.1 it picked, until stopped.
-private final class PortHolder: Sendable {
-  static let perl = "/usr/bin/perl"
-
+/// A socket of this process listening on a port of 127.0.0.1 the system picked, until closed.
+private struct PortHolder {
   let port: Int
-  private let process: Process
-  private let input: Pipe
+  private let descriptor: Int32
 
   init() throws {
-    process = Process()
-    input = Pipe()
-    let output = Pipe()
-    process.executableURL = URL(fileURLWithPath: Self.perl)
-    process.arguments = [
-      "-MIO::Socket::INET", "-e",
-      #"my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 1) or die; "#
-        + #"$| = 1; print $s->sockport, "\n"; <STDIN>;"#,
-    ]
-    process.standardInput = input
-    process.standardOutput = output
-    try process.run()
-    // The port is printed once the socket listens; the holder exits when its input closes.
-    let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
-    guard let port = Int(line.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-      process.terminate()
-      process.waitUntilExit()
+    let listener = socket(AF_INET, SOCK_STREAM, 0)
+    guard listener >= 0 else { throw POSIXError(.EMFILE) }
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let held = withUnsafeMutablePointer(to: &address) { pointer in
+      pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+        bind(listener, address, length) == 0 && listen(listener, 1) == 0
+          && getsockname(listener, address, &length) == 0
+      }
+    }
+    guard held else {
+      Darwin.close(listener)
       throw POSIXError(.EADDRNOTAVAIL)
     }
-    self.port = port
+    descriptor = listener
+    port = Int(UInt16(bigEndian: address.sin_port))
   }
 
-  func stop() {
-    try? input.fileHandleForWriting.close()
-    process.waitUntilExit()
-  }
+  func close() { Darwin.close(descriptor) }
 }
 
 /// The token file in `directory`, made now, and the header that presents it.
