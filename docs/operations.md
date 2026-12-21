@@ -355,6 +355,8 @@ A refusal's body is `{"reason": "<reason>"}` and nothing else. Every request is 
 
 The answer is cached for `metrics_scrape_cache_seconds`, so a scrape sees series up to that much older than the registry.
 
+The port is the listener's only while the coordinator runs. While it is stopped or restarting, any user on the Mac can bind the same address and port, and a scraper that keeps scraping sends that process the token with its next request. The token never rotates on its own. What it reaches is limited: it reads the metrics and nothing else, it signs nothing and it opens no session, so a stolen token tells its holder the fleet's counts, node ids and engine version, and grants no other access. After any suspected exposure (the port taken while the coordinator was down, a copy of the token left readable, a scraper's configuration leaked), rotate it: stop the coordinator, remove `metrics-scrape-token`, start the coordinator again and give every scraper the new token. On a Mac shared with users you do not trust, prefer `cerebryte metrics` on a schedule, which needs a roster grant rather than a file, over a scraper.
+
 A Prometheus on the coordinator's Mac, with the token copied to a file only its user can read:
 
 ```yaml
