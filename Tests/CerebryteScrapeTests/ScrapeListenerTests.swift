@@ -310,26 +310,36 @@ private func expectBound(to host: String, notTo other: String?) async throws {
     configuration: .init(services: [application], logger: Logger(label: "test")))
   try await withThrowingTaskGroup(of: Void.self) { tasks in
     tasks.addTask { try await group.run() }
-    let outcome = await Result { () async throws in
-      try await eventually { reported.withLock { $0 } != nil }
-      let port = try #require(reported.withLock { $0 })
-      let client = TestClient(host: host, port: port, configuration: .init(timeout: .seconds(20)))
-      client.connect()
-      let refused = try await client.get("/metrics")
-      let served = try await client.get("/metrics", headers: scene.authorized)
-      try await client.shutdown()
-      #expect(refused.status == .unauthorized)
-      #expect(served.status == .ok)
-      guard let other else { return }
-      let elsewhere = TestClient(host: other, port: port, configuration: .init(timeout: .seconds(20)))
-      elsewhere.connect()
-      await #expect(throws: (any Error).self) { _ = try await elsewhere.get("/metrics") }
-      try? await elsewhere.shutdown()
+    var failure: (any Error)?
+    do {
+      try await exercise(scene, reported: reported, host: host, other: other)
+    } catch {
+      failure = error
     }
     await group.triggerGracefulShutdown()
     try await tasks.waitForAll()
-    try outcome.get()
+    if let failure { throw failure }
   }
+}
+
+/// Reaches the listener on `host` with and without the token, and checks `other` cannot reach it.
+private func exercise(_ scene: Scene, reported: borrowing Mutex<Int?>, host: String, other: String?)
+  async throws
+{
+  try await eventually { reported.withLock { $0 } != nil }
+  let port = try #require(reported.withLock { $0 })
+  let client = TestClient(host: host, port: port, configuration: .init(timeout: .seconds(20)))
+  client.connect()
+  let refused = try await client.get("/metrics")
+  let served = try await client.get("/metrics", headers: scene.authorized)
+  try await client.shutdown()
+  #expect(refused.status == .unauthorized)
+  #expect(served.status == .ok)
+  guard let other else { return }
+  let elsewhere = TestClient(host: other, port: port, configuration: .init(timeout: .seconds(20)))
+  elsewhere.connect()
+  await #expect(throws: (any Error).self) { _ = try await elsewhere.get("/metrics") }
+  try? await elsewhere.shutdown()
 }
 
 /// Whether this host has an IPv6 loopback address to bind: some containers have none.
