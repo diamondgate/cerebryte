@@ -40,6 +40,12 @@ public enum ClockResetHandoffError: Error, Equatable, Sendable, CustomStringConv
   }
 }
 
+/// A reset waiting, as read: the object, and which file held it, so that only that file is removed.
+struct HandedOver: Sendable {
+  let object: Data
+  let identity: OwnerOnlyPath.FileIdentity
+}
+
 /// A signed `clock-reset` handed to the worker by `cerebryte-worker clock-reset`, for a worker that cannot reach a
 /// coordinator to relay one (docs/spec/time.md, "Delivery"): one file in the state directory, mode 0600, written
 /// whole and never replaced. The worker takes it up at its next check, every 15 s, or as it starts, and applies it
@@ -76,34 +82,49 @@ public struct ClockResetHandoff: Sendable {
 
   /// The reset waiting, left in place; nil when none is. One larger than ``limit`` is removed unread. One that
   /// fails the file's checks, such as one other users could write, is left where it is.
-  func read() throws(ClockResetHandoffError) -> Data? {
-    let contents: Data?
+  func read() throws(ClockResetHandoffError) -> HandedOver? {
+    let read: (contents: Data?, identity: OwnerOnlyPath.FileIdentity)
     do {
-      contents = try OwnerOnlyPath.contents(of: path, limit: Self.limit)
+      read = try OwnerOnlyPath.contentsAndIdentity(of: path, limit: Self.limit)
     } catch .io(path: _, errno: ENOENT) {
       return nil
     } catch {
       throw .storage(error)
     }
-    guard let contents else {
-      try remove()
+    guard let contents = read.contents else {
+      try remove(read.identity)
       throw .tooLarge
     }
-    return contents
+    return HandedOver(object: contents, identity: read.identity)
   }
 
-  /// Removes the reset waiting, once applied or refused for good.
-  func remove() throws(ClockResetHandoffError) {
-    guard unlink(path) == 0 || errno == ENOENT else { throw .storage(.io(path: path, errno: errno)) }
+  /// Removes the reset `handedOver` read, once applied or refused for good; a reset handed over in its place since
+  /// is left waiting.
+  func remove(_ handedOver: HandedOver) throws(ClockResetHandoffError) {
+    try remove(handedOver.identity)
   }
 
-  /// Removes what a hand-over a crash interrupted left beside the file: written aside first and linked into place
-  /// whole, it never became the reset. Run as the worker starts, when no hand-over it could race is likely.
-  func removeLeftovers() {
+  private func remove(_ identity: OwnerOnlyPath.FileIdentity) throws(ClockResetHandoffError) {
+    do {
+      try OwnerOnlyPath.remove(path, ifStill: identity)
+    } catch {
+      throw .storage(error)
+    }
+  }
+
+  /// How old a file left beside the reset must be for the worker to remove it at start: a hand-over writes it,
+  /// syncs it and links it into place within moments, so a younger one may be a hand-over still under way.
+  static let leftoverAge: TimeInterval = 60
+
+  /// Removes what a hand-over a crash interrupted left beside the file, last written by `cutoff`: written aside
+  /// first and linked into place whole, it never became the reset. Run as the worker starts.
+  func removeLeftovers(writtenBy cutoff: Date) {
     let prefix = ".\(Self.name)."
     let names = (try? FileManager.default.contentsOfDirectory(atPath: stateDirectory)) ?? []
     for name in names where name.hasPrefix(prefix) && name.hasSuffix(".tmp") {
-      unlink("\(stateDirectory)/\(name)")
+      let path = "\(stateDirectory)/\(name)"
+      let written = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+      if let written, written <= cutoff { unlink(path) }
     }
   }
 

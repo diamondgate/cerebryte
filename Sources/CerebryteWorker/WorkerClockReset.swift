@@ -98,22 +98,23 @@ extension WorkerEngine {
     }
   }
 
-  /// Takes up and applies a reset handed over, if one waits. One the worker cannot read is left, and logged once
-  /// until it is taken up.
   /// Refusals of a reset handed over that pass by themselves: no roster held yet, or none as new as the reset's, a
-  /// store that failed, a quarantine still to complete. The reset is kept for them until it expires.
+  /// store that failed, a quarantine still to complete, a clock the operator has still to correct, or is
+  /// correcting, so that it agrees with the reset. The reset is kept for them until it expires.
   static let passingHandoffRefusals: Set<String> = [
     "roster_unavailable", "roster_stale", "store_unavailable", ClockResetRefusal.quarantinePending.rawValue,
+    ClockResetRefusal.clockDisagrees.rawValue,
   ]
 
   /// Takes up the reset handed over in the state directory, if one waits, and applies it. It is removed once applied
   /// or refused for good, and kept, its refusal logged once, through a refusal that passes by itself until it has
-  /// expired by the worker's raw clock: the file is the operator's only copy, and carries no authority.
+  /// expired by the worker's raw clock: the file is the operator's only copy, and carries no authority. One the
+  /// worker cannot read is left, and logged once until it is taken up.
   func takeHandedOverReset() {
     let handoff = environment.clockResetHandoff
-    let waiting: Data?
+    let handedOver: HandedOver?
     do {
-      waiting = try handoff.read()
+      handedOver = try handoff.read()
     } catch .tooLarge {
       refuseClockReset(Data(), reason: "too_large", from: .handoff)
       return
@@ -122,9 +123,10 @@ extension WorkerEngine {
       return
     }
     handoffUnreadable = false
-    guard let waiting else { return }
+    guard let handedOver else { return }
+    let waiting = handedOver.object
     guard var refusal = attemptClockReset(waiting) else {
-      removeHandoff()
+      removeHandoff(handedOver)
       return
     }
     if Self.passingHandoffRefusals.contains(refusal) {
@@ -136,14 +138,14 @@ extension WorkerEngine {
       }
       refusal = ClockResetRefusal.expired.rawValue
     }
-    removeHandoff()
+    removeHandoff(handedOver)
     refuseClockReset(waiting, reason: refusal, from: .handoff)
   }
 
-  private func removeHandoff() {
+  private func removeHandoff(_ handedOver: HandedOver) {
     keptHandoff = nil
     do {
-      try environment.clockResetHandoff.remove()
+      try environment.clockResetHandoff.remove(handedOver)
     } catch {
       logUnreadableHandoff(error)
     }

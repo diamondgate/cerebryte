@@ -168,7 +168,8 @@ public actor WorkerEngine {
     } catch {
       throw .prekeys(error)
     }
-    environment.clockResetHandoff.removeLeftovers()
+    environment.clockResetHandoff.removeLeftovers(
+      writtenBy: environment.clockGuard.rawClock.now().addingTimeInterval(-ClockResetHandoff.leftoverAge))
     do {
       try roster.load()
     } catch {
