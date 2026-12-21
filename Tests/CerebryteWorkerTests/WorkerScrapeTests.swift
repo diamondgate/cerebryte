@@ -13,7 +13,7 @@ import Testing
 // The worker's scrape listener: the coordinator's, run by the worker over its own registry (docs/operations.md,
 // "Scraping the metrics"). These start real listeners, so they run with the other real-process tests.
 
-/// The worker's text, to a caller with the token, while the coordinator never answers: every series carries the
+/// The worker's text, to a caller with the token and to no other, while the coordinator never answers: every series carries the
 /// node's id, and the scrape is counted like any other.
 @Test(.timeLimit(.minutes(1))) func theWorkerServesItsMetricsWhileTheCoordinatorIsUnreachable() async throws {
   let setup = try EngineSetup()
@@ -30,6 +30,8 @@ import Testing
     host: "127.0.0.1", port: try #require(port.withLock { $0 }), configuration: .init(timeout: .seconds(20)))
   client.connect()
   let refused = try await client.get("/metrics")
+  let mismatched = try await client.get(
+    "/metrics", headers: [.authorization: "Bearer " + String(repeating: "0", count: 64)])
   let served = try await client.get("/metrics", headers: bearer)
   try await client.shutdown()
   // Nothing the coordinator was sent has been answered.
@@ -38,11 +40,13 @@ import Testing
   try await running.value
 
   #expect(refused.status == .unauthorized)
+  #expect(mismatched.status == .unauthorized)
   #expect(served.status == .ok)
   let text = served.body.map { String(buffer: $0) } ?? ""
   #expect(
     text.contains("cerebryte_worker_capacity_memory_bytes{node=\"mac-1\"} \(setup.capacity.memoryBytes)\n"))
   #expect(text.contains("cerebryte_metrics_scrapes_total{node=\"mac-1\",result=\"token_required\"} 1\n"))
+  #expect(text.contains("cerebryte_metrics_scrapes_total{node=\"mac-1\",result=\"token_mismatch\"} 1\n"))
   #expect(
     text.split(separator: "\n").filter { !$0.hasPrefix("#") }.allSatisfy { $0.contains("node=\"mac-1\"") })
 }
