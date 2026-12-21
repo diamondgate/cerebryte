@@ -176,11 +176,17 @@ extension TestResponse {
       uri: "/metrics", method: .get, headers: headers, body: ByteBuffer(string: "x"))
     #expect(withBody.status == .badRequest)
     #expect(withBody.problem == Problem(reason: "body_not_allowed"))
+    // A chunked body carries no length.
+    var chunked = headers
+    chunked[.transferEncoding] = "chunked"
+    let withChunks = try await client.execute(uri: "/metrics", method: .get, headers: chunked)
+    #expect(withChunks.status == .badRequest)
+    #expect(withChunks.problem == Problem(reason: "body_not_allowed"))
   }
   #expect(
     scene.scrapes() == [
       result("not_found"): 8, result("method_not_allowed"): 6, result("query_not_allowed"): 1,
-      result("body_not_allowed"): 1,
+      result("body_not_allowed"): 2,
     ])
 }
 
