@@ -272,6 +272,10 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
       #expect(response.headers[.retryAfter] == "5", "\(operation.id)")
     }
   }
+  // A metrics read the clock refused is counted as refused for the clock only, not as a read refused.
+  let metrics = coordinator.queue.metrics
+  #expect(metrics.series(MetricCatalogue.metricsReadsTotal).isEmpty)
+  #expect(metrics.value(MetricCatalogue.clockWorkRefusedTotal, ["operation": "getMetrics"]) == 1)
 }
 
 /// A coordinator behind its mark takes work again by itself once its clock is back.

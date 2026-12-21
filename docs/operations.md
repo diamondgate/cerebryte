@@ -325,7 +325,7 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `clock_high_water_timestamp_seconds`, `clock_behind_seconds` | none | the guard's mark, and how far the system clock is behind it, at each sweep |
 | `clock_events_total` | `event` | events the guard wrote to its event log, by kind |
 | `clock_work_refused_total` | `operation` | requests answered 503 while the guard refuses new work, by API operation id |
-| `metrics_reads_total` | `operation`, `result` | reads of the metrics inside a session, `getMetrics`, `getMetricsText` or `getNodeMetricsReport`, by `accepted` or `refused` |
+| `metrics_reads_total` | `operation`, `result` | reads of the metrics inside a session, `getMetrics`, `getMetricsText` or `getNodeMetricsReport`, by `accepted` or `refused`; a read refused because the clock refuses new work is counted in `clock_work_refused_total` only |
 | `node_metrics_reports_total` | `result` | workers' metrics reports, by `accepted` or `refused` ([Worker metrics](#worker-metrics)) |
 | `node_metrics_report_age_seconds` | `node` | the time since the coordinator took the node's newest report, at each sweep, on its monotonic clock, so it keeps growing while the clock is behind; only for the reports it holds, of active nodes |
 | `node_metrics_samples_dropped_total` | `node` | samples of the node's reports not kept: unknown to the catalogue, outside their label sets, negative, repeated, or past the caps |

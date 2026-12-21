@@ -234,52 +234,40 @@ public struct CoordinatorAPI: APIProtocol {
 
 extension CoordinatorAPI {
   public func getMetrics(_ input: Operations.getMetrics.Input) async throws -> Operations.getMetrics.Output {
-    let output = await respond(.getMetrics, or: Operations.getMetrics.Output.default) {
-      () async throws(APIProblem) in
-      .ok(.init(body: .json(try Components.Schemas.MetricsSnapshot(try await metricsSnapshot()))))
+    await respond(.getMetrics, or: Operations.getMetrics.Output.default) { () async throws(APIProblem) in
+      try await countingRead(.getMetrics) { () async throws(APIProblem) in
+        .ok(.init(body: .json(try Components.Schemas.MetricsSnapshot(try await metricsSnapshot()))))
+      }
     }
-    if case .ok = output {
-      countMetricsRead(.getMetrics, .accepted)
-    } else {
-      countMetricsRead(.getMetrics, .refused)
-    }
-    return output
   }
 
   public func getMetricsText(
     _ input: Operations.getMetricsText.Input
   ) async throws -> Operations.getMetricsText.Output {
-    let output = await respond(.getMetricsText, or: Operations.getMetricsText.Output.default) {
+    await respond(.getMetricsText, or: Operations.getMetricsText.Output.default) {
       () async throws(APIProblem) in
-      .ok(
-        .init(
-          body: .plainText(
-            HTTPBody(PrometheusTextEncoder.encode(queue.textSnapshot(of: try await metricsSnapshot()))))))
+      try await countingRead(.getMetricsText) { () async throws(APIProblem) in
+        .ok(
+          .init(
+            body: .plainText(
+              HTTPBody(PrometheusTextEncoder.encode(queue.textSnapshot(of: try await metricsSnapshot()))))))
+      }
     }
-    if case .ok = output {
-      countMetricsRead(.getMetricsText, .accepted)
-    } else {
-      countMetricsRead(.getMetricsText, .refused)
-    }
-    return output
   }
 
   public func getNodeMetricsReport(
     _ input: Operations.getNodeMetricsReport.Input
   ) async throws -> Operations.getNodeMetricsReport.Output {
-    let output = await respond(.getNodeMetricsReport, or: Operations.getNodeMetricsReport.Output.default) {
+    await respond(.getNodeMetricsReport, or: Operations.getNodeMetricsReport.Output.default) {
       () async throws(APIProblem) in
-      let principal = try RequestPrincipal.required()
-      let node = input.path.nodeId
-      let report = try await queued { try await queue.nodeMetricsReport(of: node, for: principal) }
-      return .ok(.init(body: .application_vnd_period_cerebryte_period_signed_hyphen_object(HTTPBody(report))))
+      try await countingRead(.getNodeMetricsReport) { () async throws(APIProblem) in
+        let principal = try RequestPrincipal.required()
+        let node = input.path.nodeId
+        let report = try await queued { try await queue.nodeMetricsReport(of: node, for: principal) }
+        return .ok(
+          .init(body: .application_vnd_period_cerebryte_period_signed_hyphen_object(HTTPBody(report))))
+      }
     }
-    if case .ok = output {
-      countMetricsRead(.getNodeMetricsReport, .accepted)
-    } else {
-      countMetricsRead(.getNodeMetricsReport, .refused)
-    }
-    return output
   }
 
   /// The registry as it is now, collected at raw time, for the session's peer if its grants let it read it.
@@ -287,6 +275,21 @@ extension CoordinatorAPI {
     let principal = try RequestPrincipal.required()
     let collectedAt = clockGuard.rawClock.now().timeIntervalSince1970
     return try await queued { try await queue.metricsSnapshot(for: principal, collectedAt: collectedAt) }
+  }
+
+  /// Runs a metrics read that passed the clock's gate, counting it in `metrics_reads_total` as answered or refused.
+  /// A read the clock refuses never gets here: `clock_work_refused_total` alone counts it.
+  private func countingRead<Output>(
+    _ operation: OperationLabel, _ body: () async throws(APIProblem) -> Output
+  ) async throws(APIProblem) -> Output {
+    do {
+      let output = try await body()
+      countMetricsRead(operation, .accepted)
+      return output
+    } catch {
+      countMetricsRead(operation, .refused)
+      throw error
+    }
   }
 
   private func countMetricsRead(_ operation: OperationLabel, _ result: HandlingResult) {
