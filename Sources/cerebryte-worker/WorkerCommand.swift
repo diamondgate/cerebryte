@@ -235,6 +235,11 @@ struct Run: AsyncParsableCommand {
       "Answer a prekey id the coordinator names that this node does not hold at most once within this long.")
   var unknownPrekeyReplacementIntervalSeconds = WorkerLimits.standard.unknownPrekeyReplacementIntervalSeconds
 
+  /// The machine's clocks, the guard on them made with the clock settings as given.
+  var clocks: NodeClocks {
+    .machine(settings: clockGuard.settings, markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  }
+
   var coordinatorAddress: CoordinatorAddress {
     get throws { try CoordinatorAddress(coordinator) }
   }
@@ -282,7 +287,7 @@ struct Run: AsyncParsableCommand {
     let limits = try limits
     let stateDirectory = state.stateDir
     let systemReserveBytes = systemReserveBytes
-    let clockSettings = clockGuard.settings
+    let clocks = clocks
     let running = Task {
       let engine: WorkerEngine
       do throws(WorkerStartupError) {
@@ -290,7 +295,7 @@ struct Run: AsyncParsableCommand {
           stateDirectory: stateDirectory, coordinator: coordinator, systemReserveBytes: systemReserveBytes,
           alertThresholds: alertThresholds, limits: limits, detector: SystemCapacityDetector(),
           memory: SystemMemoryWatch(),
-          clocks: .machine(settings: clockSettings, markWriteInterval: ClockGuard.workerMarkWriteInterval),
+          clocks: clocks,
           clock: ContinuousClock(), logger: logger)
       } catch .stopped {
         return

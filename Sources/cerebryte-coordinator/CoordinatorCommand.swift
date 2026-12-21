@@ -131,6 +131,11 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "The window of session_refusal_alert_threshold, in seconds.")
   var sessionRefusalAlertWindowSeconds = SessionSettings().refusalAlertWindowSeconds
 
+  /// The machine's clocks, the guard on them made with the clock settings as given.
+  var clocks: NodeClocks {
+    .machine(settings: clockGuard.settings, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+  }
+
   /// The session settings as given.
   var sessionSettings: SessionSettings {
     var settings = SessionSettings()
@@ -174,8 +179,7 @@ struct Serve: AsyncParsableCommand {
     // fleet-trust.json in the state directory is required; the stored roster chain is re-verified from
     // version 1, and a chain that fails stops the start.
     let logger = Logger(label: "cerebryte-coordinator")
-    let clocks = NodeClocks.machine(
-      settings: clockGuard.settings, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+    let clocks = clocks
     let metrics = MetricRegistry(
       role: .coordinator, nodeID: nil, startedAt: clocks.system.now().timeIntervalSince1970)
     let alerts = AlertSink(metrics: metrics, clock: clocks.system, logger: logger)
