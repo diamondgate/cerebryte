@@ -136,21 +136,24 @@ private let declaredInSources: Set<String> = [
   // A form no pattern reads leaves its mention unaccounted, so the scan fails closed.
   #expect(unaccountedKindMentions(in: "typealias N = (VerifyingClock)") == 1)
   #expect(unaccountedKindMentions(in: "struct O: // {\n  VerifyingClock {}") == 1)
+  #expect(unaccountedKindMentions(in: "struct O: // { any\n  VerifyingClock {}") == 1)
   #expect(isWithin("Sources/cerebryte/Environment.swift", "Sources/cerebryte"))
   #expect(!isWithin("Sources/cerebryte-worker/Run.swift", "Sources/cerebryte"))
 }
 
-/// What one source at `path` declares, as `declaredInSources` lists it, and what it does that the rule refuses.
-private func findings(in source: String, at path: String) -> (declared: [String], issues: [String]) {
+/// What one source at `path` declares, as `declaredInSources` lists it, and what it does that the rule refuses. The
+/// clock kinds are scanned for in the source as it is and in its code alone, and what either finds counts.
+private func findings(in source: String, at path: String) -> (declared: Set<String>, issues: [String]) {
   var issues: [String] = []
   if unguardedClockUses(in: source) > 0, !unguardedClockUsers.contains(where: { isWithin(path, $0) }) {
     issues.append("\(path) uses the unguarded system clock")
   }
-  if unaccountedKindMentions(in: source) > 0 {
+  let code = codeOnly(source)
+  if unaccountedKindMentions(in: source) > 0 || unaccountedKindMentions(in: code) > 0 {
     issues.append("\(path) names a clock kind outside any form the scan reads")
   }
-  let declared = clockKindDeclarations(in: source).map { "\(path.dropFirst("Sources/".count)) \($0)" }
-  return (declared, issues)
+  let names = clockKindDeclarations(in: source) + clockKindDeclarations(in: code)
+  return (Set(names.map { "\(path.dropFirst("Sources/".count)) \($0)" }), issues)
 }
 
 /// The rule each source is held to: a node source refused for either use, and a client's for neither.
@@ -161,9 +164,33 @@ private func findings(in source: String, at path: String) -> (declared: [String]
     findings(in: "let clock = UnguardedSystemClock()", at: "Sources/cerebryte/Run.swift").issues.isEmpty)
   #expect(findings(in: "typealias N = (VerifyingClock)", at: node).issues.count == 1)
   #expect(findings(in: "struct A: VerifyingClock {}", at: node) == (["CerebryteWorker/Run.swift A"], []))
+
+  // A comment or string parts no declaration's words, nor lends one an existential's `any`.
+  let judge: Set = ["CerebryteWorker/Run.swift ZZJudge"]
+  let lineComment = "struct ZZJudge: // { any\n  VerifyingClock { func now() -> Date { Date() } }"
+  #expect(findings(in: lineComment, at: node).declared == judge)
+  #expect(findings(in: "struct ZZJudge: /* { any */ VerifyingClock {}", at: node).declared == judge)
+  let afterString = "let url = \"https://example.com\"; struct ZZJudge: /* { */ VerifyingClock {}"
+  #expect(findings(in: afterString, at: node).declared == judge)
+  // A raw string the code reading takes for an ordinary one hides what follows it, which the source's own scan sees.
+  let afterRawString = "let slash = #\"\\\"#; struct ZZJudge: VerifyingClock {}; let end = \"\""
+  #expect(findings(in: afterRawString, at: node).declared == judge)
+  let unreadAfterRawString = "let slash = #\"\\\"#; typealias N = (VerifyingClock); let end = \"\""
+  #expect(findings(in: unreadAfterRawString, at: node).issues.count == 1)
 }
 
-// Both count a match in a comment or string too, so the guards fail closed.
+@Test(.timeLimit(.minutes(1))) func theCodeReadingBlanksCommentsAndStringsButNotInterpolations() {
+  let source = "let a = \"x // \\(b(\"c\")) d\" /* e /* f */ g */ h // i\nj \"k \\\" // l\" m"
+  let code = codeOnly(source)
+  #expect(code.split(whereSeparator: \.isWhitespace) == ["let", "a", "=", "b(", "))", "h", "j", "m"])
+  #expect(code.count == source.count)
+  #expect(code.filter(\.isNewline).count == 1)
+  let multiline = "let s = \"\"\"\n  \"struct Z: VerifyingClock {\n  \"\"\"\nn"
+  #expect(codeOnly(multiline).split(whereSeparator: \.isWhitespace) == ["let", "s", "=", "n"])
+  #expect(codeOnly(multiline).filter(\.isNewline).count == 3)
+}
+
+// The patterns count a match in a comment or string too, so the guards fail closed.
 
 private func unguardedClockUses(in source: String) -> Int {
   source.matches(of: /\bUnguardedSystemClock\b/.wordBoundaryKind(.simple)).count
@@ -184,12 +211,12 @@ private func clockKindDeclarations(in source: String) -> [String] {
 }
 
 /// The mentions of either kind that are none of: within a declaration `clockKindDeclaration()` finds, an existential
-/// (`any` or `some`, which nothing can conform to), or a documentation reference. Any other form, one the patterns
-/// do not read, is counted, so the scan fails closed.
+/// (`any` or `some`, which nothing can conform to, on the mention's line), or a documentation reference. Any other
+/// form, one the patterns do not read, is counted, so the scan fails closed.
 private func unaccountedKindMentions(in source: String) -> Int {
   let declarations = source.matches(of: clockKindDeclaration()).map(\.range)
   let others = source.matches(
-    of: /\b(?:any|some)\s+[\w.]+(?:\s*&\s*[\w.]+)*|``\w+``/.wordBoundaryKind(.simple)
+    of: /\b(?:any|some)[ \t]+[\w.]+(?:[ \t]*&[ \t]*[\w.]+)*|``\w+``/.wordBoundaryKind(.simple)
   )
   .map(\.range)
   let accounted = declarations + others
@@ -197,6 +224,77 @@ private func unaccountedKindMentions(in source: String) -> Int {
     mention in
     !accounted.contains { $0.contains(mention.range.lowerBound) }
   }.count
+}
+
+/// `source` with the text of its comments and string literals blanked, its line breaks kept, and the code of its
+/// string interpolations left as it is, so that no comment or string parts a declaration's words. Raw strings and
+/// regex literals are read as code, or as the strings their quotes open: what that hides, the scan of the source as
+/// it is still reads.
+private func codeOnly(_ source: String) -> String {
+  let characters = Array(source)
+  var code = characters
+  var contexts: [LexicalContext] = [.code(parentheses: 0)]
+  var index = 0
+  while index < characters.count {
+    let next = lexeme(of: characters, at: index, within: contexts.last ?? .code(parentheses: 0))
+    let end = min(index + next.length, characters.count)
+    if next.isText {
+      for position in index..<end where !characters[position].isNewline { code[position] = " " }
+    }
+    switch next.change {
+    case .stay: break
+    case .open(let context): contexts.append(context)
+    case .close: if contexts.count > 1 { contexts.removeLast() }
+    case .become(let context): contexts[contexts.count - 1] = context
+    }
+    index = end
+  }
+  return String(code)
+}
+
+/// Where a lexeme sits: in code, counting the parentheses an interpolation's code opens; in a string, closed by
+/// its count of quotes; or in a block comment, which nests.
+private enum LexicalContext {
+  case code(parentheses: Int)
+  case string(quotes: Int)
+  case blockComment
+}
+
+private enum ContextChange {
+  case stay
+  case open(LexicalContext)
+  case close
+  case become(LexicalContext)
+}
+
+/// The lexeme at `index`: its length, whether it is comment or string text, and how it changes the context.
+private func lexeme(of characters: [Character], at index: Int, within context: LexicalContext) -> (
+  length: Int, isText: Bool, change: ContextChange
+) {
+  let rest = characters[index...]
+  switch context {
+  case .code(let parentheses):
+    if rest.starts(with: "//") {
+      return ((rest.firstIndex(where: \.isNewline) ?? characters.count) - index, true, .stay)
+    }
+    if rest.starts(with: "/*") { return (2, true, .open(.blockComment)) }
+    if rest.starts(with: "\"\"\"") { return (3, true, .open(.string(quotes: 3))) }
+    if rest.starts(with: "\"") { return (1, true, .open(.string(quotes: 1))) }
+    if rest.starts(with: "(") { return (1, false, .become(.code(parentheses: parentheses + 1))) }
+    if rest.starts(with: ")") {
+      return (1, false, parentheses > 0 ? .become(.code(parentheses: parentheses - 1)) : .close)
+    }
+    return (1, false, .stay)
+  case .string(let quotes):
+    if rest.starts(with: "\\(") { return (2, true, .open(.code(parentheses: 0))) }
+    if rest.starts(with: "\\") { return (2, true, .stay) }
+    if rest.starts(with: String(repeating: "\"", count: quotes)) { return (quotes, true, .close) }
+    return (1, true, .stay)
+  case .blockComment:
+    if rest.starts(with: "/*") { return (2, true, .open(.blockComment)) }
+    if rest.starts(with: "*/") { return (2, true, .close) }
+    return (1, true, .stay)
+  }
 }
 
 /// Whether `path` is the file `entry`, or within the directory `entry`.
