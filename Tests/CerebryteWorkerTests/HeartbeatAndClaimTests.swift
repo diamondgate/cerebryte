@@ -293,9 +293,9 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
   let engine = try setup.engine()
   let running = Task { try? await engine.run() }
   try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply(rosters: try setup.chain())))
-  // All three loops wait: the heartbeat for its next turn, the claim for a heartbeat to have been answered, the
-  // watch for its next turn.
-  try await eventually { setup.clock.sleeperCount == 3 }
+  // All four loops wait: the heartbeat for its next turn, the claim for a heartbeat to have been answered, the
+  // watch and the report for their next turns.
+  try await eventually { setup.clock.sleeperCount == 4 }
   setup.fleet.clock.advance(by: 3600)
   setup.clock.advance(by: .milliseconds(14_999))
   #expect(!setup.transport.hasPending)

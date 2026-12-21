@@ -1,0 +1,203 @@
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteQueue
+
+// Worker reports (docs/spec/metrics.md, "Worker reports"): a node's signed `node-metrics`, checked like any node
+// request, authorized by `node.heartbeat`, de-duplicated by (started_at, sequence) and kept in memory. Every field
+// of a report is untrusted input: nothing it carries becomes a label value, and its size is capped.
+
+private func offers(_ count: Int64, reason: String = "none") -> NodeMetricSample {
+  NodeMetricSample(
+    name: "worker_offers_total", labels: ["result": reason == "none" ? "admitted" : "refused", "reason": reason],
+    value: count)
+}
+
+private let running = NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 1)
+
+extension Harness {
+  @discardableResult
+  func report(
+    by node: String = Fleet.mac, startedAt: Int64 = Fleet.start, sequence: Int64 = 1,
+    samples: [NodeMetricSample] = [running]
+  ) async throws -> Data {
+    let report = try fleet.nodeMetrics(by: node, startedAt: startedAt, sequence: sequence, samples: samples)
+    try await queue.reportNodeMetrics(report)
+    return report
+  }
+
+  func held(_ node: String = Fleet.mac) async -> NodeMetricsReport? { await queue.heldNodeMetrics[node] }
+
+  func reported(_ result: HandlingResult) -> Double? {
+    queue.metrics.value(MetricCatalogue.nodeMetricsReportsTotal, ["result": result.rawValue])
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aNodesReportIsKeptWithItsSignedBytes() async throws {
+  let harness = try Harness()
+  harness.clock.advance(by: 30)
+  let report = try await harness.report(sequence: 1, samples: [offers(2), running])
+  let held = try #require(await harness.held())
+  #expect(held.nodeID == Fleet.mac)
+  #expect(held.startedAt == Fleet.start)
+  #expect(held.sequence == 1)
+  #expect(held.receivedAt == Fleet.start + 30)
+  #expect(held.encoded == report)
+  #expect(held.samples.map(\.family) == [MetricCatalogue.workerOffersTotal, MetricCatalogue.workerAttemptsRunning])
+  #expect(harness.reported(.accepted) == 1)
+  #expect(
+    harness.queue.metrics.value(
+      MetricCatalogue.authzDecisionsTotal,
+      ["verifier": "coordinator", "permission": "node.heartbeat", "result": "allowed", "reason": "none"]) == 1)
+}
+
+/// Reports are totals, not deltas: one lost on the way loses no count, since the next carries it.
+@Test(.timeLimit(.minutes(1))) func cumulativeTotalsSurviveALostReport() async throws {
+  let harness = try Harness()
+  try await harness.report(sequence: 1, samples: [offers(2)])
+  // Sequence 2, with 5, never arrived.
+  try await harness.report(sequence: 3, samples: [offers(7)])
+  #expect(await harness.held()?.samples.map(\.value) == [7])
+  #expect(await harness.held()?.sequence == 3)
+}
+
+/// The greatest (started_at, sequence) is kept: an older or equal one is `stale_report` and changes nothing.
+@Test(.timeLimit(.minutes(1))) func anOlderOrEqualReportIsStaleAndChangesNothing() async throws {
+  let harness = try Harness()
+  try await harness.report(sequence: 3, samples: [offers(7)])
+  for sequence: Int64 in [2, 3] {
+    await expectRejection(.staleReport) { try await harness.report(sequence: sequence, samples: [offers(99)]) }
+  }
+  await expectRejection(.staleReport) {
+    try await harness.report(startedAt: Fleet.start - 1, sequence: 50, samples: [offers(99)])
+  }
+  #expect(await harness.held()?.samples.map(\.value) == [7])
+  #expect(await harness.held()?.sequence == 3)
+  #expect(harness.reported(.refused) == 3)
+}
+
+/// A restarted worker counts from zero again under a later start: its first report replaces the held one.
+@Test(.timeLimit(.minutes(1))) func aRestartsFirstReportReplacesTheHeldOne() async throws {
+  let harness = try Harness()
+  try await harness.report(sequence: 40, samples: [offers(70)])
+  try await harness.report(startedAt: Fleet.start + 600, sequence: 1, samples: [offers(1)])
+  #expect(await harness.held()?.startedAt == Fleet.start + 600)
+  #expect(await harness.held()?.samples.map(\.value) == [1])
+}
+
+/// The same object again is a replay, refused before the comparison that would call it stale.
+@Test(.timeLimit(.minutes(1))) func aResentReportIsReplayed() async throws {
+  let harness = try Harness()
+  let report = try await harness.report(sequence: 1)
+  await expectRejection(.object(.replayed)) { try await harness.queue.reportNodeMetrics(report) }
+}
+
+/// A node reports for itself alone: the signer is the node, and its report changes no other node's.
+@Test(.timeLimit(.minutes(1))) func aNodeReportsOnlyForItself() async throws {
+  let harness = try Harness()
+  try await harness.report(by: Fleet.mac, sequence: 5, samples: [offers(5)])
+  try await harness.report(by: Fleet.otherMac, sequence: 1, samples: [offers(1)])
+  #expect(await harness.held(Fleet.mac)?.samples.map(\.value) == [5])
+  #expect(await harness.held(Fleet.otherMac)?.samples.map(\.value) == [1])
+}
+
+/// Only a node may report; a suspended one, or one without `node.heartbeat`, is refused, and nothing is held.
+@Test(.timeLimit(.minutes(1))) func aReportFromAnythingButAPermittedNodeIsRefused() async throws {
+  let harness = try Harness()
+  await expectRejection(.wrongIdentityKind) {
+    try await harness.queue.reportNodeMetrics(try harness.fleet.nodeMetrics(by: Fleet.laptop))
+  }
+  try harness.changeRoster { $0.bind(Fleet.mac, toRoleWith: []) }
+  await expectRejection(.permissionDenied(.permissionNotGranted)) { try await harness.report() }
+  try harness.changeRoster { document in document.update(Fleet.mac) { $0.status = .suspended } }
+  await expectRejection(.object(.signerNotActive)) { try await harness.report(sequence: 2) }
+  #expect(await harness.held() == nil)
+  #expect(await harness.held(Fleet.laptop) == nil)
+  #expect(harness.reported(.refused) == 3)
+}
+
+/// A sample the coordinator does not know is dropped and counted, never taken as a series: an unknown name, a
+/// coordinator family, a label value outside its set, a `node` label naming another node.
+@Test(.timeLimit(.minutes(1))) func samplesOutsideTheCatalogueAreDroppedAndCounted() async throws {
+  let harness = try Harness()
+  try await harness.report(samples: [
+    offers(4),
+    NodeMetricSample(name: "worker_jobs_stolen_total", labels: [:], value: 1),
+    NodeMetricSample(name: "queue_jobs", labels: ["state": "queued"], value: 9),
+    offers(3, reason: "job 0123456789abcdef"),
+    NodeMetricSample(name: "worker_attempts_running", labels: ["node": Fleet.otherMac], value: 1),
+  ])
+  #expect(await harness.held()?.samples.map(\.labels) == [["result": "admitted", "reason": "none"]])
+  #expect(harness.queue.metrics.value(MetricCatalogue.nodeMetricsSamplesDroppedTotal, ["node": Fleet.mac]) == 4)
+  let exported = harness.queue.metrics.snapshot(collectedAt: 0).families.flatMap(\.samples).flatMap(\.labels)
+  #expect(!exported.contains { $0.value.contains("0123456789abcdef") })
+}
+
+@Test(.timeLimit(.minutes(1))) func aReportOverItsSampleLimitIsRefusedWhole() async throws {
+  let harness = try Harness()
+  await expectRejection(.invalidBody("samples lists at most 512")) {
+    try await harness.report(samples: Array(repeating: running, count: NodeMetricsBody.maximumSamples + 1))
+  }
+  #expect(await harness.held() == nil)
+}
+
+/// A node that leaves the roster leaves no report behind once the sweep has run.
+@Test(.timeLimit(.minutes(1))) func aNodeOffTheRosterHasItsReportDropped() async throws {
+  let harness = try Harness()
+  try await harness.report()
+  try harness.changeRoster { document in document.identities.removeAll { $0.id == Fleet.mac } }
+  try await harness.sweep(after: 1)
+  #expect(await harness.held() == nil)
+}
+
+/// A refusal after the report's signature verified names its node in the log; one before it names none, so no
+/// unauthenticated request writes a line.
+@Test(.timeLimit(.minutes(1))) func aRefusedReportIsNoticedOnlyOnceItsSignerIsKnown() async throws {
+  let harness = try Harness()
+  try await harness.report(sequence: 2)
+  await expectRejection(.staleReport) { try await harness.report(sequence: 1) }
+  await expectRejection(.object(.malformed)) { try await harness.queue.reportNodeMetrics(Data("junk".utf8)) }
+  #expect(harness.notices.all == [.metricsReportRefused(node: Fleet.mac, reason: "stale_report")])
+}
+
+// MARK: - Caps
+
+private func report(
+  _ node: String, samples count: Int, sequence: Int64 = 1
+) throws -> NodeMetricsReport {
+  NodeMetricsReport(
+    nodeID: node, startedAt: Fleet.start, sequence: sequence, collectedAt: Fleet.start, receivedAt: Fleet.start,
+    samples: Array(
+      repeating: try #require(ReportedSample(name: "worker_attempts_running", labels: [:], value: 1)),
+      count: count),
+    encoded: Data())
+}
+
+/// At most 64 nodes' reports are held, as a family holds 64 nodes: a further node's report is not, and its samples
+/// count as dropped. A node already held keeps its place.
+@Test(.timeLimit(.minutes(1))) func reportsAreHeldForAtMost64Nodes() throws {
+  var held = NodeMetricsReports()
+  for index in 0..<NodeMetricsReports.maximumNodes {
+    #expect(held.keep(try report("node-\(index)", samples: 2)) == 0)
+  }
+  #expect(held.keep(try report("node-64", samples: 2)) == 2)
+  #expect(held.reports["node-64"] == nil)
+  #expect(held.keep(try report("node-0", samples: 3, sequence: 2)) == 0)
+  #expect(held.reports["node-0"]?.samples.count == 3)
+  #expect(held.reports.count == NodeMetricsReports.maximumNodes)
+}
+
+/// The reports held never hold more samples than a process holds series: a report that would pass the cap keeps
+/// what fits, and the rest count as dropped.
+@Test(.timeLimit(.minutes(1))) func theReportsHeldHoldAtMost5000Samples() throws {
+  var held = NodeMetricsReports()
+  for index in 0..<9 { #expect(held.keep(try report("node-\(index)", samples: 512)) == 0) }
+  #expect(held.keep(try report("node-9", samples: 512)) == 512 * 10 - MetricRegistry.maximumSeries)
+  #expect(held.reports.values.map(\.samples.count).reduce(0, +) == MetricRegistry.maximumSeries)
+  // A node's new report replaces its own samples, so it may use what its old one held.
+  #expect(held.keep(try report("node-0", samples: 512, sequence: 2)) == 0)
+}
