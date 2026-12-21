@@ -132,6 +132,28 @@ func aReportTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64, det
   #expect(await harness.held()?.collectedAt == Fleet.start + 120)
 }
 
+/// A report replacing one of another run is counted per node, so two processes under one identity, each replacing
+/// the other's report every interval, show; a node's first report, a later one of the same run and a stale one are
+/// not counted.
+@Test(.timeLimit(.minutes(1))) func aRunChangeIsCountedPerNode() async throws {
+  let harness = try Harness()
+  let changes = { (node: String) in
+    harness.queue.metrics.value(MetricCatalogue.nodeMetricsRunChangesTotal, ["node": node])
+  }
+  try await harness.report(sequence: 1)
+  try await harness.report(sequence: 2)
+  try await harness.report(by: Fleet.otherMac)
+  #expect(changes(Fleet.mac) == nil)
+  let other = String(repeating: "c3", count: 16)
+  try await harness.report(runID: other, sequence: 1)
+  await expectRejection(.staleReport) { try await harness.report(runID: other, sequence: 1) }
+  // The old run's genuine report, still valid, takes the slot back.
+  try await harness.report(sequence: 3)
+  #expect(changes(Fleet.mac) == 2)
+  #expect(changes(Fleet.otherMac) == nil)
+  #expect(await harness.held()?.runID == Fleet.metricsRunID)
+}
+
 /// The same object again is a replay, refused before the comparison that would call it stale.
 @Test(.timeLimit(.minutes(1))) func aResentReportIsReplayed() async throws {
   let harness = try Harness()
