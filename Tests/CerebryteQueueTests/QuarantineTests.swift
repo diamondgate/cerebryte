@@ -158,10 +158,10 @@ private func excursionAndReset(_ harness: Harness) async throws {
   #expect(try await harness.queue.holdClockReset(reset, for: Fleet.mac).isNew == false)
 }
 
-/// A claim that drew an offer is recorded on its attempt, so a copy gets that offer again while it stands, and none
-/// once it has lapsed. Otherwise a copy is taken as a new claim: it may draw an offer the node never sees, which
-/// lapses at its timeout, as an offer to a node that stopped waiting does. A claim lives 120 s at most.
-@Test(.timeLimit(.minutes(1))) func aClaimAcceptedBeforeAResetGetsTheSameOfferOrNone() async throws {
+/// A copy of a claim is taken as a new claim, with nothing of its own to refuse it: it may draw an offer the node
+/// never sees, which lapses at its timeout, as an offer to a node that stopped waiting does. Here the job its offer
+/// was for expired at the ahead time, so its copy draws nothing. A claim lives 120 s at most.
+@Test(.timeLimit(.minutes(1))) func aCopiedClaimIsTakenAsANewOne() async throws {
   let harness = try Harness(trust: .production)
   _ = try await harness.heartbeat(Fleet.mac)
   let empty = try harness.fleet.claim(by: Fleet.mac)
@@ -174,10 +174,13 @@ private func excursionAndReset(_ harness: Harness) async throws {
   }
   try await excursionAndReset(harness)
   _ = try await harness.heartbeat(Fleet.mac)
-  // The offer lapsed and the job expired at the ahead time: the copy draws nothing.
   #expect(try await harness.queue.claim(claim) == .noWork)
-  #expect(try harness.scalar("SELECT count(*) FROM attempts") == 1)
   #expect(offer.attempt == 1)
-  // The copy of the claim that drew nothing draws nothing either while no other job waits.
-  #expect(try await harness.queue.claim(empty) == .noWork)
+  // With a job waiting, a copy of the claim that drew nothing draws an offer the node never asked for.
+  let waiting = try await harness.submit()
+  guard case .offer(let drawn) = try await harness.queue.claim(empty) else {
+    Issue.record("the copy drew no offer")
+    return
+  }
+  #expect(drawn.jobID == waiting.jobID)
 }

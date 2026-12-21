@@ -15,17 +15,16 @@ import Testing
 /// How far ahead the worker's clock ran before it was corrected.
 private let excursion: TimeInterval = 3_600
 
-/// Runs the worker's clock ahead until its mark is written, then back: `behind`. Returns the mark.
+/// Runs the worker's clock `ahead` seconds ahead until its mark is written, then back: `behind`. Returns the mark.
 private func runAhead(
-  _ setup: EngineSetup, _ engine: WorkerEngine, during ahead: () async throws -> Void = {}
-)
-  async throws -> Int64
-{
-  setup.fleet.clock.advance(by: excursion)
+  _ setup: EngineSetup, _ engine: WorkerEngine, by ahead: TimeInterval = excursion,
+  during: () async throws -> Void = {}
+) async throws -> Int64 {
+  setup.fleet.clock.advance(by: ahead)
   await engine.watch()
-  try await ahead()
+  try await during()
   let mark = setup.fleet.clock.unixSeconds
-  setup.fleet.clock.advance(by: -excursion)
+  setup.fleet.clock.advance(by: -ahead)
   return mark
 }
 
@@ -101,6 +100,23 @@ private func reset(_ mark: Int64, _ setup: EngineSetup, _ engine: WorkerEngine) 
     engine,
     reply: try setup.reply(rosters: DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: ahead)))
   #expect(await engine.heldRoster?.checkpoint == nil)
+}
+
+/// A checkpoint adopted ahead of the new time by no more than the clock tolerance is valid there, and kept.
+@Test(.timeLimit(.minutes(1))) func theQuarantineKeepsACheckpointWithinTheTolerance() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let mark = try await runAhead(setup, engine, by: TimeInterval(SignedObjectVerifier.clockTolerance)) {
+    try await setup.heartbeatRound(
+      engine,
+      reply: try setup.reply(
+        rosters: DeliveredRosters(
+          rosters: [], rosterVersion: 1, checkpoint: try setup.fleet.checkpoint(of: setup.fleet.roster))))
+  }
+  try await reset(mark, setup, engine)
+  #expect(await engine.environment.clockGuard.status.state == .ok)
+  #expect(await engine.heldRoster?.checkpoint?.issuedAt == mark)
+  #expect(setup.log.entries("dated_ahead_dropped").isEmpty)
 }
 
 /// A quarantine a stopped worker left pending, such as one applied by hand before it started, is carried out at

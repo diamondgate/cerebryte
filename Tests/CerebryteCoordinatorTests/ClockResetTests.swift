@@ -131,6 +131,30 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   #expect(coordinator.queue.metrics.value(MetricCatalogue.clockResetPublishedTotal) == nil)
 }
 
+/// A reset for a node the roster has suspended is not held: its node takes no work to be reset for.
+@Test(.timeLimit(.minutes(1))) func aResetForASuspendedNodeIsNotHeld() async throws {
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)
+  let suspended = try fleet.successor(of: fleet.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+      document.identities[index].status = .suspended
+    }
+  }
+  _ = try await coordinator.queue.publishRoster(suspended.encoded)
+  try await coordinator.application(log: CapturedLog()).test(.router) { client in
+    let answer = try await client.put(
+      "/nodes/\(Fleet.linux)/clock-reset",
+      try fleet.clockReset(for: Fleet.linux, replaces: futureMark, rosterVersion: 2))
+    #expect(answer.status == .notFound)
+    #expect(answer.problem?.reason == "not_found")
+    let active = try await client.put(
+      "/nodes/\(Fleet.mac)/clock-reset",
+      try fleet.clockReset(for: Fleet.mac, replaces: futureMark, rosterVersion: 2))
+    #expect(active.status == .ok)
+  }
+}
+
 /// A coordinator behind its mark refuses every reset but one naming itself, which its guard applies at once.
 @Test(.timeLimit(.minutes(1))) func aCoordinatorBehindItsMarkAppliesAResetNamingItselfAndNoOther()
   async throws
@@ -290,4 +314,35 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   // Carried out once: a second pass does nothing.
   await clock.carryOutQuarantine(queue: coordinator.queue, sessions: sessions)
   #expect(log.lines("dated_ahead_dropped").count == 2)
+}
+
+/// A quarantine an earlier run left pending, its reset applied before the coordinator stopped, is carried out by the
+/// sweep service before its first sweep.
+@Test(.timeLimit(.minutes(1))) func aQuarantineLeftPendingIsCarriedOutBeforeTheFirstSweep() async throws {
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)
+  let clock = testClock(coordinator.clockGuard)
+  clock.checkpoint()
+  fleet.clock.advance(by: 3_600)
+  _ = coordinator.clockGuard.status
+  fleet.clock.advance(by: -3_600)
+  let verified = try ClockResetVerifier(
+    fleetID: Fleet.fleetID, trust: fleet.fleetTrust.rosters, clock: coordinator.clockGuard.clock
+  ).verify(
+    try fleet.clockReset(for: Fleet.otherMac, replaces: futureMark), current: fleet.roster,
+    highestEpochSeen: 1)
+  try coordinator.clockGuard.applyReset(
+    ClockReset(verified), nodeID: Fleet.otherMac, agreementLimit: .seconds(5))
+  #expect(coordinator.clockGuard.status.state == .quarantined)
+
+  let sleeper = ManualSleepClock()
+  let service = Task {
+    await SweepService(
+      queue: coordinator.queue, sessions: nil, clock: clock, sleeper: sleeper, logger: Logger(label: "test")
+    ).run()
+  }
+  defer { service.cancel() }
+  try await eventually { sleeper.sleeperCount == 1 }
+  #expect(coordinator.clockGuard.status.state == .ok)
 }

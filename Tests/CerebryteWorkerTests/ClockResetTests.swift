@@ -199,7 +199,8 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   let handoff = ClockResetHandoff(stateDirectory: setup.stateDirectory.path)
   try handoff.handOff(try setup.fleet.clockReset(for: Fleet.otherMac, replaces: mark))
   await engine.watch()
-  try handoff.handOff(Data(repeating: 0x7b, count: ClockResetHandoff.limit + 1))
+  // One byte more than the 64 KiB docs/spec/time.md allows.
+  try handoff.handOff(Data(repeating: 0x7b, count: (64 << 10) + 1))
   await engine.watch()
   #expect(!handoff.isWaiting)
   let refused = setup.log.entries("clock_reset_refused").map(\.metadata)
