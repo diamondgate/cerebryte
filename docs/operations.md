@@ -122,7 +122,7 @@ From the release that added the coordinator's enrollment, the queue database hol
 
 From the release whose append-only tables refuse a replace, the coordinator's database holds queue migration 7 and roster migration 2, a worker's roster migration 2 and worker migration 2, and a client's roster migration 2. They only add triggers, so every row is kept, but an older engine refuses a migrated database as written by a newer engine. To go back, stop the coordinator and restore the snapshot it took before the migration, then start the older binary; what it recorded since the snapshot is lost, as with any restore. A coordinator takes a snapshot at each start that finds a migration to apply, so after an upgrade that was interrupted and started again, the newer snapshots may hold part of the migration: restore the oldest pre-migration snapshot from this upgrade, by name (`restore-snapshot --snapshot <name>`). A worker and a client also keep a snapshot from before the migration in `snapshots/`, but have no restore command. Before upgrading a client, copy its state directory while no command runs ([Client state](#client-state)). Before upgrading a worker, stop it and copy its state directory, leaving `prekeys/` out ([Worker state](#worker-state)). To go back, put the copy back in place of the state directory, then start the older binary. A worker's copy takes back its replay records, so wait as Worker state describes before starting it. It also holds no prekeys, so the worker starts without any, those made since the copy included: a job sealed to them may go to another recipient it was also sealed to, and the worker makes and publishes new prekeys.
 
-Once a coordinator or a worker runs the backwards-clock guard ([time.md](spec/time.md)), its database gains clock migration 1, which an older engine refuses as written by a newer engine. The migration seeds the clock's mark from the latest time a migration was applied to that database. At the first start after the upgrade, a system clock `clock_backwards_limit_seconds` or more past that time, as it almost always is, cannot be told from a step, so the node starts `unconfirmed` and settles once, for `clock_step_settle_seconds` (2 minutes by default), taking no new work until it does. If a migration was ever applied while the node's clock was far ahead, the seeded mark is that far-ahead time: the node starts `behind`, and stays so until true time passes the mark or a reset replaces it ([time.md](spec/time.md#reset)). Since the migrated database holds a mark, `restore-snapshot` refuses the snapshot taken before the migration (`restoreWouldDropClockMark`), so the only way back is a copy of the state directory taken before upgrading, put back with the node stopped.
+With the engine that runs the backwards-clock guard ([Time sync](#time-sync)), a coordinator's or a worker's database gains clock migration 1, which an older engine refuses as written by a newer engine. The migration seeds the clock's mark from the latest time a migration was applied to that database. At the first start after the upgrade, a system clock `clock_backwards_limit_seconds` or more past that time, as it almost always is, cannot be told from a step, so the node starts `unconfirmed` and settles once, for `clock_step_settle_seconds` (2 minutes by default), taking no new work until it does. If a migration was ever applied while the node's clock was far ahead, the seeded mark is that far-ahead time: the node starts `behind`, and stays so until true time passes the mark or a reset replaces it ([time.md](spec/time.md#reset)). Since the migrated database holds a mark, `restore-snapshot` refuses the snapshot taken before the migration (`restoreWouldDropClockMark`), so the only way back is a copy of the state directory taken before upgrading, put back with the node stopped.
 
 From the release that added worker enrollment, a worker joins only by enrollment, and `cerebryte-worker init` and `cerebryte-dev fleet add-node` are gone. A worker set up before it, with `init`, starts as before: its database and files are unchanged. An enrolled worker's directory is read by an older worker only if its key is `node-key`: an older engine does not read `node-hardware-key`, and refuses to start without `node-key`. An older development fleet works with `cerebryte-dev enrollment` once its newest signed roster holds the built-in `worker` role, which `add-node` added with `operator-1`; otherwise make a new one with `fleet init`.
 
@@ -170,7 +170,7 @@ When a worker runs on the same machine as the coordinator, root there reads that
 
 ### Worker settings
 
-The worker's alert thresholds and safety limits can be set when it starts, each with an option of the same name in dashes (`--coordinator-unreachable-after-seconds` for `coordinator_unreachable_after_seconds`). A value outside its range is refused before anything starts, naming the setting and the range. Each setting other than its default is logged at start as `worker_setting_changed`, a warning, so a changed setting is seen in the log.
+The worker's alert thresholds, safety limits and clock settings can be set when it starts, each with an option of the same name in dashes (`--coordinator-unreachable-after-seconds` for `coordinator_unreachable_after_seconds`). A value outside its range is refused before anything starts, naming the setting and the range. Each setting other than its default is logged at start as `worker_setting_changed`, a warning, so a changed setting is seen in the log.
 
 | Setting | Default | Range | What it does |
 |---|---|---|---|
@@ -214,7 +214,26 @@ A copy put back holds an older roster chain; the client catches up through the d
 
 ## Time sync
 
-Clock offset is measured from signed heartbeats, with a metric and alert. Nodes outside the plus or minus 120 s tolerance are refused. Node bootstrap verifies time sync.
+Every signed object is judged against the verifier's clock within 120 s either way, so keep network time on for every node. The coordinator and every worker also run a backwards-clock guard ([time.md](spec/time.md)): they judge time by the latest time their own clock has shown, the mark, kept in their state database, so a clock turned back never makes an expired object, signer or prekey valid again. A clock stepped back never stops a node, and a node never needs an operator to recover:
+
+- **Behind.** A system clock more than `clock_backwards_limit_seconds` behind the mark refuses new work until it is back within the limit. Correct the clock, or wait: true time passes the mark by itself.
+- **Stepped forward.** A system clock stepped forward by the limit or more is not trusted at once: the node stays on its old timeline and refuses new work until the new time has held for `clock_step_settle_seconds`, then adopts it. Forward corrections a time service slews rather than steps can add up to the same, and settle the same way.
+- **First start after the upgrade.** The first start of a node whose database just gained the clock's migration usually settles once in this way ([Going back to an older engine](#going-back-to-an-older-engine)).
+
+What refusing new work means for each process is in [time.md](spec/time.md#in-the-coordinator-and-the-worker): the coordinator answers every operation but its health check with 503, reason `clock_behind`, `clock_unconfirmed` or `clock_quarantined`, and `Retry-After`, and skips its queue's sweep; a worker claims nothing, withholds offers and drops attempts it has not asked to start, so they lapse without excluding it, and leaves a relayed cancel unchecked until its clock is back, while heartbeats, running attempts and results go on. Both processes take the settings `clock_backwards_limit_seconds`, `clock_step_settle_seconds` and `clock_drift_drain_ppm` ([Coordinator settings](#coordinator-settings), [Worker settings](#worker-settings)).
+
+Both processes log:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `clock_gap_at_start` | info | `gap_seconds` (the system clock less the stored mark; negative when behind it, `none` with no mark), `state` (the state the node starts in), `high_water` |
+| `clock_state_changed` | warning, or info when back to `ok` | `from`, `to`, `behind_seconds`, `high_water` |
+| `clock_stepped_forward` | warning | `step_seconds`, `settle_seconds`, `cause` (`step`, or `drift` for smaller steps that added up to one) |
+| `clock_mark_write_failed` | error | `error`; the mark and its events are written again at the next checkpoint, and the mark only lags |
+
+They are logged when the event is written to the clock's event log: at once at start, then at the coordinator's next sweep, or a worker's next check, every 15 s. A start whose clock cannot be told from a step logs only `clock_gap_at_start`, with `state` `unconfirmed`, and raises nothing. The coordinator's `clock_behind` and `clock_stepped_forward` alerts go through its alert sink ([Coordinator metrics](#coordinator-metrics)), a worker's as its other alerts ([Worker log](#worker-log)), and the coordinator exports the guard's state ([Coordinator metrics](#coordinator-metrics)).
+
+Measuring each node's clock offset against the coordinator, with its own metric, alert and limits, is planned; until it exists, a worker's clock out of step is seen only as requests refused for their time window (`clock_skew_suspected`).
 
 ## Vault-node hardening
 
@@ -352,13 +371,14 @@ The worker logs with a stable token as each line's message:
 | `coordinator_request_failed` | warning, then debug | `error`; a request that got no answer, sent again after a back-off. The first since the coordinator last answered is a warning; the rest are debug until it answers again |
 | `offer_admitted` | info | `job_id`, `attempt` |
 | `offer_refused` | info | `job_id`, `attempt`, `reason`, `detail` |
+| `offer_withheld` | info | `job_id`, `attempt`, `reason` (`clock_behind`, `clock_unconfirmed` or `clock_quarantined`); an offer taken while the clock refuses new work ([Time sync](#time-sync)), neither admitted nor refused, so it lapses and the worker is not excluded from the job |
 | `duplicate_offer` | info | `job_id`, `attempt` |
 | `development_key_accepted` | warning | `object_type`, `job_id`; every job spec or cancel acted on under a development roster |
-| `attempt_dropped` | info | `job_id`, `attempt`, `reason`; a start the coordinator refused, so it never ran |
+| `attempt_dropped` | info | `job_id`, `attempt`, `reason`; a start the coordinator refused, or, with the clock's state as the reason, an admitted attempt not started while the clock refuses new work, so it never ran |
 | `attempt_finished` | info | `job_id`, `attempt`, `outcome`, `reason` |
 | `attempt_fenced` | warning | `job_id`, `attempt`, `reason` |
 | `attempt_execution_failed` | error | `job_id`, `attempt`, `error` |
-| `stop_not_obeyed` | info | `job_id`, `attempt`, `reason`; for example a `job_expired` stop before the spec's expiry plus 120 s on the worker's clock |
+| `stop_not_obeyed` | info | `job_id`, `attempt`, `reason`; for example a `job_expired` stop before the spec's expiry plus 120 s on the worker's clock, or, with the clock's state as the reason, a cancel left unchecked while the clock refuses new work, to be checked when it comes again |
 | `unexpected_attempt_reply` | info | `job_id`, `attempt`; a reply for an attempt the heartbeat did not list |
 | `cancel_refused` | warning | `job_id`, `attempt`, `reason`, `refusals`; every cancel not obeyed |
 | `result_kept` | info or warning | `job_id`, `attempt`, `reason`; a result refused for the node's standing (info) or its time window (warning), kept to send again |

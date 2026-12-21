@@ -1,13 +1,13 @@
 # Time
 
-Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. Neither the coordinator nor the worker uses it yet, so neither refuses work on its account. Measuring clock offset between nodes, the operating limits, and the signed `clock-reset` object are designed, not implemented, and are not yet specified here.
+Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. Measuring clock offset between nodes, the operating limits, and the signed `clock-reset` object are designed, not implemented, and are not yet specified here; until the reset exists, nothing applies one, so no node is ever `quarantined`.
 
 Every signed object is judged against the verifier's clock, within a 120 s tolerance either way ([signed-object.md](signed-object.md#verification)). A clock turned back far enough would make an expired object fresh again, revive an expired signer or prekey, and, once the object's replay record has been pruned, let the same object be accepted twice. The guard keeps a node's judgment of time from going backwards, whatever its system clock does.
 
 ## Two clocks
 
 - **Guarded time** is the system clock, never earlier than the node's **mark**: the latest second this node's clock has shown. Every verifier, the replay store and all time-driven work (expiries, offer timeouts, liveness, pruning) read guarded time. No expiry, signer expiry, prekey validity, checkpoint age or replay record is judged against a time earlier than one already seen.
-- **Raw time** is the system clock itself. Signing uses it, and so does measuring: an object says what the signer's clock reads.
+- **Raw time** is the system clock itself. A worker signs with it, and measuring uses it: a worker's request says what its clock reads. The coordinator signs what it issues (a session's accept, its own enrollment request) at guarded time, as it judges everything, so nothing it issues is dated before what it has already judged.
 
 Guarded time never decreases, including between concurrent readers. The only way the mark goes down is a [reset](#reset).
 
@@ -59,17 +59,35 @@ The bucket is stored with the mark. A restart within one boot drains it by the t
 
 A clock that runs ahead more slowly than the drain is never caught: the mark can creep about the drain rate times the time, about 43 s a day at 500 parts per million. For a worker, the planned measurement of its offset against the coordinator bounds that drift, and while the coordinator disputes a worker's clock the worker's guarded time is to advance only at its monotonic clock's pace. The coordinator has no clock to compare with, so for it this drift remains.
 
+## In the coordinator and the worker
+
+Each process builds its guard on its own state database as it starts, before it loads its roster chain, and hands its guarded time to everything that judges time. A guard that cannot be built, because its tables cannot be read or a setting is out of range, stops the start; a clock behind the mark never does. While the state refuses new work, each process gives the state as its reason: `clock_behind`, `clock_unconfirmed` or `clock_quarantined`.
+
+The coordinator:
+
+- answers every operation of the control API except `getHealth` with 503, the reason and `Retry-After`, before anything about the request is checked or recorded. A client, or a worker, waits and sends again, as for an unavailable store; its own enrollment, which goes through the same API, waits too;
+- skips the queue's sweep, so no offer lapses, no expired job is ended and no node is taken for lost on a clock it does not trust, least of all nodes whose heartbeats it is refusing. Sessions are still swept, and the mark still written.
+
+A worker:
+
+- claims nothing, and withholds an offer it is given rather than refusing it: nothing is recorded or sent, so the offer lapses at the coordinator and the worker is not excluded from the job;
+- drops an attempt it admitted but has not asked to start, with the state as its reason, so it lapses too;
+- leaves a cancel relayed for a running attempt unchecked and unspent, logging `stop_not_obeyed`; the same cancel comes with every heartbeat reply and is checked once the clock is back;
+- carries on with everything else: heartbeats, starts already sent, running attempts and their results, signed at what its clock reads.
+
+Both take new work again by themselves once the state allows it, with nothing done by hand.
+
 ## The mark
 
 The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log. Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)). In such a database it seeds the mark from the latest time a migration was applied there, a time the node's clock has shown, so even the first start after the upgrade has a mark: one whose system clock is `clock_backwards_limit_seconds` or more ahead of it starts `unconfirmed` ([At start](#at-start)).
 
 Reading guarded time never touches the database. The mark is written:
 
-- at a checkpoint, which the coordinator makes with each sweep and a worker with each heartbeat, when the mark has advanced and its write interval has passed since the last write: 5 s on the coordinator, 15 s on a worker;
+- at a checkpoint, which the coordinator makes with each sweep and a worker every heartbeat interval, 15 s, when the mark has advanced and its write interval has passed since the last write: 5 s on the coordinator, 15 s on a worker;
 - at every state change, with the change's event;
 - at shutdown.
 
-Writes are therefore never closer together than the write interval, and never further apart than the write interval and one sweep or heartbeat: 35 s on a coordinator at the longest sweep interval, 30 s on a worker. A crash loses at most that much of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory put back from a copy takes its mark back with it; a restore from a snapshot never does ([Operations](../operations.md#snapshots)): it keeps the greater of the two marks, and a pending quarantine of either.
+Writes are therefore never closer together than the write interval, and never further apart than the write interval and one sweep or heartbeat interval: 35 s on a coordinator at the longest sweep interval, 30 s on a worker. A crash loses at most that much of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory put back from a copy takes its mark back with it; a restore from a snapshot never does ([Operations](../operations.md#snapshots)): it keeps the greater of the two marks, and a pending quarantine of either.
 
 The stored mark is never lowered except by a reset recorded in the same transaction, and a quarantine starts only with a reset and ends only with its completion; triggers refuse any other change, and any deletion or replace of a row in either table.
 

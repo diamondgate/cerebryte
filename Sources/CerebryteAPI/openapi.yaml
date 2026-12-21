@@ -62,7 +62,10 @@ info:
     `Retry-After` when the coordinator has no roster, a stale roster or an
     unavailable store, has no identity to answer sessions as
     (`session_unavailable`), or holds as many sessions as it allows
-    (`session_capacity`).
+    (`session_capacity`). While its clock guard refuses new work, every
+    operation but `getHealth` is 503 `clock_behind`, `clock_unconfirmed` or
+    `clock_quarantined` with `Retry-After`, before the request is checked
+    (docs/spec/time.md).
 
     A signed request is checked against the roster held when it arrives and
     applied under the roster held when the queue takes it. If a roster was
