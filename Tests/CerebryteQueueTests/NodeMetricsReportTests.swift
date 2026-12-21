@@ -198,6 +198,30 @@ func aReportTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64, det
   #expect(await harness.held() == nil)
 }
 
+/// A node still listed but no longer active, suspended, revoked or past its expiry, loses its report and its age
+/// gauge at the next sweep too, so no inactive node keeps a slot; the active ones keep theirs.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [IdentityStatus.suspended, .revoked, nil] as [IdentityStatus?])
+func anInactiveNodeHasItsReportDropped(status: IdentityStatus?) async throws {
+  let harness = try Harness()
+  try await harness.report()
+  try await harness.report(by: Fleet.otherMac)
+  let age = { (node: String) in
+    harness.queue.metrics.value(MetricCatalogue.nodeMetricsReportAgeSeconds, ["node": node])
+  }
+  try harness.changeRoster { document in
+    document.update(Fleet.mac) { identity in
+      if let status { identity.status = status } else { identity.expires = Fleet.start }
+    }
+  }
+  try await harness.sweep(after: 1)
+  #expect(await harness.held() == nil)
+  #expect(age(Fleet.mac) == nil)
+  #expect(await harness.queue.heldNodeMetrics[Fleet.otherMac] != nil)
+  #expect(age(Fleet.otherMac) == 1)
+}
+
 /// A refusal after the report's signature verified names its node in the log; one before it names none, so no
 /// unauthenticated request writes a line.
 @Test(.timeLimit(.minutes(1))) func aRefusedReportIsNoticedOnlyOnceItsSignerIsKnown() async throws {
@@ -211,30 +235,37 @@ func aReportTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64, det
 // MARK: - Caps
 
 private func report(
-  _ node: String, samples count: Int, sequence: Int64 = 1
+  _ node: String, samples count: Int, sequence: Int64 = 1, receivedAt: Int64 = Fleet.start
 ) throws -> NodeMetricsReport {
   NodeMetricsReport(
     nodeID: node, runID: Fleet.metricsRunID, startedAt: Fleet.start, sequence: sequence,
-    collectedAt: Fleet.start,
-    receivedAt: Fleet.start,
+    collectedAt: Fleet.start, receivedAt: receivedAt,
     samples: Array(
       repeating: try #require(ReportedSample(name: "worker_attempts_running", labels: [:], value: 1)),
       count: count),
     encoded: Data())
 }
 
-/// At most 64 nodes' reports are held, as a family holds 64 nodes: a further node's report is not, and its samples
-/// count as dropped. A node already held keeps its place.
+/// At most 64 nodes' reports are held, as a family holds 64 nodes: a further node's report takes the place of the
+/// one taken longest ago, so a node that stopped reporting cannot keep out one that reports. A node already held
+/// keeps its place.
 @Test(.timeLimit(.minutes(1))) func reportsAreHeldForAtMost64Nodes() throws {
   var held = NodeMetricsReports()
   for index in 0..<NodeMetricsReports.maximumNodes {
-    #expect(held.keep(try report("node-\(index)", samples: 2)) == 0)
+    let receivedAt = index == 7 ? Fleet.start - 1 : Fleet.start + Int64(index)
+    #expect(held.keep(try report("node-\(index)", samples: 2, receivedAt: receivedAt)) == 0)
   }
-  #expect(held.keep(try report("node-64", samples: 2)) == 2)
-  #expect(held.reports["node-64"] == nil)
-  #expect(held.keep(try report("node-0", samples: 3, sequence: 2)) == 0)
+  #expect(held.keep(try report("node-64", samples: 2, receivedAt: Fleet.start + 64)) == 0)
+  #expect(held.reports["node-64"]?.samples.count == 2)
+  #expect(held.reports["node-7"] == nil)
+  #expect(held.reports.count == NodeMetricsReports.maximumNodes)
+  #expect(held.keep(try report("node-0", samples: 3, sequence: 2, receivedAt: Fleet.start + 65)) == 0)
   #expect(held.reports["node-0"]?.samples.count == 3)
   #expect(held.reports.count == NodeMetricsReports.maximumNodes)
+  // Next to go is the one taken longest ago now, node-1.
+  #expect(held.keep(try report("node-65", samples: 2, receivedAt: Fleet.start + 66)) == 0)
+  #expect(held.reports["node-1"] == nil)
+  #expect(held.reports["node-0"] != nil)
 }
 
 /// The reports held never hold more samples than a process holds series: a report that would pass the cap keeps
