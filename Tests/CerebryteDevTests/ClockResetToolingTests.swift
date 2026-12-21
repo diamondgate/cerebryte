@@ -56,12 +56,18 @@ private func verify(_ reset: Data, state: String, roster path: String) throws ->
   #expect(try SignedObject(parsing: encoded).header.rosterVersion == 2)
 }
 
-/// A node the roster does not list, or a body that breaks its rules, is not signed.
+/// A node the roster does not list, an identity of another kind than a node, which keeps no mark, or a body that
+/// breaks its rules, is not signed. A coordinator is listed as a node.
 @Test(.timeLimit(.minutes(1))) func aResetForNoListedNodeOrWithABadBodyIsNotSigned() throws {
   let made = try fleet()
   #expect(throws: DevelopmentFleetError.identityNotListed("linux-1")) {
     try DevelopmentFleet.signClockReset(
       fleetDirectory: made.directory, nodeID: "linux-1", replacesHighWater: Fleet.start, reason: "test",
+      at: Fleet.start)
+  }
+  #expect(throws: DevelopmentFleetError.identityNotANode("console-1", kind: "console")) {
+    try DevelopmentFleet.signClockReset(
+      fleetDirectory: made.directory, nodeID: "console-1", replacesHighWater: Fleet.start, reason: "test",
       at: Fleet.start)
   }
   for (mark, reason) in [(Fleet.start, ""), (Fleet.start, "caf\u{E9}"), (-1, "test")] {
