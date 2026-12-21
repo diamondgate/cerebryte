@@ -38,14 +38,16 @@ extension CoordinatorServer {
   /// Opens the coordinator's state for `serve`: the fleet trust file, the database, the clock guard on it, then
   /// the stored roster chain, re-verified from version 1. The queue judges time by the guard, and a clock behind
   /// its mark still opens. An empty store starts with no roster, answering `roster_unavailable` until the first
-  /// roster is published. `enrollmentLogWindow` and `nodeWithoutPrekeyAfter` are passed to `JobQueue.init`, and
-  /// each one not at its default, or of the clock guard's settings, is logged as `coordinator_setting_changed`.
+  /// roster is published. `enrollmentLogWindow`, `nodeWithoutPrekeyAfter` and `clockRefusalsExclusionThreshold`
+  /// are passed to `JobQueue.init`, and each one not at its default, or of the clock guard's settings, is logged as
+  /// `coordinator_setting_changed`.
   public static func openQueue(
     stateDirectory: String, clocks: NodeClocks, sleeper: any Clock<Duration>,
     alerts: @escaping @Sendable (QueueAlert) -> Void,
     metrics: MetricRegistry, logger: Logger = Logger(label: "cerebryte-coordinator"),
     enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
-    nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter
+    nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter,
+    clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold
   ) async throws(CoordinatorStartupError) -> OpenedQueue {
     let trust: FleetTrust
     let database: Database
@@ -71,11 +73,16 @@ extension CoordinatorServer {
       database: database, roster: RosterHolder(fleet: trust), clock: clock, sleeper: sleeper,
       metrics: metrics,
       alerts: alerts, notices: noticeLogger(logger), enrollmentLogWindow: enrollmentLogWindow,
-      nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter, clockRefusals: { clockGuard.refusals })
+      nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter, clockRefusals: { clockGuard.refusals },
+      clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold)
     warnOfChangedSettings(
       [
         ("enrollment_alert_window_seconds", enrollmentLogWindow, JobQueue.defaultEnrollmentLogWindow),
         ("node_without_prekey_after_seconds", nodeWithoutPrekeyAfter, JobQueue.defaultNodeWithoutPrekeyAfter),
+        (
+          "clock_refusals_exclusion_threshold", clockRefusalsExclusionThreshold,
+          JobQueue.defaultClockRefusalsExclusionThreshold
+        ),
       ] + clockGuard.settings.values, logger: logger)
     let started = ContinuousClock.now
     let loaded: RosterLoad

@@ -73,7 +73,7 @@ The coordinator:
 
 A worker:
 
-- claims nothing, and refuses an offer it is given with the reason `clock_refused`, signed at what its clock reads, without checking it. The coordinator ends the attempt, offers the job again at once, and, as for a start its grants do not permit, never counts it toward excluding the node, so a job only that node can take still runs there once its clock is back. Nothing else of the offer is recorded;
+- claims nothing, and refuses an offer it is given with the reason `clock_refused`, signed at what its clock reads, without checking it. The coordinator ends the attempt and offers the job again at once, without counting it toward the exclusion lapsed offers cause, so a job only that node can take still runs there once its clock is back. Since an honest worker sends one at most each time its clock refuses work, a node that refuses one job for its clock `clock_refusals_exclusion_threshold` times (3 by default) is excluded from it, and `clock_refusals_repeated` is raised ([job-queue.md](job-queue.md#offer-then-start)). Nothing else of the offer is recorded;
 - refuses an attempt it admitted but has not asked to start the same way;
 - makes and rotates no prekey ([worker.md](worker.md#prekeys));
 - still checks a cancel relayed for a running attempt, and obeys and spends it, at guarded time, which never goes back, so no cancel can be obeyed twice. While a forward step settles, a cancel issued on the new time is not yet valid by the old timeline: it is held, neither spent nor refused, logging `stop_not_obeyed` with `clock_unconfirmed`; the same cancel comes with every heartbeat reply and is checked again once the step settles;

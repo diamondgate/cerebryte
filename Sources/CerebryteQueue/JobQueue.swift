@@ -33,6 +33,9 @@ public actor JobQueue {
   let notices: @Sendable (QueueNotice) -> Void
   /// How long an alive node that may run jobs goes without a valid prekey before `node_without_prekey` is raised.
   public nonisolated let nodeWithoutPrekeyAfter: Int64
+  /// How many of a job's offers a node may refuse because its clock refuses new work before it is excluded from the
+  /// job.
+  public nonisolated let clockRefusalsExclusionThreshold: Int64
   /// Alive nodes that may run jobs and hold no valid prekey: since when, for `node_without_prekey`.
   var prekeyMissing: [String: PrekeyAbsence] = [:]
   /// Queued jobs none of whose recipients could be offered them, as of the last check: `queue_jobs_without_recipient`.
@@ -85,6 +88,8 @@ public actor JobQueue {
   ///   - clockRefusals: how long the clock guard behind `clock` has refused new work. The sweep changes nothing
   ///     while it refuses, and once it takes work again node silence is measured from then and every live
   ///     attempt's deadlines are pushed out by the time refused.
+  ///   - clockRefusalsExclusionThreshold: offers of one job a node may refuse with `clock_refused` before it is
+  ///     excluded from the job and `clock_refusals_repeated` is raised.
   public init(
     database: Database, roster: RosterHolder, clock: any VerifyingClock, sleeper: any Clock<Duration>,
     metrics: MetricRegistry, policy: QueuePolicy = QueuePolicy(),
@@ -92,7 +97,8 @@ public actor JobQueue {
     notices: @escaping @Sendable (QueueNotice) -> Void = { _ in },
     enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
     nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter,
-    clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused }
+    clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused },
+    clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -108,7 +114,13 @@ public actor JobQueue {
     self.nodeWithoutPrekeyAfter = nodeWithoutPrekeyAfter
     self.startedAt = wholeSeconds(clock.now())
     self.clockRefusals = clockRefusals
+    self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
   }
+
+  /// An honest worker refuses an offer for its clock at most once each time its clock refuses work, so a node
+  /// refusing one job this often is bouncing it.
+  public static let defaultClockRefusalsExclusionThreshold: Int64 = 3
+  public static let clockRefusalsExclusionThresholdRange: ClosedRange<Int64> = 2...10
 
   var now: Int64 { wholeSeconds(clock.now()) }
 
@@ -377,7 +389,8 @@ public actor JobQueue {
           cpuMillis: capacity.cpuMillis - inUse.cpuMillis,
           gpus: capacity.gpus - inUse.gpus, macosVMSlots: capacity.macosVMSlots - inUse.macosVMSlots),
         excluded: try connection.jobsExcluded(
-          for: node, abandonedThreshold: policy.abandonedOffersBeforeExclusion),
+          for: node, abandonedThreshold: policy.abandonedOffersBeforeExclusion,
+          clockRefusedThreshold: clockRefusalsExclusionThreshold),
         sealedTo: try connection.jobsSealed(to: node))
       let identities = Dictionary(
         roster.document.identities.map { ($0.id, $0.kind) }, uniquingKeysWith: { first, _ in first })

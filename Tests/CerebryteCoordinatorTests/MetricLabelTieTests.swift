@@ -133,6 +133,17 @@ struct MetricLabelTieTests {
     #expect(raw(OperationLabel.self) == (try operationIDs()))
   }
 
+  /// Every family of a node's series is in a row of the coordinator's metrics table.
+  @Test(.timeLimit(.minutes(1))) func everyNodeFamilyIsDocumented() throws {
+    let text = try String(contentsOf: repositoryFile("docs/operations.md"), encoding: .utf8)
+    let rows = text.split(separator: "\n").filter { $0.hasPrefix("| `node_") }
+    let nodeFamilies = MetricCatalogue.all.filter { $0.name.hasPrefix("node_") }
+    #expect(nodeFamilies.contains { $0.name == MetricCatalogue.nodeClockRefusalsTotal.name })
+    for family in nodeFamilies {
+      #expect(rows.contains { $0.contains("`\(family.name)`") }, "\(family.name) is not in the metrics table")
+    }
+  }
+
   @Test(.timeLimit(.minutes(1))) func alertsAreTheDocumentedAlerts() throws {
     #expect(raw(AlertLabel.self) == (try documentedAlerts()))
   }

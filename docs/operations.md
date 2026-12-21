@@ -75,6 +75,7 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 | Setting | Default | Range | What it does |
 |---|---|---|---|
 | `enrollment_alert_window_seconds` | 900 | 60 to 86 400 | Raise `enrollment_without_token`, and log `enrollment_request_refused` for each reason, at most once within this long ([Enrollment](#enrollment)). |
+| `clock_refusals_exclusion_threshold` | 3 | 2 to 10 | Exclude a node from a job once it has refused this many offers of it with `clock_refused`, and raise `clock_refusals_repeated`. An honest worker sends one at most each time its clock refuses work ([Time sync](#time-sync)). |
 | `node_without_prekey_after_seconds` | 30 | 30 to 3 600 | Raise `node_without_prekey` once an alive node holding `node.jobs.run` has held no valid prekey for this long. The default is two heartbeat intervals. |
 | `session_pending_seconds` | 30 | 5 to 120 | End a pending session whose finish has not arrived within this long ([Sessions](#sessions)). |
 | `session_idle_seconds` | 3 600 | 60 to 3 600 | End a session with no frame either way for this long. The default is the decided ceiling, so it can only be lowered. |
@@ -227,7 +228,7 @@ Every signed object is judged against the verifier's clock within 120 s either w
 - **First start after the upgrade.** The first start of a node whose database just gained the clock's migration usually settles once in this way ([Going back to an older engine](#going-back-to-an-older-engine)).
 - **A mark far in the future.** A clock that showed a time far ahead long enough to be adopted, such as a clock set a year ahead that held for `clock_step_settle_seconds`, sets the mark to that time. Correcting the clock then leaves the node `behind`, refusing new work until true time passes the mark, a year later in that example. The signed reset that would replace the mark is not implemented yet ([time.md](spec/time.md#reset)), so until it is, there is no other recovery than to stop the node and start it on a copy of its state directory taken before the mark was set, or on a new state directory. Either takes back what the node recorded since: see what that means for the coordinator ([Coordinator state](#coordinator-state)) and for a worker ([Worker state](#worker-state)).
 
-What refusing new work means for each process is in [time.md](spec/time.md#in-the-coordinator-and-the-worker): the coordinator answers every operation but its health check with 503, reason `clock_behind`, `clock_unconfirmed` or `clock_quarantined`, and `Retry-After`, and changes nothing in its queue at the sweep, which still raises a stale roster and reads the gauges, then makes up for the refusal once it takes work again, so no node is taken for lost and no offer or running attempt lapses for it; a worker claims nothing, and refuses offers and attempts it has not asked to start with the reason `clock_refused`, which the coordinator offers elsewhere at once without excluding it, while heartbeats, running attempts, relayed cancels and results go on. While a forward step settles, a worker holds a cancel that is not yet valid by its old timeline until the step settles. Both processes take the settings `clock_backwards_limit_seconds`, `clock_step_settle_seconds` and `clock_drift_drain_ppm` ([Coordinator settings](#coordinator-settings), [Worker settings](#worker-settings)).
+What refusing new work means for each process is in [time.md](spec/time.md#in-the-coordinator-and-the-worker): the coordinator answers every operation but its health check with 503, reason `clock_behind`, `clock_unconfirmed` or `clock_quarantined`, and `Retry-After`, and changes nothing in its queue at the sweep, which still raises a stale roster and reads the gauges, then makes up for the refusal once it takes work again, so no node is taken for lost and no offer or running attempt lapses for it; a worker claims nothing, and refuses offers and attempts it has not asked to start with the reason `clock_refused`, which the coordinator offers elsewhere at once, excluding the node from a job only once it has refused it so `clock_refusals_exclusion_threshold` times, while heartbeats, running attempts, relayed cancels and results go on. While a forward step settles, a worker holds a cancel that is not yet valid by its old timeline until the step settles. Both processes take the settings `clock_backwards_limit_seconds`, `clock_step_settle_seconds` and `clock_drift_drain_ppm` ([Coordinator settings](#coordinator-settings), [Worker settings](#worker-settings)).
 
 Both processes log:
 
@@ -305,7 +306,8 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `node_heartbeat_age_seconds`, `node_capacity_memory_bytes`, `node_capacity_cpu_millis` | `node` | each node's last heartbeat and reported capacity; a node the roster no longer lists leaves the metrics with its series |
 | `node_offers_lapsed_total` | `node` | offers that ended as `offer_timed_out` or `node_suspect`; not those ended as `node_lost` or `spec_expired` |
 | `node_over_capacity_total` | `node` | starts refused for the node's own capacity report |
-| `node_exclusions_total` | `node` | times the node became excluded from a job, by a refusal or by too many abandoned offers |
+| `node_clock_refusals_total` | `node` | offers the node refused with `clock_refused`, its clock refusing new work |
+| `node_exclusions_total` | `node` | times the node became excluded from a job, by a refusal, too many abandoned offers or too many clock refusals |
 | `node_protocol_violations_total` | `node`, `reason` | `started_without_acknowledgement`, `fenced_not_assigned_to_node` |
 | `authz_decisions_total` | `verifier`, `permission`, `result`, `reason` | every grant decision the coordinator made |
 | `enrollment_attempts_total` | `result` | enrollment requests, by `received`, `repeated` or `refused` |
@@ -333,6 +335,7 @@ Until the alert webhook exists, every alert of the coordinator goes through one 
 | `liveness_thresholds_at_engine_defaults` | `roster_version` | the roster bounds one node liveness threshold so that no valid pair exists, and both fall back to the engine defaults |
 | `clock_behind` | `behind_seconds`, `high_water` | the system clock went more than `clock_backwards_limit_seconds` behind the mark, at start or while running; once per episode, which ends once the clock is `ok` ([Time sync](#time-sync)) |
 | `clock_stepped_forward` | `step_seconds`, `settle_seconds` | the system clock stepped forward by the backwards limit or more, or smaller steps added up to it; every time |
+| `clock_refusals_repeated` | `node_id`, `job_id`, `refusals` | a node refused one job's offers with `clock_refused` `clock_refusals_exclusion_threshold` times, more than an honest worker would, and is excluded from the job; once per node and job |
 
 The roster, sealing, session and enrollment alerts are in their own sections below.
 
@@ -430,7 +433,7 @@ The worker logs with a stable token as each line's message:
 | `standing_restored` | info | `reason` (the last standing refusal); a heartbeat accepted after `standing_refused`. The worker claims again |
 | `coordinator_request_failed` | warning, then debug | `error`; a request that got no answer, sent again after a back-off. The first since the coordinator last answered is a warning; the rest are debug until it answers again |
 | `offer_admitted` | info | `job_id`, `attempt` |
-| `offer_refused` | info | `job_id`, `attempt`, `reason`, `detail`. While the clock refuses new work ([Time sync](#time-sync)), the reason is `clock_refused` and the detail the clock's state (`clock_behind`, `clock_unconfirmed` or `clock_quarantined`), for an offer, and for an admitted attempt not yet asked to start; the coordinator offers the job again without excluding the node |
+| `offer_refused` | info | `job_id`, `attempt`, `reason`, `detail`. While the clock refuses new work ([Time sync](#time-sync)), the reason is `clock_refused` and the detail the clock's state (`clock_behind`, `clock_unconfirmed` or `clock_quarantined`), for an offer, and for an admitted attempt not yet asked to start; the coordinator offers the job again, and excludes the node from it only at `clock_refusals_exclusion_threshold` such refusals |
 | `duplicate_offer` | info | `job_id`, `attempt` |
 | `development_key_accepted` | warning | `object_type`, `job_id`; every job spec or cancel acted on under a development roster |
 | `attempt_dropped` | info | `job_id`, `attempt`, `reason`; a start the coordinator refused, so it never ran |

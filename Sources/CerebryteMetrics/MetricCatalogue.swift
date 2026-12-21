@@ -62,6 +62,9 @@ public enum MetricCatalogue {
   public static let nodeOverCapacityTotal = MetricFamily(
     "node_over_capacity_total", .counter, "Starts refused because the node's attempts exceeded its capacity.",
     labels: [.node])
+  public static let nodeClockRefusalsTotal = MetricFamily(
+    "node_clock_refusals_total", .counter, "Offers the node refused because its clock refused new work.",
+    labels: [.node])
   public static let nodeExclusionsTotal = MetricFamily(
     "node_exclusions_total", .counter, "Jobs the node was excluded from after repeated refusals.",
     labels: [.node])
@@ -224,7 +227,8 @@ public enum MetricCatalogue {
     metricsScrapesTotal,
     queueJobs, queueTransitionsTotal, queueRejectionsTotal, queueOldestWaitSeconds, queueJobsWithoutRecipient,
     queueRosterChangedTotal,
-    nodes, nodeHeartbeatAgeSeconds, nodeOffersLapsedTotal, nodeOverCapacityTotal, nodeExclusionsTotal,
+    nodes, nodeHeartbeatAgeSeconds, nodeOffersLapsedTotal, nodeOverCapacityTotal, nodeClockRefusalsTotal,
+    nodeExclusionsTotal,
     nodeProtocolViolationsTotal, nodeCapacityMemoryBytes, nodeCapacityCpuMillis,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
     rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,

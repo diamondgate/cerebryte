@@ -145,11 +145,11 @@ Three outcomes are not refusals. The worker does not report them, since a refusa
 
 If the offer lapses meanwhile, it lapses ([job-queue.md](job-queue.md#offers-that-lapse)).
 
-While the worker's clock refuses new work ([time.md](time.md#in-the-coordinator-and-the-worker)), it checks no offer at all: it refuses each one with the reason `clock_refused`, logging `offer_refused` with the clock's state as its `detail`, and records nothing else of it. An attempt it admitted but has not asked to start is refused then too, the same way. The coordinator offers the job again at once and never counts a `clock_refused` toward excluding the node ([Refusing](#refusing)).
+While the worker's clock refuses new work ([time.md](time.md#in-the-coordinator-and-the-worker)), it checks no offer at all: it refuses each one with the reason `clock_refused`, logging `offer_refused` with the clock's state as its `detail`, and records nothing else of it. An attempt it admitted but has not asked to start is refused then too, the same way. The coordinator offers the job again at once, and excludes the node from the job only after several `clock_refused` for it ([Refusing](#refusing)).
 
 ### Refusing
 
-A refusal is an `attempt-result` with outcome `refused` and the refusal reason as its `reason` ([job-spec.md](job-spec.md#attempt-result)). The coordinator ends the attempt, requeues the job, counts no retry, and never offers the job to this node again ([job-queue.md](job-queue.md#offer-then-start)), except for `clock_refused`, which says only that the worker's clock refused new work: the node may be offered the job again once it claims.
+A refusal is an `attempt-result` with outcome `refused` and the refusal reason as its `reason` ([job-spec.md](job-spec.md#attempt-result)). The coordinator ends the attempt, requeues the job, counts no retry, and never offers the job to this node again ([job-queue.md](job-queue.md#offer-then-start)), except for `clock_refused`, which says only that the worker's clock refused new work: the node may be offered the job again once it claims, until it has refused it so `clock_refusals_exclusion_threshold` times ([job-queue.md](job-queue.md#offer-then-start)).
 
 Reasons: `offer_mismatch`, `stale_offer`, every signed-object reason, `wrong_identity_kind`, every body reason, `invalid_body`, `band_not_allowed`, the sealing reasons ([Opening the payload](#opening-the-payload)), `invalid_payload`, every grant denial reason, `labels_not_matched`, `unsupported_task`, `leases_unavailable`, `insufficient_capacity`, `roster_stale_for_work`.
 

@@ -67,6 +67,33 @@ func aNodeWithoutPrekeyWaitOutOfRangeIsRefused(seconds: Int64) {
   }
 }
 
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionTheClockRefusalThresholdIsTheDefault() throws {
+  let serve = try Serve.parse(stateDir)
+  #expect(serve.clockRefusalsExclusionThreshold == JobQueue.defaultClockRefusalsExclusionThreshold)
+  #expect(serve.clockRefusalsExclusionThreshold == 3)
+}
+
+/// Each end of the range is allowed, and a value between.
+@Test(.timeLimit(.minutes(1)), arguments: [2, 5, 10] as [Int64])
+func aClockRefusalThresholdInRangeIsTaken(refusals: Int64) throws {
+  let serve = try Serve.parse(stateDir + ["--clock-refusals-exclusion-threshold", "\(refusals)"])
+  #expect(serve.clockRefusalsExclusionThreshold == refusals)
+}
+
+@Test(.timeLimit(.minutes(1))) func theClockRefusalThresholdIsInTheHelp() {
+  #expect(Serve.helpMessage(columns: 400).contains("--clock-refusals-exclusion-threshold"))
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [0, 1, 11, -1] as [Int64])
+func aClockRefusalThresholdOutOfRangeIsRefused(refusals: Int64) {
+  #expect {
+    try Serve.parse(stateDir + ["--clock-refusals-exclusion-threshold=\(refusals)"])
+  } throws: { error in
+    Serve.message(for: error)
+      == "clock_refusals_exclusion_threshold is \(refusals); it must be from 2 to 10"
+  }
+}
+
 // MARK: - listener
 
 @Test(.timeLimit(.minutes(1))) func serveListensOnLoopbackOnly() throws {

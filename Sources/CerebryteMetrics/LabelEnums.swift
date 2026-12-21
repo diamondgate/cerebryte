@@ -370,6 +370,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   case livenessThresholdsAtEngineDefaults = "liveness_thresholds_at_engine_defaults"
   case clockBehind = "clock_behind"
   case clockSteppedForward = "clock_stepped_forward"
+  case clockRefusalsRepeated = "clock_refusals_repeated"
 }
 
 /// A clock guard's state (docs/spec/time.md, "States").

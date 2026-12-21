@@ -107,6 +107,13 @@ struct Serve: AsyncParsableCommand {
       """)
   var nodeWithoutPrekeyAfterSeconds = JobQueue.defaultNodeWithoutPrekeyAfter
 
+  @Option(
+    help: """
+      Offers of one job a node may refuse because its clock refuses new work before it is excluded from the job and \
+      clock_refusals_repeated is raised. From 2 to 10.
+      """)
+  var clockRefusalsExclusionThreshold = JobQueue.defaultClockRefusalsExclusionThreshold
+
   @Option(help: "Seconds a pending session waits for its finish.")
   var sessionPendingSeconds = SessionSettings().pendingSeconds
 
@@ -193,6 +200,9 @@ struct Serve: AsyncParsableCommand {
     try Self.check(
       "node_without_prekey_after_seconds", nodeWithoutPrekeyAfterSeconds, JobQueue.nodeWithoutPrekeyAfterRange
     )
+    try Self.check(
+      "clock_refusals_exclusion_threshold", clockRefusalsExclusionThreshold,
+      JobQueue.clockRefusalsExclusionThresholdRange)
     do {
       try sessionSettings.validate()
       try scrapeSettings.validate()
@@ -234,8 +244,9 @@ struct Serve: AsyncParsableCommand {
     let opened = try await CoordinatorServer.openQueue(
       stateDirectory: state.stateDir, clocks: clocks, sleeper: ContinuousClock(),
       alerts: alerts.queueAlerts, metrics: metrics, logger: logger,
-      enrollmentLogWindow: enrollmentAlertWindowSeconds, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds
-    )
+      enrollmentLogWindow: enrollmentAlertWindowSeconds,
+      nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds,
+      clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold)
     let queue = opened.queue
     await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)
     let enrollment = EnrollmentService(

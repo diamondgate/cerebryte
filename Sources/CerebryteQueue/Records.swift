@@ -144,6 +144,10 @@ public enum QueueAlert: Equatable, Sendable {
   /// expired or unannounced bundle, or is guessing. Raised at most once per window, for the token id of the request
   /// that raised it, lowercase; `suppressed` counts those not raised since the last.
   case enrollmentWithoutToken(tokenID: String, suppressed: Int)
+  /// The node refused `refusals` offers of the job because its clock refuses new work, as an honest worker would
+  /// only across that many episodes of its clock refusing: it is excluded from the job. Raised once per node and
+  /// job; `jobID` is lowercase hex.
+  case clockRefusalsRepeated(node: String, jobID: String, refusals: Int64)
 }
 
 /// The coordinator's current roster and how current it is.

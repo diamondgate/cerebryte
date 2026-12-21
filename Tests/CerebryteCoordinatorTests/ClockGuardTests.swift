@@ -724,6 +724,20 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   #expect(changed == [["setting": "clock_step_settle_seconds", "value": "600", "default": "120"]])
 }
 
+/// A clock refusal threshold other than its default reaches the queue and is logged at start.
+@Test(.timeLimit(.minutes(1))) func aClockRefusalThresholdOtherThanItsDefaultIsLoggedAtStart() async throws {
+  let fleet = try Fleet()
+  let directory = try coordinatorState(fleet)
+  let log = CapturedLog()
+  let opened = try await CoordinatorServer.openQueue(
+    stateDirectory: directory.path, clocks: .coordinator(following: fleet.clock), sleeper: ManualSleepClock(),
+    alerts: { _ in }, metrics: .forTests(), logger: Logger(label: "test") { _ in log },
+    clockRefusalsExclusionThreshold: 5)
+  #expect(opened.queue.clockRefusalsExclusionThreshold == 5)
+  let changed = log.all.filter { $0.1 == "coordinator_setting_changed" }.map(\.2)
+  #expect(changed == [["setting": "clock_refusals_exclusion_threshold", "value": "5", "default": "3"]])
+}
+
 /// The clock's labels are the guard's states and event kinds, each exported under its own name.
 @Test(.timeLimit(.minutes(1))) func theClockLabelsAreTheGuardsStatesAndEvents() {
   #expect(ClockStateLabel.allCases.count == ClockState.allCases.count)

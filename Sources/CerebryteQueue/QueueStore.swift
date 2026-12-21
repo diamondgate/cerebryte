@@ -227,9 +227,11 @@ extension Connection {
       .text(node), .integer(now))
   }
 
-  /// Jobs never to be offered to `node` again: those it refused, and those whose offers it let lapse
-  /// `abandonedThreshold` times.
-  func jobsExcluded(for node: String, abandonedThreshold: Int64) throws -> Set<Data> {
+  /// Jobs never to be offered to `node` again: those it refused, those whose offers it let lapse
+  /// `abandonedThreshold` times, and those whose offers it refused for its clock `clockRefusedThreshold` times.
+  func jobsExcluded(for node: String, abandonedThreshold: Int64, clockRefusedThreshold: Int64) throws -> Set<
+    Data
+  > {
     Set(
       try rows(
         """
@@ -239,7 +241,11 @@ extension Connection {
         WHERE node_id = ?1 AND state = 'abandoned'
           AND end_reason NOT IN ('start_not_permitted', 'clock_refused')
         GROUP BY job_id HAVING count(*) >= ?2
-        """, [.text(node), .integer(abandonedThreshold)]
+        UNION
+        SELECT job_id FROM attempts
+        WHERE node_id = ?1 AND state = 'abandoned' AND end_reason = 'clock_refused'
+        GROUP BY job_id HAVING count(*) >= ?3
+        """, [.text(node), .integer(abandonedThreshold), .integer(clockRefusedThreshold)]
       ) { try $0.blob(0) })
   }
 

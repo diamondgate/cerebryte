@@ -32,7 +32,10 @@ extension JobQueue {
         var placeable = false
         for node in try connection.recipients(of: job.id).map(\.node) {
           let excludedJobs =
-            try excluded[node] ?? connection.jobsExcluded(for: node, abandonedThreshold: threshold)
+            try excluded[node]
+            ?? connection.jobsExcluded(
+              for: node, abandonedThreshold: threshold, clockRefusedThreshold: clockRefusalsExclusionThreshold
+            )
           excluded[node] = excludedJobs
           let rule = eligibility[node] ?? NodeEligibility(node, under: roster, at: now)
           eligibility[node] = rule

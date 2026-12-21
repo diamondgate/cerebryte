@@ -88,25 +88,66 @@ private func refuseForTheClock(_ offer: Offer, by node: String = Fleet.mac, _ ha
     jobID: offer.jobID, attempt: offer.attempt)
 }
 
+/// The node's series of `family`.
+private func counted(_ family: MetricFamily, _ harness: Harness) -> Double? {
+  harness.queue.metrics.series(family)[["node": Fleet.mac]]
+}
+
 /// A node whose clock refuses new work answers an offer `refused`, `clock_refused`: the job is offered again at once,
-/// and however often that happens the node is never excluded from it, so a job only it takes still runs on it once
-/// its clock is back. No retry is counted.
-@Test(.timeLimit(.minutes(1))) func aRefusalForTheNodesClockNeverExcludesItFromTheJob() async throws {
+/// with no retry counted, and every such refusal is counted for the node. An honest worker sends one per episode of
+/// its clock refusing work, so a job only it takes still runs on it after one or two; at the third the node is
+/// excluded from the job, as one bouncing it would be, and `clock_refusals_repeated` is raised.
+@Test(.timeLimit(.minutes(1)), arguments: [1, 2, 3] as [Int64])
+func aNodeIsExcludedFromAJobOnlyAtTheClockRefusalThreshold(refusals: Int64) async throws {
   let harness = try Harness()
   let job = try await harness.submit()
-  for attempt in 1...(QueuePolicy().abandonedOffersBeforeExclusion + 2) {
+  for attempt in 1...refusals {
     let offer = try await harness.offer(to: Fleet.mac)
     #expect(offer.jobID == job.jobID)
-    #expect(offer.attempt == Int64(attempt))
+    #expect(offer.attempt == attempt)
     let refused = try await refuseForTheClock(offer, harness)
     #expect(refused.state == .queued)
     #expect(refused.stateReason == .clockRefused)
     #expect(refused.attempts.last?.endReason == .clockRefused)
   }
-  let offer = try await harness.offer(to: Fleet.mac)
-  #expect(try await harness.start(offer).state == .running)
+  #expect(counted(MetricCatalogue.nodeClockRefusalsTotal, harness) == Double(refusals))
   #expect(try await harness.job(job.jobID).infrastructureRetries == 0)
-  #expect(harness.queue.metrics.series(MetricCatalogue.nodeExclusionsTotal).isEmpty)
+  if refusals < JobQueue.defaultClockRefusalsExclusionThreshold {
+    let offer = try await harness.offer(to: Fleet.mac)
+    #expect(try await harness.start(offer).state == .running)
+    #expect(harness.alerts.all.isEmpty)
+    #expect(counted(MetricCatalogue.nodeExclusionsTotal, harness) == nil)
+  } else {
+    try await harness.heartbeat(Fleet.mac)
+    #expect(try await harness.claim(Fleet.mac) == nil)
+    #expect(
+      harness.alerts.all == [.clockRefusalsRepeated(node: Fleet.mac, jobID: job.jobID, refusals: refusals)])
+    #expect(counted(MetricCatalogue.nodeExclusionsTotal, harness) == 1)
+    #expect(try await harness.offer(to: Fleet.otherMac).jobID == job.jobID)
+  }
+}
+
+/// Lapsed offers and clock refusals each count toward their own threshold: two of each exclude the node from
+/// nothing.
+@Test(.timeLimit(.minutes(1))) func lapsesAndClockRefusalsCountApart() async throws {
+  let harness = try Harness()
+  let job = try await harness.submit()
+  for _ in 1...2 {
+    _ = try await harness.offer(to: Fleet.mac)
+    try await harness.sweep(after: 61)
+  }
+  for _ in 1...2 { _ = try await refuseForTheClock(try await harness.offer(to: Fleet.mac), harness) }
+  #expect(try await harness.offer(to: Fleet.mac).jobID == job.jobID)
+}
+
+/// The clock refusal threshold is a coordinator setting.
+@Test(.timeLimit(.minutes(1))) func theClockRefusalThresholdIsSet() async throws {
+  let harness = try Harness(clockRefusalsExclusionThreshold: 2)
+  let job = try await harness.submit()
+  for _ in 1...2 { _ = try await refuseForTheClock(try await harness.offer(to: Fleet.mac), harness) }
+  try await harness.heartbeat(Fleet.mac)
+  #expect(try await harness.claim(Fleet.mac) == nil)
+  #expect(harness.alerts.all == [.clockRefusalsRepeated(node: Fleet.mac, jobID: job.jobID, refusals: 2)])
 }
 
 /// A clock refusal of a side-effects offer lost with its node resolves the job, as a late refusal, without excluding
