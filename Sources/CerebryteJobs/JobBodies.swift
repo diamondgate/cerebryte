@@ -221,19 +221,26 @@ public struct HeartbeatClock: Codable, Equatable, Sendable {
   public var state: HeartbeatClockState
   /// The mark, Unix seconds.
   public var highWater: Int64
+  /// The content hash of the latest reset the node applied, base64; absent before any.
+  public var appliedReset: Data?
 
-  public init(state: HeartbeatClockState, highWater: Int64) {
+  public init(state: HeartbeatClockState, highWater: Int64, appliedReset: Data? = nil) {
     self.state = state
     self.highWater = highWater
+    self.appliedReset = appliedReset
   }
 
   enum CodingKeys: String, CodingKey {
     case state
     case highWater = "high_water"
+    case appliedReset = "applied_reset"
   }
 
   public func validated() throws(JobBodyError) {
     guard isIJSONInteger(highWater) else { throw .invalidBody("high_water out of range") }
+    guard appliedReset.map({ $0.count == 32 }) ?? true else {
+      throw .invalidBody("applied_reset is not a content hash")
+    }
   }
 }
 

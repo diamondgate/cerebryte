@@ -91,6 +91,15 @@ public struct ClockMarkStore: Sendable {
   public init(database: Database) { self.database = database }
 
   /// The stored mark; nil before the first write.
+  /// The content hash of the latest reset applied, nil before any.
+  func latestAppliedReset() throws -> Data? {
+    try database.withConnection { connection in
+      try connection.row(
+        "SELECT reset_hash FROM clock_events WHERE reset_hash IS NOT NULL ORDER BY sequence DESC LIMIT 1"
+      ) { try $0.blob(0) }
+    }
+  }
+
   func load() throws -> StoredMark? {
     try database.withConnection { try Self.load(in: $0) }
   }

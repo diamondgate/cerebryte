@@ -130,6 +130,8 @@ public final class ClockGuard: Sendable {
     var writtenHighWater: Int64?
     /// When the mark was last written, on the monotonic clock.
     var writtenAt: Duration?
+    /// The content hash of the latest reset applied.
+    var appliedReset: Data?
   }
 
   /// What one write stores.
@@ -207,6 +209,7 @@ public final class ClockGuard: Sendable {
   ) throws {
     try settings.validate()
     let stored = try store.load()
+    let appliedReset = try store.latestAppliedReset()
     self.settings = settings
     self.store = store
     self.system = system
@@ -218,7 +221,7 @@ public final class ClockGuard: Sendable {
         reckoning: ClockReckoning(
           stored: stored, system: system.now().timeIntervalSince1970, boot: boot.now(), monotonic: elapsed(),
           settings: settings),
-        writtenHighWater: stored?.highWater, writtenAt: nil))
+        writtenHighWater: stored?.highWater, writtenAt: nil, appliedReset: appliedReset))
   }
 
   /// Guarded time, for every verifier and all time-driven work.
@@ -239,6 +242,10 @@ public final class ClockGuard: Sendable {
       return held.reckoning.status
     }
   }
+
+  /// The content hash of the latest reset applied to this node's mark, nil before any: what its heartbeats report, so
+  /// that the coordinator knows a heartbeat older than its last was signed after the reset.
+  public var appliedReset: Data? { held.withLock { $0.appliedReset } }
 
   /// How long the state has refused new work, as of a reading now.
   public var refusals: ClockRefusals {
@@ -301,6 +308,7 @@ public final class ClockGuard: Sendable {
         held.reckoning.reset(to: applied.event.highWater)
         held.writtenHighWater = applied.event.highWater
         held.writtenAt = now
+        held.appliedReset = applied.hash
       }
       return events + [applied.event]
     }

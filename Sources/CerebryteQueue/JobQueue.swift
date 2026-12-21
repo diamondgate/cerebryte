@@ -778,9 +778,9 @@ public actor JobQueue {
     let clock = request.body.clock
     let known = try read { try $0.node(node) }
     // A node whose clock was ahead when it signed its last heartbeat is accepted earlier than that only once it
-    // reports the mark a reset held for it replaced (docs/spec/time.md, "Reset").
+    // reports a reset held for it applied (docs/spec/time.md, "Reset").
     if let known, issuedAt < known.lastHeartbeatIssuedAt,
-      try !read({ try acceptsAfterReset(from: node, reporting: clock, issuedAt: issuedAt, in: $0) })
+      try !read({ try acceptsAfterReset(from: node, reporting: clock, in: $0) })
     {
       throw .staleHeartbeat
     }

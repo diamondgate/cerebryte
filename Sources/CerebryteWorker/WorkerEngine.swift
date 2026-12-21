@@ -663,7 +663,8 @@ public actor WorkerEngine {
         listed = try listedAttempts()
         let body = HeartbeatBody(
           capacity: environment.capacity, running: listed,
-          clock: HeartbeatClock(environment.clockGuard.status))
+          clock: HeartbeatClock(
+            environment.clockGuard.status, appliedReset: environment.clockGuard.appliedReset))
         request = try requestSigner.sign(.heartbeat, body: body, under: roster.held)
       }
       again = nil

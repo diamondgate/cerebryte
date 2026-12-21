@@ -32,12 +32,10 @@ struct HeldClockReset: Equatable, Sendable {
     encoded = try row.blob(5)
   }
 
-  /// Whether `clock`, reported in a heartbeat issued at `issuedAt`, shows this reset's node no longer holds the mark
-  /// it replaces: lower, since nothing but a reset lowers a mark, and reported no earlier than a node that applied
-  /// it can sign, so a heartbeat from before the reset never counts.
-  func isReplaced(by clock: HeartbeatClock, issuedAt heartbeatIssuedAt: Int64) -> Bool {
-    clock.highWater < replacesHighWater && heartbeatIssuedAt >= issuedAt - JobQueue.resetAgreementBound
-  }
+  /// Whether `clock`, reported in a heartbeat, shows its node applied this reset: it names this reset, which its
+  /// node signs only once it has applied it. A lower mark alone is no proof: a heartbeat signed while the node's
+  /// clock ran ahead, and withheld, reports one too.
+  func isApplied(by clock: HeartbeatClock) -> Bool { clock.appliedReset == contentHash }
 }
 
 /// What publishing a reset of another node's mark came to: held for that node's heartbeat answers.
@@ -50,11 +48,6 @@ public struct ClockResetHolding: Equatable, Sendable {
 }
 
 extension JobQueue {
-  /// How far ahead of a node's raw clock a reset it applies may have been issued at most: the widest backwards
-  /// limit a node may be set to. A heartbeat a node signs after applying a reset is issued no earlier than this
-  /// before the reset.
-  static let resetAgreementBound = ClockGuardSettings.backwardsLimitRange.upperBound
-
   /// Verifies a `clock-reset` against the current roster, as its node will: its signers, its body, and every check
   /// a signed object gets except its times and replay, which its node judges against its raw clock. The path's node
   /// must be the one it names.
@@ -109,28 +102,25 @@ extension JobQueue {
     }?.encoded
   }
 
-  /// Whether `node`'s heartbeat, issued at `issuedAt` before its last accepted one, is accepted all the same: its
-  /// node applied a reset held for it that no heartbeat has yet reported, and this heartbeat reports the lower mark
-  /// (docs/spec/time.md, "Reset"). Its node's clock was ahead of true time when the last one was signed.
+  /// Whether `node`'s heartbeat, issued before its last accepted one, is accepted all the same: it names a reset
+  /// held for its node, which no heartbeat has yet reported applied (docs/spec/time.md, "Reset"). Its node's clock
+  /// was ahead of true time when the last one was signed.
   func acceptsAfterReset(
-    from node: String, reporting clock: HeartbeatClock?, issuedAt: Int64, in connection: Connection
+    from node: String, reporting clock: HeartbeatClock?, in connection: Connection
   ) throws -> Bool {
     guard let clock else { return false }
-    return try connection.unreportedClockResets(of: node).contains {
-      $0.isReplaced(by: clock, issuedAt: issuedAt)
-    }
+    return try connection.unreportedClockResets(of: node).contains { $0.isApplied(by: clock) }
   }
 
-  /// Records, for each reset held for `node` that no heartbeat has yet reported, that this accepted heartbeat
-  /// reports the node no longer holds the mark it replaces. Each is then never relayed again, and no later
-  /// heartbeat is accepted for it before the node's last.
+  /// Records, for the reset held for `node` that this accepted heartbeat names and no heartbeat has yet reported,
+  /// that the node applied it. It is then never relayed again, and no later heartbeat is accepted for it before the
+  /// node's last.
   func recordClockResetReports(
     from node: String, reporting clock: HeartbeatClock?, issuedAt: Int64, at now: Int64,
     in connection: Connection
   ) throws {
     guard let clock else { return }
-    for reset in try connection.unreportedClockResets(of: node)
-    where reset.isReplaced(by: clock, issuedAt: issuedAt) {
+    for reset in try connection.unreportedClockResets(of: node) where reset.isApplied(by: clock) {
       try connection.recordClockResetReport(
         of: reset.contentHash, reportedHighWater: clock.highWater, heartbeatIssuedAt: issuedAt, at: now)
     }
