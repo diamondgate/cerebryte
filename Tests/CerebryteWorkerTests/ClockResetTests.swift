@@ -170,3 +170,69 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   #expect(await engine.environment.clockGuard.status.highWater == Fleet.start)
   #expect(setup.log.entries("development_key_accepted").isEmpty)
 }
+
+// MARK: Handed over
+
+/// A reset handed over in the state directory, for a worker that cannot reach a coordinator, is taken up at the
+/// worker's next check, removed, and applied as one relayed.
+@Test(.timeLimit(.minutes(1))) func aResetHandedOverIsTakenUpAtTheNextCheckAndApplied() async throws {
+  let setup = try EngineSetup()
+  let (engine, mark) = try await behindWorker(setup)
+  let handoff = ClockResetHandoff(stateDirectory: setup.stateDirectory.path)
+  try handoff.handOff(try setup.fleet.clockReset(for: Fleet.mac, replaces: mark))
+  #expect(handoff.isWaiting)
+  #expect(throws: ClockResetHandoffError.waiting) {
+    try handoff.handOff(try setup.fleet.clockReset(for: Fleet.mac, replaces: mark))
+  }
+  await engine.watch()
+  #expect(!handoff.isWaiting)
+  #expect(await engine.environment.clockGuard.status.highWater == Fleet.start)
+  #expect(engine.metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
+}
+
+/// What the worker refuses of a reset handed over is logged with its source; a file larger than any reset is
+/// removed unread.
+@Test(.timeLimit(.minutes(1))) func aResetHandedOverIsCheckedAsOneRelayed() async throws {
+  let setup = try EngineSetup()
+  let (engine, mark) = try await behindWorker(setup)
+  let handoff = ClockResetHandoff(stateDirectory: setup.stateDirectory.path)
+  try handoff.handOff(try setup.fleet.clockReset(for: Fleet.otherMac, replaces: mark))
+  await engine.watch()
+  try handoff.handOff(Data(repeating: 0x7b, count: ClockResetHandoff.limit + 1))
+  await engine.watch()
+  #expect(!handoff.isWaiting)
+  let refused = setup.log.entries("clock_reset_refused").map(\.metadata)
+  #expect(refused.map { $0["reason"] } == ["other_node", "too_large"])
+  #expect(refused.map { $0["source"] } == ["handoff", "handoff"])
+  #expect(await engine.environment.clockGuard.status.highWater == mark)
+}
+
+/// A file another user could have written is never taken up: it is logged once and left for the operator.
+@Test(.timeLimit(.minutes(1))) func aResetHandedOverThatOthersCouldWriteIsLeftAlone() async throws {
+  let setup = try EngineSetup()
+  let (engine, mark) = try await behindWorker(setup)
+  let handoff = ClockResetHandoff(stateDirectory: setup.stateDirectory.path)
+  try handoff.handOff(try setup.fleet.clockReset(for: Fleet.mac, replaces: mark))
+  #expect(chmod("\(setup.stateDirectory.path)/\(ClockResetHandoff.name)", 0o666) == 0)
+  await engine.watch()
+  await engine.watch()
+  #expect(handoff.isWaiting)
+  #expect(setup.log.entries("clock_reset_handoff_unreadable").count == 1)
+  #expect(await engine.environment.clockGuard.status.highWater == mark)
+}
+
+/// Waiting for the worker to take a reset up ends once it is gone, or at the wait's end.
+@Test(.timeLimit(.minutes(1))) func handingOverWaitsForTheWorkerToTakeTheResetUp() async throws {
+  let directory = try TemporaryDirectory()
+  let handoff = ClockResetHandoff(stateDirectory: directory.path)
+  try handoff.handOff(Data("reset".utf8))
+  let clock = ManualSleepClock()
+  let waiting = Task {
+    await handoff.awaitTakenUp(within: .seconds(1), polling: .milliseconds(250), clock: clock)
+  }
+  try await eventually { clock.sleeperCount > 0 }
+  clock.advance(by: .seconds(2))
+  #expect(await waiting.value == false)
+  #expect(try handoff.take() == Data("reset".utf8))
+  #expect(await handoff.awaitTakenUp(within: .seconds(1), polling: .milliseconds(250), clock: clock))
+}
