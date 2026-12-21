@@ -40,6 +40,8 @@ The coordinator refuses to start, naming the problem, when any of these fail, wh
 
 Never edit the database directly; every change goes through the API, which logs it in each job's history.
 
+With `--metrics-listen`, the directory also holds `metrics-scrape-token`, the scrape listener's token ([Scraping the metrics](#scraping-the-metrics)). It is a secret like the node key: leave it out of backups you share and out of every repository.
+
 ### Fleet trust and the roster
 
 The state directory must also hold `fleet-trust.json`: the fleet id and the trust the first roster is checked against, the enrollment anchor or, for a development fleet, the development public key ([roster.md](spec/roster.md#the-fleet-trust-file)). It holds public keys only, must be mode 0600 and owned by the coordinator's user, and is never written by the coordinator. Tooling creates it by hard-linking a finished file into place, which never replaces an existing one, so the state directory must be on a file system with hard links, such as APFS or ext4. Without it, or with one that is malformed or not owner-only, the coordinator refuses to start, naming the file. It must be in place before the coordinator routes any enrollment, its own included, and the coordinator enrolls only into the trust it loaded from it at start ([The coordinator's identity](#the-coordinators-identity)). For a development fleet, `cerebryte-dev fleet init` writes it ([Getting started](getting-started.md#run-the-coordinator)); how a production fleet's coordinator gets it is not yet specified.
@@ -82,8 +84,12 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 | `sessions_pending` | 64 | 8 to 512 | Pending sessions held at most. A hello beyond it is refused `session_capacity`. |
 | `session_refusal_alert_threshold` | 20 | 5 to 1 000 | Raise `session_handshake_refusals` once more handshakes than this are refused within the window. |
 | `session_refusal_alert_window_seconds` | 60 | 10 to 3 600 | The window of the refusal alert, and the least time between two of it or of `session_suite_below_floor`. |
+| `metrics_scrape_cache_seconds` | 1 | 1 to 60 | Serve one rendering of the metrics to every scrape for this long ([Scraping the metrics](#scraping-the-metrics)). |
+| `metrics_scrape_refusal_log_window_seconds` | 60 | 1 to 3 600 | Log `metrics_scrape_refused` at most once within this long for each reason. |
 
 `serve` listens on a loopback address only, `127.0.0.1` by default: `--host` takes an IPv4 address in 127.0.0.0/8 written out in full, or `::1`, and refuses anything else, a name such as `localhost` included, before anything starts. Every byte of the API, sessions included, is nevertheless the one a relay would carry.
+
+`--metrics-listen <address:port>` starts the scrape listener beside the API's, on a loopback address only, written `127.0.0.1:9464` or `[::1]:9464`; anything else is refused before anything starts. It is off unless given. The two metrics settings apply only with it.
 
 ### Snapshots
 
@@ -279,6 +285,8 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `enrollment_attempts_total` | `result` | enrollment requests, by `received`, `repeated` or `refused` |
 | `enrollment_pending` | none | requests held without a response whose slot has not expired |
 | `alerts_total`, `alert_last_raised_timestamp_seconds` | `alert` | alerts raised, and when each was last |
+| `metrics_reads_total` | `operation`, `result` | reads of the metrics inside a session, `getMetrics` or `getMetricsText`, by `accepted` or `refused` |
+| `metrics_scrapes_total` | `result` | every request to the scrape listener, by `served` or the reason it was refused ([Scraping the metrics](#scraping-the-metrics)) |
 
 Per-node families keep at most 64 nodes ([metrics](spec/metrics.md)); the coordinator keeps the series of the nodes its roster lists, so the per-node counters of a node that leaves the roster are dropped, and start again from zero if it returns.
 
@@ -317,6 +325,55 @@ Roster log lines carry a stable token as their message:
 | `request_refused_roster_changed` | info | `operation` (the API operation id), `object_type` (the signed object's type, such as `attempt-start`; `none` for the policy read), `checked_version`, `current_version`; every request refused as `roster_changed` because a roster was adopted between its check and its application ([job queue](spec/job-queue.md#what-the-coordinator-checks)). Its client sends it again, so this is not an alert |
 
 A refused publication raises an alert only when it is refused after its signatures verified, so a key the roster names made it: out of order, from the wrong signers, misaddressed, or a fork. Anyone who can reach the API can send objects refused before that (malformed, unknown or invalid signatures, the development key under production trust); those are only logged at info and counted, so they cannot flood the alerts. A copy of a genuine object is also only logged and counted, whatever it is refused for (`replayed`, `stale_epoch`, `roster_not_current` and so on): anyone holding a genuine roster or checkpoint can send one, and a mirrored ECDSA signature makes new bytes that still verify. A roster is a copy when a roster with its content hash is stored. A checkpoint is a copy only when it could be an old genuine one: it is refused as `replayed`, `expired`, `stale_epoch` or `roster_not_current`; a vault node of the roster it names signed it (the development key under development trust); it names a stored roster at the version and epoch its header claims; and, refused as `stale_epoch` or `roster_not_current`, it was issued no later than 120 s after the next roster, since a vault node signs a checkpoint with every roster. Any other refused checkpoint is a key holder's doing and raises an alert. Each refused object raises its alert once, by content hash, however often it is sent (a mirrored copy has the same content hash): while the coordinator is behind, anyone holding a genuine later roster or checkpoint could otherwise repeat it. The coordinator remembers the last 4096 objects it raised, in memory, so after a restart, or 4096 other refused objects, the same one raises again. Every refusal is still counted and logged, and `roster_fork_detected` is raised every time. A replay that is not a copy reuses a genuine object's unique id, so a key holder made it: it raises an alert and is checked for a fork. The queue counts every refusal in `roster_rejections_total{source,reason}` and `roster_checkpoint_rejections_total{source,reason}`, and requests refused as `roster_changed` in `queue_roster_changed_total{object_type}`, policy reads under `none`. It sets `authz_roster_version{verifier}` and `authz_roster_age_seconds{verifier}` (the time since the newest checkpoint naming the held roster was issued; absent when none names it) at each sweep. Reserved metric names, not yet counted (workers export the roster ones too, with `verifier` `worker` and `source` `heartbeat`): `roster_epoch`, `roster_chain_length`, `roster_load_seconds`, `roster_adoptions_total{source}`, `roster_delivered_total` and `roster_delivery_bytes`. Retention defaults are in [data-lifecycle.md](data-lifecycle.md). Metric names and alert thresholds: to be written.
+
+### Scraping the metrics
+
+The coordinator's metrics are read three ways ([metrics](spec/metrics.md#export)): from an operator device with `cerebryte metrics`, inside an encrypted session, under `metrics.read` ([cli.md](cli.md#fleet)); by a file-based collector fed from that command on a schedule; or by a scraper on the coordinator's own Mac, from the scrape listener.
+
+The scrape listener is off unless `serve` is given `--metrics-listen` ([Coordinator settings](#coordinator-settings)). It is a second listener, on a literal loopback address only, by a check of its own, and it serves one operation, described by the node-local API document (`Sources/CerebryteLocalAPI/openapi.yaml`, [permissions.md](permissions.md#node-local-operations)): `GET /metrics`, the metrics in the Prometheus text format, version 0.0.4. It is never relayed, its requests never travel in a session, and nothing of the control API is served on it; nor is the scrape served on the API's listener, whose `GET /metrics` is the session read.
+
+Every request presents the scrape token as a bearer credential: `Authorization: Bearer <token>`. The token is the 64 lowercase hex characters, 32 random bytes, of `metrics-scrape-token` in the state directory. The coordinator makes the file on the first start with `--metrics-listen`, mode 0600, and keeps it after; it refuses to start when the file is not a regular file owned by its user with no group or other permissions, is reached through a symbolic link, or holds anything but a token. A scraper that runs as another user needs a copy of the token in a file of its own, owner-only. To change the token, stop the coordinator, remove the file, start the coordinator again and give every scraper the new one. Whoever holds the token can read the metrics: counts, node ids and the engine's version, never a job id, key or secret.
+
+The token is checked first, compared in constant time, so a request without it learns only that it is required, whatever its method or path. Then:
+
+| Answer | `metrics_scrapes_total{result}` | When |
+|---|---|---|
+| 200, the text | `served` | `GET /metrics` with the token, no query and no body |
+| 401 `scrape_token_required`, `WWW-Authenticate: Bearer` | `token_required`, `token_mismatch` | no bearer credential, or another one; any method or path |
+| 404 `not_found` | `not_found` | any other path |
+| 405 `method_not_allowed`, `Allow: GET` | `method_not_allowed` | any other method |
+| 400 `query_not_allowed` | `query_not_allowed` | a query |
+| 400 `body_not_allowed` | `body_not_allowed` | a body |
+| 406 `not_acceptable` | `not_acceptable` | an `Accept` header that excludes `text/plain` |
+| 500 `internal_error` | `failed` | the text could not be served |
+
+A refusal's body is `{"reason": "<reason>"}` and nothing else. Every request is counted. Each refusal is also logged, at most once per reason per `metrics_scrape_refusal_log_window_seconds`:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `metrics_scrape_refused` | info | `reason` (the `result` above), `suppressed`: the refusals for that reason not logged since the last line |
+
+The answer is cached for `metrics_scrape_cache_seconds`, so a scrape sees series up to that much older than the registry.
+
+A Prometheus on the coordinator's Mac, with the token copied to a file only its user can read:
+
+```yaml
+scrape_configs:
+  - job_name: cerebryte-coordinator
+    static_configs:
+      - targets: ["127.0.0.1:9464"]
+    authorization:
+      type: Bearer
+      credentials_file: /path/to/its/copy-of-metrics-scrape-token
+```
+
+A file-based collector, such as a text-file collector, from an operator device holding `metrics.read`, run on a schedule; the file is written whole, then moved into place:
+
+```sh
+cerebryte metrics --format text > "$DIR/cerebryte.prom.tmp" && mv "$DIR/cerebryte.prom.tmp" "$DIR/cerebryte.prom"
+```
+
+Each run opens a session, so it counts a handshake and logs `session_opened` and `session_closed`; once a minute or less often is enough.
 
 ### Worker log
 
@@ -430,7 +487,7 @@ And raises, as warnings:
 | `session_capacity_reached` | `limit` (`sessions_total` or `sessions_pending`), `value` | a hello was refused at a limit; not again until a hello is held |
 | `session_suite_below_floor` | `suppressed` | a hello was signed with a suite below the roster's floor; at most once per window, as this is checked before the signature, so anyone can cause it. `suppressed` counts those not raised since the last |
 
-Counted in the coordinator's metric registry, which the metrics endpoint will export: `handshakes_total{result}` (`opened`, or `refused` for a hello or finish refused), `handshake_seconds`, `sessions_active` (open sessions, not pending ones; set when a session opens or ends and by each sweep), `envelope_rejects_total{reason}` (hellos, finishes and frames that failed their checks), `replay_rejects_total`, and each read's grant decision under `authz_decisions_total{verifier,permission,result,reason}`, with `verifier` `coordinator`. The four alerts above go through the alert sink, with `alert` `true`. `suite_in_use` and `clock_offset_seconds` are reserved too; with one suite and the clock offset measured by the client, the coordinator counts neither yet.
+Counted in the coordinator's metric registry, which it exports ([Scraping the metrics](#scraping-the-metrics)): `handshakes_total{result}` (`opened`, or `refused` for a hello or finish refused), `handshake_seconds`, `sessions_active` (open sessions, not pending ones; set when a session opens or ends and by each sweep), `envelope_rejects_total{reason}` (hellos, finishes and frames that failed their checks), `replay_rejects_total`, and each read's grant decision under `authz_decisions_total{verifier,permission,result,reason}`, with `verifier` `coordinator`. The four alerts above go through the alert sink, with `alert` `true`. `suite_in_use` and `clock_offset_seconds` are reserved too; with one suite and the clock offset measured by the client, the coordinator counts neither yet.
 
 ### Enrollment
 

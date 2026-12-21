@@ -1,6 +1,6 @@
 # Metrics
 
-Status: the library is implemented (`CerebryteMetrics`, tested on macOS and Linux). The coordinator records into it, in one registry shared by its queue, sessions and alert sink ([operations.md](../operations.md#coordinator-metrics)); the worker's counters, the export operations and the local scrape endpoint come with later changes, and nothing exports it yet. The names below are the reserved names of [operations.md](../operations.md#observability).
+Status: implemented for the coordinator. The library (`CerebryteMetrics`) is tested on macOS and Linux. The coordinator records into it, in one registry shared by its queue, sessions and alert sink ([operations.md](../operations.md#coordinator-metrics)), and exports it inside encrypted sessions and to a local scraper ([Export](#export)). The worker's counters come with a later change. The names below are the reserved names of [operations.md](../operations.md#observability).
 
 A process keeps one registry of counters, gauges and durations. Every metric is declared in a compiled catalogue, so the set of names, labels and label values is closed: nothing is created at run time, and nothing a request carries becomes a label value.
 
@@ -48,6 +48,30 @@ One snapshot of the registry, two encoders. Both order the output by name, so th
 - **Text** is the Prometheus text exposition format, version 0.0.4, `text/plain; version=0.0.4`. OpenMetrics is not emitted. Each family has one `HELP` and one `TYPE` line, then its samples. A label value escapes backslash, double quote and line feed; help text escapes backslash and line feed. A value is `NaN`, `+Inf`, `-Inf`, an integer without a fraction, or the shortest decimal that reads back the same.
 - **JSON** has `process` (`role`, `node_id`, `version`, `started_at`, `collected_at`) and `families`. Each family has `name`, `type`, `help`, an optional `unit` and `samples`. A sample has a `labels` object and either a `value`, or a `count` and a `sum` for a duration. Times are Unix seconds.
 
+## Export
+
+A snapshot of the registry is taken in memory: reading the metrics runs no database query, and the gauges the sweep sets are as old as the last sweep. The coordinator's registry leaves the process three ways, all of them reads:
+
+| Operation | Format | Authorization | Document |
+|---|---|---|---|
+| `getMetrics`, `GET /metrics` | JSON | `metrics.read`, inside an encrypted session only | the control API, `Sources/CerebryteAPI/openapi.yaml` |
+| `getMetricsText`, `GET /metrics/text` | text | `metrics.read`, inside an encrypted session only | the control API |
+| `getLocalMetrics`, `GET /metrics` on the scrape listener | text, `text/plain; version=0.0.4` | the scrape token | the node-local API, `Sources/CerebryteLocalAPI/openapi.yaml` |
+
+`cerebryte metrics` reads the first two from an operator device ([cli.md](../cli.md#fleet)). The scrape listener is off unless `--metrics-listen` names a loopback address, and it is a listener of its own: the control API's listener never serves the scrape, and the scrape listener serves nothing of the control API ([permissions.md](../permissions.md#node-local-operations), [operations.md](../operations.md#scraping-the-metrics)). Its text is cached for `metrics_scrape_cache_seconds`, 1 s by default, so scrapes that arrive together render it once.
+
+```mermaid
+flowchart TD
+  R["Metric registry<br/>in the coordinator's memory"]
+  R --> A["Control API<br/>getMetrics, getMetricsText"]
+  R --> S["Scrape listener<br/>loopback only, off by default"]
+  A -- "encrypted session,<br/>metrics.read" --> C["cerebryte metrics<br/>on an operator device"]
+  S -- "bearer scrape token" --> P["Local scraper,<br/>such as Prometheus"]
+  C -- "text, on a schedule" --> F["File-based collector"]
+```
+
+Every read is counted: `metrics_reads_total{operation,result}` for the two session reads, by `accepted` or `refused`, and `metrics_scrapes_total{result}` for every request to the scrape listener ([operations.md](../operations.md#scraping-the-metrics)).
+
 ## Tests
 
-The catalogue's tests hold every name unique and valid, every counter's name to `_total`, and every reserved name of `operations.md` to a family. The encoders are tested against a parser written from the text grammar. The registry's tests cover the output order, the caps, the overflow counting and concurrent recording.
+The catalogue's tests hold every name unique and valid, every counter's name to `_total`, and every reserved name of `operations.md` to a family. The encoders are tested against a parser written from the text grammar. The registry's tests cover the output order, the caps, the overflow counting and concurrent recording. The export's tests cover each read inside and outside a session, with and without `metrics.read`, and for a suspended subject; the scrape listener's address, token file, refusals, cache and counting; the separation of the two listeners; and `cerebryte metrics` in both formats.
