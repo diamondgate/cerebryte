@@ -91,7 +91,7 @@ Reading guarded time never touches the database. The mark is written:
 - at every state change, with the change's event;
 - at shutdown.
 
-Writes are therefore never closer together than the write interval, and never further apart than the write interval and one sweep or heartbeat interval: 35 s on a coordinator at the longest sweep interval, 30 s on a worker. A crash loses at most that much of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory put back from a copy takes its mark back with it; a restore from a snapshot never does ([Operations](../operations.md#snapshots)): it keeps the greater of the two marks, and a pending quarantine of either.
+Writes are therefore never closer together than the write interval, and never further apart than the write interval and one sweep or heartbeat interval: 65 s on a coordinator at the longest sweep interval, 60 s, and 30 s on a worker. A crash loses at most that much of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory put back from a copy takes its mark back with it; a restore from a snapshot never does ([Operations](../operations.md#snapshots)): it keeps the greater of the two marks, and a pending quarantine of either.
 
 The stored mark is never lowered except by a reset recorded in the same transaction, and a quarantine starts only with a reset and ends only with its completion; triggers refuse any other change, and any deletion or replace of a row in either table.
 
