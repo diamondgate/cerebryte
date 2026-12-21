@@ -122,10 +122,15 @@ extension JobQueue {
       receivedAt: now, samples: checked.kept, encoded: request.encoded)
     if let held = nodeMetrics.withLock({ $0.reports[node] }), !report.supersedes(held) { throw .staleReport }
     guard try accept(request, { _, _ in () }) != nil else { throw .object(.replayed) }
-    let (dropped, kept) = nodeMetrics.withLock { reports in
-      (checked.dropped + reports.keep(report), reports.reports[node] != nil)
+    let (dropped, kept, runChanged) = nodeMetrics.withLock { reports in
+      let previousRun = reports.reports[node]?.runID
+      let dropped = checked.dropped + reports.keep(report)
+      return (dropped, reports.reports[node] != nil, previousRun.map { $0 != report.runID } ?? false)
     }
     guard let id = MetricNodeID(node) else { return }
+    if runChanged {
+      metrics.increment(MetricCatalogue.nodeMetricsRunChangesTotal, labels: [LabelValue(node: id)])
+    }
     if dropped > 0 {
       metrics.increment(
         MetricCatalogue.nodeMetricsSamplesDroppedTotal, by: UInt64(dropped), labels: [LabelValue(node: id)])

@@ -297,6 +297,7 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `node_metrics_reports_total` | `result` | workers' metrics reports, by `accepted` or `refused` ([Worker metrics](#worker-metrics)) |
 | `node_metrics_report_age_seconds` | `node` | the time since the coordinator took the node's newest report, at each sweep; only for the reports it holds, of active nodes |
 | `node_metrics_samples_dropped_total` | `node` | samples of the node's reports not kept: unknown to the catalogue, outside their label sets, negative, repeated, or past the caps |
+| `node_metrics_run_changes_total` | `node` | reports that replaced the node's held report of another run: each restart of its worker, or, rising every interval, two processes reporting under one identity |
 | `metrics_scrapes_total` | `result` | every request to the scrape listener, by `served` or the reason it was refused ([Scraping the metrics](#scraping-the-metrics)) |
 
 Per-node families keep at most 64 nodes ([metrics](spec/metrics.md)); the coordinator keeps the series of the nodes its roster lists, so the per-node counters of a node that leaves the roster are dropped, and start again from zero if it returns.
