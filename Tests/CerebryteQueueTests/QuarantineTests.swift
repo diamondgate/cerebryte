@@ -190,10 +190,10 @@ private func excursionAndReset(_ harness: Harness) async throws -> Int64 {
 }
 
 /// A node whose clock lags the coordinator's is refused `signed_before_reset` for as long as it lags after a
-/// reset, which freshness allows up to a heartbeat's 120 s lifetime and the 120 s tolerance. Lagging 150 s, it is
-/// suspect meanwhile and carries on; lagging 200 s, it is silent past the lost window, and its running attempt is
-/// lost with it.
-@Test(.timeLimit(.minutes(1)), arguments: [150, 200] as [Int64])
+/// reset, which freshness allows up to a heartbeat's 120 s lifetime and the 120 s tolerance. It heartbeats all along.
+/// Lagging 150 s, it is suspect meanwhile and carries on; lagging 230 s, its heartbeats are refused past the lost
+/// window, and its running attempt is lost, though the node is taken again once one is accepted.
+@Test(.timeLimit(.minutes(1)), arguments: [150, 230] as [Int64])
 func aLaggingNodeIsRefusedForAsLongAsItLags(lag: Int64) async throws {
   let harness = try Harness(trust: .production)
   let offer = try await harness.running(on: Fleet.mac)
@@ -213,12 +213,12 @@ func aLaggingNodeIsRefusedForAsLongAsItLags(lag: Int64) async throws {
     harness.clock.advance(by: 30)
     if harness.clock.unixSeconds - lag < applied {
       await expectRejection(.signedBeforeReset) { try await harness.queue.heartbeat(try lagging()) }
-    } else if lag < QueuePolicy().nodeLostAfter {
+    } else {
       _ = try await harness.queue.heartbeat(try lagging())
     }
     try await harness.queue.sweep()
   }
-  let expected = lag < QueuePolicy().nodeLostAfter ? "alive running" : "lost lost"
+  let expected = lag < QueuePolicy().nodeLostAfter ? "alive running" : "alive lost"
   let state = try harness.database.withConnection {
     try $0.row("SELECT (SELECT liveness FROM nodes) || ' ' || state FROM attempts", []) { try $0.text(0) }
   }
