@@ -70,28 +70,48 @@ struct AuthzGuardTests {
     let requestMediaTypes: Set<String>?
   }
 
+  /// An API document's permission registry and its operations.
+  struct Document {
+    let registry: Set<String>
+    let operations: [Operation]
+    /// Each operation's responses by status, as written.
+    let responses: [String: [String: Any]]
+  }
+
   let registry: Set<String>
   let operations: [Operation]
 
   init() throws {
+    let document = try Self.load("Sources/CerebryteAPI/openapi.yaml")
+    registry = document.registry
+    operations = document.operations
+  }
+
+  /// The API document at `path`, relative to the repository.
+  static func load(_ path: String) throws -> Document {
     let specURL = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-      .appendingPathComponent("Sources/CerebryteAPI/openapi.yaml")
+      .appendingPathComponent(path)
     let spec = try #require(
       try Yams.load(yaml: String(contentsOf: specURL, encoding: .utf8)) as? [String: Any])
-    registry = Set(try #require(spec["x-cerebryte-permissions"] as? [String]))
+    let registry = Set(try #require(spec["x-cerebryte-permissions"] as? [String]))
     let paths = try #require(spec["paths"] as? [String: [String: Any]])
     let components = spec["components"] as? [String: Any]
     let requestBodies = components?["requestBodies"] as? [String: [String: Any]] ?? [:]
-    operations = paths.flatMap { path, item in
-      item.compactMap { method, value -> Operation? in
-        guard Self.httpMethods.contains(method), let op = value as? [String: Any] else { return nil }
-        return Operation(
-          id: op["operationId"] as? String ?? "?", path: path, method: method,
-          authz: op["x-cerebryte-authz"] as? [String: Any],
-          requestMediaTypes: Self.mediaTypes(of: op["requestBody"], resolvingIn: requestBodies))
+    var operations: [Operation] = []
+    var responses: [String: [String: Any]] = [:]
+    for (path, item) in paths {
+      for (method, value) in item {
+        guard httpMethods.contains(method), let op = value as? [String: Any] else { continue }
+        let id = op["operationId"] as? String ?? "?"
+        operations.append(
+          Operation(
+            id: id, path: path, method: method, authz: op["x-cerebryte-authz"] as? [String: Any],
+            requestMediaTypes: mediaTypes(of: op["requestBody"], resolvingIn: requestBodies)))
+        responses[id] = op["responses"] as? [String: Any] ?? [:]
       }
     }
+    return Document(registry: registry, operations: operations, responses: responses)
   }
 
   /// The request body's media types, following a `#/components/requestBodies/` reference.
@@ -328,7 +348,27 @@ struct AuthzGuardTests {
         !Self.stateChangingMethods.contains(op.method) && op.authz?["permission"] as? String != "public"
       }.map(\.id))
     #expect(required == reads)
-    #expect(required == ["getJob", "listJobs", "getSchedulingTuning"])
+    #expect(required == ["getJob", "listJobs", "getSchedulingTuning", "getMetrics", "getMetricsText"])
+  }
+
+  /// The metrics reads, JSON and text, rest on `metrics.read` alone: no scope, no condition, since a read carries no
+  /// evidence; they are relayable and travel only in a session.
+  @Test(.timeLimit(.minutes(1))) func theMetricsReadsRestOnMetricsRead() throws {
+    let reads = operations.filter { $0.authz?["permission"] as? String == "metrics.read" }
+    #expect(Set(reads.map(\.id)) == ["getMetrics", "getMetricsText"])
+    for op in reads {
+      #expect(op.method == "get", "\(op.id) is not a GET")
+      #expect(op.path.hasPrefix("/metrics"), "\(op.id) is not under /metrics")
+      #expect(op.authz?["scopes"] as? [String] == [], "\(op.id) names scopes")
+      #expect(op.authz?["condition"] as? String == "none", "\(op.id) names a condition")
+      #expect(op.authz?["verifiers"] as? [String] == ["coordinator"], "\(op.id) lists other verifiers")
+      #expect(op.authz?["transport"] as? String == "any", "\(op.id) is not offered on every transport")
+      #expect(op.authz?["session"] as? String == "required", "\(op.id) may travel outside a session")
+    }
+    let catalogued = try #require(Permission.catalogue.first { $0.name == "metrics.read" })
+    #expect(catalogued.scopes.isEmpty)
+    #expect(catalogued.floor == .condition(.none))
+    #expect(!catalogued.nodeOnly)
   }
 
   /// The handshake and the frames come before a session or are one, enrollment is never relayed, the health check
