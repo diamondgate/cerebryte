@@ -60,8 +60,18 @@ jobs:
         run: for i in 1 2 3; do swift package resolve && exit 0; sleep $((i * 15)); done; exit 1
       - name: Build
         run: swift build
-      - name: Test
-        run: swift test
+      # Swift Testing starts every test at once, so on this 3-core runner each test lasts about as long as the
+      # whole run. The tests that drive a real coordinator or worker wait on them with fixed limits, so they
+      # run in a step of their own, not behind 1,400 other tests. The two steps split the tests by one pattern,
+      # so every test runs in exactly one of them.
+      - name: Test (everything but a real coordinator or worker)
+        run: swift test --skip "$REAL_PROCESS_TESTS"
+        env:
+          REAL_PROCESS_TESTS: ^(CerebryteWorkerTests|CerebryteCoordinatorTests)\.
+      - name: Test (a real coordinator or worker)
+        run: swift test --filter "$REAL_PROCESS_TESTS"
+        env:
+          REAL_PROCESS_TESTS: ^(CerebryteWorkerTests|CerebryteCoordinatorTests)\.
 
   linux:
     name: linux (portable core)
