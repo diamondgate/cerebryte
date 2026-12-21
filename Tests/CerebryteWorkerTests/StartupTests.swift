@@ -1,5 +1,6 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -46,6 +47,9 @@ private struct WorkerState {
     await engine.environment.capacity
       == Capacity(memoryBytes: 64 * gib - 5_884_105_195, cpuMillis: 12_000, gpus: 1, macosVMSlots: 0))
   #expect(await engine.environment.identity.nodeID == Fleet.mac)
+  #expect(engine.metrics.value(MetricCatalogue.workerSystemReserveBytes) == 5_884_105_195)
+  #expect(engine.metrics.snapshot(collectedAt: 0).process.nodeID == Fleet.mac)
+  #expect(engine.metrics.snapshot(collectedAt: 0).process.role == .worker)
   let started = try #require(state.log.entries("worker_started").first)
   #expect(started.level == .info)
   #expect(

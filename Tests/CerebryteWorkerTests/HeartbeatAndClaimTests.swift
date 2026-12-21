@@ -1,5 +1,6 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -184,7 +185,9 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
   #expect(again.request.object == first.request.object)
   again.answer(.heartbeat(try setup.reply()))
   try await value(of: round)
-  #expect(await engine.resent == [ResendLabels(objectType: .heartbeat, reason: "roster_changed"): 1])
+  #expect(
+    engine.metrics.series(MetricCatalogue.workerRequestsResentTotal)
+      == [["object_type": "heartbeat", "reason": "roster_changed"]: 1])
   #expect(
     setup.log.entries("request_resent_roster_changed").map { $0.metadata["object_type"] } == ["heartbeat"])
   #expect(setup.alerts.all.isEmpty)
@@ -278,7 +281,9 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
   #expect(try third.object.header.issuedAt == Fleet.start + 120)
   third.answer(.refused(CoordinatorProblem(status: 403, reason: "permission_not_granted")))
   #expect(try await value(of: claim) == .refused("permission_not_granted"))
-  #expect(await engine.resent == [ResendLabels(objectType: .jobClaim, reason: "roster_changed"): 1])
+  #expect(
+    engine.metrics.series(MetricCatalogue.workerRequestsResentTotal)
+      == [["object_type": "job-claim", "reason": "roster_changed"]: 1])
 }
 
 /// Heartbeats go every 15 s on the worker's own clock, whatever the wall clock does; a worker with nothing to
@@ -352,11 +357,14 @@ struct EngineSetup {
     }
   }
 
+  /// A new engine, as a process starting on this state would make it: with a registry of its own.
   func engine() throws -> WorkerEngine {
     try WorkerEngine(
       WorkerEnvironment(
         identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, prekeyFiles: prekeyFiles,
         capacity: capacity,
+        metrics: MetricRegistry(
+          role: .worker, nodeID: MetricNodeID(Fleet.mac), startedAt: Double(fleet.clock.unixSeconds)),
         transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), memory: memory,
         wallClock: fleet.clock,
         clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,

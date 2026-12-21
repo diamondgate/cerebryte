@@ -1,5 +1,6 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -197,7 +198,9 @@ func aStartRefusedDefinitivelyDropsTheAttempt(status: Int, reason: String) async
   #expect(third.request.object != first.request.object)
   third.answer(.accepted)
   #expect(try await value(of: start) == .toldStarted)
-  #expect(await engine.resent == [ResendLabels(objectType: .attemptStart, reason: "roster_changed"): 1])
+  #expect(
+    engine.metrics.series(MetricCatalogue.workerRequestsResentTotal)
+      == [["object_type": "attempt-start", "reason": "roster_changed"]: 1])
 }
 
 extension EngineSetup {
