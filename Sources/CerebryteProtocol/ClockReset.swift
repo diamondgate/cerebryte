@@ -52,7 +52,7 @@ public struct ClockResetBody: Codable, Equatable, Sendable {
   public static let maximumReasonCount = 256
 
   /// Whether every member keeps its rule.
-  var isValid: Bool {
+  public var isValid: Bool {
     let reasonBytes = Data(reason.utf8)
     return Token.isValid(nodeID) && (0...RosterVerifier.maximumInteger).contains(replacesHighWater)
       && (1...Self.maximumReasonCount).contains(reasonBytes.count)
