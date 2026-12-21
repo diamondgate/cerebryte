@@ -52,14 +52,36 @@ public final class RawMode: Sendable {
     writeAll(Self.enter, to: output)
   }
 
-  /// Puts the terminal back as it was found. Only the first call does anything.
+  /// Puts the terminal back as it was found, without waiting on a terminal that has stopped reading: a signal that
+  /// ends the program comes through here. Once the settings are back, later calls do nothing.
   public func restore() {
     restored.withLock { restored in
       guard !restored else { return }
-      restored = true
-      writeAll(Self.leave, to: outputDescriptor)
+      // The settings first, which need nothing to be read. Left unmarked on failure, so a later call tries again.
       var original = original
-      _ = tcsetattr(inputDescriptor, TCSANOW, &original)
+      restored = tcsetattr(inputDescriptor, TCSANOW, &original) == 0
+      writeBriefly(Self.leave, to: outputDescriptor)
+    }
+  }
+}
+
+/// Writes what the descriptor takes of `text` within 100 ms and drops the rest.
+private func writeBriefly(_ text: String, to descriptor: Int32) {
+  // The flag is shared with whoever else holds the terminal, such as the shell, so it is put back.
+  let flags = fcntl(descriptor, F_GETFL)
+  guard flags != -1, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) != -1 else { return }
+  defer { _ = fcntl(descriptor, F_SETFL, flags) }
+
+  let deadline = ContinuousClock.now + .milliseconds(100)
+  var rest = Array(text.utf8)[...]
+  while !rest.isEmpty && ContinuousClock.now < deadline {
+    let count = rest.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
+    if count > 0 {
+      rest = rest.dropFirst(count)
+    } else if errno == EAGAIN {
+      _ = usleep(1000)
+    } else if errno != EINTR {
+      return
     }
   }
 }

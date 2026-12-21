@@ -1,3 +1,4 @@
+import Dispatch
 import Testing
 
 @testable import CerebryteTerminal
@@ -48,6 +49,17 @@ private final class PseudoTerminal {
     }
   }
 
+  /// Writes to the terminal, which nobody is reading, until it takes no more.
+  func stallOutput() throws {
+    let flags = fcntl(slave, F_GETFL)
+    try #require(fcntl(slave, F_SETFL, flags | O_NONBLOCK) != -1)
+    var filler = [UInt8](repeating: UInt8(ascii: "x"), count: 256)
+    for size in [filler.count, 1] {
+      while write(slave, &filler, size) > 0 {}
+    }
+    try #require(fcntl(slave, F_SETFL, flags) != -1)
+  }
+
   func type(_ bytes: [UInt8]) throws {
     var bytes = bytes
     let count = bytes.count
@@ -66,6 +78,17 @@ private func expectSameSettings(_ restored: termios, _ original: termios) {
   #expect(restored.c_iflag == original.c_iflag)
   #expect(controlCharacter(restored, VMIN) == controlCharacter(original, VMIN))
   #expect(controlCharacter(restored, VTIME) == controlCharacter(original, VTIME))
+}
+
+/// What the process does on a signal, as the address of the handler.
+private func disposition(of number: Int32) -> Int {
+  var action = sigaction()
+  sigaction(number, nil, &action)
+  #if canImport(Darwin)
+    return unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
+  #else
+    return unsafeBitCast(action.__sigaction_handler.sa_handler, to: Int.self)
+  #endif
 }
 
 private let enterSequences = "\u{1B}[?2004h\u{1B}[?7l"
@@ -125,6 +148,29 @@ struct RawModeTests {
     expectSameSettings(try terminal.attributes(), original)
   }
 
+  @Test(.timeLimit(.minutes(1))) func restoreDoesNotBlockOnStalledOutput() throws {
+    let terminal = try PseudoTerminal()
+    let original = try terminal.attributes()
+    let rawMode = try RawMode(fileDescriptor: terminal.slave)
+    try terminal.stallOutput()
+    let flags = fcntl(terminal.slave, F_GETFL)
+
+    let returned = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+      rawMode.restore()
+      returned.signal()
+    }
+    let prompt = returned.wait(timeout: .now() + 2) == .success
+    #expect(prompt)
+    expectSameSettings(try terminal.attributes(), original)
+    #expect(fcntl(terminal.slave, F_GETFL) == flags)
+
+    // Lets a restore that is still waiting finish before the terminal is closed.
+    if !prompt {
+      repeat { _ = terminal.output() } while returned.wait(timeout: .now() + 0.01) != .success
+    }
+  }
+
   @Test(.timeLimit(.minutes(1))) func rawModeRefusesAPipe() throws {
     var ends: [Int32] = [-1, -1]
     try #require(pipe(&ends) == 0)
@@ -154,9 +200,32 @@ struct RawModeTests {
     let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
     _ = terminal.output()
 
-    device.handleTerminatingSignal(restoringOnly: true)
-    expectSameSettings(try terminal.attributes(), original)
-    #expect(terminal.output() == restoreSequences)
+    // Kept alive, so that releasing the device cannot be what restored the terminal.
+    try withExtendedLifetime(device) {
+      device.handleTerminatingSignal(restoringOnly: true)
+      expectSameSettings(try terminal.attributes(), original)
+      #expect(terminal.output() == restoreSequences)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func terminatingSignalsAreTakenOverUntilTheDeviceIsReleased() throws {
+    let terminal = try PseudoTerminal()
+    let numbers = [SIGINT, SIGTERM, SIGHUP]
+    // A handler of the test's own, to tell putting back apart from resetting to the default.
+    let untouched = numbers.map { signal($0) { _ in } }
+    defer {
+      for (number, handler) in zip(numbers, untouched) { _ = signal(number, handler) }
+    }
+    let before = numbers.map(disposition)
+    let ignored = unsafeBitCast(SIG_IGN, to: Int.self)
+
+    do {
+      let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+      withExtendedLifetime(device) {
+        #expect(numbers.map(disposition) == [ignored, ignored, ignored])
+      }
+    }
+    #expect(numbers.map(disposition) == before)
   }
 
   @Test(.timeLimit(.minutes(1))) func droppingTheDeviceRestores() throws {
