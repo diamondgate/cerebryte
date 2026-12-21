@@ -28,7 +28,7 @@ extension DevelopmentFleet {
     let fleetDirectory: String
     let authority: EnrollmentAuthority
     let chain: [VerifiedRoster]
-    let clock: any WallClock
+    let clock: any VerifyingClock & SigningClock
 
     var head: VerifiedRoster { chain[chain.count - 1] }
     var now: Int64 { wholeSeconds(clock.now()) }
@@ -68,7 +68,8 @@ extension DevelopmentFleet {
   /// they open nothing, and tokens past theirs are swept with the requests under them. A refusal by the authority
   /// is answered as ``DevelopmentFleetError/authorityRefused(_:)`` with its reason.
   static func withAuthority<T>(
-    fleetDirectory: String, clock: any WallClock, _ body: (DevelopmentAuthority) throws -> T
+    fleetDirectory: String, clock: any VerifyingClock & SigningClock,
+    _ body: (DevelopmentAuthority) throws -> T
   ) throws -> T {
     try withEnrollmentLock(fleetDirectory: fleetDirectory) {
       try withAuthorityLocked(fleetDirectory: fleetDirectory, clock: clock, body)
@@ -95,7 +96,8 @@ extension DevelopmentFleet {
   }
 
   private static func withAuthorityLocked<T>(
-    fleetDirectory: String, clock: any WallClock, _ body: (DevelopmentAuthority) throws -> T
+    fleetDirectory: String, clock: any VerifyingClock & SigningClock,
+    _ body: (DevelopmentAuthority) throws -> T
   ) throws -> T {
     let key = try loadKey(fleetDirectory: fleetDirectory)
     let chain = try verifiedChain(in: fleetDirectory, key: key)
@@ -124,7 +126,7 @@ extension DevelopmentFleet {
     let latest = try latestRoster(in: fleetDirectory).document
     let verifier = FleetTrust(
       fleetID: latest.fleetID, rosters: .insecureDevelopment(developmentKey: key.publicKey)
-    ).rosterVerifier(clock: SystemWallClock(), replayStore: InMemoryReplayStore())
+    ).rosterVerifier(clock: UnguardedSystemClock(), replayStore: InMemoryReplayStore())
     var chain: [VerifiedRoster] = []
     for version in 1...latest.version {
       let signed = try Data(contentsOf: URL(fileURLWithPath: "\(fleetDirectory)/roster-\(version).cbo"))
@@ -223,7 +225,8 @@ extension DevelopmentFleet {
   /// Publishes the authority's prekey if it needs a new one, issues a token for `grant` under the chain, and writes
   /// the token's announcement, `enrollment-token-<token id>.cbo`.
   static func issueToken(
-    fleetDirectory: String, grant: EnrollmentGrant, addressHint: String, clock: any WallClock
+    fleetDirectory: String, grant: EnrollmentGrant, addressHint: String,
+    clock: any VerifyingClock & SigningClock
   ) throws -> IssuedToken {
     try withAuthority(fleetDirectory: fleetDirectory, clock: clock) { restored in
       let prekey = try currentPrekey(restored)
@@ -244,14 +247,18 @@ extension DevelopmentFleet {
   }
 
   /// The authority's newest prekey, published now if it needs a new one.
-  static func ensurePrekey(fleetDirectory: String, clock: any WallClock) throws -> AuthorityPrekeyFile {
+  static func ensurePrekey(fleetDirectory: String, clock: any VerifyingClock & SigningClock) throws
+    -> AuthorityPrekeyFile
+  {
     try withAuthority(fleetDirectory: fleetDirectory, clock: clock) { try currentPrekey($0) }
   }
 
   // MARK: Requests
 
   /// A signed `enrollment-pending`, for `POST /enrollment/requests/pending`.
-  static func signPendingRequest(fleetDirectory: String, clock: any WallClock) throws -> Data {
+  static func signPendingRequest(fleetDirectory: String, clock: any VerifyingClock & SigningClock) throws
+    -> Data
+  {
     try withAuthority(fleetDirectory: fleetDirectory, clock: clock) { restored in
       try restored.authority.pendingRequest(current: restored.head)
     }
@@ -267,7 +274,7 @@ extension DevelopmentFleet {
   /// ledger holds already; stores the ledger after each, whether it was taken in or refused; and answers the
   /// refusals and every request pending.
   static func receiveRequests(
-    fleetDirectory: String, answer: Data, clock: any WallClock
+    fleetDirectory: String, answer: Data, clock: any VerifyingClock & SigningClock
   ) throws -> (refused: [RefusedRequest], pending: [PendingApproval]) {
     let envelopes = try pendingEnvelopes(answer)
     return try withAuthority(fleetDirectory: fleetDirectory, clock: clock) { restored in
@@ -293,7 +300,9 @@ extension DevelopmentFleet {
   }
 
   /// The requests the ledger holds pending, without asking the coordinator.
-  static func pendingApprovals(fleetDirectory: String, clock: any WallClock) throws -> [PendingApproval] {
+  static func pendingApprovals(fleetDirectory: String, clock: any VerifyingClock & SigningClock) throws
+    -> [PendingApproval]
+  {
     try withAuthority(fleetDirectory: fleetDirectory, clock: clock) { $0.authority.pendingApprovals }
   }
 
@@ -366,7 +375,8 @@ extension DevelopmentFleet {
   /// The approval is kept whole before any of it is written. If a run stops after that, running this again for the
   /// same request finishes it without asking for the words; every other command refuses until then.
   static func approve(
-    fleetDirectory: String, requestID: UUID, typedWords: () throws -> String, clock: any WallClock
+    fleetDirectory: String, requestID: UUID, typedWords: () throws -> String,
+    clock: any VerifyingClock & SigningClock
   ) throws -> Approved {
     try withLock(fleetDirectory: fleetDirectory) {
       let decided: UnfinishedApproval
@@ -471,7 +481,7 @@ extension DevelopmentFleet {
 
   /// Denies the pending request `requestID`. Nothing is sent: the device gives up once the coordinator no longer
   /// holds the request.
-  static func deny(fleetDirectory: String, requestID: UUID, clock: any WallClock) throws {
+  static func deny(fleetDirectory: String, requestID: UUID, clock: any VerifyingClock & SigningClock) throws {
     try withAuthority(fleetDirectory: fleetDirectory, clock: clock) { restored in
       try restored.authority.deny(requestID)
       try restored.storeLedger()

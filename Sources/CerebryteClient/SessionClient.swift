@@ -59,7 +59,7 @@ public actor SessionClient {
   private let identity: SessionIdentity
   private let roster: ClientRoster
   private let carrier: any SessionCarrier
-  private let clock: any WallClock
+  private let clock: any VerifyingClock & SigningClock
   private let logger: Logger
   private var current: OpenSession?
   private var isClosed = false
@@ -68,7 +68,8 @@ public actor SessionClient {
   private var waiting: [CheckedContinuation<Void, Never>] = []
 
   public init(
-    identity: SessionIdentity, roster: ClientRoster, carrier: any SessionCarrier, clock: any WallClock,
+    identity: SessionIdentity, roster: ClientRoster, carrier: any SessionCarrier,
+    clock: any VerifyingClock & SigningClock,
     logger: Logger
   ) {
     self.identity = identity

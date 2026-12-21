@@ -60,9 +60,9 @@ public struct RosterStore: Sendable {
   private let database: Database
   private let rosterVerifier: RosterVerifier
   private let checkpointVerifier: RosterCheckpointVerifier
-  private let clock: any WallClock
+  private let clock: any VerifyingClock
 
-  public init(database: Database, trust: FleetTrust, clock: any WallClock) {
+  public init(database: Database, trust: FleetTrust, clock: any VerifyingClock) {
     let replayStore = SQLiteReplayStore(database: database)
     self.database = database
     self.rosterVerifier = trust.rosterVerifier(clock: clock, replayStore: replayStore)
@@ -525,7 +525,7 @@ struct CarriableRosters {
 }
 
 /// The restore's own time. Re-verification applies no clock rule, but a verifier needs a clock.
-private struct FixedWallClock: WallClock {
+private struct FixedWallClock: VerifyingClock {
   let seconds: Int64
   func now() -> Date { Date(timeIntervalSince1970: TimeInterval(seconds)) }
 }

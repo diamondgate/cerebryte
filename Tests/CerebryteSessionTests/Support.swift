@@ -63,7 +63,8 @@ struct SessionFleet {
       audience: SessionHandshake.audience, roster: roster, clock: clock, uniqueID: uniqueID)
     return SessionInitiator(
       hello: hello, responder: SessionFleet.responder, identity: identity(id),
-      verifier: HandshakeVerifier(roster: roster, highestEpochSeen: 1, clock: clock), ephemeral: key)
+      verifier: HandshakeVerifier(roster: roster, highestEpochSeen: 1, clock: clock),
+      signingClock: clock, ephemeral: key)
   }
 
   func responder(

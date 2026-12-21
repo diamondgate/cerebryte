@@ -24,7 +24,7 @@ struct EnrollmentCommand: ParsableCommand {
     @OptionGroup var sending: SendOptions
 
     func run() async throws {
-      let prekey = try DevelopmentFleet.ensurePrekey(fleetDirectory: fleet.dir, clock: SystemWallClock())
+      let prekey = try DevelopmentFleet.ensurePrekey(fleetDirectory: fleet.dir, clock: UnguardedSystemClock())
       print("Authority prekey: \(prekey.path)\(prekey.isNew ? " (new)" : "")")
       guard let coordinator = try sending.target() else { return }
       try await publish(prekey.object, to: "/enrollment/authority", at: coordinator)
@@ -125,7 +125,8 @@ struct EnrollmentCommand: ParsableCommand {
     func run() async throws {
       let grant = grant()
       let issued = try DevelopmentFleet.issueToken(
-        fleetDirectory: fleet.dir, grant: grant, addressHint: sending.coordinator, clock: SystemWallClock())
+        fleetDirectory: fleet.dir, grant: grant, addressHint: sending.coordinator,
+        clock: UnguardedSystemClock())
       let tokenID = issued.bundle.token.id.uuidString.lowercased()
       printNote("Token \(tokenID) for \(id), valid \(EnrollmentToken.lifetime) s")
       printNote("Announcement:     \(issued.announcement)")
@@ -151,7 +152,7 @@ struct EnrollmentCommand: ParsableCommand {
     @OptionGroup var sending: SendOptions
 
     func run() async throws {
-      let clock = SystemWallClock()
+      let clock = UnguardedSystemClock()
       var pending: [PendingApproval]
       if let coordinator = try sending.target() {
         let request = try DevelopmentFleet.signPendingRequest(fleetDirectory: fleet.dir, clock: clock)
@@ -240,7 +241,7 @@ struct EnrollmentCommand: ParsableCommand {
             throw ValidationError("no words were given on standard input.")
           }
           return typed
-        }, clock: SystemWallClock())
+        }, clock: UnguardedSystemClock())
       if approved.resumed { printNote("Finished the approval an earlier run decided.") }
       print(
         """
@@ -270,7 +271,8 @@ struct EnrollmentCommand: ParsableCommand {
 
     func run() throws {
       let requestID = try parsedRequestID(request)
-      try DevelopmentFleet.deny(fleetDirectory: fleet.dir, requestID: requestID, clock: SystemWallClock())
+      try DevelopmentFleet.deny(
+        fleetDirectory: fleet.dir, requestID: requestID, clock: UnguardedSystemClock())
       print("Denied \(requestID.uuidString.lowercased()).")
     }
   }

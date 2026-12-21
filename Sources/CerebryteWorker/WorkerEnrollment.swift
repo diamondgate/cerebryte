@@ -70,7 +70,7 @@ struct WorkerEnrollment {
 private struct WorkerPin: EnrollmentPin {
   let stateDirectory: String
   let database: Database
-  let wallClock: any WallClock
+  let wallClock: any VerifyingClock
   let logger: Logger
 
   func isPinned() async throws(DeviceEnrollmentError) -> Bool {

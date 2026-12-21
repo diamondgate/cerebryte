@@ -11,7 +11,7 @@ import Foundation
 struct RequestSigner: Sendable {
   let identity: NodeIdentity
   let fleetID: UUID
-  private let clock: any WallClock
+  private let clock: RawClock
 
   init(identity: NodeIdentity, fleetID: UUID, signingBy clockGuard: ClockGuard) {
     self.identity = identity

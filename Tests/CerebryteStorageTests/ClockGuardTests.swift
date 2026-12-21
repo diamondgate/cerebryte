@@ -89,7 +89,7 @@ struct GuardedNode {
   }
 
   /// A verifier of objects addressed to the coordinator, judging time by `clock`, with this node's replay store.
-  func verifier(clock: any WallClock) -> SignedObjectVerifier {
+  func verifier(clock: any VerifyingClock) -> SignedObjectVerifier {
     SignedObjectVerifier(
       policy: VerifierPolicy(
         fleetID: Fleet.fleetID, audiences: [audience], minimumSuite: .compositeMLDSA65ECDSAP256),

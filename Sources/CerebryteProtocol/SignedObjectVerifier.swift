@@ -211,11 +211,11 @@ public struct SignedObjectVerifier: Sendable {
   public static let clockTolerance: Int64 = 120
 
   public let policy: VerifierPolicy
-  private let clock: any WallClock
+  private let clock: any VerifyingClock
   private let replayStore: any ReplayStore
   private let instance = VerifierInstance()
 
-  public init(policy: VerifierPolicy, clock: any WallClock, replayStore: any ReplayStore) {
+  public init(policy: VerifierPolicy, clock: any VerifyingClock, replayStore: any ReplayStore) {
     self.policy = policy
     self.clock = clock
     self.replayStore = replayStore

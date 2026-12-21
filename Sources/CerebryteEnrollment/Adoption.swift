@@ -88,7 +88,7 @@ public struct OpenedEnrollmentResponse: Sendable {
 extension PendingEnrollment {
   /// Checks the authority's response to this request (docs/spec/enrollment.md, "Adoption"), up to the catch-up.
   public func open(
-    _ response: Data, replyKey: PrekeyPrivateKey, clock: any WallClock
+    _ response: Data, replyKey: PrekeyPrivateKey, clock: any VerifyingClock
   ) throws(EnrollmentResponseRejection) -> OpenedEnrollmentResponse {
     try OpenedEnrollmentResponse.open(
       response, authority: authority, claim: claim, replyKey: replyKey, clock: clock)
@@ -100,7 +100,7 @@ extension OpenedEnrollmentResponse {
   /// under the reply key; the id; the trust against the authority; then the checkpoint names the response's roster.
   static func open(
     _ response: Data, authority: VerifiedAuthority, claim: EnrollmentClaim, replyKey: PrekeyPrivateKey,
-    clock: any WallClock, maximumCount: Int = EnrollmentResponse.maximumCount
+    clock: any VerifyingClock, maximumCount: Int = EnrollmentResponse.maximumCount
   ) throws(EnrollmentResponseRejection) -> OpenedEnrollmentResponse {
     guard response.count <= maximumCount else { throw .tooLarge }
     let object = try verifiedObject(response, authority: authority, clock: clock)
@@ -133,7 +133,7 @@ extension OpenedEnrollmentResponse {
   /// its chain, up to the roster the checkpoint names; rosters after it are left for the node's own catch-up. Then
   /// the roster that adds the device must name the authority (production) and the device, carry the fingerprinted
   /// console's presence signature (production), and the checkpoint must verify against it.
-  public func adopt(chain: [Data], clock: any WallClock) throws(EnrollmentResponseRejection)
+  public func adopt(chain: [Data], clock: any VerifyingClock) throws(EnrollmentResponseRejection)
     -> EnrollmentAdoption
   {
     let rosters = try Self.verifiedChain(chain, through: rosterVersion, trust: trust, clock: clock)
@@ -169,7 +169,7 @@ extension OpenedEnrollmentResponse {
   }
 
   private static func verifiedObject(
-    _ response: Data, authority: VerifiedAuthority, clock: any WallClock
+    _ response: Data, authority: VerifiedAuthority, clock: any VerifyingClock
   ) throws(EnrollmentResponseRejection) -> SignedObject {
     let header: SignedObjectHeader
     do {
@@ -232,7 +232,7 @@ extension OpenedEnrollmentResponse {
   /// Every roster in turn from the trust, as a node verifies its chain, recording only in a store of its own, until
   /// one reaches `version`.
   private static func verifiedChain(
-    _ encoded: [Data], through version: UInt64, trust: FleetTrust, clock: any WallClock
+    _ encoded: [Data], through version: UInt64, trust: FleetTrust, clock: any VerifyingClock
   ) throws(EnrollmentResponseRejection) -> [VerifiedRoster] {
     let verifier = trust.rosterVerifier(clock: clock, replayStore: InMemoryReplayStore())
     var rosters: [VerifiedRoster] = []

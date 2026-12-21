@@ -95,7 +95,7 @@ public struct PrekeyVerifier: Sendable {
 
   /// - Parameter highestEpochSeen: raise it only from vault-signed rosters, never from other objects. The roster's
   ///   own epoch is a floor under it, so a caller that passes a stale value cannot accept an older epoch.
-  public init(roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any WallClock) {
+  public init(roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any VerifyingClock) {
     self.roster = roster
     self.highestEpochSeen = max(highestEpochSeen, roster.document.epoch)
     verifier = SignedObjectVerifier(

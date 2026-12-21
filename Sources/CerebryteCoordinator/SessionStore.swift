@@ -71,9 +71,9 @@ struct SessionExchange: Sendable {
 /// opens, refuses and ends. It never logs a key, a frame's plaintext or a fingerprint word.
 final class SessionStore: Sendable {
   let settings: SessionSettings
-  private let clock: any WallClock
+  private let clock: any VerifyingClock
   /// What accepts are issued at: the coordinator's clock as it reads, not the guarded time it judges by.
-  private let signingClock: any WallClock
+  private let signingClock: any SigningClock
   /// The roster requests are checked against now.
   private let roster: @Sendable () -> RosterHolder.Trust?
   /// Where hellos are recorded against replay: the queue's, which survives a restart.
@@ -95,7 +95,7 @@ final class SessionStore: Sendable {
   }
 
   init(
-    settings: SessionSettings, clock: any WallClock, signingClock: any WallClock,
+    settings: SessionSettings, clock: any VerifyingClock, signingClock: any SigningClock,
     roster: @escaping @Sendable () -> RosterHolder.Trust?,
     replayStore: any ReplayStore, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
     interleaving: Interleaving = Interleaving()

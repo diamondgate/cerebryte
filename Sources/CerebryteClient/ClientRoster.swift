@@ -19,14 +19,15 @@ public final class ClientRoster: Sendable {
 
   private let store: RosterStore
   private let identity: SessionIdentity
-  private let clock: any WallClock
+  private let clock: any VerifyingClock & SigningClock
   private let logger: Logger
   private let current: Mutex<HeldRoster>
 
   /// Loads the chain and checkpoint stored, re-verified from the trust file. A client holds a roster from the moment
   /// it enrolls; a chain that fails re-verification is an error, and the client does not start on it.
   public init(
-    stateDirectory: String, database: Database, identity: SessionIdentity, clock: any WallClock,
+    stateDirectory: String, database: Database, identity: SessionIdentity,
+    clock: any VerifyingClock & SigningClock,
     logger: Logger
   ) throws(ClientRosterError) {
     let store = RosterStore(database: database, trust: try Self.trust(in: stateDirectory), clock: clock)

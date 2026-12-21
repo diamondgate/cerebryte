@@ -9,6 +9,8 @@ Every signed object is judged against the verifier's clock, within a 120 s toler
 - **Guarded time** is the system clock, never earlier than the node's **mark**: the latest second this node's clock has shown. Every verifier, the replay store and all time-driven work (expiries, offer timeouts, liveness, pruning) read guarded time. No expiry, signer expiry, prekey validity, checkpoint age or replay record is judged against a time earlier than one already seen.
 - **Raw time** is the system clock itself. Signing uses it, on the coordinator as on a worker (a worker's requests, the coordinator's session accepts, either's directory requests while enrolling), and so does measuring: an object says what the signer's clock reads.
 
+The two are kept apart by type: every verifier takes a `VerifyingClock` and every signer a `SigningClock`. On the coordinator and a worker the only clocks of either kind are the guard's guarded clock, which is no `SigningClock`, and its raw clock, which is no `VerifyingClock`, so handing a verifier the raw clock, or a signer the guarded one, does not compile. A process without a guard, such as a client, judges and signs by one clock of both kinds.
+
 Guarded time never decreases, including between concurrent readers. The only way the mark goes down is a [reset](#reset).
 
 The mark records the node's own clock only. Times in objects from other nodes never raise it.

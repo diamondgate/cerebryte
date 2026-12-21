@@ -58,7 +58,7 @@ struct CoordinatorPin: EnrollmentPin {
   /// The trust the queue loaded at start, which every roster it serves verifies from: the only trust the coordinator
   /// enrolls into. The trust file on disk is never consulted again, nor written.
   let trust: FleetTrust
-  let wallClock: any WallClock
+  let wallClock: any VerifyingClock
   let logger: Logger
 
   func isPinned() async throws(DeviceEnrollmentError) -> Bool {

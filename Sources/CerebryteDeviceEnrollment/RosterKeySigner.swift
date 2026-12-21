@@ -7,9 +7,9 @@ package struct RosterKeySigner: Sendable {
   package let id: String
   package let key: any CompositeSigningKey
   package let fleetID: UUID
-  package let clock: any WallClock
+  package let clock: any SigningClock
 
-  package init(id: String, key: any CompositeSigningKey, fleetID: UUID, clock: any WallClock) {
+  package init(id: String, key: any CompositeSigningKey, fleetID: UUID, clock: any SigningClock) {
     self.id = id
     self.key = key
     self.fleetID = fleetID

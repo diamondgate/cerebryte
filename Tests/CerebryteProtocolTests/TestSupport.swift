@@ -4,7 +4,7 @@ import Foundation
 import Synchronization
 
 /// A wall clock the test moves by hand; nothing in the suite sleeps.
-final class ManualClock: WallClock {
+final class ManualClock: VerifyingClock, SigningClock {
   private let seconds: Mutex<TimeInterval>
 
   init(_ seconds: Int64) { self.seconds = Mutex(TimeInterval(seconds)) }

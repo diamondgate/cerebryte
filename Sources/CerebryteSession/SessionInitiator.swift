@@ -16,13 +16,15 @@ public final class SessionInitiator: Sendable {
   let helloObject: SignedObject
   let identity: SessionIdentity
   let verifier: HandshakeVerifier
+  /// What the finish is issued at.
+  let signingClock: any SigningClock
   /// Ki, until an accept passes.
   private let ephemeral: Mutex<XWingMLKEM768X25519.PrivateKey?>
 
   /// - Parameter highestEpochSeen: raise it only from vault-signed rosters, never from other objects.
   public convenience init(
     identity: SessionIdentity, responder: String, roster: VerifiedRoster, highestEpochSeen: UInt64,
-    clock: any WallClock
+    clock: any VerifyingClock & SigningClock
   ) throws(SessionRejection) {
     let key = try generateEphemeralKey()
     let hello = try identity.sign(
@@ -31,19 +33,20 @@ public final class SessionInitiator: Sendable {
     self.init(
       hello: hello, responder: responder, identity: identity,
       verifier: HandshakeVerifier(roster: roster, highestEpochSeen: highestEpochSeen, clock: clock),
-      ephemeral: key)
+      signingClock: clock, ephemeral: key)
   }
 
   /// From a hello already signed with `ephemeral`.
   init(
     hello: SignedObject, responder: String, identity: SessionIdentity, verifier: HandshakeVerifier,
-    ephemeral: XWingMLKEM768X25519.PrivateKey
+    signingClock: any SigningClock, ephemeral: XWingMLKEM768X25519.PrivateKey
   ) {
     self.hello = hello.encoded
     helloObject = hello
     self.responder = responder
     self.identity = identity
     self.verifier = verifier
+    self.signingClock = signingClock
     self.ephemeral = Mutex(ephemeral)
   }
 
@@ -113,7 +116,7 @@ public final class SessionInitiator: Sendable {
       body: SessionFinishBody(
         transcriptHash: Transcript.finishHash(
           helloHash: helloHash, acceptHash: acceptHash, encapsulation: sender.encapsulatedKey)),
-      audience: SessionHandshake.audience, roster: verifier.roster, clock: verifier.clock)
+      audience: SessionHandshake.audience, roster: verifier.roster, clock: signingClock)
     let frame: Data
     do {
       frame = try Frame.seal(

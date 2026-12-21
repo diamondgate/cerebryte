@@ -72,10 +72,10 @@ package struct DeviceEnrollment {
   let kind: IdentityKind
   let pin: any EnrollmentPin
   let transport: any EnrollmentTransport
-  let wallClock: any WallClock
+  let wallClock: any VerifyingClock
   /// What the device's requests are signed at: its clock as it reads, which on a node may be behind `wallClock`, the
   /// guarded time it judges by (docs/spec/time.md, "Two clocks").
-  let signingClock: any WallClock
+  let signingClock: any SigningClock
   /// Raises `enrollment_response_refused` for the request with this id, refused for this reason.
   let alertResponseRefused: @Sendable (UUID, String) -> Void
   let logger: Logger
@@ -92,7 +92,7 @@ package struct DeviceEnrollment {
 
   package init(
     stateDirectory: String, kind: IdentityKind = .node, pin: any EnrollmentPin,
-    transport: any EnrollmentTransport, wallClock: any WallClock, signingClock: any WallClock,
+    transport: any EnrollmentTransport, wallClock: any VerifyingClock, signingClock: any SigningClock,
     alertResponseRefused: @escaping @Sendable (UUID, String) -> Void, logger: Logger,
     adoptionLimit: Int = EnrollmentFiles.adoptionLimit
   ) {

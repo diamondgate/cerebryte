@@ -212,7 +212,7 @@ public struct RosterVerifier: Sendable {
   private let audiences: Set<String>
   private let trust: RosterTrust
   private let consoleOnlyPermissions: Set<String>
-  private let clock: any WallClock
+  private let clock: any VerifyingClock
   private let replayStore: any ReplayStore
   private let instance = RosterVerifierInstance()
 
@@ -220,7 +220,7 @@ public struct RosterVerifier: Sendable {
   ///   until the permission catalogue lists the console permissions; there is deliberately no default.
   public init(
     fleetID: UUID, audiences: Set<String>, trust: RosterTrust, consoleOnlyPermissions: Set<String>,
-    clock: any WallClock, replayStore: any ReplayStore
+    clock: any VerifyingClock, replayStore: any ReplayStore
   ) {
     self.fleetID = fleetID
     self.audiences = audiences

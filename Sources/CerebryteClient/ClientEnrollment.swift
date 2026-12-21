@@ -14,7 +14,8 @@ public struct ClientEnrollment {
   private var enrollment: DeviceEnrollment
 
   public init(
-    stateDirectory: String, database: Database, transport: any EnrollmentTransport, wallClock: any WallClock,
+    stateDirectory: String, database: Database, transport: any EnrollmentTransport,
+    wallClock: any VerifyingClock & SigningClock,
     logger: Logger
   ) {
     enrollment = DeviceEnrollment(
@@ -56,7 +57,7 @@ public struct ClientEnrollment {
 private struct ClientPin: EnrollmentPin {
   let stateDirectory: String
   let database: Database
-  let wallClock: any WallClock
+  let wallClock: any VerifyingClock
   let logger: Logger
 
   func isPinned() async throws(DeviceEnrollmentError) -> Bool {

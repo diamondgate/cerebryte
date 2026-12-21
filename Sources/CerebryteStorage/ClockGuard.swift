@@ -90,13 +90,23 @@ public enum ClockResetRefusal: String, Error, Equatable, Sendable, CaseIterable 
 }
 
 /// The clock every verifier, the replay store and all time-driven work judge time by: the system clock, never
-/// earlier than this node's mark. Signing and measuring use the system clock itself.
-public struct GuardedClock: WallClock {
+/// earlier than this node's mark. Signing and measuring use ``RawClock``. It is no ``SigningClock``.
+public struct GuardedClock: VerifyingClock {
   private let clockGuard: ClockGuard
 
   init(_ clockGuard: ClockGuard) { self.clockGuard = clockGuard }
 
   public func now() -> Date { clockGuard.now() }
+}
+
+/// The system clock the guard reads, for what the node signs and measures: an object says what the signer's clock
+/// reads. It is no ``VerifyingClock``.
+public struct RawClock: SigningClock {
+  private let system: any WallClock
+
+  init(_ system: any WallClock) { self.system = system }
+
+  public func now() -> Date { system.now() }
 }
 
 /// Keeps a node's time from running backwards (docs/spec/time.md): guarded time is `max(system clock, mark)`, the
@@ -212,7 +222,7 @@ public final class ClockGuard: Sendable {
 
   /// Raw time, the system clock the guard reads, for what the node signs and measures: an object says what the
   /// signer's clock reads.
-  public var rawClock: any WallClock { system }
+  public var rawClock: RawClock { RawClock(system) }
 
   public var status: ClockStatus {
     held.withLock { held in

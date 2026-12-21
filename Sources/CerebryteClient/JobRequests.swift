@@ -54,9 +54,9 @@ public struct JobRequests: Sendable {
   public static let cancelLifetime: Int64 = 300
 
   private let identity: SessionIdentity
-  private let clock: any WallClock
+  private let clock: any VerifyingClock & SigningClock
 
-  public init(identity: SessionIdentity, clock: any WallClock) {
+  public init(identity: SessionIdentity, clock: any VerifyingClock & SigningClock) {
     self.identity = identity
     self.clock = clock
   }

@@ -26,7 +26,7 @@ public actor JobQueue {
   var checkpoint: VerifiedCheckpoint?
   /// The staleness bounds the roster is past, each raised once when crossed.
   private var staleBoundsRaised: Set<Int64> = []
-  private let clock: any WallClock
+  private let clock: any VerifyingClock
   private let sleeper: any Clock<Duration>
   let alerts: @Sendable (QueueAlert) -> Void
   let notices: @Sendable (QueueNotice) -> Void
@@ -78,7 +78,7 @@ public actor JobQueue {
   ///   - nodeWithoutPrekeyAfter: seconds an alive node that may run jobs goes without a valid prekey before
   ///     `node_without_prekey` is raised.
   public init(
-    database: Database, roster: RosterHolder, clock: any WallClock, sleeper: any Clock<Duration>,
+    database: Database, roster: RosterHolder, clock: any VerifyingClock, sleeper: any Clock<Duration>,
     metrics: MetricRegistry, policy: QueuePolicy = QueuePolicy(),
     alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
     notices: @escaping @Sendable (QueueNotice) -> Void = { _ in },
