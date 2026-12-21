@@ -8,6 +8,7 @@ public struct KeyDecoder: Sendable {
     case escape
     case controlSequence(parameters: [UInt8])
     case singleShift
+    case linuxFunctionKey
     case utf8([UInt8], length: Int)
     case paste(matchedEndBytes: Int)
   }
@@ -46,7 +47,7 @@ public struct KeyDecoder: Sendable {
     case .escape:
       state = .ground
       return [.escape]
-    case .controlSequence, .singleShift:
+    case .controlSequence, .singleShift, .linuxFunctionKey:
       state = .ground
       return []
     case .ground, .utf8, .paste:
@@ -70,9 +71,8 @@ public struct KeyDecoder: Sendable {
     case .ground: consumeGround(byte, into: &keys)
     case .escape: consumeEscaped(byte, into: &keys)
     case .controlSequence(let parameters): consumeControlSequence(byte, after: parameters, into: &keys)
-    case .singleShift:
-      state = .ground
-      if let key = Self.cursorKey(final: byte) { keys.append(key) }
+    case .singleShift: consumeSingleShift(byte, into: &keys)
+    case .linuxFunctionKey: consumeLinuxFunctionKey(byte, into: &keys)
     case .utf8(let received, let length):
       consumeContinuation(byte, after: received, length: length, into: &keys)
     case .paste(let matched): consumePasted(byte, matchedEndBytes: matched, into: &keys)
@@ -105,10 +105,27 @@ public struct KeyDecoder: Sendable {
     }
   }
 
+  private mutating func consumeSingleShift(_ byte: UInt8, into keys: inout [Key]) {
+    state = .ground
+    guard 0x40..<0x7F ~= byte else {
+      consumeGround(byte, into: &keys)
+      return
+    }
+    if let key = Self.cursorKey(final: byte) { keys.append(key) }
+  }
+
+  /// The Linux console sends F1 to F5 as `ESC [ [ A` to `ESC [ [ E`. None is a key here, but the letter must not be
+  /// typed.
+  private mutating func consumeLinuxFunctionKey(_ byte: UInt8, into keys: inout [Key]) {
+    state = .ground
+    if !(0x40..<0x7F ~= byte) { consumeGround(byte, into: &keys) }
+  }
+
   private mutating func consumeControlSequence(
     _ byte: UInt8, after parameters: [UInt8], into keys: inout [Key]
   ) {
     switch byte {
+    case UInt8(ascii: "[") where parameters.isEmpty: state = .linuxFunctionKey
     case 0x20..<0x40:
       let extended = parameters.count < Self.maximumParameterBytes ? parameters + [byte] : parameters
       state = .controlSequence(parameters: extended)

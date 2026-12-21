@@ -13,14 +13,19 @@ private func keys(_ text: String) -> [Key] {
   keys(Array(text.utf8))
 }
 
+/// The paste that `text` decodes to, or nil unless it decodes to exactly that one key.
+private func onlyPaste(_ text: String) -> (text: String, truncated: Bool)? {
+  let decoded = keys(pasteStart + Array(text.utf8) + pasteEnd)
+  guard decoded.count == 1, case .paste(let result, let truncated) = decoded[0] else { return nil }
+  return (result, truncated)
+}
+
 private func pasted(_ text: String) -> String? {
-  guard case .paste(let result, _) = keys(pasteStart + Array(text.utf8) + pasteEnd).first else { return nil }
-  return result
+  onlyPaste(text)?.text
 }
 
 private func truncated(_ text: String) -> Bool? {
-  guard case .paste(_, let flag) = keys(pasteStart + Array(text.utf8) + pasteEnd).first else { return nil }
-  return flag
+  onlyPaste(text)?.truncated
 }
 
 @Test func decodesArrowsAndControl() {
@@ -184,4 +189,49 @@ private func truncated(_ text: String) -> Bool? {
   let lead = String(repeating: "a", count: KeyDecoder.maximumPasteBytes - 5)
   #expect(pasted(lead + "👨\u{200D}👩\u{200D}👧") == lead)
   #expect(truncated(lead + "👨\u{200D}👩\u{200D}👧") == true)
+}
+
+@Test func singleShiftHandsBackAByteThatCannotEndIt() {
+  #expect(keys("\u{1B}O\u{03}") == [.controlC])
+  #expect(keys("\u{1B}O\u{1B}[A") == [.up])
+  #expect(keys("\u{1B}Oé") == [.character("é")])
+}
+
+@Test func linuxConsoleFunctionKeyIsDropped() {
+  #expect(keys("\u{1B}[[A") == [])
+  #expect(keys("\u{1B}[[Ea") == [.character("a")])
+  #expect(keys("\u{1B}[[\u{03}") == [.controlC])
+  var decoder = KeyDecoder()
+  #expect(decoder.feed(Array("\u{1B}[[".utf8)) == [])
+  #expect(decoder.flushPendingEscape() == [])
+  #expect(decoder.feed(Array("A".utf8)) == [.character("A")])
+}
+
+@Test(arguments: [1, 2, 3])
+func fourByteCharacterSplitAcrossFeeds(split: Int) {
+  let bytes = Array("😀".utf8)
+  var decoder = KeyDecoder()
+  #expect(decoder.feed(Array(bytes[..<split])) == [])
+  #expect(decoder.feed(Array(bytes[split...])) == [.character("😀")])
+}
+
+@Test func pasteEndArrivingInPiecesAfterTheCapGivesOneKey() {
+  var decoder = KeyDecoder()
+  let oversized = String(repeating: "a", count: KeyDecoder.maximumPasteBytes + 100)
+  var decoded = decoder.feed(pasteStart + Array(oversized.utf8))
+  for byte in pasteEnd {
+    decoded += decoder.feed([byte])
+  }
+  let expected = String(repeating: "a", count: KeyDecoder.maximumPasteBytes)
+  #expect(decoded == [.paste(expected, truncated: true)])
+}
+
+@Test func carriageReturnDoesNotCarryIntoTheNextPaste() {
+  let first = pasteStart + Array("a\r".utf8) + pasteEnd
+  #expect(
+    keys(first + pasteStart + Array("b".utf8) + pasteEnd)
+      == [.paste("a\n", truncated: false), .paste("b", truncated: false)])
+  #expect(
+    keys(first + pasteStart + Array("\nb".utf8) + pasteEnd)
+      == [.paste("a\n", truncated: false), .paste("\nb", truncated: false)])
 }
