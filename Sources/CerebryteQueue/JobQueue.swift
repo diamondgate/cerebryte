@@ -582,6 +582,7 @@ public actor JobQueue {
     let toldStarted = try read { try $0.wasToldStarted(job: job.id, attempt: attempt.number) }
     let unacknowledged = !toldStarted && outcome != .refused
     let late = attempt.state == .lost
+    let refusedForTheClock = outcome == .refused && request.body.reason == ResultBody.clockRefusedReason
     if let rejection = Self.rejection(of: outcome, for: attempt, of: job, toldStarted: toldStarted) {
       if unacknowledged,
         let alert = try write({ try violation(by: attempt.nodeID, of: attempt, at: now, in: $0) })
@@ -600,8 +601,9 @@ public actor JobQueue {
       if late {
         let event: QueueEvent
         if outcome == .refused {
-          // It never ran, on its node's signed word: the job goes where it was headed, and never to that node.
-          try refuse(job.id, by: attempt.nodeID, at: now, in: connection)
+          // It never ran, on its node's signed word: the job goes where it was headed, and never to that node,
+          // unless the node refused it only for its clock.
+          if !refusedForTheClock { try refuse(job.id, by: attempt.nodeID, at: now, in: connection) }
           event =
             job.cancelObject != nil
             ? .lateRefusalCancelled : now > job.expiresAt ? .lateRefusalExpired : .lateRefusal
@@ -619,6 +621,14 @@ public actor JobQueue {
         try applyExpected(
           job.cancelObject == nil ? .neverRanExpired : .neverRanCancelled, to: &job, attempt: attempt.number,
           node: attempt.nodeID, at: now, in: connection)
+      } else if refusedForTheClock, attempt.state == .offered {
+        // Not taken while the node's clock refuses new work: offered again at once and, like a start not
+        // permitted, never counted toward excluding the node.
+        try end(
+          &attempt, as: .abandoned, reason: .clockRefused, at: now, result: request.encoded, in: connection)
+        try applyExpected(
+          .offerAbandoned(.clockRefused), to: &job, attempt: attempt.number, node: attempt.nodeID, at: now,
+          in: connection)
       } else if outcome == .refused {
         try refuse(job.id, by: attempt.nodeID, at: now, in: connection)
         try end(

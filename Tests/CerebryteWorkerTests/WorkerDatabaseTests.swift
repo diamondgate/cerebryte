@@ -280,7 +280,7 @@ private func workerRows(of database: Database) throws -> [String] {
 
 /// The phase table of docs/spec/worker.md, written out independently of the code.
 private let allowedMoves: Set<String> = [
-  "admitted start_requested", "admitted dropped",
+  "admitted start_requested", "admitted dropped", "admitted refusing",
   "start_requested told_started", "start_requested dropped", "start_requested refusing",
   "told_started executing", "told_started finished", "told_started fenced",
   "executing finished", "executing fenced",

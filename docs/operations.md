@@ -226,7 +226,7 @@ Every signed object is judged against the verifier's clock within 120 s either w
 - **Stepped forward.** A system clock stepped forward by the limit or more is not trusted at once: the node stays on its old timeline and refuses new work until the new time has held for `clock_step_settle_seconds`, then adopts it. Forward corrections a time service slews rather than steps can add up to the same, and settle the same way.
 - **First start after the upgrade.** The first start of a node whose database just gained the clock's migration usually settles once in this way ([Going back to an older engine](#going-back-to-an-older-engine)).
 
-What refusing new work means for each process is in [time.md](spec/time.md#in-the-coordinator-and-the-worker): the coordinator answers every operation but its health check with 503, reason `clock_behind`, `clock_unconfirmed` or `clock_quarantined`, and `Retry-After`, and skips its queue's sweep, then makes up for the refusal once it takes work again, so no node is taken for lost and no offer or running attempt lapses for it; a worker claims nothing, withholds offers and drops attempts it has not asked to start, so they lapse without excluding it, and leaves a relayed cancel unchecked until its clock is back, while heartbeats, running attempts and results go on. Both processes take the settings `clock_backwards_limit_seconds`, `clock_step_settle_seconds` and `clock_drift_drain_ppm` ([Coordinator settings](#coordinator-settings), [Worker settings](#worker-settings)).
+What refusing new work means for each process is in [time.md](spec/time.md#in-the-coordinator-and-the-worker): the coordinator answers every operation but its health check with 503, reason `clock_behind`, `clock_unconfirmed` or `clock_quarantined`, and `Retry-After`, and skips its queue's sweep, then makes up for the refusal once it takes work again, so no node is taken for lost and no offer or running attempt lapses for it; a worker claims nothing, and refuses offers and attempts it has not asked to start with the reason `clock_refused`, which the coordinator offers elsewhere at once without excluding it, and leaves a relayed cancel unchecked until its clock is back, while heartbeats, running attempts and results go on. Both processes take the settings `clock_backwards_limit_seconds`, `clock_step_settle_seconds` and `clock_drift_drain_ppm` ([Coordinator settings](#coordinator-settings), [Worker settings](#worker-settings)).
 
 Both processes log:
 
@@ -429,11 +429,10 @@ The worker logs with a stable token as each line's message:
 | `standing_restored` | info | `reason` (the last standing refusal); a heartbeat accepted after `standing_refused`. The worker claims again |
 | `coordinator_request_failed` | warning, then debug | `error`; a request that got no answer, sent again after a back-off. The first since the coordinator last answered is a warning; the rest are debug until it answers again |
 | `offer_admitted` | info | `job_id`, `attempt` |
-| `offer_refused` | info | `job_id`, `attempt`, `reason`, `detail` |
-| `offer_withheld` | info | `job_id`, `attempt`, `reason` (`clock_behind`, `clock_unconfirmed` or `clock_quarantined`); an offer taken while the clock refuses new work ([Time sync](#time-sync)), neither admitted nor refused, so it lapses and the worker is not excluded from the job |
+| `offer_refused` | info | `job_id`, `attempt`, `reason`, `detail`. While the clock refuses new work ([Time sync](#time-sync)), the reason is `clock_refused` and the detail the clock's state (`clock_behind`, `clock_unconfirmed` or `clock_quarantined`), for an offer, and for an admitted attempt not yet asked to start; the coordinator offers the job again without excluding the node |
 | `duplicate_offer` | info | `job_id`, `attempt` |
 | `development_key_accepted` | warning | `object_type`, `job_id`; every job spec or cancel acted on under a development roster |
-| `attempt_dropped` | info | `job_id`, `attempt`, `reason`; a start the coordinator refused, or, with the clock's state as the reason, an admitted attempt not started while the clock refuses new work, so it never ran |
+| `attempt_dropped` | info | `job_id`, `attempt`, `reason`; a start the coordinator refused, so it never ran |
 | `attempt_finished` | info | `job_id`, `attempt`, `outcome`, `reason` |
 | `attempt_fenced` | warning | `job_id`, `attempt`, `reason` |
 | `attempt_execution_failed` | error | `job_id`, `attempt`, `error` |

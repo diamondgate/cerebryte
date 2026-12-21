@@ -175,6 +175,7 @@ public enum TransitionReasonLabel: String, MetricLabelEnum {
   case offerTimedOut = "offer_timed_out"
   case nodeSuspect = "node_suspect"
   case startNotPermitted = "start_not_permitted"
+  case clockRefused = "clock_refused"
   case overCapacity = "over_capacity"
   case refusedByWorker = "refused_by_worker"
   case succeeded

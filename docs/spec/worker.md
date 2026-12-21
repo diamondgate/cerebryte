@@ -145,11 +145,11 @@ Three outcomes are not refusals. The worker does not report them, since a refusa
 
 If the offer lapses meanwhile, it lapses ([job-queue.md](job-queue.md#offers-that-lapse)).
 
-While the worker's clock refuses new work ([time.md](time.md#in-the-coordinator-and-the-worker)), it checks no offer at all: it withholds each one, logging `offer_withheld` with the clock's state as the reason, records and reports nothing, and lets it lapse. An attempt it admitted but has not asked to start is dropped then, with the same reason, and lapses too.
+While the worker's clock refuses new work ([time.md](time.md#in-the-coordinator-and-the-worker)), it checks no offer at all: it refuses each one with the reason `clock_refused`, logging `offer_refused` with the clock's state as its `detail`, and records nothing else of it. An attempt it admitted but has not asked to start is refused then too, the same way. The coordinator offers the job again at once and never counts a `clock_refused` toward excluding the node ([Refusing](#refusing)).
 
 ### Refusing
 
-A refusal is an `attempt-result` with outcome `refused` and the refusal reason as its `reason` ([job-spec.md](job-spec.md#attempt-result)). The coordinator ends the attempt, requeues the job, counts no retry, and never offers the job to this node again ([job-queue.md](job-queue.md#offer-then-start)).
+A refusal is an `attempt-result` with outcome `refused` and the refusal reason as its `reason` ([job-spec.md](job-spec.md#attempt-result)). The coordinator ends the attempt, requeues the job, counts no retry, and never offers the job to this node again ([job-queue.md](job-queue.md#offer-then-start)), except for `clock_refused`, which says only that the worker's clock refused new work: the node may be offered the job again once it claims.
 
 Reasons: `offer_mismatch`, `stale_offer`, every signed-object reason, `wrong_identity_kind`, every body reason, `invalid_body`, `band_not_allowed`, the sealing reasons ([Opening the payload](#opening-the-payload)), `invalid_payload`, every grant denial reason, `labels_not_matched`, `unsupported_task`, `leases_unavailable`, `insufficient_capacity`, `roster_stale_for_work`.
 
@@ -211,6 +211,7 @@ flowchart TD
   requested -- 200, or a reply<br/>says started --> told[told_started]
   requested -- refused, withdrawn<br/>or lapsed --> dropped([dropped:<br/>nothing reported])
   requested -- stopped before<br/>it ever started --> refusing
+  admitted -- clock refuses<br/>new work --> refusing
   told --> executing[executing]
   executing -- exit, max runtime,<br/>cancel --> finished[finished:<br/>result queued]
   executing -- fencing stop --> fenced([fenced:<br/>nothing reported])

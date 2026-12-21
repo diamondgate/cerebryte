@@ -301,7 +301,8 @@ extension Connection {
       """
       SELECT EXISTS (SELECT 1 FROM job_refusals WHERE job_id = ?1 AND node_id = ?2),
         (SELECT count(*) FROM attempts
-          WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned' AND end_reason IS NOT 'start_not_permitted')
+          WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned'
+            AND end_reason NOT IN ('start_not_permitted', 'clock_refused'))
       """, [.blob(job), .text(node)]
     ) { (try $0.integer(0) != 0, try $0.integer(1)) } ?? (false, 0)
   }
@@ -311,7 +312,8 @@ extension Connection {
     try row(
       """
       SELECT count(*) FROM attempts
-      WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned' AND end_reason IS NOT 'start_not_permitted'
+      WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned'
+        AND end_reason NOT IN ('start_not_permitted', 'clock_refused')
       """, [.blob(job), .text(node)]
     ) { try $0.integer(0) } ?? 0
   }

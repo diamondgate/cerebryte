@@ -236,7 +236,8 @@ extension Connection {
         SELECT job_id FROM job_refusals WHERE node_id = ?1
         UNION
         SELECT job_id FROM attempts
-        WHERE node_id = ?1 AND state = 'abandoned' AND end_reason IS NOT 'start_not_permitted'
+        WHERE node_id = ?1 AND state = 'abandoned'
+          AND end_reason NOT IN ('start_not_permitted', 'clock_refused')
         GROUP BY job_id HAVING count(*) >= ?2
         """, [.text(node), .integer(abandonedThreshold)]
       ) { try $0.blob(0) })

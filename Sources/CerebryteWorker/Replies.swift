@@ -226,19 +226,22 @@ extension WorkerEngine {
     environment.alerts(.attemptsFencedRepeatedly(count: Int(fenced), windowSeconds: window))
   }
 
-  /// Answers `refused` for an attempt asked to start and never told started.
-  func refuseUnstarted(_ reference: AttemptReference, reason: String) throws {
+  /// Answers `refused` for an attempt never told started: asked to start, or, while the clock refuses new work,
+  /// admitted. False when it was no longer in `phase`.
+  @discardableResult
+  func refuseUnstarted(
+    _ reference: AttemptReference, from phase: AttemptPhase = .startRequested, reason: String
+  ) throws -> Bool {
     let now = currentTime
     let refused = try environment.database.withConnection { connection in
       try connection.transaction { () throws -> Bool in
-        guard try connection.move(reference, from: .startRequested, to: .refusing, at: now) else {
-          return false
-        }
+        guard try connection.move(reference, from: phase, to: .refusing, at: now) else { return false }
         try queueRefusal(of: reference, reason: reason, in: connection, at: now)
         return true
       }
     }
     if refused { scheduleDelivery() }
+    return refused
   }
 
   /// Applies the roster held to the attempts not yet ended: a node out of service stops all its work, and a

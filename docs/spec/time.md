@@ -73,8 +73,8 @@ The coordinator:
 
 A worker:
 
-- claims nothing, and withholds an offer it is given rather than refusing it: nothing is recorded or sent, so the offer lapses at the coordinator and the worker is not excluded from the job;
-- drops an attempt it admitted but has not asked to start, with the state as its reason, so it lapses too;
+- claims nothing, and refuses an offer it is given with the reason `clock_refused`, signed at what its clock reads, without checking it. The coordinator ends the attempt, offers the job again at once, and, as for a start its grants do not permit, never counts it toward excluding the node, so a job only that node can take still runs there once its clock is back. Nothing else of the offer is recorded;
+- refuses an attempt it admitted but has not asked to start the same way;
 - leaves a cancel relayed for a running attempt unchecked and unspent, logging `stop_not_obeyed`; the same cancel comes with every heartbeat reply and is checked once the clock is back;
 - carries on with everything else: heartbeats, starts already sent, running attempts and their results, signed at what its clock reads.
 

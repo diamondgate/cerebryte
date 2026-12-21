@@ -155,38 +155,46 @@ private func turnBack(_ setup: EngineSetup, _ engine: WorkerEngine, by seconds: 
   #expect(try await value(of: claim) == .noOffer)
 }
 
-/// An offer that reaches a worker behind its mark is withheld, not refused: nothing is recorded or sent, so the
-/// offer lapses and the node is not excluded from the job.
-@Test(.timeLimit(.minutes(1))) func anOfferIsWithheldNotRefusedWhileTheWorkerIsBehind() async throws {
+/// An offer that reaches a worker behind its mark is refused for the clock: nothing about it is recorded but the
+/// refusal, which is signed at what the worker's clock reads and names `clock_refused`, so the coordinator offers the
+/// job elsewhere and does not count it toward excluding the node.
+@Test(.timeLimit(.minutes(1))) func anOfferIsRefusedForTheClockWhileTheWorkerIsBehind() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
   await turnBack(setup, engine, by: 600)
   let replayRecords = try setup.replayRecords()
-  #expect(try await engine.admit(offer) == .withheld("clock_behind"))
+  #expect(try await engine.admit(offer) == .refused(ResultBody.clockRefusedReason))
   #expect(try setup.attempt(offer.reference) == nil)
-  #expect(try setup.database.withConnection { try $0.pendingResults() }.isEmpty)
   #expect(try setup.replayRecords() == replayRecords)
   #expect(
-    setup.log.entries("offer_withheld").map(\.metadata) == [
-      ["job_id": "\(offer.jobID)", "attempt": "1", "reason": "clock_behind"]
+    setup.log.entries("offer_refused").map(\.metadata) == [
+      ["job_id": "\(offer.jobID)", "attempt": "1", "reason": "clock_refused", "detail": "clock_behind"]
     ])
-  #expect(!setup.transport.hasPending)
+  let result = try await setup.nextResult()
+  let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
+  #expect(body == ResultBody(jobID: offer.jobID, attempt: 1, outcome: .refused, reason: "clock_refused"))
+  #expect(try result.object.header.issuedAt == Fleet.start)
 }
 
-/// An attempt admitted before the clock went behind is dropped, never asked to start.
-@Test(.timeLimit(.minutes(1))) func anAdmittedAttemptIsDroppedNotStartedWhileTheWorkerIsBehind() async throws
+/// An attempt admitted before the clock went behind is never asked to start: it is refused for the clock, as an
+/// offer would be.
+@Test(.timeLimit(.minutes(1))) func anAdmittedAttemptIsRefusedNotStartedWhileTheWorkerIsBehind() async throws
 {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
   #expect(try await engine.admit(offer) == .admitted)
   await turnBack(setup, engine, by: 600)
-  #expect(try await engine.start(offer.reference) == .dropped("clock_behind"))
-  #expect(try setup.attempt(offer.reference)?.phase == .dropped)
-  #expect(try setup.events().contains { $0.event == .dropped && $0.reason == "clock_behind" })
-  #expect(setup.log.entries("attempt_dropped").first?.metadata["reason"] == "clock_behind")
-  #expect(!setup.transport.hasPending)
+  #expect(try await engine.start(offer.reference) == .refused(ResultBody.clockRefusedReason))
+  #expect(try setup.attempt(offer.reference)?.phase == .refusing)
+  #expect(try setup.events().contains { $0.event == .refused && $0.reason == "clock_refused" })
+  let result = try await setup.nextResult()
+  #expect(
+    try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
+      == ResultBody(jobID: offer.jobID, attempt: 1, outcome: .refused, reason: "clock_refused"))
+  result.answer(.accepted)
+  try await eventually { try setup.attempt(offer.reference)?.phase == .reported }
 }
 
 /// A relayed cancel is not obeyed while the worker is behind: it is not checked, so not spent, and the run goes on.
@@ -273,7 +281,7 @@ private func pass(_ seconds: Int64, _ fleet: Fleet, _ monotonic: ManualSleepCloc
   #expect(Int64(clockGuard.clock.now().timeIntervalSince1970) == Fleet.start)
   #expect(try await engine.claim() == .notClaiming)
   let offer = try fleet.offer(try fleet.diagnosticSpec())
-  #expect(try await engine.admit(offer) == .withheld("clock_unconfirmed"))
+  #expect(try await engine.admit(offer) == .refused(ResultBody.clockRefusedReason))
 
   // A checkpoint on the old timeline is taken, and the insert that keeps it prunes by the old timeline.
   pass(10, fleet, monotonic)
