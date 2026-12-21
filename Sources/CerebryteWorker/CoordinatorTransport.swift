@@ -69,15 +69,18 @@ public struct HeartbeatReply: Equatable, Sendable {
   public let rosters: DeliveredRosters
   /// The prekey the coordinator holds for the node; nil when it holds none.
   public let prekeyID: UUID?
+  /// A signed `clock-reset` held for the node, exact bytes: unverified.
+  public let clockReset: Data?
 
   public init(
     attempts: [AttemptAnswer], maximumClaimWaitSeconds: Int64, rosters: DeliveredRosters,
-    prekeyID: UUID? = nil
+    prekeyID: UUID? = nil, clockReset: Data? = nil
   ) {
     self.attempts = attempts
     self.maximumClaimWaitSeconds = maximumClaimWaitSeconds
     self.rosters = rosters
     self.prekeyID = prekeyID
+    self.clockReset = clockReset
   }
 }
 

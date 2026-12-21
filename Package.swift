@@ -46,7 +46,9 @@ var targets: [Target] = [
   .systemLibrary(name: "CSQLite", providers: [.apt(["libsqlite3-dev"])]),
   .target(
     name: "CerebryteStorage",
-    dependencies: ["CSQLite", "CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto")],
+    dependencies: [
+      "CSQLite", "CerebryteMetrics", "CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto"),
+    ],
     swiftSettings: strict
   ),
   .target(

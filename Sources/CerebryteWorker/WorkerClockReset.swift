@@ -1,0 +1,106 @@
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteStorage
+import Foundation
+import Logging
+
+// A signed `clock-reset` replaces a mark a clock that ran ahead left in the future (docs/spec/time.md, "Reset"). The
+// coordinator only relays it: the worker verifies it against the roster it holds and applies it only through its
+// guard's checks.
+
+/// Where a reset reached the worker from.
+enum ClockResetSource: String, Sendable {
+  /// A heartbeat's answer, or a heartbeat refused `stale_heartbeat`.
+  case heartbeat
+}
+
+extension HeartbeatClock {
+  /// The guard's state and mark, as a heartbeat reports them.
+  init(_ status: ClockStatus) {
+    let state: HeartbeatClockState =
+      switch status.state {
+      case .ok: .ok
+      case .holding: .holding
+      case .behind: .behind
+      case .unconfirmed: .unconfirmed
+      case .quarantined: .quarantined
+      }
+    self.init(state: state, highWater: status.highWater)
+  }
+}
+
+extension WorkerEngine {
+  /// How many refused resets are remembered, so each is logged and counted once however often it is relayed.
+  static let refusedResetsRemembered = 64
+
+  /// Applies `encoded`, a `clock-reset`, when it verifies against the roster held and the guard takes it; logs and
+  /// counts it as `clock_reset_refused` otherwise, once per object. Returns whether it was applied.
+  @discardableResult
+  func applyClockReset(_ encoded: Data, from source: ClockResetSource) -> Bool {
+    let verified: VerifiedClockReset
+    do {
+      verified = try verifiedClockReset(encoded)
+    } catch {
+      refuseClockReset(encoded, reason: error.reason, from: source)
+      return false
+    }
+    let reset = ClockReset(verified)
+    let limit = Duration.seconds(environment.clockGuard.settings.backwardsLimitSeconds)
+    let events: [ClockEvent]
+    do {
+      events = try environment.clockGuard.applyReset(
+        reset, nodeID: environment.identity.nodeID, agreementLimit: limit)
+    } catch {
+      refuseClockReset(encoded, reason: error.rawValue, from: source)
+      return false
+    }
+    recordClockEvents(events)
+    metrics.increment(MetricCatalogue.clockResetAppliedTotal)
+    if verified.acceptedUnderDevelopmentKey {
+      environment.logger.warning(
+        "development_key_accepted", metadata: ["object_type": "\(ObjectType.clockReset.name)"])
+    }
+    environment.alerts(
+      .clockResetApplied(
+        replacedHighWater: reset.replacesHighWater, highWater: environment.clockGuard.status.highWater,
+        resetHash: reset.object.contentHash.lowercaseHex))
+    return true
+  }
+
+  /// `encoded` verified against the roster held; refused with `roster_unavailable` before one is.
+  private func verifiedClockReset(_ encoded: Data) throws(ClockResetVerificationRefusal) -> VerifiedClockReset
+  {
+    guard let held = heldRoster else { throw .rosterUnavailable }
+    do {
+      return try ClockResetVerifier(
+        fleetID: environment.trust.fleetID, trust: environment.trust.rosters,
+        clock: environment.clockGuard.clock
+      ).verify(encoded, current: held.head, highestEpochSeen: held.highestEpochSeen)
+    } catch {
+      throw .rejected(error)
+    }
+  }
+
+  private func refuseClockReset(_ encoded: Data, reason: String, from source: ClockResetSource) {
+    let key = (try? SignedObject(parsing: encoded))?.contentHash ?? encoded
+    guard refusedResets.insert(key) else { return }
+    metrics.increment(MetricCatalogue.clockResetRefusedTotal, labels: [LabelValue(Reason(token: reason))])
+    environment.logger.warning(
+      "clock_reset_refused", metadata: ["reason": "\(reason)", "source": "\(source.rawValue)"])
+  }
+}
+
+/// Why a reset did not verify on the worker.
+enum ClockResetVerificationRefusal: Error {
+  /// No roster is held yet to verify it against.
+  case rosterUnavailable
+  case rejected(ClockResetRejection)
+
+  var reason: String {
+    switch self {
+    case .rosterUnavailable: "roster_unavailable"
+    case .rejected(let rejection): rejection.reason
+    }
+  }
+}

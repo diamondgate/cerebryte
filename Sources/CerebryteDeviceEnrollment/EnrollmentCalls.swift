@@ -67,7 +67,7 @@ extension CoordinatorProblem {
     }
     self.init(
       status: status, reason: problem.reason, retryAfterSeconds: response.headers.Retry_hyphen_After,
-      rosters: rosters)
+      rosters: rosters, clockReset: problem.clock_reset.map { Data($0.data) })
   }
 }
 

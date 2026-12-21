@@ -505,6 +505,7 @@ Until the alert webhook exists, the worker logs each alert as a warning under it
 | `roster_fork_detected` | `version`, `held_hash`, `published_hash` | two rosters with valid signatures at one version; every time |
 | `clock_behind` | `behind_seconds`, `high_water` | as the coordinator's ([Time sync](#time-sync)); once per episode |
 | `clock_stepped_forward` | `step_seconds`, `settle_seconds` | as the coordinator's; every time |
+| `clock_reset_applied` | `replaced_high_water`, `high_water`, `reset_hash` | a signed clock reset naming the worker, relayed by the coordinator, replaced its mark ([Time sync](#time-sync)); every time |
 
 The worker's metrics, its scrape listener and its reports to the coordinator are in [Worker metrics](#worker-metrics). The roster metric names above are reserved for the worker too.
 

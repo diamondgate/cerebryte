@@ -34,6 +34,10 @@ extension CoordinatorAPI {
         } catch {
           throw .clockResetRefused(error)
         }
+        if verified.acceptedUnderDevelopmentKey {
+          logger.warning(
+            "development_key_accepted", metadata: ["object_type": "\(ObjectType.clockReset.name)"])
+        }
         return reset
       }
       queue.metrics.increment(MetricCatalogue.clockResetPublishedTotal)

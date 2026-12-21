@@ -132,6 +132,8 @@ public actor WorkerEngine {
   var unpublishedRaised = false
   /// What the clock events written so far have logged and raised.
   private var clockReport: ClockReport
+  /// The resets refused lately, by content hash, or exact bytes for one that does not parse.
+  var refusedResets = RecentContentHashes(capacity: WorkerEngine.refusedResetsRemembered)
 
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
@@ -168,11 +170,14 @@ public actor WorkerEngine {
     // The start's clock event and a mark with the boot clock beside it are written at once.
     var report = ClockReport(settings: environment.clockGuard.settings)
     do {
-      Self.record(try environment.clockGuard.checkpoint(), in: &report, environment)
+      let events = try environment.clockGuard.checkpoint()
+      Self.record(events, in: &report, environment)
+      environment.metrics.countClockEvents(events)
     } catch {
       environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
     }
     clockReport = report
+    metrics.exportClock(environment.clockGuard.status)
     gaugeCapacity()
   }
 
@@ -327,10 +332,18 @@ public actor WorkerEngine {
   /// the mark only lags.
   private func writeClockMark(_ write: () throws -> [ClockEvent]) {
     do {
-      Self.record(try write(), in: &clockReport, environment)
+      recordClockEvents(try write())
     } catch {
       environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
+      metrics.exportClock(environment.clockGuard.status)
     }
+  }
+
+  /// Logs, counts and raises the clock events just written, and gauges the guard.
+  func recordClockEvents(_ events: [ClockEvent]) {
+    Self.record(events, in: &clockReport, environment)
+    metrics.countClockEvents(events)
+    metrics.exportClock(environment.clockGuard.status)
   }
 
   /// Logs the clock events just written, oldest first, and raises their alerts.
@@ -641,9 +654,10 @@ public actor WorkerEngine {
       } else {
         readSwap()
         listed = try listedAttempts()
-        request = try requestSigner.sign(
-          .heartbeat, body: HeartbeatBody(capacity: environment.capacity, running: listed), under: roster.held
-        )
+        let body = HeartbeatBody(
+          capacity: environment.capacity, running: listed,
+          clock: HeartbeatClock(environment.clockGuard.status))
+        request = try requestSigner.sign(.heartbeat, body: body, under: roster.held)
       }
       again = nil
       switch await environment.transport.send(.heartbeat(request.encoded)) {
@@ -655,8 +669,9 @@ public actor WorkerEngine {
           max(reply.maximumClaimWaitSeconds, environment.limits.claimWaitBounds.lowerBound),
           environment.limits.claimWaitBounds.upperBound
         )
-        // Rosters first, so the answers are judged under the newest roster.
+        // Rosters first, so the answers and a reset are judged under the newest roster.
         let moved = roster.receive(reply.rosters)
+        if let reset = reply.clockReset { applyClockReset(reset, from: .heartbeat) }
         try await settle(reply.attempts, listed: Set(listed))
         guard moved, (roster.held?.head.rosterVersion ?? 0) < reply.rosters.rosterVersion else { return }
         backoff = Backoff()
@@ -665,6 +680,8 @@ public actor WorkerEngine {
         // A worker with no roster yet signs under epoch 0, which is always stale: expected, not a warning.
         let bootstrapping = roster.held == nil && problem.reason == "stale_epoch"
         let moved = problem.rosters.map { roster.receive($0) } ?? false
+        // A reset applied lowers the mark: the next heartbeat reports it, and is accepted (docs/spec/time.md).
+        let reset = problem.clockReset.map { applyClockReset($0, from: .heartbeat) } ?? false
         if problem.isRosterChanged {
           countResend(of: .heartbeat)
           again = (request, listed)
@@ -681,7 +698,7 @@ public actor WorkerEngine {
             level: bootstrapping ? .info : .warning, "heartbeat_refused",
             metadata: ["reason": "\(problem.reason)"])
         }
-        guard moved else { return }
+        guard moved || reset else { return }
         backoff = Backoff()
       case .unreachable, .offer, .noOffer, .accepted, .prekeyHeld:
         try await environment.clock.sleep(

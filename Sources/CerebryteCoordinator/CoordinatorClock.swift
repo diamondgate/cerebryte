@@ -35,7 +35,7 @@ final class CoordinatorClock: Sendable {
     let events = try clockGuard.applyReset(reset, nodeID: nodeID, agreementLimit: limit)
     metrics.increment(MetricCatalogue.clockResetAppliedTotal)
     record(events)
-    export(clockGuard.status)
+    metrics.exportClock(clockGuard.status)
     alerts.raise(
       .clockResetApplied,
       [
@@ -50,14 +50,12 @@ final class CoordinatorClock: Sendable {
     } catch {
       logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
     }
-    export(clockGuard.status)
+    metrics.exportClock(clockGuard.status)
   }
 
   /// Counts, logs and raises the alerts of the events just written, oldest first.
   private func record(_ events: [ClockEvent]) {
-    for event in events {
-      metrics.increment(MetricCatalogue.clockEventsTotal, labels: [LabelValue(ClockEventLabel(event.kind))])
-    }
+    metrics.countClockEvents(events)
     let (lines, raised) = report.withLock { $0.report(events) }
     for line in lines {
       let metadata = line.metadata.mapValues { Logger.MetadataValue.string($0) }
@@ -75,42 +73,6 @@ final class CoordinatorClock: Sendable {
         alerts.raise(
           .clockSteppedForward, ["step_seconds": "\(stepSeconds)", "settle_seconds": "\(settleSeconds)"])
       }
-    }
-  }
-
-  private func export(_ status: ClockStatus) {
-    let current = ClockStateLabel(status.state)
-    for state in ClockStateLabel.allCases {
-      metrics.set(MetricCatalogue.clockState, to: state == current ? 1 : 0, labels: [LabelValue(state)])
-    }
-    metrics.set(MetricCatalogue.clockHighWaterTimestampSeconds, to: Double(status.highWater))
-    metrics.set(MetricCatalogue.clockBehindSeconds, to: Double(status.behindSeconds))
-  }
-}
-
-extension ClockStateLabel {
-  init(_ state: ClockState) {
-    switch state {
-    case .ok: self = .ok
-    case .holding: self = .holding
-    case .behind: self = .behind
-    case .unconfirmed: self = .unconfirmed
-    case .quarantined: self = .quarantined
-    }
-  }
-}
-
-extension ClockEventLabel {
-  init(_ kind: ClockEvent.Kind) {
-    switch kind {
-    case .started: self = .started
-    case .stateChanged: self = .stateChanged
-    case .steppedForward: self = .steppedForward
-    case .startUnconfirmed: self = .startUnconfirmed
-    case .restored: self = .restored
-    case .driftDetected: self = .driftDetected
-    case .resetApplied: self = .resetApplied
-    case .quarantineCompleted: self = .quarantineCompleted
     }
   }
 }

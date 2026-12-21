@@ -44,13 +44,18 @@ public struct CoordinatorProblem: Equatable, Sendable {
   /// Seconds, on a 503.
   public let retryAfterSeconds: Int64?
   public let rosters: DeliveredRosters?
+  /// A signed `clock-reset` held for the node, exact bytes, on a heartbeat refused `stale_heartbeat`: unverified.
+  public let clockReset: Data?
 
-  public init(status: Int, reason: String, retryAfterSeconds: Int64? = nil, rosters: DeliveredRosters? = nil)
-  {
+  public init(
+    status: Int, reason: String, retryAfterSeconds: Int64? = nil, rosters: DeliveredRosters? = nil,
+    clockReset: Data? = nil
+  ) {
     self.status = status
     self.reason = ProblemReason.checked(reason)
     self.retryAfterSeconds = retryAfterSeconds
     self.rosters = rosters
+    self.clockReset = clockReset
   }
 
   /// A request checked under a roster replaced before it was applied: send the same bytes again.
