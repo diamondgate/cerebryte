@@ -126,6 +126,12 @@ struct NodeMetricsVectorFile: Codable {
         .init(
           "negative values dropped",
           samples: [sample("worker_swap_used_bytes", [:], -1), sample("worker_outbox_results", [:], 0)]),
+        .init(
+          "values up to 2^53 - 1 taken",
+          samples: [sample("worker_swap_used_bytes", [:], NodeMetricSample.maximumValue)]),
+        .init(
+          "a value past 2^53 - 1 refused",
+          samples: [sample("worker_swap_used_bytes", [:], NodeMetricSample.maximumValue + 1)]),
         .init("sequence below 1 refused", sequence: 0, samples: []),
         .init(
           "started_at past issued_at + 120 refused", startedAt: 1_800_000_121, collectedAt: 1_800_000_121),

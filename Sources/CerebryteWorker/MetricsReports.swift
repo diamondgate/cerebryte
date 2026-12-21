@@ -67,15 +67,16 @@ extension WorkerEngine {
   }
 
   /// The samples of the worker's families, by their names without the namespace. Every value is a whole number:
-  /// counts, bytes, thousandths of a core and seconds.
+  /// counts, bytes, thousandths of a core and seconds. One past 2^53 - 1, which the coordinator would refuse the
+  /// report for, is left out.
   static func reportedSamples(of snapshot: MetricsSnapshot) -> [NodeMetricSample] {
     let names = Dictionary(uniqueKeysWithValues: MetricCatalogue.reported.map { ($0.exportedName, $0.name) })
     return snapshot.families.flatMap { family -> [NodeMetricSample] in
       guard let name = names[family.name] else { return [] }
       return family.samples.compactMap { sample in
-        sample.value.flatMap { Int64(exactly: $0) }.map {
-          NodeMetricSample(name: name, labels: sample.labels, value: $0)
-        }
+        guard let value = sample.value.flatMap({ Int64(exactly: $0) }), value <= NodeMetricSample.maximumValue
+        else { return nil }
+        return NodeMetricSample(name: name, labels: sample.labels, value: value)
       }
     }
   }

@@ -66,11 +66,18 @@ public struct NodeMetricsBody: Codable, Equatable, Sendable {
     guard samples.count <= Self.maximumSamples else {
       throw .invalidBody("samples lists at most \(Self.maximumSamples)")
     }
+    // A value JSON does not carry exactly between implementations is a malformed report, not a newer catalog.
+    guard samples.allSatisfy({ $0.value <= NodeMetricSample.maximumValue }) else {
+      throw .invalidBody("a sample's value is at most 2^53 - 1")
+    }
   }
 }
 
 /// One series of a report: a family of the catalogue by its name without the namespace, its labels, and its value.
 public struct NodeMetricSample: Codable, Equatable, Sendable {
+  /// The largest value a sample holds: 2^53 - 1, the largest integer JSON carries exactly (RFC 7493).
+  public static let maximumValue = maximumInteger
+
   public var name: String
   public var labels: [String: String]
   public var value: Int64

@@ -153,7 +153,7 @@ A worker runs an attempt only once told `started`: this request answered with HT
 | `started_at` | integer | The worker's start, Unix seconds: at least 0, at most the header's `issued_at` + 120. |
 | `sequence` | integer | At least 1; counts the reports of one run. |
 | `collected_at` | integer | When its totals were read, Unix seconds: from `started_at` to the header's `issued_at` + 120. |
-| `samples` | array | At most 512, each a `name`, a `labels` object of strings and an integer `value`, with no other field. |
+| `samples` | array | At most 512, each a `name`, a `labels` object of strings and an integer `value`, with no other field; no `value` past 2^53 − 1. |
 
 The body says nothing of its node: the coordinator takes it from the signer. A sample the coordinator does not take is dropped and counted, never a reason to refuse the body ([metrics.md](metrics.md#worker-reports)).
 
