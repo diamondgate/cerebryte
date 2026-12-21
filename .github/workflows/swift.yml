@@ -46,6 +46,9 @@ jobs:
     runs-on: macos-26
     # Runs take 2-3 minutes warm; a cold build of the server dependencies takes longer.
     timeout-minutes: 20
+    env:
+      # The tests that drive a real coordinator or worker; see the Test steps.
+      REAL_PROCESS_TESTS: ^(CerebryteWorkerTests|CerebryteCoordinatorTests)\.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
@@ -60,8 +63,14 @@ jobs:
         run: for i in 1 2 3; do swift package resolve && exit 0; sleep $((i * 15)); done; exit 1
       - name: Build
         run: swift build
-      - name: Test
-        run: swift test
+      # Swift Testing starts every test at once, so on this 3-core runner each test lasts about as long as the
+      # whole run. The tests that drive a real coordinator or worker wait on them with fixed limits, so they
+      # run in a step of their own, not behind 1,400 other tests. The two steps split the tests by one pattern,
+      # so every test runs in exactly one of them.
+      - name: Test (everything but a real coordinator or worker)
+        run: swift test --skip "$REAL_PROCESS_TESTS"
+      - name: Test (a real coordinator or worker)
+        run: swift test --filter "$REAL_PROCESS_TESTS"
 
   linux:
     name: linux (portable core)
