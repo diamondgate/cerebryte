@@ -34,9 +34,13 @@ public struct KeyDecoder: Sendable {
     return keys
   }
 
+  /// Whether a bracketed paste has started and its end marker has not arrived.
+  public var isPasting: Bool {
+    if case .paste = state { true } else { false }
+  }
+
   /// Settles an ESC that nothing followed. Call it once input has been quiet for 50 ms: a lone ESC becomes
-  /// `.escape`, an unfinished escape sequence is abandoned, and a paste whose end marker has not arrived is
-  /// delivered as it stands, so that a lost marker cannot swallow all later input.
+  /// `.escape`, and an unfinished escape sequence is abandoned. A paste in progress is left alone.
   public mutating func flushPendingEscape() -> [Key] {
     switch state {
     case .escape:
@@ -45,12 +49,20 @@ public struct KeyDecoder: Sendable {
     case .controlSequence, .singleShift:
       state = .ground
       return []
-    case .paste(let matched):
-      keep(Self.pasteEnd[..<matched])
-      return [finishPaste()]
-    case .ground, .utf8:
+    case .ground, .utf8, .paste:
       return []
     }
+  }
+
+  /// Delivers a paste as it stands, so that a lost end marker cannot swallow all later input. Call it once input has
+  /// been quiet for 1 s while `isPasting`: the wait is longer than for an ESC so that a paste stalled on a slow link
+  /// is not split into typed keys. A paste with no text yields no key.
+  public mutating func endUnterminatedPaste() -> [Key] {
+    guard case .paste(let matched) = state else { return [] }
+    keep(Self.pasteEnd[..<matched])
+    let isEmpty = pasted.isEmpty
+    let paste = finishPaste()
+    return isEmpty ? [] : [paste]
   }
 
   private mutating func consume(_ byte: UInt8, into keys: inout [Key]) {

@@ -122,18 +122,47 @@ private func truncated(_ text: String) -> Bool? {
   #expect(pasted("a\r\r\n\nb") == "a\n\n\nb")
 }
 
-@Test func idleFlushEndsUnterminatedPaste() {
+@Test func idleFlushLeavesThePasteOpen() {
   var decoder = KeyDecoder()
-  #expect(decoder.feed(pasteStart + Array("abc".utf8)) == [])
-  #expect(decoder.flushPendingEscape() == [.paste("abc", truncated: false)])
-  #expect(decoder.feed([0x03]) == [.controlC])
+  #expect(decoder.isPasting == false)
+  #expect(decoder.feed(pasteStart + Array("ab".utf8)) == [])
   #expect(decoder.flushPendingEscape() == [])
+  #expect(decoder.isPasting == true)
+  #expect(decoder.feed(Array("c".utf8) + pasteEnd) == [.paste("abc", truncated: false)])
+  #expect(decoder.isPasting == false)
 }
 
-@Test func idleFlushKeepsAPartialEndMarker() {
+@Test func endUnterminatedPasteEmitsCollectedText() {
+  var decoder = KeyDecoder()
+  #expect(decoder.feed(pasteStart + Array("abc".utf8)) == [])
+  #expect(decoder.endUnterminatedPaste() == [.paste("abc", truncated: false)])
+  #expect(decoder.isPasting == false)
+  #expect(decoder.feed([0x03]) == [.controlC])
+}
+
+@Test func endUnterminatedPasteKeepsAPartialEndMarker() {
   var decoder = KeyDecoder()
   #expect(decoder.feed(pasteStart + Array("ab\u{1B}[20".utf8)) == [])
-  #expect(decoder.flushPendingEscape() == [.paste("ab\u{1B}[20", truncated: false)])
+  #expect(decoder.endUnterminatedPaste() == [.paste("ab\u{1B}[20", truncated: false)])
+}
+
+@Test func endUnterminatedPasteReportsTruncation() {
+  var decoder = KeyDecoder()
+  let oversized = String(repeating: "a", count: KeyDecoder.maximumPasteBytes + 1)
+  #expect(decoder.feed(pasteStart + Array(oversized.utf8)) == [])
+  let expected = String(repeating: "a", count: KeyDecoder.maximumPasteBytes)
+  #expect(decoder.endUnterminatedPaste() == [.paste(expected, truncated: true)])
+}
+
+@Test func endUnterminatedPasteEmitsNothingWithoutText() {
+  var decoder = KeyDecoder()
+  #expect(decoder.endUnterminatedPaste() == [])
+  #expect(decoder.feed(pasteStart) == [])
+  #expect(decoder.endUnterminatedPaste() == [])
+  #expect(decoder.isPasting == false)
+  #expect(decoder.feed([0x1B]) == [])
+  #expect(decoder.endUnterminatedPaste() == [])
+  #expect(decoder.flushPendingEscape() == [.escape])
 }
 
 @Test func oversizedPasteIsTruncated() {
