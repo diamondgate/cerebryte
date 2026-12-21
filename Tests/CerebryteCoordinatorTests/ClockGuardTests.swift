@@ -802,12 +802,16 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   for kind in ClockEvent.Kind.allCases { #expect(ClockEventLabel(kind).rawValue == kind.rawValue) }
 }
 
-/// A coordinator whose clock ran an hour ahead, its mark set back by a reset naming it, the quarantine carried out.
-private func resetAfterAnHourAhead(_ opened: OpenedQueue, _ fleet: Fleet) async throws {
+/// A coordinator whose clock ran an hour ahead, doing `whileAhead` there, its mark set back by a reset naming it, the
+/// quarantine carried out.
+private func resetAfterAnHourAhead(
+  _ opened: OpenedQueue, _ fleet: Fleet, whileAhead: () async throws -> Void = {}
+) async throws {
   let clock = testClock(opened.clockGuard)
   clock.checkpoint()
   fleet.clock.advance(by: 3_600)
   _ = opened.clockGuard.status
+  try await whileAhead()
   fleet.clock.advance(by: -3_600)
   let verified = try ClockResetVerifier(
     fleetID: Fleet.fleetID, trust: fleet.fleetTrust.rosters, clock: opened.clockGuard.clock
@@ -878,5 +882,29 @@ private func restore(_ snapshot: String, in directory: TemporaryDirectory, _ fle
     try restore(snapshot, in: directory, fleet, at: Fleet.start + 1 + Int64(offset))
     let restored = try await start(directory, fleet)
     try await refusesUpToTheFloor(restored.queue, Fleet.start + 2 + Int64(offset))
+  }
+}
+
+/// The coordinator's queue is told its guard's latest reset: a node that ran ahead with the coordinator is taken
+/// again below its floor by a heartbeat naming a reset of its own signed since, while its claims wait for its clock
+/// to pass the floor (docs/spec/time.md, "Claims and heartbeats signed before a reset").
+@Test(.timeLimit(.minutes(1))) func aNodeThatRanAheadWithTheCoordinatorIsTakenAgainForItsOwnReset()
+  async throws
+{
+  let fleet = try Fleet()
+  let directory = try coordinatorState(fleet)
+  let opened = try await start(directory, fleet)
+  try await resetAfterAnHourAhead(opened, fleet) {
+    _ = try await opened.queue.heartbeat(try fleet.heartbeat(by: Fleet.mac))
+  }
+  fleet.clock.advance(by: 10)
+  let held = try await opened.queue.holdClockReset(
+    try fleet.clockReset(for: Fleet.mac, replaces: Fleet.start + 3_600), for: Fleet.mac)
+  let now = fleet.clock.unixSeconds
+  _ = try await opened.queue.heartbeat(
+    try fleet.heartbeat(
+      by: Fleet.mac, clock: HeartbeatClock(state: .ok, highWater: now, appliedReset: held.contentHash)))
+  await #expect(throws: QueueRejection.signedBeforeReset) {
+    try await opened.queue.claim(try fleet.claim(by: Fleet.mac))
   }
 }
