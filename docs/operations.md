@@ -90,7 +90,7 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 | `clock_drift_drain_ppm` | 500 | 100 to 1 000 | Parts per million of elapsed time by which the clock may gain without counting toward a step. The default is the kernel's limit on a time service's frequency correction. |
 | `metrics_scrape_cache_seconds` | 1 | 1 to 60 | Serve one rendering of the metrics to every scrape for this long ([Scraping the metrics](#scraping-the-metrics)). |
 | `metrics_scrape_refusal_log_window_seconds` | 60 | 1 to 3 600 | Log `metrics_scrape_refused` at most once within this long for each reason. |
-| `node_metrics_stale_after_seconds` | 180 | 60 to 3 600 | Mark a worker's metrics report stale, and leave its series out of the text output, once the coordinator took it this long ago ([Worker metrics](#worker-metrics)). The default is the heartbeat's lost threshold. |
+| `node_metrics_stale_after_seconds` | 180 | 60 to 3 600 | Mark a worker's metrics report stale, and leave its series out of the text output, once the coordinator took it this long ago ([Worker metrics](#worker-metrics)), measured on its monotonic clock, so a report still goes stale while its clock is behind. The default is the heartbeat's lost threshold. |
 | `metrics_export_node_reports` | `on` | `on`, `off` | Whether the text output, read in a session or scraped, carries the series of the workers' reports. Turn it off when the workers are scraped themselves. |
 
 `serve` listens on a loopback address only, `127.0.0.1` by default: `--host` takes an IPv4 address in 127.0.0.0/8 written out in full, or `::1`, and refuses anything else, a name such as `localhost` included, before anything starts. Every byte of the API, sessions included, is nevertheless the one a relay would carry.
@@ -327,7 +327,7 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `clock_work_refused_total` | `operation` | requests answered 503 while the guard refuses new work, by API operation id |
 | `metrics_reads_total` | `operation`, `result` | reads of the metrics inside a session, `getMetrics`, `getMetricsText` or `getNodeMetricsReport`, by `accepted` or `refused` |
 | `node_metrics_reports_total` | `result` | workers' metrics reports, by `accepted` or `refused` ([Worker metrics](#worker-metrics)) |
-| `node_metrics_report_age_seconds` | `node` | the time since the coordinator took the node's newest report, at each sweep; only for the reports it holds, of active nodes |
+| `node_metrics_report_age_seconds` | `node` | the time since the coordinator took the node's newest report, at each sweep, on its monotonic clock, so it keeps growing while the clock is behind; only for the reports it holds, of active nodes |
 | `node_metrics_samples_dropped_total` | `node` | samples of the node's reports not kept: unknown to the catalogue, outside their label sets, negative, repeated, or past the caps |
 | `node_metrics_run_changes_total` | `node` | reports that replaced the node's held report of another run: each restart of its worker, or, rising every interval, two processes reporting under one identity |
 | `metrics_scrapes_total` | `result` | every request to the scrape listener, by `served` or the reason it was refused ([Scraping the metrics](#scraping-the-metrics)) |

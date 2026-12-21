@@ -67,6 +67,9 @@ public actor JobQueue {
   private let startedAt: Int64
   /// How long the coordinator's clock has refused new work (docs/spec/time.md, "In the coordinator and the worker").
   private let clockRefusals: @Sendable () -> ClockRefusals
+  /// Time on the monotonic clock since the queue's clock guard was made, which measures how long ago the reports
+  /// held were taken.
+  private nonisolated let elapsed: @Sendable () -> Duration
   /// The refused seconds every live attempt's deadlines have been pushed out by.
   private var refusedSecondsMadeUp: Int64 = 0
   private var waiters: [UUID: Waiter] = [:]
@@ -99,6 +102,8 @@ public actor JobQueue {
   ///     excluded from the job and `clock_refusals_repeated` is raised.
   ///   - nodeMetricsStaleAfter: seconds after the coordinator took a node's metrics report that it is stale.
   ///   - exportsNodeReports: whether the text output carries the series of the nodes' reports.
+  ///   - elapsed: time on the monotonic clock of the guard behind `clock`, which measures how long ago a report was
+  ///     taken; with none, `clock` measures it, for a queue whose clock is not guarded.
   public init(
     database: Database, roster: RosterHolder, clock: any VerifyingClock, sleeper: any Clock<Duration>,
     metrics: MetricRegistry, policy: QueuePolicy = QueuePolicy(),
@@ -108,7 +113,8 @@ public actor JobQueue {
     nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter,
     clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused },
     clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold,
-    nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true
+    nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true,
+    elapsed: (@Sendable () -> Duration)? = nil
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -127,6 +133,7 @@ public actor JobQueue {
     self.startedAt = wholeSeconds(clock.now())
     self.clockRefusals = clockRefusals
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
+    self.elapsed = elapsed ?? { .seconds(clock.now().timeIntervalSince1970) }
   }
 
   /// An honest worker refuses an offer of one job for its clock at most once each time its clock refuses work, so
@@ -137,8 +144,8 @@ public actor JobQueue {
 
   var now: Int64 { wholeSeconds(clock.now()) }
 
-  /// ``now``, read outside the actor.
-  nonisolated var wallSeconds: Int64 { wholeSeconds(clock.now()) }
+  /// Whole seconds of ``elapsed``.
+  nonisolated var elapsedSeconds: Int64 { elapsed().components.seconds }
 
   // MARK: Submit
 

@@ -224,6 +224,11 @@ public final class ClockGuard: Sendable {
   /// signer's clock reads.
   public var rawClock: RawClock { RawClock(system) }
 
+  /// Time on the monotonic clock since the guard was made, for how long ago something in this process happened:
+  /// neither guarded time, which stands at the mark while the system clock is behind it, nor raw time, which can go
+  /// back, measures that.
+  public var elapsed: Duration { monotonic() }
+
   public var status: ClockStatus {
     held.withLock { held in
       _ = observe(&held)

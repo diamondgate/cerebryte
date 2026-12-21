@@ -262,7 +262,7 @@ private func report(
 ) throws -> NodeMetricsReport {
   NodeMetricsReport(
     nodeID: node, runID: Fleet.metricsRunID, startedAt: Fleet.start, sequence: sequence,
-    collectedAt: Fleet.start, receivedAt: receivedAt,
+    collectedAt: Fleet.start, receivedAt: receivedAt, receivedElapsed: receivedAt - Fleet.start,
     samples: Array(
       repeating: try #require(ReportedSample(name: "worker_attempts_running", labels: [:], value: 1)),
       count: count),

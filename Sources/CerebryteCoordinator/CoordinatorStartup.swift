@@ -78,7 +78,7 @@ extension CoordinatorServer {
       nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter, clockRefusals: { clockGuard.refusals },
       clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold,
       nodeMetricsStaleAfter: nodeMetricsStaleAfter,
-      exportsNodeReports: exportsNodeReports)
+      exportsNodeReports: exportsNodeReports, elapsed: { clockGuard.elapsed })
     warnOfChangedSettings(
       [
         ("enrollment_alert_window_seconds", enrollmentLogWindow, JobQueue.defaultEnrollmentLogWindow),

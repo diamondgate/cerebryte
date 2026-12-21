@@ -627,6 +627,30 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
     try await restarted.job(attempt.jobID, for: Fleet.laptop).attempts.last?.endReason == .runtimeExceeded)
 }
 
+/// A worker's report goes stale, and its age keeps growing, while the coordinator's clock is behind its mark: both
+/// are measured on the monotonic clock, not by guarded time, which stands at the mark meanwhile.
+@Test(.timeLimit(.minutes(1))) func aReportGoesStaleWhileTheCoordinatorIsBehind() async throws {
+  let fleet = try Fleet()
+  let directory = try coordinatorState(fleet)
+  let coordinator = try await SteppedCoordinator(directory, fleet)
+  let queue = coordinator.queue
+  try await queue.reportNodeMetrics(
+    try fleet.nodeMetrics(samples: [NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 1)])
+  )
+  fleet.clock.advance(by: -3_600)
+  coordinator.pass(3_000)
+  #expect(coordinator.clockGuard.status.state == .behind)
+  try await queue.sweep()
+  let age = { queue.metrics.value(MetricCatalogue.nodeMetricsReportAgeSeconds, ["node": Fleet.mac]) }
+  #expect(age() == 3_000)
+  let scraped = queue.scrapeSnapshot(collectedAt: 0)
+  #expect(scraped.nodes?.first?.stale == true)
+  #expect(!PrometheusTextEncoder.encode(scraped).contains("worker_attempts_running"))
+  coordinator.pass(60)
+  try await queue.sweep()
+  #expect(age() == 3_060)
+}
+
 // MARK: - Logs, alerts and metrics
 
 /// A coordinator started with its clock behind its mark logs the gap, raises `clock_behind` through the alert sink

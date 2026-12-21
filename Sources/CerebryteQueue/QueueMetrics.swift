@@ -283,14 +283,16 @@ extension JobQueue {
     let active = Set(listed.filter { Self.isActive($0, in: roster, at: now) })
     let reports = nodeMetrics.withLock { reports in
       reports.retain(active)
-      return reports.reports.values.map { (node: $0.nodeID, receivedAt: $0.receivedAt) }
+      return reports.reports.values.map { (node: $0.nodeID, receivedElapsed: $0.receivedElapsed) }
     }
-    // Cleared first, so a report dropped since the last sweep leaves no age behind.
+    // Cleared first, so a report dropped since the last sweep leaves no age behind. Ages are measured on the
+    // monotonic clock, so they grow while guarded time stands at the mark.
     metrics.clear(MetricCatalogue.nodeMetricsReportAgeSeconds)
+    let elapsed = elapsedSeconds
     for report in reports {
       guard let id = MetricNodeID(report.node) else { continue }
       metrics.set(
-        MetricCatalogue.nodeMetricsReportAgeSeconds, to: Double(max(0, now - report.receivedAt)),
+        MetricCatalogue.nodeMetricsReportAgeSeconds, to: Double(max(0, elapsed - report.receivedElapsed)),
         labels: [LabelValue(node: id)])
     }
     var counts: [Liveness: Int] = [:]
