@@ -7,15 +7,28 @@ public enum Block: Sendable {
   case approval(ApprovalCard)
 }
 
-/// A question the person must answer before something runs.
+/// One named value of what an approval is asked for.
+public struct ApprovalField: Equatable, Sendable {
+  public var label: String
+  /// Shown exactly, as an ASCII string literal, so it can come from anywhere.
+  public var value: String
+
+  public init(label: String, value: String) {
+    self.label = label
+    self.value = value
+  }
+}
+
+/// A question the person must answer before something runs. The title, labels and choices are the program's own
+/// words; anything from a model or a tool belongs in a field's value.
 public struct ApprovalCard: Sendable {
   public var title: String
-  public var lines: [String]
+  public var fields: [ApprovalField]
   public var choices: [String]
 
-  public init(title: String, lines: [String], choices: [String]) {
+  public init(title: String, fields: [ApprovalField], choices: [String]) {
     self.title = title
-    self.lines = lines
+    self.fields = fields
     self.choices = choices
   }
 }
@@ -78,32 +91,32 @@ public struct Renderer: Sendable {
     return wrapped.enumerated().map { index, line in (index == 0 ? "⏺ " : "  ") + line }
   }
 
-  /// A line's characters with their styles. Without color the markdown markers stay, as plain text.
+  /// A line's characters with their styles. Styling never adds or removes a character, so the markdown markers
+  /// stay: what looks like a marker can be part of an expression or a command.
   private func cells(of line: Substring, isCode: Bool) -> [Cell] {
     let characters = Array(line)
-    guard color else { return characters.map { Cell(character: $0) } }
+    var cells = characters.map { Cell(character: $0) }
+    guard color else { return cells }
     guard !isCode else { return characters.map { Cell(character: $0, style: Style(dim: true)) } }
 
     // Found once, so that a long line of unclosed markers is not searched again from each of them.
     let lastClosing = characters.indices.last { closesBold(characters, at: $0) } ?? 0
-    var cells: [Cell] = []
-    var bold = false
+    var boldStart: Int?
     var index = 0
     while index < characters.count {
       if characters[index] == "`", let close = characters[(index + 1)...].firstIndex(of: "`"),
         close > index + 1
       {
-        cells += characters[(index + 1)..<close].map {
-          Cell(character: $0, style: Style(bold: bold, dim: true))
-        }
+        for position in index...close { cells[position].style.dim = true }
         index = close + 1
-      } else if bold
-        ? closesBold(characters, at: index) : opensBold(characters, at: index, lastClosing: lastClosing)
-      {
-        bold.toggle()
+      } else if let start = boldStart, closesBold(characters, at: index) {
+        for position in start..<index + 2 { cells[position].style.bold = true }
+        boldStart = nil
+        index += 2
+      } else if boldStart == nil, opensBold(characters, at: index, lastClosing: lastClosing) {
+        boldStart = index
         index += 2
       } else {
-        cells.append(Cell(character: characters[index], style: Style(bold: bold)))
         index += 1
       }
     }
@@ -154,15 +167,60 @@ public struct Renderer: Sendable {
   private func box(_ card: ApprovalCard) -> [String] {
     let inner = max(width - 4, 1)
     let rule = String(repeating: "─", count: inner + 2)
-    func rows(_ text: String, isTitle: Bool = false) -> [String] {
-      wrap(SafeText.printable(text), width: inner).map { line in
-        let padding = String(repeating: " ", count: max(inner - displayWidth(line), 0))
-        let shown = isTitle && color ? Self.inverse + line + Self.reset : line
-        return "│ " + shown + padding + " │"
+    func row(_ content: String, isTitle: Bool = false) -> String {
+      let padding = String(repeating: " ", count: max(inner - displayWidth(content), 0))
+      let shown = isTitle && color ? Self.inverse + content + Self.reset : content
+      return "│ " + shown + padding + " │"
+    }
+    func wrapped(_ text: String) -> [String] { wrap(SafeText.printable(text), width: inner) }
+
+    return ["╭" + rule + "╮"]
+      + wrapped(card.title).map { row($0, isTitle: true) }
+      + card.fields.flatMap { fieldLines($0, width: inner) }.map { row($0) }
+      + card.choices.flatMap(wrapped).map { row($0) }
+      + ["╰" + rule + "╯"]
+  }
+
+  /// `label: value`, with the value cut at the width and nothing dropped. Every further line is marked and
+  /// indented, so that no part of a value can pass for a field or a choice of its own.
+  private func fieldLines(_ field: ApprovalField, width: Int) -> [String] {
+    let name = SafeText.printable(field.label) + ":"
+    var prefix = name + " "
+    var indent = displayWidth(prefix)
+    var lines: [String] = []
+    if indent >= width {
+      lines = wrap(name, width: width)
+      prefix = "↪ "
+      indent = 2
+    }
+
+    var rest = Substring(asciiLiteral(field.value))
+    repeat {
+      let chunk = rest.prefix(max(width - indent, 1))
+      lines.append(prefix + chunk)
+      rest = rest.dropFirst(chunk.count)
+      prefix = "↪ " + String(repeating: " ", count: max(indent - 2, 0))
+    } while !rest.isEmpty
+    return lines
+  }
+
+  /// `text` as a quoted JSON string of printable ASCII only, which every terminal measures the same way and which
+  /// hides no character.
+  private func asciiLiteral(_ text: String) -> String {
+    var literal = "\""
+    for scalar in text.unicodeScalars {
+      switch scalar {
+      case "\"": literal += "\\\""
+      case "\\": literal += "\\\\"
+      case "\n": literal += "\\n"
+      case " "..."~": literal.unicodeScalars.append(scalar)
+      default:
+        for unit in scalar.utf16 {
+          let hex = String(unit, radix: 16)
+          literal += "\\u" + String(repeating: "0", count: 4 - hex.count) + hex
+        }
       }
     }
-    return ["╭" + rule + "╮"] + rows(card.title, isTitle: true)
-      + (card.lines + card.choices).flatMap { rows($0) }
-      + ["╰" + rule + "╯"]
+    return literal + "\""
   }
 }

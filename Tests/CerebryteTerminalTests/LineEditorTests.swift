@@ -156,8 +156,17 @@ extension LineEditor {
 
 @Test func pasteBecomesPlainText() {
   var editor = LineEditor()
-  _ = editor.apply(.paste("ls\n\t\u{1B}[2J", truncated: true))
+  _ = editor.apply(.paste("ls\n\t\u{1B}[2J", truncated: false))
   #expect(editor.text == "ls\n    ?[2J")
+}
+
+@Test func truncatedPasteIsRefused() {
+  var editor = LineEditor()
+  editor.type("ab")
+  _ = editor.apply(.left)
+  #expect(editor.apply(.paste("cut short", truncated: true)) == .none)
+  #expect(editor.text == "ab")
+  #expect(editor.cursor == 1)
 }
 
 @Test func inputCapStopsInsertion() {

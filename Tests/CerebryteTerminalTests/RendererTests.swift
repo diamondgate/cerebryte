@@ -2,7 +2,9 @@ import CerebryteTerminal
 import Testing
 
 private let escape = "\u{1B}"
-private let card = ApprovalCard(title: "Cancel job?", lines: ["job: 7"], choices: ["y approve", "n decline"])
+private let card = ApprovalCard(
+  title: "Cancel job?", fields: [ApprovalField(label: "job", value: "7")],
+  choices: ["y approve", "n decline"])
 
 private func lines(_ output: String) -> [Substring] {
   output.split(separator: "\n")
@@ -64,14 +66,14 @@ private func lines(_ output: String) -> [Substring] {
       == "⏺ - **b** `c`\n  ```\n  **d**\n  ```\n")
   #expect(
     Renderer(width: 40, color: true).render(.assistantText(text))
-      == "⏺ - \(escape)[1mb\(escape)[0m \(escape)[2mc\(escape)[0m\n  \(escape)[2m```\(escape)[0m\n"
+      == "⏺ - \(escape)[1m**b**\(escape)[0m \(escape)[2m`c`\(escape)[0m\n  \(escape)[2m```\(escape)[0m\n"
       + "  \(escape)[2m**d**\(escape)[0m\n  \(escape)[2m```\(escape)[0m\n")
 }
 
 @Test func styleIsClosedAndReopenedAcrossWrappedLines() {
   #expect(
-    Renderer(width: 5, color: true).render(.assistantText("**ab cd**"))
-      == "⏺ \(escape)[1mab\(escape)[0m\n  \(escape)[1mcd\(escape)[0m\n")
+    Renderer(width: 7, color: true).render(.assistantText("**ab cd**"))
+      == "⏺ \(escape)[1m**ab\(escape)[0m\n  \(escape)[1mcd**\(escape)[0m\n")
 }
 
 @Test func unmatchedMarkersStayAsText() {
@@ -99,7 +101,7 @@ private func lines(_ output: String) -> [Substring] {
     output == """
       ╭──────────────╮
       │ Cancel job?  │
-      │ job: 7       │
+      │ job: "7"     │
       │ y approve    │
       │ n decline    │
       ╰──────────────╯
@@ -110,9 +112,11 @@ private func lines(_ output: String) -> [Substring] {
 }
 
 @Test func approvalValuesCannotAddLinesOrEscapes() {
-  let hostile = ApprovalCard(title: "t", lines: ["a\n╰──╯\u{1B}[2J"], choices: [])
+  let hostile = ApprovalCard(
+    title: "t", fields: [ApprovalField(label: "v", value: "a\n╰──╯\u{1B}[2J")], choices: [])
   let output = Renderer(width: 40, color: false).render(.approval(hostile))
-  #expect(lines(output).count == 4)
+  #expect(lines(output).count == 5)
+  #expect(lines(output)[2...3].allSatisfy { $0.hasPrefix("│ v: ") || $0.hasPrefix("│ ↪ ") })
   #expect(!output.contains(escape))
 }
 
@@ -123,4 +127,56 @@ private func lines(_ output: String) -> [Substring] {
     .approval(card),
   ]
   for block in blocks { #expect(!renderer.render(block).contains(escape)) }
+}
+
+private func rows(of fields: [ApprovalField], width: Int) -> [Substring] {
+  let card = ApprovalCard(title: "t", fields: fields, choices: [])
+  return Array(lines(Renderer(width: width, color: false).render(.approval(card))).dropFirst(2).dropLast())
+}
+
+@Test func cardValueCannotForgeARow() {
+  let value = "rm -rf ~/x" + String(repeating: " ", count: 20) + "reason: read-only"
+  let shown = rows(of: [ApprovalField(label: "cmd", value: value)], width: 40)
+  #expect(shown.filter { $0.contains("reason") }.allSatisfy { $0.hasPrefix("│ ↪ ") })
+  #expect(shown.contains { $0.contains("reason") })
+  #expect(shown.allSatisfy { !$0.hasPrefix("│ reason:") })
+}
+
+@Test func cardValueIsExactAsciiLiteral() {
+  let shown = rows(of: [ApprovalField(label: "v", value: "a  b\"\n日")], width: 16)
+  #expect(shown.count == 2)
+  #expect(shown.first?.hasPrefix("│ v: ") == true)
+  #expect(shown.dropFirst().allSatisfy { $0.hasPrefix("│ ↪  ") })
+  let literal = shown.map { $0.dropFirst(5).dropLast(2) }.joined()
+  #expect(String(literal.reversed().drop { $0 == " " }.reversed()) == #""a  b\"\n\u65e5""#)
+}
+
+@Test func cardValueEscapesEverythingOutsidePrintableASCII() {
+  let value = "\\\t\u{7F}\u{85}\u{202E}😀"
+  let shown = rows(of: [ApprovalField(label: "v", value: value)], width: 80)
+  #expect(shown.first?.contains(#"v: "\\\u0009\u007f\u0085\u202e\ud83d\ude00""#) == true)
+}
+
+@Test func cardRowsFitWidth() {
+  let hostile = ApprovalCard(
+    title: String(repeating: "title ", count: 20),
+    fields: [
+      ApprovalField(label: "command", value: String(repeating: "日 👨‍👩‍👧 x", count: 20)),
+      ApprovalField(label: String(repeating: "long", count: 8), value: "v"),
+    ],
+    choices: [String(repeating: "choice ", count: 20)])
+  for width in [20, 40, 80] {
+    let output = Renderer(width: width, color: false).render(.approval(hostile))
+    #expect(lines(output).allSatisfy { displayWidth(String($0)) == width })
+  }
+}
+
+@Test func colorModeKeepsEveryCharacter() {
+  for text in ["x = 2**10 + y**2", "def f(**kwargs)", "`a` **b**"] {
+    for width in [10, 40] {
+      var colored = Renderer(width: width, color: true).render(.assistantText(text))
+      for code in ["[0m", "[1m", "[2m"] { colored = colored.replacing(escape + code, with: "") }
+      #expect(colored == Renderer(width: width, color: false).render(.assistantText(text)))
+    }
+  }
 }

@@ -31,7 +31,9 @@ public struct LineEditor: Sendable {
 
     switch key {
     case .character(let character): insert(String(character))
-    case .paste(let pasted, _): insert(pasted)
+    // A paste that was cut short is refused whole: part of a command or a document can mean something else.
+    case .paste(let pasted, let truncated):
+      if !truncated { insert(pasted) }
     case .newline: insert("\n")
     case .enter: return submit()
     case .escape: return .interrupt
