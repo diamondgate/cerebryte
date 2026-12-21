@@ -117,7 +117,6 @@ var targets: [Target] = [
       "CerebryteTestSupport",
       .product(name: "HummingbirdTesting", package: "hummingbird"),
       .product(name: "Logging", package: "swift-log"),
-      .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
     ],
     swiftSettings: strict
   ),
