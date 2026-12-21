@@ -48,6 +48,7 @@ private let unguardedClockUsers: Set<String> = [
 ]
 
 /// Every clock of either kind the sources declare, and why each is safe on a node:
+/// - the two kinds themselves;
 /// - the guard's two, guarded and raw time;
 /// - the unguarded system clock, for clients, which no node source uses;
 /// - three private clocks stopped at one second, which judge no object's freshness against the present: the
@@ -55,6 +56,7 @@ private let unguardedClockUsers: Set<String> = [
 ///   authority prekey was issued at, re-read only to check its signature; and the second a job's result was
 ///   signed at, which a client checks it by.
 private let declaredInSources: Set<String> = [
+  "CerebryteProtocol/ReplayStore.swift VerifyingClock", "CerebryteProtocol/ReplayStore.swift SigningClock",
   "CerebryteStorage/ClockGuard.swift GuardedClock", "CerebryteStorage/ClockGuard.swift RawClock",
   "CerebryteProtocol/ReplayStore.swift UnguardedSystemClock",
   "CerebryteStorage/RosterStore.swift FixedWallClock",
@@ -75,9 +77,21 @@ private let declaredInSources: Set<String> = [
     for name in clockKindDeclarations(in: source) {
       declared.insert("\(path.dropFirst("Sources/".count)) \(name)")
     }
+    if unaccountedKindMentions(in: source) > 0 {
+      Issue.record("\(path) names a clock kind outside any form the scan reads")
+    }
   }
   #expect(files > 150, "found only \(files) sources under \(packageDirectory.path)")
   #expect(declared == declaredInSources)
+}
+
+/// The package builds executables alone, so no other package can link its libraries, let alone declare a clock of
+/// either kind for them: the scan of its own sources is the whole of what could.
+@Test(.timeLimit(.minutes(1))) func noLibraryIsAProductOfThePackage() throws {
+  let manifest = try String(
+    contentsOf: packageDirectory.appendingPathComponent("Package.swift"), encoding: .utf8)
+  #expect(manifest.matches(of: /\.library\s*\(/).isEmpty)
+  #expect(!manifest.matches(of: /\.executable\s*\(/).isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1))) func noSourceButTheTestSupportImportsIt() throws {
@@ -108,8 +122,28 @@ private let declaredInSources: Set<String> = [
     typealias H = WallClock & SigningClock
     extension I: @retroactive SigningClock {}
     typealias J = GuardedClock
+    struct P: `VerifyingClock` {}
     """
-  #expect(clockKindDeclarations(in: declarations) == ["A", "B", "C", "D", "F", "G", "H", "I"])
+  #expect(clockKindDeclarations(in: declarations) == ["A", "B", "C", "D", "F", "G", "H", "I", "P"])
+  #expect(unaccountedKindMentions(in: declarations) == 0)
+
+  let split = """
+    typealias K =
+      VerifyingClock
+    typealias L = WallClock &
+      SigningClock
+    struct M:
+      VerifyingClock {
+    """
+  #expect(clockKindDeclarations(in: split) == ["K", "L", "M"])
+  #expect(unaccountedKindMentions(in: split) == 0)
+  #expect(
+    unaccountedKindMentions(in: "func f(clock: any VerifyingClock & SigningClock, other: some SigningClock)")
+      == 0)
+  #expect(unaccountedKindMentions(in: "/// It is no ``SigningClock``.") == 0)
+  // A form no pattern reads leaves its mention unaccounted, so the scan fails closed.
+  #expect(unaccountedKindMentions(in: "typealias N = (VerifyingClock)") == 1)
+  #expect(unaccountedKindMentions(in: "struct O: // {\n  VerifyingClock {}") == 1)
   #expect(isWithin("Sources/cerebryte/Environment.swift", "Sources/cerebryte"))
   #expect(!isWithin("Sources/cerebryte-worker/Run.swift", "Sources/cerebryte"))
 }
@@ -120,13 +154,34 @@ private func unguardedClockUses(in source: String) -> Int {
   source.matches(of: /\bUnguardedSystemClock\b/.wordBoundaryKind(.simple)).count
 }
 
-/// Types and protocols that conform or refine, and aliases that name either kind, in the order they appear.
+/// Types and protocols that conform or refine, aliases that name either kind, and the kinds' own definitions. Any
+/// whitespace, line breaks included, may part their words.
+private func clockKindDeclaration() -> Regex<(Substring, Substring?, Substring?, Substring?)> {
+  /\b(?:struct|class|enum|actor|extension|protocol)\s+(\w+)[^{]*\b(?:VerifyingClock|SigningClock)\b[^{]*\{|\btypealias\s+(\w+)\s*(?:<[^>]*>)?\s*=\s*(?:[\w.]+\s*&\s*)*(?:VerifyingClock|SigningClock)\b|\bprotocol\s+(VerifyingClock|SigningClock)\b/
+    .wordBoundaryKind(.simple)
+}
+
+/// The names `clockKindDeclaration()` finds, in the order they appear.
 private func clockKindDeclarations(in source: String) -> [String] {
-  source.matches(
-    of:
-      /\b(?:struct|class|enum|actor|extension|protocol)\s+(\w+)[^{]*\b(?:VerifyingClock|SigningClock)\b[^{]*\{|\btypealias\s+(\w+)\s*=[^\n]*\b(?:VerifyingClock|SigningClock)\b/
-      .wordBoundaryKind(.simple)
-  ).compactMap { match in (match.1 ?? match.2).map(String.init) }
+  source.matches(of: clockKindDeclaration()).compactMap { match in
+    (match.1 ?? match.2 ?? match.3).map(String.init)
+  }
+}
+
+/// The mentions of either kind that are none of: within a declaration `clockKindDeclaration()` finds, an existential
+/// (`any` or `some`, which nothing can conform to), or a documentation reference. Any other form, one the patterns
+/// do not read, is counted, so the scan fails closed.
+private func unaccountedKindMentions(in source: String) -> Int {
+  let declarations = source.matches(of: clockKindDeclaration()).map(\.range)
+  let others = source.matches(
+    of: /\b(?:any|some)\s+[\w.]+(?:\s*&\s*[\w.]+)*|``\w+``/.wordBoundaryKind(.simple)
+  )
+  .map(\.range)
+  let accounted = declarations + others
+  return source.matches(of: /\b(?:VerifyingClock|SigningClock)\b/.wordBoundaryKind(.simple)).filter {
+    mention in
+    !accounted.contains { $0.contains(mention.range.lowerBound) }
+  }.count
 }
 
 /// Whether `path` is the file `entry`, or within the directory `entry`.
