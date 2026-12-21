@@ -330,6 +330,50 @@ func aCancelIsHeldWhileAStepSettlesOnlyWhenNotYetValid(issuedOnTheNewTime: Bool)
   #expect(setup.log.entries("cancel_refused").isEmpty)
 }
 
+/// The reasons a relayed cancel was refused for, as logged.
+private func cancelRefusals(_ setup: EngineSetup) -> [String?] {
+  setup.log.entries("cancel_refused").map { $0.metadata["reason"].map { "\($0)" } }
+}
+
+/// Only a step settling holds a cancel not yet valid: while the worker is behind, its guarded time is no earlier
+/// than true time, so a cancel issued beyond it is refused as at any other time.
+@Test(.timeLimit(.minutes(1))) func aCancelNotYetValidIsRefusedWhileTheWorkerIsBehind() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try await setup.running(on: engine)
+  await turnBack(setup, engine, by: 600)
+  #expect(await engine.environment.clockGuard.status.state == .behind)
+  let early = try cancel(offer.jobID, issuedAt: Fleet.start + 600 + 3_600, setup.fleet)
+  try await setup.heartbeatRound(
+    engine,
+    reply: try setup.reply(attempts: [
+      AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: early))
+    ]))
+  #expect(cancelRefusals(setup) == ["not_yet_valid"])
+  #expect(setup.log.entries("stop_not_obeyed").isEmpty)
+  #expect(try setup.attempt(offer.reference)?.phase == .executing)
+}
+
+/// While a step settles, a cancel that fails for anything but being not yet valid is refused, not held.
+@Test(.timeLimit(.minutes(1))) func aCancelFailingOtherwiseIsRefusedWhileAStepSettles() async throws {
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let setup = try EngineSetup(fleet, clocks: steppingClocks(fleet, monotonic: monotonic))
+  let engine = try await setup.readyEngine()
+  let offer = try await setup.running(on: engine)
+  fleet.clock.advance(by: 3_600)
+  #expect(await engine.environment.clockGuard.status.state == .unconfirmed)
+  let expired = try cancel(offer.jobID, issuedAt: Fleet.start - 1_000, fleet)
+  try await setup.heartbeatRound(
+    engine,
+    reply: try setup.reply(attempts: [
+      AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: expired))
+    ]))
+  #expect(cancelRefusals(setup) == ["expired"])
+  #expect(setup.log.entries("stop_not_obeyed").isEmpty)
+  #expect(try setup.attempt(offer.reference)?.phase == .executing)
+}
+
 /// While the clock refuses new work the worker makes no prekey: one signed at what its clock reads, ahead of its
 /// guarded time while a step settles, would not be current yet, so every maintenance would make another. Once the
 /// step settles it makes one.
