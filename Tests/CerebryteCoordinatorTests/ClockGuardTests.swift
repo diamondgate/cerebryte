@@ -1,7 +1,6 @@
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteSession
-import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Hummingbird
@@ -11,6 +10,7 @@ import Testing
 import Yams
 
 @testable import CerebryteCoordinator
+@testable import CerebryteStorage
 
 // The coordinator judges time by its clock guard (docs/spec/time.md): what it verifies, signs and sweeps by never goes
 // back, whatever its system clock does, and a restart keeps the mark.
@@ -286,4 +286,48 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
   #expect(clockGuard.status.state == .ok)
   sleeper.advance(by: interval)
   try await eventually { try await queue.job(job.jobID, for: Fleet.laptop).state == .queued }
+}
+
+// MARK: - Forward steps
+
+/// No boot clock: a start cannot tell time that passed from a step.
+private struct NoBootClock: BootClock {
+  func now() -> BootReading? { nil }
+}
+
+/// A coordinator's system clock stepped forward is not adopted before it settles: it stays on its old timeline and
+/// answers 503 `clock_unconfirmed`, so a request signed at the new time is neither judged nor recorded. Once the step
+/// has held for `clock_step_settle_seconds`, the new time is adopted and the request is answered.
+@Test(.timeLimit(.minutes(1))) func aCoordinatorAdoptsAForwardStepOnlyOnceItSettles() async throws {
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let database = try inMemoryCoordinatorDatabase()
+  let clockGuard = try NodeClocks(system: fleet.clock) { store in
+    try ClockGuard(
+      store: store, system: fleet.clock, monotonic: monotonic, boot: NoBootClock(),
+      markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+  }.clockGuard(on: database)
+  let queue = JobQueue(
+    database: database, roster: fleet.rosterHolder(), clock: clockGuard.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests())
+  let application = try CoordinatorServer.makeApplication(
+    queue: queue, clockGuard: clockGuard, alerts: alertSink(Logger(label: "test"), metrics: queue.metrics),
+    configuration: .init(port: 0))
+  let settle = ClockGuardSettings.defaults.stepSettleSeconds
+  try await application.test(.router) { client in
+    #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat()).status == .ok)
+    fleet.clock.advance(by: 3_600)
+    let stepped = try await client.post("/nodes/heartbeat", try fleet.heartbeat(by: Fleet.otherMac))
+    #expect(stepped.problem?.reason == "clock_unconfirmed")
+    #expect(Int64(clockGuard.clock.now().timeIntervalSince1970) == Fleet.start)
+    fleet.clock.advance(by: TimeInterval(settle - 1))
+    monotonic.advance(by: .seconds(settle - 1))
+    let settling = try await client.post("/nodes/heartbeat", try fleet.heartbeat(by: Fleet.otherMac))
+    #expect(settling.problem?.reason == "clock_unconfirmed")
+    fleet.clock.advance(by: 1)
+    monotonic.advance(by: .seconds(1))
+    let settled = try await client.post("/nodes/heartbeat", try fleet.heartbeat(by: Fleet.otherMac))
+    #expect(settled.status == .ok)
+  }
+  #expect(clockGuard.status == ClockStatus(state: .ok, highWater: fleet.clock.unixSeconds, behindSeconds: 0))
 }

@@ -1,11 +1,11 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteProtocol
-import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Testing
 
+@testable import CerebryteStorage
 @testable import CerebryteWorker
 
 // The worker judges time by its clock guard and signs by its system clock (docs/spec/time.md): what it verifies
@@ -233,4 +233,85 @@ private func turnBack(_ setup: EngineSetup, _ engine: WorkerEngine, by seconds: 
   #expect(try result.object.header.issuedAt == Fleet.start)
   result.answer(.accepted)
   try await eventually { try setup.attempt(offer.reference)?.phase == .reported }
+}
+
+// MARK: - Forward steps
+
+/// No boot clock: a start cannot tell time that passed from a step.
+private struct NoBootClock: BootClock {
+  func now() -> BootReading? { nil }
+}
+
+/// The worker's clocks with a monotonic clock of their own, moved by hand: a move of the fleet's clock that the
+/// monotonic clock does not make is a step.
+private func steppingClocks(_ fleet: Fleet, monotonic: ManualSleepClock) -> NodeClocks {
+  NodeClocks(system: fleet.clock) { store in
+    try ClockGuard(
+      store: store, system: fleet.clock, monotonic: monotonic, boot: NoBootClock(),
+      markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  }
+}
+
+/// Moves the fleet's clock and the monotonic clock together: time passing.
+private func pass(_ seconds: Int64, _ fleet: Fleet, _ monotonic: ManualSleepClock) {
+  fleet.clock.advance(by: TimeInterval(seconds))
+  monotonic.advance(by: .seconds(seconds))
+}
+
+/// A system clock stepped forward is not adopted before it settles: the worker stays on its old timeline and takes
+/// no new work, and a replay record lapsed only on the new time is kept. Once the step has held for
+/// `clock_step_settle_seconds`, the new time is adopted and the worker takes work again.
+@Test(.timeLimit(.minutes(1))) func aWorkerAdoptsAForwardStepOnlyOnceItSettles() async throws {
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let setup = try EngineSetup(fleet, clocks: steppingClocks(fleet, monotonic: monotonic))
+  let engine = try await setup.readyEngine()
+  let recorded = try setup.replayRecords()
+  let clockGuard = await engine.environment.clockGuard
+  fleet.clock.advance(by: 3_600)
+  #expect(clockGuard.status.state == .unconfirmed)
+  #expect(Int64(clockGuard.clock.now().timeIntervalSince1970) == Fleet.start)
+  #expect(try await engine.claim() == .notClaiming)
+  let offer = try fleet.offer(try fleet.diagnosticSpec())
+  #expect(try await engine.admit(offer) == .withheld("clock_unconfirmed"))
+
+  // A checkpoint on the old timeline is taken, and the insert that keeps it prunes by the old timeline.
+  pass(10, fleet, monotonic)
+  let checkpoint = try fleet.checkpoint(of: fleet.roster, issuedAt: Fleet.start + 10)
+  let signedAt = try await heartbeatSignedAt(
+    setup, engine,
+    reply: try setup.reply(
+      rosters: DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: checkpoint)))
+  #expect(signedAt == Fleet.start + 3_610)
+  #expect(try setup.replayRecords() == recorded + 1)
+
+  pass(ClockGuardSettings.defaults.stepSettleSeconds - 11, fleet, monotonic)
+  #expect(clockGuard.status.state == .unconfirmed)
+  pass(1, fleet, monotonic)
+  #expect(clockGuard.status.state == .ok)
+  #expect(Int64(clockGuard.clock.now().timeIntervalSince1970) == fleet.clock.unixSeconds)
+  let fresh = try fleet.offer(try fleet.diagnosticSpec())
+  #expect(try await engine.admit(fresh) == .admitted)
+}
+
+/// The first start after the clock migration, its system clock past the seeded mark, is unconfirmed: the worker
+/// takes no new work until the new time settles, and refuses a checkpoint issued on the new time as not yet valid.
+/// Once it settles, the checkpoint relayed again is taken and the worker claims, with nothing done by hand.
+@Test(.timeLimit(.minutes(1))) func aWorkerStartingPastItsSeededMarkClaimsOnceItSettles() async throws {
+  let setup = try EngineSetup()
+  setup.fleet.clock.advance(by: 600)
+  let engine = try setup.engine()
+  #expect(await engine.environment.clockGuard.status.state == .unconfirmed)
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  #expect(try await engine.claim() == .notClaiming)
+  #expect(
+    setup.log.entries("roster_checkpoint_delivery_refused").map { $0.metadata["reason"] } == ["not_yet_valid"]
+  )
+  setup.fleet.clock.advance(by: TimeInterval(ClockGuardSettings.defaults.stepSettleSeconds))
+  #expect(await engine.environment.clockGuard.status.state == .ok)
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  let claim = Task { try await engine.claim() }
+  try await setup.transport.next { if case .claim = $0 { return true } else { return false } }.answer(
+    .noOffer)
+  #expect(try await value(of: claim) == .noOffer)
 }
