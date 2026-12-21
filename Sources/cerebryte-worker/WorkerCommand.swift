@@ -143,8 +143,9 @@ struct HandOverClockReset: AsyncParsableCommand {
     discussion: """
       The reset is left in the state directory as \(ClockResetHandoff.name). `cerebryte-worker run` on that \
       directory takes it up at its next check, within 15 s, or when it starts, and applies it under the same \
-      checks as one the coordinator relays (docs/spec/time.md, "Reset"): it logs clock_reset_applied or \
-      clock_reset_refused. The file carries no authority: the reset's signatures do.
+      checks as one the coordinator relays (docs/spec/time.md, "Delivery"): it logs clock_reset_applied or \
+      clock_reset_refused, and removes the file once it has applied it or refused it for good. The file carries \
+      no authority: the reset's signatures do.
       """)
 
   @OptionGroup var state: StateDirectoryOption
@@ -200,8 +201,10 @@ enum HandOverClockResetError: Error, CustomStringConvertible {
 
   var description: String {
     """
-    no worker took the reset up within the wait: it waits in the state directory, and `cerebryte-worker run` \
-    takes it up when it starts
+    no worker took the reset up within the wait, and it still waits in the state directory: a running worker \
+    takes it up at its next check, a stopped one when it starts. A worker that refused it for a reason that \
+    passes by itself, such as no roster held yet, tries it again at each check until it expires; one that cannot \
+    read the file logs clock_reset_handoff_unreadable. The worker's log says which
     """
   }
 }

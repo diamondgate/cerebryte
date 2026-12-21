@@ -40,12 +40,19 @@ extension WorkerEngine {
   /// counts it as `clock_reset_refused` otherwise, once per object. Returns whether it was applied.
   @discardableResult
   func applyClockReset(_ encoded: Data, from source: ClockResetSource) -> Bool {
+    guard let refusal = attemptClockReset(encoded) else { return true }
+    refuseClockReset(encoded, reason: refusal, from: source)
+    return false
+  }
+
+  /// Applies `encoded` when it verifies and the guard takes it, then raises it and carries out its quarantine; nil
+  /// then, or the reason it was refused.
+  private func attemptClockReset(_ encoded: Data) -> String? {
     let verified: VerifiedClockReset
     do {
       verified = try verifiedClockReset(encoded)
     } catch {
-      refuseClockReset(encoded, reason: error.reason, from: source)
-      return false
+      return error.reason
     }
     let reset = ClockReset(verified)
     let limit = Duration.seconds(environment.clockGuard.settings.backwardsLimitSeconds)
@@ -54,8 +61,7 @@ extension WorkerEngine {
       events = try environment.clockGuard.applyReset(
         reset, nodeID: environment.identity.nodeID, agreementLimit: limit)
     } catch {
-      refuseClockReset(encoded, reason: error.rawValue, from: source)
-      return false
+      return error.rawValue
     }
     recordClockEvents(events)
     metrics.increment(MetricCatalogue.clockResetAppliedTotal)
@@ -68,7 +74,7 @@ extension WorkerEngine {
         replacedHighWater: reset.replacesHighWater, highWater: environment.clockGuard.status.highWater,
         resetHash: reset.object.contentHash.lowercaseHex))
     carryOutClockQuarantine()
-    return true
+    return nil
   }
 
   /// Carries out the quarantine a reset began, if one is pending (docs/spec/time.md, "Quarantine"): deletes every
@@ -94,23 +100,75 @@ extension WorkerEngine {
 
   /// Takes up and applies a reset handed over, if one waits. One the worker cannot read is left, and logged once
   /// until it is taken up.
+  /// Refusals of a reset handed over that pass by themselves: no roster held yet, or none as new as the reset's, a
+  /// store that failed, a quarantine still to complete. The reset is kept for them until it expires.
+  static let passingHandoffRefusals: Set<String> = [
+    "roster_unavailable", "roster_stale", "store_unavailable", ClockResetRefusal.quarantinePending.rawValue,
+  ]
+
+  /// Takes up the reset handed over in the state directory, if one waits, and applies it. It is removed once applied
+  /// or refused for good, and kept, its refusal logged once, through a refusal that passes by itself until it has
+  /// expired by the worker's raw clock: the file is the operator's only copy, and carries no authority.
   func takeHandedOverReset() {
-    let taken: Data?
+    let handoff = environment.clockResetHandoff
+    let waiting: Data?
     do {
-      taken = try environment.clockResetHandoff.take()
+      waiting = try handoff.read()
     } catch .tooLarge {
       refuseClockReset(Data(), reason: "too_large", from: .handoff)
       return
     } catch {
-      if !handoffUnreadable {
-        environment.logger.error("clock_reset_handoff_unreadable", metadata: ["error": "\(error)"])
-      }
-      handoffUnreadable = true
+      logUnreadableHandoff(error)
       return
     }
     handoffUnreadable = false
-    guard let taken else { return }
-    applyClockReset(taken, from: .handoff)
+    guard let waiting else { return }
+    guard var refusal = attemptClockReset(waiting) else {
+      removeHandoff()
+      return
+    }
+    if Self.passingHandoffRefusals.contains(refusal) {
+      guard isExpired(waiting) else {
+        let kept = KeptHandoff(object: waiting, reason: refusal)
+        if keptHandoff != kept { refuseClockReset(waiting, reason: refusal, from: .handoff) }
+        keptHandoff = kept
+        return
+      }
+      refusal = ClockResetRefusal.expired.rawValue
+    }
+    removeHandoff()
+    refuseClockReset(waiting, reason: refusal, from: .handoff)
+  }
+
+  private func removeHandoff() {
+    keptHandoff = nil
+    do {
+      try environment.clockResetHandoff.remove()
+    } catch {
+      logUnreadableHandoff(error)
+    }
+  }
+
+  /// Whether `encoded` has expired by the worker's raw clock, as the guard judges a reset's expiry.
+  private func isExpired(_ encoded: Data) -> Bool {
+    guard let object = try? SignedObject(parsing: encoded) else { return true }
+    return wholeSeconds(environment.clockGuard.rawClock.now()) > object.header.expiresAt
+  }
+
+  /// Logs once, until a reset is taken up, that the file waiting cannot be read or removed: what is wrong with it
+  /// and where it is. One other users could write was perhaps not the operator's: remove it and hand the reset over
+  /// again.
+  private func logUnreadableHandoff(_ error: ClockResetHandoffError) {
+    if !handoffUnreadable {
+      environment.logger.error(
+        "clock_reset_handoff_unreadable",
+        metadata: [
+          "reason": "\(error.reason)", "path": "\(environment.clockResetHandoff.path)",
+          "fix":
+            "it must be a regular file this user owns with mode 0600: remove it and hand the reset over again",
+        ])
+    }
+    handoffUnreadable = true
   }
 
   /// `encoded` verified against the roster held; refused with `roster_unavailable` before one is.
@@ -135,6 +193,12 @@ extension WorkerEngine {
     environment.logger.warning(
       "clock_reset_refused", metadata: ["reason": "\(reason)", "source": "\(source.rawValue)"])
   }
+}
+
+/// A reset handed over and kept for a refusal that passes by itself, with that refusal.
+struct KeptHandoff: Equatable {
+  let object: Data
+  let reason: String
 }
 
 /// Why a reset did not verify on the worker.

@@ -139,6 +139,9 @@ public actor WorkerEngine {
   var refusedResets = RecentContentHashes(capacity: WorkerEngine.refusedResetsRemembered)
   /// Whether a reset handed over could not be read, logged once until one is taken up.
   var handoffUnreadable = false
+  /// The reset handed over that is kept for a refusal that passes by itself, and that refusal, logged once while
+  /// it waits.
+  var keptHandoff: KeptHandoff?
 
   /// How often the worker checks its roster's staleness and its link to the coordinator, whatever its
   /// heartbeats are doing.
@@ -167,6 +170,7 @@ public actor WorkerEngine {
     } catch {
       throw .prekeys(error)
     }
+    environment.clockResetHandoff.removeLeftovers()
     do {
       try roster.load()
     } catch {
