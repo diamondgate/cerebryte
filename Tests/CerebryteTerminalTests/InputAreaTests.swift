@@ -1,0 +1,101 @@
+import CerebryteTerminal
+import Testing
+
+private func editor(_ text: String, cursor: Int? = nil) -> LineEditor {
+  var editor = LineEditor()
+  _ = editor.apply(.paste(text, truncated: false))
+  for _ in 0..<(editor.cursor - (cursor ?? editor.cursor)) { _ = editor.apply(.left) }
+  return editor
+}
+
+private func drawn(_ text: String, cursor: Int? = nil, status: String? = nil, width: Int = 80) -> String {
+  var area = InputArea()
+  return area.redraw(editor: editor(text, cursor: cursor), status: status, width: width)
+}
+
+@Test func firstDrawHasNoCursorUp() {
+  #expect(drawn("abc") == "\r\u{1B}[J❯ abc\r\u{1B}[5C")
+}
+
+@Test func secondDrawErasesPreviousRows() {
+  var area = InputArea()
+  _ = area.redraw(editor: editor("one\ntwo\nthree"), status: nil, width: 80)
+
+  let output = area.redraw(editor: editor("x"), status: nil, width: 80)
+
+  #expect(output.hasPrefix("\r\u{1B}[2A\u{1B}[J"))
+}
+
+@Test func cursorPlacedAtEditorCursor() {
+  #expect(drawn("abc", cursor: 1).hasSuffix("\r\u{1B}[3C"))
+}
+
+@Test func statusIsDimmedBeneathAndTheCursorReturnsAboveIt() {
+  #expect(drawn("abc", status: "ready") == "\r\u{1B}[J❯ abc\r\n\u{1B}[2mready\u{1B}[0m\u{1B}[1A\r\u{1B}[5C")
+}
+
+@Test func statusIsSanitized() {
+  let output = drawn("", status: "a\u{1B}[2Jb\nc")
+
+  #expect(output.contains("a?[2Jb?c"))
+  #expect(!output.contains("\u{1B}[2J"))
+}
+
+@Test func longStatusIsCutToOneRow() {
+  #expect(drawn("", status: "abcdefghij", width: 6).contains("\u{1B}[2mabcde…\u{1B}[0m"))
+}
+
+@Test func pastedEscapeBytesAreShownAsText() {
+  #expect(drawn("a\u{1B}[2J").contains("❯ a?[2J"))
+}
+
+@Test func longInputWrapsWithContinuationRowsIndented() {
+  #expect(drawn("hello world", width: 10) == "\r\u{1B}[J❯ hello\r\n  world\r\u{1B}[7C")
+}
+
+@Test func cursorOnAnEarlierRowMovesUpToIt() {
+  #expect(drawn("hello world", cursor: 2, width: 10).hasSuffix("  world\u{1B}[1A\r\u{1B}[4C"))
+}
+
+@Test func cursorAfterTheSpaceAtABreakStartsTheNextRow() {
+  #expect(drawn("hello world", cursor: 6, width: 10).hasSuffix("  world\r\u{1B}[2C"))
+}
+
+@Test(arguments: ["abcdefgh", "abcdefgh ", "abcdefgh   "])
+func cursorPastTheLastColumnGetsARowOfItsOwn(text: String) {
+  #expect(drawn(text, width: 10) == "\r\u{1B}[J❯ abcdefgh\r\n  \r\u{1B}[2C")
+}
+
+@Test func cursorOnAnEmptyLineIsOnThatRow() {
+  #expect(drawn("a\n\nb", cursor: 2) == "\r\u{1B}[J❯ a\r\n  \r\n  b\u{1B}[1A\r\u{1B}[2C")
+}
+
+@Test func cursorColumnCountsWideCharactersTwice() {
+  #expect(drawn("日本語", cursor: 2).hasSuffix("\r\u{1B}[6C"))
+}
+
+@Test(arguments: 0...10)
+func narrowWidthsDrawEveryCharacter(width: Int) {
+  let output = drawn("ab 日本 👨‍👩‍👧 e\u{301}", status: "ready", width: width)
+
+  for character in ["a", "b", "日", "本", "👨‍👩‍👧", "e\u{301}"] {
+    #expect(output.contains(character))
+  }
+}
+
+@Test func clearErasesTheAreaAndForgetsIt() {
+  var area = InputArea()
+  _ = area.redraw(editor: editor("one\ntwo"), status: "ready", width: 80)
+
+  #expect(area.clear() == "\r\u{1B}[1A\u{1B}[J")
+  #expect(area.clear() == "\r\u{1B}[J")
+}
+
+@Test func printAboveClearsPrintsAndRedraws() {
+  var area = InputArea()
+  _ = area.redraw(editor: editor("one\ntwo"), status: nil, width: 80)
+
+  let output = area.printAbove("! note\n", editor: editor("x"), status: nil, width: 80)
+
+  #expect(output == "\r\u{1B}[1A\u{1B}[J! note\n\r\u{1B}[J❯ x\r\u{1B}[3C")
+}

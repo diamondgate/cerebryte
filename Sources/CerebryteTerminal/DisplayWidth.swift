@@ -46,6 +46,19 @@ func wrapRanges(_ characters: [Character], width: Int) -> [Range<Int>] {
   return ranges.isEmpty ? [0..<0] : ranges
 }
 
+/// `text` cut to one line of `width` columns, since a line the terminal wrapped itself would start at column 0.
+func truncated(_ text: String, width: Int) -> String {
+  guard displayWidth(text) > width else { return text }
+  var kept = ""
+  var used = 1
+  for character in text {
+    used += displayWidth(String(character))
+    if used > width { break }
+    kept.append(character)
+  }
+  return kept + "…"
+}
+
 /// East Asian wide and fullwidth blocks. Emoji are recognized by their Unicode properties instead.
 private let wideScalars: [ClosedRange<UInt32>] = [
   0x1100...0x115F, 0x2329...0x232A, 0x2E80...0xA4CF, 0xA960...0xA97F, 0xAC00...0xD7A3, 0xF900...0xFAFF,

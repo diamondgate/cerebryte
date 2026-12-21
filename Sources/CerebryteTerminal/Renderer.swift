@@ -67,7 +67,7 @@ public struct Renderer: Sendable {
       case .operatorMessage(let text): marked(text, marker: "> ")
       case .notice(let text): marked(text, marker: "! ")
       case .assistantText(let text): assistant(text)
-      case .toolCall(let text): ["● " + truncated(SafeText.printable(text))]
+      case .toolCall(let text): ["● " + truncated(SafeText.printable(text), width: contentWidth)]
       case .approval(let card): box(card)
       }
     return lines.map { $0 + "\n" }.joined()
@@ -149,19 +149,6 @@ public struct Renderer: Sendable {
       output.append(cell.character)
     }
     return style == Style() ? output : output + Self.reset
-  }
-
-  /// `text` cut to one line, since a line the terminal wrapped itself would start at column 0.
-  private func truncated(_ text: String) -> String {
-    guard displayWidth(text) > contentWidth else { return text }
-    var kept = ""
-    var used = 1
-    for character in text {
-      used += displayWidth(String(character))
-      if used > contentWidth { break }
-      kept.append(character)
-    }
-    return kept + "…"
   }
 
   private func box(_ card: ApprovalCard) -> [String] {
