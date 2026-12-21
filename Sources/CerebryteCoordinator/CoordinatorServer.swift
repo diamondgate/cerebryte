@@ -72,13 +72,22 @@ public enum CoordinatorServer {
     configuration: Configuration = Configuration(),
     sessionSettings: SessionSettings = SessionSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
-    scrape: ScrapeListener.Configuration? = nil, logger: Logger = Logger(label: "cerebryte-coordinator"),
+    scrape: ScrapeListener.Configuration? = nil,
+    clockResetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow,
+    logger: Logger = Logger(label: "cerebryte-coordinator"),
     services: [any Service] = [], onServerRunning: @escaping @Sendable () async -> Void = {},
     onScrapeListening: @escaping @Sendable (Int?) async -> Void = { _ in }
   ) throws -> some ApplicationProtocol {
     guard isLoopback(configuration.host) else { throw NonLoopbackHost(host: configuration.host) }
     try sessionSettings.validate()
     warnOfChangedSettings(sessionSettings.values, logger: logger)
+    warnOfChangedSettings(
+      [
+        (
+          "clock_reset_refusal_log_window_seconds", clockResetRefusalLogWindow,
+          CoordinatorServer.defaultClockResetRefusalLogWindow
+        )
+      ], logger: logger)
     var listener: (any Service)?
     if let scrape {
       listener = try ScrapeListener.makeApplication(
@@ -101,7 +110,8 @@ public enum CoordinatorServer {
     // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
     // their 4xx status instead of a 500. Each handler is also recorded, for a session's requests.
     let coordinatorClock = CoordinatorClock(
-      clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger)
+      clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger,
+      resetRefusalLogWindow: clockResetRefusalLogWindow)
     try CoordinatorAPI(queue: queue, clock: coordinatorClock, sessions: sessions, logger: logger)
       .registerHandlers(
         on: RecordingTransport(transport: router, recorded: handlers),

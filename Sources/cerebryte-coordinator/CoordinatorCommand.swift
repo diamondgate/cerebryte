@@ -175,6 +175,9 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "Log metrics_scrape_refused at most once within this long for each reason.")
   var metricsScrapeRefusalLogWindowSeconds = ScrapeSettings().refusalLogWindowSeconds
 
+  @Option(help: "Log clock_reset_refused at most once within this long for each reason, in seconds.")
+  var clockResetRefusalLogWindowSeconds = CoordinatorServer.defaultClockResetRefusalLogWindow
+
   private static func scrapeAddress(_ text: String) throws -> ScrapeAddress {
     do {
       return try ScrapeAddress(parsing: text)
@@ -224,6 +227,9 @@ struct Serve: AsyncParsableCommand {
       JobQueue.clockRefusalsExclusionThresholdRange)
     try Self.check(
       "node_metrics_stale_after_seconds", nodeMetricsStaleAfterSeconds, JobQueue.nodeMetricsStaleAfterRange)
+    try Self.check(
+      "clock_reset_refusal_log_window_seconds", clockResetRefusalLogWindowSeconds,
+      CoordinatorServer.clockResetRefusalLogWindowRange)
     do {
       try sessionSettings.validate()
       try scrapeSettings.validate()
@@ -282,7 +288,8 @@ struct Serve: AsyncParsableCommand {
       queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
       configuration: .init(host: host, port: port),
       sessionSettings: sessionSettings,
-      responderKey: { _ in try NodeKey.load(in: stateDirectory) }, scrape: scrape, logger: logger,
+      responderKey: { _ in try NodeKey.load(in: stateDirectory) }, scrape: scrape,
+      clockResetRefusalLogWindow: clockResetRefusalLogWindowSeconds, logger: logger,
       services: [enrollment]
     ).runService()
   }

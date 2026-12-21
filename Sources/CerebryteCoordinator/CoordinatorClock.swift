@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteQueue
@@ -13,13 +14,27 @@ final class CoordinatorClock: Sendable {
   private let metrics: MetricRegistry
   private let logger: Logger
   private let report: Mutex<ClockReport>
+  private let resetRefusals: Mutex<EventWindow>
 
-  init(clockGuard: ClockGuard, alerts: AlertSink, metrics: MetricRegistry, logger: Logger) {
+  init(
+    clockGuard: ClockGuard, alerts: AlertSink, metrics: MetricRegistry, logger: Logger,
+    resetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow
+  ) {
     self.clockGuard = clockGuard
     self.alerts = alerts
     self.metrics = metrics
     self.logger = logger
     report = Mutex(ClockReport(settings: clockGuard.settings))
+    resetRefusals = Mutex(EventWindow(seconds: resetRefusalLogWindow))
+  }
+
+  /// The number of `clock_reset_refused` lines for `reason` suppressed since the last one logged, when this one is
+  /// logged; nil when it is suppressed. Anyone can publish a reset, and the coordinator takes one naming itself even
+  /// while its clock refuses work, so the window is measured on the monotonic clock, which passes while guarded time
+  /// stands at the mark.
+  func resetRefusalToLog(_ reason: String) -> Int? {
+    let now = clockGuard.elapsed.components.seconds
+    return resetRefusals.withLock { $0.admit(reason, at: now) }
   }
 
   /// Writes the mark and the pending events when due. A write that fails is logged and tried again at the next

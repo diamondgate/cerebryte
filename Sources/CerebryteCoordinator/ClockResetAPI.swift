@@ -60,7 +60,8 @@ extension CoordinatorAPI {
       .init(body: .json(.init(node_id: nodeID, replaces_high_water: highWater, outcome: outcome))))
   }
 
-  /// Logs and counts a refused reset as `clock_reset_refused`, with the node it names and the reason.
+  /// Counts a refused reset, and logs it as `clock_reset_refused`, with the node it names, the reason and how many
+  /// were suppressed since, at most once per reason within the window.
   private func refusedClockReset<T>(
     for nodeID: String, _ body: () async throws(APIProblem) -> T
   ) async throws(APIProblem) -> T {
@@ -69,10 +70,15 @@ extension CoordinatorAPI {
     } catch {
       queue.metrics.increment(
         MetricCatalogue.clockResetRefusedTotal, labels: [LabelValue(Reason(token: error.reason))])
-      // The path is the requester's: logged only when it could be a roster id.
-      logger.info(
-        "clock_reset_refused",
-        metadata: ["node_id": "\(Token.isValid(nodeID) ? nodeID : "invalid")", "reason": "\(error.reason)"])
+      if let suppressed = clock.resetRefusalToLog(error.reason) {
+        // The path is the requester's: logged only when it could be a roster id.
+        logger.info(
+          "clock_reset_refused",
+          metadata: [
+            "node_id": "\(Token.isValid(nodeID) ? nodeID : "invalid")", "reason": "\(error.reason)",
+            "suppressed": "\(suppressed)",
+          ])
+      }
       throw error
     }
   }

@@ -115,6 +115,10 @@ extension CoordinatorServer {
 }
 
 extension CoordinatorServer {
+  /// Seconds between two `clock_reset_refused` lines for one reason (`clock_reset_refusal_log_window_seconds`).
+  public static let defaultClockResetRefusalLogWindow: Int64 = 60
+  public static let clockResetRefusalLogWindowRange: ClosedRange<Int64> = 1...3_600
+
   /// Warns of each setting not at its default, so a change to one is seen in the log.
   static func warnOfChangedSettings(
     _ settings: [(name: String, value: Int64, standard: Int64)], logger: Logger

@@ -90,6 +90,7 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 | `clock_drift_drain_ppm` | 500 | 100 to 1 000 | Parts per million of elapsed time by which the clock may gain without counting toward a step. The default is the kernel's limit on a time service's frequency correction. |
 | `metrics_scrape_cache_seconds` | 1 | 1 to 60 | Serve one rendering of the metrics to every scrape for this long ([Scraping the metrics](#scraping-the-metrics)). |
 | `metrics_scrape_refusal_log_window_seconds` | 60 | 1 to 3 600 | Log `metrics_scrape_refused` at most once within this long for each reason. |
+| `clock_reset_refusal_log_window_seconds` | 60 | 1 to 3 600 | Log `clock_reset_refused` at most once within this long for each reason, measured on the monotonic clock ([Time sync](#time-sync)). |
 | `node_metrics_stale_after_seconds` | 180 | 60 to 3 600 | Mark a worker's metrics report stale, and leave its series out of the text output, once the coordinator took it this long ago ([Worker metrics](#worker-metrics)), measured on its monotonic clock, so a report still goes stale while its clock is behind. The default is the heartbeat's lost threshold. |
 | `metrics_export_node_reports` | `on` | `on`, `off` | Whether the text output, read in a session or scraped, carries the series of the workers' reports. Turn it off when the workers are scraped themselves. |
 
@@ -263,7 +264,7 @@ Both processes log:
 | `clock_state_changed` | warning, or info when back to `ok` | `from`, `to`, `behind_seconds`, `high_water` |
 | `clock_stepped_forward` | warning | `step_seconds`, `settle_seconds`, `cause` (`step`, or `drift` for smaller steps that added up to one) |
 | `clock_mark_write_failed` | error | `error`; the mark and its events are written again at the next checkpoint, and the mark only lags |
-| `clock_reset_refused` | info on the coordinator, warning on a worker | `reason` ([time.md](spec/time.md#reset), or the reason any signed object is refused for); on the coordinator `node_id`, the path's, or `invalid` when it could be no roster id; on a worker `source` (`heartbeat` or `handoff`), and logged once per reset relayed, every time for one handed over |
+| `clock_reset_refused` | info on the coordinator, warning on a worker | `reason` ([time.md](spec/time.md#reset), or the reason any signed object is refused for); on the coordinator `node_id`, the path's, or `invalid` when it could be no roster id, and `suppressed`, logged at most once per reason within `clock_reset_refusal_log_window_seconds`; on a worker `source` (`heartbeat` or `handoff`), and logged once per reset relayed, every time for one handed over |
 | `dated_ahead_dropped` | info | `object_type`, `issued_at`; on the coordinator `node_id` for a node's prekey. Dropped by the quarantine after a reset ([time.md](spec/time.md#quarantine)) |
 | `dated_ahead_moved` | info | `column`, `count`. The coordinator's quarantine brought back that many times it stamped after the new time ([time.md](spec/time.md#quarantine)) |
 | `clock_quarantine_failed` | error | `reason` on the coordinator, `error` on a worker; the quarantine is carried out again at the next sweep or check, and the node takes no work until it completes |
