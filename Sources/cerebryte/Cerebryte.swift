@@ -22,7 +22,9 @@ struct Cerebryte: ParsableCommand {
       have run (docs/cli.md).
       """,
     version: CerebryteVersion.current,
-    subcommands: [Enroll.self, Whoami.self, Submit.self, Status.self, Jobs.self, Cancel.self, Policy.self]
+    subcommands: [
+      Enroll.self, Whoami.self, Submit.self, Status.self, Jobs.self, Cancel.self, Policy.self, Metrics.self,
+    ]
   )
 
   /// Parses `arguments` and runs the command they name in `environment`; answers the exit status.

@@ -222,6 +222,52 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
   }
 }
 
+/// The metrics answer only inside a session, for a peer holding `metrics.read`: the registry as JSON or as text. Each
+/// read is counted, those refused too.
+@Test(.timeLimit(.minutes(1))) func theMetricsAreReadInsideASessionWithMetricsRead() async throws {
+  let scene = try await ServedScene()
+  try await scene.application().test(.router) { client in
+    // Outside a session nothing is answered but session_required, whatever a scraper would send.
+    let bearer = "Bearer " + String(repeating: "0", count: 64)
+    for path in ["/metrics", "/metrics/text"] {
+      let outside = try await client.execute(uri: path, method: .get, headers: [.authorization: bearer])
+      #expect(outside.status == .unauthorized)
+      #expect(outside.problem?.reason == "session_required")
+    }
+    let laptop = try await client.openSession(try scene.initiator())
+    let agent = try await client.openSession(try scene.initiator(as: Fleet.agent))
+
+    let json = try #require(try await client.read("/metrics", in: laptop))
+    #expect(json.status == 200)
+    #expect(json.contentType == "application/json; charset=utf-8")
+    let snapshot = try json.json(MetricsSnapshot.self)
+    #expect(snapshot.process.role == .coordinator)
+    let handshakes = try #require(snapshot.families.first { $0.name == "cerebryte_handshakes_total" })
+    #expect(handshakes.samples == [MetricsSnapshot.Sample(labels: ["result": "opened"], value: 2)])
+
+    let text = try #require(try await client.read("/metrics/text", in: laptop))
+    #expect(text.status == 200)
+    #expect(text.contentType?.hasPrefix("text/plain") == true)
+    let lines = String(decoding: text.body, as: UTF8.self).split(separator: "\n")
+    #expect(lines.contains("# TYPE cerebryte_handshakes_total counter"))
+    #expect(lines.contains("cerebryte_handshakes_total{result=\"opened\"} 2"))
+
+    for path in ["/metrics", "/metrics/text"] {
+      let denied = try #require(try await client.read(path, in: agent))
+      #expect(denied.status == 403)
+      #expect(denied.reason == "permission_not_granted")
+    }
+    func read(_ operation: String, _ result: String) -> [String: String] {
+      ["operation": operation, "result": result]
+    }
+    #expect(
+      scene.coordinator.queue.metrics.series(MetricCatalogue.metricsReadsTotal) == [
+        read("getMetrics", "accepted"): 1, read("getMetricsText", "accepted"): 1,
+        read("getMetrics", "refused"): 2, read("getMetricsText", "refused"): 2,
+      ])
+  }
+}
+
 /// A signed request inside a session is checked on its own signature, as outside: a session adds nothing to it.
 private func decision(_ permission: String, _ result: String, _ reason: String) -> [String: String] {
   ["verifier": "coordinator", "permission": permission, "result": result, "reason": reason]

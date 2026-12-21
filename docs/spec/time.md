@@ -67,7 +67,7 @@ Each process builds its guard on its own state database as it starts, before it 
 
 The coordinator:
 
-- answers every operation of the control API except `getHealth` with 503, the reason and `Retry-After`, before anything about the request is checked or recorded. A client, or a worker, waits and sends again, as for an unavailable store; its own enrollment, which goes through the same API, waits too;
+- answers every operation of the control API except `getHealth` with 503, the reason and `Retry-After`, before anything about the request is checked or recorded. A client, or a worker, waits and sends again, as for an unavailable store; its own enrollment, which goes through the same API, waits too. The scrape listener, a listener of its own, still serves the metrics, so the clock's state can be read meanwhile;
 - skips the queue's sweep, so no offer lapses, no expired job is ended and no node is taken for lost on a clock it does not trust, least of all nodes whose heartbeats it is refusing. Sessions are still swept, and the mark still written.
 
 A worker:

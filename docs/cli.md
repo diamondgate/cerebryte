@@ -2,7 +2,7 @@
 
 Status: implemented at M0 for an enrolled operator device on a Mac, reaching a coordinator on the same Mac over loopback. The commands below are all it has: `logs`, `drain`, `seal` and `unseal` do not exist yet.
 
-`cerebryte` is how an operator works with a fleet from their own Mac. It enrolls the Mac as an `operator-device` identity, then submits, lists, reads and cancels that identity's jobs and reads the scheduling policy. It holds no authority of its own: every job and cancel it sends is signed by the device's key and checked by the workers that act on it ([architecture.md](architecture.md#principle-the-coordinator-holds-no-authority)), and every read is answered under the grants the roster gives the device ([permissions.md](permissions.md)).
+`cerebryte` is how an operator works with a fleet from their own Mac. It enrolls the Mac as an `operator-device` identity, then submits, lists, reads and cancels that identity's jobs and reads the scheduling policy and the coordinator's metrics. It holds no authority of its own: every job and cancel it sends is signed by the device's key and checked by the workers that act on it ([architecture.md](architecture.md#principle-the-coordinator-holds-no-authority)), and every read is answered under the grants the roster gives the device ([permissions.md](permissions.md)).
 
 Build it with the rest of the engine ([Getting started](getting-started.md#clone-and-build)) and run it as `swift run cerebryte <command>`, or as `.build/debug/cerebryte`. It runs on macOS only.
 
@@ -17,6 +17,7 @@ Build it with the rest of the engine ([Getting started](getting-started.md#clone
 | `jobs` | The device's jobs, a page at a time, with `--state`, `--band`, `--limit` and `--cursor` | `listJobs` |
 | `cancel <job id>` | Signs a cancel and sends it | `cancelJob` |
 | `policy` | Every scheduling setting in force, its bounds and the tuning applied | `getSchedulingTuning` |
+| `metrics` | The coordinator's metrics, as Prometheus text, or as JSON with `--format json` or `--json` | `getMetricsText`, `getMetrics` |
 
 Every command takes `--help`. `cerebryte help <command>` shows the same.
 
@@ -185,6 +186,8 @@ cerebryte: clock_offset: the coordinator's clock is <n> s from this one, more th
 
 `policy` prints the roster version, the tuning applied (`tuning: none; every setting is its default`, or its signer, time and content hash), and each setting with the value in force and its bounds, or `(not tunable)`. It needs `policy.read`, which the built-in `operator-submit` role holds ([job-queue.md](spec/job-queue.md#tunable-values)).
 
+`metrics` prints every series the coordinator counts ([metrics](spec/metrics.md)). It needs `metrics.read`, which a development fleet's `operator-submit` role holds. `--format text`, the default, prints the Prometheus text exposition format, version 0.0.4, one line per line of the answer, for a person or a file-based collector ([Operations](operations.md#scraping-the-metrics)); `--format json`, or `--json`, prints the API's JSON. `--json` with `--format text` is a usage error. Reading the metrics runs no query on the coordinator, so the gauges are as old as its last sweep.
+
 ## Output
 
 Text output is for people; scripts should use `--json`, which prints the API's JSON answer as the coordinator sent it, as described in `Sources/CerebryteAPI/openapi.yaml`. `whoami` and `enroll` make no API read, so their JSON is the client's own, with the fields of the text output. Beside the API's JSON on standard output, `submit` and `status` write what only the client knows to standard error, each as one line of JSON:
@@ -193,6 +196,8 @@ Text output is for people; scripts should use `--json`, which prints the API's J
 - `status --json`, and `submit --json --wait` once the job ends: the verdict on its result, `{"result": null}` when it has none, `{"result": {"verdict": "verified", "node": "<node>", "attempt": 1, "outcome": "succeeded", "exit_code": 0, "roster_refreshed": true}}` (with `reason` when the worker gave one), or `{"result": {"verdict": "unverified", "reason": "<reason>", "roster_refreshed": true}}`. `roster_refreshed` is false, with `roster_refresh_failure`, when the directory could not be read before the verdict ([Jobs](#jobs)).
 
 `submit --json --wait` prints only the job's final JSON on standard output.
+
+`metrics --format text` prints the coordinator's text, which is not JSON, one line for each line feed in it, each line as every text line is below; text that is not UTF-8 is refused as `invalid_response`.
 
 Everything the coordinator sends is printed with every character a terminal would act on replaced: control and format characters, the line and paragraph separators, and code points not yet assigned. They become `?` in text, and `\u` escapes inside JSON strings, keys the schema does not define included, so no answer can move the cursor, rewrite earlier output, forge a line or hide text. An answer that is not JSON in UTF-8, such as one with a raw line break inside a string, is not printed: it is refused as `invalid_response` (exit code 5). So is one that repeats a key in any object, however the key is escaped: the client checks the first of a repeated key, as decoders keep it, while a tool such as `jq` keeps the last, which could show another job than the one checked.
 

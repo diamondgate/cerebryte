@@ -143,3 +143,22 @@ func anAnswerRepeatingTheJobIDIsRefusedWithJSON() async throws {
     }
   }
 }
+
+/// The metrics text is the coordinator's to write, so whatever it holds is printed only as lines that cannot drive
+/// the terminal; text that is not UTF-8 is not printed at all.
+@Test(.timeLimit(.minutes(1)))
+func metricsTextCannotDriveTheTerminal() async throws {
+  let scene = try await CommandScene()
+  let hostile = "cerebryte_x{result=\"a\u{1B}[2J\"} 1\r\nforged 2\u{2028}\u{202E}\n"
+  try await serving(scene, making: .metricsText(Data(hostile.utf8))) { coordinator in
+    let ran = await scene.run(["metrics"], at: coordinator)
+    #expect(ran.status == 0, "\(ran.error)")
+    #expect(ran.output == "cerebryte_x{result=\"a?[2J\"} 1?\nforged 2??\n")
+  }
+  try await serving(scene, making: .metricsText(Data([0x61, 0xFF, 0x0A]))) { coordinator in
+    let ran = await scene.run(["metrics"], at: coordinator)
+    #expect(ran.status == 5)
+    #expect(ran.output.isEmpty)
+    #expect(ran.error.contains("invalid_response"))
+  }
+}

@@ -260,7 +260,7 @@ public enum OperationLabel: String, MetricLabelEnum {
   case publishRosterCheckpoint, publishPrekey, getEnrollmentAuthority, publishEnrollmentPrekey
   case openEnrollmentToken, submitEnrollmentRequest, listPendingEnrollmentRequests
   case storeEnrollmentResponse, getEnrollmentResponse, getSessionResponder, openSession
-  case exchangeSessionFrame
+  case exchangeSessionFrame, getMetrics, getMetricsText
 }
 
 /// One of the queue's sealing checks.
@@ -282,6 +282,7 @@ public enum PermissionLabel: String, MetricLabelEnum {
   case scheduleTuningWrite = "schedule.tuning.write"
   case policyRead = "policy.read"
   case rosterRead = "roster.read"
+  case metricsRead = "metrics.read"
 }
 
 /// The outcome of a grant decision.
@@ -292,6 +293,24 @@ public enum DecisionResult: String, MetricLabelEnum {
 /// The outcome of a request the coordinator either handles or refuses.
 public enum HandlingResult: String, MetricLabelEnum {
   case accepted, refused
+}
+
+/// How the scrape listener answered a request: served, or the reason it was refused. Nothing the request carries
+/// becomes a value: a request is sorted into one of these.
+public enum ScrapeResult: String, MetricLabelEnum {
+  case served
+  /// No bearer credential, or one not in the form of a token.
+  case tokenRequired = "token_required"
+  /// A bearer credential that is not the token.
+  case tokenMismatch = "token_mismatch"
+  case notFound = "not_found"
+  case methodNotAllowed = "method_not_allowed"
+  case queryNotAllowed = "query_not_allowed"
+  case bodyNotAllowed = "body_not_allowed"
+  /// An `Accept` header that excludes the text format.
+  case notAcceptable = "not_acceptable"
+  /// Answered with any other status: a defect, not the caller's.
+  case failed
 }
 
 /// The outcome of a session handshake.

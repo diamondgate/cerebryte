@@ -73,4 +73,6 @@ The coordinator enrolls the same way, with `cerebryte-coordinator enroll`, bound
 
 ## 6. Verify the fleet
 
-*To be written (M1).* Health checks, metrics endpoint and dashboard.
+*Health checks and the dashboard: to be written (M1).*
+
+The coordinator's metrics can be read already ([Operations](operations.md#scraping-the-metrics)). From an operator device whose roster binding holds `metrics.read`, `cerebryte metrics` prints them inside an encrypted session, as Prometheus text or, with `--json`, as JSON. A scraper on the coordinator's Mac reads them from the scrape listener, which `serve` starts only when given `--metrics-listen` with a loopback address and port: it presents the token the coordinator writes to `metrics-scrape-token` in its state directory, mode 0600. Give a scraper that runs as another user its own owner-only copy of the token, and keep the token out of your ops repository like every other secret.

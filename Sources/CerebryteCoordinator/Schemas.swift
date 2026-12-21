@@ -1,4 +1,5 @@
 import CerebryteAPI
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import OpenAPIRuntime
@@ -119,5 +120,33 @@ extension Components.Schemas.RosterState {
       version: Int64(clamping: state.version), content_hash: state.contentHash.lowercaseHex,
       epoch: Int64(clamping: state.epoch), development: state.development,
       checkpoint_issued_at: state.checkpointIssuedAt)
+  }
+}
+
+extension Components.Schemas.MetricsSnapshot {
+  init(_ snapshot: MetricsSnapshot) throws(APIProblem) {
+    let process = snapshot.process
+    self.init(
+      process: .init(
+        role: try outgoing(process.role), node_id: process.nodeID, version: process.version,
+        started_at: process.startedAt, collected_at: process.collectedAt),
+      families: try snapshot.families.map(Components.Schemas.MetricFamily.init))
+  }
+}
+
+extension Components.Schemas.MetricFamily {
+  init(_ family: MetricsSnapshot.Family) throws(APIProblem) {
+    var unit: unitPayload?
+    if let named = family.unit {
+      guard let known = unitPayload(rawValue: named) else { throw .unrepresentable }
+      unit = known
+    }
+    self.init(
+      name: family.name, _type: try outgoing(family.type), help: family.help, unit: unit,
+      samples: family.samples.map { sample in
+        Components.Schemas.MetricSample(
+          labels: .init(additionalProperties: sample.labels), value: sample.value,
+          count: sample.count.map { Int64(clamping: $0) }, sum: sample.sum)
+      })
   }
 }

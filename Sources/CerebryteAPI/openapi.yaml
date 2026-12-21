@@ -102,6 +102,7 @@ x-cerebryte-permissions:
   - schedule.tuning.write
   - policy.read
   - roster.read
+  - metrics.read
 paths:
   /health:
     get:
@@ -1021,6 +1022,62 @@ paths:
           description: The finish opened the session, or the close ended it.
         default:
           $ref: "#/components/responses/Problem"
+  /metrics:
+    get:
+      operationId: getMetrics
+      summary: Read the coordinator's metrics as JSON
+      description: |
+        Every series of the coordinator's metric registry as it is now
+        (docs/spec/metrics.md): counters since `process.started_at`, gauges
+        as of the last sweep or change. Assembled from memory: it runs no
+        query, so a holder of `metrics.read` cannot load the database. Each
+        read is counted in `metrics_reads_total`.
+      x-cerebryte-authz:
+        permission: metrics.read
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+        session: required
+      responses:
+        "200":
+          description: The metrics.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetricsSnapshot"
+        default:
+          $ref: "#/components/responses/Problem"
+  /metrics/text:
+    get:
+      operationId: getMetricsText
+      summary: Read the coordinator's metrics as Prometheus text
+      description: |
+        The same series as `getMetrics`, in the Prometheus text exposition
+        format, version 0.0.4 (docs/spec/metrics.md, "Formats"): for each
+        family one `# HELP` and one `# TYPE` line, then one line per
+        sample, `name{label="value",...} value`, a duration as `_sum` and
+        `_count` lines. OpenMetrics is not emitted.
+      x-cerebryte-authz:
+        permission: metrics.read
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+        session: required
+      responses:
+        "200":
+          description: The metrics, in the text exposition format.
+          content:
+            text/plain:
+              schema:
+                type: string
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   parameters:
     JobID:
@@ -1086,6 +1143,81 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
   schemas:
+    MetricsSnapshot:
+      type: object
+      required: [process, families]
+      description: |
+        One snapshot of a process's metric registry (docs/spec/metrics.md,
+        "Formats"). Families are ordered by name, samples by their labels.
+      properties:
+        process:
+          $ref: "#/components/schemas/MetricsProcess"
+        families:
+          type: array
+          items:
+            $ref: "#/components/schemas/MetricFamily"
+    MetricsProcess:
+      type: object
+      required: [role, version, started_at, collected_at]
+      properties:
+        role:
+          type: string
+          enum: [coordinator, worker]
+        node_id:
+          type: string
+          description: The process's node id, when it labels its series with one.
+        version:
+          type: string
+          description: Engine version (SemVer).
+        started_at:
+          type: number
+          format: double
+          description: Unix seconds; every counter starts from zero then.
+        collected_at:
+          type: number
+          format: double
+          description: Unix seconds.
+    MetricFamily:
+      type: object
+      required: [name, type, help, samples]
+      properties:
+        name:
+          type: string
+          description: The exported name, with the `cerebryte_` namespace.
+        type:
+          type: string
+          enum: [counter, gauge, summary]
+        help:
+          type: string
+        unit:
+          type: string
+          enum: [seconds, bytes, millis]
+          description: Absent when the family has no unit.
+        samples:
+          type: array
+          items:
+            $ref: "#/components/schemas/MetricSample"
+    MetricSample:
+      type: object
+      required: [labels]
+      description: |
+        A counter's or a gauge's `value`, or a duration's `count` and `sum`
+        of seconds.
+      properties:
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        value:
+          type: number
+          format: double
+        count:
+          type: integer
+          format: int64
+          minimum: 0
+        sum:
+          type: number
+          format: double
     SessionResponder:
       type: object
       required: [responder, suite]

@@ -36,6 +36,7 @@ extension DevelopmentFleet {
         grants: [
           grant("jobs.submit"), grant("jobs.status.read", GrantScope(own: true)),
           grant("jobs.cancel", GrantScope(own: true)), grant("roster.read"), grant("policy.read"),
+          grant("metrics.read"),
         ]),
     ]
   }()

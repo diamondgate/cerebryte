@@ -131,11 +131,11 @@ sequenceDiagram
 
 ## Clients and interfaces
 
-Every interface is a client of the same OpenAPI API. No undocumented or hidden endpoints.
+Every interface is a client of the same OpenAPI API. No undocumented or hidden endpoints. The one other surface is node-local and documented the same way: a process's metrics scrape listener, off by default, on a loopback address of its own Mac only and never relayed, which serves the metrics as text to a scraper holding the token on that Mac and nothing else (`Sources/CerebryteLocalAPI/openapi.yaml`, [permissions.md](permissions.md#node-local-operations)).
 
 | Client | Status | Notes |
 |---|---|---|
-| CLI | v1; in part at M0 | Commands at M0: `enroll`, `whoami`, `submit`, `status`, `jobs`, `cancel`, `policy` ([cli.md](cli.md)), from an enrolled operator device, one encrypted session per command. Planned: `logs`, `drain`, `seal`, `unseal`. |
+| CLI | v1; in part at M0 | Commands at M0: `enroll`, `whoami`, `submit`, `status`, `jobs`, `cancel`, `policy`, `metrics` ([cli.md](cli.md)), from an enrolled operator device, one encrypted session per command. Planned: `logs`, `drain`, `seal`, `unseal`. |
 | Native macOS app | v1 | Workstation mode: fleet health dashboard, queue, logs, templates, menu-bar status, notifications. Vault console mode: used locally on the vault Mac for approvals, enrollment fingerprint comparison, role and policy changes, deploy windows, schedules and seal/unseal. The console is the first security-critical screen set and arrives with the vault. |
 | MCP server | optional | Exposes `submit`, `status`, `results` so coding agents can dispatch work. The agent gets its own identity limited to job classes without secrets. |
 | Mobile | after the vault | iOS and iPadOS first. Mobile devices enroll as first-class identities. Consequential actions require Face ID, Touch ID or the passcode. Its cryptography runs in a small native module built on CryptoKit, sharing the engine's Swift protocol code, so keys live in the Secure Enclave. |

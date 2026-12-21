@@ -2,6 +2,7 @@ import ArgumentParser
 import CerebryteCoordinator
 import CerebryteDeviceEnrollment
 import CerebryteQueue
+import CerebryteScrape
 import CerebryteStorage
 import CerebryteTestSupport
 import Testing
@@ -140,6 +141,108 @@ func aClockSettingInRangeIsTaken(setting: ClockGuardSettings.Setting) throws {
 
 @Test(.timeLimit(.minutes(1)), arguments: ClockGuardSettings.settings)
 func aClockSettingOutOfRangeIsRefused(setting: ClockGuardSettings.Setting) {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
+    #expect {
+      try Serve.parse(stateDir + ["\(option)=\(value)"])
+    } throws: { error in
+      Serve.message(for: error)
+        == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
+    }
+  }
+}
+
+// MARK: - metrics scrape
+
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionThereIsNoScrapeListener() throws {
+  let serve = try Serve.parse(stateDir)
+  #expect(serve.metricsListen == nil)
+  #expect(serve.scrapeSettings == ScrapeSettings())
+  #expect(Serve.helpMessage(columns: 400).contains("--metrics-listen"))
+}
+
+@Test(.timeLimit(.minutes(1))) func theScrapeListenerTakesALoopbackAddress() throws {
+  let serve = try Serve.parse(stateDir + ["--metrics-listen", "127.0.0.1:9464"])
+  #expect(serve.metricsListen == (try ScrapeAddress(parsing: "127.0.0.1:9464")))
+  let six = try Serve.parse(stateDir + ["--metrics-listen", "[::1]:9464"])
+  #expect(six.metricsListen?.host == "::1")
+}
+
+/// The address is parsed once, as the option is read: an address the listener cannot take refuses the command
+/// before anything is opened, so no later step finds it unparsed and goes without the listener.
+private func refusedListenAddress(_ address: String, because reason: String) -> String {
+  "The value '\(address)' is invalid for '--metrics-listen <address:port>': \(reason)"
+}
+
+/// An address off loopback refuses the command before anything is opened.
+@Test(
+  .timeLimit(.minutes(1)), arguments: ["0.0.0.0:9464", "192.168.1.10:9464", "localhost:9464", "[::]:9464"])
+func aScrapeListenerOffLoopbackIsRefused(address: String) {
+  #expect {
+    try Serve.parse(stateDir + ["--metrics-listen", address])
+  } throws: { error in
+    Serve.message(for: error)
+      == refusedListenAddress(
+        address,
+        because: "the scrape listener listens on a literal loopback address only, in 127.0.0.0/8 or ::1")
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536"])
+func aScrapeAddressNotInTheFormIsRefused(address: String) throws {
+  let refusal = try #require(throws: ScrapeAddress.Refusal.self) { try ScrapeAddress(parsing: address) }
+  #expect {
+    try Serve.parse(stateDir + ["--metrics-listen", address])
+  } throws: { error in
+    Serve.message(for: error) == refusedListenAddress(address, because: refusal.reason)
+  }
+}
+
+/// The scrape listener cannot take the control API's own socket: refused before anything starts, rather than one
+/// of the two listeners losing a race for the port.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ([] as [String], "127.0.0.1:23732", "127.0.0.1", 23732),
+    (["--port", "23800"], "127.0.0.1:23800", "127.0.0.1", 23800),
+    (["--host", "::1"], "[::1]:23732", "::1", 23732),
+  ])
+func aScrapeListenerOnTheAPIsOwnSocketIsRefused(
+  options: [String], address: String, host: String, port: Int
+) {
+  #expect {
+    try Serve.parse(stateDir + options + ["--metrics-listen", address])
+  } throws: { error in
+    Serve.message(for: error)
+      == "--metrics-listen is \(address), the control API's own address and port (--host \(host), --port \(port)); "
+      + "give the scrape listener a port of its own"
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aScrapeListenerBesideTheAPIIsTaken() throws {
+  for arguments in [
+    ["--metrics-listen", "127.0.0.1:23733"], ["--host", "::1", "--metrics-listen", "127.0.0.1:23732"],
+    ["--metrics-listen", "[::1]:23732"],
+  ] {
+    #expect(try Serve.parse(stateDir + arguments).metricsListen != nil, "\(arguments)")
+  }
+}
+
+/// Each scrape setting is an option of its name in dashes, taken at each end of its range.
+@Test(.timeLimit(.minutes(1)), arguments: ScrapeSettings.settings.map(\.name))
+func aScrapeSettingInRangeIsTaken(name: String) throws {
+  let setting = try #require(ScrapeSettings.settings.first { $0.name == name })
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  #expect(Serve.helpMessage(columns: 400).contains(option))
+  for value in [setting.range.lowerBound, setting.range.upperBound] {
+    let serve = try Serve.parse(stateDir + [option, "\(value)"])
+    #expect(serve.scrapeSettings[keyPath: setting.keyPath] == value)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ScrapeSettings.settings.map(\.name))
+func aScrapeSettingOutOfRangeIsRefused(name: String) throws {
+  let setting = try #require(ScrapeSettings.settings.first { $0.name == name })
   let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
   for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
     #expect {

@@ -1,0 +1,111 @@
+openapi: 3.1.0
+info:
+  title: Cerebryte node-local API
+  version: 0.1.0
+  description: |
+    The node-local surface of a Cerebryte process: one read, the metrics
+    scrape, served on a listener of its own beside the control API
+    (Sources/CerebryteAPI/openapi.yaml), never on it. Server stubs and types
+    are generated from this document, and every operation declares its
+    authorization in `x-cerebryte-authz` (docs/permissions.md, "Node-local
+    operations").
+
+    The listener is off unless `--metrics-listen` names a literal loopback
+    address and port, and it is never relayed: transport `node-local`. Its
+    requests never travel in a session, and the control API's sessions,
+    signed requests and roster grants mean nothing here.
+
+    Authentication. Every request carries the process's scrape token as a
+    bearer credential: `Authorization: Bearer <token>`, the 64 lowercase hex
+    characters of the `metrics-scrape-token` file in the process's state
+    directory, compared in constant time. The token is checked before
+    anything else, so a request without it, or with another, learns only 401
+    `scrape_token_required`, whatever its method or path.
+
+    Refusals after the token. A path other than `/metrics` is 404
+    `not_found`; a method other than GET is 405 `method_not_allowed`; a
+    query is 400 `query_not_allowed`; a body is 400 `body_not_allowed`; an
+    `Accept` header that excludes `text/plain` is 406 `not_acceptable`. Every
+    refusal is counted in `metrics_scrapes_total{result}` and logged
+    as `metrics_scrape_refused`, at most once per window for each reason
+    (docs/operations.md, "Scraping the metrics").
+# Registry of permissions this document's operations may name. `local-scrape`
+# is the scrape token: not a roster grant, and named by no operation of the
+# control API. A guard test restricts it.
+x-cerebryte-permissions:
+  - local-scrape
+paths:
+  /metrics:
+    get:
+      operationId: getLocalMetrics
+      summary: Scrape the process's metrics
+      description: |
+        Every series of the process's metric registry in the Prometheus text
+        exposition format, version 0.0.4 (docs/spec/metrics.md, "Formats"),
+        the same text as the control API's `getMetricsText`. The answer is
+        cached: requests within the cache interval (1 s by default) get the
+        same text. It takes no query and no body.
+      security:
+        - scrapeToken: []
+      x-cerebryte-authz:
+        permission: local-scrape
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: node-local
+        audit: log
+        enforced: full
+        session: never
+      responses:
+        "200":
+          description: The metrics, in the text exposition format.
+          content:
+            text/plain; version=0.0.4:
+              schema:
+                type: string
+        "400":
+          description: A query or a body was sent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: No scrape token, or another one.
+          headers:
+            WWW-Authenticate:
+              description: Always `Bearer`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "406":
+          description: The `Accept` header excludes `text/plain`; `not_acceptable`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The text could not be served; `internal_error`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+components:
+  securitySchemes:
+    scrapeToken:
+      type: http
+      scheme: bearer
+      description: The 64 lowercase hex characters of the process's `metrics-scrape-token` file.
+  schemas:
+    Problem:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          description: |
+            Stable reason code: `scrape_token_required`, `not_found`,
+            `method_not_allowed`, `query_not_allowed`, `body_not_allowed`,
+            `not_acceptable` or `internal_error`.

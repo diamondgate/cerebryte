@@ -253,7 +253,7 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
   let coordinator = try refusing(state)
   #expect(coordinator.clockGuard.status.state == state)
   let operations = try routedOperations()
-  #expect(operations.count == 25)
+  #expect(operations.count == 27)
   let key = coordinator.fleet.key(SessionScene.coordinatorID)
   try await coordinator.application(responderKey: { _ in key }).test(.router) { client in
     for operation in operations {
