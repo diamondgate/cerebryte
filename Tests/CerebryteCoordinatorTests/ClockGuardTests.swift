@@ -249,13 +249,15 @@ private func refusing(_ state: ClockState) throws -> Coordinator {
 }
 
 /// While the clock refuses new work, every operation but the health check answers 503 with the state's reason and
-/// `Retry-After`, before anything about the request is checked; the health check answers as ever.
+/// `Retry-After`, before anything about the request is checked; the health check answers as ever. Publishing a clock
+/// reset is gated in its handler instead, which answers the same for a reset of any node but the coordinator, as
+/// here, and takes one of its own (ClockResetTests).
 @Test(.timeLimit(.minutes(1)), arguments: [ClockState.behind, .unconfirmed])
 func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockState) async throws {
   let coordinator = try refusing(state)
   #expect(coordinator.clockGuard.status.state == state)
   let operations = try routedOperations()
-  #expect(operations.count == 29)
+  #expect(operations.count == 30)
   let key = coordinator.fleet.key(SessionScene.coordinatorID)
   try await coordinator.application(responderKey: { _ in key }).test(.router) { client in
     for operation in operations {

@@ -15,12 +15,13 @@ import Testing
   }
   #expect(
     schema == [
-      "index attempts_by_node", "index attempts_one_live_per_job",
+      "index attempts_by_node", "index attempts_one_live_per_job", "index clock_resets_by_node",
       "index development_key_acceptances_by_time", "index enrollment_requests_by_receipt",
       "index job_recipients_by_node", "index jobs_by_state",
       "index jobs_by_submission",
       "index jobs_by_submitter", "index replay_entries_by_retain_until",
-      "table attempts", "table clock_events", "table clock_mark", "table coordinator_identity",
+      "table attempts", "table clock_events", "table clock_mark", "table clock_reset_reports",
+      "table clock_resets", "table coordinator_identity",
       "table development_key_acceptances",
       "table enrollment_prekey",
       "table enrollment_requests", "table enrollment_tokens", "table job_events", "table job_recipients",
@@ -31,7 +32,9 @@ import Testing
       "trigger attempts_ended_are_final", "trigger clock_events_no_delete", "trigger clock_events_no_replace",
       "trigger clock_events_no_update", "trigger clock_mark_lowered_only_by_a_reset",
       "trigger clock_mark_no_delete", "trigger clock_mark_no_replace",
-      "trigger clock_mark_quarantined_only_by_its_events",
+      "trigger clock_mark_quarantined_only_by_its_events", "trigger clock_reset_reports_no_delete",
+      "trigger clock_reset_reports_no_replace", "trigger clock_reset_reports_no_update",
+      "trigger clock_resets_no_delete", "trigger clock_resets_no_replace", "trigger clock_resets_no_update",
       "trigger coordinator_identity_no_delete",
       "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update",
       "trigger development_key_acceptances_kept_14_days",
@@ -69,6 +72,7 @@ import Testing
       "6 3a963a67a2320b4f599c730855d2b4a0cbdf78ecc3807ba13a522ad0d6dbb9af",
       "7 cfff2ad3df53455bc1af8cbc0d842566de0ed950fdf5db45dc9ae284969e3048",
       "8 4d8536c62650db3df9e10654eebe4cc4327c6b614b55f1e1c91e5501e554c35b",
+      "9 ae29fcc3de3e512e5d167d1e00e3057421fb5732c6501760a235ee253e4ff3d7",
     ])
 }
 
@@ -190,7 +194,7 @@ private let fourteenDays: Int64 = 14 * 86_400
         DROP TABLE enrollment_prekey; DROP TABLE enrollment_tokens; DROP TABLE enrollment_requests;
         DROP TABLE coordinator_identity; DROP TRIGGER job_events_no_replace; DROP TRIGGER node_events_no_replace;
         DROP TRIGGER development_key_acceptances_no_replace; DROP TABLE clock_events; DROP TABLE clock_mark;
-        ALTER TABLE attempts DROP COLUMN refused_seconds
+        ALTER TABLE attempts DROP COLUMN refused_seconds; DROP TABLE clock_reset_reports; DROP TABLE clock_resets
         """)
       try connection.run(
         """
@@ -277,16 +281,20 @@ private func schema(of database: Database) throws -> [String] {
   #expect(
     named(after.filter { !before.contains($0) })
       == [
-        "index enrollment_requests_by_receipt", "index job_recipients_by_node",
+        "index clock_resets_by_node", "index enrollment_requests_by_receipt", "index job_recipients_by_node",
         "index sqlite_autoindex_enrollment_requests_1", "index sqlite_autoindex_enrollment_requests_2",
         "index sqlite_autoindex_enrollment_tokens_1", "index sqlite_autoindex_node_prekeys_1",
         "index sqlite_autoindex_rosters_1", "table attempts", "table clock_events", "table clock_mark",
-        "table coordinator_identity", "table enrollment_prekey",
+        "table clock_reset_reports", "table clock_resets", "table coordinator_identity",
+        "table enrollment_prekey",
         "table enrollment_requests", "table enrollment_tokens", "table job_recipients", "table node_prekeys",
         "table roster_checkpoint", "table rosters", "trigger clock_events_no_delete",
         "trigger clock_events_no_replace", "trigger clock_events_no_update",
         "trigger clock_mark_lowered_only_by_a_reset", "trigger clock_mark_no_delete",
         "trigger clock_mark_no_replace", "trigger clock_mark_quarantined_only_by_its_events",
+        "trigger clock_reset_reports_no_delete", "trigger clock_reset_reports_no_replace",
+        "trigger clock_reset_reports_no_update", "trigger clock_resets_no_delete",
+        "trigger clock_resets_no_replace", "trigger clock_resets_no_update",
         "trigger coordinator_identity_no_delete",
         "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update",
         "trigger development_key_acceptances_no_replace",
@@ -295,7 +303,7 @@ private func schema(of database: Database) throws -> [String] {
         "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_replace",
         "trigger rosters_no_update", "trigger scheduling_policy_events_no_replace",
         "trigger scheduling_tunings_no_replace", "clock 1", "queue 4",
-        "queue 5", "queue 6", "queue 7", "queue 8",
+        "queue 5", "queue 6", "queue 7", "queue 8", "queue 9",
         "roster 1", "roster 2",
       ])
   let queue = JobQueue(

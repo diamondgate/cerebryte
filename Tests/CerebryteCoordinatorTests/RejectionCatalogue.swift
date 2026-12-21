@@ -23,6 +23,10 @@ let everyCheckpointRejection: [RosterCheckpointRejection] = [
   .rosterNotCurrent, .rosterMismatch,
 ]
 
+let everyClockResetRejection: [ClockResetRejection] = [
+  .object(.expired), .trustModeMismatch, .signersNotAuthorized, .body(.malformedBody), .invalidBody,
+]
+
 let everyPrekeyRejection: [PrekeyRejection] = [
   .object(.expired), .signersNotAuthorized, .body(.malformedBody), .invalidPublicKey,
 ]
@@ -56,7 +60,7 @@ let everyQueueRejection: [QueueRejection] = [
   .tuningChainBroken, .rosterChanged(checked: 1, current: 2), .roster(.chainBroken),
   .rosterOutOfOrder(basedOn: 1, current: 2), .checkpoint(.rosterMismatch), .prekey(.invalidPublicKey),
   .sealedPayload(.notSealed), .signersNotAuthorized, .enrollmentPrekey(.invalidConsole),
-  .enrollmentRequest(.invalidProof), .tokenNotOpen, .tokenUsed,
+  .enrollmentRequest(.invalidProof), .tokenNotOpen, .tokenUsed, .clockReset(.invalidBody),
 ]
 
 /// A name for each case of each list's enum, from a switch with no default.
@@ -101,6 +105,7 @@ func caseName(_ value: QueueRejection) -> String {
   case .enrollmentRequest: "enrollmentRequest"
   case .tokenNotOpen: "tokenNotOpen"
   case .tokenUsed: "tokenUsed"
+  case .clockReset: "clockReset"
   }
 }
 
@@ -158,6 +163,16 @@ func caseName(_ value: RosterCheckpointRejection) -> String {
   case .invalidRosterHash: "invalidRosterHash"
   case .rosterNotCurrent: "rosterNotCurrent"
   case .rosterMismatch: "rosterMismatch"
+  }
+}
+
+func caseName(_ value: ClockResetRejection) -> String {
+  switch value {
+  case .object: "object"
+  case .trustModeMismatch: "trustModeMismatch"
+  case .signersNotAuthorized: "signersNotAuthorized"
+  case .body: "body"
+  case .invalidBody: "invalidBody"
   }
 }
 

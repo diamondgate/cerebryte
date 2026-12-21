@@ -29,7 +29,7 @@ struct AuthzGuardTests {
   /// docs/spec/enrollment.md), not a grant.
   static let rosterSignerOperations: Set<String> = [
     "publishRoster", "publishRosterCheckpoint", "publishEnrollmentPrekey", "openEnrollmentToken",
-    "listPendingEnrollmentRequests", "storeEnrollmentResponse",
+    "listPendingEnrollmentRequests", "storeEnrollmentResponse", "publishClockReset",
   ]
   /// The enrollment authority's request for the requests waiting is answered at once, so it is a POST, as reading
   /// the directory is; every other roster-signer operation publishes, and is a PUT.
@@ -196,8 +196,8 @@ struct AuthzGuardTests {
     }
   }
 
-  /// Publishing rosters and checkpoints and the enrollment authority's operations, and nothing else, rest on the
-  /// object's signature rule alone.
+  /// Publishing rosters, checkpoints and clock resets and the enrollment authority's operations, and nothing else,
+  /// rest on the object's signature rule alone.
   @Test(.timeLimit(.minutes(1))) func onlyRosterAndAuthorityOperationsRestOnTheRosterSigners() {
     let named = Set(operations.filter { $0.authz?["permission"] as? String == "roster-signers" }.map(\.id))
     #expect(named == Self.rosterSignerOperations)

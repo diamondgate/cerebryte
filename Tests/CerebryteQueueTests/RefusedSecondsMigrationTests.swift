@@ -19,7 +19,7 @@ let addedByRefusedSeconds = ["queue 8"]
 private let releaseBefore = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
   migrations: CoordinatorDatabase.kind.migrations.filter {
-    $0.component != "clock" && !($0.component == "queue" && $0.version == 8)
+    $0.component != "clock" && !($0.component == "queue" && $0.version >= 8)
   })
 
 private func objects(of database: Database) throws -> [String] {
@@ -63,7 +63,9 @@ private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async thr
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
     #expect(
-      after.filter { !before.contains($0) && !addedByClockMigration.contains($0) } == addedByRefusedSeconds)
+      after.filter {
+        !before.contains($0) && !addedByClockMigration.contains($0) && !addedByClockResets.contains($0)
+      } == addedByRefusedSeconds)
     #expect(
       try database.withConnection { connection in
         try connection.rows("SELECT refused_seconds FROM attempts") { try $0.integer(0) }

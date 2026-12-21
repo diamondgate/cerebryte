@@ -343,7 +343,7 @@ enum CoordinatorTestError: Error {
   #expect(APIProblem.queue(.rosterChanged(checked: 1, current: 2)).reason == "roster_changed")
   let refusedWithRosters = APIProblem.refusedWithRosters(
     .rosterChanged(checked: 1, current: 2),
-    RosterDelivery(rosters: [Data("roster".utf8)], rosterVersion: 2, checkpoint: nil))
+    RosterDelivery(rosters: [Data("roster".utf8)], rosterVersion: 2, checkpoint: nil), clockReset: nil)
   #expect(refusedWithRosters.status == 409)
   guard case .json(let body) = refusedWithRosters.response.body else {
     Issue.record("a problem without a JSON body")
@@ -367,8 +367,9 @@ enum CoordinatorTestError: Error {
     (
       Operations.reportHeartbeat.id, .heartbeat,
       .refusedWithRosters(
-        .rosterChanged(checked: 2, current: 3), RosterDelivery(rosters: [], rosterVersion: 3, checkpoint: nil)
-      )
+        .rosterChanged(checked: 2, current: 3),
+        RosterDelivery(rosters: [], rosterVersion: 3, checkpoint: nil),
+        clockReset: nil)
     ),
     (Operations.getSchedulingTuning.id, nil, .queue(.rosterChanged(checked: 3, current: 4))),
     (Operations.startAttempt.id, .attemptStart, .queue(.staleAttempt)),

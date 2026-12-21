@@ -32,7 +32,7 @@ private func refuse(_ problem: APIProblem, in api: CoordinatorAPI, as operation:
 @Test(.timeLimit(.minutes(1))) func aRefusalThatCarriesRostersIsCountedOnce() async throws {
   let api = try api()
   let delivery = RosterDelivery(rosters: [], rosterVersion: 1, checkpoint: nil)
-  await refuse(.refusedWithRosters(.staleHeartbeat, delivery), in: api, as: .reportHeartbeat)
+  await refuse(.refusedWithRosters(.staleHeartbeat, delivery, clockReset: nil), in: api, as: .reportHeartbeat)
   #expect(
     api.queue.metrics.series(MetricCatalogue.queueRejectionsTotal) == [
       ["operation": "reportHeartbeat", "reason": "stale_heartbeat"]: 1
