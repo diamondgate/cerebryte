@@ -76,16 +76,20 @@ public struct ScrapeToken: Sendable {
 
   /// The token in the file at `path`, refused unless it is owner-only and holds a token.
   static func load(at path: String) throws(ScrapeTokenError) -> ScrapeToken {
-    let contents: Data?
+    guard let contents = try contents(of: path),
+      let token = ScrapeToken(text: String(decoding: contents, as: UTF8.self))
+    else { throw .malformed(path: path) }
+    return token
+  }
+
+  /// The file's bytes; nil when it holds more than a token's. One return per branch: no `let` assigned in a `do`
+  /// with a typed `catch`, which a Swift 6.3 optimizer pass crashes on.
+  private static func contents(of path: String) throws(ScrapeTokenError) -> Data? {
     do {
-      contents = try OwnerOnlyPath.contents(of: path, limit: characterCount)
+      return try OwnerOnlyPath.contents(of: path, limit: characterCount)
     } catch {
       throw .unusable(error)
     }
-    guard let contents, let token = ScrapeToken(text: String(decoding: contents, as: UTF8.self)) else {
-      throw .malformed(path: path)
-    }
-    return token
   }
 
   /// Writes a new token to `path`, whole or not at all; one another process wrote first is loaded instead.
