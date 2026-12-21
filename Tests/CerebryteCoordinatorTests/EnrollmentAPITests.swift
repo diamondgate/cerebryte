@@ -1,4 +1,5 @@
 import CerebryteEnrollment
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteTestSupport
@@ -144,8 +145,8 @@ private func enrollment(
     ])
   #expect(refused.allSatisfy { $0.2["suppressed"] == "0" })
   #expect(
-    coordinator.queue.enrollmentAttempts == [
-      "token_not_open": 2, "received": 1, "token_used": 1, "invalid_request": 1,
+    coordinator.queue.metrics.series(MetricCatalogue.enrollmentAttemptsTotal) == [
+      ["result": "refused"]: 4, ["result": "received"]: 1,
     ])
   coordinator.fleet.clock.advance(by: TimeInterval(JobQueue.defaultEnrollmentLogWindow))
   try await coordinator.application(log: log).test(.router) { client in
@@ -161,13 +162,14 @@ private func enrollment(
 @Test(.timeLimit(.minutes(1))) func anEnrollmentWithoutTokenIsLoggedAsAnAlert() {
   let captured = CapturedLog()
   let logger = Logger(label: "test") { _ in captured }
-  CoordinatorServer.alertLogger(logger)(
+  alertSink(logger).queueAlerts(
     .enrollmentWithoutToken(tokenID: "00000000-0000-0000-0000-000000000001", suppressed: 3))
   let entry = captured.all.first
   #expect(entry?.0 == .warning)
   #expect(entry?.1 == "enrollment_without_token")
   #expect(entry?.2["token_id"] == "00000000-0000-0000-0000-000000000001")
   #expect(entry?.2["suppressed"] == "3")
+  #expect(entry?.2["alert"] == "true")
 }
 
 /// The authority's operations answer the status of each refusal; ids in a path are lowercase UUIDs.

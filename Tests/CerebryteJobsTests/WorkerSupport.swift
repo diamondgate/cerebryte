@@ -158,7 +158,7 @@ struct Coordinator {
       database: try inMemoryCoordinatorDatabase(),
       roster: RosterHolder(
         fleet: fleet.fleetTrust, RosterHolder.Trust(roster: roster, highestEpochSeen: roster.document.epoch)),
-      clock: fleet.clock, sleeper: ManualSleepClock())
+      clock: fleet.clock, sleeper: ManualSleepClock(), metrics: .forTests())
   }
 
   /// Queues `spec`, then offers the next job to `node`.

@@ -160,12 +160,14 @@ import Testing
   do {
     let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start)
     let queue = JobQueue(
-      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+      metrics: .forTests())
     first = try await queue.submit(spec)
   }
   let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start)
   let queue = JobQueue(
-    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests())
   guard case .created(let job) = first else { throw HarnessError.notCreated }
   #expect(try await queue.submit(spec) == .existing(job))
 }

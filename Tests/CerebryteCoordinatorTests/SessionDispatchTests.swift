@@ -154,9 +154,11 @@ private func call(
       (HTTPResponse(status: .ok), HTTPBody(Data(count: Frame.maximumPlaintextCount + 1)))
     }, for: RecordedHandlers.Route(method: .get, path: "/jobs"))
   let roster = scene.roster
+  let instruments = sessionInstruments(Logger(label: "test"))
   let sessions = SessionStore(
     settings: SessionSettings(), clock: scene.clock, roster: { roster.current },
-    replayStore: InMemoryReplayStore(), logger: Logger(label: "test"))
+    replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
+    logger: Logger(label: "test"))
   let handshake = try scene.initiator()
   let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
   _ = try sessions.receive(finish)

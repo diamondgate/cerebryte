@@ -1,4 +1,5 @@
 import CerebryteCoordinator
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteTestSupport
@@ -22,7 +23,8 @@ struct Coordinator {
     fleet = try Fleet(trust: trust)
     self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
     queue = JobQueue(
-      database: try inMemoryCoordinatorDatabase(), roster: self.roster, clock: fleet.clock, sleeper: sleeper)
+      database: try inMemoryCoordinatorDatabase(), roster: self.roster, clock: fleet.clock, sleeper: sleeper,
+      metrics: .forTests())
   }
 
   func application(
@@ -30,11 +32,26 @@ struct Coordinator {
     sessionSettings: SessionSettings = SessionSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil
   ) throws -> some ApplicationProtocol {
-    try CoordinatorServer.makeApplication(
-      queue: queue, configuration: configuration, clock: fleet.clock, sessionSettings: sessionSettings,
-      responderKey: responderKey,
-      logger: log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator"))
+    let logger =
+      log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator")
+    return try CoordinatorServer.makeApplication(
+      queue: queue, alerts: alertSink(logger, metrics: queue.metrics), configuration: configuration,
+      clock: fleet.clock, sessionSettings: sessionSettings, responderKey: responderKey, logger: logger)
   }
+}
+
+/// An alert sink that logs to `logger` and counts into `metrics`, or a registry of its own.
+func alertSink(_ logger: Logger, metrics: MetricRegistry? = nil) -> AlertSink {
+  let clock = SystemWallClock()
+  return AlertSink(
+    metrics: metrics ?? MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0), clock: clock,
+    logger: logger)
+}
+
+/// The metrics and alert sink a test's session store is given: one registry, the sink logging to `logger`.
+func sessionInstruments(_ logger: Logger) -> (metrics: MetricRegistry, alerts: AlertSink) {
+  let metrics = MetricRegistry.forTests()
+  return (metrics, alertSink(logger, metrics: metrics))
 }
 
 /// What a test logger was given.

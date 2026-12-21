@@ -1,14 +1,40 @@
+import CerebryteMetrics
+import CerebryteProtocol
 import CerebryteQueue
 import Logging
 
-extension CoordinatorServer {
-  /// Logs each queue alert as a warning, for the operator's log collection to raise.
-  public static func alertLogger(
-    _ logger: Logger = Logger(label: "cerebryte-coordinator")
-  ) -> @Sendable (QueueAlert) -> Void {
-    { alert in logger.warning(alert.message, metadata: alert.metadata) }
+/// Where every alert of the process goes, until the alert webhook exists: logged as a warning whose message is
+/// the alert's stable token, with `alert` `true` among its metadata so alert rules tell it from the line logged for
+/// every occurrence, and counted in `alerts_total` and `alert_last_raised_timestamp_seconds`. Built once, at
+/// composition, and handed to everything that raises one.
+public struct AlertSink: Sendable {
+  private let metrics: MetricRegistry
+  private let clock: any WallClock
+  private let logger: Logger
+
+  public init(metrics: MetricRegistry, clock: any WallClock, logger: Logger) {
+    self.metrics = metrics
+    self.clock = clock
+    self.logger = logger
   }
 
+  public func raise(_ alert: AlertLabel, _ details: Logger.Metadata = [:]) {
+    metrics.increment(MetricCatalogue.alertsTotal, labels: [LabelValue(alert)])
+    metrics.set(
+      MetricCatalogue.alertLastRaisedTimestampSeconds, to: clock.now().timeIntervalSince1970,
+      labels: [LabelValue(alert)])
+    var metadata = details
+    metadata["alert"] = "true"
+    logger.warning("\(alert.rawValue)", metadata: metadata)
+  }
+
+  /// What the queue raises its alerts through.
+  public var queueAlerts: @Sendable (QueueAlert) -> Void {
+    { alert in raise(alert.token, alert.metadata) }
+  }
+}
+
+extension CoordinatorServer {
   /// Logs each queue notice at info, under its token.
   public static func noticeLogger(
     _ logger: Logger = Logger(label: "cerebryte-coordinator")
@@ -21,34 +47,27 @@ extension CoordinatorServer {
           metadata: [
             "node_id": "\(node)", "prekey_id": "\(prekeyID.lowercased)", "reason": "\(reason.rawValue)",
           ])
+      case .metricsRefreshFailed(let reason):
+        logger.warning("metrics_refresh_failed", metadata: ["reason": "\(reason)"])
       }
     }
   }
 }
 
 extension QueueAlert {
-  fileprivate var message: Logger.Message {
+  var token: AlertLabel {
     switch self {
-    case .startedWithoutAcknowledgement: "a node reported a result for an attempt it was never told to start"
-    case .schedulingSettingChanged(let reason, _, _, _, _):
-      switch reason {
-      case .boundsClamped: "a new roster's narrower scheduling bounds moved a setting in force"
-      case .boundsWidened:
-        "a new roster's wider scheduling bounds let a setting in force move back toward its tuned value or default"
-      case .tuningPinnedByRoster:
-        "a new roster no longer bounds a scheduling setting, so it is back at its default"
-      case .engineDefaultChanged: "a new engine default moved a scheduling setting in force"
-      }
-    case .livenessThresholdsAtEngineDefaults:
-      "the roster bounds one node liveness threshold so that no valid pair exists; both are at the engine defaults"
-    case .rosterCheckpointRefused: "roster_checkpoint_refused"
-    case .rosterRefused: "roster_refused"
-    case .rosterForkDetected: "roster_fork_detected"
-    case .rosterStale: "roster_stale"
-    case .nodeWithoutPrekey: "node_without_prekey"
-    case .jobWithoutRecipient: "job_without_recipient"
-    case .sealingCheckFailed: "sealing_check_failed"
-    case .enrollmentWithoutToken: "enrollment_without_token"
+    case .startedWithoutAcknowledgement: .startedWithoutAcknowledgement
+    case .schedulingSettingChanged: .schedulingSettingChanged
+    case .livenessThresholdsAtEngineDefaults: .livenessThresholdsAtEngineDefaults
+    case .rosterCheckpointRefused: .rosterCheckpointRefused
+    case .rosterRefused: .rosterRefused
+    case .rosterForkDetected: .rosterForkDetected
+    case .rosterStale: .rosterStale
+    case .nodeWithoutPrekey: .nodeWithoutPrekey
+    case .jobWithoutRecipient: .jobWithoutRecipient
+    case .sealingCheckFailed: .sealingCheckFailed
+    case .enrollmentWithoutToken: .enrollmentWithoutToken
     }
   }
 

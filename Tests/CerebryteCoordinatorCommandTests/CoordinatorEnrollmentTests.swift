@@ -1,5 +1,6 @@
 import CerebryteCoordinator
 import CerebryteEnrollment
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteStorage
@@ -47,7 +48,7 @@ private struct CoordinatorEnrolling {
       CoordinatorDatabase.kind, in: directory, at: fleet.clock.unixSeconds)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-      sleeper: ManualSleepClock())
+      sleeper: ManualSleepClock(), metrics: .forTests())
     _ = try await queue.loadRoster()
     return queue
   }
@@ -58,7 +59,8 @@ private struct CoordinatorEnrolling {
   /// The enrollment a start of the coordinator makes: it knows only what the state directory and the queue hold.
   func enrollment(_ queue: JobQueue) -> DeviceEnrollment {
     CoordinatorEnrollment.make(
-      stateDirectory: directory.path, queue: queue, wallClock: fleet.clock, logger: log.logger)
+      stateDirectory: directory.path, queue: queue, wallClock: fleet.clock,
+      alerts: AlertSink(metrics: queue.metrics, clock: fleet.clock, logger: log.logger), logger: log.logger)
   }
 
   var files: EnrollmentFiles { EnrollmentFiles(stateDirectory: directory.path) }
@@ -89,7 +91,8 @@ private struct CoordinatorEnrolling {
   /// The coordinator's enrollment into `trust` rather than the trust its queue loaded.
   func enrollment(_ queue: JobQueue, trust: FleetTrust) -> DeviceEnrollment {
     CoordinatorEnrollment.make(
-      stateDirectory: directory.path, queue: queue, trust: trust, wallClock: fleet.clock, logger: log.logger)
+      stateDirectory: directory.path, queue: queue, trust: trust, wallClock: fleet.clock,
+      alerts: AlertSink(metrics: queue.metrics, clock: fleet.clock, logger: log.logger), logger: log.logger)
   }
 
   /// Publishes the roster after `roster`, with the coordinator's identity suspended.
@@ -394,6 +397,8 @@ private func coordinatorGrant(roles: [String]) -> EnrollmentGrant {
     enrolling.log.entries("enrollment_response_refused").map { $0.metadata["reason"] } == [
       "fleet_trust_mismatch"
     ])
+  #expect(enrolling.log.entries("enrollment_response_refused").map { $0.metadata["alert"] } == ["true"])
+  #expect(queue.metrics.value(MetricCatalogue.alertsTotal, ["alert": "enrollment_response_refused"]) == 1)
 }
 
 /// An adoption kept under the trust the queue loaded is not pinned after a restart under another: refused and

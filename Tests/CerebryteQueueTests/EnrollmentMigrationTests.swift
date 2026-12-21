@@ -40,7 +40,7 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
   let database = try StateDatabase.open(fifthRelease, in: directory, at: Fleet.start)
   let queue = JobQueue(
     database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-    sleeper: ManualSleepClock())
+    sleeper: ManualSleepClock(), metrics: .forTests())
   _ = try await queue.publishRoster(fleet.roster.encoded)
   _ = try await queue.publishPrekey(try fleet.publishedPrekey())
   guard case .created(let job) = try await queue.submit(try fleet.jobSpec()) else {
@@ -69,7 +69,7 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
 
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-      sleeper: ManualSleepClock())
+      sleeper: ManualSleepClock(), metrics: .forTests())
     #expect(try await queue.loadRoster().held?.head.rosterVersion == 1)
     #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
     let scene = try EnrollmentScene(fleet: fleet)
@@ -122,7 +122,7 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
     let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-      sleeper: ManualSleepClock())
+      sleeper: ManualSleepClock(), metrics: .forTests())
     _ = try await queue.loadRoster()
     _ = try await queue.publishEnrollmentPrekey(try EnrollmentScene(fleet: fleet).prekeyObject)
   }
@@ -136,7 +136,7 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
   #expect(try objects(of: restored) == before)
   let queue = JobQueue(
     database: restored, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-    sleeper: ManualSleepClock())
+    sleeper: ManualSleepClock(), metrics: .forTests())
   #expect(try await queue.loadRoster().held?.head.rosterVersion == 1)
   #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
 }

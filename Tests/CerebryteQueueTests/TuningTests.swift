@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -40,7 +41,7 @@ extension Harness {
     var tuning = QueuePolicy.Tuning()
     change(&tuning)
     return JobQueue(
-      database: database, roster: roster, clock: clock, sleeper: ManualSleepClock(),
+      database: database, roster: roster, clock: clock, sleeper: ManualSleepClock(), metrics: .forTests(),
       policy: try QueuePolicy(tuning), alerts: alerts.record)
   }
 
@@ -381,7 +382,10 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   try harness.landNextRoster { $0.scheduling = narrower }
   await expectRejection(.rosterChanged(checked: 2, current: 3)) { try await harness.queue.tune(request) }
   #expect(try harness.scalar("SELECT count(*) FROM scheduling_tunings") == 0)
-  #expect(harness.queue.rosterChangedRefusals == [.schedulingTuning: 1])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [
+      ["object_type": "scheduling-tuning"]: 1
+    ])
   // Sent again, it is checked under the current roster, whose bounds refuse it.
   await expectRejection(.tuningOutOfBounds("offer_timeout_seconds")) { try await harness.queue.tune(object) }
   try harness.bound()
@@ -393,7 +397,8 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   try harness.bound()
   let applied = try await harness.tune { $0.offerTimeoutSeconds = 90 }
   let restarted = JobQueue(
-    database: harness.database, roster: harness.roster, clock: harness.clock, sleeper: ManualSleepClock())
+    database: harness.database, roster: harness.roster, clock: harness.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests())
   #expect(try await restarted.schedulingState(for: Fleet.laptop) == applied)
   #expect(restarted.policy.offerTimeout == 90)
   // Nothing moved, so nothing more is logged.
@@ -568,6 +573,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   tuning.liveAttemptLimit = 3
   let restarted = JobQueue(
     database: harness.database, roster: harness.roster, clock: harness.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests(),
     policy: try QueuePolicy(tuning), alerts: harness.alerts.record)
   try await restarted.sweep()
   #expect(
@@ -595,6 +601,7 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
   tuning.offerTimeout = 70
   let restarted = JobQueue(
     database: harness.database, roster: harness.roster, clock: harness.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests(),
     policy: try QueuePolicy(tuning), alerts: harness.alerts.record)
   try await restarted.sweep()
   #expect(restarted.policy.offerTimeout == 65)
@@ -762,7 +769,8 @@ func onlyAnOperatorDeviceMayTune(signer: String) async throws {
     try await harness.queue.schedulingState(for: Fleet.laptop, under: read)
   }
   #expect(try harness.policyEvents() == events)
-  #expect(harness.queue.rosterChangedRefusals == [nil: 1])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [["object_type": "none"]: 1])
   await expectRejection(.permissionDenied(.permissionNotGranted)) {
     try await harness.queue.schedulingState(for: Fleet.laptop)
   }

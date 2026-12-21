@@ -106,7 +106,8 @@ private final class EndToEnd {
     for _ in 1...3 {
       let running = Flag()
       let application = try CoordinatorServer.makeApplication(
-        queue: queue, configuration: .init(port: port), logger: Self.quiet,
+        queue: queue, alerts: AlertSink(metrics: queue.metrics, clock: fleet.clock, logger: Self.quiet),
+        configuration: .init(port: port), logger: Self.quiet,
         onServerRunning: { running.set() })
       let ended = Flag()
       let run = Task {
@@ -139,7 +140,7 @@ private final class EndToEnd {
       do throws(CoordinatorStartupError) {
         opened = try await CoordinatorServer.openQueue(
           stateDirectory: coordinatorDirectory.path, clock: fleet.clock, sleeper: ContinuousClock(),
-          alerts: { _ in }, logger: Self.quiet)
+          alerts: { _ in }, metrics: .forTests(), logger: Self.quiet)
         return true
       } catch .storage(.alreadyOpenInThisProcess) {
         return false

@@ -63,7 +63,8 @@ private let addedBySealing = [
     let store = RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock)
     #expect(try store.adopt(fleet.roster.encoded, onto: nil).adopted)
     let queue = JobQueue(
-      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+      metrics: .forTests())
     let jobID = try queueAsBeforeSealing(try fleet.jobSpec(), in: database, at: Fleet.start)
     queued = try await queue.job(jobID, for: Fleet.laptop)
   }
@@ -78,7 +79,8 @@ private let addedBySealing = [
     #expect(after.filter { !before.contains($0) && !later.contains($0) } == addedBySealing)
 
     let queue = JobQueue(
-      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+      metrics: .forTests())
     #expect(try await queue.loadRoster().held?.head.rosterVersion == 1)
     #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
     let prekey = try await queue.publishPrekey(try fleet.publishedPrekey())

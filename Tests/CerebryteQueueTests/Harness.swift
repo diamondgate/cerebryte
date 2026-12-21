@@ -28,7 +28,8 @@ struct Harness {
     database = try inMemoryCoordinatorDatabase()
     self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
     queue = JobQueue(
-      database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, policy: policy,
+      database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, metrics: .forTests(),
+      policy: policy,
       alerts: alerts.record, notices: notices.record, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter)
   }
 

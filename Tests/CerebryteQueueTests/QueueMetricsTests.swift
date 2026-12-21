@@ -1,0 +1,420 @@
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteQueue
+
+// What the queue counts and gauges (docs/spec/metrics.md; docs/operations.md, "Observability"): each change once,
+// and only once it is stored.
+
+private func reference(_ offer: Offer) -> AttemptReference {
+  AttemptReference(jobID: offer.jobID, attempt: offer.attempt)
+}
+
+private func node(_ id: String) -> [String: String] { ["node": id] }
+
+private func transition(_ to: String, _ reason: String) -> [String: String] { ["to": to, "reason": reason] }
+
+private extension Harness {
+  func counted(_ family: MetricFamily) -> [[String: String]: Double] { queue.metrics.series(family) }
+}
+
+// MARK: Transitions
+
+@Test(.timeLimit(.minutes(1))) func eachStepOfAJobsLifeIsCountedOnce() async throws {
+  let harness = try Harness()
+  let offer = try await harness.running()
+  #expect(
+    harness.counted(MetricCatalogue.queueTransitionsTotal) == [
+      transition("queued", "submitted_under_development_key"): 1, transition("assigned", "offered"): 1,
+      transition("running", "started"): 1,
+    ])
+  try await harness.report(offer, .succeeded)
+  #expect(harness.counted(MetricCatalogue.queueTransitionsTotal)[transition("succeeded", "succeeded")] == 1)
+  #expect(harness.counted(MetricCatalogue.queueTransitionsTotal).values.reduce(0, +) == 4)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRepeatedRequestCountsNothingTwice() async throws {
+  let harness = try Harness()
+  let spec = try harness.fleet.jobSpec(by: Fleet.laptop)
+  _ = try await harness.queue.submit(spec)
+  _ = try await harness.queue.submit(spec)
+  #expect(
+    harness.counted(MetricCatalogue.queueTransitionsTotal) == [
+      transition("queued", "submitted_under_development_key"): 1
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func aTransactionThatRollsBackCountsNothing() async throws {
+  let harness = try Harness()
+  try harness.database.withConnection {
+    try $0.run(
+      "CREATE TRIGGER refuse_events BEFORE INSERT ON job_events BEGIN SELECT RAISE(ABORT, 'no'); END")
+  }
+  await expectRejection(.storeUnavailable) { try await harness.submit() }
+  #expect(harness.counted(MetricCatalogue.queueTransitionsTotal).isEmpty)
+  try harness.database.withConnection { try $0.run("DROP TRIGGER refuse_events") }
+  _ = try await harness.submit()
+  #expect(harness.counted(MetricCatalogue.queueTransitionsTotal).values.reduce(0, +) == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aFencedAttemptIsCountedOncePerFence() async throws {
+  let harness = try Harness()
+  let offer = try await harness.running()
+  try await harness.report(offer, .infrastructureFailure)
+  // The job is queued again; a newer attempt supersedes the first, which its node still lists.
+  harness.clock.advance(by: 31)
+  let second = try await harness.offer()
+  try await harness.start(second)
+  for _ in 0..<3 { try await harness.heartbeat(Fleet.mac, running: [reference(offer)]) }
+  #expect(
+    harness.counted(MetricCatalogue.queueTransitionsTotal)[transition("running", "fenced_superseded")] == 1)
+}
+
+// MARK: Nodes
+
+@Test(.timeLimit(.minutes(1))) func lapsedOffersAreCountedPerNodeAndTheThirdExcludesTheNode() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit()
+  for _ in 1...3 {
+    _ = try await harness.offer(to: Fleet.mac)
+    try await harness.heartbeat(Fleet.mac)
+    try await harness.sweep(after: 61)
+  }
+  #expect(harness.counted(MetricCatalogue.nodeOffersLapsedTotal) == [node(Fleet.mac): 3])
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
+  #expect(harness.counted(MetricCatalogue.nodeOverCapacityTotal).isEmpty)
+  #expect(harness.counted(MetricCatalogue.queueTransitionsTotal)[transition("queued", "node_suspect")] == 3)
+  // Another lapse after the exclusion changes nothing there.
+  #expect(try await harness.offer(to: Fleet.otherMac).attempt == 4)
+  try await harness.heartbeat(Fleet.otherMac)
+  try await harness.sweep(after: 61)
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
+}
+
+@Test(.timeLimit(.minutes(1))) func anOfferThatTimesOutOnALiveNodeIsCountedAsLapsed() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit()
+  _ = try await harness.offer()
+  harness.clock.advance(by: 61)
+  try await harness.heartbeat()
+  try await harness.queue.sweep()
+  #expect(harness.counted(MetricCatalogue.nodeOffersLapsedTotal) == [node(Fleet.mac): 1])
+  #expect(
+    harness.counted(MetricCatalogue.queueTransitionsTotal)[transition("queued", "offer_timed_out")] == 1)
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal).isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func startsRefusedForTheNodesOwnReportAreCountedAsOverCapacity() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit()
+  let low = Capacity(memoryBytes: 1 << 20, cpuMillis: 8000, gpus: 1, macosVMSlots: 2)
+  for _ in 0..<3 {
+    let offer = try await harness.offer()
+    try await harness.heartbeat(capacity: low, running: [reference(offer)])
+  }
+  #expect(harness.counted(MetricCatalogue.nodeOverCapacityTotal) == [node(Fleet.mac): 3])
+  #expect(harness.counted(MetricCatalogue.nodeOffersLapsedTotal).isEmpty)
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
+}
+
+@Test(.timeLimit(.minutes(1))) func aRefusalExcludesTheNodeFromTheJobAndIsCountedOnce() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit()
+  let offer = try await harness.offer()
+  try await harness.report(offer, .refused)
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
+  #expect(
+    harness.counted(MetricCatalogue.queueTransitionsTotal)[transition("queued", "refused_by_worker")] == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func protocolViolationsAreCountedOncePerAttempt() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit()
+  let offer = try await harness.offer()
+  await expectRejection(.outcomeNotAllowed) { try await harness.report(offer, .succeeded) }
+  await expectRejection(.outcomeNotAllowed) { try await harness.report(offer, .failed) }
+  #expect(
+    harness.counted(MetricCatalogue.nodeProtocolViolationsTotal) == [
+      ["node": Fleet.mac, "reason": "started_without_acknowledgement"]: 1
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func anotherNodesAttemptListedByANodeIsCountedAsItsViolation() async throws {
+  let harness = try Harness()
+  _ = try await harness.running(on: Fleet.mac)
+  let theirs = try await harness.running(on: Fleet.otherMac, by: Fleet.agent)
+  try await harness.heartbeat(Fleet.mac, running: [reference(theirs)])
+  try await harness.heartbeat(Fleet.mac, running: [reference(theirs)])
+  #expect(
+    harness.counted(MetricCatalogue.nodeProtocolViolationsTotal) == [
+      ["node": Fleet.mac, "reason": "fenced_not_assigned_to_node"]: 1
+    ])
+}
+
+// MARK: Counting never fails a request
+
+@Test(.timeLimit(.minutes(1))) func anExclusionTheStoreCannotSayIsNotCountedAndTheRequestStillSucceeds()
+  async throws
+{
+  var tuning = QueuePolicy.Tuning()
+  tuning.abandonedOffersBeforeExclusion = 1
+  let harness = try Harness(policy: try QueuePolicy(tuning))
+  let job = try await harness.submit()
+  _ = try await harness.offer()
+  try harness.database.withConnection {
+    try $0.run("ALTER TABLE job_refusals RENAME TO job_refusals_unreadable")
+  }
+  try await harness.sweep(after: 61)
+  #expect(try await harness.job(job.jobID).state == .queued)
+  #expect(harness.counted(MetricCatalogue.nodeOffersLapsedTotal) == [node(Fleet.mac): 1])
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal).isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func anExclusionIsCountedOnlyWhereTheLapseCrossesTheThreshold() async throws {
+  var tuning = QueuePolicy.Tuning()
+  tuning.abandonedOffersBeforeExclusion = 2
+  let harness = try Harness(policy: try QueuePolicy(tuning))
+  _ = try await harness.submit()
+  _ = try await harness.offer()
+  try await harness.sweep(after: 61)
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal).isEmpty)
+  try await harness.heartbeat()
+  _ = try await harness.claim()
+  try await harness.sweep(after: 61)
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
+  // The offer is lapsed by the other node too: its own count of one is below the threshold.
+  _ = try await harness.offer(to: Fleet.otherMac)
+  try await harness.sweep(after: 61)
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
+}
+
+/// A threshold lowered under a node's pending offer excludes the node without an event, so the lapse that follows
+/// is not the crossing.
+@Test(.timeLimit(.minutes(1)))
+func aLapseAfterALoweredThresholdAlreadyExcludedTheNodeIsNotCounted() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  _ = try await harness.submit()
+  for _ in 1...2 {
+    _ = try await harness.offer()
+    try await harness.sweep(after: 61)
+  }
+  _ = try await harness.offer()
+  try await harness.tune { $0.abandonedOffersBeforeExclusion = 1 }
+  try await harness.sweep(after: 61)
+  #expect(harness.counted(MetricCatalogue.nodeOffersLapsedTotal) == [node(Fleet.mac): 3])
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal).isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func aSweepWhoseMetricsCannotBeReadStillSweepsAndLeavesTheGaugesAsTheyWere()
+  async throws
+{
+  let harness = try Harness()
+  _ = try await harness.submit()
+  try await harness.queue.sweep()
+  #expect(harness.counted(MetricCatalogue.queueJobs)[["state": "queued"]] == 1)
+  _ = try await harness.submit(by: Fleet.agent)
+  try harness.database.withConnection {
+    try $0.run("ALTER TABLE enrollment_requests RENAME COLUMN response TO response_unreadable")
+  }
+  try await harness.sweep(after: 1)
+  #expect(harness.counted(MetricCatalogue.queueJobs)[["state": "queued"]] == 1)
+  #expect(harness.notices.all.count == 1)
+  guard case .metricsRefreshFailed(let reason)? = harness.notices.all.first else {
+    Issue.record("no notice of the failed refresh")
+    return
+  }
+  #expect(reason == "store_unavailable")
+}
+
+// MARK: Authorization
+
+@Test(.timeLimit(.minutes(1))) func everyGrantDecisionIsCountedWithItsPermissionAndResult() async throws {
+  let harness = try Harness()
+  try await harness.heartbeat()
+  let decisions = harness.counted(MetricCatalogue.authzDecisionsTotal)
+  let heartbeat = [
+    "verifier": "coordinator", "permission": "node.heartbeat", "result": "allowed", "reason": "none",
+  ]
+  #expect(decisions[heartbeat] == 1)
+  try harness.changeRoster { $0.bind(Fleet.mac, toRoleWith: []) }
+  await expectRejection(.permissionDenied(.permissionNotGranted)) { try await harness.heartbeat() }
+  let denied = [
+    "verifier": "coordinator", "permission": "node.heartbeat", "result": "denied",
+    "reason": "permission_not_granted",
+  ]
+  #expect(harness.counted(MetricCatalogue.authzDecisionsTotal)[denied] == 1)
+}
+
+// MARK: Gauges
+
+@Test(.timeLimit(.minutes(1))) func gaugesFromTheDatabaseAreReadBySweepsAndNotBefore() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit()
+  #expect(harness.counted(MetricCatalogue.queueJobs).isEmpty)
+  try await harness.queue.sweep()
+  let queued = ["state": "queued"]
+  #expect(harness.counted(MetricCatalogue.queueJobs)[queued] == 1)
+  // A change between sweeps is not seen until the next: reading the metrics runs no SQL.
+  _ = try await harness.submit(by: Fleet.agent)
+  #expect(harness.counted(MetricCatalogue.queueJobs)[queued] == 1)
+  harness.clock.advance(by: 20)
+  try await harness.queue.sweep()
+  #expect(harness.counted(MetricCatalogue.queueJobs)[queued] == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) func theSweepGaugesEqualADirectCountOfTheQueue() async throws {
+  let harness = try Harness()
+  let running = try await harness.running()
+  var interactive = Fleet.defaultSchedule
+  interactive.band = .interactive
+  _ = try await harness.submit(schedule: interactive)
+  _ = try await harness.submit()
+  _ = try await harness.submit(by: Fleet.agent)
+  harness.clock.advance(by: 90)
+  try await harness.heartbeat(running: [reference(running)])
+  try await harness.queue.sweep()
+  for state in ["queued", "assigned", "running", "cancel_requested", "outcome_unknown"] {
+    let direct = try harness.scalar("SELECT count(*) FROM jobs WHERE state = ?1", [.text(state)])
+    #expect(harness.counted(MetricCatalogue.queueJobs)[["state": state]] == Double(direct), "\(state)")
+  }
+  let waits = harness.counted(MetricCatalogue.queueOldestWaitSeconds)
+  #expect(Set(waits.keys.compactMap { $0["band"] }) == Set(BandLabel.allCases.map(\.rawValue)))
+  #expect(waits[["band": "interactive"]] == 90)
+  #expect(waits[["band": "urgent"]] == 0)
+  #expect(harness.queue.metrics.value(MetricCatalogue.queueJobsWithoutRecipient) == 0)
+}
+
+@Test(.timeLimit(.minutes(1))) func nodeGaugesFollowTheNodesHeartbeatsAndLiveness() async throws {
+  let harness = try Harness()
+  try await harness.heartbeat(Fleet.mac)
+  harness.clock.advance(by: 10)
+  try await harness.heartbeat(Fleet.otherMac)
+  harness.clock.advance(by: 5)
+  try await harness.queue.sweep()
+  let metrics = harness.queue.metrics
+  #expect(metrics.value(MetricCatalogue.nodeHeartbeatAgeSeconds, node(Fleet.mac)) == 15)
+  #expect(metrics.value(MetricCatalogue.nodeHeartbeatAgeSeconds, node(Fleet.otherMac)) == 5)
+  #expect(
+    metrics.value(MetricCatalogue.nodeCapacityMemoryBytes, node(Fleet.mac))
+      == Double(Fleet.defaultCapacity.memoryBytes))
+  #expect(
+    metrics.value(MetricCatalogue.nodeCapacityCpuMillis, node(Fleet.mac))
+      == Double(Fleet.defaultCapacity.cpuMillis))
+  #expect(
+    harness.counted(MetricCatalogue.nodes) == [
+      ["liveness": "alive"]: 2, ["liveness": "suspect"]: 0, ["liveness": "lost"]: 0,
+    ])
+  try await harness.heartbeat(Fleet.mac)
+  try await harness.sweep(after: 61)
+  #expect(
+    harness.counted(MetricCatalogue.nodes) == [
+      ["liveness": "alive"]: 0, ["liveness": "suspect"]: 2, ["liveness": "lost"]: 0,
+    ])
+  try await harness.sweep(after: 130)
+  #expect(
+    harness.counted(MetricCatalogue.nodes) == [
+      ["liveness": "alive"]: 0, ["liveness": "suspect"]: 0, ["liveness": "lost"]: 2,
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func aNodeTheRosterNoLongerListsLeavesTheMetrics() async throws {
+  let harness = try Harness()
+  try await harness.heartbeat(Fleet.mac)
+  try await harness.heartbeat(Fleet.otherMac)
+  harness.queue.metrics.increment(
+    MetricCatalogue.nodeOffersLapsedTotal,
+    labels: [LabelValue(node: try #require(MetricNodeID(Fleet.otherMac)))])
+  try await harness.queue.sweep()
+  #expect(
+    Set(harness.counted(MetricCatalogue.nodeHeartbeatAgeSeconds).keys) == [
+      node(Fleet.mac), node(Fleet.otherMac),
+    ])
+  try harness.changeRoster { document in document.identities.removeAll { $0.id == Fleet.otherMac } }
+  try await harness.queue.sweep()
+  #expect(Set(harness.counted(MetricCatalogue.nodeHeartbeatAgeSeconds).keys) == [node(Fleet.mac)])
+  #expect(harness.counted(MetricCatalogue.nodeOffersLapsedTotal).isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func theRosterGaugesFollowTheRosterAndItsCheckpoint() async throws {
+  let harness = try Harness(published: false)
+  _ = try await harness.queue.publishRoster(harness.fleet.roster.encoded)
+  try await harness.queue.sweep()
+  #expect(harness.counted(MetricCatalogue.authzRosterVersion) == [["verifier": "coordinator"]: 1])
+  #expect(harness.counted(MetricCatalogue.authzRosterAgeSeconds).isEmpty)
+  _ = try await harness.queue.publishCheckpoint(try harness.fleet.checkpoint(of: harness.fleet.roster))
+  harness.clock.advance(by: 25)
+  try await harness.queue.sweep()
+  #expect(harness.counted(MetricCatalogue.authzRosterAgeSeconds) == [["verifier": "coordinator"]: 25])
+}
+
+/// The decision to let a node run a job it lists is made inside the heartbeat's transaction.
+@Test(.timeLimit(.minutes(1)))
+func aDecisionInATransactionThatRollsBackIsCountedOnlyOnceItCommits() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit()
+  let offer = try await harness.offer()
+  let low = Capacity(memoryBytes: 1 << 20, cpuMillis: 8000, gpus: 1, macosVMSlots: 2)
+  let running = [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)]
+  let allowed = [
+    "verifier": "coordinator", "permission": "node.jobs.run", "result": "allowed", "reason": "none",
+  ]
+  // The claim that made the offer was one decision of its own.
+  let before = harness.counted(MetricCatalogue.authzDecisionsTotal)[allowed]
+  try harness.database.withConnection {
+    try $0.run("CREATE TRIGGER refuse_ends BEFORE UPDATE ON attempts BEGIN SELECT RAISE(ABORT, 'no'); END")
+  }
+  await expectRejection(.storeUnavailable) { try await harness.heartbeat(capacity: low, running: running) }
+  #expect(harness.counted(MetricCatalogue.authzDecisionsTotal)[allowed] == before)
+  try harness.database.withConnection { try $0.run("DROP TRIGGER refuse_ends") }
+  try await harness.heartbeat(capacity: low, running: running)
+  #expect(harness.counted(MetricCatalogue.authzDecisionsTotal)[allowed] == (before ?? 0) + 1)
+}
+
+/// The denial is decided inside the heartbeat's transaction, which a trigger then rolls back.
+@Test(.timeLimit(.minutes(1)))
+func aDenialInsideARolledBackTransactionIsStillCounted() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit()
+  let offer = try await harness.offer()
+  try harness.changeRoster {
+    $0.bind(
+      Fleet.mac, toRoleWith: [Grant(permission: "node.heartbeat", scope: GrantScope(), condition: .none)])
+  }
+  let denied = [
+    "verifier": "coordinator", "permission": "node.jobs.run", "result": "denied",
+    "reason": "permission_not_granted",
+  ]
+  try harness.database.withConnection {
+    try $0.run("CREATE TRIGGER refuse_ends BEFORE UPDATE ON attempts BEGIN SELECT RAISE(ABORT, 'no'); END")
+  }
+  await expectRejection(.storeUnavailable) {
+    try await harness.heartbeat(running: [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)])
+  }
+  #expect(harness.counted(MetricCatalogue.authzDecisionsTotal)[denied] == 1)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func anExclusionIsCountedOnlyOnceItsTransactionCommits() async throws {
+  var tuning = QueuePolicy.Tuning()
+  tuning.abandonedOffersBeforeExclusion = 1
+  let harness = try Harness(policy: try QueuePolicy(tuning))
+  _ = try await harness.submit()
+  _ = try await harness.offer()
+  try harness.database.withConnection {
+    try $0.run(
+      "CREATE TRIGGER refuse_events BEFORE INSERT ON job_events BEGIN SELECT RAISE(ABORT, 'no'); END")
+  }
+  harness.clock.advance(by: 61)
+  await expectRejection(.storeUnavailable) { try await harness.queue.sweep() }
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal).isEmpty)
+  #expect(harness.counted(MetricCatalogue.nodeOffersLapsedTotal).isEmpty)
+  try harness.database.withConnection { try $0.run("DROP TRIGGER refuse_events") }
+  try await harness.queue.sweep()
+  #expect(harness.counted(MetricCatalogue.nodeExclusionsTotal) == [node(Fleet.mac): 1])
+}

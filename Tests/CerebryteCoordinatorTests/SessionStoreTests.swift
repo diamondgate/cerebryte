@@ -1,3 +1,4 @@
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteSession
@@ -18,9 +19,11 @@ private func store(
   interleaving: SessionStore.Interleaving = SessionStore.Interleaving()
 ) -> SessionStore {
   let roster = scene.roster
+  let logger = Logger(label: "test") { _ in log }
+  let instruments = sessionInstruments(logger)
   return SessionStore(
     settings: settings, clock: scene.clock, roster: { roster.current }, replayStore: replayStore,
-    logger: Logger(label: "test") { _ in log }, interleaving: interleaving)
+    metrics: instruments.metrics, alerts: instruments.alerts, logger: logger, interleaving: interleaving)
 }
 
 /// A whole handshake by `id` through `store`: the client's open session.
@@ -102,9 +105,11 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 @Test(.timeLimit(.minutes(1))) func withoutARosterNoSessionOpens() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
+  let logger = Logger(label: "test") { _ in log }
+  let instruments = sessionInstruments(logger)
   let sessions = SessionStore(
     settings: SessionSettings(), clock: scene.clock, roster: { nil }, replayStore: InMemoryReplayStore(),
-    logger: Logger(label: "test") { _ in log })
+    metrics: instruments.metrics, alerts: instruments.alerts, logger: logger)
   #expect(throws: SessionRefusal.rosterUnavailable) {
     try sessions.open(try scene.initiator().hello, as: scene.identity)
   }
@@ -423,7 +428,7 @@ extension CapturedLog {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
-  #expect(sessions.counters == SessionCounters())
+  #expect(sessions.metrics.series(MetricCatalogue.handshakesTotal).isEmpty)
   #expect(sessions.activeCount == 0)
   let handshake = try scene.initiator()
   let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
@@ -438,11 +443,15 @@ extension CapturedLog {
   #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
   #expect(sessions.activeCount == 1)
 
-  let counters = sessions.counters
-  #expect(counters.handshakes == ["opened": 2, "refused": 1])
-  #expect(counters.handshakesTimed == 2)
-  #expect(counters.envelopeRejects == ["replayed": 1, "malformed_frame": 1, "frame_unseal_failed": 1])
-  #expect(counters.replayRejects == 1)
+  let metrics = sessions.metrics
+  #expect(
+    metrics.series(MetricCatalogue.handshakesTotal) == [["result": "opened"]: 2, ["result": "refused"]: 1])
+  #expect(metrics.observations(MetricCatalogue.handshakeSeconds).count == 2)
+  #expect(
+    metrics.series(MetricCatalogue.envelopeRejectsTotal) == [
+      ["reason": "replayed"]: 1, ["reason": "malformed_frame"]: 1, ["reason": "frame_unseal_failed"]: 1,
+    ])
+  #expect(metrics.value(MetricCatalogue.replayRejectsTotal) == 1)
 }
 
 /// A frame that does not open in an open session is raised, with the session it ended; a frame of no session is
@@ -461,7 +470,9 @@ extension CapturedLog {
   #expect(raised["session_id"]?.description == session.sessionID.description)
   #expect(raised["peer"]?.description == Fleet.laptop)
   #expect(raised["reason"]?.description == "frame_unseal_failed")
+  #expect(raised["alert"]?.description == "true")
   #expect(log.alerts("session_frame_rejected").count == 1)
+  #expect(sessions.metrics.series(MetricCatalogue.alertsTotal) == [["alert": "session_frame_rejected"]: 1])
 }
 
 /// More refused handshakes than the threshold within the window raise one alert per window.
@@ -675,7 +686,10 @@ private final class ForgetfulReplayStore: ReplayStore {
   #expect(throws: SessionRefusal.unknown) { try sessions.screen(Data(frame.prefix(Frame.headerCount))) }
   #expect(throws: SessionRefusal.unknown) { try sessions.receive(frame) }
   #expect(throws: SessionRefusal.frame(.malformed)) { try sessions.screen(Data([0, 1])) }
-  #expect(sessions.counters.envelopeRejects == ["session_unknown": 2, "malformed_frame": 1])
+  #expect(
+    sessions.metrics.series(MetricCatalogue.envelopeRejectsTotal) == [
+      ["reason": "session_unknown"]: 2, ["reason": "malformed_frame"]: 1,
+    ])
   // A frame of a session held passes.
   let held = try openSession(sessions, scene)
   try sessions.screen(try held.seal(SessionRequest(method: "GET", path: "/jobs")))
@@ -694,7 +708,7 @@ private final class ForgetfulReplayStore: ReplayStore {
   scene.clock.advance(by: 60)
   #expect(throws: SessionRefusal.self) { try sessions.open(Data("hello".utf8), as: scene.identity) }
   #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0", "4"])
-  #expect(sessions.counters.envelopeRejects["malformed"] == 6)
+  #expect(sessions.metrics.value(MetricCatalogue.envelopeRejectsTotal, ["reason": "malformed"]) == 6)
 
   // A replayed hello verified its signature first: each is logged, with its signer.
   let handshake = try scene.initiator()

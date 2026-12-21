@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -48,7 +49,7 @@ private func directoryHarness(rosters count: Int = 1) async throws -> (Harness, 
   // An up-to-date requester gets no rosters.
   let current = try await harness.queue.readDirectory(try fleet.directoryRequest(rosterVersion: 2))
   #expect(current.roster.rosters.isEmpty)
-  #expect(harness.queue.directoryRequests == ["answered": 2])
+  #expect(harness.queue.metrics.series(MetricCatalogue.directoryRequestsTotal) == [["result": "accepted"]: 2])
 }
 
 /// Any active identity holding `roster.read` reads it: nodes, operator devices, agents and client devices alike.
@@ -90,7 +91,10 @@ private func directoryHarness(rosters count: Int = 1) async throws -> (Harness, 
   let request = try harness.fleet.directoryRequest()
   _ = try await harness.queue.readDirectory(request)
   await expectRejection(.object(.replayed)) { try await harness.queue.readDirectory(request) }
-  #expect(harness.queue.directoryRequests == ["answered": 1, "replayed": 1])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.directoryRequestsTotal) == [
+      ["result": "accepted"]: 1, ["result": "refused"]: 1,
+    ])
 }
 
 /// Without `roster.read` an identity is refused, and is sent no roster with the refusal.

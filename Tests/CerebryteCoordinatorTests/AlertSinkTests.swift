@@ -1,0 +1,124 @@
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteTestSupport
+import Foundation
+import Logging
+import Testing
+
+@testable import CerebryteCoordinator
+
+// Every alert of the coordinator goes through one sink (docs/operations.md, "Observability"): a warning whose message
+// is the token, with `alert` `true`, counted once per raise.
+
+/// An alert of the queue under each token, or nil for a token the queue does not raise. The switch has no default, so
+/// a token added to `AlertLabel` is answered here, and a `QueueAlert` that gains a case needs a token to be logged
+/// under (see `QueueAlert.token`), which then needs an answer here.
+private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
+  switch token {
+  case .startedWithoutAcknowledgement:
+    .startedWithoutAcknowledgement(node: Fleet.mac, jobID: "ab", attempt: 1)
+  case .schedulingSettingChanged:
+    .schedulingSettingChanged(
+      reason: .boundsClamped, setting: "queued_limit", from: "20", to: "40", rosterVersion: 3)
+  case .livenessThresholdsAtEngineDefaults: .livenessThresholdsAtEngineDefaults(rosterVersion: 4)
+  case .rosterCheckpointRefused: .rosterCheckpointRefused(reason: "malformed", source: .publish)
+  case .rosterRefused: .rosterRefused(reason: "malformed", source: .publish, claimedVersion: nil)
+  case .rosterForkDetected: .rosterForkDetected(version: 2, held: "aa", published: "bb")
+  case .rosterStale: .rosterStale(ageSeconds: nil, boundSeconds: 300)
+  case .nodeWithoutPrekey: .nodeWithoutPrekey(node: Fleet.mac, missingSeconds: 60)
+  case .jobWithoutRecipient: .jobWithoutRecipient(jobID: "cd")
+  case .sealingCheckFailed: .sealingCheckFailed(check: .dropPrekeys, reason: "store_unavailable")
+  case .enrollmentWithoutToken: .enrollmentWithoutToken(tokenID: "ef", suppressed: 0)
+  case .coordinatorUnreachable, .attemptsFencedRepeatedly, .clockSkewSuspected, .identityKeyMismatch,
+    .cancelRefused, .resultDeliveryUnconfirmed, .prekeyUnpublished, .prekeyChurn, .payloadUnsealFailed,
+    .sessionFrameRejected, .sessionHandshakeRefusals, .sessionCapacityReached, .sessionSuiteBelowFloor,
+    .enrollmentResponseRefused:
+    nil
+  }
+}
+
+/// One alert of each kind the queue raises, in the order of the tokens.
+private let everyQueueAlert: [QueueAlert] = AlertLabel.allCases.compactMap(queueAlert)
+
+private func sink(_ log: CapturedLog, _ metrics: MetricRegistry, at time: TimeInterval = 1_000) -> AlertSink {
+  AlertSink(
+    metrics: metrics, clock: FixedWallClock(time), logger: Logger(label: "test") { _ in log })
+}
+
+private struct FixedWallClock: WallClock {
+  let time: TimeInterval
+  init(_ time: TimeInterval) { self.time = time }
+  func now() -> Date { Date(timeIntervalSince1970: time) }
+}
+
+private func registry() -> MetricRegistry { MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0) }
+
+@Test(.timeLimit(.minutes(1))) func eachQueueAlertIsLoggedUnderTheTokenItWasListedBy() {
+  for token in AlertLabel.allCases {
+    if let alert = queueAlert(token) { #expect(alert.token == token) }
+  }
+  #expect(everyQueueAlert.count == 11)
+}
+
+@Test(.timeLimit(.minutes(1))) func eachQueueAlertIsLoggedUnderItsTokenWithAlertTrue() {
+  let log = CapturedLog()
+  let alerts = sink(log, registry())
+  for alert in everyQueueAlert { alerts.queueAlerts(alert) }
+  #expect(log.all.map(\.0) == Array(repeating: Logger.Level.warning, count: everyQueueAlert.count))
+  #expect(log.all.map(\.1) == AlertLabel.allCases.filter { queueAlert($0) != nil }.map(\.rawValue))
+  #expect(log.all.allSatisfy { $0.2["alert"] == "true" })
+}
+
+@Test(.timeLimit(.minutes(1))) func eachRaiseIsCountedOnceUnderItsToken() {
+  let metrics = registry()
+  let alerts = sink(CapturedLog(), metrics)
+  for alert in everyQueueAlert { alerts.queueAlerts(alert) }
+  alerts.raise(.sessionCapacityReached)
+  alerts.raise(.sessionCapacityReached)
+  let counted = metrics.series(MetricCatalogue.alertsTotal)
+  #expect(counted.count == everyQueueAlert.count + 1)
+  #expect(counted[["alert": "session_capacity_reached"]] == 2)
+  #expect(counted[["alert": "node_without_prekey"]] == 1)
+  #expect(counted.filter { $0.key["alert"] != "session_capacity_reached" }.values.allSatisfy { $0 == 1 })
+}
+
+@Test(.timeLimit(.minutes(1))) func theLastRaisedTimeIsKeptPerToken() {
+  let metrics = registry()
+  let log = CapturedLog()
+  sink(log, metrics, at: 1_000).raise(.rosterStale)
+  sink(log, metrics, at: 1_500).raise(.rosterStale)
+  sink(log, metrics, at: 1_200).raise(.jobWithoutRecipient)
+  #expect(
+    metrics.series(MetricCatalogue.alertLastRaisedTimestampSeconds) == [
+      ["alert": "roster_stale"]: 1_500, ["alert": "job_without_recipient"]: 1_200,
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func anAlertsDetailsAreKeptAndAlertIsNotTakenFromThem() {
+  let log = CapturedLog()
+  sink(log, registry()).raise(.enrollmentResponseRefused, ["request_id": "r1", "alert": "false"])
+  #expect(log.all.count == 1)
+  #expect(log.all.first?.1 == "enrollment_response_refused")
+  #expect(log.all.first?.2["request_id"] == "r1")
+  #expect(log.all.first?.2["alert"] == "true")
+}
+
+@Test(.timeLimit(.minutes(1))) func theThreeSettingAlertsKeepTheirDetails() {
+  let log = CapturedLog()
+  let alerts = sink(log, registry())
+  for token in [
+    AlertLabel.startedWithoutAcknowledgement, .schedulingSettingChanged, .livenessThresholdsAtEngineDefaults,
+  ] {
+    if let alert = queueAlert(token) { alerts.queueAlerts(alert) }
+  }
+  #expect(
+    log.all.map(\.2) == [
+      ["node_id": "\(Fleet.mac)", "job_id": "ab", "attempt": "1", "alert": "true"],
+      [
+        "reason": "bounds_clamped", "setting": "queued_limit", "old_value": "20", "new_value": "40",
+        "roster_version": "3", "alert": "true",
+      ],
+      ["roster_version": "4", "alert": "true"],
+    ])
+}

@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -86,7 +87,8 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
     try await harness.queue.submit(repeated, schedule: try repeated.body.validated(), recipients: [])
   }
   #expect(try harness.requestRows() == rows)
-  #expect(harness.queue.rosterChangedRefusals == [.jobSpec: 2])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [["object_type": "job-spec"]: 2])
   guard case .existing(let existing) = try await harness.queue.submit(spec) else {
     Issue.record("the repeat sent again was not answered with its job")
     return
@@ -114,7 +116,10 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   await expectRejection(.rosterChanged(checked: 2, current: 3)) { try await harness.queue.cancel(repeated) }
   #expect(try harness.requestRows() == rows)
   #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .cancelled)
-  #expect(harness.queue.rosterChangedRefusals == [.jobCancel: 2])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [
+      ["object_type": "job-cancel"]: 2
+    ])
 }
 
 @Test(.timeLimit(.minutes(1))) func aClaimCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
@@ -136,7 +141,9 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   await expectRejection(.rosterChanged(checked: 2, current: 3)) { try await harness.queue.claim(repeated) }
   #expect(try harness.requestRows() == rows)
   #expect(try await harness.queue.claim(claim) == .offer(offer))
-  #expect(harness.queue.rosterChangedRefusals == [.jobClaim: 2])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [["object_type": "job-claim"]: 2]
+  )
 }
 
 /// Refused before it is recorded, a long poll never waits.
@@ -160,7 +167,9 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   let job = try await harness.submit()
   guard case .offer(let offer) = try await value(of: waiting) else { throw HarnessError.noOffer }
   #expect(offer.jobID == job.jobID)
-  #expect(harness.queue.rosterChangedRefusals == [.jobClaim: 1])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [["object_type": "job-claim"]: 1]
+  )
 }
 
 @Test(.timeLimit(.minutes(1))) func aStartCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
@@ -182,7 +191,10 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   await expectRejection(.rosterChanged(checked: 2, current: 3)) { try await harness.queue.start(repeated) }
   #expect(try harness.requestRows() == rows)
   #expect(try await harness.queue.start(start, jobID: offer.jobID, attempt: offer.attempt).state == .running)
-  #expect(harness.queue.rosterChangedRefusals == [.attemptStart: 2])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [
+      ["object_type": "attempt-start"]: 2
+    ])
 }
 
 @Test(.timeLimit(.minutes(1))) func aResultCheckedUnderAnOlderRosterIsRefusedUnspent() async throws {
@@ -205,7 +217,10 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(try harness.requestRows() == rows)
   #expect(
     try await harness.queue.report(result, jobID: offer.jobID, attempt: offer.attempt).state == .succeeded)
-  #expect(harness.queue.rosterChangedRefusals == [.attemptResult: 2])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [
+      ["object_type": "attempt-result"]: 2
+    ])
 }
 
 /// Neither the node's liveness nor the offers it lists move: the heartbeat after it, a second later, does that.
@@ -232,7 +247,9 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   }
   #expect(try harness.requestRows() == rows)
   await expectRejection(.object(.replayed)) { try await harness.queue.heartbeat(heartbeat) }
-  #expect(harness.queue.rosterChangedRefusals == [.heartbeat: 2])
+  #expect(
+    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [["object_type": "heartbeat"]: 2]
+  )
 }
 
 /// Only a key holder sees it: the request's signatures verified.
@@ -327,5 +344,5 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   harness.sleeper.advance(by: .seconds(25))
   #expect(try await value(of: waiting) == .noWork)
   #expect(try harness.scalar("SELECT count(*) FROM attempts") == 0)
-  #expect(harness.queue.rosterChangedRefusals.isEmpty)
+  #expect(harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal).isEmpty)
 }

@@ -1,3 +1,4 @@
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteSession
@@ -76,8 +77,10 @@ final class SessionStore: Sendable {
   /// Where hellos are recorded against replay: the queue's, which survives a restart.
   private let replayStore: any ReplayStore
   private let logger: Logger
+  let metrics: MetricRegistry
+  private let alerts: AlertSink
   private let state = Mutex(State())
-  private let watch: Mutex<(counters: SessionCounters, alarms: SessionAlarms)>
+  private let alarms: Mutex<SessionAlarms>
   private let interleaving: Interleaving
 
   /// Points where a test runs something of its own, to fix the order of what would otherwise race. Each runs outside
@@ -91,20 +94,21 @@ final class SessionStore: Sendable {
 
   init(
     settings: SessionSettings, clock: any WallClock, roster: @escaping @Sendable () -> RosterHolder.Trust?,
-    replayStore: any ReplayStore, logger: Logger, interleaving: Interleaving = Interleaving()
+    replayStore: any ReplayStore, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
+    interleaving: Interleaving = Interleaving()
   ) {
     self.settings = settings
     self.clock = clock
     self.roster = roster
     self.replayStore = replayStore
     self.logger = logger
+    self.metrics = metrics
+    self.alerts = alerts
     self.interleaving = interleaving
-    watch = Mutex((SessionCounters(), SessionAlarms(settings)))
+    alarms = Mutex(SessionAlarms(settings))
   }
 
-  var counters: SessionCounters { watch.withLock { $0.counters } }
-
-  /// `sessions_active`: the sessions open now, pending ones not counted.
+  /// The sessions open now, pending ones not counted.
   var activeCount: Int { state.withLock { $0.open.count } }
 
   /// The initiator as the roster listed it when its hello was checked.
@@ -180,7 +184,7 @@ final class SessionStore: Sendable {
     let started = ContinuousClock.now
     guard let trust = roster() else {
       refused("roster_unavailable", afterSignature: false)
-      watch.withLock { $0.counters.handshakes["refused", default: 0] += 1 }
+      countHandshake(.refused)
       throw .rosterUnavailable
     }
     let pending: PendingSession
@@ -224,7 +228,7 @@ final class SessionStore: Sendable {
     log(ended)
     switch admission {
     case .held:
-      watch.withLock { $0.alarms.held() }
+      alarms.withLock { $0.held() }
       return pending.accept
     case .full(let limit):
       refusedForCapacity(limit, peer: peer.id)
@@ -321,7 +325,7 @@ final class SessionStore: Sendable {
 
   private func sessionID(of frame: Data) throws(SessionRefusal) -> SessionID {
     guard let id = Frame.sessionID(of: frame) else {
-      watch.withLock { $0.counters.envelopeRejects[FrameRejection.malformed.rawValue, default: 0] += 1 }
+      countEnvelopeReject(FrameRejection.malformed.rawValue)
       throw .frame(.malformed)
     }
     return id
@@ -329,7 +333,7 @@ final class SessionStore: Sendable {
 
   /// A frame of no session held: `envelope_rejects_total{reason="session_unknown"}`.
   private func countUnknown() {
-    watch.withLock { $0.counters.envelopeRejects[APIProblem.sessionUnknown.reason, default: 0] += 1 }
+    countEnvelopeReject(APIProblem.sessionUnknown.reason)
   }
 
   private func finish(
@@ -357,11 +361,9 @@ final class SessionStore: Sendable {
       throw .unknown
     }
     let elapsed = ContinuousClock.now - pending.started
-    watch.withLock { watch in
-      watch.counters.handshakes["opened", default: 0] += 1
-      watch.counters.handshakesTimed += 1
-      watch.counters.handshakeTime += elapsed
-    }
+    countHandshake(.opened)
+    metrics.observe(MetricCatalogue.handshakeSeconds, seconds: seconds(elapsed))
+    publishActive()
     logger.info(
       "session_opened",
       metadata: [
@@ -385,10 +387,10 @@ final class SessionStore: Sendable {
       switch error {
       case .rejected(let rejection):
         end(id, open, .frameRejected)
-        watch.withLock { $0.counters.envelopeRejects[rejection.rawValue, default: 0] += 1 }
-        logger.warning(
-          "session_frame_rejected",
-          metadata: ["session_id": "\(id)", "peer": "\(open.peer.id)", "reason": "\(rejection.rawValue)"])
+        countEnvelopeReject(rejection.rawValue)
+        alerts.raise(
+          .sessionFrameRejected,
+          ["session_id": "\(id)", "peer": "\(open.peer.id)", "reason": "\(rejection.rawValue)"])
         throw .frame(rejection)
       case .ended(let reason):
         end(id, open, SessionCloseReason(reason))
@@ -463,6 +465,7 @@ final class SessionStore: Sendable {
     let now = self.now
     let trust = roster()
     log(state.withLock { sweep(&$0, at: now, under: trust) })
+    publishActive()
   }
 
   /// Ends every session, as the coordinator stops.
@@ -523,36 +526,32 @@ final class SessionStore: Sendable {
   private func rejected(_ rejection: SessionRejection, peer: String?) {
     refused(rejection.reason, peer: peer, afterSignature: rejection.followsSignatures)
     let now = self.now
-    let (refusalsRaised, suiteFloorRaised) = watch.withLock { watch -> (Bool, Int?) in
-      watch.counters.handshakes["refused", default: 0] += 1
-      watch.counters.envelopeRejects[rejection.reason, default: 0] += 1
-      if rejection == .object(.replayed) { watch.counters.replayRejects += 1 }
-      let suiteFloor = rejection == .object(.suiteBelowFloor) ? watch.alarms.suiteBelowFloor(at: now) : nil
-      return (watch.alarms.refusal(at: now), suiteFloor)
+    countHandshake(.refused)
+    countEnvelopeReject(rejection.reason)
+    if rejection == .object(.replayed) { metrics.increment(MetricCatalogue.replayRejectsTotal) }
+    let (refusalsRaised, suiteFloorRaised) = alarms.withLock { alarms -> (Bool, Int?) in
+      let suiteFloor = rejection == .object(.suiteBelowFloor) ? alarms.suiteBelowFloor(at: now) : nil
+      return (alarms.refusal(at: now), suiteFloor)
     }
     if refusalsRaised {
-      logger.warning(
-        "session_handshake_refusals",
-        metadata: [
+      alerts.raise(
+        .sessionHandshakeRefusals,
+        [
           "threshold": "\(settings.refusalAlertThreshold)",
           "window_seconds": "\(settings.refusalAlertWindowSeconds)",
         ])
     }
     if let suppressed = suiteFloorRaised {
-      logger.warning("session_suite_below_floor", metadata: ["suppressed": "\(suppressed)"])
+      alerts.raise(.sessionSuiteBelowFloor, ["suppressed": "\(suppressed)"])
     }
   }
 
   private func refusedForCapacity(_ limit: SessionSettings.Setting, peer: String) {
     refused("capacity", peer: peer, afterSignature: true)
-    let raised = watch.withLock { watch in
-      watch.counters.handshakes["refused", default: 0] += 1
-      return watch.alarms.capacityReached()
-    }
-    if raised {
-      logger.warning(
-        "session_capacity_reached",
-        metadata: ["limit": "\(limit.name)", "value": "\(settings[keyPath: limit.keyPath])"])
+    countHandshake(.refused)
+    if alarms.withLock({ $0.capacityReached() }) {
+      alerts.raise(
+        .sessionCapacityReached, ["limit": "\(limit.name)", "value": "\(settings[keyPath: limit.keyPath])"])
     }
   }
 
@@ -564,13 +563,28 @@ final class SessionStore: Sendable {
     if let peer { metadata["peer"] = "\(peer)" }
     if !afterSignature {
       let now = self.now
-      guard let suppressed = watch.withLock({ $0.alarms.refusalLogged(reason, at: now) }) else { return }
+      guard let suppressed = alarms.withLock({ $0.refusalLogged(reason, at: now) }) else { return }
       metadata["suppressed"] = "\(suppressed)"
     }
     logger.notice("session_refused", metadata: metadata)
   }
 
+  private func countHandshake(_ result: HandshakeResult) {
+    metrics.increment(MetricCatalogue.handshakesTotal, labels: [LabelValue(result)])
+  }
+
+  private func countEnvelopeReject(_ reason: String) {
+    metrics.increment(MetricCatalogue.envelopeRejectsTotal, labels: [LabelValue(Reason(token: reason))])
+  }
+
+  /// `sessions_active`: the sessions open now, pending ones not counted. Read and set under the state lock, so the
+  /// last set is of the last count.
+  private func publishActive() {
+    state.withLock { metrics.set(MetricCatalogue.sessionsActive, to: Double($0.open.count)) }
+  }
+
   private func log(_ ended: [Ended]) {
+    if !ended.isEmpty { publishActive() }
     let now = self.now
     for session in ended {
       logger.info(
@@ -582,6 +596,10 @@ final class SessionStore: Sendable {
         ])
     }
   }
+}
+
+private func seconds(_ duration: Duration) -> Double {
+  Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
 }
 
 private func milliseconds(_ duration: Duration) -> Int64 {

@@ -97,6 +97,68 @@ public enum Reason: String, MetricLabelEnum {
   case signersNotAuthorized = "signers_not_authorized"
   case tokenNotOpen = "token_not_open"
   case tokenUsed = "token_used"
+  case invalidScope = "invalid_scope"
+  case issuedBeforePredecessor = "issued_before_predecessor"
+  case duplicateKey = "duplicate_key"
+  case versionNotIncreasing = "version_not_increasing"
+  case unknownRole = "unknown_role"
+  case trustModeMismatch = "trust_mode_mismatch"
+  case invalidGenesis = "invalid_genesis"
+  case chainBroken = "chain_broken"
+  case invalidPattern = "invalid_pattern"
+  case invalidName = "invalid_name"
+  case noActiveConsole = "no_active_console"
+  case missingCapacityCaps = "missing_capacity_caps"
+  case invalidVaultNode = "invalid_vault_node"
+  case genesisNotAnchored = "genesis_not_anchored"
+  case invalidBuiltinRole = "invalid_builtin_role"
+  case anchorNotActive = "anchor_not_active"
+  case unsupportedMinimumSuite = "unsupported_minimum_suite"
+  case epochRegressed = "epoch_regressed"
+  case notBasedOnCurrentRoster = "not_based_on_current_roster"
+  case headerMismatch = "header_mismatch"
+  case scopeNotAllowed = "scope_not_allowed"
+  case invalidCapacityCaps = "invalid_capacity_caps"
+  case integerOutOfRange = "integer_out_of_range"
+  case conditionNotAllowed = "condition_not_allowed"
+  case anchorMismatch = "anchor_mismatch"
+  case nodeOnlyPermissionBoundToNonNode = "node_only_permission_bound_to_non_node"
+  case consoleOnlyPermissionBoundRemotely = "console_only_permission_bound_remotely"
+  case noActiveVaultNode = "no_active_vault_node"
+  case emptyScopeList = "empty_scope_list"
+  case malformedKey = "malformed_key"
+  case invalidSchedulingBounds = "invalid_scheduling_bounds"
+  case duplicateName = "duplicate_name"
+  case rosterNotCurrent = "roster_not_current"
+  case rosterMismatch = "roster_mismatch"
+  case invalidRosterHash = "invalid_roster_hash"
+  case invalidConsole = "invalid_console"
+  case authorityKeyMismatch = "authority_key_mismatch"
+  case payloadNotSealed = "payload_not_sealed"
+  case invalidKey = "invalid_key"
+  case tokenMismatch = "token_mismatch"
+  case requestMismatch = "request_mismatch"
+  case invalidRequest = "invalid_request"
+  case grantMismatch = "grant_mismatch"
+  case invalidProof = "invalid_proof"
+  case initiatorMismatch = "initiator_mismatch"
+  case invalidEncapsulation = "invalid_encapsulation"
+  case invalidPublicKey = "invalid_public_key"
+  case keyGenerationFailed = "key_generation_failed"
+  case pendingEnded = "pending_ended"
+  case responderMismatch = "responder_mismatch"
+  case responderNotRouting = "responder_not_routing"
+  case signingFailed = "signing_failed"
+  case suiteMismatch = "suite_mismatch"
+  case transcriptMismatch = "transcript_mismatch"
+  case sessionUnknown = "session_unknown"
+  case startedWithoutAcknowledgement = "started_without_acknowledgement"
+  case fencedNotAssignedToNode = "fenced_not_assigned_to_node"
+}
+
+extension Reason {
+  /// The label of a stable reason token, or `other` for one this enum does not list.
+  public init(token: String) { self = Reason(rawValue: token) ?? .other }
 }
 
 /// Why a job changed state or an attempt was acted on (the queue's `TransitionReason`).
@@ -165,8 +227,12 @@ public enum RosterSourceLabel: String, MetricLabelEnum {
   case load, publish, heartbeat
 }
 
-/// A signed object's type.
+/// A signed object's type; `none` for a request that is not a signed object, such as a read.
 public enum ObjectTypeLabel: String, MetricLabelEnum {
+  /// A request that is not a signed object, such as a policy read.
+  case none
+  /// A signed object type this list does not name.
+  case other
   case attemptResult = "attempt-result"
   case attemptStart = "attempt-start"
   case directoryRequest = "directory-request"
@@ -195,6 +261,13 @@ public enum OperationLabel: String, MetricLabelEnum {
   case openEnrollmentToken, submitEnrollmentRequest, listPendingEnrollmentRequests
   case storeEnrollmentResponse, getEnrollmentResponse, getSessionResponder, openSession
   case exchangeSessionFrame
+}
+
+/// One of the queue's sealing checks.
+public enum SealingCheckLabel: String, MetricLabelEnum {
+  case dropPrekeys = "drop_prekeys"
+  case nodesWithoutPrekey = "nodes_without_prekey"
+  case jobsWithoutRecipient = "jobs_without_recipient"
 }
 
 /// A permission of the compiled catalogue.
@@ -260,6 +333,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   case coordinatorUnreachable = "coordinator_unreachable"
   case attemptsFencedRepeatedly = "attempts_fenced_repeatedly"
   case clockSkewSuspected = "clock_skew_suspected"
+  case identityKeyMismatch = "identity_key_mismatch"
   case cancelRefused = "cancel_refused"
   case resultDeliveryUnconfirmed = "result_delivery_unconfirmed"
   case prekeyUnpublished = "prekey_unpublished"

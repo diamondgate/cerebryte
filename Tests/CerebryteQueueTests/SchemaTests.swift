@@ -149,7 +149,8 @@ private let fourteenDays: Int64 = 14 * 86_400
   do {
     let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start)
     let queue = JobQueue(
-      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+      metrics: .forTests())
     guard case .created(let first) = try await queue.submit(try fleet.jobSpec()) else {
       throw HarnessError.notCreated
     }
@@ -185,7 +186,8 @@ private let fourteenDays: Int64 = 14 * 86_400
     let database = try StateDatabase.open(
       CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10 + Int64(reopening))
     let queue = JobQueue(
-      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+      metrics: .forTests())
     #expect(try await queue.schedulingState(for: Fleet.laptop).tuning == nil)
     // The first policy after the upgrade is the baseline, and reopening logs nothing more.
     #expect(
@@ -235,7 +237,8 @@ private func schema(of database: Database) throws -> [String] {
   do {
     let database = try StateDatabase.open(thirdRelease, in: directory.path, at: Fleet.start)
     let queue = JobQueue(
-      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+      metrics: .forTests())
     let jobID = try queueAsBeforeSealing(try fleet.jobSpec(), in: database, at: Fleet.start)
     queued = try await queue.job(jobID, for: Fleet.laptop)
   }
@@ -264,7 +267,8 @@ private func schema(of database: Database) throws -> [String] {
         "roster 1", "roster 2",
       ])
   let queue = JobQueue(
-    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests())
   #expect(try await queue.job(queued.jobID, for: Fleet.laptop) == queued)
   let store = RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock)
   #expect(try store.load().held == nil)

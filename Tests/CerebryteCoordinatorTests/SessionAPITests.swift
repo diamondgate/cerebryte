@@ -1,3 +1,4 @@
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteSession
@@ -213,15 +214,19 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
     #expect(reads.first?["peer"]?.description == Fleet.laptop)
     #expect(reads[1]["session_id"]?.description == agent.sessionID.description)
     #expect(
-      scene.coordinator.queue.readDecisions == [
-        ReadDecisionLabels(permission: "jobs.status.read", result: "allowed", reason: ""): 3,
-        ReadDecisionLabels(permission: "policy.read", result: "allowed", reason: ""): 1,
-        ReadDecisionLabels(permission: "policy.read", result: "denied", reason: "permission_not_granted"): 1,
+      scene.coordinator.queue.metrics.series(MetricCatalogue.authzDecisionsTotal) == [
+        decision("jobs.status.read", "allowed", "none"): 3,
+        decision("policy.read", "allowed", "none"): 1,
+        decision("policy.read", "denied", "permission_not_granted"): 1,
       ])
   }
 }
 
 /// A signed request inside a session is checked on its own signature, as outside: a session adds nothing to it.
+private func decision(_ permission: String, _ result: String, _ reason: String) -> [String: String] {
+  ["verifier": "coordinator", "permission": permission, "result": result, "reason": reason]
+}
+
 @Test(.timeLimit(.minutes(1))) func aSignedRequestInsideASessionIsCheckedAsOutsideOne() async throws {
   let scene = try await ServedScene()
   let fleet = scene.fleet
@@ -402,9 +407,11 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
   let scene = try await ServedScene()
   let elsewhere = try SessionScene()
   let roster = elsewhere.roster
+  let instruments = sessionInstruments(Logger(label: "test"))
   let otherStore = SessionStore(
     settings: SessionSettings(), clock: elsewhere.clock, roster: { roster.current },
-    replayStore: InMemoryReplayStore(), logger: Logger(label: "test"))
+    replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
+    logger: Logger(label: "test"))
   let handshake = try elsewhere.initiator()
   let (session, finish) = try handshake.accept(try otherStore.open(handshake.hello, as: elsewhere.identity))
   _ = try otherStore.receive(finish)
@@ -418,7 +425,8 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
   let sessions = SessionService(
     store: SessionStore(
       settings: SessionSettings(), clock: scene.fleet.clock, roster: { queue.heldRoster },
-      replayStore: queue.replayStore, logger: Logger(label: "test")),
+      replayStore: queue.replayStore, metrics: queue.metrics,
+      alerts: alertSink(Logger(label: "test"), metrics: queue.metrics), logger: Logger(label: "test")),
     responder: ResponderIdentity(queue: queue, loadKey: { _ in key }, clock: scene.fleet.clock),
     handlers: RecordedHandlers(),
     logger: Logger(label: "test"))

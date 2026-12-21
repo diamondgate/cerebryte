@@ -35,7 +35,9 @@ extension CommandScene {
     let queue = queue
     let store = SessionStore(
       settings: SessionSettings(), clock: coordinatorClock, roster: { queue.heldRoster },
-      replayStore: queue.replayStore, logger: log.logger)
+      replayStore: queue.replayStore, metrics: queue.metrics,
+      alerts: AlertSink(metrics: queue.metrics, clock: coordinatorClock, logger: log.logger),
+      logger: log.logger)
     let sessions = SessionService(
       store: store,
       responder: ResponderIdentity(queue: queue, loadKey: { _ in key }, clock: coordinatorClock),

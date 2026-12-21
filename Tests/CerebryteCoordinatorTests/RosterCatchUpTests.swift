@@ -5,6 +5,7 @@ import CerebryteTestSupport
 import Foundation
 import Hummingbird
 import HummingbirdTesting
+import Logging
 import Testing
 
 @testable import CerebryteStorage
@@ -36,9 +37,13 @@ private struct Scene {
     _ body: @Sendable (any TestClientProtocol) async throws -> T
   ) async throws -> T {
     let queue = try await CoordinatorServer.openQueue(
-      stateDirectory: coordinatorState.path, clock: fleet.clock, sleeper: ManualSleepClock(), alerts: { _ in }
+      stateDirectory: coordinatorState.path, clock: fleet.clock, sleeper: ManualSleepClock(),
+      alerts: { _ in },
+      metrics: .forTests()
     )
-    return try await CoordinatorServer.makeApplication(queue: queue).test(.router) { try await body($0) }
+    return try await CoordinatorServer.makeApplication(
+      queue: queue, alerts: alertSink(Logger(label: "test"), metrics: queue.metrics)
+    ).test(.router) { try await body($0) }
   }
 
   func publish(_ rosters: [VerifiedRoster], checkpointOf named: VerifiedRoster? = nil) async throws {

@@ -21,7 +21,8 @@ private func stateDirectoryAfterRunning(
   do { _ = try StateDatabase.open(replayOnly, in: directory.path, at: now) }
   let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: now)
   let queue = JobQueue(
-    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests())
   guard case .created(let job) = try await queue.submit(spec) else { throw HarnessError.notCreated }
   let heartbeat = try fleet.heartbeat()
   _ = try await queue.heartbeat(heartbeat)
@@ -48,6 +49,7 @@ private func restoring(
     CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
   let queue = JobQueue(
     database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests(),
     alerts: alerts)
   return (database, queue)
 }
@@ -135,7 +137,8 @@ func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: I
     let database = try StateDatabase.open(
       CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
     let queue = JobQueue(
-      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock())
+      database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+      metrics: .forTests())
     _ = try await queue.submit(try fleet.jobSpec())
     _ = try await queue.heartbeat(try fleet.heartbeat())
     guard case .offer(let offered) = try await queue.claim(try fleet.claim()) else {
@@ -175,7 +178,9 @@ func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: I
     // Upgrading snapshots the database before any tuning.
     let database = try StateDatabase.open(
       CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
-    let queue = JobQueue(database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock())
+    let queue = JobQueue(
+      database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock(),
+      metrics: .forTests())
     #expect(try await queue.tune(first).effective.queuedLimit == 40)
   }
   fleet.clock.advance(by: 10)
@@ -184,7 +189,8 @@ func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: I
     trust: fleet.fleetTrust)
   let database = try StateDatabase.open(
     CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
-  let queue = JobQueue(database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock())
+  let queue = JobQueue(
+    database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock(), metrics: .forTests())
   let state = try await queue.schedulingState(for: Fleet.laptop)
   #expect(state.tuning == nil)
   #expect(state.effective.queuedLimit == 20)
@@ -205,8 +211,11 @@ func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: I
   do {
     let database = try StateDatabase.open(
       CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
-    try await JobQueue(database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock())
-      .sweep()
+    try await JobQueue(
+      database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock(),
+      metrics: .forTests()
+    )
+    .sweep()
     fleet.clock.advance(by: 1)
     _ = try database.withConnection {
       try Snapshots.take(
@@ -224,12 +233,14 @@ func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: I
     trust: fleet.fleetTrust)
   let database = try StateDatabase.open(
     CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
-  try await JobQueue(database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock())
-    .sweep()
+  try await JobQueue(
+    database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock(), metrics: .forTests()
+  )
+  .sweep()
   var tuning = QueuePolicy.Tuning()
   tuning.offerTimeout = 70
   let restarted = JobQueue(
-    database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock(),
+    database: database, roster: roster, clock: fleet.clock, sleeper: ManualSleepClock(), metrics: .forTests(),
     policy: try QueuePolicy(tuning))
   try await restarted.sweep()
   let events = try database.withConnection { connection in

@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -6,6 +7,26 @@ import Foundation
 import Testing
 
 @testable import CerebryteQueue
+
+/// A refusal's labels as `roster_rejections_total` and `roster_checkpoint_rejections_total` carry them, with
+/// the kind of object added.
+private func rejected(_ objectType: String, _ reason: String) -> [String: String] {
+  ["object_type": objectType, "source": "publish", "reason": reason]
+}
+
+private func rosterRejections(_ queue: JobQueue) -> [[String: String]: Double] {
+  var all: [[String: String]: Double] = [:]
+  let families = [
+    (MetricCatalogue.rosterRejectionsTotal, "roster"),
+    (MetricCatalogue.rosterCheckpointRejectionsTotal, "roster-checkpoint"),
+  ]
+  for (family, objectType) in families {
+    for (labels, count) in queue.metrics.series(family) {
+      all[labels.merging(["object_type": objectType]) { $1 }] = count
+    }
+  }
+  return all
+}
 
 /// The harness's fleet chain from version 1, each roster after the first with `change` applied in turn.
 private func chain(
@@ -167,7 +188,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   }
   let issuedAt = try SignedObject(parsing: checkpoint).header.issuedAt
   #expect(states.allSatisfy { $0.checkpointIssuedAt == issuedAt })
-  #expect(harness.queue.rosterRejections.isEmpty)
+  #expect(rosterRejections(harness.queue).isEmpty)
   #expect(harness.alerts.all.isEmpty)
 }
 
@@ -308,11 +329,11 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
     await expectRejection(refusal) { try await harness.queue.publishCheckpoint(checkpoint) }
   }
   #expect(harness.alerts.all.isEmpty)
-  let counts = harness.queue.rosterRejections
-  #expect(counts.filter { $0.key.objectType == .roster }.values.reduce(0, +) == 100)
-  #expect(counts.filter { $0.key.objectType == .rosterCheckpoint }.values.reduce(0, +) == 100)
-  #expect(counts[RosterRejectionLabels(objectType: .roster, source: .publish, reason: "malformed")] == 25)
-  #expect(counts.keys.allSatisfy { $0.source == .publish })
+  let counts = rosterRejections(harness.queue)
+  #expect(counts.filter { $0.key["object_type"] == "roster" }.values.reduce(0, +) == 100)
+  #expect(counts.filter { $0.key["object_type"] == "roster-checkpoint" }.values.reduce(0, +) == 100)
+  #expect(counts[rejected("roster", "malformed")] == 25)
+  #expect(counts.keys.allSatisfy { $0["source"] == "publish" })
 }
 
 /// Anyone holding a genuine roster or checkpoint can send a copy (a mirrored ECDSA signature makes new bytes),
@@ -346,13 +367,13 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   }
   #expect(harness.alerts.all.isEmpty)
   #expect(
-    harness.queue.rosterRejections == [
-      RosterRejectionLabels(objectType: .roster, source: .publish, reason: "replayed"): 1,
-      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "replayed"): 1,
-      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "expired"): 1,
-      RosterRejectionLabels(objectType: .roster, source: .publish, reason: "stale_epoch"): 1,
-      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "stale_epoch"): 1,
-      RosterRejectionLabels(objectType: .roster, source: .publish, reason: "not_based_on_current_roster"): 1,
+    rosterRejections(harness.queue) == [
+      rejected("roster", "replayed"): 1,
+      rejected("roster-checkpoint", "replayed"): 1,
+      rejected("roster-checkpoint", "expired"): 1,
+      rejected("roster", "stale_epoch"): 1,
+      rejected("roster-checkpoint", "stale_epoch"): 1,
+      rejected("roster", "not_based_on_current_roster"): 1,
     ])
 }
 
@@ -460,8 +481,8 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   await expectRejection(.checkpoint(.rosterNotCurrent)) { try await harness.queue.publishCheckpoint(old) }
   #expect(harness.alerts.all.isEmpty)
   #expect(
-    harness.queue.rosterRejections == [
-      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "roster_not_current"): 1
+    rosterRejections(harness.queue) == [
+      rejected("roster-checkpoint", "roster_not_current"): 1
     ])
 }
 
@@ -599,9 +620,9 @@ private func signedByDevelopmentKey(
       .rosterCheckpointRefused(reason: "roster_stale", source: .publish),
     ])
   #expect(
-    harness.queue.rosterRejections == [
-      RosterRejectionLabels(objectType: .roster, source: .publish, reason: "not_based_on_current_roster"): 10,
-      RosterRejectionLabels(objectType: .rosterCheckpoint, source: .publish, reason: "roster_stale"): 5,
+    rosterRejections(harness.queue) == [
+      rejected("roster", "not_based_on_current_roster"): 10,
+      rejected("roster-checkpoint", "roster_stale"): 5,
     ])
   try await publish([rosters[1]], to: harness)
   let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
@@ -644,7 +665,7 @@ private func signedByDevelopmentKey(
   }
   #expect(harness.alerts.all.last == .rosterCheckpointRefused(reason: "roster_stale", source: .publish))
   #expect(harness.alerts.all.count == 4)
-  #expect(harness.queue.rosterRejections.values.reduce(0, +) == 4)
+  #expect(rosterRejections(harness.queue).values.reduce(0, +) == 4)
 }
 
 // The row commits before the holder changes: a store failure leaves the coordinator on the old roster, and

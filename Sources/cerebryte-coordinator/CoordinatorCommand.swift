@@ -3,6 +3,7 @@ import CerebryteCoordinator
 import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteEnrollment
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteStorage
@@ -135,19 +136,22 @@ struct Serve: AsyncParsableCommand {
     // version 1, and a chain that fails stops the start.
     let logger = Logger(label: "cerebryte-coordinator")
     let clock = SystemWallClock()
+    let metrics = MetricRegistry(
+      role: .coordinator, nodeID: nil, startedAt: clock.now().timeIntervalSince1970)
+    let alerts = AlertSink(metrics: metrics, clock: clock, logger: logger)
     let queue = try await CoordinatorServer.openQueue(
       stateDirectory: state.stateDir, clock: clock, sleeper: ContinuousClock(),
-      alerts: CoordinatorServer.alertLogger(logger), logger: logger,
+      alerts: alerts.queueAlerts, metrics: metrics, logger: logger,
       enrollmentLogWindow: enrollmentAlertWindowSeconds, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds
     )
     await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)
     let enrollment = EnrollmentService(
       enrollment: CoordinatorEnrollment.make(
-        stateDirectory: state.stateDir, queue: queue, wallClock: clock, logger: logger),
+        stateDirectory: state.stateDir, queue: queue, wallClock: clock, alerts: alerts, logger: logger),
       sleeper: ContinuousClock(), logger: logger)
     let stateDirectory = state.stateDir
     try await CoordinatorServer.makeApplication(
-      queue: queue, configuration: .init(host: host, port: port), clock: clock,
+      queue: queue, alerts: alerts, configuration: .init(host: host, port: port), clock: clock,
       sessionSettings: sessionSettings,
       responderKey: { _ in try NodeKey.load(in: stateDirectory) }, logger: logger, services: [enrollment]
     ).runService()

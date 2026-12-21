@@ -84,6 +84,35 @@ public final class MetricRegistry: Sendable {
     }
   }
 
+  /// Drops the series, and the slots, of every node not in `nodes`, the nodes of the current roster: a node that
+  /// left it takes none of the 64 slots a family holds. Samples already counted under `other` stay.
+  public func retainNodes(_ nodes: Set<MetricNodeID>) {
+    let kept = Set(nodes.map(\.text))
+    state.withLock { state in
+      for family in MetricCatalogue.all {
+        guard let index = family.labels.firstIndex(where: \.isNode) else { continue }
+        let removed = state.series.keys.filter {
+          $0.family == family.name && $0.labels[index] != MetricNodeID.overflow.text
+            && !kept.contains($0.labels[index])
+        }
+        for key in removed { state.series[key] = nil }
+        state.cappedSeries -= removed.count
+        state.nodesByFamily[family.name]?.formIntersection(kept)
+      }
+    }
+  }
+
+  /// Removes every series of a gauge, for a value that has become unknown rather than zero.
+  public func clear(_ family: MetricFamily) {
+    guard family.kind == .gauge, !Self.registryOwned.contains(family.name) else { return }
+    state.withLock { state in
+      let removed = state.series.keys.filter { $0.family == family.name }
+      for key in removed { state.series[key] = nil }
+      state.cappedSeries -= removed.count
+      if family.labels.contains(where: \.isNode) { state.nodesByFamily[family.name] = nil }
+    }
+  }
+
   /// A copy of every series, with the series count refreshed, in a fixed order: families by exported name and
   /// samples by their label values. `collectedAt` is Unix seconds.
   public func snapshot(collectedAt: Double) -> MetricsSnapshot {
