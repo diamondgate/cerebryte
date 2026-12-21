@@ -94,6 +94,43 @@ func aClockRefusalThresholdOutOfRangeIsRefused(refusals: Int64) {
   }
 }
 
+// MARK: - worker reports
+
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionsWorkerReportsGoStaleAtTheLostThresholdAndAreExported()
+  throws
+{
+  let serve = try Serve.parse(stateDir)
+  #expect(serve.nodeMetricsStaleAfterSeconds == JobQueue.defaultNodeMetricsStaleAfter)
+  #expect(serve.metricsExportNodeReports == .on)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [60, 180, 3_600] as [Int64])
+func aStaleBoundInRangeIsTaken(seconds: Int64) throws {
+  let serve = try Serve.parse(stateDir + ["--node-metrics-stale-after-seconds", "\(seconds)"])
+  #expect(serve.nodeMetricsStaleAfterSeconds == seconds)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [0, 59, 3_601, -1] as [Int64])
+func aStaleBoundOutOfRangeIsRefused(seconds: Int64) {
+  #expect {
+    try Serve.parse(stateDir + ["--node-metrics-stale-after-seconds=\(seconds)"])
+  } throws: { error in
+    Serve.message(for: error) == "node_metrics_stale_after_seconds is \(seconds); it must be from 60 to 3600"
+  }
+}
+
+/// The export is on or off, nothing else.
+@Test(.timeLimit(.minutes(1))) func theExportOfWorkerReportsIsOnOrOff() throws {
+  #expect(
+    try Serve.parse(stateDir + ["--metrics-export-node-reports", "off"]).metricsExportNodeReports == .off)
+  #expect(
+    try Serve.parse(stateDir + ["--metrics-export-node-reports", "on"]).metricsExportNodeReports == .on)
+  #expect(throws: (any Error).self) { try Serve.parse(stateDir + ["--metrics-export-node-reports", "no"]) }
+  let help = Serve.helpMessage(columns: 400)
+  #expect(help.contains("--node-metrics-stale-after-seconds"))
+  #expect(help.contains("--metrics-export-node-reports"))
+}
+
 // MARK: - listener
 
 @Test(.timeLimit(.minutes(1))) func serveListensOnLoopbackOnly() throws {

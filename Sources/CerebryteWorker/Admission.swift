@@ -27,6 +27,8 @@ enum RecordOutcome: Equatable, Sendable {
   case recorded
   case duplicate
   case refused(String)
+  /// The verifier refused the job as it recorded it: refused for `reason`, a verification failure.
+  case unverified(String)
   /// Checked under a roster since replaced, or the job's history moved: check the offer again.
   case checkAgain
   case retryStore
@@ -57,8 +59,14 @@ struct RecordRollback: Error {
 extension WorkerEngine {
   /// Verifies an offer, records it as admitted with its spec's replay record, or queues its refusal. A check that
   /// fails for the worker's own reasons refuses nothing: the worker fetches the roster, retries its store or checks
-  /// again, while the offer lasts.
+  /// again, while the offer lasts. Counted in `worker_offers_total` once admitted or refused.
   func admit(_ offer: Offer) async throws -> AdmissionOutcome {
+    let outcome = try await admitting(offer)
+    countOffer(outcome)
+    return outcome
+  }
+
+  private func admitting(_ offer: Offer) async throws -> AdmissionOutcome {
     var backoff = Backoff()
     while true {
       try Task.checkCancellation()
@@ -71,7 +79,9 @@ extension WorkerEngine {
       let outcome: RecordOutcome
       switch try await check(offer) {
       case .refused(let reason, let detail):
-        return try refuse(offer, reason: reason, detail: detail)
+        let outcome = try refuse(offer, reason: reason, detail: detail)
+        if outcome != .duplicate { countVerificationFailure(of: .jobSpec, reason: reason) }
+        return outcome
       case .recover(.checkAgain):
         continue
       case .recover(.fetchRoster):
@@ -88,6 +98,9 @@ extension WorkerEngine {
       case .recorded: return .admitted
       case .duplicate: return duplicate(offer)
       case .refused(let reason): return .refused(reason)
+      case .unverified(let reason):
+        countVerificationFailure(of: .jobSpec, reason: reason)
+        return .refused(reason)
       case .checkAgain: continue
       case .retryStore:
         guard currentTime <= offer.offerExpiresAt else { return .lapsed }
@@ -144,7 +157,7 @@ extension WorkerEngine {
             case .checkAgain, .fetchRoster: throw RecordRollback(outcome: .checkAgain)
             case nil:
               try queueRefusal(of: offer.reference, reason: error.reason, in: connection, at: now)
-              return .refused(error.reason)
+              return .unverified(error.reason)
             }
           }
           guard try connection.insertAttempt(WorkerAttempt(offer, job, at: now)) else {

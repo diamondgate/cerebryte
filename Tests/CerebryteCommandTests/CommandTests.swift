@@ -460,6 +460,117 @@ func metricsWithoutACoordinatorOrAnEnrollmentCarriesNothingOut() async throws {
   #expect(notEnrolled.error.hasPrefix("cerebryte: not_enrolled: "))
 }
 
+/// `--node` prints the node's newest report, as the coordinator served it, as its series; `--verify` checks the
+/// node's signature first, against the client's roster. Without it, the client says it did not check.
+@Test(.timeLimit(.minutes(1)))
+func metricsForANodePrintsItsReportVerifiedOrNot() async throws {
+  let scene = try await CommandScene()
+  try await scene.queue.reportNodeMetrics(
+    try scene.fleet.nodeMetrics(
+      sequence: 2, samples: [NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 1)]))
+  let facts = "sequence 2, started_at \(isoTime(Fleet.start))"
+  try await serving(scene) { coordinator in
+    let verified = await scene.run(["metrics", "--node", Fleet.mac, "--verify"], at: coordinator)
+    #expect(verified.status == 0, "\(verified.error)")
+    #expect(
+      verified.error
+        == "cerebryte: report_verified: node mac-1 signed at \(isoTime(Fleet.start)) (0 s ago), \(facts)\n")
+    let lines = verified.output.split(separator: "\n").map(String.init)
+    #expect(lines.contains("# TYPE cerebryte_worker_attempts_running gauge"))
+    #expect(lines.contains(#"cerebryte_worker_attempts_running{node="mac-1"} 1"#))
+
+    let unchecked = await scene.run(["metrics", "--node", Fleet.mac], at: coordinator)
+    #expect(unchecked.status == 0)
+    #expect(unchecked.output == verified.output)
+    #expect(
+      unchecked.error
+        == "cerebryte: report_not_verified: node mac-1's report as the coordinator holds it: signed at "
+        + "\(isoTime(Fleet.start)) (0 s ago), \(facts); --verify checks the node's own signature\n")
+
+    let json = await scene.run(["metrics", "--node", Fleet.mac, "--verify", "--json"], at: coordinator)
+    #expect(json.status == 0, "\(json.error)")
+    #expect(json.error == verified.error)
+    let object = try json.json
+    #expect(object["node_id"] as? String == Fleet.mac)
+    #expect(object["sequence"] as? Int == 2)
+    #expect(object["started_at"] as? Int == Int(Fleet.start))
+    #expect(object["verified"] as? Bool == true)
+    let families = try #require(object["families"] as? [[String: Any]])
+    #expect(families.map { $0["name"] as? String } == ["cerebryte_worker_attempts_running"])
+  }
+}
+
+/// A report signed longer ago than `--max-age-seconds`, 180 by default as the coordinator's stale bound, is shown
+/// with a warning: the node may have stopped reporting, or the coordinator may serve an older report than it holds.
+@Test(.timeLimit(.minutes(1)))
+func metricsForANodeWarnsOfAnOldReport() async throws {
+  let scene = try await CommandScene()
+  try await scene.queue.reportNodeMetrics(
+    try scene.fleet.nodeMetrics(
+      sequence: 2, samples: [NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 1)]))
+  try await serving(scene) { coordinator in
+    let advance = { (seconds: TimeInterval) in
+      scene.clock.advance(by: seconds)
+      scene.coordinatorClock.advance(by: seconds)
+    }
+    advance(180)
+    let fresh = await scene.run(["metrics", "--node", Fleet.mac, "--verify"], at: coordinator)
+    #expect(fresh.status == 0, "\(fresh.error)")
+    #expect(fresh.error.contains("(180 s ago)"))
+    #expect(!fresh.error.contains("report_old"))
+
+    advance(1)
+    for arguments in [["--verify"], ["--json"], []] {
+      let old = await scene.run(["metrics", "--node", Fleet.mac] + arguments, at: coordinator)
+      #expect(old.status == 0, "\(old.error)")
+      let warnings = old.error.split(separator: "\n").map(String.init)
+      #expect(warnings.count == 2)
+      #expect(warnings.first?.contains("(181 s ago)") == true)
+      #expect(
+        warnings.last
+          == "cerebryte: report_old: node mac-1's report was signed 181 s ago, more than 180 s; the node may have "
+          + "stopped reporting, or the coordinator may be serving an older report")
+    }
+    let allowed = await scene.run(
+      ["metrics", "--node", Fleet.mac, "--verify", "--max-age-seconds", "300"], at: coordinator)
+    #expect(allowed.status == 0, "\(allowed.error)")
+    #expect(!allowed.error.contains("report_old"))
+  }
+}
+
+/// `--max-age-seconds` is for `--node`, and from 60 to 3 600.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ["metrics", "--max-age-seconds", "300"], ["metrics", "--node", Fleet.mac, "--max-age-seconds", "59"],
+    ["metrics", "--node", Fleet.mac, "--max-age-seconds", "3601"],
+  ])
+func aMaxAgeOutsideItsUseIsAUsageError(arguments: [String]) async throws {
+  let scene = try await CommandScene()
+  let usage = await scene.run(arguments, at: "http://127.0.0.1:1")
+  #expect(usage.status == 2)
+  #expect(usage.output.isEmpty)
+}
+
+private func isoTime(_ seconds: Int64) -> String {
+  Date(timeIntervalSince1970: TimeInterval(seconds)).ISO8601Format()
+}
+
+/// A node with no report held is refused by the coordinator; `--verify` without `--node` is a usage error.
+@Test(.timeLimit(.minutes(1)))
+func metricsForANodeWithoutAReportIsRefused() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let none = await scene.run(["metrics", "--node", Fleet.otherMac, "--verify"], at: coordinator)
+    #expect(none.status == 1)
+    #expect(none.output.isEmpty)
+    #expect(none.error == "cerebryte: refused: not_found (HTTP 404)\n")
+  }
+  let usage = await scene.run(["metrics", "--verify"], at: "http://127.0.0.1:1")
+  #expect(usage.status == 2)
+  #expect(usage.output.isEmpty)
+}
+
 // MARK: Refusals and failures
 
 @Test(.timeLimit(.minutes(1)))

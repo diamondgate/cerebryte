@@ -181,8 +181,9 @@ var targets: [Target] = [
     .target(
       name: "CerebryteWorker",
       dependencies: [
-        "CerebryteAPI", "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteJobs", "CerebryteProtocol",
-        "CerebryteStorage",
+        "CerebryteAPI", "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteJobs", "CerebryteMetrics",
+        "CerebryteProtocol", "CerebryteScrape", "CerebryteStorage",
+        .product(name: "Hummingbird", package: "hummingbird"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
       ],
@@ -247,7 +248,7 @@ var targets: [Target] = [
       dependencies: [
         "CerebryteAPI", "CerebryteClient", "CerebryteCore", "CerebryteDeviceEnrollment",
         "CerebryteEnrollment",
-        "CerebryteJobs", "CerebryteProtocol", "CerebryteSession", "CerebryteStorage",
+        "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol", "CerebryteSession", "CerebryteStorage",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),
@@ -270,7 +271,7 @@ var targets: [Target] = [
       name: "cerebryte-worker",
       dependencies: [
         "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment", "CerebryteProtocol",
-        "CerebryteStorage", "CerebryteWorker",
+        "CerebryteScrape", "CerebryteStorage", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
       ],
@@ -280,9 +281,10 @@ var targets: [Target] = [
       name: "CerebryteWorkerTests",
       dependencies: [
         "CerebryteWorker", "CerebryteCoordinator", "CerebryteCore", "CerebryteDeviceEnrollment",
-        "CerebryteEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteStorage",
-        "CerebryteTestSupport",
+        "CerebryteEnrollment", "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue",
+        "CerebryteScrape", "CerebryteStorage", "CerebryteTestSupport",
         .product(name: "Hummingbird", package: "hummingbird"),
+        .product(name: "HummingbirdTesting", package: "hummingbird"),
         .product(name: "Logging", package: "swift-log"),
       ],
       swiftSettings: strict
@@ -290,8 +292,8 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteWorkerCommandTests",
       dependencies: [
-        "cerebryte-worker", "CerebryteDeviceEnrollment", "CerebryteStorage", "CerebryteTestSupport",
-        "CerebryteWorker",
+        "cerebryte-worker", "CerebryteDeviceEnrollment", "CerebryteScrape", "CerebryteStorage",
+        "CerebryteTestSupport", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ],
       swiftSettings: strict

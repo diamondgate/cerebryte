@@ -215,6 +215,7 @@ private func routedOperations() throws -> [RoutedOperation] {
   let values = [
     "{jobId}": String(repeating: "a", count: 64), "{attempt}": "1",
     "{tokenId}": UUID().uuidString.lowercased(), "{requestId}": UUID().uuidString.lowercased(),
+    "{nodeId}": Fleet.mac,
   ]
   var routed: [RoutedOperation] = []
   for (path, operations) in paths {
@@ -254,7 +255,7 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
   let coordinator = try refusing(state)
   #expect(coordinator.clockGuard.status.state == state)
   let operations = try routedOperations()
-  #expect(operations.count == 27)
+  #expect(operations.count == 29)
   let key = coordinator.fleet.key(SessionScene.coordinatorID)
   try await coordinator.application(responderKey: { _ in key }).test(.router) { client in
     for operation in operations {

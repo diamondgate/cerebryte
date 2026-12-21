@@ -1,4 +1,5 @@
 import CerebryteCoordinator
+import CerebryteJobs
 import CerebryteTestSupport
 import Foundation
 import Hummingbird
@@ -62,6 +63,9 @@ func theScrapeAndTheAPIAreServedOnlyOnTheirOwnListeners() async throws {
     configuration: .init(port: 0),
     scrape: .init(address: try ScrapeAddress(host: "127.0.0.1", port: 0), token: token),
     onScrapeListening: { port in scrapePort.withLock { $0 = port } })
+  try await coordinator.queue.reportNodeMetrics(
+    try coordinator.fleet.nodeMetrics(
+      samples: [NodeMetricSample(name: "worker_attempts_running", labels: [:], value: 1)]))
   try await application.test(.live) { api in
     // The API's GET /metrics is the session read: no session, no answer, token or not.
     let onAPI = try await api.execute(uri: "/metrics", method: .get, headers: bearer)
@@ -85,6 +89,8 @@ func theScrapeAndTheAPIAreServedOnlyOnTheirOwnListeners() async throws {
     #expect(served.headers[.contentType] == "text/plain; version=0.0.4")
     let text = served.body.map { String(buffer: $0) } ?? ""
     #expect(text.contains("# TYPE cerebryte_start_time_seconds gauge\n"))
+    // A worker's report is scraped with the coordinator's own series, labeled with its node.
+    #expect(text.contains("cerebryte_worker_attempts_running{node=\"mac-1\"} 1\n"))
     #expect(refusedWithout.status == .unauthorized)
     #expect(paths.values.allSatisfy { $0 == .notFound }, "\(paths)")
   }

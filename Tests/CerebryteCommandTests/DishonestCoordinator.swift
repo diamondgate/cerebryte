@@ -27,6 +27,8 @@ enum Substitution: Sendable {
   case appendsKeys(String)
   /// The metrics text read answers with `bytes`.
   case metricsText(Data)
+  /// A node's report is answered with `bytes`.
+  case nodeMetricsReport(Data)
 }
 
 extension CommandScene {
@@ -121,7 +123,8 @@ private struct SubstitutingTransport: ServerTransport {
           contentsOf: Data(#""x_note":"\#(value)","#.utf8), at: bytes.index(after: bytes.startIndex))
         return (response, HTTPBody(bytes))
       }
-    case (.metricsText(let bytes), .get, "/metrics/text"):
+    case (.metricsText(let bytes), .get, "/metrics/text"),
+      (.nodeMetricsReport(let bytes), .get, "/nodes/{nodeId}/metrics-report"):
       return { request, body, metadata in
         let (response, _) = try await handler(request, body, metadata)
         return (response, HTTPBody(bytes))

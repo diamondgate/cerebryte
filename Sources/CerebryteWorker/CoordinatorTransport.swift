@@ -18,11 +18,13 @@ public enum CoordinatorRequest: Equatable, Sendable {
   case result(Data, AttemptReference)
   /// The node's signed `prekey`.
   case publishPrekey(Data)
+  /// The node's signed `node-metrics`.
+  case reportMetrics(Data)
 
   public var object: Data {
     switch self {
     case .heartbeat(let object), .claim(let object), .start(let object, _), .result(let object, _),
-      .publishPrekey(let object):
+      .publishPrekey(let object), .reportMetrics(let object):
       object
     }
   }
@@ -34,7 +36,7 @@ public enum CoordinatorAnswer: Equatable, Sendable {
   case offer(Offer)
   /// No work within a claim's wait.
   case noOffer
-  /// A start or a result taken.
+  /// A start, a result or a metrics report taken.
   case accepted
   /// A prekey publication answered with the prekey the coordinator holds for the node: the one published, or a
   /// newer one.

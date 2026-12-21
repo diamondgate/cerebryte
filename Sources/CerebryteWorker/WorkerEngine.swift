@@ -1,6 +1,8 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteScrape
 import CerebryteStorage
 import Foundation
 import Logging
@@ -15,6 +17,8 @@ public struct WorkerEnvironment: Sendable {
   public let prekeyFiles: PrekeyFiles
   /// The allocatable capacity detected at start.
   public let capacity: Capacity
+  /// The worker's own metrics, served by its scrape listener.
+  public let metrics: MetricRegistry
   public let transport: any CoordinatorTransport
   public let executor: any TaskExecutor
   /// The host's memory pressure and swap, watched while attempts run.
@@ -33,7 +37,7 @@ public struct WorkerEnvironment: Sendable {
 
   public init(
     identity: NodeIdentity, trust: FleetTrust, database: Database, prekeyFiles: PrekeyFiles,
-    capacity: Capacity,
+    capacity: Capacity, metrics: MetricRegistry,
     transport: any CoordinatorTransport, executor: any TaskExecutor, memory: any MemoryWatch,
     clockGuard: ClockGuard,
     clock: any Clock<Duration>, alertThresholds: WorkerAlertThresholds = .standard,
@@ -45,6 +49,7 @@ public struct WorkerEnvironment: Sendable {
     self.database = database
     self.prekeyFiles = prekeyFiles
     self.capacity = capacity
+    self.metrics = metrics
     self.transport = transport
     self.executor = executor
     self.memory = memory
@@ -62,18 +67,30 @@ public struct WorkerEnvironment: Sendable {
 /// checked against the roster it holds; the coordinator is trusted only to relay.
 public actor WorkerEngine {
   let environment: WorkerEnvironment
+  nonisolated let metrics: MetricRegistry
   let requestSigner: RequestSigner
   private var roster: WorkerRoster
   /// The longest wait a claim may ask for, from the last heartbeat reply; nil before the first, when no claim may
   /// be sent (`heartbeat_required`).
   private var maximumClaimWait: Int64?
-  private(set) var resent: [ResendLabels: Int] = [:]
   /// The attempts running in this process.
   var executions: [AttemptReference: Task<Void, Never>] = [:]
   /// Why a run in this process is being stopped.
   var stopRequests: [AttemptReference: StopRequest] = [:]
   /// Attempts told started before a restart, never run, that run once a heartbeat reply confirms them.
   var awaitingConfirmation: Set<AttemptReference> = []
+  /// The results the previous process left unanswered, counted as recovered once the coordinator answers each.
+  var recoveredResults: Set<AttemptReference> = []
+  /// Why the last send of each result waiting did not settle; its next send is counted as a retry under it.
+  var unsettledResults: [AttemptReference: Reason] = [:]
+  /// This engine's run, named in each metrics report so the coordinator tells a restart without the clock.
+  let reportRunID = NodeMetricsBody.newRunID()
+  /// The last metrics report's sequence in this run.
+  var reportSequence: Int64 = 0
+  /// Why reports were refused since one was last taken, each logged once.
+  var reportRefusals: Set<String> = []
+  /// Whether a report has had to leave samples out.
+  var reportTrimmed = false
   /// The cancels not obeyed, by attempt, while the attempt lasts.
   var cancelRefusals: [AttemptReference: CancelRefusals] = [:]
   var deliveryTask: Task<Void, Never>?
@@ -92,11 +109,6 @@ public actor WorkerEngine {
   private var clockSkewRaised = false
   /// Whether a prekey publication refused for its time raised `clock_skew_suspected`, until one is accepted.
   private var publicationClockSkewRaised = false
-  /// Memory-pressure events while attempts ran, by level, and the swap in use when last read while they ran:
-  /// until the metrics endpoint exports them as `worker_memory_pressure_events_total{level}` and
-  /// `worker_swap_used_bytes`.
-  private(set) var memoryPressureEvents: [MemoryPressureLevel: Int] = [:]
-  private(set) var swapUsedBytes: Int64?
   /// The private prekeys held, by prekey id.
   var prekeys: [UUID: WorkerPrekey]
   /// The prekey the coordinator last said it holds for this node.
@@ -131,6 +143,7 @@ public actor WorkerEngine {
   /// cannot be read, stops the worker from starting.
   public init(_ environment: WorkerEnvironment) throws(WorkerStartupError) {
     self.environment = environment
+    metrics = environment.metrics
     requestSigner = RequestSigner(
       identity: environment.identity, fleetID: environment.trust.fleetID, signingBy: environment.clockGuard)
     let guarded = environment.clockGuard.clock
@@ -160,40 +173,112 @@ public actor WorkerEngine {
       environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
     }
     clockReport = report
+    gaugeCapacity()
   }
 
   /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until cancelled. Refuses to
   /// start when what the last process left cannot be settled.
-  public func run() async throws(WorkerStartError) {
-    warnOfChangedSettings()
+  ///
+  /// - Parameters:
+  ///   - scrape: the scrape listener, run beside the engine over its metrics. It binds first, before the worker
+  ///     settles what the last process left or sends anything, and a listener that fails, such as one that cannot
+  ///     bind its address, stops the worker. Its settings not at their defaults are logged as
+  ///     `worker_setting_changed`. `onScrapeListening` is called with its port once it listens.
+  public func run(
+    scrape: ScrapeListener.Configuration? = nil,
+    onScrapeListening: @escaping @Sendable (Int?) async -> Void = { _ in }
+  ) async throws(WorkerStartError) {
+    let (listening, signal) = AsyncStream<Void>.makeStream()
+    let listener: (@Sendable () async throws -> Void)?
+    do {
+      listener = try scrape.map { configuration in
+        try scrapeListener(configuration) { port in
+          await onScrapeListening(port)
+          signal.yield()
+        }
+      }
+    } catch {
+      throw .scrapeListenerFailed(error)
+    }
+    warnOfChangedSettings(scrape: scrape?.settings)
+    do {
+      try await withThrowingDiscardingTaskGroup { group in
+        if let listener {
+          group.addTask {
+            defer { signal.finish() }
+            do {
+              try await listener()
+            } catch  where Task.isCancelled {
+              return
+            }
+          }
+          // A listener that ends before it listens has failed, or was canceled: either way the worker stops.
+          guard await Self.signaled(listening) else { return }
+        }
+        try await self.recoverAtStart()
+        // The listener may have failed meanwhile: then no loop starts.
+        guard !group.isCancelled else { return }
+        group.addTask { await self.heartbeatLoop() }
+        group.addTask { await self.claimLoop() }
+        group.addTask { await self.watchLoop() }
+        group.addTask { await self.watchMemoryPressure() }
+        group.addTask { await self.reportLoop() }
+      }
+    } catch let error as WorkerStartError {
+      shutdown()
+      throw error
+    } catch is CancellationError {
+      shutdown()
+      return
+    } catch {
+      shutdown()
+      environment.logger.error("metrics_listener_failed", metadata: ["error": "\(error)"])
+      throw .scrapeListenerFailed(error)
+    }
+    shutdown()
+  }
+
+  /// Whether `stream` yields before it finishes.
+  private static func signaled(_ stream: AsyncStream<Void>) async -> Bool {
+    for await _ in stream { return true }
+    return false
+  }
+
+  /// Settles what the last process left, trying a transient failure again; a failure that is not is logged as
+  /// `worker_recovery_failed` and refuses the start.
+  private func recoverAtStart() async throws {
     do {
       try await Self.retryingTransient(on: environment.clock, random: environment.random) {
         try self.recover()
       }
     } catch is CancellationError {
-      shutdown()
-      return
+      throw CancellationError()
     } catch {
       // Whatever recovery started, such as delivering a result it settled, stops with the worker.
-      shutdown()
       environment.logger.error("worker_recovery_failed", metadata: ["error": "\(error)"])
-      throw .recoveryFailed(error)
+      throw WorkerStartError.recoveryFailed(error)
     }
-    await withDiscardingTaskGroup { group in
-      group.addTask { await self.heartbeatLoop() }
-      group.addTask { await self.claimLoop() }
-      group.addTask { await self.watchLoop() }
-      group.addTask { await self.watchMemoryPressure() }
-    }
-    shutdown()
   }
 
-  /// Warns of each limit and alert threshold not at its default, so a change to one is seen in the log.
-  private func warnOfChangedSettings() {
+  /// The scrape listener over the worker's metrics, labeled with its node id, ready to run.
+  private func scrapeListener(
+    _ configuration: ScrapeListener.Configuration, onListening: @escaping @Sendable (Int?) async -> Void
+  ) throws -> @Sendable () async throws -> Void {
+    let application = try ScrapeListener.makeApplication(
+      configuration: configuration, metrics: metrics,
+      snapshot: { [self] in labeledSnapshot(collectedAt: $0) }, clock: environment.clockGuard.rawClock,
+      uptime: environment.clock, logger: environment.logger, onServerRunning: onListening)
+    return { try await application.run() }
+  }
+
+  /// Warns of each limit, alert threshold, clock guard setting and scrape setting not at its default, so a change to
+  /// one is seen in the log.
+  private func warnOfChangedSettings(scrape: ScrapeSettings?) {
     let settings = environment.alertThresholds.settings + environment.limits.settings
     let defaults = WorkerAlertThresholds.standard.settings + WorkerLimits.standard.settings
     var changed = zip(settings, defaults).map { (name: $0.name, value: $0.value, standard: $1.value) }
     changed.append(contentsOf: environment.clockGuard.settings.values)
+    changed.append(contentsOf: scrape?.values ?? [])
     for setting in changed where setting.value != setting.standard {
       environment.logger.warning(
         "worker_setting_changed",
@@ -276,18 +361,27 @@ public actor WorkerEngine {
   /// still the node's with no stop for it, since it may have been stopped or reassigned meanwhile. One that began
   /// executing may have run in part, so it is reported as an infrastructure failure and never run again. A cancel
   /// obeyed before the restart stays obeyed: its attempt reports `cancelled`. Results not yet answered are delivered.
+  ///
+  /// Each is counted in `worker_restart_recoveries_total` by its kind as it is settled: a start confirmed once it
+  /// runs, a result once the coordinator answers it.
   func recover() throws {
+    recoveredResults = Set(
+      try environment.database.withConnection { try $0.pendingResults() }.map(\.reference))
     for attempt in try environment.database.withConnection({ try $0.liveAttempts() })
     where executions[attempt.reference] == nil {
       switch (attempt.phase, attempt.cancelHash) {
       case (.admitted, _):
-        _ = try transition(attempt.reference, from: .admitted, to: .dropped, (.dropped, "worker_restarted"))
+        if try transition(attempt.reference, from: .admitted, to: .dropped, (.dropped, "worker_restarted")) {
+          countRecovery(.droppedAttempt)
+        }
       case (.toldStarted, .some), (.executing, .some):
         try finish(attempt.reference, from: attempt.phase, .cancelled, exitCode: nil, reason: nil)
+        countRecovery(.cancelledRun)
       case (.toldStarted, .none):
         awaitingConfirmation.insert(attempt.reference)
       case (.executing, .none):
         try finish(attempt.reference, .infrastructureFailure, exitCode: nil, reason: "worker_restarted")
+        countRecovery(.interruptedRun)
       default:
         break
       }
@@ -372,7 +466,7 @@ public actor WorkerEngine {
   /// Logs and counts each memory-pressure event the host signals while attempts run, until cancelled.
   func watchMemoryPressure() async {
     for await level in environment.memory.pressureEvents() where isRunningAttempts {
-      memoryPressureEvents[level, default: 0] += 1
+      countMemoryPressure(level)
       environment.logger.warning("memory_pressure", metadata: ["level": "\(level.rawValue)"])
     }
   }
@@ -380,7 +474,7 @@ public actor WorkerEngine {
   /// Reads the swap in use while attempts run, and logs it when any is.
   private func readSwap() {
     guard isRunningAttempts, let used = environment.memory.swapUsedBytes() else { return }
-    swapUsedBytes = used
+    metrics.set(MetricCatalogue.workerSwapUsedBytes, to: Double(used))
     guard used > 0 else { return }
     environment.logger.info("swap_in_use", metadata: ["bytes": "\(used)"])
   }
@@ -407,7 +501,9 @@ public actor WorkerEngine {
       environment.logger.error("prekey_deletion_failed", metadata: ["error": "\(error)"])
     }
     watchPrekeyPublication()
+    gaugeOutbox()
     let unanswered = uptime.seconds - lastAnsweredAt
+    metrics.set(MetricCatalogue.workerCoordinatorUnansweredSeconds, to: Double(unanswered))
     // A node its roster takes out of service expects its heartbeats refused.
     guard unanswered > environment.alertThresholds.coordinatorUnreachableAfterSeconds, !unreachableRaised,
       !standing.isOutOfService
@@ -470,6 +566,7 @@ public actor WorkerEngine {
         "coordinator_reachable", metadata: ["unanswered_seconds": "\(uptime.seconds - lastAnsweredAt)"])
     }
     lastAnsweredAt = uptime.seconds
+    metrics.set(MetricCatalogue.workerCoordinatorUnansweredSeconds, to: 0)
   }
 
   /// Raises `clock_skew_suspected` for a refusal for a request's time window, once per episode, and not while a
@@ -513,7 +610,7 @@ public actor WorkerEngine {
 
   /// A failure of the worker's own state, not the coordinator's: logged, then the loop goes on after a heartbeat
   /// interval.
-  private func pause(after error: any Error) async {
+  func pause(after error: any Error) async {
     environment.logger.error("worker_loop_failed", metadata: ["error": "\(error)"])
     try? await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
   }
@@ -675,7 +772,9 @@ public actor WorkerEngine {
   /// Counts and logs a request sent again, unchanged, because the roster changed under it. Not an alert: the
   /// coordinator asks for it.
   func countResend(of objectType: ObjectType) {
-    resent[ResendLabels(objectType: objectType, reason: "roster_changed"), default: 0] += 1
+    metrics.increment(
+      MetricCatalogue.workerRequestsResentTotal,
+      labels: [LabelValue(ObjectTypeLabel(objectType)), LabelValue(Reason.rosterChanged)])
     environment.logger.info(
       "request_resent_roster_changed", metadata: ["object_type": "\(objectType.name)"])
   }
@@ -685,10 +784,14 @@ public actor WorkerEngine {
 public enum WorkerStartError: Error, CustomStringConvertible {
   /// What the last process left could not be settled: running on could run an attempt twice or lose a result.
   case recoveryFailed(any Error)
+  /// The scrape listener was configured and failed, such as on an address it cannot bind: a scrape that never
+  /// answers would go unnoticed.
+  case scrapeListenerFailed(any Error)
 
   public var description: String {
     switch self {
     case .recoveryFailed(let error): "worker recovery failed: \(error)"
+    case .scrapeListenerFailed(let error): "the metrics scrape listener failed: \(error)"
     }
   }
 }
@@ -701,10 +804,4 @@ enum ClaimOutcome: Equatable, Sendable {
   /// No claim was sent: no heartbeat answered yet, the roster does not let the node claim, its clock refuses new
   /// work, or it has no room.
   case notClaiming
-}
-
-/// The labels of `worker_requests_resent_total`: until the metrics endpoint exports it, the engine counts here.
-struct ResendLabels: Hashable, Sendable {
-  let objectType: ObjectType
-  let reason: String
 }

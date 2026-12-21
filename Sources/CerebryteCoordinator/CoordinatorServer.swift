@@ -64,8 +64,8 @@ public enum CoordinatorServer {
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
-  ///   - scrape: the scrape listener, run as a service of its own over the queue's metrics, never on this
-  ///     application's listener; none unless given. Each of its settings not at its default is logged as
+  ///   - scrape: the scrape listener, run as a service of its own over the queue's metrics and the nodes' reports
+  ///     it exports, never on this application's listener; none unless given. Each of its settings not at its default is logged as
   ///     `coordinator_setting_changed`. `onScrapeListening` is called with its port once it listens.
   public static func makeApplication(
     queue: JobQueue, clockGuard: ClockGuard, alerts: AlertSink,
@@ -82,8 +82,8 @@ public enum CoordinatorServer {
     var listener: (any Service)?
     if let scrape {
       listener = try ScrapeListener.makeApplication(
-        configuration: scrape, metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger,
-        onServerRunning: onScrapeListening)
+        configuration: scrape, metrics: queue.metrics, snapshot: { queue.scrapeSnapshot(collectedAt: $0) },
+        clock: clockGuard.rawClock, logger: logger, onServerRunning: onScrapeListening)
       warnOfChangedSettings(scrape.settings.values, logger: logger)
     }
     let handlers = RecordedHandlers()

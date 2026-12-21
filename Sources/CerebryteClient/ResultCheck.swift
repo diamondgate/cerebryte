@@ -121,7 +121,7 @@ public enum ResultCheck {
   }
 
   /// `encoded`, checked as an object of `type` under `held` as of `signedAt`.
-  private static func checked(
+  static func checked(
     _ encoded: Data, as type: ObjectType, at signedAt: Int64, under held: HeldRoster
   ) throws(ResultRefusal) -> CheckedObject {
     let roster = held.head
@@ -139,7 +139,7 @@ public enum ResultCheck {
     }
   }
 
-  private static func parsed(_ encoded: Data) throws(ResultRefusal) -> SignedObject {
+  static func parsed(_ encoded: Data) throws(ResultRefusal) -> SignedObject {
     do {
       return try SignedObject(parsing: encoded)
     } catch {
@@ -166,7 +166,8 @@ public enum ResultCheck {
   }
 }
 
-private enum ResultRefusal: Error {
+/// Why a stored object the client was served does not verify: a stable reason.
+enum ResultRefusal: Error {
   case reason(String)
 
   var reason: String {

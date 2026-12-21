@@ -36,7 +36,10 @@ extension WorkerEngine {
           begin(reference)
         }
       case (.started, .toldStarted):
-        if awaitingConfirmation.remove(reference) != nil { begin(reference) }
+        if awaitingConfirmation.remove(reference) != nil {
+          countRecovery(.confirmedStart)
+          begin(reference)
+        }
       case (.withdrawn, .startRequested):
         _ = try transition(reference, from: .startRequested, to: .dropped, (.dropped, "withdrawn"))
       case (.stop(let reason, _), .startRequested):
@@ -149,7 +152,10 @@ extension WorkerEngine {
   {
     let kept = try environment.database.withConnection { try $0.attempt(reference) }?.cancelHash
     if let kept, kept == (try? SignedObject(parsing: cancel))?.contentHash { return true }
-    if refusal.recovery == nil { cancelRefused(cancel, for: reference, reason: refusal.reason) }
+    if refusal.recovery == nil {
+      countVerificationFailure(of: .jobCancel, reason: refusal.reason)
+      cancelRefused(cancel, for: reference, reason: refusal.reason)
+    }
     return false
   }
 

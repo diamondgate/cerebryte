@@ -1,5 +1,6 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
@@ -54,7 +55,7 @@ public enum WorkerStartup {
   /// directory with no node id and no trust file enrolls first, from the bundle `enroll` hands over, which may take
   /// as long as the operator does. The engine judges time by the clock guard `clocks` makes on the worker's
   /// database, which a clock behind its mark still opens. Logs `worker_started`, or `roster_load_failed` when the
-  /// chain fails.
+  /// chain fails. The worker's metrics start here, once it is enrolled, stamped at raw time.
   public static func open(
     stateDirectory: String, coordinator: CoordinatorAddress, systemReserveBytes: Int64?,
     alertThresholds: WorkerAlertThresholds, limits: WorkerLimits, detector: some CapacityDetector,
@@ -106,12 +107,16 @@ public enum WorkerStartup {
     } catch {
       throw .capacity(error)
     }
+    let metrics = MetricRegistry(
+      role: .worker, nodeID: MetricNodeID(identity.nodeID),
+      startedAt: clockGuard.rawClock.now().timeIntervalSince1970)
     let engine: WorkerEngine
     do throws(WorkerStartupError) {
       engine = try WorkerEngine(
         WorkerEnvironment(
           identity: identity, trust: trust, database: database,
-          prekeyFiles: PrekeyFiles(stateDirectory: stateDirectory), capacity: capacity, transport: transport,
+          prekeyFiles: PrekeyFiles(stateDirectory: stateDirectory), capacity: capacity, metrics: metrics,
+          transport: transport,
           executor: DiagnosticExecutor(clock: clock), memory: memory, clockGuard: clockGuard, clock: clock,
           alertThresholds: alertThresholds, limits: limits, alerts: alertLogger(logger), logger: logger))
     } catch {
@@ -123,6 +128,7 @@ public enum WorkerStartup {
       throw error
     }
     let physical = detector.physicalMemoryBytes
+    metrics.set(MetricCatalogue.workerSystemReserveBytes, to: Double(physical - capacity.memoryBytes))
     let rosterVersion = await engine.heldRosterVersion
     logger.info(
       "worker_started",

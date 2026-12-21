@@ -435,6 +435,47 @@ paths:
                 $ref: "#/components/schemas/HeartbeatResponse"
         default:
           $ref: "#/components/responses/Problem"
+  /nodes/metrics:
+    put:
+      operationId: reportNodeMetrics
+      summary: Report a worker's metrics
+      description: |
+        Takes a `node-metrics` signed by a node: its worker's metric totals
+        since it started, under a random `run_id` drawn at each start and a
+        `sequence` counting from 1 (docs/spec/metrics.md, "Worker reports").
+        Reports are totals, never deltas, so one lost loses no count. The
+        coordinator keeps the newest report of each node in memory, with its
+        exact signed bytes; one of the held report's run no later by `sequence`
+        is refused with 409 `stale_report` and changes nothing, one of another
+        run replaces it, and the same object again with 409 `replayed`. At most
+        512 samples, each value and the `sequence` at most 2^53 - 1, a
+        `started_at` at most the header's `issued_at` + 120 s and a
+        `collected_at` from `started_at` to that bound (400 `invalid_body`), and
+        64 KiB (413 `body_too_large`). A sample whose name is not a worker
+        family of the catalogue, or whose labels are not exactly the family's
+        with each value in its set, is dropped and counted in
+        `node_metrics_samples_dropped_total`, not refused. A report checked
+        under a roster replaced before it was applied is refused with 409
+        `roster_changed`; send it again.
+      x-cerebryte-authz:
+        permission: node.heartbeat
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+        session: optional
+      requestBody:
+        $ref: "#/components/requestBodies/SignedObject"
+      responses:
+        "204":
+          description: |
+            Taken: held in place of the node's last report, with the samples
+            that fit the 5 000 held in all. Past 64 nodes, it takes the place
+            of the report taken longest ago.
+        default:
+          $ref: "#/components/responses/Problem"
   /scheduling/tuning:
     get:
       operationId: getSchedulingTuning
@@ -1059,7 +1100,9 @@ paths:
         format, version 0.0.4 (docs/spec/metrics.md, "Formats"): for each
         family one `# HELP` and one `# TYPE` line, then one line per
         sample, `name{label="value",...} value`, a duration as `_sum` and
-        `_count` lines. OpenMetrics is not emitted.
+        `_count` lines. OpenMetrics is not emitted. The series of each
+        node's report not stale follow under the worker's names, with the
+        `node` label, unless `metrics_export_node_reports` is off.
       x-cerebryte-authz:
         permission: metrics.read
         scopes: []
@@ -1076,6 +1119,46 @@ paths:
             text/plain:
               schema:
                 type: string
+        default:
+          $ref: "#/components/responses/Problem"
+  /nodes/{nodeId}/metrics-report:
+    get:
+      operationId: getNodeMetricsReport
+      summary: Read a node's metrics report as it signed it
+      description: |
+        The node's newest `node-metrics` the coordinator holds, exact bytes,
+        so a client can verify it against its own roster (docs/cli.md,
+        "Metrics"): the coordinator relays reports and holds no authority
+        over them, so it can withhold one or serve an older genuine one, but
+        not forge one. Served stale or not; the object carries when it was
+        signed. 404 `not_found` when it holds none for the node. Read from
+        memory, counted in `metrics_reads_total`.
+      x-cerebryte-authz:
+        permission: metrics.read
+        scopes: []
+        condition: none
+        verifiers: [coordinator]
+        transport: any
+        audit: log
+        enforced: full
+        session: required
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          description: The node's roster id.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+      responses:
+        "200":
+          description: The report.
+          content:
+            application/vnd.cerebryte.signed-object:
+              schema:
+                type: string
+                contentEncoding: binary
         default:
           $ref: "#/components/responses/Problem"
 components:
@@ -1154,6 +1237,43 @@ components:
           $ref: "#/components/schemas/MetricsProcess"
         families:
           type: array
+          items:
+            $ref: "#/components/schemas/MetricFamily"
+        nodes:
+          type: array
+          description: |
+            Each node's newest metrics report the coordinator holds, by node
+            id (docs/spec/metrics.md, "Worker reports"). The coordinator
+            relays them: `getNodeMetricsReport` serves each as the node signed
+            it, for a client to verify.
+          items:
+            $ref: "#/components/schemas/NodeReport"
+    NodeReport:
+      type: object
+      required: [node_id, started_at, sequence, received_at, stale, families]
+      properties:
+        node_id:
+          type: string
+        started_at:
+          type: integer
+          format: int64
+          description: The worker's start, Unix seconds, as it signed it.
+        sequence:
+          type: integer
+          format: int64
+          minimum: 1
+        received_at:
+          type: integer
+          format: int64
+          description: When the coordinator took the report, Unix seconds on its clock.
+        stale:
+          type: boolean
+          description: |
+            Taken longer ago than `node_metrics_stale_after_seconds`: its
+            series are left out of the text output.
+        families:
+          type: array
+          description: Its series, each labeled with its `node`.
           items:
             $ref: "#/components/schemas/MetricFamily"
     MetricsProcess:

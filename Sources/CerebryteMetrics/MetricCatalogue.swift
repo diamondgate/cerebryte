@@ -79,6 +79,19 @@ public enum MetricCatalogue {
     "node_capacity_cpu_millis", .gauge, unit: .millis,
     "CPU, in thousandths of a core, the node last reported.",
     labels: [.node])
+  public static let nodeMetricsReportsTotal = MetricFamily(
+    "node_metrics_reports_total", .counter, "Workers' metrics reports, by result.",
+    labels: [.enumeration("result", HandlingResult.self)])
+  public static let nodeMetricsReportAgeSeconds = MetricFamily(
+    "node_metrics_report_age_seconds", .gauge, unit: .seconds,
+    "Time since the coordinator took the node's newest metrics report.", labels: [.node])
+  public static let nodeMetricsSamplesDroppedTotal = MetricFamily(
+    "node_metrics_samples_dropped_total", .counter,
+    "Samples of a node's reports not kept: unknown to the catalogue, or past the caps.", labels: [.node])
+  public static let nodeMetricsRunChangesTotal = MetricFamily(
+    "node_metrics_run_changes_total", .counter,
+    "Reports that replaced a node's held report of another run: its restarts, or two processes under one identity.",
+    labels: [.node])
 
   // MARK: Authorization and roster
 
@@ -229,7 +242,8 @@ public enum MetricCatalogue {
     queueRosterChangedTotal,
     nodes, nodeHeartbeatAgeSeconds, nodeOffersLapsedTotal, nodeOverCapacityTotal, nodeClockRefusalsTotal,
     nodeExclusionsTotal,
-    nodeProtocolViolationsTotal, nodeCapacityMemoryBytes, nodeCapacityCpuMillis,
+    nodeProtocolViolationsTotal, nodeCapacityMemoryBytes, nodeCapacityCpuMillis, nodeMetricsReportsTotal,
+    nodeMetricsReportAgeSeconds, nodeMetricsSamplesDroppedTotal, nodeMetricsRunChangesTotal,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
     rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,
     rosterDeliveredTotal, rosterDeliveryBytes,
@@ -239,6 +253,14 @@ public enum MetricCatalogue {
     enrollmentAttemptsTotal, enrollmentPending,
     clockState, clockHighWaterTimestampSeconds, clockBehindSeconds, clockEventsTotal, clockWorkRefusedTotal,
     alertsTotal, alertLastRaisedTimestampSeconds,
+    workerSystemReserveBytes, workerMemoryPressureEventsTotal, workerSwapUsedBytes, workerRequestsResentTotal,
+    workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,
+    workerRestartRecoveriesTotal, workerAttemptsRunning, workerCapacityMemoryBytes, workerCapacityCpuMillis,
+    workerCoordinatorUnansweredSeconds,
+  ]
+
+  /// The families a worker reports to the coordinator: the worker section.
+  public static let reported: [MetricFamily] = [
     workerSystemReserveBytes, workerMemoryPressureEventsTotal, workerSwapUsedBytes, workerRequestsResentTotal,
     workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,
     workerRestartRecoveriesTotal, workerAttemptsRunning, workerCapacityMemoryBytes, workerCapacityCpuMillis,

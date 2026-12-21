@@ -78,6 +78,29 @@ private func changedSettings(
     both.map { $0.1["setting"] } == ["enrollment_alert_window_seconds", "node_without_prekey_after_seconds"])
 }
 
+/// The stale bound of worker reports and their export reach the queue, and each not at its default is logged.
+@Test(.timeLimit(.minutes(1))) func theWorkerReportSettingsReachTheQueue() async throws {
+  let fleet = try Fleet()
+  let directory = try stateDirectory(fleet, storing: [fleet.roster])
+  let log = CapturedLog()
+  let queue = try await CoordinatorServer.openQueue(
+    stateDirectory: directory.path, clocks: .coordinator(following: fleet.clock), sleeper: ManualSleepClock(),
+    alerts: { _ in }, metrics: .forTests(), logger: Logger(label: "test") { _ in log },
+    nodeMetricsStaleAfter: 600,
+    exportsNodeReports: false
+  ).queue
+  #expect(queue.nodeMetricsStaleAfter == 600)
+  #expect(!queue.exportsNodeReports)
+  #expect(
+    log.all.filter { $0.1 == "coordinator_setting_changed" }.map { $0.2.mapValues { "\($0)" } } == [
+      ["setting": "node_metrics_stale_after_seconds", "value": "600", "default": "180"],
+      ["setting": "metrics_export_node_reports", "value": "off", "default": "on"],
+    ])
+  let standard = try await open(try stateDirectory(fleet, storing: [fleet.roster]), fleet)
+  #expect(standard.nodeMetricsStaleAfter == 180)
+  #expect(standard.exportsNodeReports)
+}
+
 @Test(.timeLimit(.minutes(1))) func theEnrollmentLogWindowReachesTheQueue() async throws {
   let fleet = try Fleet()
   let directory = try stateDirectory(fleet, storing: [fleet.roster])

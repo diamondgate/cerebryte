@@ -82,6 +82,7 @@ enum APIProblem: Error {
     case .queue(.conflictingResubmission), .queue(.alreadyTerminal), .queue(.staleAttempt),
       .queue(.offerExpired),
       .queue(.jobExpired), .queue(.outcomeNotAllowed), .queue(.heartbeatRequired), .queue(.staleHeartbeat),
+      .queue(.staleReport),
       .queue(.overCapacity), .queue(.rosterCapExceeded), .queue(.tuningChainBroken), .queue(.rosterChanged),
       .queue(.rosterOutOfOrder), .queue(.tokenUsed):
       409

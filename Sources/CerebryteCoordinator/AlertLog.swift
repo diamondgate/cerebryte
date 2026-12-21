@@ -49,6 +49,8 @@ extension CoordinatorServer {
           ])
       case .metricsRefreshFailed(let reason):
         logger.warning("metrics_refresh_failed", metadata: ["reason": "\(reason)"])
+      case .metricsReportRefused(let node, let reason):
+        logger.info("metrics_report_refused", metadata: ["node_id": "\(node)", "reason": "\(reason)"])
       }
     }
   }

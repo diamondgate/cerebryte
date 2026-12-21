@@ -135,6 +135,16 @@ Approval writes the next roster, which lists the node, its checkpoint and the re
 
 It then logs `worker_started` with its capacity net of the [system reserve](scheduling.md#reserves), `roster_adopted` with `source` `heartbeat` for each later roster it takes from the coordinator, and `prekey_created` and `prekey_published`: its first prekey, which submitters seal jobs to ([worker.md](spec/worker.md#prekeys)). It keeps the private prekey in `prekeys/` in its state directory. It claims work only while it holds a checkpoint for its roster, and adopts a checkpoint only while it is valid: if the worker starts more than 10 minutes after the checkpoint was published, sign and publish a new one. The worker reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes only a loopback address on this Mac. It stops on Ctrl-C or SIGTERM; what it was running is settled when it starts again ([worker.md](spec/worker.md#restarts)).
 
+The worker counts what it does in metrics of its own, and sends them to the coordinator every minute, signed ([Operations](operations.md#worker-metrics)). To let a scraper on this Mac read them from the worker itself, start it with `--metrics-listen` on a port of its own; it writes its own token to `metrics-scrape-token` in its state directory:
+
+```sh
+swift run cerebryte-worker run --state-dir "$HOME/cerebryte-worker" --metrics-listen 127.0.0.1:9465
+curl -sS -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$HOME/cerebryte-worker/metrics-scrape-token")") \
+  http://127.0.0.1:9465/metrics
+```
+
+It answers whether or not the coordinator does. Scrape the workers or the coordinator, not both: the coordinator's text carries the workers' series too, unless it was started with `--metrics-export-node-reports off`.
+
 ## Enroll the coordinator
 
 The coordinator enrolls too, as a node of its own bound to the built-in `coordinator` role, under an id that is not a worker's ([enrollment.md](spec/enrollment.md#the-coordinator)). Encrypted sessions need its identity: until it is enrolled, every session operation answers `session_unavailable`. Until it is enrolled it logs `awaiting_enrollment` at start and serves as above. With it running and the authority's prekey published (above), issue a token for it and hand the bundle to the coordinator, on its own state directory:
@@ -182,7 +192,11 @@ swift run cerebryte policy
 swift run cerebryte metrics
 ```
 
-`status` shows the job's state and attempts, and its result: `verified` only once the worker's signed result checks out against the device's roster, for this job and an attempt the job lists as that worker's, from a node the job was sealed to and allowed to run it, as the device's own record of the spec it signed says; `unverified` with the reason otherwise. The state is the coordinator's word; the verified result is the worker's. `policy` shows each scheduling setting in force with its bounds. `metrics` prints every series the coordinator counts, as Prometheus text, or as JSON with `--json`: the job you submitted shows in `cerebryte_queue_transitions_total`.
+`status` shows the job's state and attempts, and its result: `verified` only once the worker's signed result checks out against the device's roster, for this job and an attempt the job lists as that worker's, from a node the job was sealed to and allowed to run it, as the device's own record of the spec it signed says; `unverified` with the reason otherwise. The state is the coordinator's word; the verified result is the worker's. `policy` shows each scheduling setting in force with its bounds. `metrics` prints every series the coordinator counts, as Prometheus text, or as JSON with `--json`: the job you submitted shows in `cerebryte_queue_transitions_total`, and, once the worker has reported, in `cerebryte_worker_offers_total` with `node="mac-1"`. To read the worker's report checked against its own signature rather than on the coordinator's word:
+
+```sh
+swift run cerebryte metrics --node mac-1 --verify
+```
 
 Cancel a job (the cancel is valid 5 minutes):
 
