@@ -123,7 +123,8 @@ func aReportTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64, det
   await expectRejection(.invalidBody(detail)) {
     try await harness.queue.reportNodeMetrics(
       try harness.fleet.nodeMetrics(
-        startedAt: startedAt, sequence: Int64.max, collectedAt: collectedAt, samples: [oneRunning]))
+        startedAt: startedAt, sequence: NodeMetricSample.maximumValue, collectedAt: collectedAt,
+        samples: [oneRunning]))
   }
   #expect(await harness.held() == nil)
   try await harness.queue.reportNodeMetrics(

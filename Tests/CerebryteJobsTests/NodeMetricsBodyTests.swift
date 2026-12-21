@@ -73,6 +73,10 @@ private func reportJSON(samples: String, extra: String = "") -> String {
       "sequence starts at 1"
     ),
     (
+      NodeMetricsBody(runID: validRunID, startedAt: 1, sequence: 1 << 53, collectedAt: 1, samples: []),
+      "sequence is at most 2^53 - 1"
+    ),
+    (
       NodeMetricsBody(runID: validRunID, startedAt: -1, sequence: 1, collectedAt: 1, samples: []),
       "started_at is not negative"
     ),
@@ -109,9 +113,9 @@ func aReportBodyTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64,
   #expect(throws: JobBodyError.invalidBody(detail)) { try timed.validated(issuedAt: 1_000) }
 }
 
-@Test(.timeLimit(.minutes(1))) func aSampleValueOfTheLargestExactIntegerIsValid() {
+@Test(.timeLimit(.minutes(1))) func aSampleValueAndSequenceOfTheLargestExactIntegerAreValid() {
   let largest = NodeMetricsBody(
-    runID: validRunID, startedAt: 1, sequence: 1, collectedAt: 1,
+    runID: validRunID, startedAt: 1, sequence: (1 << 53) - 1, collectedAt: 1,
     samples: [NodeMetricSample(name: "worker_swap_used_bytes", labels: [:], value: (1 << 53) - 1)])
   #expect(throws: Never.self) { try largest.validated(issuedAt: 1) }
 }
