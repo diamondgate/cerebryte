@@ -17,13 +17,40 @@
     .timeLimit(.minutes(1)), .tags(.live),
     .enabled(if: liveTestsEnabled, "needs CEREBRYTE_LIVE_MODEL_TESTS=1 and ANTHROPIC_API_KEY"))
   func liveSmoke() async throws {
+    var router = try liveRouter(config: .defaults)
+    try router.switchConversationRoute(to: "quick")
+    try await expectEchoTurn(router: router)
+  }
+
+  /// The default route is the only one that sends server-side `fallbacks` and their beta header. Its router
+  /// fallback is removed, so a turn the quick route answered cannot pass for the default route's.
+  @Test(
+    .timeLimit(.minutes(1)), .tags(.live),
+    .enabled(if: liveTestsEnabled, "needs CEREBRYTE_LIVE_MODEL_TESTS=1 and ANTHROPIC_API_KEY"))
+  func liveDefaultRoute() async throws {
+    var config = RoutingConfig.defaults
+    let defaultRoute = try #require(config.routes["default"])
+    #expect(defaultRoute.model == "claude-opus-5-6")
+    config.routes["default"]?.fallback = nil
+    let router = try liveRouter(config: config)
+    #expect(
+      router.route(for: "conversation")
+        == Route(
+          name: "default", provider: defaultRoute.provider, model: defaultRoute.model,
+          effort: defaultRoute.effort))
+    try await expectEchoTurn(router: router)
+  }
+
+  private func liveRouter(config: RoutingConfig) throws -> Router {
     let provider = AnthropicProvider(
       credentials: CredentialChain([
         EnvironmentCredentialSource(variables: ProcessInfo.processInfo.environment)
       ]),
       transport: URLSessionModelTransport())
-    var router = try Router(config: .defaults, providers: ["anthropic": provider])
-    try router.switchConversationRoute(to: "quick")
+    return try Router(config: config, providers: ["anthropic": provider])
+  }
+
+  private func expectEchoTurn(router: Router) async throws {
     let echo = CountingHandler(.result(.object(["echoed": .bool(true)]), untrusted: []))
     let number = Parameter(
       name: "number", kind: .integer(min: 0, max: 100), required: true, description: "The number to echo.")
