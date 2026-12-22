@@ -225,3 +225,48 @@ package struct ClockOffsetEstimator: Sendable {
     return widened.min { $0.3 < $1.3 }.map { ($0.0, $0.1, $0.2) }
   }
 }
+
+/// What a session handshake shows of the responder's clock less the initiator's, in whole seconds (docs/spec/time.md,
+/// "Sessions"). The responder read its clock for the accept's whole-second `issued_at` somewhere between the hello
+/// and the initiator's check of the accept, so the offset is strictly between `issued_at` less the check's time and
+/// `issued_at` plus a second less the hello's: ``offsetSeconds`` is the midpoint to the nearest second, and the offset
+/// within ``boundSeconds`` of it either way.
+package struct HandshakeClockOffset: Equatable, Sendable {
+  package let offsetSeconds: Int64
+  package let boundSeconds: Int64
+
+  /// - Parameters:
+  ///   - helloAtMilliseconds: the initiator's clock before it signed the hello, in whole Unix milliseconds.
+  ///   - elapsedMilliseconds: what its monotonic clock measured from then to the accept's check, rounded up.
+  ///   - acceptIssuedAt: the accept's `issued_at`, Unix seconds.
+  package init(helloAtMilliseconds: Int64, elapsedMilliseconds: Int64, acceptIssuedAt: Int64) {
+    let issuedAt = saturatingProduct(acceptIssuedAt, 1_000)
+    // The hello was read at its whole millisecond or up to one later, and the check at most `elapsed` after.
+    let lowest = saturatingSum(
+      saturatingSum(issuedAt, -helloAtMilliseconds), saturatingSum(-1, -max(0, elapsedMilliseconds)))
+    let highest = saturatingSum(saturatingSum(issuedAt, 1_000), -helloAtMilliseconds)
+    // The midpoint, (lowest + highest) / 2000 seconds, to the nearest second, a half taken up.
+    let offset = floorDivision(saturatingSum(saturatingSum(lowest, highest), 1_000), 2_000)
+    let center = saturatingProduct(offset, 1_000)
+    offsetSeconds = offset
+    boundSeconds = ceilingDivision(
+      max(saturatingSum(highest, -center), saturatingSum(center, -lowest)), 1_000)
+  }
+}
+
+func saturatingProduct(_ first: Int64, _ second: Int64) -> Int64 {
+  let (product, overflowed) = first.multipliedReportingOverflow(by: second)
+  return overflowed ? ((first < 0) != (second < 0) ? .min : .max) : product
+}
+
+/// `dividend / divisor` rounded down, for a positive divisor.
+private func floorDivision(_ dividend: Int64, _ divisor: Int64) -> Int64 {
+  let quotient = dividend / divisor
+  return dividend % divisor != 0 && dividend < 0 ? quotient - 1 : quotient
+}
+
+/// `dividend / divisor` rounded up, for a positive divisor.
+private func ceilingDivision(_ dividend: Int64, _ divisor: Int64) -> Int64 {
+  let quotient = dividend / divisor
+  return dividend % divisor != 0 && dividend > 0 ? quotient + 1 : quotient
+}

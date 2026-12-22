@@ -66,7 +66,7 @@ struct SessionFleet {
     return SessionInitiator(
       hello: hello, responder: SessionFleet.responder, identity: identity(id),
       verifier: HandshakeVerifier(roster: roster, highestEpochSeen: 1, clock: clock),
-      signingClock: clock, ephemeral: key)
+      signingClock: clock, start: HandshakeStart(clock: clock, monotonic: ContinuousClock()), ephemeral: key)
   }
 
   /// - Parameter clock: what the responder reads and signs by, the fleet's unless given.

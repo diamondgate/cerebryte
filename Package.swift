@@ -26,7 +26,7 @@ var targets: [Target] = [
   // Encrypted sessions: the signed handshake, the two HPKE contexts and the frames.
   .target(
     name: "CerebryteSession",
-    dependencies: ["CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto")],
+    dependencies: ["CerebryteCore", "CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto")],
     swiftSettings: strict
   ),
   // Generated code only: not held to warnings-as-errors, since generator output

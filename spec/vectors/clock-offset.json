@@ -1,5 +1,5 @@
 {
-  "description" : "Heartbeat exchanges: when the node signed the heartbeat and received the answer, by its clock, and when the coordinator received it and replied, by its clock, each later time measured on its side's monotonic clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width, and the round trip their width less 2, never less than 0. An exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest of equally narrow ones, each sample's bounds widened by its dispersion: the drift, in parts per million, of its age by the monotonic clock plus its width, rounded up to the microsecond. A sample whose bounds are further from the estimate's than the floor plus the drift over the time between the two, that time at most the window's span of heartbeats at the interval, starts the window again with that sample alone. See docs/spec/time.md, \"Measurement\". Standings: readings of the node's clock less the coordinator's, in microseconds, the offset strictly more than lowest and strictly less than highest, or with no highest for a heartbeat whose answer is not yet echoed, each judged against the warn and refuse limits, in milliseconds either way. A reading is beyond a limit when its lowest is at or past it, its highest at or past its negative, or its bounds further apart than twice it; within it when it has both bounds and both are within it, or, for a reading from a heartbeat that carries only its header's whole second, when it is not beyond it. The standing moves to warning after samples readings in a row beyond the warn limit, to refused after as many beyond the refuse limit, and back after as many within the limit crossed: from refused to ok when the run within the warn limit is as long, else to warning. A node that measures starts unmeasured, and leaves it at its first reading within the refuse limit; one that does not starts ok. See docs/spec/time.md, \"Limits\".",
+  "description" : "Heartbeat exchanges: when the node signed the heartbeat and received the answer, by its clock, and when the coordinator received it and replied, by its clock, each later time measured on its side's monotonic clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width, and the round trip their width less 2, never less than 0. An exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest of equally narrow ones, each sample's bounds widened by its dispersion: the drift, in parts per million, of its age by the monotonic clock plus its width, rounded up to the microsecond. A sample whose bounds are further from the estimate's than the floor plus the drift over the time between the two, that time at most the window's span of heartbeats at the interval, starts the window again with that sample alone. See docs/spec/time.md, \"Measurement\". Standings: readings of the node's clock less the coordinator's, in microseconds, the offset strictly more than lowest and strictly less than highest, or with no highest for a heartbeat whose answer is not yet echoed, each judged against the warn and refuse limits, in milliseconds either way. A reading is beyond a limit when its lowest is at or past it, its highest at or past its negative, or its bounds further apart than twice it; within it when it has both bounds and both are within it, or, for a reading from a heartbeat that carries only its header's whole second, when it is not beyond it. The standing moves to warning after samples readings in a row beyond the warn limit, to refused after as many beyond the refuse limit, and back after as many within the limit crossed: from refused to ok when the run within the warn limit is as long, else to warning. A node that measures starts unmeasured, and leaves it at its first reading within the refuse limit; one that does not starts ok. See docs/spec/time.md, \"Limits\". Sessions: the initiator reads its clock, in Unix milliseconds, before it signs the hello, and its monotonic clock measures, rounded up to the millisecond, until it checks the accept, whose issued_at is the responder's clock in whole seconds, read in between. The responder's clock less the initiator's is then strictly more than issued_at * 1000 - hello_at - 1 - elapsed and strictly less than issued_at * 1000 + 1000 - hello_at. The offset is the bounds' midpoint to the nearest second, a half taken up, and the bound the whole seconds, rounded up, from it to the further of the two. See docs/spec/time.md, \"Sessions\".",
   "estimates" : [
     {
       "at_milliseconds" : [
@@ -733,6 +733,56 @@
         "node_sent_at_milliseconds" : 9007199254740992
       },
       "name" : "a time past 2^53 - 1, discarded"
+    }
+  ],
+  "sessions" : [
+    {
+      "accept_issued_at" : 1800000000,
+      "bound_seconds" : 1,
+      "elapsed_milliseconds" : 0,
+      "hello_at_milliseconds" : 1800000000000,
+      "name" : "in step, the accept at once",
+      "offset_seconds" : 0
+    },
+    {
+      "accept_issued_at" : 1800000000,
+      "bound_seconds" : 1,
+      "elapsed_milliseconds" : 0,
+      "hello_at_milliseconds" : 1800000000400,
+      "name" : "in step, the hello late in its second",
+      "offset_seconds" : 0
+    },
+    {
+      "accept_issued_at" : 1800000001,
+      "bound_seconds" : 3,
+      "elapsed_milliseconds" : 3000,
+      "hello_at_milliseconds" : 1800000000000,
+      "name" : "an accept 3 s in coming",
+      "offset_seconds" : 0
+    },
+    {
+      "accept_issued_at" : 1800000045,
+      "bound_seconds" : 1,
+      "elapsed_milliseconds" : 20,
+      "hello_at_milliseconds" : 1800000000000,
+      "name" : "a responder 45 s ahead",
+      "offset_seconds" : 45
+    },
+    {
+      "accept_issued_at" : 1799999970,
+      "bound_seconds" : 1,
+      "elapsed_milliseconds" : 0,
+      "hello_at_milliseconds" : 1800000000500,
+      "name" : "a responder 30 s behind",
+      "offset_seconds" : -30
+    },
+    {
+      "accept_issued_at" : 1800000000,
+      "bound_seconds" : 2,
+      "elapsed_milliseconds" : 1,
+      "hello_at_milliseconds" : 1799999999999,
+      "name" : "a midpoint half a second off, taken up",
+      "offset_seconds" : 1
     }
   ],
   "standings" : [
