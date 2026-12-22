@@ -944,7 +944,8 @@ public actor JobQueue {
 
   /// Carries out a move of a node's clock standing (docs/spec/time.md, "Limits"): logged, and raised when to
   /// `warning` or `refused`. Into `refused`, its waiting claims end with no work and every offer it holds ends
-  /// `clock_offset`, requeued with no retry counted and no exclusion; what it runs is left alone. Out of a standing
+  /// `clock_offset`, requeued with no retry counted and no exclusion, but a held side-effects offer, left to the
+  /// node's next heartbeat (docs/spec/job-queue.md, "Offers that lapse"); what it runs is left alone. Out of a standing
   /// that withholds work, its waiting claims look again.
   package func clockStandingChanged(_ change: ClockStandingChange) {
     notices(
@@ -963,6 +964,9 @@ public actor JobQueue {
       do {
         try write { connection in
           for attempt in try connection.offers(on: change.node) {
+            guard let job = try connection.job(attempt.jobID) else { throw CorruptRow() }
+            // A held side-effects offer the node may have run waits for its next heartbeat, as always.
+            guard try !isHeld(attempt, of: job, at: now, in: connection) else { continue }
             try endUnstarted(attempt, otherwise: .clockOffset, at: now, in: connection)
           }
         }

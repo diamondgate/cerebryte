@@ -124,7 +124,7 @@ A running attempt is overdue once it has run longer than its job's `max_runtime_
 
 A node must have sent a heartbeat and be alive to claim (`heartbeat_required`). After a reset of the coordinator's clock mark, a claim or heartbeat signed no later than the latest the coordinator took from its node before the reset is refused `signed_before_reset` (HTTP 409), since it may be a copy whose replay record the clock that ran ahead pruned ([time.md](time.md#claims-and-heartbeats-signed-before-a-reset)).
 
-A node whose clock the coordinator stands `refused`, beyond its refuse limit, has its claims and starts refused `clock_offset_exceeded` (HTTP 403), with the reading; one it has not yet measured since it started, `unmeasured`, is offered nothing, and its claim waits ([time.md](time.md#limits)). The move into `refused` ends the node's waiting claims with no work and its unstarted offers, `clock_offset`; what it runs goes on.
+A node whose clock the coordinator stands `refused`, beyond its refuse limit, has its claims and starts refused `clock_offset_exceeded` (HTTP 403), with the reading; one it has not yet measured since it started, `unmeasured`, is offered nothing, and its claim waits ([time.md](time.md#limits)). The move into `refused` ends the node's waiting claims with no work and its unstarted offers, `clock_offset`, but a held `side_effects` offer, which waits for the node's next heartbeat as [above](#offers-that-lapse); what it runs goes on.
 
 ### Limits on what a node holds
 
@@ -160,7 +160,7 @@ Every change is one row in the job's history, with the time, the states, the att
 | `assigned` | node suspect | `queued` | `node_suspect` |
 | `assigned` | start, or a heartbeat listing the offer, that the node's grants or only its roster caps do not allow | `queued` (not a retry) | `start_not_permitted` |
 | `assigned` | `refused` with the reason `clock_refused` | `queued` (not a retry) | `clock_refused` |
-| `assigned` | its node's clock standing moved to `refused`, or a start, or a heartbeat listing the offer, while it is | `queued` (not a retry) | `clock_offset` |
+| `assigned` | its node's clock standing moved to `refused` (an offer not held), or a start, or a heartbeat listing the offer, while it is | `queued` (not a retry) | `clock_offset` |
 | `assigned` | start, or a heartbeat listing the offer, beyond the capacity the node itself reports | `queued` (not a retry) | `over_capacity` |
 | `assigned` | refused | `queued` | `refused_by_worker` |
 | `running` | cancel | `cancel_requested` | `cancel_requested` |
