@@ -440,6 +440,8 @@ func cutOffResponseEndsTheTurn(withCall: Bool) async throws {
   let stream = await conversation.send("go")
 
   let reader = Task { for await _ in stream {} }
+  // A turn canceled before it asks the provider never would, and there would be no response to let go of.
+  for await _ in provider.started { break }
   reader.cancel()
 
   // Ends only when the turn lets go of the response.
@@ -646,11 +648,15 @@ private final class LateApprover: Approver {
 /// Sends the start of a response and then nothing.
 private final class StallingProvider: ModelProvider {
   let id = "stalling"
+  /// Yields when a response is asked for.
+  let started: AsyncStream<Void>
   /// Finishes when a response's reader gives it up.
   let stopped: AsyncStream<Void>
+  private let startSignal: AsyncStream<Void>.Continuation
   private let signal: AsyncStream<Void>.Continuation
 
   init() {
+    (started, startSignal) = AsyncStream.makeStream()
     (stopped, signal) = AsyncStream.makeStream()
   }
 
@@ -662,6 +668,7 @@ private final class StallingProvider: ModelProvider {
         _ = continuation
         signal.finish()
       }
+      startSignal.yield()
     }
   }
 }
