@@ -39,8 +39,9 @@ public struct TurnLimits: Sendable {
 /// A conversation between the operator and a model that can use tools, one turn at a time.
 ///
 /// The history only grows: a response is added once it is complete, and every tool call in it is then answered.
-/// No tool call is ever run a second time by the conversation itself. Calls that changed state, or were refused
-/// or declined once the permission rules had judged them, are written to the journal.
+/// No tool call is ever run a second time by the conversation itself. Of the calls the permission rules judged,
+/// those that changed state or were refused or declined are written to the journal. A change is written there
+/// before it runs, and does not run if that fails.
 public actor Conversation {
   private let system: String
   private let tools: [Tool]
@@ -137,7 +138,7 @@ public actor Conversation {
         calls += 1
         let answer = await answer(
           requested, overLimit: calls > limits.toolCalls, asked: response.stop == .toolUse, into: events)
-        record(requested.call, answer)
+        record(requested.call, answer, into: events)
         events.yield(.toolFinished(requested.call, summary: answer.summary))
         results.append(.toolResult(id: requested.call.id, content: answer.content, isError: answer.isError))
       }
@@ -270,6 +271,20 @@ public actor Conversation {
       }
     }
 
+    if permission.effect == .signedChange {
+      do {
+        try journal?.record(entry(call, permission, outcome: "started"))
+      } catch {
+        events.yield(.notice("The change was not made because the audit journal could not be written."))
+        var answer = Answer.error(
+          "The call was not run: audit journal unavailable.", summary: "audit journal unavailable",
+          outcome: .refused)
+        // The journal has just failed, so no line says that this did not run.
+        answer.isJournalUnavailable = true
+        return answer.decided(permission)
+      }
+    }
+
     events.yield(.toolStarted(call))
     let started = ContinuousClock.now
     var answer = Answer(await tool.handler.run(call.input))
@@ -277,21 +292,38 @@ public actor Conversation {
     return answer.decided(permission)
   }
 
-  /// Counts one call, and journals it if it changed state or was refused or declined.
-  private func record(_ call: ToolCall, _ answer: Answer) {
+  /// Counts one call, and journals what became of it if it changed state or was refused or declined.
+  private func record(
+    _ call: ToolCall, _ answer: Answer, into events: AsyncStream<ConversationEvent>.Continuation
+  ) {
     metrics?.toolCall(tool: call.name, outcome: answer.outcome, seconds: answer.seconds)
     guard let permission = answer.permission else { return }
     metrics?.approval(tool: call.name, decision: permission.decision)
 
     let changed = permission.effect == .signedChange && answer.seconds != nil
-    guard changed || [.refused, .declined, .denied].contains(answer.outcome) else { return }
+    let rejected = [.refused, .declined, .denied].contains(answer.outcome)
+    guard changed || rejected, !answer.isJournalUnavailable else { return }
+    do {
+      try journal?.record(
+        entry(call, permission, outcome: answer.outcome.rawValue, result: answer.result))
+    } catch {
+      events.yield(
+        .notice(
+          changed && answer.outcome == .ok
+            ? "The change was made, but its outcome could not be written to the audit journal."
+            : "The call's outcome could not be written to the audit journal."))
+    }
+  }
+
+  private func entry(
+    _ call: ToolCall, _ permission: Permission, outcome: String, result: JSONValue? = nil
+  ) -> AuditEntry {
     var jobID: String?
-    if case .string(let id) = answer.result?["jobId"] ?? call.input["jobId"] { jobID = id.bounded }
-    journal?.record(
-      AuditEntry(
-        time: Int64(Date().timeIntervalSince1970), conversation: id, tool: call.name, arguments: call.input,
-        decision: permission.decision.rawValue, decisionSource: permission.source, jobID: jobID,
-        outcome: answer.outcome.rawValue))
+    if case .string(let named) = result?["jobId"] ?? call.input["jobId"] { jobID = named.bounded }
+    return AuditEntry(
+      time: Int64(Date().timeIntervalSince1970), conversation: id, tool: call.name, arguments: call.input,
+      decision: permission.decision.rawValue, decisionSource: permission.source, jobID: jobID,
+      outcome: outcome)
   }
 
   /// A fixed sentence for each failure: a provider's own words are not repeated.
@@ -387,6 +419,8 @@ private struct Answer {
   var seconds: Double?
   /// What the tool returned, when it returned a result.
   var result: JSONValue?
+  /// Whether the call was held back because the journal could not be written.
+  var isJournalUnavailable = false
 
   static let interrupted = error(
     "Interrupted by the operator.", summary: "interrupted", outcome: .interrupted)

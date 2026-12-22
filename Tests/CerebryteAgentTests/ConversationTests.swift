@@ -502,7 +502,8 @@ func events(of stream: AsyncStream<ConversationEvent>) async -> [ConversationEve
 
 func conversation(
   _ provider: any ModelProvider, read: any ToolHandler = CountingHandler(),
-  cancel: CountingHandler = CountingHandler(), approver: any Approver = RecordingApprover(.decline),
+  cancel: CountingHandler = CountingHandler(), cancelHandler: (any ToolHandler)? = nil,
+  approver: any Approver = RecordingApprover(.decline),
   rules: [PermissionRule] = [], extraTools: [Tool] = [], journal: AuditJournal? = nil,
   metrics: AgentMetrics? = nil
 ) throws -> Conversation {
@@ -511,7 +512,8 @@ func conversation(
     config: RoutingConfig(routes: ["only": route], use: ["conversation": "only"]), providers: ["p": provider])
   return Conversation(
     system: "system",
-    tools: [tool("getJob", .read, read), tool("cancelJob", .signedChange, cancel)] + extraTools,
+    tools: [tool("getJob", .read, read), tool("cancelJob", .signedChange, cancelHandler ?? cancel)]
+      + extraTools,
     router: router, permissions: PermissionEngine(rules: rules), approver: approver, journal: journal,
     metrics: metrics)
 }

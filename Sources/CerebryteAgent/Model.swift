@@ -65,7 +65,8 @@ public struct ModelRequest: Sendable {
   }
 }
 
-/// Token counts as a provider reports them.
+/// Token counts to add to those reported before. A provider whose API reports running totals turns them into
+/// increments before it emits them.
 public struct Usage: Equatable, Sendable {
   public var input: Int
   public var output: Int
@@ -94,6 +95,7 @@ public enum ModelEvent: Equatable, Sendable {
   case toolCall(ToolCall)
   /// A tool call whose input could not be read; it must not run.
   case invalidToolCall(id: String, name: String, reason: String)
+  /// Tokens used since the response's last such event, never a running total.
   case usage(Usage)
   /// The whole assistant content in the provider's own format, for `ModelMessage.providerContent`.
   case assistantContent(provider: String, JSONValue)

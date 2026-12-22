@@ -1,5 +1,7 @@
 import CerebryteAgent
+import CerebryteMetrics
 import Foundation
+import Synchronization
 import Testing
 
 @Test(.timeLimit(.minutes(1))) func journalCreatesFile0600AndAppendsSortedLines() throws {
@@ -8,9 +10,10 @@ import Testing
     let journal = try AuditJournal(path: path)
     #expect(try permissions(of: path) == 0o600)
 
-    journal.record(entry(tool: "cancelJob", jobID: "j1"))
+    try journal.record(entry(tool: "cancelJob", jobID: "j1"))
     // A second journal on the same file appends to it.
-    try AuditJournal(path: path).record(entry(tool: "getJob", jobID: nil))
+    let second = try AuditJournal(path: path)
+    try second.record(entry(tool: "getJob", jobID: nil))
 
     let expected =
       #"{"arguments":{"b":2,"jobId":"a\nb/c"},"conversation":"one","decision":"approved","#
@@ -51,8 +54,9 @@ func journalRefusesGroupWritable(mode: Int) throws {
     let journal = try AuditJournal(path: path)
     try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: path)
 
-    journal.record(entry(tool: "cancelJob", jobID: nil))
-
+    #expect(throws: AuditJournalError.wrongPermissions) {
+      try journal.record(entry(tool: "cancelJob", jobID: nil))
+    }
     #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
   }
 }
@@ -65,7 +69,7 @@ func journalRefusesGroupWritable(mode: Int) throws {
 
   let lines = try await journaled(provider, approver: RecordingApprover(.once))
 
-  #expect(lines.count == 1)
+  #expect(lines.count == 2)
   #expect(lines.allSatisfy { !$0.contains("SECRET-TEXT") })
 }
 
@@ -82,12 +86,12 @@ func journalRefusesGroupWritable(mode: Int) throws {
   let lines = try await journaled(provider, approver: RecordingApprover(.session(exactArguments: true)))
   let entries = try lines.map { try JSONDecoder().decode(AuditEntry.self, from: Data($0.utf8)) }
 
-  #expect(entries.map(\.decision) == ["approved_session", "auto_allowed"])
-  #expect(entries.map(\.decisionSource) == ["prompt", "session"])
-  #expect(entries.map(\.outcome) == ["ok", "ok"])
-  #expect(entries.map(\.tool) == ["cancelJob", "cancelJob"])
-  #expect(entries.map(\.arguments) == [cancelCall.input, cancelCall.input])
-  #expect(entries.map(\.jobID) == ["j1", "j1"])
+  #expect(
+    entries.map(\.decision) == ["approved_session", "approved_session", "auto_allowed", "auto_allowed"])
+  #expect(entries.map(\.decisionSource) == ["prompt", "prompt", "session", "session"])
+  #expect(entries.map(\.outcome) == ["started", "ok", "started", "ok"])
+  #expect(entries.allSatisfy { $0.tool == "cancelJob" && $0.arguments == cancelCall.input })
+  #expect(entries.allSatisfy { $0.jobID == "j1" })
   #expect(Set(entries.map(\.conversation)).count == 1)
   #expect(entries.allSatisfy { $0.time >= started && $0.conversation.isEmpty == false })
 }
@@ -116,8 +120,153 @@ func journalRefusesGroupWritable(mode: Int) throws {
     ScriptedProvider(turns: [calling(cancelCall), done]), cancel: CountingHandler(result),
     approver: RecordingApprover(.once))
 
-  let entry = try JSONDecoder().decode(AuditEntry.self, from: Data(try #require(lines.first).utf8))
+  let entry = try JSONDecoder().decode(AuditEntry.self, from: Data(try #require(lines.last).utf8))
   #expect(entry.jobID == "new")
+}
+
+@Test(.timeLimit(.minutes(1))) func signedChangeIsJournaledBeforeItRuns() async throws {
+  let path = temporaryPath()
+  defer { try? FileManager.default.removeItem(atPath: path) }
+  // The journal as the handler finds it.
+  let handler = JournalReadingHandler(path: path)
+  let conversation = try conversation(
+    ScriptedProvider(turns: [calling(cancelCall), done]), cancelHandler: handler,
+    approver: RecordingApprover(.once), journal: try AuditJournal(path: path))
+
+  _ = await events(of: conversation.send("go"))
+
+  let final = try String(contentsOfFile: path, encoding: .utf8)
+  let entry = try JSONDecoder().decode(AuditEntry.self, from: Data(try #require(handler.seen.first).utf8))
+  func line(_ outcome: String) -> String {
+    #"{"arguments":{"jobId":"j1"},"conversation":"\#(entry.conversation)","decision":"approved","#
+      + #""decisionSource":"prompt","jobID":"j1","outcome":"\#(outcome)","time":\#(entry.time),"#
+      + #""tool":"cancelJob"}"# + "\n"
+  }
+  #expect(handler.seen == [String(line("started").dropLast())])
+  let finished = try #require(final.split(separator: "\n").last)
+  let finishedAt = try JSONDecoder().decode(AuditEntry.self, from: Data(finished.utf8)).time
+  #expect(
+    final == line("started")
+      + line("ok").replacingOccurrences(of: "\"time\":\(entry.time)", with: "\"time\":\(finishedAt)"))
+}
+
+@Test(.timeLimit(.minutes(1))) func unwritableJournalBlocksTheSignedChange() async throws {
+  let path = temporaryPath()
+  defer { try? FileManager.default.removeItem(atPath: path) }
+  let journal = try AuditJournal(path: path)
+  try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: path)
+  let provider = ScriptedProvider(turns: [calling(cancelCall), done])
+  let cancel = CountingHandler()
+  let registry = MetricRegistry(role: .client, nodeID: nil, startedAt: 0)
+  let conversation = try conversation(
+    provider, cancel: cancel, approver: RecordingApprover(.once), journal: journal,
+    metrics: AgentMetrics(registry: registry))
+
+  let events = await events(of: conversation.send("go"))
+
+  #expect(cancel.inputs.isEmpty)
+  #expect(!events.contains(.toolStarted(cancelCall)))
+  #expect(
+    events.filter(isNotice) == [
+      .notice("The change was not made because the audit journal could not be written.")
+    ])
+  #expect(events.contains(.toolFinished(cancelCall, summary: "audit journal unavailable")))
+  #expect(
+    provider.requests.last?.messages.last?.parts
+      == [.toolResult(id: "c", content: "The call was not run: audit journal unavailable.", isError: true)])
+  #expect(
+    registry.snapshot(collectedAt: 0).families.first { $0.name == "cerebryte_tui_tool_calls_total" }?
+      .samples.map(\.labels) == [["tool": "cancel_job", "outcome": "refused"]])
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (
+      ToolOutcome.result(.null, untrusted: []),
+      "The change was made, but its outcome could not be written to the audit journal."
+    ),
+    (.outcomeUnknown, "The call's outcome could not be written to the audit journal."),
+  ])
+func outcomeWriteFailureIsNoticed(outcome: ToolOutcome, notice: String) async throws {
+  let path = temporaryPath()
+  defer { try? FileManager.default.removeItem(atPath: path) }
+  let conversation = try conversation(
+    ScriptedProvider(turns: [calling(cancelCall), done]),
+    cancelHandler: LockingHandler(path: path, outcome: outcome), approver: RecordingApprover(.once),
+    journal: try AuditJournal(path: path))
+
+  let events = await events(of: conversation.send("go"))
+
+  #expect(events.filter(isNotice) == [.notice(notice)])
+  #expect(events.last == .turnEnded(.completed))
+  let lines = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n")
+  #expect(lines.count == 1)
+  #expect(lines.allSatisfy { $0.contains(#""outcome":"started""#) })
+}
+
+@Test(.timeLimit(.minutes(1))) func outcomeUnknownIsJournaled() async throws {
+  let lines = try await journaled(
+    ScriptedProvider(turns: [calling(cancelCall), done]), cancel: CountingHandler(.outcomeUnknown),
+    approver: RecordingApprover(.once))
+
+  let outcomes = try lines.map {
+    try JSONDecoder().decode(AuditEntry.self, from: Data($0.utf8)).outcome
+  }
+  #expect(outcomes == ["started", "outcome_unknown"])
+}
+
+@Test(.timeLimit(.minutes(1))) func journalEscapesCharactersThatCouldDriveATerminal() throws {
+  try withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    let hostile = "a\u{7F}\u{80}\u{9B}\u{9F}\u{202A}\u{202E}\u{2066}\u{2069}\u{2028}\u{2029}é\\"
+    var written = entry(tool: "cancelJob", jobID: hostile)
+    written.arguments = .object(["jobId": .string(hostile)])
+
+    try AuditJournal(path: path).record(written)
+
+    let line = try String(contentsOfFile: path, encoding: .utf8)
+    let escaped = #"a\u007f\u0080\u009b\u009f\u202a\u202e\u2066\u2069\u2028\u2029é\\"#
+    #expect(line.components(separatedBy: escaped).count == 3)
+    #expect(try JSONDecoder().decode(AuditEntry.self, from: Data(line.utf8)) == written)
+  }
+}
+
+private func temporaryPath() -> String {
+  FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).path
+}
+
+private func isNotice(_ event: ConversationEvent) -> Bool {
+  if case .notice = event { true } else { false }
+}
+
+/// Notes what the journal holds when it runs.
+private final class JournalReadingHandler: ToolHandler {
+  private let path: String
+  private let recorded = Mutex<[String]>([])
+
+  init(path: String) {
+    self.path = path
+  }
+
+  var seen: [String] { recorded.withLock { $0 } }
+
+  func run(_ input: JSONValue) async -> ToolOutcome {
+    let contents = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+    recorded.withLock { $0 = contents.split(separator: "\n").map(String.init) }
+    return .result(.null, untrusted: [])
+  }
+}
+
+/// Makes the journal unwritable while it runs.
+private struct LockingHandler: ToolHandler {
+  var path: String
+  var outcome: ToolOutcome
+
+  func run(_ input: JSONValue) async -> ToolOutcome {
+    try? FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: path)
+    return outcome
+  }
 }
 
 private func entry(tool: String, jobID: String?) -> AuditEntry {
@@ -137,7 +286,7 @@ private func journaled(
   cancel: CountingHandler = CountingHandler(), approver: RecordingApprover = RecordingApprover(.decline),
   rules: [PermissionRule] = []
 ) async throws -> [String] {
-  let path = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).path
+  let path = temporaryPath()
   defer { try? FileManager.default.removeItem(atPath: path) }
   let journal = try AuditJournal(path: path)
   let conversation = try conversation(

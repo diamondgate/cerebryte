@@ -495,7 +495,7 @@ The library behind the conversational client (`CerebryteAgent`) counts what it d
 | `tui_turns_total` | `outcome` | turns of a conversation, by how each ended |
 | `tui_provider_errors_total` | `provider`, `reason` | model requests that failed; a failure another route took over counts only as a `fallback` request |
 
-A route, provider or tool the catalogue does not name counts as `other`. Apart from the counts, the library can keep an audit journal: a file only its owner can read or write (mode 0600, refused otherwise), with one JSON line for each tool call that changed state or was refused or declined, and never what the model said. Reads are counted, not journaled.
+A route, provider or tool the catalogue does not name counts as `other`. Apart from the counts, the library can keep an audit journal: a file only its owner can read or write (mode 0600, refused otherwise), of JSON lines that never holds what the model said. It covers the tool calls the permission rules judged; a call over the turn's limit, one with invalid input and one naming an unknown tool never reach them and are only counted. Among those judged, a change of state gets a `started` line before it runs and a line with its outcome after, and a refused or declined call gets one line; a read that succeeds is counted, not journaled. A change does not run if its `started` line cannot be written, and the operator is told when that happens or when an outcome line cannot be written.
 
 ### Worker log
 

@@ -1,5 +1,4 @@
 import Foundation
-import Logging
 import Synchronization
 
 #if canImport(Darwin)
@@ -8,8 +7,8 @@ import Synchronization
   import Glibc
 #endif
 
-/// One tool call that changed state or was refused or declined. It holds nothing the model said; the tool's
-/// name, the arguments and the job id are the model's or a result's, so untrusted.
+/// One line about a tool call that changed state or was refused or declined. It holds nothing the model said;
+/// the tool's name, the arguments and the job id are the model's or a result's, so untrusted.
 public struct AuditEntry: Codable, Equatable, Sendable {
   /// Unix seconds.
   public var time: Int64
@@ -20,6 +19,7 @@ public struct AuditEntry: Codable, Equatable, Sendable {
   /// `prompt`, `builtin`, `file` or `session`.
   public var decisionSource: String
   public var jobID: String?
+  /// `started` for a change about to be run, and what became of the call on the line after.
   public var outcome: String
 
   public init(
@@ -48,7 +48,6 @@ public enum AuditJournalError: String, Error, Equatable {
 /// An append-only file of JSON lines, one per entry, that only its owner can read or write.
 public final class AuditJournal: Sendable {
   private let path: String
-  private let logger = Logger(label: "cerebryte.agent")
   private let writing = Mutex(())
 
   /// Creates the file at `path` if there is none. Refuses anything there but a regular file of this user's with
@@ -59,25 +58,35 @@ public final class AuditJournal: Sendable {
   }
 
   /// Appends `entry` as one line. The file is opened and checked anew, so that one moved away or opened up to
-  /// others since gets nothing. A failure is logged, since the call it records has already happened.
-  public func record(_ entry: AuditEntry) {
-    do {
-      try writing.withLock { _ throws(AuditJournalError) in try append(entry) }
-    } catch {
-      logger.error("audit_write_failed", metadata: ["reason": "\(error.rawValue)"])
+  /// others since gets nothing.
+  public func record(_ entry: AuditEntry) throws(AuditJournalError) {
+    try writing.withLock { _ throws(AuditJournalError) in
+      let file = try Self.openChecked(path)
+      defer { try? file.close() }
+      do {
+        try file.write(contentsOf: Self.line(entry))
+      } catch {
+        throw .cannotWrite
+      }
     }
   }
 
-  private func append(_ entry: AuditEntry) throws(AuditJournalError) {
+  /// `entry` as a line of JSON. The encoder escapes C0 controls; what else could drive or reorder a terminal
+  /// that shows the file is escaped here. Only a string can hold such a character, so the JSON means the same.
+  private static func line(_ entry: AuditEntry) throws -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-    let file = try Self.openChecked(path)
-    defer { try? file.close() }
-    do {
-      try file.write(contentsOf: try encoder.encode(entry) + Data("\n".utf8))
-    } catch {
-      throw .cannotWrite
+    let json = String(decoding: try encoder.encode(entry), as: UTF8.self)
+    var line = ""
+    for scalar in json.unicodeScalars {
+      switch scalar.value {
+      case 0x7F...0x9F, 0x2028...0x202E, 0x2066...0x2069:
+        let digits = String(scalar.value, radix: 16)
+        line += "\\u" + String(repeating: "0", count: 4 - digits.count) + digits
+      default: line.unicodeScalars.append(scalar)
+      }
     }
+    return Data((line + "\n").utf8)
   }
 
   private static func openChecked(_ path: String) throws(AuditJournalError) -> FileHandle {
