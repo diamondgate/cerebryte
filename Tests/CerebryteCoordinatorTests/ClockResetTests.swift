@@ -267,6 +267,38 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
 }
 
 /// A coordinator behind its mark refuses every reset but one naming itself, which its guard applies at once.
+/// The coordinator agrees to a reset of its own mark only while it is issued no further ahead of its system clock
+/// than its refuse limit, `clock_offset_refuse_milliseconds`, held to the backwards limit: one 4 s ahead is refused
+/// `clock_disagrees` at a 3 s limit and applied at the 5 s default. This coordinator's clock is set back on purpose.
+@Test(.timeLimit(.minutes(1)), arguments: [(3_000, false), (5_000, true)] as [(Int64, Bool)])
+func aResetOfTheCoordinatorsMarkMustAgreeWithItsClockWithinItsRefuseLimit(refuse: Int64, applies: Bool)
+  async throws
+{
+  var limits = ClockOffsetLimitSettings()
+  limits.refuseMilliseconds = refuse
+  let coordinator = try Coordinator(clockOffsetLimits: limits)
+  let fleet = coordinator.fleet
+  guard
+    case .pinned = try await coordinator.queue.pinCoordinatorIdentity(
+      nodeID: Fleet.otherMac, publicKey: fleet.key(Fleet.otherMac).publicKey, requestID: UUID())
+  else { throw CoordinatorTestError.unexpected }
+  fleet.clock.advance(by: 3_600)
+  _ = coordinator.clockGuard.status
+  fleet.clock.advance(by: -3_600)
+  let ahead = try fleet.clockReset(
+    for: Fleet.otherMac, replaces: futureMark, issuedAt: fleet.clock.unixSeconds + 4)
+  try await coordinator.application().test(.router) { client in
+    let answer = try await client.put("/nodes/\(Fleet.otherMac)/clock-reset", ahead)
+    if applies {
+      #expect(answer.status == .ok)
+      #expect(coordinator.clockGuard.status.highWater == Fleet.start)
+    } else {
+      #expect(answer.problem?.reason == "clock_disagrees")
+      #expect(coordinator.clockGuard.status.highWater == futureMark)
+    }
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func aCoordinatorBehindItsMarkAppliesAResetNamingItselfAndNoOther()
   async throws
 {
