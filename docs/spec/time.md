@@ -280,7 +280,7 @@ The coordinator judges every heartbeat it takes, as it takes it:
 - otherwise by the heartbeat's own sent time: the heartbeat arrived after it was sent, so the node's clock less the coordinator's is at least sent − received − 1 ms. That is a lower bound only: it can show the node ahead, beyond a limit, but never within one, nor behind;
 - for a heartbeat without `sent_at_milliseconds`, as an older worker's, by its header's `issued_at` second the same way, against limits of at least 2 s, since a whole second loses up to one. Such a node can never show within a limit, so it is judged within one whenever it is not shown beyond it, and cannot be shown behind.
 
-A heartbeat the coordinator refuses is not judged: a node set back is first refused `stale_heartbeat`, and judged once its heartbeats are taken again.
+A heartbeat the coordinator refuses is not judged: a node set back is first refused `stale_heartbeat`, and judged once its heartbeats are taken again. One whose `clock` shows its node set back still counts toward the node's liveness, and toward nothing else ([job-queue.md](job-queue.md#node-liveness)).
 
 ### The coordinator's standing of a node
 

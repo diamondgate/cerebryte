@@ -65,6 +65,10 @@ public enum QueueNotice: Equatable, Sendable {
   case clockStandingChanged(node: String, from: ClockStanding, to: ClockStanding, figures: ClockOffsetFigures)
   /// The offers a node held as its standing turned `refused` could not be ended, for the queue's `reason`.
   case clockOffsetOffersKept(node: String, reason: String)
+  /// A heartbeat signed at `issuedAt`, before `lastTaken`, the last heartbeat taken from `node`, was refused as
+  /// stale, but its signed clock was `behind` a mark at `highWater`, at or past `lastTaken`: the node's clock was set
+  /// back, and the heartbeat counted toward its liveness alone (docs/spec/job-queue.md, "Node liveness").
+  case heartbeatCredited(node: String, issuedAt: Int64, lastTaken: Int64, highWater: Int64)
   /// The share of measured nodes standing `refused` is no longer past its threshold after it was raised.
   case clockOffsetRefusedShareCleared(refused: Int64, measured: Int64)
 }
