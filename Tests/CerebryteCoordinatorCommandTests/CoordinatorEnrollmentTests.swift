@@ -201,8 +201,6 @@ private struct CoordinatorEnrolling {
   }
 }
 
-/// Every step on a fresh coordinator start, the queue opened again each time: the enrollment resumes where it was,
-/// makes one request and pins once.
 /// The coordinator measures its clock as every device does, against its own refuse limit; answered by its own
 /// handlers, it always finds about none.
 @Test(.timeLimit(.minutes(1))) func theCoordinatorMeasuresItsClockAgainstItselfAtEnrollment() async throws {
@@ -220,6 +218,8 @@ private struct CoordinatorEnrolling {
   #expect(enrolling.log.entries("enrollment_fingerprint_ready").count == 1)
 }
 
+/// Every step on a fresh coordinator start, the queue opened again each time: the enrollment resumes where it was,
+/// makes one request and pins once.
 @Test(.timeLimit(.minutes(1))) func aRestartAtEachStepResumesTheCoordinatorsEnrollment() async throws {
   let enrolling = try await CoordinatorEnrolling(trust: .production)
   try enrolling.handOff()

@@ -172,9 +172,6 @@ func version(of roster: Data) -> UInt64 {
   return (try? StrictJSONBody.decode(RosterDocument.self, from: object.body))?.version ?? 0
 }
 
-/// A coordinator in memory with a session responder made from `CerebryteSession`, as the coordinator will serve
-/// sessions: it answers the responder hint, the hello and each frame, opens the requests inside them and answers
-/// each with ``answer(_:)``. The directory is ``DirectoryCoordinator``'s.
 /// `base`, `seconds` ahead.
 struct AheadClock: VerifyingClock, SigningClock {
   let base: ManualClock
@@ -183,6 +180,9 @@ struct AheadClock: VerifyingClock, SigningClock {
   func now() -> Date { base.now().addingTimeInterval(seconds) }
 }
 
+/// A coordinator in memory with a session responder made from `CerebryteSession`, as the coordinator will serve
+/// sessions: it answers the responder hint, the hello and each frame, opens the requests inside them and answers
+/// each with ``answer(_:)``. The directory is ``DirectoryCoordinator``'s.
 final class SessionCoordinator: SessionCarrier {
   struct State {
     var hint = ClientFleet.coordinator
