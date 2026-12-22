@@ -184,6 +184,105 @@ func refreshReturningSameValueIsNotResent(fromAnotherSource: Bool) async throws 
   #expect(transport.sent.count == 1)
 }
 
+/// The API may ask for a 401 to be sent again; the refused credential is not.
+@Test(.timeLimit(.minutes(1))) func unauthorizedIsNeverRetriedWithTheSameCredential() async throws {
+  let (rejected, fresh) = (fakeValue(), fakeValue())
+  let source = ScriptedSource(name: "store", before: rejected, after: fresh)
+  let retry = ["x-should-retry": "true"]
+  let transport = RecordingTransport(
+    .answer(status: 401, headers: retry, text: ""), .answer(status: 401, headers: retry, text: ""),
+    .answer(status: 200, text: textStream))
+
+  let result = await read(provider(transport, sources: [source]).stream(quickRequest))
+
+  #expect(result.error as? ProviderError == .unauthorized)
+  #expect(transport.sent.map { $0.headers["authorization"] } == ["Bearer \(rejected)", "Bearer \(fresh)"])
+}
+
+/// A 403 is a refusal of what the credential may do, not of the credential: no source is told to forget it.
+@Test(.timeLimit(.minutes(1))) func forbiddenNeitherRefreshesNorInvalidates() async throws {
+  let source = ScriptedSource(name: "store", before: fakeValue(), after: fakeValue())
+  let transport = RecordingTransport(
+    .answer(status: 403, headers: ["x-should-retry": "true"], text: ""),
+    .answer(status: 200, text: textStream))
+
+  let result = await read(provider(transport, sources: [source]).stream(quickRequest))
+
+  #expect(result.error as? ProviderError == .unauthorized)
+  #expect(transport.sent.count == 1)
+  #expect(source.invalidations == 0)
+}
+
+/// A transport's refused 401 challenge, as `URLSessionModelTransport` reports it, counts as a 401.
+@Test(.timeLimit(.minutes(1))) func refusedUnauthorizedChallengeRefreshesOnce() async throws {
+  let (rejected, fresh) = (fakeValue(), fakeValue())
+  let source = ScriptedSource(name: "store", before: rejected, after: fresh)
+  let transport = RecordingTransport(
+    .thrown(FinalProviderError(.unauthorized, status: 401)), .answer(status: 200, text: textStream))
+
+  let result = await read(provider(transport, sources: [source]).stream(quickRequest))
+
+  #expect(result.error == nil)
+  #expect(source.invalidations == 1)
+  #expect(transport.sent.map { $0.headers["authorization"] } == ["Bearer \(rejected)", "Bearer \(fresh)"])
+}
+
+enum AfterRefresh: CaseIterable, Sendable {
+  case overloaded, unauthorizedAgain, failedStream, noCredential, sameValue, brokenSource
+}
+
+/// Once a request has refreshed its credential, whatever then fails before the reply begins reads as
+/// `.unauthorized`, so the router tries no other route, which would refresh a second time.
+@Test(.timeLimit(.minutes(1)), arguments: AfterRefresh.allCases)
+func failureAfterARefreshDoesNotFallBack(after: AfterRefresh) async throws {
+  let (rejected, fresh) = (fakeValue(), fakeValue())
+  let source =
+    switch after {
+    case .overloaded, .unauthorizedAgain, .failedStream:
+      ScriptedSource(name: "store", before: rejected, after: fresh)
+    case .noCredential: ScriptedSource(name: "store", before: rejected, after: nil)
+    case .sameValue: ScriptedSource(name: "store", value: rejected)
+    case .brokenSource: ScriptedSource(name: "store", before: rejected, after: nil, breaks: true)
+    }
+  let resent: Reply =
+    switch after {
+    case .overloaded: .answer(status: 529, text: "")
+    case .unauthorizedAgain: .answer(status: 401, text: "")
+    case .failedStream:
+      .answer(
+        status: 200,
+        text: "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n\n")
+    case .noCredential, .sameValue, .brokenSource: .answer(status: 200, text: textStream)
+    }
+  let transport = RecordingTransport(
+    .answer(status: 401, text: ""), resent, .answer(status: 200, text: textStream),
+    .answer(status: 200, text: textStream))
+  var once = RetryPolicy()
+  once.attempts = 1
+  let anthropic = AnthropicProvider(
+    credentials: CredentialChain([source]), transport: transport, retry: once)
+  let router = try Router(config: .defaults, providers: ["anthropic": anthropic])
+
+  let result = await read(router.stream(quickRequest, use: "conversation"))
+
+  #expect(result.error as? ProviderError == .unauthorized)
+  #expect(source.invalidations == 1)
+  #expect(transport.sent.filter { $0.headers["authorization"] == "Bearer \(rejected)" }.count == 1)
+  #expect(try transport.sent.allSatisfy { try body(of: $0)["model"] == .string("claude-opus-5-6") })
+}
+
+/// Once the reply has begun, the router cannot try another route, so a failure keeps its own reason.
+@Test(.timeLimit(.minutes(1))) func failureAfterARefreshedReplyBeganKeepsItsReason() async throws {
+  let source = ScriptedSource(name: "store", before: fakeValue(), after: fakeValue())
+  let cut = textStream.components(separatedBy: "event: message_stop")[0]
+  let transport = RecordingTransport(.answer(status: 401, text: ""), .answer(status: 200, text: cut))
+
+  let result = await read(provider(transport, sources: [source]).stream(quickRequest))
+
+  #expect(result.error as? ProviderError == .streamEnded)
+  #expect(result.events.contains(.textDelta("Hello")))
+}
+
 @Test(.timeLimit(.minutes(1))) func providerIsNamedAnthropic() {
   #expect(provider(RecordingTransport(), sources: []).id == "anthropic")
 }
@@ -278,7 +377,7 @@ private func lines(of text: String) -> [String] {
 }
 
 private enum Reply: Sendable {
-  case answer(status: Int, text: String)
+  case answer(status: Int, headers: [String: String] = [:], text: String)
   case thrown(any Error)
   /// A successful response whose body sends `text` and then nothing, until its reader gives it up, which
   /// finishes `released`.
@@ -301,9 +400,9 @@ private final class RecordingTransport: ModelTransport {
       return state.replies.isEmpty ? nil : state.replies.removeFirst()
     }
     switch reply {
-    case .answer(let status, let text):
+    case .answer(let status, let headers, let text):
       return HTTPStreamResponse(
-        status: status, headers: [:],
+        status: status, headers: headers,
         lines: AsyncThrowingStream { continuation in
           for line in lines(of: text) { continuation.yield(line) }
           continuation.finish()
@@ -328,17 +427,20 @@ private final class RecordingTransport: ModelTransport {
   }
 }
 
-/// Gives `before` until it is told to forget it, and `after` from then on; values become API keys.
+/// Gives `before` until it is told to forget it, and `after` from then on, or throws then if it `breaks`; values
+/// become API keys.
 private final class ScriptedSource: CredentialSource {
   let name: String
   private let before: String
   private let after: String?
+  private let breaks: Bool
   private let forgotten = Mutex(0)
 
-  init(name: String, before: String, after: String?) {
+  init(name: String, before: String, after: String?, breaks: Bool = false) {
     self.name = name
     self.before = before
     self.after = after
+    self.breaks = breaks
   }
 
   /// Gives `value` whether or not it was told to forget it.
@@ -349,6 +451,7 @@ private final class ScriptedSource: CredentialSource {
   var invalidations: Int { forgotten.withLock { $0 } }
 
   func credential(for provider: String) async throws -> Credential? {
+    if breaks, invalidations > 0 { throw CocoaError(.fileReadNoPermission) }
     guard let value = invalidations == 0 ? before : after else { return nil }
     return try Credential(kind: .apiKey(value), source: name)
   }

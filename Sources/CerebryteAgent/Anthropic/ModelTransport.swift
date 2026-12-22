@@ -28,11 +28,19 @@ public protocol ModelTransport: Sendable {
 /// it is never given. The request ends with `error` at once.
 public struct FinalProviderError: Error, Equatable {
   public var error: ProviderError
+  /// The HTTP status of the response that ended the request, when one did. A 401 says that the API refused the
+  /// credential, which a provider may then replace.
+  public var status: Int?
 
-  public init(_ error: ProviderError) {
+  public init(_ error: ProviderError, status: Int? = nil) {
     self.error = error
+    self.status = status
   }
 }
+
+/// The API answered 401: it refused the request's credential. Only a provider sees this, and it reports
+/// ``ProviderError/unauthorized`` unless another credential answers.
+struct CredentialRefused: Error, Equatable {}
 
 /// How often, and after how long, a failed request is sent again. The rules are those the API documents in
 /// "Retries" (https://platform.claude.com/docs/en/api/errors, retrieved 2026-12-21).
@@ -107,6 +115,7 @@ private struct APIErrorBody {
 extension RetryPolicy {
   /// The successful response to `request`, sent again while it fails in a way the API says may pass. Retries
   /// end here: once this returns, nothing of the response's body has been read, and nothing is sent again.
+  /// Throws ``CredentialRefused`` for a 401, which is never sent again.
   func response(
     to request: HTTPRequestParts, over transport: any ModelTransport, sleeper: any Clock<Duration>
   ) async throws -> HTTPStreamResponse {
@@ -121,12 +130,17 @@ extension RetryPolicy {
         let body = (200..<300).contains(response.status) ? "" : await response.errorBody()
         try Task.checkCancellation()
         guard let error = classify(status: response.status, body: body) else { return response }
+        if response.status == 401 { throw CredentialRefused() }
         failure = error
         retryAfter = response.headers["retry-after"]
-        isRetryable = Self.isRetryable(status: response.status, headers: response.headers, body: body)
+        // A refused credential fails again however often it is sent, whatever `x-should-retry` says.
+        isRetryable =
+          error != .unauthorized
+          && Self.isRetryable(status: response.status, headers: response.headers, body: body)
       } catch ProviderError.unreachable {
         (failure, retryAfter, isRetryable) = (.unreachable, nil, true)
       } catch let final as FinalProviderError {
+        if final.status == 401 { throw CredentialRefused() }
         throw final.error
       }
       guard isRetryable, attempt < attempts, !isBeyondMaximum(retryAfter) else { throw failure }

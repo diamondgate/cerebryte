@@ -135,6 +135,8 @@ private let retryCases: [(status: Int, headers: [String: String], body: String, 
   (404, [:], "", false), (413, [:], "", false), (307, [:], "", false),
   (500, ["x-should-retry": "false"], "", false), (529, ["x-should-retry": "FALSE"], "", false),
   (400, ["x-should-retry": "true"], "", true),
+  // A refused credential fails again however often it is sent.
+  (401, ["x-should-retry": "true"], "", false), (403, ["x-should-retry": "true"], "", false),
   (429, [:], spendCapBody, false),
 ]
 
@@ -149,6 +151,18 @@ func retriesOnlyWhatTheDocsCallRetryable(
   _ = await read(from: transport, clock: RecordingClock())
 
   #expect(transport.sendCount == (retried ? 2 : 1))
+}
+
+/// Only a 401 says that another credential may be tried; a 403 is a refusal of what this one may do.
+@Test(.timeLimit(.minutes(1))) func only401IsARefusedCredential() async throws {
+  let refused = await read(from: FakeTransport(.answer(status: 401, lines: [])), clock: RecordingClock())
+  let forbidden = await read(from: FakeTransport(.answer(status: 403, lines: [])), clock: RecordingClock())
+  let challenged = await read(
+    from: FakeTransport(.thrown(FinalProviderError(.unauthorized, status: 401))), clock: RecordingClock())
+
+  #expect(refused.error is CredentialRefused)
+  #expect(forbidden.error as? ProviderError == .unauthorized)
+  #expect(challenged.error is CredentialRefused)
 }
 
 @Test(.timeLimit(.minutes(1))) func endWithoutMessageStopThrowsStreamEnded() async throws {
@@ -473,15 +487,21 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
   @Test(
     .timeLimit(.minutes(1)),
     arguments: [
-      ("basic401.invalid", ProviderError.unauthorized), ("proxy407.invalid", .unreachable),
+      ("basic401.invalid", nil), ("proxy407.invalid", ProviderError.unreachable),
       ("certificate.invalid", .unreachable),
     ])
-  func cancelledChallengeEndsTheRequestWithItsStatus(host: String, expected: ProviderError) async throws {
+  func cancelledChallengeEndsTheRequestWithItsStatus(host: String, expected: ProviderError?) async throws {
     let transport = URLSessionModelTransport(protocolClasses: [StubProtocol.self])
     let clock = RecordingClock()
 
-    await #expect(throws: expected) {
+    let error = await #expect(throws: (any Error).self) {
       try await steady.response(to: try stubRequest(to: host), over: transport, sleeper: clock)
+    }
+    // A 401 challenge is a refused credential, which a provider may replace once.
+    if let expected {
+      #expect(error as? ProviderError == expected)
+    } else {
+      #expect(error is CredentialRefused)
     }
     // Sent once in all, though the policy allows three.
     #expect(StubProtocol.requests(to: host).count == 1)

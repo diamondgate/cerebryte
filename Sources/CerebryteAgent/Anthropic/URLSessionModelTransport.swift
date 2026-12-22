@@ -55,7 +55,8 @@
         if Task.isCancelled { throw CancellationError() }
         // A cancelled challenge ends the request, and would end it again.
         if let refused = challenges.refused {
-          throw refused.status == 401 ? ProviderError.unauthorized : FinalProviderError(.unreachable)
+          throw refused.status == 401
+            ? FinalProviderError(.unauthorized, status: 401) : FinalProviderError(.unreachable)
         }
         throw ProviderError.unreachable
       }
