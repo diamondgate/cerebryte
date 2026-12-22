@@ -501,7 +501,7 @@ A route, provider or tool the catalogue does not name counts as `other`. Apart f
 - a call that is not run because the turn reached its limit of tool calls, or because the response ended without asking for it;
 - a call with invalid input, and one naming an unknown tool;
 - a call interrupted before it ran, including while the operator was being asked about it;
-- a read that the tool did not refuse, whether it succeeded, failed, was interrupted or has an unknown outcome;
+- a read that the tool did not refuse, whether it returned a result or its outcome is unknown;
 - a change held back because its `started` line could not be written.
 
 Each line is flushed to disk as it is written (on macOS through the drive's cache too, where the filesystem can), and a line that cannot be written or flushed leaves no part of itself. A write waits at most two seconds for another writer's lock, then fails. Once a line is flushed it counts as written, so a failure to close the file afterwards is only logged, as a warning `tui_audit_close_failed`. A change does not run if its `started` line cannot be written, and the operator is told when that happens or when an outcome line cannot be written.
