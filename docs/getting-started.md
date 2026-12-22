@@ -64,7 +64,7 @@ scripts/test_shard.py --total 4 --check /tmp/tests.txt       # every test is in 
 swift test --skip-build --filter "$(scripts/test_shard.py --total 4 --index 2 /tmp/tests.txt)"
 ```
 
-CI runs Swift 6.3, which runs all targets in one test process; a local Xcode run uses one process per target and does not show the load CI sees. For the same process layout, run the shard with that toolchain (for example `swiftly run swift test +6.3.3 ...`). The partitioner's own tests run with `python3 -m unittest discover -s scripts -p '*_test.py'`.
+CI runs Swift 6.3, which runs all targets in one test process; a local Xcode run uses one process per target and does not show the load CI sees. For the same process layout, run the shard with that toolchain: `scripts/ci-toolchains.sh macos-test --shard 2/4` does all of the above with it, and on the last shard also the format check and the partitioner's tests ([Contributing](../CONTRIBUTING.md#matching-cis-toolchains)). The partitioner's own tests run with `python3 -m unittest discover -s scripts -p '*_test.py'`.
 
 ## Run the coordinator
 
