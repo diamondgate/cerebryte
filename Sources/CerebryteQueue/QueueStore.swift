@@ -441,7 +441,6 @@ extension Connection {
       ) { row in (try row.text(0), Int(try row.integer(1))) })
   }
 
-  /// Offers the node holds that it has not started.
   /// Every offer the node holds unstarted.
   func offers(on node: String) throws -> [AttemptRow] {
     try rows(
@@ -452,6 +451,7 @@ extension Connection {
       """, [.text(node)], attemptRow)
   }
 
+  /// Offers the node holds that it has not started.
   func unstartedOffers(on node: String) throws -> Int64 {
     try row("SELECT count(*) FROM attempts WHERE node_id = ?1 AND state = 'offered'", [.text(node)]) {
       try $0.integer(0)
