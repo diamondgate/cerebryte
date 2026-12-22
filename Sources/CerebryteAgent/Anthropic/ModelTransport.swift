@@ -18,10 +18,20 @@ public struct HTTPStreamResponse: Sendable {
 /// Sends a request to a model's API.
 ///
 /// A transport throws ``ProviderError/unreachable`` when no response arrived, which is tried again, and
-/// `CancellationError` when its task was cancelled. Anything else it throws is final. Its errors never hold the
-/// request's headers.
+/// `CancellationError` when its task was cancelled. Anything else it throws is final, ``FinalProviderError``
+/// among them. Its errors never hold the request's headers.
 public protocol ModelTransport: Sendable {
   func send(_ request: HTTPRequestParts) async throws -> HTTPStreamResponse
+}
+
+/// A transport's failure that sending again cannot cure, such as an unreachable API that asked for a credential
+/// it is never given. The request ends with `error` at once.
+public struct FinalProviderError: Error, Equatable {
+  public var error: ProviderError
+
+  public init(_ error: ProviderError) {
+    self.error = error
+  }
 }
 
 /// How often, and after how long, a failed request is sent again. The rules are those the API documents in
@@ -116,6 +126,8 @@ extension RetryPolicy {
         isRetryable = Self.isRetryable(status: response.status, headers: response.headers, body: body)
       } catch ProviderError.unreachable {
         (failure, retryAfter, isRetryable) = (.unreachable, nil, true)
+      } catch let final as FinalProviderError {
+        throw final.error
       }
       guard isRetryable, attempt < attempts, !isBeyondMaximum(retryAfter) else { throw failure }
       try await sleeper.sleep(for: delay(attempt: attempt, retryAfter: retryAfter))

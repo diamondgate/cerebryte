@@ -1,5 +1,6 @@
 #if os(macOS)
   import Foundation
+  import Synchronization
 
   /// Sends requests with `URLSession` and reads each response's body as it arrives. Only `https` is sent, no
   /// redirect is followed, so the `authorization` header goes nowhere else, and the session keeps no cookies,
@@ -45,12 +46,17 @@
 
       let bytes: URLSession.AsyncBytes
       let response: URLResponse
+      let challenges = ChallengeRecord()
       do {
-        (bytes, response) = try await session.urlSession.bytes(for: urlRequest)
+        (bytes, response) = try await session.urlSession.bytes(for: urlRequest, delegate: challenges)
       } catch {
         // The error is dropped, not passed on: what the session reports is its own business. A session that
         // cancels its own task, which the caller did not, could not reach the API.
         if Task.isCancelled { throw CancellationError() }
+        // A cancelled challenge ends the request, and would end it again.
+        if let refused = challenges.refused {
+          throw refused.status == 401 ? ProviderError.unauthorized : FinalProviderError(.unreachable)
+        }
         throw ProviderError.unreachable
       }
       guard let http = response as? HTTPURLResponse else {
@@ -107,11 +113,27 @@
     deinit { urlSession.finishTasksAndInvalidate() }
   }
 
+  /// The challenge that ended one request, kept with the request as its task's own delegate. It answers no
+  /// delegate call itself, so every one reaches the session's ``RequestGuard``.
+  final class ChallengeRecord: NSObject, URLSessionTaskDelegate, Sendable {
+    struct Refusal: Equatable {
+      /// The status of the response that asked; nil for a challenge without one, such as a client certificate
+      /// that a server asks for.
+      var status: Int?
+    }
+
+    private let refusal = Mutex<Refusal?>(nil)
+
+    var refused: Refusal? { refusal.withLock { $0 } }
+
+    func refuse(status: Int?) { refusal.withLock { $0 = Refusal(status: status) } }
+  }
+
   /// Refuses every redirect, so that the request and its credential are only ever sent where they were meant
   /// to go. The redirect's own response is then the answer. Of the challenges, only the server's certificate
-  /// is checked, the system's way. Every other one is answered with no credential at all, so no Kerberos,
-  /// NTLM, password or client certificate is ever offered: the request goes on without one, and the response
-  /// that asked, such as a 401 or a proxy's 407, is classified like any other.
+  /// is checked, the system's way. Every other one is cancelled, the one answer under which the system sends
+  /// no credential at all, whether stored, proposed or its own, such as Kerberos, NTLM or a client
+  /// certificate. That ends the request, so the status of the response that asked is recorded for it.
   final class RequestGuard: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(
       _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -123,8 +145,12 @@
     func urlSession(
       _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge
     ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-      challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
-        ? (.performDefaultHandling, nil) : (.useCredential, nil)
+      guard challenge.protectionSpace.authenticationMethod != NSURLAuthenticationMethodServerTrust else {
+        return (.performDefaultHandling, nil)
+      }
+      (task.delegate as? ChallengeRecord)?.refuse(
+        status: (challenge.failureResponse as? HTTPURLResponse)?.statusCode)
+      return (.cancelAuthenticationChallenge, nil)
     }
   }
 #endif
