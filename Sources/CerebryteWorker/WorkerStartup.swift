@@ -182,6 +182,8 @@ extension WorkerAlert {
     case .clockBehind: "clock_behind"
     case .clockSteppedForward: "clock_stepped_forward"
     case .clockResetApplied: "clock_reset_applied"
+    case .clockOffsetWarning: "clock_offset_warning"
+    case .clockOffsetRefused: "clock_offset_refused"
     case .prekeyUnpublished: "prekey_unpublished"
     case .payloadUnsealFailed: "payload_unseal_failed"
     case .prekeyChurn: "prekey_churn"
@@ -222,6 +224,8 @@ extension WorkerAlert {
         "replaced_high_water": "\(replacedHighWater)", "high_water": "\(highWater)",
         "reset_hash": "\(resetHash)",
       ]
+    case .clockOffsetWarning(let reported), .clockOffsetRefused(let reported):
+      reported.metadata
     case .prekeyUnpublished(let unpublished):
       ["unpublished_seconds": "\(unpublished)"]
     case .payloadUnsealFailed(let jobID, let attempt):

@@ -46,6 +46,13 @@ public enum WorkerAlert: Equatable, Sendable {
   /// A signed clock reset replaced the mark `replacedHighWater` with `highWater`, the system clock when applied
   /// (docs/spec/time.md, "Reset"). `resetHash` is the reset's content hash, lowercase hex. Raised every time.
   case clockResetApplied(replacedHighWater: Int64, highWater: Int64, resetHash: String)
+  /// The coordinator reports this node's clock past its warn limit, or too uncertain to show within it
+  /// (docs/spec/time.md, "Limits"). Its word only: the worker refuses nothing on it. Raised at each move into
+  /// `warning`.
+  case clockOffsetWarning(ReportedClockStanding)
+  /// As ``clockOffsetWarning(_:)``, past the coordinator's refuse limit: the coordinator offers the node no new
+  /// work until it is back within it. Raised at each move into `refused`.
+  case clockOffsetRefused(ReportedClockStanding)
   /// The coordinator has held no valid prekey of this node for `unpublishedSeconds`, at least 15 minutes: no new
   /// job can be sealed to the node. Raised once per episode, unless the roster takes the node out of service.
   case prekeyUnpublished(unpublishedSeconds: Int64)

@@ -58,9 +58,8 @@ public struct ClockOffsetLimitSettings: Equatable, Sendable {
   }
 
   /// Refuses a setting outside its range, a refuse limit below its warn limit, and warn limits a step of the
-  /// node's clock could hide under. An estimate starts again only for a step past the restart tolerance over the
-  /// window's span of heartbeats, so a smaller one can leave it stale by that much until the window moves past
-  /// it: the tolerance must be under every warn limit.
+  /// node's clock could hide under: what a step can go unseen by in an estimate, the restart tolerance over the
+  /// window's span of heartbeats, must be under every warn limit.
   public func validate(
     window: Int64, restartFloorMilliseconds: Int64, restartDriftPPM: Int64
   ) throws(Invalid) {
@@ -84,10 +83,9 @@ public struct ClockOffsetLimitSettings: Equatable, Sendable {
     ] where refuseValue < warnValue {
       throw Invalid(description: "\(refuse) is \(refuseValue); it must be at least \(warn), \(warnValue)")
     }
-    let tolerance = ClockOffsetTolerance(
-      floorMilliseconds: restartFloorMilliseconds, driftPartsPerMillion: restartDriftPPM)
-    let span = Duration.seconds(ClockOffsetEstimator.clamped(window) * JobObjects.heartbeatInterval)
-    let hidden = tolerance.allowedGapMicroseconds(after: span)
+    let hidden = ClockOffsetTolerance(
+      floorMilliseconds: restartFloorMilliseconds, driftPartsPerMillion: restartDriftPPM
+    ).hiddenStepMicroseconds(window: window, interval: .seconds(JobObjects.heartbeatInterval))
     let warn = min(warnMilliseconds, vaultWarnMilliseconds)
     guard hidden < warn * 1_000 else {
       throw Invalid(

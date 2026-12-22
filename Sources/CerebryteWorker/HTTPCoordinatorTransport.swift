@@ -1,4 +1,5 @@
 import CerebryteAPI
+import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteJobs
 import Foundation
@@ -125,8 +126,25 @@ extension HeartbeatReply {
         rosterVersion: try DeliveredRosters.version(response.roster_version),
         checkpoint: response.roster_checkpoint.map { Data($0.data) }),
       prekeyID: try response.prekey_id.map(HTTPCoordinatorTransport.prekeyID),
-      clockReset: response.clock_reset.map { Data($0.data) }, clock: response.clock.map(CoordinatorTimes.init)
-    )
+      clockReset: response.clock_reset.map { Data($0.data) },
+      clock: response.clock.map(CoordinatorTimes.init),
+      clockStanding: response.clock_standing.map(ReportedClockStanding.init))
+  }
+}
+
+extension ReportedClockStanding {
+  fileprivate init(_ reported: Components.Schemas.ClockStanding) {
+    let standing: ClockStanding =
+      switch reported.standing {
+      case .unmeasured: .unmeasured
+      case .ok: .ok
+      case .warning: .warning
+      case .refused: .refused
+      }
+    self.init(
+      standing: standing, offsetMilliseconds: reported.offset_milliseconds,
+      boundMilliseconds: reported.bound_milliseconds, warnMilliseconds: reported.warn_milliseconds,
+      refuseMilliseconds: reported.refuse_milliseconds)
   }
 }
 

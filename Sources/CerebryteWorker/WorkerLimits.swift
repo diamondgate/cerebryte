@@ -1,4 +1,5 @@
 import CerebryteCore
+import CerebryteJobs
 
 /// The worker's safety limits: configurable, within bounds that keep each one a limit. The roster staleness
 /// bounds are compiled in.
@@ -17,6 +18,10 @@ public struct WorkerLimits: Equatable, Sendable {
   public static let clockOffsetWindowRange = ClockOffsetEstimator.windowRange
   public static let clockOffsetRestartFloorRange = ClockOffsetTolerance.floorRange
   public static let clockOffsetRestartDriftRange = ClockOffsetTolerance.driftRange
+  /// Under the compiled 120 s clock tolerance. Its lower end is raised over what a step can go unseen by in the
+  /// estimate: the restart tolerance over the window's span of heartbeats, at most 1 480 ms within their ranges, so
+  /// the range is never empty.
+  public static let clockOffsetRefuseRange: ClosedRange<Int64> = 1_000...60_000
 
   /// How long a result is kept in the outbox once the coordinator has answered it.
   public let answeredResultRetentionSeconds: Int64
@@ -41,6 +46,9 @@ public struct WorkerLimits: Equatable, Sendable {
   /// since the estimate's sample, before the estimate starts again for a step.
   public let clockOffsetRestartFloorMilliseconds: Int64
   public let clockOffsetRestartDriftPpm: Int64
+  /// How far either way the worker's clock may be from the coordinator's, by its own estimate, for it to take work
+  /// after it starts (docs/spec/time.md, "Limits").
+  public let clockOffsetRefuseMilliseconds: Int64
 
   public static let standard = WorkerLimits(
     unchecked: 86_400, retryAfterCeilingSeconds: 300, claimWaitMinimumSeconds: 1,
@@ -49,7 +57,8 @@ public struct WorkerLimits: Equatable, Sendable {
     unknownPrekeyReplacementIntervalSeconds: 900, metricsReportIntervalSeconds: 60,
     clockOffsetWindow: ClockOffsetEstimator.defaultWindow,
     clockOffsetRestartFloorMilliseconds: ClockOffsetTolerance.defaultFloorMilliseconds,
-    clockOffsetRestartDriftPpm: ClockOffsetTolerance.defaultDriftPartsPerMillion)
+    clockOffsetRestartDriftPpm: ClockOffsetTolerance.defaultDriftPartsPerMillion,
+    clockOffsetRefuseMilliseconds: 5_000)
 
   public init(
     answeredResultRetentionSeconds: Int64 = standard.answeredResultRetentionSeconds,
@@ -62,7 +71,8 @@ public struct WorkerLimits: Equatable, Sendable {
     metricsReportIntervalSeconds: Int64 = standard.metricsReportIntervalSeconds,
     clockOffsetWindow: Int64 = standard.clockOffsetWindow,
     clockOffsetRestartFloorMilliseconds: Int64 = standard.clockOffsetRestartFloorMilliseconds,
-    clockOffsetRestartDriftPpm: Int64 = standard.clockOffsetRestartDriftPpm
+    clockOffsetRestartDriftPpm: Int64 = standard.clockOffsetRestartDriftPpm,
+    clockOffsetRefuseMilliseconds: Int64 = standard.clockOffsetRefuseMilliseconds
   ) throws(WorkerLimitError) {
     try Self.check(
       "answered_result_retention_seconds", answeredResultRetentionSeconds, Self.answeredResultRetentionRange)
@@ -87,6 +97,14 @@ public struct WorkerLimits: Equatable, Sendable {
       Self.clockOffsetRestartFloorRange)
     try Self.check(
       "clock_offset_restart_drift_ppm", clockOffsetRestartDriftPpm, Self.clockOffsetRestartDriftRange)
+    // A limit at or under what a step can go unseen by in the estimate could pass a clock that stepped past it.
+    let hidden = ClockOffsetTolerance(
+      floorMilliseconds: clockOffsetRestartFloorMilliseconds, driftPartsPerMillion: clockOffsetRestartDriftPpm
+    ).hiddenStepMicroseconds(window: clockOffsetWindow, interval: .seconds(JobObjects.heartbeatInterval))
+    let refuseRange = Self.clockOffsetRefuseRange
+    try Self.check(
+      "clock_offset_refuse_milliseconds", clockOffsetRefuseMilliseconds,
+      max(refuseRange.lowerBound, hidden / 1_000 + 1)...refuseRange.upperBound)
     self.init(
       unchecked: answeredResultRetentionSeconds, retryAfterCeilingSeconds: retryAfterCeilingSeconds,
       claimWaitMinimumSeconds: claimWaitMinimumSeconds, claimWaitMaximumSeconds: claimWaitMaximumSeconds,
@@ -95,14 +113,16 @@ public struct WorkerLimits: Equatable, Sendable {
       unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
       metricsReportIntervalSeconds: metricsReportIntervalSeconds, clockOffsetWindow: clockOffsetWindow,
       clockOffsetRestartFloorMilliseconds: clockOffsetRestartFloorMilliseconds,
-      clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm)
+      clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm,
+      clockOffsetRefuseMilliseconds: clockOffsetRefuseMilliseconds)
   }
 
   private init(
     unchecked retention: Int64, retryAfterCeilingSeconds: Int64, claimWaitMinimumSeconds: Int64,
     claimWaitMaximumSeconds: Int64, clockSkewBackoffFloorSeconds: Int64, clockSkewBackoffCapSeconds: Int64,
     unknownPrekeyReplacementIntervalSeconds: Int64, metricsReportIntervalSeconds: Int64,
-    clockOffsetWindow: Int64, clockOffsetRestartFloorMilliseconds: Int64, clockOffsetRestartDriftPpm: Int64
+    clockOffsetWindow: Int64, clockOffsetRestartFloorMilliseconds: Int64, clockOffsetRestartDriftPpm: Int64,
+    clockOffsetRefuseMilliseconds: Int64
   ) {
     answeredResultRetentionSeconds = retention
     self.retryAfterCeilingSeconds = retryAfterCeilingSeconds
@@ -115,6 +135,7 @@ public struct WorkerLimits: Equatable, Sendable {
     self.clockOffsetWindow = clockOffsetWindow
     self.clockOffsetRestartFloorMilliseconds = clockOffsetRestartFloorMilliseconds
     self.clockOffsetRestartDriftPpm = clockOffsetRestartDriftPpm
+    self.clockOffsetRefuseMilliseconds = clockOffsetRefuseMilliseconds
   }
 
   private static func check(
@@ -137,6 +158,7 @@ public struct WorkerLimits: Equatable, Sendable {
       ("clock_offset_window", clockOffsetWindow),
       ("clock_offset_restart_floor_milliseconds", clockOffsetRestartFloorMilliseconds),
       ("clock_offset_restart_drift_ppm", clockOffsetRestartDriftPpm),
+      ("clock_offset_refuse_milliseconds", clockOffsetRefuseMilliseconds),
     ]
   }
 

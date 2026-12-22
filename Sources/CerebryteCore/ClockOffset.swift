@@ -87,6 +87,13 @@ package struct ClockOffsetTolerance: Equatable, Sendable {
     saturatingSum(floorMilliseconds * 1_000, driftMicroseconds(over: microseconds(age)))
   }
 
+  /// The largest step of a clock an estimate over `window` samples made `interval` apart can miss, in microseconds:
+  /// it starts again only for a step past the tolerance, so one under it leaves the estimate stale by up to that much
+  /// until the window moves past it. A limit the estimate is judged by must be over it.
+  package func hiddenStepMicroseconds(window: Int64, interval: Duration) -> Int64 {
+    allowedGapMicroseconds(after: interval * ClockOffsetEstimator.clamped(window))
+  }
+
   /// What the clocks may drift apart in `span` microseconds, rounded up.
   package func driftMicroseconds(over span: Int64) -> Int64 {
     let (product, overflowed) = max(0, span).multipliedReportingOverflow(by: driftPartsPerMillion)

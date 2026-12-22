@@ -227,6 +227,14 @@ public enum MetricCatalogue {
     "clock_samples_total", .counter,
     "Answers this node measured, by result: taken, discarded, reset or stale.",
     labels: [.enumeration("result", ClockSampleResult.self)])
+  public static let clockOffsetMeasured = MetricFamily(
+    "clock_offset_measured", .gauge,
+    "1 once this node's estimate since it started has been within its refuse limit, and it takes work; 0 until then."
+  )
+  public static let clockStanding = MetricFamily(
+    "clock_standing", .gauge,
+    "1 for this node's clock standing as the coordinator last reported it, 0 for every other.",
+    labels: [.enumeration("standing", ClockStanding.self)])
 
   // MARK: Alerts
 
@@ -333,7 +341,7 @@ public enum MetricCatalogue {
     enrollmentAttemptsTotal, enrollmentPending,
     clockState, clockHighWaterTimestampSeconds, clockBehindSeconds, clockEventsTotal, clockWorkRefusedTotal,
     clockResetPublishedTotal, clockResetRefusedTotal, clockResetAppliedTotal, clockOffsetSeconds,
-    clockOffsetBoundSeconds, clockRoundTripSeconds, clockSamplesTotal,
+    clockOffsetBoundSeconds, clockRoundTripSeconds, clockSamplesTotal, clockOffsetMeasured, clockStanding,
     alertsTotal, alertLastRaisedTimestampSeconds,
     workerSystemReserveBytes, workerMemoryPressureEventsTotal, workerSwapUsedBytes, workerRequestsResentTotal,
     workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,
