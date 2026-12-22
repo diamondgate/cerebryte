@@ -120,7 +120,7 @@ public struct AnthropicStreamAssembler: Sendable {
 
   private mutating func closeBlock(_ payload: JSONValue) throws(ProviderError) {
     try requireOpenBlock(payload)
-    if let block = open?.closed() { blocks.append(block) }
+    if let block = try open?.closed() { blocks.append(block) }
     open = nil
   }
 
@@ -139,10 +139,14 @@ public struct AnthropicStreamAssembler: Sendable {
     return usage(payload["usage"])
   }
 
-  /// A block still open here is left out: it was cut off, and the API says not to send it back.
+  /// A block still open here is left out: it was cut off, and the API says not to send it back. Only a stop that
+  /// cuts a reply short leaves one open; after any other, part of the stream was lost.
   private mutating func finish() throws(ProviderError) -> [ModelEvent] {
     try requireMessage()
     guard let stop else { throw .malformedStream("no stop reason") }
+    if open != nil, [.toolUse, .endTurn, .pauseTurn].contains(stop) {
+      throw .malformedStream("a block is still open")
+    }
     isStopped = true
     switch stop {
     // Nothing in such a response may be run or kept.
@@ -298,8 +302,9 @@ private struct OpenBlock {
   }
 
   /// The finished block. A tool call's input is read only now, since it arrives in pieces that need not be JSON;
-  /// one that cannot be read goes back as an empty object, the API taking nothing else there.
-  func closed() -> Block {
+  /// one that cannot be read goes back as an empty object, the API taking nothing else there. A thinking block
+  /// needs its signature, without which the API refuses it when it is sent back.
+  func closed() throws(ProviderError) -> Block {
     var content = content
     for (key, added) in [("text", text), ("thinking", thinking), ("signature", signature)]
     where !added.isEmpty {
@@ -307,6 +312,11 @@ private struct OpenBlock {
         content[key] = .string(start + added)
       } else {
         content[key] = .string(added)
+      }
+    }
+    if type == "thinking" {
+      guard case .string(let signature) = content["signature"], !signature.isEmpty else {
+        throw .malformedStream("thinking without a signature")
       }
     }
     var problem: String?

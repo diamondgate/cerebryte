@@ -162,6 +162,30 @@ func stopReasonsMap(wire: String, reason: StopReason) throws {
     ])
 }
 
+/// The API refuses a thinking block sent back without its signature, so such a block fails its turn and is never
+/// kept.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    blockStart(0, #"{"type":"thinking","thinking":""}"#) + blockStop(0),
+    thinkingStart(0) + delta(0, "thinking_delta", "thinking", "Hmm") + blockStop(0),
+    blockStart(0, #"{"type":"thinking","thinking":"","signature":7}"#) + blockStop(0),
+  ])
+func thinkingWithoutASignatureIsMalformed(block: String) {
+  #expect(throws: ProviderError.badRequest("malformed stream: thinking without a signature")) {
+    try assemble(stream(block, ending("end_turn")))
+  }
+}
+
+/// Only a stop that cuts the reply short can leave a block unfinished; any other means the stream lost part of it.
+@Test(.timeLimit(.minutes(1)), arguments: ["tool_use", "end_turn", "pause_turn"])
+func openBlockAtAWholeStopIsMalformed(reason: String) {
+  #expect(throws: ProviderError.badRequest("malformed stream: a block is still open")) {
+    try assemble(
+      stream(toolStart(index: 0), blockStop(0), toolStart(index: 1, id: "toolu_2"), ending(reason)))
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func droppedStreamKeepsNothingPartial() throws {
   let events = try assemble(stream(thinkingStart(0), delta(0, "thinking_delta", "thinking", "Hmm")))
 
@@ -191,7 +215,7 @@ func stopReasonsMap(wire: String, reason: StopReason) throws {
   let fallback = #"{"type":"fallback","from":{"model":"a"},"to":{"model":"b"}}"#
   let events = try assemble(
     stream(
-      thinkingStart(0), blockStop(0),
+      signedThinking(0),
       blockStart(1, #"{"type":"redacted_thinking","data":"d"}"#), blockStop(1),
       blockStart(2, #"{"type":"connector_text","connector_text":"c"}"#), blockStop(2),
       textStart(3), textDelta(3, "One "), blockStop(3),
@@ -200,7 +224,7 @@ func stopReasonsMap(wire: String, reason: StopReason) throws {
       blockStart(6, #"{"type":"server_tool_use","id":"s2","name":"web_search","input":{}}"#), blockStop(6),
       blockStart(7, #"{"type":"web_search_tool_result","tool_use_id":"s2","content":[]}"#), blockStop(7),
       blockStart(8, fallback), blockStop(8),
-      thinkingStart(9), blockStop(9),
+      signedThinking(9),
       toolStart(index: 10, id: "toolu_2"), blockStop(10),
       ending("tool_use")))
 
@@ -445,6 +469,11 @@ private func textStart(_ index: Int) -> String { blockStart(index, #"{"type":"te
 
 private func thinkingStart(_ index: Int) -> String {
   blockStart(index, #"{"type":"thinking","thinking":"","signature":""}"#)
+}
+
+/// A whole thinking block that thought nothing shown, as one does when its thinking is omitted.
+private func signedThinking(_ index: Int) -> String {
+  thinkingStart(index) + delta(index, "signature_delta", "signature", "sig") + blockStop(index)
 }
 
 private func toolStart(index: Int = 0, id: String = "toolu_1") -> String {
