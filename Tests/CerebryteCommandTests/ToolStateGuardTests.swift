@@ -4,7 +4,12 @@ import Testing
 @testable import cerebryte
 
 private let operations = ToolCatalogue.operations
-private let toolOperations = ReadTools.operations.merging(ChangeTools.operations) { first, _ in first }
+
+/// The operations of every tool, each tool named once.
+private func toolOperations() -> [String: [String]] {
+  #expect(Set(ReadTools.operations.keys).isDisjoint(with: ChangeTools.operations.keys))
+  return ReadTools.operations.merging(ChangeTools.operations) { first, _ in first }
+}
 
 private func definitions() async throws -> [ToolDefinition] {
   let scene = try await CommandScene()
@@ -35,20 +40,20 @@ func theExposedOperationsAreTheseEight() {
 
 @Test(.timeLimit(.minutes(1)))
 func everyExposedOperationHasAHandler() async throws {
-  #expect(ids { $0 == .exposed }.subtracting(toolOperations.values.joined()).isEmpty)
-  #expect(try await definitions().map(\.name).sorted() == toolOperations.keys.sorted())
+  #expect(ids { $0 == .exposed }.subtracting(toolOperations().values.joined()).isEmpty)
+  #expect(try await definitions().map(\.name).sorted() == toolOperations().keys.sorted())
 }
 
 @Test(.timeLimit(.minutes(1)))
 func noToolUsesAnExcludedOperation() {
-  #expect(Set(toolOperations.values.joined()).subtracting(ids { $0 == .exposed }).isEmpty)
+  #expect(Set(toolOperations().values.joined()).subtracting(ids { $0 == .exposed }).isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1)))
 func touchPossibleFollowsTheCatalogue() async throws {
   let touching = Set(operations.filter { ["device", "by-tier"].contains($0.condition) }.map(\.operationID))
   for definition in try await definitions() {
-    let used = try #require(toolOperations[definition.name])
+    let used = try #require(toolOperations()[definition.name])
     #expect(definition.touchPossible == used.contains(where: touching.contains), "\(definition.name)")
   }
 }

@@ -455,7 +455,9 @@ public actor Conversation {
     guard changed || rejected, !answer.isJournalUnavailable else { return }
     do {
       try await journal?.record(
-        entry(call, permission, outcome: answer.outcome.rawValue, result: answer.result))
+        entry(
+          call, permission, outcome: answer.outcome.rawValue, result: answer.result,
+          unknownJobID: answer.unknownJobID))
     } catch {
       auditFailed(.outcome, error)
       events.yield(
@@ -478,10 +480,13 @@ public actor Conversation {
   }
 
   private func entry(
-    _ call: ToolCall, _ permission: Permission, outcome: String, result: JSONValue? = nil
+    _ call: ToolCall, _ permission: Permission, outcome: String, result: JSONValue? = nil,
+    unknownJobID: String? = nil
   ) -> AuditEntry {
-    var jobID: String?
-    if case .string(let named) = result?["jobId"] ?? call.input["jobId"] { jobID = named.bounded }
+    var jobID = unknownJobID
+    if jobID == nil, case .string(let named) = result?["jobId"] ?? call.input["jobId"] {
+      jobID = named.bounded
+    }
     return AuditEntry(
       time: Int64(Date().timeIntervalSince1970), conversation: id, tool: call.name, arguments: call.input,
       decision: permission.decision.rawValue, decisionSource: permission.source, jobID: jobID,
@@ -581,6 +586,8 @@ private struct Answer {
   var seconds: Double?
   /// What the tool returned, when it returned a result.
   var result: JSONValue?
+  /// The job an unknown outcome concerned, when the tool named it.
+  var unknownJobID: String?
   /// Whether the call was held back because the journal could not be written.
   var isJournalUnavailable = false
 
@@ -613,7 +620,7 @@ extension Answer {
     case .refused:
       (summary, outcome) = ("refused", .refused)
     case .outcomeUnknown:
-      (summary, outcome) = ("outcome unknown", .outcomeUnknown)
+      (summary, outcome, unknownJobID) = ("outcome unknown", .outcomeUnknown, toolOutcome.unknownJobID)
     }
   }
 }

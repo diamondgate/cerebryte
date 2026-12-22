@@ -5,8 +5,8 @@ public enum ToolOutcome: Equatable, Sendable {
   /// What the model may see: the projection, and apart from it any text from outside.
   case result(JSONValue, untrusted: [UntrustedText])
   case refused(reason: String)
-  /// The request may or may not have been carried out.
-  case outcomeUnknown
+  /// The request may or may not have been carried out. `jobID` is the job it concerned, when the handler knows it.
+  case outcomeUnknown(jobID: String? = nil)
 }
 
 /// Carries out one tool.
@@ -43,11 +43,20 @@ extension ToolOutcome {
       // A handler's reason may repeat text from outside.
       return ("The call was refused." + UntrustedText(label: "refusal", text: reason.bounded).wrapped, true)
     case .outcomeUnknown:
-      return (
-        "The outcome is unknown: the request may or may not have been carried out. "
-          + "Read its status before trying again.", true
-      )
+      let next =
+        unknownJobID.map { "It concerns job \($0); read it with getJob before trying again." }
+        ?? "Read its status before trying again."
+      return ("The outcome is unknown: the request may or may not have been carried out. " + next, true)
     }
+  }
+
+  /// The job an unknown outcome concerned, if what the handler gave is a job id, 64 lowercase hex digits: it goes
+  /// to the model and the journal as it is.
+  var unknownJobID: String? {
+    guard case .outcomeUnknown(let jobID?) = self, jobID.utf8.count == 64,
+      jobID.utf8.allSatisfy({ "0123456789abcdef".utf8.contains($0) })
+    else { return nil }
+    return jobID
   }
 }
 

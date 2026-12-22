@@ -14,7 +14,6 @@ enum ExclusionReason: String {
   case clockReset = "clock_reset"
   case enrollment
   case sessionPlumbing = "session_plumbing"
-  case direct
   case presenceRequired = "presence_required"
   case textFormat = "text_format"
   /// It reports only that the process is up.

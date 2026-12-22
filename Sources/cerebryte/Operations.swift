@@ -62,8 +62,8 @@ extension Invocation {
   /// Seals the job to the nodes the directory shows, records its spec and submits it; a failure to send names the
   /// job and says whether it was submitted.
   ///
-  /// - Parameter sending: called as the signed job is about to leave the client.
-  func submitDiagnostic(_ spec: DiagnosticSpec, sending: () -> Void = {}) async throws(Failure)
+  /// - Parameter sending: given the job id as the signed job is about to leave the client.
+  func submitDiagnostic(_ spec: DiagnosticSpec, sending: (String) -> Void = { _ in }) async throws(Failure)
     -> SubmittedDiagnostic
   {
     let job = try await sealedJob(spec)
@@ -191,12 +191,12 @@ extension Invocation {
 
   /// Sends `job`, and once more if the roster changed under it; a failure names the job and says whether it was
   /// submitted.
-  private func submitted(_ job: SealedJob, sending: () -> Void) async throws(Failure)
+  private func submitted(_ job: SealedJob, sending: (String) -> Void) async throws(Failure)
     -> Components.Schemas.Job
   {
     do {
       let submitted = try await sendingAgainOnRosterChange { () async throws(Failure) in
-        try readyToSend(sending)
+        try readyToSend { sending(job.jobID) }
         return try await submit(job.signed)
       }
       try JobView.require(submitted, is: job.jobID)

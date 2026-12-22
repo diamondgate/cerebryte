@@ -32,6 +32,8 @@ enum Substitution: Sendable {
   case nodeMetricsReport(Data)
   /// A cancel is carried out, and its answer held back until the test releases it.
   case holdsCancelAnswers(HeldAnswer)
+  /// A submission is carried out, and its answer held back until the test releases it.
+  case holdsSubmitAnswers(HeldAnswer)
   /// The first cancels are answered 409 `roster_changed` and not carried out.
   case refusesCancelsAsRosterChanged(RosterChanges)
 }
@@ -137,7 +139,8 @@ private struct SubstitutingTransport: ServerTransport {
         let (response, answer) = try await handler(request, body, metadata)
         return (response, try await relabeled(answer, as: named))
       }
-    case (.holdsCancelAnswers(let held), .post, "/jobs/{jobId}/cancel"):
+    case (.holdsCancelAnswers(let held), .post, "/jobs/{jobId}/cancel"),
+      (.holdsSubmitAnswers(let held), .post, "/jobs"):
       return { request, body, metadata in
         let answer = try await handler(request, body, metadata)
         await held.hold()

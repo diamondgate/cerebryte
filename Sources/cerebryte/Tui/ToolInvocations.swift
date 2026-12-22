@@ -135,21 +135,27 @@ private struct CapturingTerminal: Terminal {
 
 /// What a tool call that failed tells the conversation.
 enum ToolFailure {
-  /// - Parameter sent: whether a signed request that changes state may have left the client; false for a read.
-  static func outcome(for failure: Failure, sent: Bool) -> ToolOutcome {
+  /// - Parameters:
+  ///   - sent: whether a signed request that changes state may have left the client; false for a read.
+  ///   - jobID: the job the request concerned, named when its outcome is unknown.
+  static func outcome(for failure: Failure, sent: Bool, jobID: String? = nil) -> ToolOutcome {
     switch failure {
-    case .noted(let failure, _): outcome(for: failure, sent: sent)
+    case .noted(let failure, _): outcome(for: failure, sent: sent, jobID: jobID)
     // With a status, the coordinator's own answer: it says the request was not carried out.
     case .refused(let reason, .some): .refused(reason: reason)
-    case .outcomeUnknown, .waitEnded: .outcomeUnknown
+    case .outcomeUnknown, .waitEnded: .outcomeUnknown(jobID: jobID)
     // Raised here, before anything was sent, whatever the caller knows.
     case _ where failure.token == "client_roster_stale":
       .refused(
         reason: "the client's roster is out of date; run any cerebryte command after the coordinator "
           + "publishes")
     case .local: .refused(reason: failure.token)
-    case _ where sent: .outcomeUnknown
-    case .readUnanswered, .unreachable: .refused(reason: Failure.unreachable.token)
+    // The session reports every failure after a request frame left as an unknown outcome, so this one came before
+    // any request left, even one that was about to.
+    case .unreachable: .refused(reason: failure.token)
+    // The failures left are raised before a send; `sent` guards against one that is not.
+    case _ where sent: .outcomeUnknown(jobID: jobID)
+    case .readUnanswered: .refused(reason: Failure.unreachable.token)
     case .refused, .usage: .refused(reason: failure.token)
     }
   }

@@ -230,13 +230,13 @@ func cliWarningUnchangedWithoutTheSeam() async throws {
     (.refused(reason: "not_permitted", status: 403), false, .refused(reason: "not_permitted")),
     (.refused(reason: "not_permitted", status: 403), true, .refused(reason: "not_permitted")),
     (.refused(reason: "presence_required", status: nil), false, .refused(reason: "presence_required")),
-    (.refused(reason: "report_unverified", status: nil), true, .outcomeUnknown),
-    (.outcomeUnknown("unreachable"), false, .outcomeUnknown),
-    (.outcomeUnknown("unreachable"), true, .outcomeUnknown),
+    (.refused(reason: "report_unverified", status: nil), true, .outcomeUnknown()),
+    (.outcomeUnknown("unreachable"), false, .outcomeUnknown()),
+    (.outcomeUnknown("unreachable"), true, .outcomeUnknown()),
     (.unreachable, false, .refused(reason: "coordinator_unreachable")),
-    (.unreachable, true, .outcomeUnknown),
+    (.unreachable, true, .refused(reason: "coordinator_unreachable")),
     (.readUnanswered("invalid_response"), false, .refused(reason: "coordinator_unreachable")),
-    (.readUnanswered("invalid_response"), true, .outcomeUnknown),
+    (.readUnanswered("invalid_response"), true, .outcomeUnknown()),
     (.local("not_enrolled: nothing here"), false, .refused(reason: "not_enrolled")),
     (.local("not_enrolled: nothing here"), true, .refused(reason: "not_enrolled")),
     (
@@ -246,8 +246,8 @@ func cliWarningUnchangedWithoutTheSeam() async throws {
           + "publishes")
     ),
     (.usage("the job id must be 64 lowercase hex digits"), false, .refused(reason: "usage")),
-    (.waitEnded(jobID: "a", deadline: 0), false, .outcomeUnknown),
-    (.noted(.outcomeUnknown("unreachable"), "job a"), false, .outcomeUnknown),
+    (.waitEnded(jobID: "a", deadline: 0), false, .outcomeUnknown()),
+    (.noted(.outcomeUnknown("unreachable"), "job a"), false, .outcomeUnknown()),
     (.noted(.unreachable, "job a"), false, .refused(reason: "coordinator_unreachable")),
   ] as [(Failure, Bool, ToolOutcome)])
 func failureBecomesTheOutcome(failure: Failure, sent: Bool, outcome: ToolOutcome) {

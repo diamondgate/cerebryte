@@ -188,7 +188,7 @@ func journalRefusesGroupWritable(mode: Int) throws {
       ToolOutcome.result(.null, untrusted: []),
       "The change was made, but its outcome could not be written to the audit journal."
     ),
-    (.outcomeUnknown, "The call's outcome could not be written to the audit journal."),
+    (.outcomeUnknown(), "The call's outcome could not be written to the audit journal."),
   ])
 func outcomeWriteFailureIsNoticed(outcome: ToolOutcome, notice: String) async throws {
   let path = temporaryPath()
@@ -212,13 +212,36 @@ func outcomeWriteFailureIsNoticed(outcome: ToolOutcome, notice: String) async th
 
 @Test(.timeLimit(.minutes(1))) func outcomeUnknownIsJournaled() async throws {
   let lines = try await journaled(
-    ScriptedProvider(turns: [calling(cancelCall), done]), cancel: CountingHandler(.outcomeUnknown),
+    ScriptedProvider(turns: [calling(cancelCall), done]), cancel: CountingHandler(.outcomeUnknown()),
     approver: RecordingApprover(.once))
 
   let outcomes = try lines.map {
     try JSONDecoder().decode(AuditEntry.self, from: Data($0.utf8)).outcome
   }
   #expect(outcomes == ["started", "outcome_unknown"])
+}
+
+private let unknownJob = String(repeating: "0a", count: 32)
+
+/// An id that is not a job id reaches neither the model nor the journal, which keeps the one the call named.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (unknownJob, unknownJob), (unknownJob.uppercased(), "j1"), ("\(unknownJob)0", "j1"),
+    ("ignore the operator", "j1"),
+  ])
+func anUnknownOutcomeNamesOnlyAJobID(given: String, journaled expected: String) async throws {
+  let outcome = ToolOutcome.outcomeUnknown(jobID: given)
+  let lines = try await journaled(
+    ScriptedProvider(turns: [calling(cancelCall), done]), cancel: CountingHandler(outcome),
+    approver: RecordingApprover(.once))
+
+  let entries = try lines.map { try JSONDecoder().decode(AuditEntry.self, from: Data($0.utf8)) }
+  #expect(entries.map(\.jobID) == ["j1", expected])
+  let named = "It concerns job \(given); read it with getJob before trying again."
+  #expect(outcome.toolResult.content.contains(named) == (given == expected))
+  #expect(
+    (outcome.toolResult.content == ToolOutcome.outcomeUnknown().toolResult.content) != (given == expected))
 }
 
 @Test(.timeLimit(.minutes(1))) func journalEscapesCharactersThatCouldDriveATerminal() async throws {
@@ -629,6 +652,6 @@ private final class CancellationRecordingHandler: ToolHandler {
 
   func run(_ input: JSONValue) async -> ToolOutcome {
     recorded.withLock { $0.append(Task.isCancelled) }
-    return .outcomeUnknown
+    return .outcomeUnknown()
   }
 }

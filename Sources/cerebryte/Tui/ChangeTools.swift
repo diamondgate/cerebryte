@@ -52,13 +52,14 @@ enum ChangeTools {
       spec.memoryBytes = input.integer("memory_bytes") ?? spec.memoryBytes
       spec.retrySafety = input.string("retry_safety").flatMap(RetrySafety.init) ?? spec.retrySafety
       spec.band = input.string("band").flatMap(Band.init)
-      var sent = false
+      var sentJobID: String?
       let submitted = await invocations.change { (invocation) async throws(Failure) in
-        try await invocation.submitDiagnostic(spec) { sent = true }
+        try await invocation.submitDiagnostic(spec) { sentJobID = $0 }
       }
       switch submitted {
       case .success(let job): return .result(Projection.submitted(job), untrusted: [])
-      case .failure(let failure): return ToolFailure.outcome(for: failure, sent: sent)
+      case .failure(let failure):
+        return ToolFailure.outcome(for: failure, sent: sentJobID != nil, jobID: sentJobID)
       }
     }
   }
@@ -89,7 +90,7 @@ enum ChangeTools {
       case .success(let job):
         let (value, untrusted) = Projection.cancelled(job)
         return .result(value, untrusted: untrusted)
-      case .failure(let failure): return ToolFailure.outcome(for: failure, sent: sent)
+      case .failure(let failure): return ToolFailure.outcome(for: failure, sent: sent, jobID: jobID)
       }
     }
   }

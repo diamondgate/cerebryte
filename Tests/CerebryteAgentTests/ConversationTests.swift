@@ -491,7 +491,7 @@ func cutOffResponseEndsTheTurn(withCall: Bool) async throws {
 
 @Test(.timeLimit(.minutes(1))) func outcomeUnknownIsNotRetried() async throws {
   let provider = ScriptedProvider(turns: [calling(cancelCall), done])
-  let cancel = CountingHandler(.outcomeUnknown)
+  let cancel = CountingHandler(.outcomeUnknown())
   let conversation = try conversation(provider, cancel: cancel, approver: RecordingApprover(.once))
 
   _ = await events(of: conversation.send("go"))
@@ -636,7 +636,7 @@ private final class BlockingHandler: ToolHandler {
     // Ends only when the task is cancelled.
     for await _ in never {}
     continuation.finish()
-    return .outcomeUnknown
+    return .outcomeUnknown()
   }
 }
 

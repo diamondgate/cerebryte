@@ -105,7 +105,11 @@ func submitDiagnosticSubmits() async throws {
       answer
         == .object([
           "job_id": .string(id), "state": .string("queued"), "sealed_to": .array([.string(Fleet.mac)]),
-          "left_out": answer["left_out"] ?? .null, "refused": .array([]),
+          "left_out": .array(
+            [Fleet.linux, Fleet.otherMac, Fleet.vault].sorted().map {
+              .object(["node": .string($0), "reason": .string("no_valid_prekey")])
+            }),
+          "refused": .array([]),
         ]))
     let jobs = try await recordedJobs(scene)
     #expect(jobs.map(\.jobID) == [id])
@@ -205,10 +209,35 @@ func cancelInterruptedInFlightIsOutcomeUnknown() async throws {
     let call = Task { try await run(tools, "cancelJob", ["job_id": .string(id)]) }
     await held.arrived()
     call.cancel()
-    #expect(try await call.value == .outcomeUnknown)
+    #expect(try await call.value == .outcomeUnknown(jobID: id))
     held.release()
     #expect(try await state(of: id, in: scene) == .cancelled)
   }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func submitInterruptedInFlightNamesTheJob() async throws {
+  let scene = try await CommandScene()
+  let held = HeldAnswer()
+  try await serving(scene, making: .holdsSubmitAnswers(held)) { coordinator in
+    let tools = try changeTools(scene, at: coordinator)
+    let call = Task { try await run(tools, "submitDiagnostic") }
+    await held.arrived()
+    call.cancel()
+    let outcome = try await call.value
+    held.release()
+    let id = try #require(try await recordedJobs(scene).first?.jobID)
+    #expect(outcome == .outcomeUnknown(jobID: id))
+    #expect(outcome.toolResult.content.contains("It concerns job \(id); read it with getJob"))
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func cancelWithTheCoordinatorDownIsRefused() async throws {
+  let scene = try await CommandScene()
+  let tools = try changeTools(scene, at: "http://127.0.0.1:1")
+  let outcome = try await run(tools, "cancelJob", ["job_id": .string(String(repeating: "a", count: 64))])
+  #expect(outcome == .refused(reason: "coordinator_unreachable"))
 }
 
 @Test(.timeLimit(.minutes(1)))
