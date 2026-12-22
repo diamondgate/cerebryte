@@ -78,6 +78,33 @@ private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
   #expect(offsets.estimate(of: Fleet.mac) == before)
 }
 
+/// A heartbeat refused `roster_changed` is not held; sent again and taken, its answer is, and if that answer is
+/// lost, the node echoes the last answer it got to a heartbeat taken: that completes nothing, rather than an
+/// exchange from the times of two answers.
+@Test(.timeLimit(.minutes(1))) func anEchoAfterALostAnswerToAHeartbeatSentAgainIsUnmatched() throws {
+  let metrics = MetricRegistry.forTests()
+  let offsets = NodeClockOffsets(window: 8, metrics: metrics)
+  exchange(offsets, sentAt: start)
+  exchange(offsets, sentAt: start + 15_000, echoing: start)
+  // Heartbeat start + 30 000 was refused, answered at start + 30 005; sent again 820 ms later, it is taken and its
+  // answer lost. The node echoes the last answer it got to one taken, start + 15 000's.
+  offsets.exchanged(
+    by: Fleet.mac,
+    reporting: clock(
+      sentAt: start + 30_000,
+      echo: HeartbeatExchange(sentAtMilliseconds: start + 15_000, receivedAtMilliseconds: start + 15_020)),
+    receivedAt: start + 30_825, repliedAt: start + 30_826)
+  offsets.exchanged(
+    by: Fleet.mac,
+    reporting: clock(
+      sentAt: start + 45_000,
+      echo: HeartbeatExchange(sentAtMilliseconds: start + 15_000, receivedAtMilliseconds: start + 15_020)),
+    receivedAt: start + 45_005, repliedAt: start + 45_006)
+  #expect(samples(metrics, "unmatched") == 1)
+  #expect(samples(metrics, "taken") == 2)
+  #expect(offsets.estimate(of: Fleet.mac)?.lowest == -6)
+}
+
 /// A heartbeat without the time it was signed at, from a node that does not measure, leaves the last answer held,
 /// and a heartbeat without a clock at all is no exchange.
 @Test(.timeLimit(.minutes(1))) func aHeartbeatThatDoesNotMeasureLeavesTheAnswerHeld() throws {

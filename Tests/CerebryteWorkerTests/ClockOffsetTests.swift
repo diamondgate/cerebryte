@@ -41,6 +41,12 @@ private struct MeasuringWorker {
 
   var metrics: MetricRegistry { engine.metrics }
 
+  /// Time passes, by the system clock and the monotonic clock alike.
+  func pass(seconds: Int64) {
+    setup.fleet.clock.advance(by: TimeInterval(seconds))
+    monotonic.advance(by: .seconds(seconds))
+  }
+
   /// One heartbeat round: the clock it reported, and its header's issued_at. The answer comes `wait` after it was
   /// signed by the monotonic clock, `answer` given the heartbeat's clock.
   @discardableResult
@@ -96,20 +102,58 @@ private struct MeasuringWorker {
 }
 
 /// A refusal with the coordinator's times measures the clock as an answer does: a node set back can still measure.
-@Test(.timeLimit(.minutes(1))) func aRefusalWithTheCoordinatorsTimesIsMeasured() async throws {
+/// It is not echoed: the coordinator holds the times only of a heartbeat it took, so the next heartbeat echoes the
+/// last one answered.
+@Test(.timeLimit(.minutes(1))) func aRefusalWithTheCoordinatorsTimesIsMeasuredButNotEchoed() async throws {
   let worker = try MeasuringWorker()
-  try await worker.round { _ in .heartbeat(try worker.setup.reply(rosters: try worker.setup.chain())) }
-  let refused = try await worker.round { clock in
-    let received = (clock.sentAtMilliseconds ?? 0) + 10
+  let first = try await worker.round { clock in try worker.reply(to: clock) }
+  let sentAt = try #require(first.clock.sentAtMilliseconds)
+  worker.pass(seconds: 15)
+  try await worker.round { clock in
+    let received = (clock.sentAtMilliseconds ?? 0) - 2_000 + 10
     return .refused(
       CoordinatorProblem(
         status: 409, reason: "stale_heartbeat",
         rosters: DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil),
         clock: CoordinatorTimes(receivedAt: received, repliedAt: received + 5)))
   }
-  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 1)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 2)
+  worker.pass(seconds: 15)
   let next = try await worker.round { clock in try worker.reply(to: clock) }
-  #expect(next.clock.lastExchange?.sentAtMilliseconds == refused.clock.sentAtMilliseconds)
+  #expect(
+    next.clock.lastExchange
+      == HeartbeatExchange(sentAtMilliseconds: sentAt, receivedAtMilliseconds: sentAt + 40))
+}
+
+/// A heartbeat refused `roster_changed`, then sent again and taken, but whose answer is lost: the next heartbeat
+/// echoes the last answer to a heartbeat taken, not the refusal, so the coordinator, which holds the times of the
+/// one sent again, completes no exchange from times of two answers.
+@Test(.timeLimit(.minutes(1))) func aLostAnswerToAHeartbeatSentAgainLeavesTheEchoAsItWas() async throws {
+  let worker = try MeasuringWorker()
+  let first = try await worker.round { clock in try worker.reply(to: clock) }
+  let firstSentAt = try #require(first.clock.sentAtMilliseconds)
+  worker.pass(seconds: 15)
+  let engine = worker.engine
+  let round = Task { try await engine.heartbeat() }
+  let refused = try await worker.setup.transport.nextHeartbeat()
+  let sentAt = try #require(try refused.body(HeartbeatBody.self).clock?.sentAtMilliseconds)
+  worker.monotonic.advance(by: .milliseconds(20))
+  refused.answer(
+    .refused(
+      CoordinatorProblem(
+        status: 409, reason: "roster_changed", rosters: try worker.setup.chain(),
+        clock: CoordinatorTimes(receivedAt: sentAt - 2_000 + 5, repliedAt: sentAt - 2_000 + 6))))
+  try await worker.setup.advanceSleeper(by: .seconds(60))
+  let again = try await worker.setup.transport.nextHeartbeat()
+  #expect(again.request.object == refused.request.object)
+  again.answer(.unreachable)
+  try await worker.setup.advanceSleeper(by: .seconds(60))
+  let next = try await worker.setup.transport.nextHeartbeat()
+  let echoed = try next.body(HeartbeatBody.self).clock?.lastExchange
+  #expect(
+    echoed == HeartbeatExchange(sentAtMilliseconds: firstSentAt, receivedAtMilliseconds: firstSentAt + 40))
+  next.answer(try worker.reply(to: try #require(try next.body(HeartbeatBody.self).clock)))
+  try await value(of: round)
 }
 
 /// An answer the coordinator could not have given, holding the heartbeat longer than the worker waited for it, or
