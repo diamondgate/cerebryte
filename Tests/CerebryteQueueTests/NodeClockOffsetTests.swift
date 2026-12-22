@@ -210,10 +210,12 @@ private func exchange(
   #expect(metrics.value(MetricCatalogue.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]) == nil)
 }
 
-/// The queue measures with the window it is given, within the setting's range.
+/// The queue measures with the window it is given, taken within the setting's range.
 @Test(.timeLimit(.minutes(1))) func theQueueMeasuresWithItsWindow() throws {
   #expect(JobQueue.clockOffsetWindowRange == 1...32)
   #expect(JobQueue.defaultClockOffsetWindow == 8)
   let harness = try Harness(clockOffsetWindow: 3)
   #expect(harness.queue.clockOffsets.window == 3)
+  #expect(try Harness(clockOffsetWindow: 0).queue.clockOffsets.window == 1)
+  #expect(try Harness(clockOffsetWindow: 33).queue.clockOffsets.window == 32)
 }

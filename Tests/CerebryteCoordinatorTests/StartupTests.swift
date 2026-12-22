@@ -120,6 +120,24 @@ private func changedSettings(
   #expect(standard.clockOffsets.window == 8)
 }
 
+/// A window outside its range, which `serve` refuses, is taken as the range's nearer end, and the window in effect is
+/// what is logged.
+@Test(.timeLimit(.minutes(1))) func aClockOffsetWindowOutOfRangeIsLoggedAsTheOneInEffect() async throws {
+  let fleet = try Fleet()
+  let directory = try stateDirectory(fleet, storing: [fleet.roster])
+  let log = CapturedLog()
+  let queue = try await CoordinatorServer.openQueue(
+    stateDirectory: directory.path,
+    clocks: .coordinator(following: fleet.clock), sleeper: ManualSleepClock(), alerts: { _ in },
+    metrics: .forTests(), logger: Logger(label: "test") { _ in log }, clockOffsetWindow: 100
+  ).queue
+  #expect(queue.clockOffsets.window == 32)
+  #expect(
+    log.all.filter { $0.1 == "coordinator_setting_changed" }.map { $0.2.mapValues { "\($0)" } } == [
+      ["setting": "clock_offset_window", "value": "32", "default": "8"]
+    ])
+}
+
 @Test(.timeLimit(.minutes(1))) func theEnrollmentLogWindowReachesTheQueue() async throws {
   let fleet = try Fleet()
   let directory = try stateDirectory(fleet, storing: [fleet.roster])
