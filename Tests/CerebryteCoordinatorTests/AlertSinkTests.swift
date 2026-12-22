@@ -34,7 +34,7 @@ private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
   case .coordinatorUnreachable, .attemptsFencedRepeatedly, .clockSkewSuspected, .identityKeyMismatch,
     .cancelRefused, .resultDeliveryUnconfirmed, .prekeyUnpublished, .prekeyChurn, .payloadUnsealFailed,
     .sessionFrameRejected, .sessionHandshakeRefusals, .sessionCapacityReached, .sessionSuiteBelowFloor,
-    .enrollmentResponseRefused, .clockBehind, .clockSteppedForward, .clockResetApplied:
+    .enrollmentResponseRefused, .clockBehind, .clockSteppedForward, .clockResetApplied, .tuiAuditWriteFailed:
     nil
   }
 }

@@ -1,0 +1,491 @@
+import CerebryteMetrics
+import Foundation
+import Logging
+import Synchronization
+
+/// What a conversation reports while it answers.
+public enum ConversationEvent: Equatable, Sendable {
+  /// A piece of the model's text, untrusted like all of it.
+  case text(String)
+  /// A tool is about to run.
+  case toolStarted(ToolCall)
+  /// A call has its result, whether or not the tool ran.
+  case toolFinished(ToolCall, summary: String)
+  case notice(String)
+  /// The last event of every turn.
+  case turnEnded(TurnOutcome)
+}
+
+/// How a turn ended.
+public enum TurnOutcome: Equatable, Sendable {
+  case completed, interrupted
+  /// The turn reached one of its limits, or a reply reached the model's output limit.
+  case limitReached
+  /// The model refused, for this category when it gave one.
+  case refused(String?)
+  case failed(String)
+}
+
+/// How much one turn may do before it is stopped.
+public struct TurnLimits: Sendable {
+  public var toolCalls: Int
+  public var modelRequests: Int
+
+  public init(toolCalls: Int = 25, modelRequests: Int = 10) {
+    self.toolCalls = toolCalls
+    self.modelRequests = modelRequests
+  }
+}
+
+/// Why a conversation cannot be made.
+public enum ConversationError: Error, Equatable {
+  /// A tool changes state, and there is no journal to record its calls in.
+  case journalRequired
+  /// Two tools have this name, so that a call could not say which it means.
+  case duplicateTool(String)
+}
+
+/// A conversation between the operator and a model that can use tools, one turn at a time.
+///
+/// The history only grows: a response is added once it is complete, and every tool call in it is then answered.
+/// No tool call is ever run a second time by the conversation itself. Of the calls the permission rules judged,
+/// those that changed state or were refused or declined are written to the journal. A change is written there
+/// before it runs, and does not run if that fails.
+public actor Conversation {
+  private let system: String
+  private let tools: [Tool]
+  private let router: Router
+  private var permissions: PermissionEngine
+  private let approver: any Approver
+  private let limits: TurnLimits
+  private let journal: AuditJournal?
+  private let metrics: AgentMetrics?
+  private let logger: Logger
+  /// Names this conversation in the journal.
+  private let id = UUID().uuidString
+  private var turn: Task<Void, Never>?
+
+  public private(set) var history: [ModelMessage] = []
+
+  /// Refuses two tools of one name, and a tool that changes state without a `journal`: no change is run
+  /// unrecorded.
+  public init(
+    system: String, tools: [Tool], router: Router, permissions: PermissionEngine, approver: any Approver,
+    limits: TurnLimits = .init(), journal: AuditJournal? = nil, metrics: AgentMetrics? = nil,
+    logger: Logger = Logger(label: "cerebryte.agent")
+  ) throws(ConversationError) {
+    guard journal != nil || tools.allSatisfy({ $0.definition.effect != .signedChange }) else {
+      throw .journalRequired
+    }
+    var names: Set<[Unicode.Scalar]> = []
+    for name in tools.map(\.definition.name) {
+      guard names.insert(Array(name.unicodeScalars)).inserted else { throw .duplicateTool(name) }
+    }
+    self.system = system
+    self.tools = tools
+    self.router = router
+    self.permissions = permissions
+    self.approver = approver
+    self.limits = limits
+    self.journal = journal
+    self.metrics = metrics
+    self.logger = logger
+  }
+
+  /// Starts a turn with the operator's message. A message sent while a turn is running is refused. Cancelling the
+  /// task that reads the events interrupts the turn.
+  public func send(_ text: String) -> AsyncStream<ConversationEvent> {
+    let (stream, events) = AsyncStream<ConversationEvent>.makeStream()
+    guard turn == nil else {
+      events.yield(.turnEnded(.failed("A turn is already running.")))
+      events.finish()
+      return stream
+    }
+    history.append(ModelMessage(role: .operator_, parts: [.text(text)]))
+    let task = Task {
+      let outcome = await run(into: events)
+      turn = nil
+      metrics?.turn(outcome)
+      events.yield(.turnEnded(outcome))
+      events.finish()
+    }
+    turn = task
+    events.onTermination = { _ in task.cancel() }
+    return stream
+  }
+
+  /// Stops the running turn. No tool starts afterwards.
+  public func interrupt() {
+    turn?.cancel()
+  }
+
+  private func run(into events: AsyncStream<ConversationEvent>.Continuation) async -> TurnOutcome {
+    var requests = 0
+    var calls = 0
+    var continued = false
+    var retried = false
+    while true {
+      if Task.isCancelled { return .interrupted }
+      guard requests < limits.modelRequests else { return .limitReached }
+      requests += 1
+
+      let response: Response
+      do {
+        response = try await respond(into: events)
+      } catch {
+        if Task.isCancelled { return .interrupted }
+        let reason = Self.reason(for: error)
+        events.yield(.notice("The response was lost and nothing in it was run: \(reason)"))
+        return .failed(reason)
+      }
+
+      switch response.stop {
+      case .refusal(let category):
+        return .refused(category)
+      case .schemaFailure:
+        guard !retried else { return .failed("The model's response did not follow a tool's schema twice.") }
+        retried = true
+        events.yield(.notice("The response did not follow a tool's schema and was discarded. Retrying."))
+        continue
+      case .endTurn, .toolUse, .maxTokens, .pauseTurn:
+        retried = false
+      }
+
+      if !response.message.parts.isEmpty || !response.message.providerContent.isEmpty {
+        history.append(response.message)
+      }
+      var results: [ContentPart] = []
+      for requested in response.calls {
+        calls += 1
+        let answer = await answer(
+          requested, overLimit: calls > limits.toolCalls, asked: response.stop == .toolUse, into: events)
+        record(requested.call, answer, into: events)
+        events.yield(.toolFinished(requested.call, summary: answer.summary))
+        results.append(.toolResult(id: requested.call.id, content: answer.content, isError: answer.isError))
+      }
+      if !results.isEmpty { history.append(ModelMessage(role: .operator_, parts: results)) }
+
+      if Task.isCancelled { return .interrupted }
+      // Not resent: a request that ends in the model's own message is rejected.
+      if response.stop == .maxTokens {
+        events.yield(.notice("The reply reached the output limit; ask to continue if you need the rest."))
+        return .limitReached
+      }
+      if calls > limits.toolCalls { return .limitReached }
+      switch response.stop {
+      case .toolUse where !results.isEmpty:
+        continue
+      case .pauseTurn:
+        guard continued else {
+          continued = true
+          continue
+        }
+        events.yield(.notice("The response was cut off again, so it may be incomplete."))
+        return .completed
+      default:
+        return .completed
+      }
+    }
+  }
+
+  /// One response from the model, complete up to its stop reason.
+  private func respond(
+    into events: AsyncStream<ConversationEvent>.Continuation
+  ) async throws -> Response {
+    let request = ModelRequest(
+      system: system, messages: history, tools: tools.map(\.definition),
+      route: router.route(for: "conversation"))
+    var response = Response()
+    let attempts = AttemptLog()
+    do {
+      for try await event in router.stream(request, use: "conversation", onAttempt: attempts.add) {
+        switch event {
+        case .textDelta(let text):
+          response.append(text)
+          events.yield(.text(text))
+        case .toolCall(let call):
+          response.append(call, invalid: nil)
+        case .invalidToolCall(let id, let name, let reason):
+          response.append(ToolCall(id: id, name: name, input: .object([:])), invalid: reason)
+        case .assistantContent(let provider, let content):
+          response.message.providerContent[provider] = content
+        case .usage(let usage):
+          if let route = attempts.all.last?.route { metrics?.tokens(route: route.name, usage: usage) }
+        case .stop(let reason):
+          response.stop = reason
+          count(attempts.all, as: ModelOutcomeLabel(reason))
+          return response
+        }
+      }
+      throw ProviderError.streamEnded
+    } catch {
+      // An interrupted request is not a failure of its provider.
+      count(attempts.all, as: Task.isCancelled ? nil : .failed)
+      if !Task.isCancelled, let route = attempts.all.last?.route {
+        metrics?.providerError(provider: route.provider, reason: ProviderErrorLabel(error))
+      }
+      throw error
+    }
+  }
+
+  /// Counts one response's requests: every route given up for the next, and then the last one as `outcome`
+  /// says, or not at all when that is nil.
+  private func count(_ attempts: [AttemptLog.Attempt], as outcome: ModelOutcomeLabel?) {
+    let now = ContinuousClock.now
+    for (index, attempt) in attempts.enumerated() {
+      let isLast = index == attempts.count - 1
+      guard let outcome = isLast ? outcome : .fallback else { continue }
+      let end = isLast ? now : attempts[index + 1].start
+      metrics?.modelRequest(
+        route: attempt.route.name, provider: attempt.route.provider, outcome: outcome,
+        seconds: attempt.start.duration(to: end).inSeconds)
+    }
+  }
+
+  /// Runs `requested` if everything allows it, and says what to tell the model either way. `asked` is whether
+  /// the response stopped to have its calls run.
+  private func answer(
+    _ requested: Response.Call, overLimit: Bool, asked: Bool,
+    into events: AsyncStream<ConversationEvent>.Continuation
+  ) async -> Answer {
+    let call = requested.call
+    if Task.isCancelled { return .interrupted }
+    if overLimit {
+      return .error(
+        "Not run: this turn reached its limit of tool calls.", summary: "over the limit", outcome: .refused)
+    }
+    if let reason = requested.invalid { return .invalidInput(reason) }
+    if !asked {
+      return .error(
+        "Not run: the response ended before asking for it.", summary: "not run", outcome: .refused)
+    }
+    guard let tool = tools.first(where: { $0.definition.name.isExactly(call.name) }) else {
+      return .error("No tool has that name.", summary: "unknown tool", outcome: .invalidInput)
+    }
+    if case .failure(let problem) = tool.definition.validate(call.input) {
+      return .invalidInput(problem.message)
+    }
+
+    var permission = Permission(.autoAllowed, by: "builtin", to: tool.definition.effect)
+    switch permissions.decide(call, definition: tool.definition) {
+    case .allow(let source):
+      if let source { permission.source = source.journalName }
+    case .deny(let source):
+      permission.decision = .deniedByRule
+      permission.source = source.journalName
+      return .error("A permission rule denies this call.", summary: "denied by a rule", outcome: .denied)
+        .decided(permission)
+    case .ask:
+      let decision = await approver.approve(ApprovalRequest(call: call, definition: tool.definition))
+      if Task.isCancelled { return .interrupted }
+      permission.source = "prompt"
+      switch decision {
+      case .once:
+        permission.decision = .approved
+      case .session(let exactArguments):
+        permission.decision = .approvedSession
+        permissions.addSessionRule(for: call, exactArguments: exactArguments)
+      case .decline:
+        permission.decision = .declined
+        return .error("The operator declined this call.", summary: "declined", outcome: .declined)
+          .decided(permission)
+      }
+    }
+
+    if permission.effect == .signedChange {
+      do {
+        try journal?.record(entry(call, permission, outcome: "started"))
+      } catch {
+        auditFailed(.started, error)
+        events.yield(.notice("The change was not made because the audit journal could not be written."))
+        var answer = Answer.error(
+          "The call was not run: audit journal unavailable.", summary: "audit journal unavailable",
+          outcome: .refused)
+        // The journal has just failed, so no line says that this did not run.
+        answer.isJournalUnavailable = true
+        return answer.decided(permission)
+      }
+    }
+
+    events.yield(.toolStarted(call))
+    let started = ContinuousClock.now
+    var answer = Answer(await tool.handler.run(call.input))
+    answer.seconds = started.duration(to: .now).inSeconds
+    return answer.decided(permission)
+  }
+
+  /// Counts one call, and journals what became of it if it changed state or was refused or declined.
+  private func record(
+    _ call: ToolCall, _ answer: Answer, into events: AsyncStream<ConversationEvent>.Continuation
+  ) {
+    metrics?.toolCall(tool: call.name, outcome: answer.outcome, seconds: answer.seconds)
+    guard let permission = answer.permission else { return }
+    metrics?.approval(tool: call.name, decision: permission.decision)
+
+    let changed = permission.effect == .signedChange && answer.seconds != nil
+    let rejected = [.refused, .declined, .denied].contains(answer.outcome)
+    guard changed || rejected, !answer.isJournalUnavailable else { return }
+    do {
+      try journal?.record(
+        entry(call, permission, outcome: answer.outcome.rawValue, result: answer.result))
+    } catch {
+      auditFailed(.outcome, error)
+      events.yield(
+        .notice(
+          changed && answer.outcome == .ok
+            ? "The change was made, but its outcome could not be written to the audit journal."
+            : "The call's outcome could not be written to the audit journal."))
+    }
+  }
+
+  /// Counts a line the journal did not take and raises the alert for it: a warning under its token with
+  /// `alert` `true`, counted, as every alert of the engine is.
+  private func auditFailed(_ line: AuditLineLabel, _ error: any Error) {
+    metrics?.auditWriteFailure(line: line)
+    let alert = AlertLabel.tuiAuditWriteFailed
+    metrics?.alert(alert)
+    let reason = (error as? AuditJournalError)?.rawValue ?? "unknown"
+    logger.warning(
+      "\(alert.rawValue)", metadata: ["alert": "true", "line": "\(line.rawValue)", "reason": "\(reason)"])
+  }
+
+  private func entry(
+    _ call: ToolCall, _ permission: Permission, outcome: String, result: JSONValue? = nil
+  ) -> AuditEntry {
+    var jobID: String?
+    if case .string(let named) = result?["jobId"] ?? call.input["jobId"] { jobID = named.bounded }
+    return AuditEntry(
+      time: Int64(Date().timeIntervalSince1970), conversation: id, tool: call.name, arguments: call.input,
+      decision: permission.decision.rawValue, decisionSource: permission.source, jobID: jobID,
+      outcome: outcome)
+  }
+
+  /// A fixed sentence for each failure: a provider's own words are not repeated.
+  private static func reason(for error: any Error) -> String {
+    switch error as? ProviderError {
+    case .unreachable: "the model provider could not be reached."
+    case .unauthorized: "the model provider did not accept the credential."
+    case .rateLimited: "the model provider's rate limit was reached."
+    case .overloaded: "the model provider is overloaded."
+    case .badRequest: "the model provider rejected the request."
+    case .noCredential: "there is no credential for the model provider."
+    case .streamEnded: "the stream ended early."
+    case nil: "the model request failed."
+    }
+  }
+}
+
+/// A response as it is put together from a provider's events.
+private struct Response {
+  struct Call {
+    var call: ToolCall
+    /// Why its input could not be read.
+    var invalid: String?
+  }
+
+  var message = ModelMessage(role: .assistant, parts: [])
+  var calls: [Call] = []
+  var stop = StopReason.endTurn
+
+  mutating func append(_ text: String) {
+    if case .text(let earlier) = message.parts.last {
+      message.parts[message.parts.count - 1] = .text(earlier + text)
+    } else {
+      message.parts.append(.text(text))
+    }
+  }
+
+  mutating func append(_ call: ToolCall, invalid: String?) {
+    message.parts.append(.toolCall(call))
+    calls.append(Call(call: call, invalid: invalid))
+  }
+}
+
+/// The routes tried for one response, in order, with when each was tried.
+private final class AttemptLog: Sendable {
+  struct Attempt {
+    var route: Route
+    var start: ContinuousClock.Instant
+  }
+
+  private let attempts = Mutex<[Attempt]>([])
+
+  var all: [Attempt] { attempts.withLock { $0 } }
+
+  @Sendable func add(_ route: Route) {
+    attempts.withLock { $0.append(Attempt(route: route, start: .now)) }
+  }
+}
+
+/// What the permission rules, or the operator they asked, made of one call.
+private struct Permission {
+  var decision: ApprovalDecisionLabel
+  /// The prompt, or where the rule came from.
+  var source: String
+  var effect: ToolDefinition.Effect
+
+  init(_ decision: ApprovalDecisionLabel, by source: String, to effect: ToolDefinition.Effect) {
+    self.decision = decision
+    self.source = source
+    self.effect = effect
+  }
+}
+
+extension RuleSource {
+  fileprivate var journalName: String {
+    switch self {
+    case .builtin: "builtin"
+    case .file: "file"
+    case .session: "session"
+    }
+  }
+}
+
+/// What the model is told about one call, and the operator in a few words, with what is counted and journaled.
+private struct Answer {
+  var content: String
+  var isError: Bool
+  var summary: String
+  var outcome: ToolOutcomeLabel
+  /// Nil for a call that the permission rules never judged.
+  var permission: Permission?
+  /// How long the tool ran; nil when it did not.
+  var seconds: Double?
+  /// What the tool returned, when it returned a result.
+  var result: JSONValue?
+  /// Whether the call was held back because the journal could not be written.
+  var isJournalUnavailable = false
+
+  static let interrupted = error(
+    "Interrupted by the operator.", summary: "interrupted", outcome: .interrupted)
+
+  static func error(_ content: String, summary: String, outcome: ToolOutcomeLabel) -> Answer {
+    Answer(content: content, isError: true, summary: summary, outcome: outcome)
+  }
+
+  static func invalidInput(_ reason: String) -> Answer {
+    error(
+      "Your tool input was not valid JSON for its schema: \(reason.bounded).", summary: "invalid input",
+      outcome: .invalidInput)
+  }
+
+  func decided(_ permission: Permission) -> Answer {
+    var answer = self
+    answer.permission = permission
+    return answer
+  }
+}
+
+extension Answer {
+  init(_ toolOutcome: ToolOutcome) {
+    (content, isError) = toolOutcome.toolResult
+    switch toolOutcome {
+    case .result(let value, _):
+      (summary, outcome, result) = ("done", .ok, value)
+    case .refused:
+      (summary, outcome) = ("refused", .refused)
+    case .outcomeUnknown:
+      (summary, outcome) = ("outcome unknown", .outcomeUnknown)
+    }
+  }
+}
