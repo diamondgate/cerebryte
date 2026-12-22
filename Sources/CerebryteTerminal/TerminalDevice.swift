@@ -1,0 +1,157 @@
+// Dispatch sources are safe to use from any thread, which the Linux module does not declare.
+@preconcurrency import Dispatch
+import Foundation
+import Synchronization
+
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
+/// The terminal a conversational client talks through.
+public protocol TerminalDevice: Sendable {
+  /// Writes all of `text`, or throws when the terminal can no longer be written to.
+  func write(_ text: String) throws(TerminalError)
+  func size() -> (columns: Int, rows: Int)
+  /// What the person types, as it arrives. The stream ends when the terminal does. Take it once: two streams
+  /// would share the input between them.
+  func bytes() -> AsyncStream<[UInt8]>
+  /// One element after the terminal changes size, however many changes there were since the last was taken. Take
+  /// it once.
+  func resizes() -> AsyncStream<Void>
+  var colorAllowed: Bool { get }
+}
+
+/// The process's own terminal, in raw mode from `open` until the device is released, the process exits, or a
+/// signal ends it: `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT` or a crash. It takes over those signals, so only one
+/// can be open at a time.
+public final class StandardTerminalDevice: TerminalDevice {
+  private typealias Disposition = @convention(c) (Int32) -> Void
+
+  private static let terminatingSignals = [SIGINT, SIGTERM, SIGHUP]
+  /// The mode of the open device, to be restored if the process exits.
+  private static let openMode = Mutex<RawMode?>(nil)
+  private static let restoresAtExit: Void = {
+    _ = atexit {
+      StandardTerminalDevice.openMode.withLock { $0?.restore() }
+    }
+  }()
+
+  public let colorAllowed: Bool
+
+  private let input: Int32
+  private let output: Int32
+  private let rawMode: RawMode
+  private let resizeStream: AsyncStream<Void>
+  private let resizeContinuation: AsyncStream<Void>.Continuation
+  private let signalSources: [any DispatchSourceSignal]
+  /// What each terminating signal did before, to be put back.
+  private let previousDispositions: [(number: Int32, disposition: Disposition?)]
+
+  /// Takes over the terminal. Both descriptors must be one.
+  public static func open(input: Int32 = 0, output: Int32 = 1) throws(TerminalError) -> StandardTerminalDevice
+  {
+    guard isatty(input) == 1, isatty(output) == 1 else { throw .notATerminal }
+    // Read under the lock, so that the settings cannot be those of a device that is about to be released.
+    let rawMode = try openMode.withLock { (open) throws(TerminalError) -> RawMode in
+      guard open == nil else { throw .alreadyOpen }
+      let rawMode = try RawMode(input: input, output: output)
+      open = rawMode
+      return rawMode
+    }
+    // The signals are taken over first, so that one that arrives while entering raw mode still restores.
+    let device = StandardTerminalDevice(input: input, output: output, rawMode: rawMode)
+    try rawMode.enter()
+    return device
+  }
+
+  private init(input: Int32, output: Int32, rawMode: RawMode) {
+    self.input = input
+    self.output = output
+    self.rawMode = rawMode
+    colorAllowed = Self.colorAllowed(environment: ProcessInfo.processInfo.environment)
+    _ = Self.restoresAtExit
+
+    let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+    resizeStream = stream
+    resizeContinuation = continuation
+    let resizeSource = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: .global())
+    resizeSource.setEventHandler { continuation.yield() }
+
+    // A signal source only observes, so the default action, which would end the process first, is turned off.
+    previousDispositions = Self.terminatingSignals.map { ($0, signal($0, SIG_IGN)) }
+    let terminatingSources = Self.terminatingSignals.map {
+      DispatchSource.makeSignalSource(signal: $0, queue: .global())
+    }
+    signalSources = [resizeSource] + terminatingSources
+    for (number, source) in zip(Self.terminatingSignals, terminatingSources) {
+      source.setEventHandler { [weak self] in self?.handleTerminatingSignal(number) }
+    }
+    signalSources.forEach { $0.activate() }
+    FatalSignals.takeOver(input: input, output: output, settings: rawMode.original)
+  }
+
+  deinit {
+    rawMode.restore()
+    FatalSignals.handBack()
+    signalSources.forEach { $0.cancel() }
+    for (number, disposition) in previousDispositions {
+      _ = signal(number, disposition)
+    }
+    resizeContinuation.finish()
+    // Last, so that another device cannot take the signals over before they are put back.
+    Self.openMode.withLock { $0 = nil }
+  }
+
+  /// Restores the terminal, then lets the signal do what it does by default. Tests pass `restoringOnly`, which
+  /// stops short of that.
+  func handleTerminatingSignal(_ number: Int32 = SIGTERM, restoringOnly: Bool = false) {
+    rawMode.restore()
+    guard !restoringOnly else { return }
+    _ = signal(number, SIG_DFL)
+    // To the process, not `raise`: the thread running this handler is a dispatch worker, which takes no signals.
+    _ = kill(getpid(), number)
+  }
+
+  public func write(_ text: String) throws(TerminalError) {
+    try writeAll(text, to: output)
+  }
+
+  /// 80 by 24 when the terminal does not say.
+  public func size() -> (columns: Int, rows: Int) {
+    var size = winsize()
+    guard ioctl(output, UInt(TIOCGWINSZ), &size) == 0, size.ws_col > 0, size.ws_row > 0 else {
+      return (80, 24)
+    }
+    return (Int(size.ws_col), Int(size.ws_row))
+  }
+
+  public func bytes() -> AsyncStream<[UInt8]> {
+    let descriptor = input
+    return AsyncStream { continuation in
+      let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: .global())
+      source.setEventHandler {
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let count = read(descriptor, &buffer, buffer.count)
+        if count > 0 {
+          continuation.yield(Array(buffer[..<count]))
+        } else if count == 0 || (errno != EINTR && errno != EAGAIN) {
+          continuation.finish()
+          source.cancel()
+        }
+      }
+      continuation.onTermination = { _ in source.cancel() }
+      source.activate()
+    }
+  }
+
+  public func resizes() -> AsyncStream<Void> {
+    resizeStream
+  }
+
+  /// Color is off when `NO_COLOR` is set, to anything, or the terminal is `dumb`.
+  static func colorAllowed(environment: [String: String]) -> Bool {
+    environment["NO_COLOR"] == nil && environment["TERM"] != "dumb"
+  }
+}
