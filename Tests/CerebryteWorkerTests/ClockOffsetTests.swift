@@ -237,6 +237,8 @@ func aStepTheGuardSeesStartsTheWorkersEstimateAgain(step: TimeInterval) async th
   #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == nil)
   #expect(worker.metrics.value(MetricCatalogue.clockOffsetBoundSeconds) == nil)
   #expect(worker.metrics.value(MetricCatalogue.clockRoundTripSeconds) == nil)
+  // Time passes before the next heartbeat is signed.
+  worker.monotonic.advance(by: .seconds(1))
   let next = try await worker.round { clock in try worker.reply(to: clock) }
   #expect(
     next.clock.lastExchange
@@ -287,6 +289,7 @@ func aStepTheGuardSeesStartsTheWorkersEstimateAgain(step: TimeInterval) async th
   await worker.engine.watch()
   #expect(await worker.engine.environment.clockGuard.status.state == .behind)
   #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "reset"]) == 1)
+  worker.monotonic.advance(by: .seconds(1))
   try await worker.round { clock in try worker.reply(to: clock) }
   worker.setup.fleet.clock.advance(by: 7)
   await worker.engine.watch()

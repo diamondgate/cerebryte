@@ -10,6 +10,8 @@ struct WorkerClockOffset {
   private var estimator: ClockOffsetEstimator
   /// The last heartbeat the coordinator took and answered with its times, which the next heartbeat echoes.
   private(set) var lastExchange: HeartbeatExchange?
+  /// The monotonic clock when the guard last saw a step: an answer to a heartbeat signed before it is discarded.
+  private var restartedAt: Duration?
 
   init(window: Int64) { estimator = ClockOffsetEstimator(window: window) }
 
@@ -19,6 +21,8 @@ struct WorkerClockOffset {
   mutating func answered(_ signed: RawReading, at answeredAt: Duration, times: CoordinatorTimes, took: Bool)
     -> ClockOffsetAddition
   {
+    // Signed before the step, or at it, it would bring back a sample of the clock before it, and its echo.
+    guard restartedAt.map({ signed.elapsed > $0 }) ?? true else { return .discarded }
     let exchange = ClockExchange(
       nodeSentAt: signed.milliseconds, coordinatorReceivedAt: times.receivedAt,
       coordinatorRepliedAt: times.repliedAt, nodeReceivedAt: signed.milliseconds(at: answeredAt))
@@ -32,9 +36,13 @@ struct WorkerClockOffset {
 
   var estimate: ClockOffsetSample? { estimator.estimate }
 
-  /// Drops every sample, after a step of the clock: returns whether any was held. The exchange to echo stays: its
-  /// answered time is its sent time plus the monotonic clock's span, which no step moves.
-  mutating func restart() -> Bool { estimator.reset() }
+  /// Drops every sample, after a step of the clock the guard saw by the monotonic clock's `elapsed`: returns whether
+  /// any was held. The exchange to echo stays: its answered time is its sent time plus the monotonic clock's span,
+  /// which no step moves.
+  mutating func restart(at elapsed: Duration) -> Bool {
+    restartedAt = elapsed
+    return estimator.reset()
+  }
 }
 
 extension ClockEvent {
@@ -69,7 +77,10 @@ extension WorkerEngine {
   /// Starts measuring again after a step the guard saw, which every sample before it straddles. Counted when
   /// anything was dropped.
   func restartClockMeasure(after events: [ClockEvent]) {
-    guard events.contains(where: \.isClockStep), clockOffset.restart() else { return }
+    guard events.contains(where: \.isClockStep), clockOffset.restart(at: environment.clockGuard.elapsed)
+    else {
+      return
+    }
     metrics.increment(MetricCatalogue.clockSamplesTotal, labels: [LabelValue(ClockSampleResult.reset)])
     metrics.clear(MetricCatalogue.clockOffsetSeconds)
     metrics.clear(MetricCatalogue.clockOffsetBoundSeconds)

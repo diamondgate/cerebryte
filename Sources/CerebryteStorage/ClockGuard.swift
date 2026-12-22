@@ -121,7 +121,8 @@ public struct RawClock: SigningClock {
 package struct RawReading: Sendable {
   /// Raw time at the reading, which a request can be signed at.
   package let instant: SigningInstant
-  let elapsed: Duration
+  /// The monotonic clock at the reading.
+  package let elapsed: Duration
 
   /// Raw time at the reading, in whole Unix milliseconds.
   package var milliseconds: Int64 { wholeMilliseconds(instant.date) }
