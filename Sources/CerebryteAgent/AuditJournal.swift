@@ -63,8 +63,7 @@ public final class AuditJournal: Sendable {
   private let close: Close
   private let logger: Logger
   /// Opening, locking, writing and syncing block, so they run here and never on a thread of Swift's shared pool:
-  /// a slow sync there would stop every other task in the process. Being serial, it also keeps one journal's lines
-  /// in the order they were asked for.
+  /// a slow sync there would stop every other task in the process. Being serial, it writes one line at a time.
   private let writing = DispatchQueue(label: "cerebryte.agent.audit-journal")
 
   /// Creates the file at `path` if there is none. Refuses anything there but a regular file of this user's with

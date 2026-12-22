@@ -350,8 +350,8 @@ final class LogRecord: Sendable {
   }
 }
 
-/// Writing the journal holds no thread of Swift's shared pool. More callers than the pool has threads all get as
-/// far as waiting on a held lock, and none gives up, so other work can still run while a line waits or syncs.
+/// Writing the journal holds no thread of Swift's shared pool. More callers than the pool has threads all reach
+/// `record` while another descriptor holds the lock, and none finishes, so other work still runs while lines wait.
 @Test(.timeLimit(.minutes(1))) func recordsWaitingOnALockLeaveThePoolFree() async throws {
   try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
@@ -383,7 +383,8 @@ final class LogRecord: Sendable {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func recordsFromOneCallerLandInCallOrder() async throws {
+/// A conversation awaits each line before asking for the next, so its lines land in the order it asked for them.
+@Test(.timeLimit(.minutes(1))) func linesAwaitedInTurnLandInThatOrder() async throws {
   try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
     let journal = try AuditJournal(path: path)
@@ -394,28 +395,65 @@ final class LogRecord: Sendable {
   }
 }
 
-/// A line that was asked for is written whole even if its caller is cancelled while it waits, and the caller is
-/// answered only once it is on disk.
-@Test(.timeLimit(.minutes(1))) func aCancelledCallerStillGetsItsWholeLine() async throws {
+/// A caller cancelled while its line waits on a held lock still gets the whole line, and is answered only once
+/// the line has been synced.
+@Test(.timeLimit(.minutes(1))) func aCancelledCallerIsAnsweredOnlyAfterItsLineIsSynced() async throws {
   try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
-    let journal = try AuditJournal(path: path, sync: { AuditJournal.flush($0) }, lockWait: .seconds(50))
+    let synced = SharedCount()
+    let journal = try AuditJournal(
+      path: path,
+      sync: { descriptor in
+        defer { synced.add() }
+        return AuditJournal.flush(descriptor)
+      }, lockWait: .seconds(50))
     let other = try #require(FileHandle(forUpdatingAtPath: path))
     try #require(flock(other.fileDescriptor, LOCK_EX) == 0)
-    let returned = SharedCount()
+    let (calling, signal) = AsyncStream<Void>.makeStream()
 
     let caller = Task {
+      signal.yield()
       try await journal.record(entry(tool: "cancelJob", jobID: "kept"))
-      returned.add()
+      return synced.current
     }
+    for await _ in calling { break }
     caller.cancel()
-    await Task.yield()
-    #expect(returned.current == 0)
     #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
 
     try other.close()
-    try await caller.value
+    #expect(try await caller.value == 1)
     #expect(try jobIDs(in: path) == ["kept"])
+  }
+}
+
+/// While the "started" line of a change is being written, an interrupt can arrive. The change's handler then runs
+/// cancelled, as the ToolHandler contract allows, and what became of it is still journaled after "started".
+@Test(.timeLimit(.minutes(1))) func anInterruptWhileStartedIsWrittenStillJournalsTheOutcome() async throws {
+  try await withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    let gate = SyncGate()
+    let journal = try AuditJournal(
+      path: path,
+      sync: {
+        gate.pass(); return AuditJournal.flush($0)
+      })
+    let cancel = CancellationRecordingHandler()
+    let conversation = try conversation(
+      ScriptedProvider(turns: [calling(cancelCall), done]), cancelHandler: cancel,
+      approver: RecordingApprover(.once), journal: journal)
+
+    let stream = await conversation.send("go")
+    for await _ in gate.reached { break }
+    await conversation.interrupt()
+    gate.open()
+    let events = await events(of: stream)
+
+    #expect(events.last == .turnEnded(.interrupted))
+    #expect(cancel.sawCancellation == [true])
+    let outcomes = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").map {
+      try JSONDecoder().decode(AuditEntry.self, from: Data($0.utf8)).outcome
+    }
+    #expect(outcomes == ["started", "outcome_unknown"])
   }
 }
 
@@ -554,4 +592,41 @@ private final class SharedCount: Sendable {
   var current: Int { value.withLock { $0 } }
 
   func add() { value.withLock { $0 += 1 } }
+}
+
+/// Holds the first sync until it is opened, and says when that sync was reached. Later syncs pass at once.
+private final class SyncGate: Sendable {
+  let reached: AsyncStream<Void>
+  private let signal: AsyncStream<Void>.Continuation
+  private let held = DispatchSemaphore(value: 0)
+  private let first = Mutex(true)
+
+  init() {
+    (reached, signal) = AsyncStream.makeStream()
+  }
+
+  /// Runs on the journal's own queue, so waiting here holds no thread of the shared pool.
+  func pass() {
+    guard
+      first.withLock({ isFirst in
+        defer { isFirst = false }; return isFirst
+      })
+    else { return }
+    signal.yield()
+    held.wait()
+  }
+
+  func open() { held.signal() }
+}
+
+/// Says, for each run, whether its task was already cancelled, and then cannot say what became of the request.
+private final class CancellationRecordingHandler: ToolHandler {
+  private let recorded = Mutex<[Bool]>([])
+
+  var sawCancellation: [Bool] { recorded.withLock { $0 } }
+
+  func run(_ input: JSONValue) async -> ToolOutcome {
+    recorded.withLock { $0.append(Task.isCancelled) }
+    return .outcomeUnknown
+  }
 }
