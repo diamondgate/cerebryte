@@ -258,8 +258,9 @@ private let policyEvents: StaticString = """
 
 // MARK: - Migration
 
-/// The coordinator database of the release before the replace guards, with the request floors this engine's queue
-/// keeps for every claim and heartbeat it takes.
+/// The coordinator database of the release before the replace guards, with the request floors, though that release
+/// had none: this engine's queue, which writes the fixture, raises a node's latest time in them with every claim and
+/// heartbeat it takes.
 private let seventhRelease = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
   migrations: SQLiteReplayStore.migrations + RequestFloorStore.migrations

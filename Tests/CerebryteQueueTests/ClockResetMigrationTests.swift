@@ -19,7 +19,9 @@ let addedByClockResets = [
   "trigger clock_resets_no_update", "queue 9",
 ]
 
-/// The coordinator database of the release before the clock reset: every migration but queue 9 and later.
+/// The coordinator database of the release before the clock reset: every migration but queue 9 and later. The request
+/// floors, which apply before the queue's, stay, though that release had none: the fixture takes no claim or
+/// heartbeat before the upgrade, so they stay empty and the restore back carries none.
 private let releaseBefore = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
   migrations: CoordinatorDatabase.kind.migrations.filter { !($0.component == "queue" && $0.version >= 9) },
