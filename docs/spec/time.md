@@ -270,7 +270,7 @@ Each side judges the node's clock by its measure against limits, always by its b
 - **certainly within** `L` when both bounds are within `-L` and `L`;
 - otherwise neither: no move is made for it.
 
-So no node is refused for a slow network alone, and none passes for one.
+So no node passes for a slow network. A network slow enough to widen a node's bounds past twice a limit is judged beyond that limit on its own, however right the clock: the bound in the alert tells that case from a wrong clock ([Clock offset limits](../operations.md#clock-offset-limits)).
 
 ### Readings
 
