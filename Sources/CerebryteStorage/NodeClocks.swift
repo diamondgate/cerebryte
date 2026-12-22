@@ -19,8 +19,14 @@ public struct NodeClocks: Sendable {
   /// - Parameter markWriteInterval: ``ClockGuard/coordinatorMarkWriteInterval`` or
   ///   ``ClockGuard/workerMarkWriteInterval``.
   public static func machine(settings: ClockGuardSettings, markWriteInterval: Duration) -> NodeClocks {
-    let system = SystemWallClock()
-    return NodeClocks(system: system) { store in
+    machine(system: SystemWallClock(), settings: settings, markWriteInterval: markWriteInterval)
+  }
+
+  /// The machine's monotonic and boot clocks, under `system`.
+  static func machine(
+    system: any WallClock, settings: ClockGuardSettings, markWriteInterval: Duration
+  ) -> NodeClocks {
+    NodeClocks(system: system) { store in
       try ClockGuard(
         store: store, system: system, monotonic: ContinuousClock(), settings: settings,
         markWriteInterval: markWriteInterval)
