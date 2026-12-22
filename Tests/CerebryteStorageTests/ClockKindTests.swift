@@ -29,7 +29,11 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func theNodeClocksSystemClockIsNoVerifyingClock() {
   let machine: Any = NodeClocks.machine(settings: .defaults, markWriteInterval: .seconds(15)).system
   let following: Any = NodeClocks.worker(following: ManualClock(Fleet.start)).system
+  let offset: Any = NodeClocks.machine(
+    settings: .defaults, markWriteInterval: .seconds(15), systemClockOffsetSeconds: 3_600
+  ).system
   #expect(!(machine is any VerifyingClock))
+  #expect(!(offset is any VerifyingClock))
   #expect(!(following is any VerifyingClock))
   #expect(following is any SigningClock)
 }
@@ -139,6 +143,79 @@ private let declaredInSources: Set<String> = [
   #expect(unaccountedKindMentions(in: "struct O: // { any\n  VerifyingClock {}") == 1)
   #expect(isWithin("Sources/cerebryte/Environment.swift", "Sources/cerebryte"))
   #expect(!isWithin("Sources/cerebryte-worker/Run.swift", "Sources/cerebryte"))
+}
+
+/// A release build cannot offset a node's clock: every source that names the development offset does so inside an
+/// `#if DEBUG` block, which only a debug build compiles.
+@Test(.timeLimit(.minutes(1))) func onlyADebugBuildCanOffsetTheSystemClock() throws {
+  var named: Set<String> = []
+  for file in try swiftFiles(under: "Sources") {
+    let source = try String(contentsOf: file, encoding: .utf8)
+    if !source.matches(of: clockOffsetName()).isEmpty { named.insert(relativePath(of: file)) }
+    for line in clockOffsetMentionsOutsideDebug(in: source) {
+      Issue.record("\(relativePath(of: file)):\(line) names the clock offset outside #if DEBUG")
+    }
+  }
+  #expect(
+    named.isSuperset(of: [
+      "Sources/CerebryteStorage/SystemClockOffset.swift",
+      "Sources/cerebryte-coordinator/CoordinatorCommand.swift",
+      "Sources/cerebryte-worker/WorkerCommand.swift",
+    ]))
+}
+
+@Test(.timeLimit(.minutes(1))) func theDebugScanFindsEveryMentionOutsideADebugBlock() {
+  let source = """
+    let a = 1
+    #if DEBUG
+      let b = systemClockOffsetSeconds
+      #if os(macOS)
+        let c = OffsetSystemClock()
+      #endif
+    #else
+      let d = SystemClockOffsetRefusal.self
+    #endif
+    let e = "--clock-offset-seconds"
+    #if !DEBUG
+      let f = systemClockOffsetSeconds
+    #endif
+    #if DEBUG && os(macOS)
+      let g = systemClockOffsetSeconds
+    #endif
+    #if DEBUG // a comment
+      let h = systemClockOffsetSeconds
+    #elseif os(Linux)
+      let i = systemClockOffsetSeconds
+    #endif
+    let j = "--clock-offset-warning-seconds"
+    """
+  #expect(clockOffsetMentionsOutsideDebug(in: source) == [8, 10, 12, 15, 20])
+}
+
+/// The names of the development clock offset: its option, and the library's declarations.
+private func clockOffsetName() -> Regex<Substring> {
+  /[Ss]ystemClockOffset|OffsetSystemClock|clock-offset-seconds/
+}
+
+/// The lines, numbered from 1, that name the clock offset where a release build would compile them: outside every
+/// branch whose condition is `DEBUG` alone.
+private func clockOffsetMentionsOutsideDebug(in source: String) -> [Int] {
+  var branchIsDebug: [Bool] = []
+  var lines: [Int] = []
+  for (index, line) in source.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+    let code = line.split(separator: "//", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+    let words = code.split(whereSeparator: \.isWhitespace)
+    switch words.first {
+    case "#if": branchIsDebug.append(words.dropFirst() == ["DEBUG"])
+    case "#elseif", "#else": if !branchIsDebug.isEmpty { branchIsDebug[branchIsDebug.count - 1] = false }
+    case "#endif": _ = branchIsDebug.popLast()
+    default:
+      if !line.matches(of: clockOffsetName()).isEmpty, !branchIsDebug.contains(true) {
+        lines.append(index + 1)
+      }
+    }
+  }
+  return lines
 }
 
 /// What one source at `path` declares, as `declaredInSources` lists it, and what it does that the rule refuses. The
