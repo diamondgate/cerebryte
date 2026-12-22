@@ -1,0 +1,170 @@
+import Darwin
+import Foundation
+
+/// Why a child process gave no answer. It holds nothing the child printed.
+enum ChildProcessFailure: Error, Equatable, CustomStringConvertible {
+  /// Making the pipe or spawning failed with this error number.
+  case cannotStart(Int32)
+  /// The child had not exited by the deadline, and was killed.
+  case timedOut
+  /// The child printed more than ``ChildProcess/outputLimit`` bytes, and was killed.
+  case outputTooLong
+  /// Reading its output, or waiting for it, failed with this error number; it was killed.
+  case cannotRead(Int32)
+
+  var description: String {
+    switch self {
+    case .cannotStart(let number): "child_process_failed: cannot start (errno \(number))"
+    case .timedOut: "child_process_timed_out"
+    case .outputTooLong: "child_process_failed: output over \(ChildProcess.outputLimit) bytes"
+    case .cannotRead(let number): "child_process_failed: cannot read its output (errno \(number))"
+    }
+  }
+}
+
+/// Runs a program and gives back its exit status and standard output, as a helper such as `ant` is run: with no
+/// shell, no standard input, standard error discarded, and only the descriptors it is given.
+enum ChildProcess {
+  /// The most standard output kept, in bytes.
+  static let outputLimit = 64 * 1024
+
+  /// Runs the program at `path` with `arguments`, in `environment` less what a child is never given (``scrubbed``),
+  /// until it exits or `timeout` passes. SIGINT, SIGTERM and SIGHUP are reset to their default action and no
+  /// signal is blocked in the child, whatever this process ignores or blocks. The status is the exit code, or 128
+  /// plus the signal that ended it. A child still running at the deadline, or printing more than ``outputLimit``,
+  /// is killed and reaped.
+  static func run(
+    _ path: String, _ arguments: [String], environment: [String: String], timeout: Duration
+  ) async throws(ChildProcessFailure) -> (status: Int32, stdout: Data) {
+    let child = scrubbed(environment)
+    // Spawning, reading and `waitpid` block.
+    return try await Blocking.run { () throws(ChildProcessFailure) in
+      try runNow(path, arguments, environment: child, deadline: .now.advanced(by: timeout))
+    }
+  }
+
+  /// `environment` without the provider's key and token, which a helper would answer from or pass on, and
+  /// without the client's own `CEREBRYTE_` settings.
+  static func scrubbed(_ environment: [String: String]) -> [String: String] {
+    environment.filter { name, _ in
+      name != "ANTHROPIC_API_KEY" && name != "ANTHROPIC_AUTH_TOKEN" && !name.hasPrefix("CEREBRYTE_")
+    }
+  }
+
+  private static func runNow(
+    _ path: String, _ arguments: [String], environment: [String: String], deadline: ContinuousClock.Instant
+  ) throws(ChildProcessFailure) -> (status: Int32, stdout: Data) {
+    var ends: [Int32] = [-1, -1]
+    guard pipe(&ends) == 0 else { throw .cannotStart(errno) }
+    let (readEnd, writeEnd) = (ends[0], ends[1])
+    // So that no other child this process spawns meanwhile holds the pipe open.
+    _ = fcntl(readEnd, F_SETFD, FD_CLOEXEC)
+    _ = fcntl(writeEnd, F_SETFD, FD_CLOEXEC)
+    defer { close(readEnd) }
+    let spawned = spawn(path, arguments, environment: environment, output: writeEnd)
+    close(writeEnd)
+    let pid = try spawned.get()
+    let output: Data
+    do {
+      output = try read(readEnd, until: deadline)
+    } catch {
+      killAndReap(pid)
+      throw error
+    }
+    return (try exitStatus(of: pid, by: deadline), output)
+  }
+
+  private static func spawn(
+    _ path: String, _ arguments: [String], environment: [String: String], output: Int32
+  ) -> Result<pid_t, ChildProcessFailure> {
+    var actions: posix_spawn_file_actions_t?
+    var attributes: posix_spawnattr_t?
+    guard posix_spawn_file_actions_init(&actions) == 0 else { return .failure(.cannotStart(errno)) }
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    guard posix_spawnattr_init(&attributes) == 0 else { return .failure(.cannotStart(errno)) }
+    defer { posix_spawnattr_destroy(&attributes) }
+
+    var defaults = sigset_t()
+    sigemptyset(&defaults)
+    for number in [SIGINT, SIGTERM, SIGHUP] { sigaddset(&defaults, number) }
+    var unblocked = sigset_t()
+    sigemptyset(&unblocked)
+    // Every other descriptor is closed in the child: it gets only these three.
+    let flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
+    let prepared = [
+      posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0),
+      posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO),
+      posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0),
+      posix_spawnattr_setsigdefault(&attributes, &defaults),
+      posix_spawnattr_setsigmask(&attributes, &unblocked),
+      posix_spawnattr_setflags(&attributes, Int16(flags)),
+    ]
+    if let failed = prepared.first(where: { $0 != 0 }) { return .failure(.cannotStart(failed)) }
+
+    let argv = ([path] + arguments).map { strdup($0) } + [nil]
+    let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+    defer { (argv + envp).forEach { free($0) } }
+    var pid = pid_t()
+    let spawned = posix_spawn(&pid, path, &actions, &attributes, argv, envp)
+    return spawned == 0 ? .success(pid) : .failure(.cannotStart(spawned))
+  }
+
+  /// Everything the child writes until it closes its output, or throws at the deadline or past the limit.
+  private static func read(_ descriptor: Int32, until deadline: ContinuousClock.Instant)
+    throws(ChildProcessFailure)
+    -> Data
+  {
+    var output = Data()
+    var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+    while true {
+      let left = deadline - .now
+      guard left > .zero else { throw .timedOut }
+      var ready = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+      let polled = poll(&ready, 1, Int32(min((left / .milliseconds(1)).rounded(.up), Double(Int32.max))))
+      if polled < 0, errno != EINTR { throw .cannotRead(errno) }
+      guard polled > 0 else { continue }
+      let count = Darwin.read(descriptor, &buffer, buffer.count)
+      if count < 0 {
+        guard errno == EINTR || errno == EAGAIN else { throw .cannotRead(errno) }
+        continue
+      }
+      guard count > 0 else { return output }
+      output.append(contentsOf: buffer[..<count])
+      guard output.count <= outputLimit else { throw .outputTooLong }
+    }
+  }
+
+  /// The child's status once it exits; one that closed its output but is still running at the deadline is killed.
+  private static func exitStatus(of pid: pid_t, by deadline: ContinuousClock.Instant)
+    throws(ChildProcessFailure)
+    -> Int32
+  {
+    while true {
+      var status: Int32 = 0
+      let reaped = waitpid(pid, &status, WNOHANG)
+      if reaped == pid { return decoded(status) }
+      if reaped < 0, errno != EINTR {
+        let number = errno
+        killAndReap(pid)
+        throw .cannotRead(number)
+      }
+      guard ContinuousClock.now < deadline else {
+        killAndReap(pid)
+        throw .timedOut
+      }
+      usleep(5_000)
+    }
+  }
+
+  private static func killAndReap(_ pid: pid_t) {
+    _ = kill(pid, SIGKILL)
+    var status: Int32 = 0
+    while waitpid(pid, &status, 0) < 0, errno == EINTR {}
+  }
+
+  /// The exit code, or 128 plus the signal that ended the child, as a shell reports it.
+  private static func decoded(_ status: Int32) -> Int32 {
+    let signal = status & 0x7F
+    return signal == 0 ? (status >> 8) & 0xFF : 128 + signal
+  }
+}

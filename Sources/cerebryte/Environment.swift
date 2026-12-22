@@ -51,14 +51,22 @@ struct Environment: Sendable {
   /// Called once a change is signed, just before the client checks for an interrupt and sends it, so that a test can
   /// interrupt at exactly that point.
   var beforeSignedSend: (@Sendable () -> Void)?
+  /// Where `tui credentials` keeps a provider's key: nil where there is none to use, as in a test that gives none.
+  var genericPasswords: (any GenericPasswords)?
+  /// Reads a secret from the terminal after showing the prompt it is given, without echoing it; nil when it cannot.
+  /// Nil where there is no terminal to read from, as in a test that gives none.
+  var readSecret: (@Sendable (String) -> Data?)?
 
   /// The process's.
   static var standard: Environment {
-    Environment(
+    var environment = Environment(
       terminal: StandardTerminal(), variables: ProcessInfo.processInfo.environment,
       homeDirectory: NSHomeDirectory(), wallClock: UnguardedSystemClock(), sleeper: ContinuousClock(),
       pollInterval: .seconds(2),
       connect: { address, logger in APICarrier(address: address, logger: logger) })
+    environment.genericPasswords = LoginKeychain()
+    environment.readSecret = TuiCredentials.readSecret(prompt:)
+    return environment
   }
 }
 

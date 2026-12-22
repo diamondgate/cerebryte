@@ -91,7 +91,10 @@ var targets: [Target] = [
   // The model-agnostic core of a conversational client.
   .target(
     name: "CerebryteAgent",
-    dependencies: ["CerebryteCore", "CerebryteMetrics", .product(name: "Logging", package: "swift-log")],
+    dependencies: [
+      "CerebryteCore", "CerebryteMetrics", .product(name: "Crypto", package: "swift-crypto"),
+      .product(name: "Logging", package: "swift-log"),
+    ],
     swiftSettings: strict,
     plugins: ["ToolCataloguePlugin"]
   ),
@@ -114,7 +117,11 @@ var targets: [Target] = [
   ),
   .testTarget(name: "CerebryteCoreTests", dependencies: ["CerebryteCore"], swiftSettings: strict),
   .testTarget(name: "CerebryteTerminalTests", dependencies: ["CerebryteTerminal"], swiftSettings: strict),
-  .testTarget(name: "CerebryteAgentTests", dependencies: ["CerebryteAgent"], swiftSettings: strict),
+  .testTarget(
+    name: "CerebryteAgentTests",
+    dependencies: ["CerebryteAgent", .product(name: "Crypto", package: "swift-crypto")],
+    swiftSettings: strict
+  ),
   .testTarget(
     name: "CerebryteToolCatalogueTests", dependencies: ["cerebryte-tool-catalogue"], swiftSettings: strict),
   .testTarget(

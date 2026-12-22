@@ -1,0 +1,121 @@
+import CerebryteAgent
+import Crypto
+import Foundation
+import Synchronization
+import Testing
+
+@Test(.timeLimit(.minutes(1))) func rejectedValueIsSkipped() async throws {
+  let refused = fakeValue()
+  let fallback = fakeValue()
+  // As a Keychain still holding a key the provider refused.
+  let stale = RepeatingSource(name: "keychain", value: refused)
+  let later = RepeatingSource(name: "environment", value: fallback)
+  let chain = RejectedCredentials([stale, later]).chain
+
+  let first = try await chain.credential(for: "anthropic")
+  #expect(first.source == "keychain")
+  let fresh = try #require(try await chain.refresh(after: first, for: "anthropic"))
+  #expect(fresh.source == "environment")
+
+  let next = try await chain.credential(for: "anthropic")
+  #expect(next.source == "environment")
+  #expect(stale.asks == 3)
+  #expect(stale.invalidations == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func rejectedValueIsSkippedFromAnotherSource() async throws {
+  let shared = fakeValue()
+  let signIn = RepeatingSource(name: "ant", value: shared)
+  let same = RepeatingSource(name: "environment", value: shared)
+  let chain = RejectedCredentials([signIn, same]).chain
+
+  let first = try await chain.credential(for: "anthropic")
+  #expect(try await chain.refresh(after: first, for: "anthropic") == nil)
+  await #expect(throws: ProviderError.noCredential) { try await chain.credential(for: "anthropic") }
+}
+
+@Test(.timeLimit(.minutes(1))) func newValueFromTheSameSourcePasses() async throws {
+  let renewed = fakeValue()
+  // As `ant` after the operator signs in again.
+  let signIn = RepeatingSource(name: "ant", values: [fakeValue(), renewed])
+  let chain = RejectedCredentials([signIn]).chain
+
+  let first = try await chain.credential(for: "anthropic")
+  let fresh = try #require(try await chain.refresh(after: first, for: "anthropic"))
+  #expect(fresh.source == "ant")
+  #expect(try await chain.credential(for: "anthropic").source == "ant")
+}
+
+@Test(.timeLimit(.minutes(1))) func unrefusedValuesPassThrough() async throws {
+  let source = RepeatingSource(name: "keychain", value: fakeValue())
+  let chain = RejectedCredentials([source]).chain
+
+  for _ in 0..<3 { #expect(try await chain.credential(for: "anthropic").source == "keychain") }
+  #expect(source.asks == 3)
+}
+
+/// A refused value's hash is kept in memory only: neither the chain's log, nor a dump of the chain, shows it.
+@Test(.timeLimit(.minutes(1))) func rejectedHashIsNeverShown() async throws {
+  let refused = fakeValue()
+  let log = LogRecord()
+  let chain = RejectedCredentials(
+    [RepeatingSource(name: "keychain", value: refused), BrokenSource()], logger: log.logger
+  )
+  .chain
+
+  let first = try await chain.credential(for: "anthropic")
+  await #expect(throws: ProviderError.noCredential) {
+    try await chain.refresh(after: first, for: "anthropic")
+  }
+  var dumped = ""
+  dump(chain, to: &dumped)
+
+  let digest = Data(SHA256.hash(data: Data(refused.utf8)))
+  let forms = [
+    digest.map { String(format: "%02x", $0) }.joined(), digest.map { String(format: "%02X", $0) }.joined(),
+    digest.base64EncodedString(), refused,
+  ]
+  #expect(log.all.count == 1)
+  for text in log.all + [dumped] {
+    for form in forms { #expect(!text.contains(form)) }
+  }
+}
+
+private func fakeValue() -> String { "fake-\(UUID().uuidString)" }
+
+/// Gives its values as API keys, one per ask, then the last every time, as a store that still holds it does.
+private final class RepeatingSource: CredentialSource {
+  let name: String
+  private let values: [String]
+  private let counts = Mutex((asks: 0, invalidations: 0))
+
+  convenience init(name: String, value: String) { self.init(name: name, values: [value]) }
+
+  init(name: String, values: [String]) {
+    self.name = name
+    self.values = values
+  }
+
+  var asks: Int { counts.withLock { $0.asks } }
+  var invalidations: Int { counts.withLock { $0.invalidations } }
+
+  func credential(for provider: String) async throws -> Credential? {
+    let asks = counts.withLock { counts in
+      counts.asks += 1
+      return counts.asks
+    }
+    return try Credential(kind: .apiKey(values[min(asks, values.count) - 1]), source: name)
+  }
+
+  func invalidate(for provider: String) async { counts.withLock { $0.invalidations += 1 } }
+}
+
+private struct BrokenSource: CredentialSource {
+  let name = "broken"
+
+  func credential(for provider: String) async throws -> Credential? {
+    throw CocoaError(.fileReadNoPermission)
+  }
+
+  func invalidate(for provider: String) async {}
+}
