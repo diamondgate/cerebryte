@@ -190,7 +190,8 @@ func cardEscapesNeverSplit(label: String) throws {
 @Test(.timeLimit(.minutes(1))) func cardTooNarrowForAnEscapeStillShowsAllOfIt() {
   for width in 7...11 {
     let shown = rows(of: [ApprovalField(label: "v", value: "日 ")], width: width)
-    let text = shown.map { String($0.dropFirst(4).dropLast(2).reversed().drop { $0 == " " }.reversed()) }.joined()
+    let parts = shown.map { String($0.dropFirst(4).dropLast(2).reversed().drop { $0 == " " }.reversed()) }
+    let text = parts.joined()
     #expect(text.hasSuffix(#"\u65e5\u0020""#) || text.hasSuffix(#"\u65e5 ""#), "width \(width): \(shown)")
   }
 }
