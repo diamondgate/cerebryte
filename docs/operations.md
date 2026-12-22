@@ -542,6 +542,10 @@ The client raises its alerts as the rest of the engine does: a warning under the
 |---|---|---|
 | `tui_audit_write_failed` | `line`, `reason` | a line of the audit journal could not be written; every time |
 
+The client's Anthropic provider takes its credential from `ANTHROPIC_API_KEY` in its environment, which is the only source today. An empty value counts as none; a value that is not 1 to 4096 visible ASCII characters is refused. A source that holds a credential but cannot give it ends the search, so a less preferred credential is never used in its place. It is logged as a warning `tui_credential_source_failed` with its `provider` and `source`, never the value or the error. When the API answers 401, the client asks its sources once for another credential and sends the request once more, never with the refused value. Until that reply begins, any failure counts as a refused credential: the turn fails and no other route is tried. A 403 fails the turn at once and asks no source for another.
+
+The provider contacts only `https://api.anthropic.com`, with the credential in the `authorization` header and nowhere else. It follows no redirect, answers no authentication challenge (it only checks the server's certificate), and offers no stored credential, cookie or cache. A response's lines are at most 1 MiB each and its error body at most 64 KiB. Its blocks are at most 256: the deltas of one block add at most 4 MiB of content, and the blocks' starts and deltas together at most 16 MiB. A reply that goes past a limit, that has a kind of delta the client does not recognize, or that has content out of place ends the turn, and nothing in it is run. Kinds of event the client does not know are passed over, as the API asks. A kind of block it does not know, which no delta adds to, is kept and sent back as it came, and a stop reason it does not know ends the reply as a normal end would. A reply the model pauses also ends the turn, with a notice; the operator can ask it to continue.
+
 ### Worker log
 
 The worker logs with a stable token as each line's message:

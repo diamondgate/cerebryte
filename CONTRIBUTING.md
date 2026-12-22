@@ -28,6 +28,7 @@ This adds `Signed-off-by: Your Name <you@example.com>`, matching your git author
 
 - **Spec first.** Every API change starts in `Sources/CerebryteAPI/openapi.yaml`. Every operation declares its required permission in `x-cerebryte-authz`; a guard test enforces this.
 - **Tests first** where practical, with [Swift Testing](https://developer.apple.com/documentation/testing). Secure Enclave tests are tagged `hardware` and run on real hardware only, when asked for: `CEREBRYTE_HARDWARE_TESTS=1 swift test`. They create keys with no access-control condition, keep them only as blobs in temporary directories, and leave nothing in the keychain. CI and virtual machines skip them.
+- **Live model tests** are tagged `live` and run only when asked for: `CEREBRYTE_LIVE_MODEL_TESTS=1 swift test`. Each makes a real, paid call to the Anthropic API with the developer's own `ANTHROPIC_API_KEY` from the environment. They are skipped by default, and CI never runs them.
 - **Format:** `swift format lint --strict --recursive Sources Tests Package.swift` must pass (config in `.swift-format`). `swift format format --in-place --recursive Sources Tests Package.swift` fixes most issues.
 - **Warnings are errors** in our targets.
 - **Portability:** `CerebryteCore`, `CerebryteProtocol`, `CerebryteAPI`, `CerebryteStorage`, `CerebryteJobs`, `CerebryteSession`, `CerebryteEnrollment`, `CerebryteQueue`, `CerebryteCoordinator`, `CerebryteTerminal` and `CerebryteAgent` must build and test on Linux. Apple-only frameworks belong in the macOS-only targets.
