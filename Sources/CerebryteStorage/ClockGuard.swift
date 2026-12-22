@@ -280,6 +280,20 @@ public final class ClockGuard: Sendable {
     }
   }
 
+  /// Takes the node's latest measure of its clock against a reference, its limit applied (docs/spec/time.md,
+  /// "Limits"). Once fed one, the guard adopts a settled forward step only while the measure agrees, vetoing it
+  /// otherwise, and while the measure disputes the clock, guarded time keeps the monotonic clock's pace. A worker
+  /// feeds its guard from the start; the coordinator, with nothing to measure against, never does.
+  public func observeAgreement(_ agreement: ClockAgreement) {
+    held.withLock { held in
+      _ = observe(&held)
+      held.reckoning.observe(agreement, at: monotonic())
+    }
+  }
+
+  /// The measure last fed to ``observeAgreement(_:)``; nil for a guard never fed one.
+  public var agreement: ClockAgreement? { held.withLock { $0.reckoning.agreement } }
+
   /// The content hash of the latest reset applied to this node's mark, nil before any: what its heartbeats report, so
   /// that the coordinator knows a heartbeat older than its last was signed after the reset.
   public var appliedReset: Data? { latestReset?.hash }

@@ -82,6 +82,9 @@ public enum WorkerStartup {
     } catch {
       throw .clockMark("\(error)")
     }
+    // A worker measures its clock against the coordinator's: until it has, it adopts no forward step, enrolling
+    // included.
+    clockGuard.observeAgreement(.unsure)
     if try WorkerEnrollment.isNeeded(stateDirectory: stateDirectory, database: database) {
       // Enrollment judges the bundle by guarded time, as everything the worker verifies.
       var enrollment = WorkerEnrollment(

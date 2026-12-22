@@ -89,6 +89,10 @@ public struct ClockEvent: Equatable, Sendable {
     /// Forward steps, each smaller than the backwards limit, added up to it before they drained
     /// (docs/spec/time.md, "Creeping steps"); ``ClockEvent/seconds`` is how far the mark had crept.
     case driftDetected = "drift_detected"
+    /// A forward step settled while the node's measure did not agree with its clock (docs/spec/time.md, "Limits"):
+    /// it stays `unconfirmed`, and settles again from the next agreeing measure. ``ClockEvent/seconds`` is how far
+    /// the system clock is ahead of the old timeline.
+    case stepVetoed = "step_vetoed"
     case resetApplied = "reset_applied"
     case quarantineCompleted = "quarantine_completed"
   }
@@ -103,6 +107,17 @@ public struct ClockEvent: Equatable, Sendable {
   public let seconds: Int64?
   /// For a reset, the mark it replaced.
   public let replacedHighWater: Int64?
+}
+
+/// What the node's measure of its clock against a reference says of it, against its limit (docs/spec/time.md,
+/// "Limits"): a worker's estimate of its offset from the coordinator's clock, bound included.
+public enum ClockAgreement: Sendable, Equatable {
+  /// Certainly within the limit.
+  case agrees
+  /// Neither: no measure, or one that reaches past the limit.
+  case unsure
+  /// Certainly beyond the limit, or too uncertain to be within it.
+  case disputes
 }
 
 /// The guard's state machine, without storage or locking (docs/spec/time.md, "States"). Every reading passes the
@@ -122,8 +137,11 @@ struct ClockReckoning: Sendable {
     /// The least the old timeline is taken to be when judging whether the system clock is still ahead of it: the
     /// mark when a step was seen, or, after creeping steps, the timeline without them.
     let floor: TimeInterval
-    /// When the system clock last stepped; its time is adopted once it has held this long.
+    /// When the system clock last stepped, or the measure last came to agree after a veto; its time is adopted once
+    /// it has held this long.
     var since: Duration
+    /// Whether the settle ended while the measure did not agree, until it agrees again or the clock steps again.
+    var vetoed = false
 
     init(timeline: TimeInterval, floor: TimeInterval? = nil, at monotonic: Duration) {
       timelineSystem = timeline
@@ -165,6 +183,9 @@ struct ClockReckoning: Sendable {
   /// cannot hide a set back. A mark raised past it, which a reset of the old mark no longer matches, or lowered by a
   /// reset ends it.
   private(set) var behindSince: FellBehind?
+  /// The node's measure of its clock, for a guard fed one: nil for one never fed, as the coordinator's, which adopts
+  /// a settled step and follows its clock as it always has.
+  private(set) var agreement: ClockAgreement?
 
   /// A start whose system clock is the backwards limit or more ahead of the stored mark begins `unconfirmed`,
   /// unless the boot clock shows, within one boot, that the time passed while the node was stopped. The drift
@@ -325,6 +346,11 @@ struct ClockReckoning: Sendable {
     let elapsed = Self.seconds(monotonic - last.monotonic)
     let expected = last.system + elapsed
     let step = system - expected
+    // While the measure disputes the clock, the mark keeps the monotonic clock's pace, and the clock's own path can
+    // run ahead of it, until a step or the drift bucket catches up with it: that path's steps are steps, but the
+    // old timeline is the mark's.
+    let timeline = min(expected, highWater + elapsed)
+    let reached = agreement == .disputes ? min(system, highWater + elapsed) : system
     last = Observation(system: system, monotonic: monotonic)
     if case .unconfirmed(var settling) = condition {
       let track = settling.timelineSystem + Self.seconds(monotonic - settling.timelineMonotonic)
@@ -332,9 +358,15 @@ struct ClockReckoning: Sendable {
       if system >= max(track, settling.floor) + limit {
         if abs(step) >= limit {
           settling.since = monotonic
+          settling.vetoed = false
           if step >= limit { pending.append(event(.steppedForward, seconds: whole(step))) }
         }
-        if monotonic - settling.since < settle {
+        let settled = monotonic - settling.since >= settle
+        if settled, agreement.map({ $0 != .agrees }) ?? false, !settling.vetoed {
+          settling.vetoed = true
+          pending.append(event(.stepVetoed, seconds: whole(system - max(track, highWater))))
+        }
+        if !settled || settling.vetoed {
           condition = .unconfirmed(settling)
           highWater = max(track, highWater)
           noteChange(from: before)
@@ -345,8 +377,8 @@ struct ClockReckoning: Sendable {
         drift = 0
       }
     } else if step >= limit, system >= highWater + limit {
-      highWater = max(highWater, expected)
-      condition = .unconfirmed(Settling(timeline: expected, floor: highWater, at: monotonic))
+      highWater = max(highWater, timeline)
+      condition = .unconfirmed(Settling(timeline: timeline, floor: highWater, at: monotonic))
       pending.append(event(.steppedForward, seconds: whole(step)))
       noteChange(from: before)
       return highWater
@@ -354,21 +386,31 @@ struct ClockReckoning: Sendable {
       // The mark's advance beyond the monotonic clock's fills the bucket, which drains at the slew a time service
       // may apply; steps each under the limit that add up to it settle as one large step would.
       let level =
-        Self.drained(drift, by: drainRate * elapsed) + max(0, max(highWater, system) - highWater - elapsed)
+        Self.drained(drift, by: drainRate * elapsed) + max(0, max(highWater, reached) - highWater - elapsed)
       drift = level
       if level >= limit {
-        highWater = max(highWater, expected)
+        highWater = max(highWater, timeline)
         condition = .unconfirmed(Settling(timeline: system - level, at: monotonic))
         pending.append(event(.driftDetected, seconds: whole(level)))
         noteChange(from: before)
         return highWater
       }
     }
-    highWater = max(highWater, system)
+    highWater = max(highWater, reached)
     condition = Self.standing(
       of: system, against: highWater, limit: backwardsLimit, wasBehind: condition == .behind)
     noteChange(from: before)
     return highWater
+  }
+
+  /// Takes the node's latest measure of its clock, at the monotonic clock's `monotonic`. A step vetoed settles again
+  /// from a measure that agrees.
+  mutating func observe(_ agreement: ClockAgreement, at monotonic: Duration) {
+    self.agreement = agreement
+    guard agreement == .agrees, case .unconfirmed(var settling) = condition, settling.vetoed else { return }
+    settling.vetoed = false
+    settling.since = monotonic
+    condition = .unconfirmed(settling)
   }
 
   /// After a reset is stored: the mark is `highWater`, and the node is in quarantine.

@@ -62,7 +62,7 @@ extension ClockEvent {
     case .stateChanged:
       ((from == .ok && (to == .holding || to == .behind)) || (from == .holding && to == .behind))
         && (seconds ?? 0) >= 2
-    case .started, .startUnconfirmed, .restored, .resetApplied, .quarantineCompleted: false
+    case .started, .startUnconfirmed, .restored, .stepVetoed, .resetApplied, .quarantineCompleted: false
     }
   }
 }
@@ -81,6 +81,20 @@ extension WorkerEngine {
     metrics.set(MetricCatalogue.clockOffsetSeconds, to: -estimate.offsetMilliseconds / 1_000)
     metrics.set(MetricCatalogue.clockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000)
     openStartGate(by: estimate)
+    feedClockAgreement(at: answeredAt)
+  }
+
+  /// Feeds the clock guard the estimate as the monotonic clock reads `now`, judged by the refuse limit, bound
+  /// included: the guard adopts a forward step only while it agrees, and keeps the monotonic clock's pace while it
+  /// disputes. With no estimate, or one aged past the limit, neither.
+  func feedClockAgreement(at now: Duration) {
+    let limit = environment.limits.clockOffsetRefuseMilliseconds
+    let agreement: ClockAgreement =
+      clockOffset.estimate(at: now).map { estimate in
+        let reading = ClockOffsetReading(estimate)
+        return reading.isWithin(limit) ? .agrees : reading.isBeyond(limit) ? .disputes : .unsure
+      } ?? .unsure
+    environment.clockGuard.observeAgreement(agreement)
   }
 
   /// Opens the start gate once `estimate` is certainly within the refuse limit, its bound included: one beyond it,
@@ -144,6 +158,7 @@ extension WorkerEngine {
     metrics.clear(MetricCatalogue.clockOffsetSeconds)
     metrics.clear(MetricCatalogue.clockOffsetBoundSeconds)
     metrics.clear(MetricCatalogue.clockRoundTripSeconds)
+    environment.clockGuard.observeAgreement(.unsure)
   }
 }
 

@@ -524,6 +524,8 @@ public actor WorkerEngine {
   /// prunes results answered long enough ago, and raises an outage once no heartbeat has been accepted for longer
   /// than the configured threshold.
   func watch() {
+    // The estimate ages between answers, and an outage brings none.
+    feedClockAgreement(at: environment.clockGuard.elapsed)
     writeClockMark { try environment.clockGuard.checkpoint() }
     takeHandedOverReset()
     carryOutClockQuarantine()

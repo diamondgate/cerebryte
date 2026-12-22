@@ -451,6 +451,7 @@ public enum ClockEventLabel: String, MetricLabelEnum {
   case startUnconfirmed = "start_unconfirmed"
   case restored
   case driftDetected = "drift_detected"
+  case stepVetoed = "step_vetoed"
   case resetApplied = "reset_applied"
   case quarantineCompleted = "quarantine_completed"
 }
