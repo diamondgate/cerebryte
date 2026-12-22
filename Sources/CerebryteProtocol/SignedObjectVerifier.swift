@@ -432,6 +432,24 @@ public func wholeSeconds(_ date: Date) -> Int64 {
   return Int64(seconds)
 }
 
+/// The clock floored to whole Unix milliseconds, within the whole second ``wholeSeconds(_:)`` floors it to, so a
+/// body's time in milliseconds agrees with its header's in seconds when both are read from one date. Values outside
+/// Int64 saturate, and a NaN clock reads as the earliest time, as for whole seconds.
+public func wholeMilliseconds(_ date: Date) -> Int64 {
+  let seconds = wholeSeconds(date)
+  guard (Int64.min / 1_000...Int64.max / 1_000 - 1).contains(seconds) else {
+    return seconds < 0 ? .min : .max
+  }
+  let fraction = (date.timeIntervalSince1970 - Double(seconds)) * 1_000
+  return seconds * 1_000 + min(999, max(0, Int64(fraction.rounded(.down))))
+}
+
+/// Unix milliseconds floored to whole seconds.
+public func wholeSeconds(milliseconds: Int64) -> Int64 {
+  let (quotient, remainder) = milliseconds.quotientAndRemainder(dividingBy: 1_000)
+  return remainder < 0 ? quotient - 1 : quotient
+}
+
 extension SignedObjectHeader {
   /// Why the object is outside its validity at `now`, widened by the clock tolerance on either side, as checks at
   /// receipt refuse it: `notYetValid` or `expired`. Nil within it.

@@ -28,6 +28,17 @@ struct RequestSigner: Sendable {
       audience: JobObjects.audience(for: type))
   }
 
+  /// Signs at `instant`, a reading of the raw clock the body was made from, so a body that carries its time agrees
+  /// with the header.
+  func sign(
+    _ type: ObjectType, at instant: SigningInstant, body: some Encodable, under held: HeldRoster?
+  ) throws -> SignedRequest {
+    try sign(
+      type, at: instant, body: body, rosterVersion: held?.head.rosterVersion ?? 0,
+      epoch: held?.highestEpochSeen ?? 0, lifetime: Self.lifetime(of: type),
+      audience: JobObjects.audience(for: type))
+  }
+
   /// The node's signed `prekey` for `key`: for every member of the fleet, valid as long as a prekey may be.
   func signPrekey(for key: PrekeyPrivateKey, under held: HeldRoster) throws -> SignedRequest {
     try sign(
@@ -44,13 +55,14 @@ struct RequestSigner: Sendable {
   }
 
   private func sign(
-    _ type: ObjectType, body: some Encodable, rosterVersion: UInt64, epoch: UInt64, lifetime: Int64,
-    audience: String
+    _ type: ObjectType, at instant: SigningInstant? = nil, body: some Encodable, rosterVersion: UInt64,
+    epoch: UInt64, lifetime: Int64, audience: String
   ) throws -> SignedRequest {
     let object = try RosterKeySigner(
       id: identity.nodeID, key: identity.signingKey, fleetID: fleetID, clock: clock
     ).sign(
-      type, body: body, rosterVersion: rosterVersion, epoch: epoch, lifetime: lifetime, audience: audience)
+      type, at: instant ?? SigningInstant(clock), body: body, rosterVersion: rosterVersion, epoch: epoch,
+      lifetime: lifetime, audience: audience)
     return SignedRequest(encoded: object.encoded, expiresAt: object.header.expiresAt)
   }
 }

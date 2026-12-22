@@ -116,6 +116,33 @@ public struct RawClock: SigningClock {
   public func now() -> Date { system.now() }
 }
 
+/// The raw clock read at the start of a span the monotonic clock measures, with the monotonic clock read just
+/// before it, so the span is never measured short (docs/spec/time.md, "Measurement").
+package struct RawReading: Sendable {
+  /// Raw time at the reading, which a request can be signed at.
+  package let instant: SigningInstant
+  let elapsed: Duration
+
+  /// Raw time at the reading, in whole Unix milliseconds.
+  package var milliseconds: Int64 { wholeMilliseconds(instant.date) }
+
+  /// Raw time at the reading plus what the monotonic clock measured since, to its reading `later`, in whole Unix
+  /// milliseconds: a step of the system clock since does not move it.
+  package func milliseconds(at later: Duration) -> Int64 {
+    // The span is added in milliseconds to the reading's fraction of a second, not in seconds to its date, whose
+    // precision at the present is coarser than a span's.
+    let since = later - elapsed
+    let sinceMilliseconds =
+      Double(since.components.seconds) * 1_000 + Double(since.components.attoseconds) / 1e15
+    let seconds = wholeSeconds(instant.date)
+    let fraction = (instant.date.timeIntervalSince1970 - Double(seconds)) * 1_000
+    let added = (fraction + sinceMilliseconds).rounded(.down)
+    let start = milliseconds
+    guard abs(added) < 1e15, start > Int64.min / 2, start < Int64.max / 2 else { return start }
+    return seconds * 1_000 + Int64(added)
+  }
+}
+
 /// Keeps a node's time from running backwards (docs/spec/time.md): guarded time is `max(system clock, mark)`, the
 /// mark is persisted in the node's state database, and the guard's state says whether the node takes new work.
 ///
@@ -238,6 +265,12 @@ public final class ClockGuard: Sendable {
   /// neither guarded time, which stands at the mark while the system clock is behind it, nor raw time, which can go
   /// back, measures that.
   public var elapsed: Duration { monotonic() }
+
+  /// The monotonic clock, then raw time: the start of a span to measure.
+  package func rawReading() -> RawReading {
+    let elapsed = monotonic()
+    return RawReading(instant: SigningInstant(rawClock), elapsed: elapsed)
+  }
 
   public var status: ClockStatus {
     held.withLock { held in

@@ -17,6 +17,14 @@ public protocol VerifyingClock: WallClock {}
 /// A test's hand-moved clock is both kinds, and is held out of the engine by the tests that read its sources.
 public protocol SigningClock: WallClock {}
 
+/// One reading of a signing clock, for an object whose body carries the time its header is issued at: both are
+/// made from the one reading, so they agree however the clock moves meanwhile.
+public struct SigningInstant: Sendable {
+  public let date: Date
+
+  public init(_ clock: any SigningClock) { date = clock.now() }
+}
+
 /// The system clock, for what neither judges nor signs an object, such as a log's or a metric's time.
 public struct SystemWallClock: WallClock {
   public init() {}
