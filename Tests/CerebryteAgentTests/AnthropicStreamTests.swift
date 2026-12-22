@@ -500,7 +500,7 @@ private func toolBlock(input: JSONValue) -> JSONValue {
   ])
 }
 
-private let textStream = #"""
+let textStream = #"""
   event: message_start
   data: {"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[],"usage":{"input_tokens":25,"output_tokens":1,"cache_read_input_tokens":7,"cache_creation_input_tokens":3}}}
 
