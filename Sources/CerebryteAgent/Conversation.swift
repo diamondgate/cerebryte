@@ -13,7 +13,9 @@ public enum ConversationEvent: Equatable, Sendable {
 
 /// How a turn ended.
 public enum TurnOutcome: Equatable, Sendable {
-  case completed, interrupted, limitReached
+  case completed, interrupted
+  /// The turn reached one of its limits, or a reply reached the model's output limit.
+  case limitReached
   /// The model refused, for this category when it gave one.
   case refused(String?)
   case failed(String)
@@ -129,11 +131,16 @@ public actor Conversation {
       if !results.isEmpty { history.append(ModelMessage(role: .operator_, parts: results)) }
 
       if Task.isCancelled { return .interrupted }
+      // Not resent: a request that ends in the model's own message is rejected.
+      if response.stop == .maxTokens {
+        events.yield(.notice("The reply reached the output limit; ask to continue if you need the rest."))
+        return .limitReached
+      }
       if calls > limits.toolCalls { return .limitReached }
       switch response.stop {
       case .toolUse where !results.isEmpty:
         continue
-      case .maxTokens, .pauseTurn:
+      case .pauseTurn:
         guard continued else {
           continued = true
           continue

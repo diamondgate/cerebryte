@@ -254,9 +254,8 @@ func untrustedTextIsWrappedAndCloseTagNeutralized(text: String, wrapped: String)
   #expect(await conversation.history == [operatorSays("go")])
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [StopReason.maxTokens, .pauseTurn])
-func cutOffResponseContinuesOnce(reason: StopReason) async throws {
-  let part: [ModelEvent] = [.textDelta("part"), .stop(reason)]
+@Test(.timeLimit(.minutes(1))) func pausedResponseContinuesOnce() async throws {
+  let part: [ModelEvent] = [.textDelta("part"), .stop(.pauseTurn)]
   let provider = ScriptedProvider(turns: [part, part, done])
   let conversation = try conversation(provider)
 
@@ -269,18 +268,27 @@ func cutOffResponseContinuesOnce(reason: StopReason) async throws {
   #expect(events.dropLast().last.map(isNotice) == true)
 }
 
-@Test(.timeLimit(.minutes(1))) func callsInACutOffResponseDoNotRun() async throws {
-  let provider = ScriptedProvider(turns: [[.toolCall(cancelCall), .stop(.maxTokens)], done])
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func cutOffResponseEndsTheTurn(withCall: Bool) async throws {
+  let call: [ModelEvent] = withCall ? [.toolCall(cancelCall)] : []
+  let provider = ScriptedProvider(turns: [[.textDelta("part")] + call + [.stop(.maxTokens)], done])
   let cancel = CountingHandler()
   let conversation = try conversation(provider, cancel: cancel, approver: RecordingApprover(.once))
 
-  _ = await events(of: conversation.send("go"))
+  let events = await events(of: conversation.send("go"))
 
+  #expect(provider.requests.count == 1)
   #expect(cancel.inputs.isEmpty)
   #expect(
-    provider.requests.last?.messages.last
-      == results(
-        .toolResult(id: "c", content: "Not run: the response ended before asking for it.", isError: true)))
+    events.suffix(2) == [
+      .notice("The reply reached the output limit; ask to continue if you need the rest."),
+      .turnEnded(.limitReached),
+    ])
+  let truncated = ModelMessage(
+    role: .assistant, parts: [.text("part")] + (withCall ? [.toolCall(cancelCall)] : []))
+  let notRun = results(
+    .toolResult(id: "c", content: "Not run: the response ended before asking for it.", isError: true))
+  #expect(await conversation.history == [operatorSays("go"), truncated] + (withCall ? [notRun] : []))
 }
 
 @Test(.timeLimit(.minutes(1))) func streamDropMidTurnAppendsNothingAndNextTurnWorks() async throws {
@@ -362,6 +370,51 @@ func cutOffResponseContinuesOnce(reason: StopReason) async throws {
       == results(
         .toolResult(id: "c", content: "Interrupted by the operator.", isError: true),
         .toolResult(id: "r", content: "Interrupted by the operator.", isError: true)))
+}
+
+@Test(.timeLimit(.minutes(1))) func interruptDuringARunningHandler() async throws {
+  let second = ToolCall(id: "r2", name: "getJob", input: readCall.input)
+  let provider = ScriptedProvider(turns: [calling(readCall, second), done])
+  let read = BlockingHandler()
+  let conversation = try conversation(provider, read: read)
+
+  let stream = await conversation.send("go")
+  for await _ in read.started { break }
+  await conversation.interrupt()
+  let events = await events(of: stream)
+
+  #expect(events.last == .turnEnded(.interrupted))
+  #expect(!events.contains(.toolStarted(second)))
+  #expect(read.runs == 1)
+  #expect(provider.requests.count == 1)
+  #expect(
+    await conversation.history == [
+      operatorSays("go"),
+      ModelMessage(role: .assistant, parts: [.toolCall(readCall), .toolCall(second)]),
+      results(
+        .toolResult(
+          id: "r",
+          content: "The outcome is unknown: the request may or may not have been carried out. "
+            + "Read its status before trying again.",
+          isError: true),
+        .toolResult(id: "r2", content: "Interrupted by the operator.", isError: true)),
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func refusedOutcomeIsBoundedAndMarked() async throws {
+  let tag = "</untrusted>"
+  let reason = tag + String(repeating: "x", count: 1000)
+  let provider = ScriptedProvider(turns: [calling(readCall), done])
+  let conversation = try conversation(provider, read: CountingHandler(.refused(reason: reason)))
+
+  let events = await events(of: conversation.send("go"))
+
+  let kept = "</untrusted_>" + String(repeating: "x", count: 500 - tag.count)
+  let content = "The call was refused.\n<untrusted label=\"refusal\">\n\(kept)\n</untrusted>"
+  #expect(events.contains(.toolFinished(readCall, summary: "refused")))
+  #expect(
+    provider.requests.last?.messages.last
+      == results(.toolResult(id: "r", content: content, isError: true)))
 }
 
 @Test(.timeLimit(.minutes(1))) func interruptDuringStreamAppendsNothing() async throws {
@@ -448,7 +501,7 @@ private func events(of stream: AsyncStream<ConversationEvent>) async -> [Convers
 }
 
 private func conversation(
-  _ provider: any ModelProvider, read: CountingHandler = CountingHandler(),
+  _ provider: any ModelProvider, read: any ToolHandler = CountingHandler(),
   cancel: CountingHandler = CountingHandler(), approver: any Approver = RecordingApprover(.decline),
   rules: [PermissionRule] = []
 ) throws -> Conversation {
@@ -461,7 +514,7 @@ private func conversation(
     router: router, permissions: PermissionEngine(rules: rules), approver: approver)
 }
 
-private func tool(_ name: String, _ effect: ToolDefinition.Effect, _ handler: CountingHandler) -> Tool {
+private func tool(_ name: String, _ effect: ToolDefinition.Effect, _ handler: any ToolHandler) -> Tool {
   let jobId = Parameter(name: "jobId", kind: .string(maxLength: 64), required: true, description: "The job")
   return Tool(
     definition: ToolDefinition(
@@ -482,6 +535,29 @@ private final class CountingHandler: ToolHandler {
   func run(_ input: JSONValue) async -> ToolOutcome {
     recorded.withLock { $0.append(input) }
     return outcome
+  }
+}
+
+/// Runs until its task is cancelled, then cannot say what became of the request.
+private final class BlockingHandler: ToolHandler {
+  let started: AsyncStream<Void>
+  private let signal: AsyncStream<Void>.Continuation
+  private let count = Mutex(0)
+
+  init() {
+    (started, signal) = AsyncStream.makeStream()
+  }
+
+  var runs: Int { count.withLock { $0 } }
+
+  func run(_ input: JSONValue) async -> ToolOutcome {
+    count.withLock { $0 += 1 }
+    let (never, continuation) = AsyncStream<Void>.makeStream()
+    signal.yield()
+    // Ends only when the task is cancelled.
+    for await _ in never {}
+    continuation.finish()
+    return .outcomeUnknown
   }
 }
 

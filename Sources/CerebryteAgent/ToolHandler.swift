@@ -11,8 +11,11 @@ public enum ToolOutcome: Equatable, Sendable {
 
 /// Carries out one tool.
 public protocol ToolHandler: Sendable {
-  /// Runs the tool with an input that fits its definition. The task is cancelled if the operator interrupts; a
-  /// handler that then cannot tell whether its request was carried out returns `outcomeUnknown`.
+  /// Runs the tool with an input that fits its definition.
+  ///
+  /// The task is cancelled if the operator interrupts, which can happen before this starts: a handler must check
+  /// `Task.isCancelled` before it signs or sends anything. One that cannot tell whether its request was carried
+  /// out returns `outcomeUnknown`.
   func run(_ input: JSONValue) async -> ToolOutcome
 }
 
@@ -37,7 +40,8 @@ extension ToolOutcome {
       }
       return (String(decoding: json, as: UTF8.self) + untrusted.map(\.wrapped).joined(), false)
     case .refused(let reason):
-      return (reason.bounded, true)
+      // A handler's reason may repeat text from outside.
+      return ("The call was refused." + UntrustedText(label: "refusal", text: reason.bounded).wrapped, true)
     case .outcomeUnknown:
       return (
         "The outcome is unknown: the request may or may not have been carried out. "
