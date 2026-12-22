@@ -744,6 +744,7 @@ The worker logs, while it enrolls, never a bundle, a token or a fingerprint word
 | `awaiting_enrollment` | info | `state_dir`; a state directory with no node id and no trust file, waiting for `enroll`. Once until a bundle is taken up |
 | `enrollment_started` | info | `node_id`, `key_storage` (`hardware` or `software`), `confirmation` (`remote` or `at_console`); a bundle taken up |
 | `enrollment_clock_offset` | info, or warning when it ends the enrollment | `offset_milliseconds` (the coordinator's clock less the worker's), `bound_milliseconds`, `limit_milliseconds`; measured as it reads the authority, before it sends anything ([time.md](spec/time.md#enrollment)). Beyond the limit, the enrollment ends as `clock_offset_exceeded` |
+| `enrollment_clock_unmeasured` | info | `reason`: `absent`, an answer to the read of the authority without the coordinator's times, or `impossible`, times no offset fits; nothing is measured, and the enrollment goes on |
 | `enrollment_fingerprint_ready` | info | `request_id`; the coordinator holds the request, and `enroll` can show the words |
 | `roster_adopted` | info | as in the [worker log](#worker-log), with `source` `enrollment`, for each roster of the adopted chain |
 | `enrollment_completed` | info | `node_id`, `request_id`, `roster_version`. Also recorded as an event in `worker.sqlite` |
@@ -784,7 +785,7 @@ The development authority (`cerebryte-dev enrollment`) keeps, in the fleet direc
 | `roster_fork_detected` | error | `version`, `held`, `published`; two rosters at one version. Suspect the coordinator, or the authority |
 | `coordinator_request_failed` | warning, then debug | `error`, the error's type only; a request to the coordinator that got no answer. The first since the coordinator last answered is a warning |
 
-While it enrolls, the client logs the worker's enrollment tokens ([Enrollment](#enrollment)): `enrollment_started`, `enrollment_clock_offset`, against `--clock-offset-limit-seconds`, `enrollment_fingerprint_ready`, `roster_adopted` with `source` `enrollment`, and `enrollment_failed`, which ends `enroll` with exit code 1 and its `reason`. `enrollment_completed` carries `identity_id` in place of `node_id`. `enrollment_response_refused` is a warning.
+While it enrolls, the client logs the worker's enrollment tokens ([Enrollment](#enrollment)): `enrollment_started`, `enrollment_clock_offset`, against `--clock-offset-limit-seconds`, or `enrollment_clock_unmeasured`, `enrollment_fingerprint_ready`, `roster_adopted` with `source` `enrollment`, and `enrollment_failed`, which ends `enroll` with exit code 1 and its `reason`. `enrollment_completed` carries `identity_id` in place of `node_id`. `enrollment_response_refused` is a warning.
 
 Every command that opens a session also writes a `clock_offset` warning, not a log line, once for each session it opens, when the coordinator's clock is further from this one than `--clock-offset-warning-seconds`, 5 s by default ([cli.md](cli.md#sessions)). `enroll` writes the offset it measured, not a log line either, on standard error ([cli.md](cli.md#enrollment)).
 

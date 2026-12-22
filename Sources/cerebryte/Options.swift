@@ -24,7 +24,8 @@ struct GlobalOptions: ParsableArguments {
   @Option(
     help: """
       Warn on standard error, at each session opened, when the coordinator's clock is further than this many \
-      seconds from this one, 2 to 120.
+      seconds from this one, 2 to 120. Not used by enroll, which opens no session: see its \
+      --clock-offset-limit-seconds.
       """)
   var clockOffsetWarningSeconds: Int64 = 5
 

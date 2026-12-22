@@ -29,7 +29,7 @@ Every command takes `--help`. `cerebryte help <command>` shows the same.
 | `--coordinator <url>` | `http://127.0.0.1:23732` | The coordinator: plain HTTP to a loopback address literal on this Mac, such as `http://127.0.0.1:<port>` or `http://[::1]:<port>`. Names, including `localhost`, other addresses and `https` are refused before anything is sent. |
 | `--json` | off | Print the API's JSON answer, unchanged, instead of text ([Output](#output)). |
 | `--verbose` | off | Log the client's session and roster events to standard error ([Logging](#logging)). |
-| `--clock-offset-warning-seconds <n>` | 5 | Warn on standard error when a session shows the coordinator's clock further than this from this one ([Sessions](#sessions)). 2 to 120. |
+| `--clock-offset-warning-seconds <n>` | 5 | Warn on standard error when a session shows the coordinator's clock further than this from this one ([Sessions](#sessions)). 2 to 120. `enroll`, which opens no session, checks it but has its own limit, `--clock-offset-limit-seconds` ([Enrollment](#enrollment)). |
 
 ## Exit codes
 
@@ -93,7 +93,7 @@ With `--json` that line is `{"clock_offset_bound_milliseconds":<b>,"clock_offset
 cerebryte: refused: clock_offset_exceeded; nothing was sent: set this Mac's clock right, then enroll again with the same bundle
 ```
 
-The token is not used, so the same bundle enrolls once the clock is set right, until the token expires. A coordinator that does not send its times is not measured, and `enroll` says nothing of the clock.
+The token is not used, so the same bundle enrolls once the clock is set right, until the token expires. `--clock-offset-warning-seconds` plays no part here. A coordinator that does not send its times, or sends times no offset fits, is not measured, and `enroll` says nothing of the clock on standard error; with `--verbose` the log says why (`enrollment_clock_unmeasured`).
 
 The device has no presence key, so its grants are used without a touch. A request the roster allows only with Touch ID is refused before anything is signed (`presence_required`, exit code 1).
 
