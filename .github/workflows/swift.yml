@@ -71,6 +71,24 @@ jobs:
         run: swift test --skip "$REAL_PROCESS_TESTS"
       - name: Test (a real coordinator or worker)
         run: swift test --filter "$REAL_PROCESS_TESTS"
+      # Production nodes run a release build, which compiles out the development options. Both commands exit 64
+      # for other usage errors too, so the check also needs the unknown-option message.
+      - name: Release build refuses development options
+        run: |
+          swift build -c release --product cerebryte-coordinator
+          swift build -c release --product cerebryte-worker
+          bin=$(swift build -c release --show-bin-path)
+          refuses_offset() {
+            code=0
+            output=$("$@" --state-dir /nonexistent --clock-offset-seconds 5 2>&1) || code=$?
+            echo "$output"
+            if [ "$code" -ne 64 ] || ! grep -qF "Unknown option '--clock-offset-seconds'" <<<"$output"; then
+              echo "::error::$* took --clock-offset-seconds (exit $code); a release build must refuse it"
+              exit 1
+            fi
+          }
+          refuses_offset "$bin/cerebryte-coordinator" serve
+          refuses_offset "$bin/cerebryte-worker" run
 
   linux:
     name: linux (portable core)
