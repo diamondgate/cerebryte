@@ -8,22 +8,25 @@ import CerebryteStorage
 /// (docs/spec/time.md, "Measurement"). In memory only: a restart measures again from its first answer.
 struct WorkerClockOffset {
   private var estimator: ClockOffsetEstimator
-  /// The last heartbeat answered with the coordinator's times, which the next heartbeat echoes.
+  /// The last heartbeat the coordinator took and answered with its times, which the next heartbeat echoes.
   private(set) var lastExchange: HeartbeatExchange?
 
   init(window: Int64) { estimator = ClockOffsetEstimator(window: window) }
 
   /// Takes the coordinator's `times` of the answer to a heartbeat signed at `signed`, which came when the monotonic
-  /// clock read `answeredAt`.
-  mutating func answered(_ signed: RawReading, at answeredAt: Duration, times: CoordinatorTimes)
+  /// clock read `answeredAt`. Only a heartbeat the coordinator `took` is echoed: it holds the times of no other, and
+  /// a heartbeat it refused and then took when sent again would otherwise be echoed with the refusal's answer.
+  mutating func answered(_ signed: RawReading, at answeredAt: Duration, times: CoordinatorTimes, took: Bool)
     -> ClockOffsetAddition
   {
     let exchange = ClockExchange(
       nodeSentAt: signed.milliseconds, coordinatorReceivedAt: times.receivedAt,
       coordinatorRepliedAt: times.repliedAt, nodeReceivedAt: signed.milliseconds(at: answeredAt))
     // Echoed even when discarded: the coordinator, which has its own times, discards it too.
-    lastExchange = HeartbeatExchange(
-      sentAtMilliseconds: exchange.nodeSentAt, receivedAtMilliseconds: exchange.nodeReceivedAt)
+    if took {
+      lastExchange = HeartbeatExchange(
+        sentAtMilliseconds: exchange.nodeSentAt, receivedAtMilliseconds: exchange.nodeReceivedAt)
+    }
     return estimator.add(exchange)
   }
 
@@ -32,10 +35,11 @@ struct WorkerClockOffset {
 
 extension WorkerEngine {
   /// Measures the clock from an answer to a heartbeat signed at `signed` that carried the coordinator's `times`,
-  /// counted, and exports the estimate as the coordinator's clock less this one's.
-  func measureClock(_ signed: RawReading, answeredAt: Duration, times: CoordinatorTimes?) {
+  /// counted, and exports the estimate as the coordinator's clock less this one's. `took` says the coordinator
+  /// took the heartbeat rather than refused it.
+  func measureClock(_ signed: RawReading, answeredAt: Duration, times: CoordinatorTimes?, took: Bool) {
     guard let times else { return }
-    let added = clockOffset.answered(signed, at: answeredAt, times: times)
+    let added = clockOffset.answered(signed, at: answeredAt, times: times, took: took)
     metrics.increment(MetricCatalogue.clockSamplesTotal, labels: [LabelValue(ClockSampleResult(added))])
     guard let sample = added.sample, let estimate = clockOffset.estimate else { return }
     metrics.set(MetricCatalogue.clockRoundTripSeconds, to: Double(sample.roundTripMilliseconds) / 1_000)

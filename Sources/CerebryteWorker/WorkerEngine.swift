@@ -685,7 +685,7 @@ public actor WorkerEngine {
       let answeredAt = environment.clockGuard.elapsed
       switch answer {
       case .heartbeat(let reply):
-        measureClock(signed, answeredAt: answeredAt, times: reply.clock)
+        measureClock(signed, answeredAt: answeredAt, times: reply.clock, took: true)
         heartbeatAnswered()
         clocksAgree()
         coordinatorHolds(reply.prekeyID)
@@ -700,7 +700,7 @@ public actor WorkerEngine {
         guard moved, (roster.held?.head.rosterVersion ?? 0) < reply.rosters.rosterVersion else { return }
         backoff = Backoff()
       case .refused(let problem):
-        measureClock(signed, answeredAt: answeredAt, times: problem.clock)
+        measureClock(signed, answeredAt: answeredAt, times: problem.clock, took: false)
         _ = suspectClockSkew(problem)
         // A worker with no roster yet signs under epoch 0, which is always stale: expected, not a warning.
         let bootstrapping = roster.held == nil && problem.reason == "stale_epoch"
