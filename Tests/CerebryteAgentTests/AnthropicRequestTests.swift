@@ -134,6 +134,25 @@ import Testing
   }
 }
 
+@Test(.timeLimit(.minutes(1))) func emptyOperatorRunAfterAssistantIsRefused() throws {
+  let request = request(messages: [
+    operatorText("Hi"), ModelMessage(role: .assistant, parts: [.text("Ans")]),
+    ModelMessage(role: .operator_, parts: []),
+  ])
+
+  #expect(throws: AnthropicRequestError.endsWithAssistantMessage) {
+    try AnthropicRequest.make(request, credential: fakeCredential(.apiKey))
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func emptyHistoryIsRefused() throws {
+  for messages in [[], [ModelMessage(role: .operator_, parts: [])]] {
+    #expect(throws: AnthropicRequestError.noMessages) {
+      try AnthropicRequest.make(request(messages: messages), credential: fakeCredential(.apiKey))
+    }
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func partInWrongRoleIsRefused() throws {
   let call = ToolCall(id: "toolu_1", name: "t", input: .object([:]))
   let fromOperator = request(messages: [ModelMessage(role: .operator_, parts: [.toolCall(call)])])

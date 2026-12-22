@@ -33,6 +33,8 @@ public enum AnthropicRequestError: Error, Equatable {
   case unsupportedSchemaKeyword(tool: String, keyword: String)
   /// The last message is the model's own: the API reads that as a prefill, which current models refuse.
   case endsWithAssistantMessage
+  /// There is nothing to send: the API takes at least one message.
+  case noMessages
   /// A tool call from the operator, or a tool result from the model.
   case misplacedPart
 }
@@ -61,10 +63,11 @@ public enum AnthropicRequest {
   public static func make(
     _ request: ModelRequest, credential: Credential, maxTokens: Int = 64_000
   ) throws -> HTTPRequestParts {
-    guard request.messages.last?.role != .assistant else {
-      throw AnthropicRequestError.endsWithAssistantMessage
-    }
     let fallback = serverSideFallbackModels.contains(request.route.model)
+    // Checked on what is sent, since an operator message with no parts adds nothing after the model's.
+    let messages = try messages(request.messages, keepingFallbackBlocks: fallback)
+    guard let last = messages.last else { throw AnthropicRequestError.noMessages }
+    guard last["role"] != .string("assistant") else { throw AnthropicRequestError.endsWithAssistantMessage }
     var body: [String: JSONValue] = [
       "model": .string(request.route.model),
       "max_tokens": .integer(Int64(maxTokens)),
@@ -79,7 +82,7 @@ public enum AnthropicRequest {
           "cache_control": .object(["type": .string("ephemeral")]),
         ])
       ]),
-      "messages": .array(try messages(request.messages, keepingFallbackBlocks: fallback)),
+      "messages": .array(messages),
     ]
     var headers = [
       "anthropic-version": "2026-10-21",
