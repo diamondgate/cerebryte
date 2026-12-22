@@ -278,7 +278,7 @@ final class CommandScene: @unchecked Sendable {
 }
 
 enum SceneError: Error {
-  case notPinned, notStored, noOffer
+  case notPinned, notStored, noOffer, localhostUnresolved
 }
 
 /// Runs `body` with the address of the scene's coordinator, listening on a loopback port. The test server binds
@@ -323,24 +323,28 @@ func serving(
   _ application: some ApplicationProtocol, _ body: @Sendable (String) async throws -> Void
 ) async throws {
   try await application.test(.live) { client in
-    let port = try #require(client.port)
-    let host = try #require(["127.0.0.1", "::1"].first { accepts($0, port: port) })
-    try await body(host.contains(":") ? "http://[\(host)]:\(port)" : "http://\(host):\(port)")
+    try await body(try liveServerAddress(port: try #require(client.port)))
   }
 }
 
-/// Whether a TCP connection to `host`, a loopback address literal, and `port` is accepted.
-private func accepts(_ host: String, port: Int) -> Bool {
-  var hints = addrinfo()
-  hints.ai_flags = AI_NUMERICHOST
-  hints.ai_socktype = SOCK_STREAM
+/// The address of a live test server listening on `port`. The server binds `localhost`, which NIO resolves to the
+/// first address `getaddrinfo` gives with no hints, so this resolves it the same way. Trying each loopback address
+/// for a listener instead can find another process's, on the other address family with the same port number.
+func liveServerAddress(port: Int) throws -> String {
   var found: UnsafeMutablePointer<addrinfo>?
-  guard getaddrinfo(host, "\(port)", &hints, &found) == 0, let address = found else { return false }
+  guard getaddrinfo("localhost", "\(port)", nil, &found) == 0, let address = found else {
+    throw SceneError.localhostUnresolved
+  }
   defer { freeaddrinfo(found) }
-  let socket = Darwin.socket(address.pointee.ai_family, SOCK_STREAM, 0)
-  guard socket >= 0 else { return false }
-  defer { close(socket) }
-  return connect(socket, address.pointee.ai_addr, address.pointee.ai_addrlen) == 0
+  var numeric = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+  guard
+    getnameinfo(
+      address.pointee.ai_addr, address.pointee.ai_addrlen, &numeric, socklen_t(numeric.count), nil, 0,
+      NI_NUMERICHOST)
+      == 0
+  else { throw SceneError.localhostUnresolved }
+  let host = String(decoding: numeric.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+  return host.contains(":") ? "http://[\(host)]:\(port)" : "http://\(host):\(port)"
 }
 
 /// The 64-hex job id on a `job_id:` line.
