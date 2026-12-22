@@ -139,8 +139,60 @@ func aClockOffsetWindowOutOfRangeIsRefused(window: Int64) {
 @Test(.timeLimit(.minutes(1)), arguments: [1, 5, 1_000] as [Int64])
 func aClockOffsetRestartFloorInRangeIsTaken(floor: Int64) throws {
   #expect(try Serve.parse(stateDir).clockOffsetRestartFloorMilliseconds == 5)
-  let parsed = try Serve.parse(stateDir + ["--clock-offset-restart-floor-milliseconds", "\(floor)"])
+  // A floor of 1 s with the drift over the window is more than the default warn limits, which a step could then
+  // hide under, so they are raised with it.
+  let warnLimits = [
+    "--clock-offset-warn-milliseconds", "2000", "--clock-offset-vault-warn-milliseconds", "2000",
+  ]
+  let parsed = try Serve.parse(
+    stateDir + ["--clock-offset-restart-floor-milliseconds", "\(floor)"] + warnLimits)
   #expect(parsed.clockOffsetRestartFloorMilliseconds == floor)
+}
+
+/// Each offset limit is taken as given, and refused outside its range, below the warn limit it pairs with, or
+/// where a step of a node's clock could hide under the warn limits.
+@Test(.timeLimit(.minutes(1))) func theClockOffsetLimitsAreTakenOrRefused() throws {
+  let standard = try Serve.parse(stateDir).clockOffsetLimits
+  #expect(standard == .defaults)
+  let parsed = try Serve.parse(
+    stateDir + [
+      "--clock-offset-warn-milliseconds", "2000", "--clock-offset-refuse-milliseconds", "8000",
+      "--clock-offset-samples", "5", "--clock-offset-vault-warn-milliseconds", "500",
+      "--clock-offset-vault-refuse-milliseconds", "1500",
+    ]
+  ).clockOffsetLimits
+  #expect(parsed.warnMilliseconds == 2_000)
+  #expect(parsed.refuseMilliseconds == 8_000)
+  #expect(parsed.samples == 5)
+  #expect(parsed.vaultWarnMilliseconds == 500)
+  #expect(parsed.vaultRefuseMilliseconds == 1_500)
+  let refusals: [([String], String)] = [
+    (["--clock-offset-samples=0"], "clock_offset_samples is 0; it must be from 1 to 20"),
+    (
+      ["--clock-offset-warn-milliseconds=249"],
+      "clock_offset_warn_milliseconds is 249; it must be from 250 to 30000"
+    ),
+    (
+      ["--clock-offset-refuse-milliseconds=60001"],
+      "clock_offset_refuse_milliseconds is 60001; it must be from 1000 to 60000"
+    ),
+    (
+      ["--clock-offset-vault-warn-milliseconds=3000"],
+      "clock_offset_vault_refuse_milliseconds is 2000; it must be at least clock_offset_vault_warn_milliseconds, 3000"
+    ),
+  ]
+  for (arguments, message) in refusals {
+    #expect {
+      try Serve.parse(stateDir + arguments)
+    } throws: { error in
+      Serve.message(for: error) == message
+    }
+  }
+  #expect {
+    try Serve.parse(stateDir + ["--clock-offset-restart-floor-milliseconds=1000"])
+  } throws: { error in
+    Serve.message(for: error).hasPrefix("a clock step of up to 1060000 microseconds can go unseen")
+  }
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: [0, 1_001] as [Int64])

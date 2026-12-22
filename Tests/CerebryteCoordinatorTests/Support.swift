@@ -24,7 +24,10 @@ struct Coordinator {
   ///     The backwards limit or more starts it `unconfirmed`, as a start that cannot tell a step from time passed.
   init(
     roster: RosterHolder? = nil, published: Bool = true, trust: Fleet.Trust = .development,
-    sleeper: any Clock<Duration> = ManualSleepClock(), clockAheadOfMark: TimeInterval = 0
+    sleeper: any Clock<Duration> = ManualSleepClock(), clockAheadOfMark: TimeInterval = 0,
+    clockOffsetLimits: ClockOffsetLimitSettings = .defaults,
+    alerts: @escaping @Sendable (QueueAlert) -> Void = { _ in },
+    notices: @escaping @Sendable (QueueNotice) -> Void = { _ in }
   ) throws {
     fleet = try Fleet(trust: trust)
     self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
@@ -34,7 +37,7 @@ struct Coordinator {
     let clockGuard = clockGuard
     queue = JobQueue(
       database: database, roster: self.roster, clock: clockGuard.clock, sleeper: sleeper,
-      metrics: .forTests(),
+      metrics: .forTests(), alerts: alerts, notices: notices, clockOffsetLimits: clockOffsetLimits,
       latestClockReset: { clockGuard.latestReset })
   }
 

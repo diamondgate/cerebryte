@@ -88,7 +88,8 @@ private func releaseBeforeDatabase(in directory: String) throws {
 /// covers heartbeats only: a claim that release took, signed after the node's last heartbeat, is above the floor a
 /// reset then keeps, and a copy of it, its replay record pruned, is taken again. No seed margin closes that, since a
 /// heartbeat may arrive late; the upgrade steps keep a reset that release applied, or the first after the upgrade,
-/// clear of it instead (docs/operations.md, "Going back to an older engine").
+/// clear of it instead (docs/operations.md, "Going back to an older engine"). Here no offer follows only because the
+/// node has not been heard since the queue started.
 @Test(.timeLimit(.minutes(1))) func theSeedCoversTheLastHeartbeatButNotALaterClaim() async throws {
   let directory = try TemporaryDirectory()
   let fleet = try Fleet()
@@ -106,10 +107,10 @@ private func releaseBeforeDatabase(in directory: String) throws {
   _ = try await queue.submit(
     try fleet.jobSpec(by: Fleet.laptop, schedule: Fleet.defaultSchedule, lifetime: 3600))
   await expectRejection(.signedBeforeReset) { try await queue.heartbeat(heartbeat) }
-  guard case .offer = try await queue.claim(claim) else {
-    Issue.record("a copy of a claim signed after the node's last heartbeat draws an offer")
-    return
-  }
+  // Taken, not refused: only the node's clock standing, not yet heard since the queue started, holds back an offer.
+  let outcome = try await queue.claim(claim)
+  #expect(outcome == .noWork)
+  #expect(queue.clockOffsets.standing(of: Fleet.mac) == nil)
 }
 
 /// Each migration is one transaction: one that fails part way leaves nothing of itself, and the upgrade applies in

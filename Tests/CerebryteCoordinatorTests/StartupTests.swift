@@ -162,6 +162,31 @@ private func changedSettings(
   #expect(standard.clockOffsets.tolerance.driftPartsPerMillion == 500)
 }
 
+/// The clock offset limits reach the queue, each within its range, and those not at their defaults are logged as the
+/// queue takes them.
+@Test(.timeLimit(.minutes(1))) func theClockOffsetLimitsReachTheQueueAndAreLogged() async throws {
+  let fleet = try Fleet()
+  let directory = try stateDirectory(fleet, storing: [fleet.roster])
+  let log = CapturedLog()
+  var limits = ClockOffsetLimitSettings()
+  limits.refuseMilliseconds = 8_000
+  limits.samples = 50
+  let queue = try await CoordinatorServer.openQueue(
+    stateDirectory: directory.path,
+    clocks: .coordinator(following: fleet.clock), sleeper: ManualSleepClock(), alerts: { _ in },
+    metrics: .forTests(), logger: Logger(label: "test") { _ in log }, clockOffsetLimits: limits
+  ).queue
+  #expect(queue.clockOffsetLimits.refuseMilliseconds == 8_000)
+  #expect(queue.clockOffsetLimits.samples == 20)
+  #expect(
+    log.all.filter { $0.1 == "coordinator_setting_changed" }.map { $0.2.mapValues { "\($0)" } } == [
+      ["setting": "clock_offset_refuse_milliseconds", "value": "8000", "default": "5000"],
+      ["setting": "clock_offset_samples", "value": "20", "default": "3"],
+    ])
+  let standard = try await open(try stateDirectory(fleet, storing: [fleet.roster]), fleet)
+  #expect(standard.clockOffsetLimits == .defaults)
+}
+
 @Test(.timeLimit(.minutes(1))) func theEnrollmentLogWindowReachesTheQueue() async throws {
   let fleet = try Fleet()
   let directory = try stateDirectory(fleet, storing: [fleet.roster])

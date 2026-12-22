@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
@@ -31,6 +32,8 @@ private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
   case .sealingCheckFailed: .sealingCheckFailed(check: .dropPrekeys, reason: "store_unavailable")
   case .enrollmentWithoutToken: .enrollmentWithoutToken(tokenID: "ef", suppressed: 0)
   case .clockRefusalsRepeated: .clockRefusalsRepeated(node: Fleet.mac, jobID: "ab", refusals: 3)
+  case .clockOffsetWarning: .clockOffsetWarning(node: Fleet.mac, figures: figures)
+  case .clockOffsetRefused: .clockOffsetRefused(node: Fleet.mac, figures: figures)
   case .coordinatorUnreachable, .attemptsFencedRepeatedly, .clockSkewSuspected, .identityKeyMismatch,
     .cancelRefused, .resultDeliveryUnconfirmed, .prekeyUnpublished, .prekeyChurn, .payloadUnsealFailed,
     .sessionFrameRejected, .sessionHandshakeRefusals, .sessionCapacityReached, .sessionSuiteBelowFloor,
@@ -38,6 +41,11 @@ private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
     nil
   }
 }
+
+/// A reading 6 s ahead, bounded from below only.
+private let figures = ClockOffsetFigures(
+  ClockOffsetReading(lowestMicroseconds: 6_000_000, highestMicroseconds: nil), estimate: nil,
+  limits: ClockOffsetLimitSettings.defaults.limits(vaultNode: false))
 
 /// One alert of each kind the queue raises, in the order of the tokens.
 private let everyQueueAlert: [QueueAlert] = AlertLabel.allCases.compactMap(queueAlert)
@@ -59,7 +67,7 @@ private func registry() -> MetricRegistry { MetricRegistry(role: .coordinator, n
   for token in AlertLabel.allCases {
     if let alert = queueAlert(token) { #expect(alert.token == token) }
   }
-  #expect(everyQueueAlert.count == 12)
+  #expect(everyQueueAlert.count == 14)
 }
 
 @Test(.timeLimit(.minutes(1))) func eachQueueAlertIsLoggedUnderItsTokenWithAlertTrue() {

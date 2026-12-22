@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteEnrollment
 import CerebryteJobs
 import CerebryteProtocol
@@ -62,6 +63,10 @@ let everyQueueRejection: [QueueRejection] = [
   .sealedPayload(.notSealed), .signersNotAuthorized, .enrollmentPrekey(.invalidConsole),
   .enrollmentRequest(.invalidProof), .tokenNotOpen, .tokenUsed, .clockReset(.invalidBody),
   .resetPredatesCoordinatorReset,
+  .clockOffsetExceeded(
+    ClockOffsetFigures(
+      ClockOffsetReading(lowestMicroseconds: 6_000_000, highestMicroseconds: nil), estimate: nil,
+      limits: ClockOffsetLimitSettings.defaults.limits(vaultNode: false))),
 ]
 
 /// A name for each case of each list's enum, from a switch with no default.
@@ -86,6 +91,7 @@ func caseName(_ value: QueueRejection) -> String {
   case .jobExpired: "jobExpired"
   case .outcomeNotAllowed: "outcomeNotAllowed"
   case .heartbeatRequired: "heartbeatRequired"
+  case .clockOffsetExceeded: "clockOffsetExceeded"
   case .staleHeartbeat: "staleHeartbeat"
   case .signedBeforeReset: "signedBeforeReset"
   case .staleReport: "staleReport"
