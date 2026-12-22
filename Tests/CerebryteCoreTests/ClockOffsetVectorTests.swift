@@ -18,11 +18,11 @@ import Testing
       == Data(contentsOf: ClockOffsetVectorFile.url))
 }
 
-/// Exchanges taken and discarded, a round trip at the resolution's edge, and estimates over a full window, past
+/// Exchanges taken and discarded, a round trip at the resolution's edge, which is never negative, and estimates over a full window, past
 /// it, with ties, and with nothing but discarded exchanges.
 @Test(.timeLimit(.minutes(1))) func clockOffsetVectorsCoverEachRule() throws {
   let file = try ClockOffsetVectorFile.load()
-  #expect(file.samples.contains { $0.sample?.roundTripMilliseconds == -1 })
+  #expect(file.samples.contains { $0.sample?.roundTripMilliseconds == 0 && $0.exchange.roundTrip == -1 })
   #expect(file.samples.contains { $0.sample == nil && $0.exchange.roundTrip == -2 })
   #expect(file.samples.contains { $0.sample == nil && $0.exchange.roundTrip < -2 })
   #expect(file.samples.contains { $0.sample == nil && $0.exchange.roundTrip > 0 })
@@ -181,7 +181,8 @@ struct ClockOffsetVectorFile: Codable {
         the coordinator received it and replied, by its clock, each later time measured on its side's monotonic \
         clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly \
         more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied \
-        + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width. An \
+        + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width, and the \
+        round trip their width less 2, never less than 0. An \
         exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's \
         integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest \
         of equally narrow ones. See docs/spec/time.md, "Measurement".
@@ -203,8 +204,9 @@ struct ClockOffsetVectorFile: Codable {
           name: "no time between the nodes", exchange: .init(base, 0, 0, 0, 0),
           sample: .init(lowest: -1, highest: 1, roundTrip: 0)),
         .init(
-          name: "a round trip of -1 ms, within the resolution", exchange: .init(base, 0, 0, 5, 4),
-          sample: .init(lowest: -1, highest: 0, roundTrip: -1)),
+          name: "a round trip of -1 ms, within the resolution, taken as none",
+          exchange: .init(base, 0, 0, 5, 4),
+          sample: .init(lowest: -1, highest: 0, roundTrip: 0)),
         .init(name: "a round trip of -2 ms, discarded", exchange: .init(base, 0, 0, 5, 3), sample: nil),
         .init(name: "a round trip of -5 ms, discarded", exchange: .init(base, 0, 0, 10, 5), sample: nil),
         .init(

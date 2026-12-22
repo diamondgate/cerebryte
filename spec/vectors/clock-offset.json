@@ -1,5 +1,5 @@
 {
-  "description" : "Heartbeat exchanges: when the node signed the heartbeat and received the answer, by its clock, and when the coordinator received it and replied, by its clock, each later time measured on its side's monotonic clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width. An exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest of equally narrow ones. See docs/spec/time.md, \"Measurement\".",
+  "description" : "Heartbeat exchanges: when the node signed the heartbeat and received the answer, by its clock, and when the coordinator received it and replied, by its clock, each later time measured on its side's monotonic clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width, and the round trip their width less 2, never less than 0. An exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest of equally narrow ones. See docs/spec/time.md, \"Measurement\".",
   "estimates" : [
     {
       "discarded" : 0,
@@ -249,11 +249,11 @@
         "node_received_at_milliseconds" : 1800000000004,
         "node_sent_at_milliseconds" : 1800000000000
       },
-      "name" : "a round trip of -1 ms, within the resolution",
+      "name" : "a round trip of -1 ms, within the resolution, taken as none",
       "sample" : {
         "highest_milliseconds" : 0,
         "lowest_milliseconds" : -1,
-        "round_trip_milliseconds" : -1
+        "round_trip_milliseconds" : 0
       }
     },
     {
