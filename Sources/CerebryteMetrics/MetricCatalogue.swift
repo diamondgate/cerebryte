@@ -104,6 +104,14 @@ public enum MetricCatalogue {
     "node_clock_samples_total", .counter,
     "Heartbeats taken, by what each did to the estimate: taken, discarded, unmatched, reset or unmeasured.",
     labels: [.node, .enumeration("result", ClockSampleResult.self)])
+  public static let nodeClockStanding = MetricFamily(
+    "node_clock_standing", .gauge,
+    "1 for the node's clock standing against the offset limits, 0 for every other.",
+    labels: [.node, .enumeration("standing", ClockStanding.self)])
+  public static let nodeClockOffsetWithheldTotal = MetricFamily(
+    "node_clock_offset_withheld_total", .counter,
+    "Claims and starts refused, and offers and waiting claims ended, for the node's clock standing.",
+    labels: [.node])
 
   // MARK: Authorization and roster
 
@@ -314,7 +322,8 @@ public enum MetricCatalogue {
     nodeExclusionsTotal,
     nodeProtocolViolationsTotal, nodeCapacityMemoryBytes, nodeCapacityCpuMillis, nodeMetricsReportsTotal,
     nodeMetricsReportAgeSeconds, nodeMetricsSamplesDroppedTotal, nodeMetricsRunChangesTotal,
-    nodeClockOffsetSeconds, nodeClockOffsetBoundSeconds, nodeClockSamplesTotal,
+    nodeClockOffsetSeconds, nodeClockOffsetBoundSeconds, nodeClockSamplesTotal, nodeClockStanding,
+    nodeClockOffsetWithheldTotal,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
     rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,
     rosterDeliveredTotal, rosterDeliveryBytes,

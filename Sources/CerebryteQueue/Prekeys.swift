@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
@@ -59,6 +60,10 @@ public enum QueueNotice: Equatable, Sendable {
   case metricsRefreshFailed(reason: String)
   /// A node's metrics report was refused once its signature verified, so the node is known.
   case metricsReportRefused(node: String, reason: String)
+  /// A node's clock standing moved (docs/spec/time.md, "Limits").
+  case clockStandingChanged(node: String, from: ClockStanding, to: ClockStanding, figures: ClockOffsetFigures)
+  /// The offers a node held as its standing turned `refused` could not be ended, for the queue's `reason`.
+  case clockOffsetOffersKept(node: String, reason: String)
 }
 
 /// One of the queue's sealing checks, which run after the work they follow and never hold it up.

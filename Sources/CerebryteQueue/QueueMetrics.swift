@@ -109,6 +109,8 @@ enum Counted {
   case overCapacity(node: String)
   /// The node refused an offer because its clock refuses new work.
   case clockRefused(node: String)
+  /// An offer ended for the node's clock standing.
+  case clockOffsetWithheld(node: String)
   /// The node may have become excluded from a job: an offer of it ended abandoned, for its clock or otherwise, or a
   /// refusal of it was recorded. Whether it did is read once the transaction has committed, as a failed read inside
   /// it could roll it back.
@@ -134,6 +136,7 @@ extension JobQueue {
       case .lapsedOffer(let node): increment(MetricCatalogue.nodeOffersLapsedTotal, node: node)
       case .overCapacity(let node): increment(MetricCatalogue.nodeOverCapacityTotal, node: node)
       case .clockRefused(let node): increment(MetricCatalogue.nodeClockRefusalsTotal, node: node)
+      case .clockOffsetWithheld(let node): countWithheld(from: node)
       case .exclusionCandidate: break
       case .decision(let labels, _): metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
       case .violation(let node, let reason):
@@ -159,9 +162,10 @@ extension JobQueue {
     case .offerTimedOut, .nodeSuspect: uncommitted.append(.lapsedOffer(node: attempt.nodeID))
     case .overCapacity: uncommitted.append(.overCapacity(node: attempt.nodeID))
     case .clockRefused: uncommitted.append(.clockRefused(node: attempt.nodeID))
+    case .clockOffset: uncommitted.append(.clockOffsetWithheld(node: attempt.nodeID))
     default: break
     }
-    guard state == .abandoned, reason != .startNotPermitted else { return }
+    guard state == .abandoned, reason != .startNotPermitted, reason != .clockOffset else { return }
     uncommitted.append(
       .exclusionCandidate(
         job: attempt.jobID, node: attempt.nodeID, end: reason == .clockRefused ? .clockRefused : .abandoned,
@@ -216,6 +220,11 @@ extension JobQueue {
           .clockRefusalsRepeated(node: pair.node, jobID: pair.job.lowercaseHex, refusals: now.clockRefused))
       }
     }
+  }
+
+  /// Counts a claim, start or offer withheld from `node` for its clock standing.
+  nonisolated func countWithheld(from node: String) {
+    increment(MetricCatalogue.nodeClockOffsetWithheldTotal, node: node)
   }
 
   private nonisolated func increment(

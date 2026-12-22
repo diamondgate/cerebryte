@@ -173,6 +173,47 @@ struct Serve: AsyncParsableCommand {
       """)
   var clockOffsetRestartDriftPpm = JobQueue.defaultClockOffsetRestartDriftPPM
 
+  @Option(
+    help: """
+      Raise clock_offset_warning for a node whose clock is beyond this many milliseconds of the coordinator's, \
+      either way, for clock_offset_samples readings in a row. From 250 to 30000.
+      """)
+  var clockOffsetWarnMilliseconds = ClockOffsetLimitSettings.defaults.warnMilliseconds
+
+  @Option(
+    help: """
+      Give a node no new work while its clock is beyond this many milliseconds of the coordinator's, either way, \
+      for clock_offset_samples readings in a row. From 1000 to 60000, and at least the warn limit.
+      """)
+  var clockOffsetRefuseMilliseconds = ClockOffsetLimitSettings.defaults.refuseMilliseconds
+
+  @Option(help: "Readings in a row that move a node's clock standing, either way. From 1 to 20.")
+  var clockOffsetSamples = ClockOffsetLimitSettings.defaults.samples
+
+  @Option(
+    help: """
+      The warn limit for a vault node, in milliseconds; the lesser of it and the fleet's applies. From 250 to \
+      30000.
+      """)
+  var clockOffsetVaultWarnMilliseconds = ClockOffsetLimitSettings.defaults.vaultWarnMilliseconds
+
+  @Option(
+    help: """
+      The refuse limit for a vault node, in milliseconds; the lesser of it and the fleet's applies. From 1000 to \
+      60000, and at least the vault warn limit.
+      """)
+  var clockOffsetVaultRefuseMilliseconds = ClockOffsetLimitSettings.defaults.vaultRefuseMilliseconds
+
+  var clockOffsetLimits: ClockOffsetLimitSettings {
+    var limits = ClockOffsetLimitSettings()
+    limits.warnMilliseconds = clockOffsetWarnMilliseconds
+    limits.refuseMilliseconds = clockOffsetRefuseMilliseconds
+    limits.samples = clockOffsetSamples
+    limits.vaultWarnMilliseconds = clockOffsetVaultWarnMilliseconds
+    limits.vaultRefuseMilliseconds = clockOffsetVaultRefuseMilliseconds
+    return limits
+  }
+
   /// On or off.
   enum Switch: String, ExpressibleByArgument, CaseIterable {
     case on, off
@@ -298,6 +339,13 @@ struct Serve: AsyncParsableCommand {
       JobQueue.clockOffsetRestartFloorRange)
     try Self.check(
       "clock_offset_restart_drift_ppm", clockOffsetRestartDriftPpm, JobQueue.clockOffsetRestartDriftRange)
+    do {
+      try clockOffsetLimits.validate(
+        window: clockOffsetWindow, restartFloorMilliseconds: clockOffsetRestartFloorMilliseconds,
+        restartDriftPPM: clockOffsetRestartDriftPpm)
+    } catch {
+      throw ValidationError(error.description)
+    }
     try Self.check(
       "clock_reset_refusal_log_window_seconds", clockResetRefusalLogWindowSeconds,
       CoordinatorServer.clockResetRefusalLogWindowRange)
@@ -353,7 +401,7 @@ struct Serve: AsyncParsableCommand {
       exportsNodeReports: metricsExportNodeReports == .on,
       clockOffsetWindow: clockOffsetWindow,
       clockOffsetRestartFloor: clockOffsetRestartFloorMilliseconds,
-      clockOffsetRestartDriftPPM: clockOffsetRestartDriftPpm
+      clockOffsetRestartDriftPPM: clockOffsetRestartDriftPpm, clockOffsetLimits: clockOffsetLimits
     )
     let queue = opened.queue
     await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)

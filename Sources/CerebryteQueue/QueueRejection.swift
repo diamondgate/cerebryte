@@ -40,6 +40,9 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case outcomeNotAllowed
   /// The node has no accepted heartbeat, or is suspect or lost.
   case heartbeatRequired
+  /// The node's clock standing is `refused`: by the coordinator's reading, its clock is beyond the refuse limit, or
+  /// cannot be told within it (docs/spec/time.md, "Limits").
+  case clockOffsetExceeded(ClockOffsetFigures)
   /// The heartbeat is older than the node's last accepted one.
   case staleHeartbeat
   /// A claim or heartbeat signed no later than the latest the coordinator took from its node before a reset of its
@@ -115,6 +118,7 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .jobExpired: "job_expired"
     case .outcomeNotAllowed: "outcome_not_allowed"
     case .heartbeatRequired: "heartbeat_required"
+    case .clockOffsetExceeded: "clock_offset_exceeded"
     case .staleHeartbeat: "stale_heartbeat"
     case .signedBeforeReset: "signed_before_reset"
     case .resetPredatesCoordinatorReset: "reset_predates_coordinator_reset"
@@ -165,6 +169,9 @@ public enum QueueRejection: Error, Equatable, Sendable {
         + "the successor of version \(current)."
     case .rosterChanged(let checked, let current):
       "checked under roster version \(checked); the coordinator holds version \(current). Send it again."
+    case .clockOffsetExceeded(let figures):
+      "This node's clock is beyond the coordinator's refuse limit of \(figures.refuseMilliseconds) ms either way, "
+        + "or cannot be told within it: it gets no new work until it is back within it."
     default: nil
     }
   }

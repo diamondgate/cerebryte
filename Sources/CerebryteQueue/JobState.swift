@@ -49,6 +49,9 @@ public enum TransitionReason: String, Codable, Sendable, CaseIterable {
   /// The node refused the offer because its clock refuses new work (docs/spec/time.md): it never ran, so the job
   /// is requeued with no retry counted and no exclusion.
   case clockRefused = "clock_refused"
+  /// The coordinator ended the offer because the node's clock standing is `refused` (docs/spec/time.md,
+  /// "Limits"): it never ran, so the job is requeued with no retry counted and no exclusion.
+  case clockOffset = "clock_offset"
   /// Refused at start because the node's live attempts exceed what it reports itself; counts toward excluding
   /// the node from the job.
   case overCapacity = "over_capacity"
@@ -83,8 +86,8 @@ enum QueueEvent: Equatable {
   case submitterNotActive
   case started
   case startedByHeartbeat
-  /// The offer was never started: `offerTimedOut`, `nodeSuspect`, `startNotPermitted`, `overCapacity` or
-  /// `clockRefused`.
+  /// The offer was never started: `offerTimedOut`, `nodeSuspect`, `startNotPermitted`, `overCapacity`,
+  /// `clockRefused` or `clockOffset`.
   case offerAbandoned(TransitionReason)
   case refused
   /// A worker's result other than `refused`.
@@ -146,7 +149,9 @@ func transition(
     // A held offer: whether its node ran it unacknowledged is unknown.
     return Transition(to: .outcomeUnknown, reason: .nodeLost)
   case (.assigned, .offerAbandoned(let reason))
-  where [.offerTimedOut, .nodeSuspect, .startNotPermitted, .overCapacity, .clockRefused].contains(reason):
+  where [.offerTimedOut, .nodeSuspect, .startNotPermitted, .overCapacity, .clockRefused, .clockOffset]
+    .contains(
+      reason):
     return Transition(to: .queued, reason: reason)
   case (.assigned, .refused): return Transition(to: .queued, reason: .refusedByWorker)
   // A held side-effects offer gets no definite outcome until its node answers (docs/spec/job-queue.md).

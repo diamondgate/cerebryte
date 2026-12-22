@@ -87,6 +87,7 @@ public enum Reason: String, MetricLabelEnum {
   case jobExpired = "job_expired"
   case outcomeNotAllowed = "outcome_not_allowed"
   case heartbeatRequired = "heartbeat_required"
+  case clockOffsetExceeded = "clock_offset_exceeded"
   case staleHeartbeat = "stale_heartbeat"
   case signedBeforeReset = "signed_before_reset"
   case resetPredatesCoordinatorReset = "reset_predates_coordinator_reset"
@@ -201,6 +202,7 @@ public enum TransitionReasonLabel: String, MetricLabelEnum {
   case nodeSuspect = "node_suspect"
   case startNotPermitted = "start_not_permitted"
   case clockRefused = "clock_refused"
+  case clockOffset = "clock_offset"
   case overCapacity = "over_capacity"
   case refusedByWorker = "refused_by_worker"
   case succeeded
@@ -428,8 +430,13 @@ public enum AlertLabel: String, MetricLabelEnum {
   case clockSteppedForward = "clock_stepped_forward"
   case clockRefusalsRepeated = "clock_refusals_repeated"
   case clockResetApplied = "clock_reset_applied"
+  case clockOffsetWarning = "clock_offset_warning"
+  case clockOffsetRefused = "clock_offset_refused"
   case tuiAuditWriteFailed = "tui_audit_write_failed"
 }
+
+/// A node's clock standing against the coordinator's offset limits (docs/spec/time.md, "Limits").
+extension ClockStanding: MetricLabelEnum {}
 
 /// A clock guard's state (docs/spec/time.md, "States").
 public enum ClockStateLabel: String, MetricLabelEnum {

@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
@@ -148,6 +149,12 @@ public enum QueueAlert: Equatable, Sendable {
   /// only across that many episodes of its clock refusing: it is excluded from the job. Raised once per node and
   /// job; `jobID` is lowercase hex.
   case clockRefusalsRepeated(node: String, jobID: String, refusals: Int64)
+  /// The node's clock standing moved to `warning`: by the coordinator's reading, its clock is beyond the warn limit,
+  /// or cannot be told within it (docs/spec/time.md, "Limits"). Raised once per move.
+  case clockOffsetWarning(node: String, figures: ClockOffsetFigures)
+  /// The node's clock standing moved to `refused`, as for `warning` against the refuse limit: it gets no new work.
+  /// Raised once per move.
+  case clockOffsetRefused(node: String, figures: ClockOffsetFigures)
 }
 
 /// The coordinator's current roster and how current it is.
@@ -267,9 +274,13 @@ public struct SchedulingState: Equatable, Sendable {
 
 /// The answer to a heartbeat.
 public struct HeartbeatReply: Equatable, Sendable {
-  /// The node the heartbeat was signed by, and the clock it reported, which the answer's times measure.
+  /// The node the heartbeat was signed by, when it signed it, Unix seconds, and the clock it reported, which the
+  /// answer's times measure.
   public let node: String
+  public let issuedAt: Int64
   public let clock: HeartbeatClock?
+  /// The limits the node's clock offset is judged by under the roster the heartbeat was taken under.
+  package let clockLimits: ClockOffsetLimits
   /// One per attempt the heartbeat listed, in its order.
   public let attempts: [AttemptReply]
   /// The longest `wait_seconds` a claim may ask for now; it can change with the tuning.

@@ -186,9 +186,13 @@ public struct CoordinatorAPI: APIProtocol {
         }
       }
       let times = ExchangeTimes(received: received, repliedAt: clockGuard.elapsed)
-      queue.clockOffsets.exchanged(
-        by: reply.node, reporting: reply.clock, receivedAt: times.receivedAt, repliedAt: times.repliedAt,
-        at: received.elapsed)
+      // The heartbeat's own listed offers were answered under the standing before its reading.
+      if let moved = queue.clockOffsets.exchanged(
+        by: reply.node, reporting: reply.clock, issuedAt: reply.issuedAt, receivedAt: times.receivedAt,
+        repliedAt: times.repliedAt, at: received.elapsed, limits: reply.clockLimits)
+      {
+        await queue.clockStandingChanged(moved)
+      }
       return .ok(
         .init(
           body: .json(
@@ -200,7 +204,12 @@ public struct CoordinatorAPI: APIProtocol {
               roster_checkpoint: reply.roster.checkpoint.map(Base64EncodedData.init),
               prekey_id: reply.prekeyID.map(\.lowercased),
               clock_reset: reply.clockReset.map(Base64EncodedData.init),
-              clock: Components.Schemas.ExchangeTimes(times)))))
+              clock: Components.Schemas.ExchangeTimes(times),
+              clock_standing: try queue.clockOffsets.standing(of: reply.node).map {
+                standing throws(APIProblem) in
+                try Components.Schemas.ClockStanding(
+                  standing, figures: queue.clockOffsets.figures(of: reply.node), limits: reply.clockLimits)
+              }))))
     }
   }
 
@@ -454,6 +463,17 @@ struct ExchangeTimes: Equatable, Sendable {
   init(received: RawReading, repliedAt elapsed: Duration) {
     receivedAt = received.milliseconds
     repliedAt = received.milliseconds(at: elapsed)
+  }
+}
+
+extension Components.Schemas.ClockStanding {
+  init(_ standing: ClockStanding, figures: ClockOffsetFigures?, limits: ClockOffsetLimits) throws(APIProblem)
+  {
+    guard let standing = standingPayload(rawValue: standing.rawValue) else { throw .unrepresentable }
+    self.init(
+      standing: standing, offset_milliseconds: figures?.offsetMilliseconds,
+      bound_milliseconds: figures?.boundMilliseconds, warn_milliseconds: limits.warnMilliseconds,
+      refuse_milliseconds: limits.refuseMilliseconds)
   }
 }
 
