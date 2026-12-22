@@ -46,15 +46,28 @@ private final class PauseClock: Clock, Sendable {
   }
 }
 
+/// The lines of standard error the calls handed on.
+private final class Lines: Sendable {
+  private let held = Mutex<[String]>([])
+
+  var all: [String] { held.withLock { $0 } }
+
+  func add(_ line: String) { held.withLock { $0.append(line) } }
+}
+
 private func invocations(
   _ scene: CommandScene, at coordinator: String, terminal: TestTerminal = TestTerminal(),
+  lines: Lines = Lines(),
   configure: (inout cerebryte.Environment) -> Void = { _ in }
 ) throws -> ToolInvocations {
   let options = try GlobalOptions.parse(
     ["--state-directory", scene.state.path, "--coordinator", coordinator])
   var environment = scene.environment(terminal)
   configure(&environment)
-  return ToolInvocations(global: options, environment: environment, logger: scene.log.logger)
+  return ToolInvocations(
+    global: options, environment: environment, logger: scene.log.logger,
+    // The scene's short wait: an open behind one waiting for a lock waits too.
+    stateLockWaitMilliseconds: 100, stderrLines: { lines.add($0) })
 }
 
 private func listJobs(_ tools: ToolInvocations) async -> Result<Int, Failure> {
@@ -96,6 +109,48 @@ func readGivesUpAsBusy() async throws {
     let tools = try invocations(scene, at: coordinator) { $0.sleeper = pauses }
     #expect(token(await listJobs(tools)) == "state_directory_busy")
     #expect(pauses.sleeps.count == 3)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func cancelDuringABusyReadStopsRetrying() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let held = try HeldDirectory(scene)
+    defer { held.release() }
+    // The pause is slept in the read's own task, which this cancels.
+    let pauses = PauseClock { _ in withUnsafeCurrentTask { $0?.cancel() } }
+    let tools = try invocations(scene, at: coordinator) { $0.sleeper = pauses }
+    let interrupted = await Task { await listJobs(tools) }.value
+    #expect(token(interrupted) == "interrupted")
+    #expect(pauses.sleeps.count == 1)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func toolCallsWaitBrieflyForTheStateLock() async throws {
+  let scene = try await CommandScene()
+  let tools = ToolInvocations(
+    global: try GlobalOptions.parse(["--state-directory", scene.state.path]),
+    environment: scene.environment(TestTerminal()), logger: scene.log.logger)
+  #expect(tools.environment.stateLockWaitMilliseconds == 250)
+}
+
+/// Nothing a command writes reaches the terminal the conversation is drawn on.
+@Test(.timeLimit(.minutes(1)))
+func commandOutputIsCaptured() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let terminal = TestTerminal()
+    let lines = Lines()
+    let tools = try invocations(scene, at: coordinator, terminal: terminal, lines: lines)
+    _ = try await tools.read { (invocation) async throws(Failure) in
+      invocation.print(lines: ["an answer"])
+      invocation.warn("first\nsecond \u{1B}[2J")
+    }.get()
+    #expect(terminal.output.isEmpty)
+    #expect(terminal.error.isEmpty)
+    #expect(lines.all == ["cerebryte: first", "second ?[2J"])
   }
 }
 
@@ -144,15 +199,15 @@ func sessionOpenedGoesToTheSeam() async throws {
   let scene = try await CommandScene(coordinatorClockOffset: 40)
   try await serving(scene) { coordinator in
     let opened = Mutex<[OpenedSession]>([])
-    let terminal = TestTerminal()
-    let tools = try invocations(scene, at: coordinator, terminal: terminal) {
+    let lines = Lines()
+    let tools = try invocations(scene, at: coordinator, lines: lines) {
       $0.sessionOpened = { session in opened.withLock { $0.append(session) } }
     }
     _ = try await listJobs(tools).get()
     let sessions = opened.withLock { $0 }
     #expect(sessions.count == 1)
     #expect(sessions.first.map { (39...41).contains($0.clockOffsetSeconds) } == true)
-    #expect(!terminal.error.contains("clock_offset"))
+    #expect(!lines.all.contains { $0.contains("clock_offset") })
   }
 }
 

@@ -1,20 +1,36 @@
 import CerebryteAgent
+import CerebryteTerminal
 import Dispatch
 import Logging
+import Synchronization
 
 /// Runs each tool call of a conversation as one invocation of the client, holding the state directory only for as
 /// long as the call lasts, so that other `cerebryte` commands can run beside the conversation.
 struct ToolInvocations: Sendable {
+  /// Where the client database is opened and released: opening waits for another process's lock, and closing may
+  /// sync to disk, so neither runs on Swift's cooperative pool.
+  private static let stateQueue = DispatchQueue(label: "cerebryte.tool-invocations.state")
+
   private let global: GlobalOptions
-  private let environment: Environment
+  /// What each call runs with: the one given, its terminal and its wait for the state lock replaced.
+  let environment: Environment
   private let logger: Logger
   private let busyRetries: Int
   private let busyPause: Duration
 
+  /// - Parameters:
+  ///   - stateLockWaitMilliseconds: how long each try to open waits for another process's lock: short, as the
+  ///     operator is waiting and ``read(_:)`` tries again.
+  ///   - stderrLines: given each line a call writes to standard error, made safe for the terminal. What it writes
+  ///     to standard output is dropped.
   init(
     global: GlobalOptions, environment: Environment, logger: Logger, busyRetries: Int = 3,
-    busyPause: Duration = .milliseconds(200)
+    busyPause: Duration = .milliseconds(200), stateLockWaitMilliseconds: Int32 = 250,
+    stderrLines: @escaping @Sendable (String) -> Void = { _ in }
   ) {
+    var environment = environment
+    environment.terminal = CapturingTerminal(stderrLines: stderrLines)
+    environment.stateLockWaitMilliseconds = stateLockWaitMilliseconds
     self.global = global
     self.environment = environment
     self.logger = logger
@@ -38,36 +54,83 @@ struct ToolInvocations: Sendable {
   ) async -> Result<T, Failure> {
     var remaining = retries
     var opened = await open()
-    while remaining > 0, case .failure(let failure) = opened, failure.token == "state_directory_busy" {
+    while remaining > 0, !Task.isCancelled, case .failure(let failure) = opened,
+      failure.token == "state_directory_busy"
+    {
       remaining -= 1
-      // Cut short only by cancellation, which is checked once the directory opens.
+      // Cut short only by cancellation, checked next.
       try? await environment.sleeper.sleep(for: busyPause)
-      opened = await open()
+      if !Task.isCancelled { opened = await open() }
     }
     switch opened {
     case .failure(let failure):
-      return .failure(failure)
-    case .success(let invocation):
-      return await invocation.closing { (invocation) async throws(Failure) -> T in
-        guard !Task.isCancelled else {
-          throw .local("interrupted: the call was interrupted before anything was sent")
-        }
-        return try await body(invocation)
+      return .failure(Task.isCancelled ? Self.interrupted : failure)
+    case .success(let held):
+      let result = await use(held, body)
+      await Self.onStateQueue { held.release() }
+      return result
+    }
+  }
+
+  /// A function of its own, so that no reference to the invocation outlives it.
+  private func use<T>(
+    _ held: HeldInvocation, _ body: (Invocation) async throws(Failure) -> T
+  ) async -> Result<T, Failure> {
+    await held.invocation.closing { (invocation) async throws(Failure) -> T in
+      guard !Task.isCancelled else { throw Self.interrupted }
+      return try await body(invocation)
+    }
+  }
+
+  private static var interrupted: Failure {
+    .local("interrupted: the call was interrupted before anything was sent")
+  }
+
+  private func open() async -> Result<HeldInvocation, Failure> {
+    await Self.onStateQueue {
+      Result { () throws(Failure) in
+        HeldInvocation(try Invocation.open(global, in: environment, logger: logger))
       }
     }
   }
 
-  /// Opens off Swift's cooperative pool: it blocks while another process holds the directory.
-  private func open() async -> Result<Invocation, Failure> {
+  private static func onStateQueue<Value: Sendable>(_ body: @escaping @Sendable () -> Value) async -> Value {
     await withCheckedContinuation { continuation in
-      DispatchQueue.global().async {
-        continuation.resume(
-          returning: Result { () throws(Failure) in
-            try Invocation.open(global, in: environment, logger: logger)
-          })
-      }
+      stateQueue.async { continuation.resume(returning: body()) }
     }
   }
+}
+
+/// The one lasting reference to a call's invocation, and through it to the client database, so that both are
+/// released where ``release()`` is called.
+private final class HeldInvocation: Sendable {
+  private let held: Mutex<Invocation?>
+
+  init(_ invocation: Invocation) { held = Mutex(invocation) }
+
+  /// Not to be read after ``release()``.
+  var invocation: Invocation {
+    guard let invocation = held.withLock({ $0 }) else {
+      preconditionFailure("an invocation read after its release")
+    }
+    return invocation
+  }
+
+  func release() { held.withLock { $0 = nil } }
+}
+
+/// The terminal of a tool call. A command's standard output is for a shell, and is dropped.
+private struct CapturingTerminal: Terminal {
+  let stderrLines: @Sendable (String) -> Void
+
+  func write(_ text: String, to stream: Stream) {
+    guard stream == .error else { return }
+    for line in text.unicodeScalars.split(separator: "\n") {
+      stderrLines(SafeText.printable(String(line)))
+    }
+  }
+
+  func readLine() -> String? { nil }
 }
 
 /// What a tool call that failed tells the conversation.
