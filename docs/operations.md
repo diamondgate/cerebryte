@@ -282,6 +282,30 @@ They are logged when the event is written to the clock's event log: at once at s
 
 Measuring each node's clock offset against the coordinator, with its own metric, alert and limits, is planned; until it exists, a worker's clock out of step is seen only as requests refused for their time window (`clock_skew_suspected`).
 
+### Clock faults in development
+
+A debug build of `cerebryte-coordinator serve` and `cerebryte-worker run`, as `swift build` makes it ([Getting started](getting-started.md)), takes `--clock-offset-seconds`: the node reads its system clock that many seconds ahead, or behind when negative, from -315 360 000 to 315 360 000, 10 years either way. It injects a clock fault into a real process without changing the Mac's clock, for testing the guard and its recovery. It is never for production:
+
+- Only a debug build has it. A release build (`swift build -c release`) has no such option and refuses it as unknown (exit code 64). A debug build leaves it out of `--help`; `--help-hidden` shows it.
+- A node refuses to start with an offset other than 0 unless it trusts a development fleet: under a production fleet's trust, or a worker's with no trust yet because it is not enrolled, it stops before it opens anything.
+- An offset other than 0 is logged at start as `coordinator_setting_changed` or `worker_setting_changed`, with `setting` `clock_offset_seconds`.
+
+Only the node's raw time moves. Its monotonic and boot clocks are the machine's, so to the guard an offset is the system clock stepped ([time.md](spec/time.md#forward-steps)): a node started at +3 600 s on a state directory that holds a mark settles before it adopts that time, and one started again at 0 is a clock corrected, `behind` the mark it left. The offset is read once, as the process starts; changing it means a restart. Everything else on the Mac reads the machine's clock, the clients, `cerebryte-dev` and the other node included, so an offset of more than the 120 s tolerance has the node's signed requests refused by its peers, and theirs by it, as a clock that far out would.
+
+#### Checking clock resets end to end
+
+`scripts/clock-reset-check.sh [work directory]` runs the recovery above on real processes of a debug build on this Mac, in a new development fleet, and stops at the first step that does not turn out as expected:
+
+1. It builds the debug executables, makes the fleet, starts a coordinator, enrolls it, a worker and an operator device, each with a software key, and runs a job.
+2. It restarts the coordinator at +3 600 s, with `clock_step_settle_seconds` at 30, until the coordinator adopts that time, then at 0. The coordinator starts `behind`, answers 503 `clock_behind` but for its health check, its scrape listener shows `clock_state` `behind`, and the device opens no session.
+3. It signs and publishes a reset naming a mark one second lower, which the coordinator refuses (`mark_mismatch`), then a reset of the coordinator's mark with `cerebryte-dev clock reset --send`: `applied`, and the coordinator completes its quarantine. After a new checkpoint the device opens a new session and a job runs on the worker, which carried on through it all.
+4. It restarts the worker at +3 600 s until the worker adopts that time, then at 0: `behind`.
+5. It publishes a reset of the worker's mark. The coordinator holds it and relays it in a heartbeat answer; the worker applies it, deletes its prekey, completes its quarantine, publishes a new prekey, and runs a job.
+
+It takes 2 to 3 minutes once built, most of it the two settles and the waits for heartbeats, which is why it is a script and not a test: a test has 1 minute, and CI does not run it. It never changes the Mac's clock, listens on loopback ports 23740 to 23742 (`CEREBRYTE_CHECK_PORT` sets the first), and stops only the processes it started, by the PIDs it lists in `pids` in the work directory. The work directory, by default a new one under `$TMPDIR`, is kept with every process's log; remove it when done.
+
+One step of the quarantine it cannot show: the coordinator ending every open session (`session_closed` with `reason` `clock_reset`). The coordinator holds sessions in memory alone, so the restart that corrects its clock has already ended them, and while it is `behind` it opens none. The coordinator's tests cover that step.
+
 ## Vault-node hardening
 
 - A dedicated macOS user runs the vault; key blobs are mode 0600.
