@@ -1,0 +1,93 @@
+import CerebryteAgent
+import CerebryteTerminal
+import Logging
+
+/// What the operator can type after a slash in the editor. Only the operator's own submitted lines reach it.
+protocol SlashCommandTable: Sendable {
+  /// Runs the command that `line`, given without its slash, names; nil when no command has that name.
+  func run(_ line: String) async -> SlashCommandOutcome?
+}
+
+enum SlashCommandOutcome: Sendable {
+  /// Lines to show the operator.
+  case notices([String])
+  case quit
+}
+
+/// The conversational client on the terminal: reads keys, shows the conversation, and asks the operator about
+/// each call the rules leave to them.
+///
+/// The conversation's approver must be a `TerminalApprover` on the same `inbox`. So must be the stderr lines of its
+/// tool calls (``TuiInbox/notice(_:)``), its logger (``NoticeLogHandler``) and the session-opened seam
+/// (``TuiInbox/sessionOpened(_:)``): nothing else may write to the terminal while the app draws on it.
+final class TuiApp: Sendable {
+  private let device: any TerminalDevice
+  private let inbox: TuiInbox
+  private let conversation: Conversation
+  private let commands: any SlashCommandTable
+  private let clock: any Clock<Duration>
+  private let clockOffsetWarningSeconds: Int64
+
+  /// - Parameters:
+  ///   - clock: what the escape, paste and quit timers run on.
+  ///   - clockOffsetWarningSeconds: beyond this the status line warns of the coordinator's clock offset.
+  init(
+    device: any TerminalDevice, inbox: TuiInbox, conversation: Conversation, commands: any SlashCommandTable,
+    clock: any Clock<Duration>, clockOffsetWarningSeconds: Int64
+  ) {
+    self.device = device
+    self.inbox = inbox
+    self.conversation = conversation
+    self.commands = commands
+    self.clock = clock
+    self.clockOffsetWarningSeconds = clockOffsetWarningSeconds
+  }
+
+  /// Runs until the operator quits or the terminal ends. Runs once.
+  func run() async -> ExitStatus {
+    var loop = EventLoop(
+      device: device, inbox: inbox, conversation: conversation, commands: commands, clock: clock,
+      clockOffsetWarningSeconds: clockOffsetWarningSeconds)
+    let device = device
+    let inbox = inbox
+    let reading = Task {
+      for await bytes in device.bytes() { inbox.read(bytes) }
+      inbox.post(.inputEnded)
+    }
+    let resizing = Task {
+      for await _ in device.resizes() { inbox.post(.resized) }
+    }
+    if await loop.start() {
+      for await input in inbox.inputs {
+        guard await loop.handle(input) else { break }
+      }
+    }
+    reading.cancel()
+    resizing.cancel()
+    inbox.close()
+    await loop.finish()
+    return .done
+  }
+}
+
+/// Hands each log line at `notice` or above to the app as a notice, as the CLI writes it to standard error
+/// (`level token key=value ...`), and drops the rest: a line written to the terminal itself would be drawn over the
+/// screen.
+struct NoticeLogHandler: LogHandler {
+  let inbox: TuiInbox
+  var logLevel = Logger.Level.notice
+  var metadata: Logger.Metadata = [:]
+
+  subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+    get { metadata[key] }
+    set { metadata[key] = newValue }
+  }
+
+  func log(event: LogEvent) {
+    let fields = metadata.merging(event.metadata ?? [:]) { $1 }
+      .sorted { $0.key < $1.key }
+      .map { " \(SafeText.printable($0.key))=\(SafeText.printable("\($0.value)"))" }
+      .joined()
+    inbox.notice("\(event.level) \(SafeText.printable(event.message.description))\(fields)")
+  }
+}

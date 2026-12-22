@@ -1,0 +1,486 @@
+import CerebryteAgent
+import Foundation
+import Logging
+import Synchronization
+import Testing
+
+@testable import CerebryteTerminal
+@testable import cerebryte
+
+/// A terminal a test types into and reads back, with no TTY behind it.
+final class ScriptedTerminal: TerminalDevice {
+  let colorAllowed: Bool
+  private let state: Mutex<(columns: Int, rows: Int, writes: [String])>
+  private let input = AsyncStream<[UInt8]>.makeStream()
+  private let resize = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+  init(columns: Int = 80, rows: Int = 24, colorAllowed: Bool = false) {
+    self.colorAllowed = colorAllowed
+    state = Mutex((columns, rows, []))
+  }
+
+  var writes: [String] { state.withLock { $0.writes } }
+  var output: String { writes.joined() }
+
+  func write(_ text: String) throws(TerminalError) {
+    state.withLock { $0.writes.append(text) }
+  }
+
+  func size() -> (columns: Int, rows: Int) {
+    state.withLock { ($0.columns, $0.rows) }
+  }
+
+  func bytes() -> AsyncStream<[UInt8]> { input.stream }
+  func resizes() -> AsyncStream<Void> { resize.stream }
+
+  /// Delivers `text` as one read.
+  func type(_ text: String) {
+    input.continuation.yield(Array(text.utf8))
+  }
+
+  func resize(columns: Int, rows: Int) {
+    state.withLock {
+      $0.columns = columns
+      $0.rows = rows
+    }
+    resize.continuation.yield()
+  }
+
+  /// Waits, a bounded time, for the output to contain `text`.
+  func waitForOutput(containing text: String) async -> Bool {
+    for _ in 0..<4000 {
+      if output.contains(text) { return true }
+      try? await Task.sleep(for: .milliseconds(5))
+    }
+    return false
+  }
+}
+
+/// A clock that moves only when the test moves it. A sleep ends once the clock reaches its deadline, or throws if
+/// its task is cancelled first.
+final class HandClock: Clock, Sendable {
+  struct Instant: InstantProtocol {
+    var offset: Duration
+
+    func advanced(by duration: Duration) -> Instant { Instant(offset: offset + duration) }
+    func duration(to other: Instant) -> Duration { other.offset - offset }
+    static func < (lhs: Instant, rhs: Instant) -> Bool { lhs.offset < rhs.offset }
+  }
+
+  private struct Sleeper {
+    var deadline: Duration
+    var continuation: CheckedContinuation<Void, any Error>
+  }
+
+  private struct State {
+    var now = Duration.zero
+    var sleepers: [Int: Sleeper] = [:]
+    var cancelled: Set<Int> = []
+    var nextID = 0
+  }
+
+  private let state = Mutex(State())
+
+  var now: Instant { Instant(offset: state.withLock { $0.now }) }
+  var minimumResolution: Duration { .zero }
+
+  func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+    let id = state.withLock { state in
+      defer { state.nextID += 1 }
+      return state.nextID
+    }
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        let outcome: Result<Void, any Error>? = state.withLock { state in
+          if state.cancelled.remove(id) != nil { return .failure(CancellationError()) }
+          if deadline.offset <= state.now { return .success(()) }
+          state.sleepers[id] = Sleeper(deadline: deadline.offset, continuation: continuation)
+          return nil
+        }
+        if let outcome { continuation.resume(with: outcome) }
+      }
+    } onCancel: {
+      let sleeper = state.withLock { state in
+        guard let sleeper = state.sleepers.removeValue(forKey: id) else {
+          state.cancelled.insert(id)
+          return Sleeper?.none
+        }
+        return sleeper
+      }
+      sleeper?.continuation.resume(throwing: CancellationError())
+    }
+  }
+
+  func advance(by duration: Duration) {
+    let due = state.withLock { state in
+      state.now += duration
+      let due = state.sleepers.filter { $0.value.deadline <= state.now }
+      for id in due.keys { state.sleepers[id] = nil }
+      return due.values.map(\.continuation)
+    }
+    due.forEach { $0.resume() }
+  }
+}
+
+/// A provider whose response never ends until its request is cancelled.
+final class HangingProvider: ModelProvider {
+  let id = "hanging"
+  private let open = Mutex<[AsyncThrowingStream<ModelEvent, any Error>.Continuation]>([])
+
+  func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, any Error> {
+    AsyncThrowingStream { continuation in
+      open.withLock { $0.append(continuation) }
+    }
+  }
+}
+
+/// Runs and counts the calls it is given.
+final class RecordingHandler: ToolHandler {
+  private let recorded = Mutex<[JSONValue]>([])
+
+  var inputs: [JSONValue] { recorded.withLock { $0 } }
+
+  func run(_ input: JSONValue) async -> ToolOutcome {
+    recorded.withLock { $0.append(input) }
+    return .result(.object(["ok": .bool(true)]), untrusted: [])
+  }
+}
+
+/// The commands a test types after a slash: `quit`, and `echo` with what follows it.
+struct TestCommands: SlashCommandTable {
+  func run(_ line: String) async -> SlashCommandOutcome? {
+    if line == "quit" { return .quit }
+    guard line.hasPrefix("echo ") else { return nil }
+    return .notices([String(line.dropFirst(5))])
+  }
+}
+
+func jobTool(
+  _ name: String, _ effect: ToolDefinition.Effect, touchPossible: Bool = false, _ handler: any ToolHandler
+)
+  -> Tool
+{
+  Tool(
+    definition: ToolDefinition(
+      name: name, description: name,
+      parameters: [Parameter(name: "job_id", kind: .string(maxLength: 64), required: true, description: "")],
+      effect: effect, touchPossible: touchPossible),
+    handler: handler)
+}
+
+/// A directory for one test's journal, removed when it is released.
+final class JournalDirectory: Sendable {
+  let path = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).path
+
+  init() throws {
+    try FileManager.default.createDirectory(
+      atPath: path, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  }
+
+  deinit { try? FileManager.default.removeItem(atPath: path) }
+
+  var journalPath: String { path + "/journal.jsonl" }
+}
+
+func testConversation(
+  _ providers: [String: any ModelProvider], config: RoutingConfig? = nil, tools: [Tool] = [],
+  approver: any Approver, journal: AuditJournal? = nil
+) throws -> Conversation {
+  let only = Route(name: "only", provider: providers.keys.sorted()[0], model: "m", effort: "low")
+  let router = try Router(
+    config: config ?? RoutingConfig(routes: ["only": only], use: ["conversation": "only"]),
+    providers: providers)
+  return try Conversation(
+    system: "system", tools: tools, router: router, permissions: PermissionEngine(rules: []),
+    approver: approver, journal: journal)
+}
+
+/// The event loop driven by hand: the test hands it each read, and whatever its timers and the conversation post.
+struct LoopHarness {
+  let device: ScriptedTerminal
+  let clock = HandClock()
+  let inbox = TuiInbox()
+  var loop: EventLoop
+  private var inputs: AsyncStream<TuiInput>.AsyncIterator
+
+  init(
+    device: ScriptedTerminal = ScriptedTerminal(), commands: any SlashCommandTable = TestCommands(),
+    conversation: (TerminalApprover) throws -> Conversation
+  ) throws {
+    self.device = device
+    let made = try conversation(TerminalApprover(inbox: inbox))
+    loop = EventLoop(
+      device: device, inbox: inbox, conversation: made, commands: commands, clock: clock,
+      clockOffsetWarningSeconds: 5)
+    inputs = inbox.inputs.makeAsyncIterator()
+  }
+
+  init(provider: any ModelProvider, device: ScriptedTerminal = ScriptedTerminal(), tools: [Tool] = []) throws
+  {
+    try self.init(device: device) { approver in
+      try testConversation(["p": provider], tools: tools, approver: approver)
+    }
+  }
+
+  /// Hands the loop `text` as one read; false once the loop quits.
+  mutating func read(_ text: String) async -> Bool {
+    await read(Array(text.utf8))
+  }
+
+  mutating func read(_ bytes: [UInt8], beforeTheLastCard: Bool = false) async -> Bool {
+    await loop.handle(.bytes(bytes, cardsDrawn: inbox.cardsDrawn - (beforeTheLastCard ? 1 : 0)))
+  }
+
+  /// Hands the loop what is posted to it, until it has handled one that `stop` matches; false once it quits.
+  mutating func handle(until stop: (TuiInput) -> Bool) async -> Bool {
+    while let input = await inputs.next() {
+      guard await loop.handle(input) else { return false }
+      if stop(input) { return true }
+    }
+    return false
+  }
+
+  /// Handles what is posted until the turn ends.
+  mutating func finishTurn() async -> Bool {
+    await handle { if case .conversation(.turnEnded) = $0 { true } else { false } }
+  }
+
+  mutating func fire(_ timer: TuiTimer, after duration: Duration) async -> Bool {
+    clock.advance(by: duration)
+    return await handle { if case .timer(timer, _) = $0 { true } else { false } }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func timersFlushAnEscapeAndEndAnIdlePaste() async throws {
+  var harness = try LoopHarness(provider: HangingProvider())
+  #expect(await harness.loop.start())
+  #expect(await harness.read("go\r"))
+  #expect(await harness.read("\u{1B}"))
+  #expect(!harness.device.output.contains("interrupting"))
+
+  #expect(await harness.fire(.escape, after: .milliseconds(50)))
+  #expect(harness.device.output.contains("interrupting"))
+  #expect(await harness.finishTurn())
+  #expect(harness.device.output.contains("! interrupted\n"))
+
+  #expect(await harness.read("\u{1B}[200~hello"))
+  // The escape timer of that read comes due; the paste stays open.
+  #expect(await harness.fire(.escape, after: .milliseconds(999)))
+  #expect(!harness.device.output.contains("❯ hello"))
+  #expect(await harness.fire(.paste, after: .milliseconds(1)))
+  #expect(harness.device.output.contains("❯ hello"))
+}
+
+@Test(.timeLimit(.minutes(1))) func editorRefusalShowsANotice() async throws {
+  var harness = try LoopHarness(provider: ScriptedProvider(turns: []))
+  #expect(await harness.loop.start())
+  let overCap = String(repeating: "a", count: KeyDecoder.maximumPasteBytes + 1)
+  #expect(await harness.read("\u{1B}[200~\(overCap)\u{1B}[201~"))
+  #expect(harness.device.output.contains("! paste too large; nothing was inserted\n"))
+
+  let atCap = String(repeating: "a", count: LineEditor.maximumInputBytes)
+  #expect(await harness.read("\u{1B}[200~\(atCap)\u{1B}[201~"))
+  #expect(await harness.read("b"))
+  #expect(harness.device.output.contains("! input too long; nothing was inserted\n"))
+}
+
+@Test(.timeLimit(.minutes(1))) func resizeWritesALineBreakThenForgetsRowsAndRedraws() async throws {
+  var harness = try LoopHarness(provider: ScriptedProvider(turns: []))
+  #expect(await harness.loop.start())
+  #expect(await harness.read("one\u{1B}\rtwo"))
+  harness.device.resize(columns: 50, rows: 20)
+
+  #expect(await harness.loop.handle(.resized))
+
+  var editor = LineEditor()
+  for key in [Key.character("o"), .character("n"), .character("e"), .newline] { _ = editor.apply(key) }
+  for character in "two" { _ = editor.apply(.character(character)) }
+  var fresh = InputArea()
+  #expect(
+    harness.device.writes.last
+      == "\r\n" + fresh.redraw(editor: editor, status: nil, width: 50, height: 20))
+}
+
+@Test(.timeLimit(.minutes(1))) func rendererColorFollowsTheDevice() async throws {
+  func drawn(colorAllowed: Bool) async throws -> String {
+    let provider = ScriptedProvider(turns: [[.textDelta("a **bold** word"), .stop(.endTurn)]])
+    var harness = try LoopHarness(
+      provider: provider, device: ScriptedTerminal(colorAllowed: colorAllowed))
+    #expect(await harness.loop.start())
+    #expect(await harness.read("go\r"))
+    #expect(await harness.finishTurn())
+    return harness.device.output
+  }
+
+  #expect(try await drawn(colorAllowed: true).contains("⏺ a \u{1B}[1m**bold**\u{1B}[0m word\n"))
+  #expect(try await drawn(colorAllowed: false).contains("⏺ a **bold** word\n"))
+  // The device turns color off for NO_COLOR, set to anything.
+  #expect(
+    try await drawn(colorAllowed: StandardTerminalDevice.colorAllowed(environment: ["NO_COLOR": ""]))
+      .contains("⏺ a **bold** word\n"))
+}
+
+@Test(.timeLimit(.minutes(1))) func enterWithAPasteEndOrBeforePrintableBytesIsANewline() async throws {
+  let provider = ScriptedProvider(turns: [[.stop(.endTurn)]])
+  var harness = try LoopHarness(provider: provider)
+  #expect(await harness.loop.start())
+
+  #expect(await harness.read("\u{1B}[200~ab\u{1B}[201~\r"))
+  #expect(await harness.read("c\rd"))
+  #expect(provider.requests.isEmpty)
+  #expect(harness.device.writes.last?.contains("❯ ab\r\n  c\r\n  d") == true)
+
+  #expect(await harness.read("\r"))
+  #expect(await harness.finishTurn())
+  #expect(provider.requests.first?.messages.first?.parts == [.text("ab\nc\nd")])
+}
+
+@Test(.timeLimit(.minutes(1))) func controlCOnAnEmptyLineAsksThenQuitsWithinTwoSeconds() async throws {
+  var harness = try LoopHarness(provider: ScriptedProvider(turns: []))
+  #expect(await harness.loop.start())
+
+  #expect(await harness.read("\u{03}"))
+  #expect(harness.device.writes.last?.contains("press Ctrl-C again to quit") == true)
+  #expect(await harness.fire(.controlC, after: .seconds(2)))
+  #expect(harness.device.writes.last?.contains("press Ctrl-C again to quit") == false)
+
+  #expect(await harness.read("\u{03}"))
+  #expect(await harness.read("\u{03}") == false)
+}
+
+@Test(.timeLimit(.minutes(1))) func altLetterNeverInterruptsATurn() async throws {
+  var harness = try LoopHarness(provider: HangingProvider())
+  #expect(await harness.loop.start())
+  #expect(await harness.read("go\r"))
+
+  #expect(await harness.read("\u{1B}x"))
+  #expect(await harness.fire(.escape, after: .milliseconds(50)))
+  #expect(!harness.device.output.contains("interrupting"))
+  #expect(!harness.device.output.contains("❯ x"))
+
+  #expect(await harness.read("\u{1B}"))
+  #expect(await harness.fire(.escape, after: .milliseconds(50)))
+  #expect(harness.device.output.contains("interrupting"))
+  #expect(await harness.finishTurn())
+}
+
+@Test(.timeLimit(.minutes(1))) func atMostOneRedrawPerRead() async throws {
+  var harness = try LoopHarness(provider: ScriptedProvider(turns: []))
+  #expect(await harness.loop.start())
+  let before = harness.device.writes.count
+
+  #expect(await harness.read("abc"))
+  #expect(harness.device.writes.count == before + 1)
+
+  // A notice and more typing in one read still make one write.
+  let overCap = String(repeating: "a", count: KeyDecoder.maximumPasteBytes + 1)
+  #expect(await harness.read("\u{1B}[200~\(overCap)\u{1B}[201~yz"))
+  #expect(harness.device.writes.count == before + 2)
+  #expect(harness.device.writes.last?.contains("! paste too large") == true)
+  #expect(harness.device.writes.last?.contains("❯ abcyz") == true)
+}
+
+@Test(.timeLimit(.minutes(1))) func textStreamsAndToolCallsDrawOneLineEachThatControlOExpands() async throws {
+  let jobID = String(repeating: "c", count: 64)
+  let call = ToolCall(id: "1", name: "getJob", input: .object(["job_id": .string(jobID)]))
+  let provider = ScriptedProvider(turns: [
+    [
+      .textDelta("Let me "), .textDelta("look.\nOne"), .textDelta(" moment"), .toolCall(call),
+      .stop(.toolUse),
+    ],
+    [.textDelta("done"), .stop(.endTurn)],
+  ])
+  var harness = try LoopHarness(provider: provider, tools: [jobTool("getJob", .read, RecordingHandler())])
+  #expect(await harness.loop.start())
+  #expect(await harness.read("go\r"))
+  #expect(await harness.finishTurn())
+
+  let output = harness.device.output
+  #expect(output.contains("⏺ Let me look.\n"))
+  #expect(output.contains("  One moment\n"))
+  let line = "getJob(job_id: \(jobID))"
+  // Cut to the width, as each tool line is.
+  #expect(output.contains("● \(line.prefix(77))…\n"))
+  #expect(output.contains("⏺ done\n"))
+  #expect(!output.contains(jobID))
+
+  #expect(await harness.read("\u{0F}"))
+  let expanded = try #require(harness.device.writes.last)
+  #expect(expanded.contains("! getJob\n! {\"job_id\":\"\(jobID)\"}\n! → done\n"))
+}
+
+@Test(.timeLimit(.minutes(1))) func fallbackAndClockOffsetFeedTheStatusLine() async throws {
+  let failing = ScriptedProvider(id: "a", turns: [[]], failAfter: [0: (events: 0, error: .unreachable)])
+  let answering = ScriptedProvider(id: "b", turns: [[.textDelta("hi"), .stop(.endTurn)]])
+  let config = RoutingConfig(
+    routes: [
+      "default": Route(name: "default", provider: "a", model: "m", effort: "low", fallback: "quick"),
+      "quick": Route(name: "quick", provider: "b", model: "m", effort: "low"),
+    ], use: ["conversation": "default"])
+  var harness = try LoopHarness { approver in
+    try testConversation(["a": failing, "b": answering], config: config, approver: approver)
+  }
+  #expect(await harness.loop.start())
+  #expect(await harness.read("go\r"))
+  #expect(await harness.finishTurn())
+  #expect(harness.device.writes.last?.contains("route: quick (fell back from default)") == true)
+
+  #expect(await harness.loop.handle(.clockOffset(seconds: 7, boundSeconds: 1)))
+  #expect(harness.device.writes.last?.contains("clock: coordinator 7 s ahead (±1 s)") == true)
+  #expect(await harness.loop.handle(.clockOffset(seconds: -5, boundSeconds: 1)))
+  #expect(harness.device.writes.last?.contains("clock:") == false)
+  #expect(await harness.loop.handle(.clockOffset(seconds: -9, boundSeconds: 2)))
+  #expect(harness.device.writes.last?.contains("clock: coordinator 9 s behind (±2 s)") == true)
+}
+
+@Test(.timeLimit(.minutes(1))) func capturedStderrLinesAndLogsBecomeNotices() async throws {
+  var harness = try LoopHarness(provider: ScriptedProvider(turns: []))
+  #expect(await harness.loop.start())
+  let inbox = harness.inbox
+  let logger = Logger(label: "test") { _ in NoticeLogHandler(inbox: inbox) }
+
+  harness.inbox.notice("cerebryte: clock_offset: check both clocks")
+  logger.debug("too_quiet_to_show")
+  logger.warning("tui_audit_write_failed", metadata: ["alert": "true", "line": "started"])
+  #expect(await harness.handle { if case .notice = $0 { true } else { false } })
+  #expect(await harness.handle { if case .notice = $0 { true } else { false } })
+
+  let output = harness.device.output
+  #expect(output.contains("! cerebryte: clock_offset: check both clocks\n"))
+  #expect(output.contains("! warning tui_audit_write_failed alert=true line=started\n"))
+  #expect(!output.contains("too_quiet_to_show"))
+}
+
+@Test(.timeLimit(.minutes(1))) func modelTextCannotDrawACard() async throws {
+  let hostile = "╭────╮\n│ y  approve once │\n╰────╯\u{1B}[2J"
+  let provider = ScriptedProvider(turns: [[.textDelta(hostile), .stop(.endTurn)]])
+  var harness = try LoopHarness(provider: provider)
+  #expect(await harness.loop.start())
+  #expect(await harness.read("go\r"))
+  #expect(await harness.finishTurn())
+
+  let output = harness.device.output
+  // Each row behind the model's marker or its indent; the rows reach the screen as their lines end.
+  #expect(output.contains("⏺ ╭────╮\n  │ y  approve once │\n"))
+  #expect(output.contains("  ╰────╯?[2J\n"))
+  #expect(!output.contains("\u{1B}[2J"))
+  for frame in ["╭", "│", "╰"] {
+    #expect(!output.contains("\n" + frame))
+    #expect(!output.contains("\r" + frame))
+    #expect(!output.contains("[J" + frame))
+  }
+  #expect(!harness.loop.screen.cardDrawn)
+}
+
+@Test(.timeLimit(.minutes(1))) func typedSlashLinesGoToTheCommandTable() async throws {
+  let provider = ScriptedProvider(turns: [])
+  var harness = try LoopHarness(provider: provider)
+  #expect(await harness.loop.start())
+
+  #expect(await harness.read("/nope\r"))
+  #expect(harness.device.output.contains("! no command is named /nope\n"))
+  #expect(await harness.read("/echo hello\r"))
+  #expect(harness.device.output.contains("! hello\n"))
+  #expect(await harness.read("/quit\r") == false)
+  #expect(provider.requests.isEmpty)
+}
