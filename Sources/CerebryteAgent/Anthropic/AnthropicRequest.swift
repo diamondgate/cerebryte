@@ -137,7 +137,8 @@ public enum AnthropicRequest {
   }
 
   /// A run of operator messages is sent as one user message, its tool results first: the API refuses a user
-  /// message with text before a tool result.
+  /// message with text before a tool result. Empty text, which the API refuses too, is left out, and so is an
+  /// assistant message with nothing left to send, which joins the operator messages around it into one run.
   private static func messages(
     _ messages: [ModelMessage], keepingFallbackBlocks: Bool
   ) throws -> [JSONValue] {
@@ -155,7 +156,7 @@ public enum AnthropicRequest {
       case .operator_:
         for part in message.parts {
           switch part {
-          case .text(let text): texts.append(textBlock(text))
+          case .text(let text): if !text.isEmpty { texts.append(textBlock(text)) }
           case .toolResult(let id, let content, let isError):
             results.append(
               .object([
@@ -166,12 +167,10 @@ public enum AnthropicRequest {
           }
         }
       case .assistant:
+        let content = try assistantContent(message, keepingFallbackBlocks: keepingFallbackBlocks)
+        guard content != .array([]) else { continue }
         endOperatorRun()
-        encoded.append(
-          .object([
-            "role": .string("assistant"),
-            "content": try assistantContent(message, keepingFallbackBlocks: keepingFallbackBlocks),
-          ]))
+        encoded.append(.object(["role": .string("assistant"), "content": content]))
       }
     }
     endOperatorRun()
@@ -190,9 +189,9 @@ public enum AnthropicRequest {
       return .array(blocks.filter { $0["type"] != .string("fallback") })
     }
     return .array(
-      try message.parts.map { part in
+      try message.parts.compactMap { part in
         switch part {
-        case .text(let text): return textBlock(text)
+        case .text(let text): return text.isEmpty ? nil : textBlock(text)
         case .toolCall(let call):
           return .object([
             "type": .string("tool_use"), "id": .string(call.id), "name": .string(call.name),

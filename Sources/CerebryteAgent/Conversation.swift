@@ -92,12 +92,19 @@ public actor Conversation {
     self.logger = logger
   }
 
-  /// Starts a turn with the operator's message. A message sent while a turn is running is refused. Cancelling the
-  /// task that reads the events interrupts the turn.
+  /// Starts a turn with the operator's message. A message sent while a turn is running is refused, and so is one
+  /// with nothing but whitespace, which would stay in the history for every later request. Cancelling the task
+  /// that reads the events interrupts the turn.
   public func send(_ text: String) -> AsyncStream<ConversationEvent> {
     let (stream, events) = AsyncStream<ConversationEvent>.makeStream()
     guard turn == nil else {
       events.yield(.turnEnded(.failed("A turn is already running.")))
+      events.finish()
+      return stream
+    }
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      events.yield(.notice("An empty message is not sent."))
+      events.yield(.turnEnded(.failed("The message is empty.")))
       events.finish()
       return stream
     }

@@ -256,6 +256,25 @@ func untrustedTextIsWrappedAndCloseTagNeutralized(text: String, wrapped: String)
   #expect(await conversation.history == [operatorSays("go")])
 }
 
+/// An empty text block is refused by the API, and the history only grows, so one would fail every later turn.
+@Test(.timeLimit(.minutes(1)), arguments: ["", " \n\t\r\n "])
+func blankMessageIsNotSent(text: String) async throws {
+  let provider = ScriptedProvider(turns: [done])
+  let conversation = try conversation(provider)
+
+  let refused = await events(of: conversation.send(text))
+
+  #expect(
+    refused == [.notice("An empty message is not sent."), .turnEnded(.failed("The message is empty."))])
+  #expect(provider.requests.isEmpty)
+  #expect(await conversation.history.isEmpty)
+
+  let next = await events(of: conversation.send("hi"))
+
+  #expect(next.last == .turnEnded(.completed))
+  #expect(provider.requests.map(\.messages) == [[operatorSays("hi")]])
+}
+
 /// A paused response is not continued: a request that ends in the model's own message is rejected.
 @Test(.timeLimit(.minutes(1))) func pausedResponseEndsTheTurn() async throws {
   let provider = ScriptedProvider(turns: [[.textDelta("part"), .stop(.pauseTurn)], done, done])

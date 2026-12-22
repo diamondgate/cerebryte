@@ -252,6 +252,51 @@ func supportedParameterKindsAreAccepted(kind: Parameter.Kind) throws {
   #expect(tools == .array([toolEntry(tool)]))
 }
 
+/// The API refuses an empty text block, which an operator or a model message can hold.
+@Test(.timeLimit(.minutes(1))) func emptyTextPartsAreLeftOut() throws {
+  let history = [
+    ModelMessage(role: .operator_, parts: [.text(""), .text("Hi")]),
+    ModelMessage(role: .assistant, parts: [.text(""), .text("Hello.")]),
+    operatorText("Again"),
+  ]
+
+  let messages = try body(of: request(messages: history))["messages"]
+
+  #expect(
+    messages
+      == .array([
+        userText("Hi"), .object(["role": .string("assistant"), "content": .array([textBlock("Hello.")])]),
+        userText("Again"),
+      ]))
+}
+
+/// A reply of nothing but a `fallback` block has nothing left to send to a model without the beta, and the API
+/// refuses an empty assistant message, so it is left out and the operator messages around it go as one.
+@Test(.timeLimit(.minutes(1))) func assistantMessageWithNothingLeftIsLeftOut() throws {
+  let fallback = JSONValue.object([
+    "type": .string("fallback"), "from": .object(["model": .string("claude-opus-5-6")]),
+    "to": .object(["model": .string("claude-opus-5-5")]),
+  ])
+  let assistant = ModelMessage(
+    role: .assistant, parts: [], providerContent: ["anthropic": .array([fallback])])
+  let history = [operatorText("Hi"), assistant, operatorText("Again")]
+
+  let toHaiku = try body(of: request(model: "claude-haiku-5-5", messages: history))["messages"]
+  let toOpus = try body(of: request(model: "claude-opus-5-6", messages: history))["messages"]
+
+  #expect(
+    toHaiku
+      == .array([
+        .object(["role": .string("user"), "content": .array([textBlock("Hi"), textBlock("Again")])])
+      ]))
+  #expect(
+    toOpus
+      == .array([
+        userText("Hi"), .object(["role": .string("assistant"), "content": .array([fallback])]),
+        userText("Again"),
+      ]))
+}
+
 @Test(.timeLimit(.minutes(1))) func requestPartsNeverShowCredential() throws {
   let secret = fakeValue()
   let parts = try AnthropicRequest.make(
