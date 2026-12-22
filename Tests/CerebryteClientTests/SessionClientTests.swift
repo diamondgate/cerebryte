@@ -7,6 +7,7 @@ import CerebryteTestSupport
 import Foundation
 import HTTPTypes
 import OpenAPIRuntime
+import Synchronization
 import Testing
 
 @testable import CerebryteClient
@@ -24,14 +25,22 @@ private struct Connected {
   let client: SessionClient
   let log = CapturedLog()
 
-  init(scene: ClientFleet? = nil, coordinatorRoster: VerifiedRoster? = nil) throws {
+  /// - Parameters:
+  ///   - coordinatorClockAhead: how far the coordinator's clock is ahead of the client's, in seconds.
+  ///   - onSessionOpened: the hook the client hands each session it opens.
+  init(
+    scene: ClientFleet? = nil, coordinatorRoster: VerifiedRoster? = nil,
+    coordinatorClockAhead: TimeInterval = 0,
+    onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil
+  ) throws {
     let scene = try scene ?? ClientFleet()
     let published = coordinatorRoster ?? scene.roster
     let directory = DirectoryCoordinator(
       rosters: try Self.chain(scene: scene, to: published),
       checkpoint: try scene.fleet.checkpoint(of: published))
     self.scene = scene
-    coordinator = SessionCoordinator(scene: scene, roster: published, directory: directory)
+    coordinator = SessionCoordinator(
+      scene: scene, roster: published, directory: directory, clockAhead: coordinatorClockAhead)
     roster = try scene.clientRoster(log: log)
     if coordinatorRoster == nil {
       try roster.receive(
@@ -40,7 +49,8 @@ private struct Connected {
     }
     client = SessionClient(
       identity: try ClientIdentity.load(stateDirectory: scene.directory.path, database: scene.database),
-      roster: roster, carrier: coordinator, clock: scene.clock, logger: log.logger)
+      roster: roster, carrier: coordinator, clock: scene.clock, logger: log.logger,
+      onSessionOpened: onSessionOpened)
   }
 
   /// The generated API client, carried inside the session.
@@ -77,6 +87,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(opened.metadata["responder"] == "\(ClientFleet.coordinator)")
   #expect(opened.metadata["roster_version"] == "3")
   #expect(opened.metadata["clock_offset_seconds"] == "0")
+  #expect(opened.metadata["clock_offset_bound_seconds"] == "1")
 
   await connected.client.close()
   #expect(connected.coordinator.closes == 1)
@@ -149,6 +160,25 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(statuses == [200, 200, 200])
   #expect(connected.coordinator.hellos.count == 1)
   #expect(connected.coordinator.requests.count == 3)
+}
+
+/// A caller outside the command-line client hears of every session opened, a new one after a restart included, with
+/// the coordinator's clock less the client's and how far either way it may be, to warn of it as it chooses
+/// (docs/spec/time.md, "Sessions").
+@Test(.timeLimit(.minutes(1))) func theHookHearsEverySessionOpenedWithItsClockOffsetAndBound() async throws {
+  let heard = Mutex<[OpenedSession]>([])
+  let connected = try Connected(
+    coordinatorClockAhead: 45, onSessionOpened: { opened in heard.withLock { $0.append(opened) } })
+  let opened = try await connected.client.openedSession()
+  #expect(opened.responder == ClientFleet.coordinator)
+  #expect(opened.clockOffsetSeconds == 45)
+  #expect(opened.clockOffsetBoundSeconds == 1)
+  #expect(heard.withLock { $0 } == [opened])
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(heard.withLock { $0.count } == 1)
+  connected.coordinator.restart()
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(heard.withLock { $0 } == [opened, opened])
 }
 
 /// A coordinator that has forgotten the session, as after a restart, answers `session_unknown`: the client opens a new

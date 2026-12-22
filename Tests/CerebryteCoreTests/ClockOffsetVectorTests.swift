@@ -42,6 +42,14 @@ import Testing
     })
 }
 
+/// Handshakes in step, with the responder ahead and behind, an accept slow in coming, and a midpoint at a half.
+@Test(.timeLimit(.minutes(1))) func sessionClockOffsetVectorsCoverEachRule() throws {
+  let sessions = try ClockOffsetVectorFile.load().sessions
+  #expect(sessions.contains { $0.offsetSeconds > 0 } && sessions.contains { $0.offsetSeconds < 0 })
+  #expect(sessions.contains { $0.boundSeconds > 1 && $0.elapsedMilliseconds >= 1_000 })
+  #expect(sessions.contains { $0.helloAtMilliseconds % 1_000 != 0 })
+}
+
 /// Standings that trip, that recover by each path, that a broken run holds, and judged at each bound's edge, with
 /// one-way readings and wide bounds, for a node that measures and one that does not.
 @Test(.timeLimit(.minutes(1))) func clockStandingVectorsCoverEachRule() throws {
@@ -121,6 +129,47 @@ struct ClockOffsetVectorFile: Codable {
   var samples: [SampleCase]
   var estimates: [EstimateCase]
   var standings: [StandingCase]
+  var sessions: [SessionCase]
+
+  /// A session handshake: when the initiator read its clock before signing the hello, in Unix milliseconds, how long
+  /// its monotonic clock measured until it checked the accept, rounded up, and the accept's `issued_at`, Unix
+  /// seconds; and the responder's clock less the initiator's that it shows, in whole seconds, within the bound.
+  struct SessionCase: Codable {
+    var name: String
+    var helloAtMilliseconds: Int64
+    var elapsedMilliseconds: Int64
+    var acceptIssuedAt: Int64
+    var offsetSeconds: Int64
+    var boundSeconds: Int64
+
+    enum CodingKeys: String, CodingKey {
+      case name
+      case helloAtMilliseconds = "hello_at_milliseconds"
+      case elapsedMilliseconds = "elapsed_milliseconds"
+      case acceptIssuedAt = "accept_issued_at"
+      case offsetSeconds = "offset_seconds"
+      case boundSeconds = "bound_seconds"
+    }
+
+    /// The hello `hello` milliseconds past `base`'s second, the accept `issued` seconds past it.
+    init(
+      name: String, hello: Int64, elapsed: Int64, issued: Int64, offset: Int64, bound: Int64
+    ) {
+      self.name = name
+      helloAtMilliseconds = ClockOffsetVectorFile.base + hello
+      elapsedMilliseconds = elapsed
+      acceptIssuedAt = ClockOffsetVectorFile.base / 1_000 + issued
+      offsetSeconds = offset
+      boundSeconds = bound
+    }
+
+    var mismatches: Bool {
+      let shown = HandshakeClockOffset(
+        helloAtMilliseconds: helloAtMilliseconds, elapsedMilliseconds: elapsedMilliseconds,
+        acceptIssuedAt: acceptIssuedAt)
+      return shown.offsetSeconds != offsetSeconds || shown.boundSeconds != boundSeconds
+    }
+  }
 
   /// One exchange, and the bounds it gives, or none when it is discarded.
   struct SampleCase: Codable {
@@ -285,7 +334,8 @@ struct ClockOffsetVectorFile: Codable {
         || restarted != vectorCase.restarted
     }
     let standings = standings.filter { $0.judged != $0.standings }
-    return samples.map(\.name) + estimates.map(\.name) + standings.map(\.name)
+    let sessions = sessions.filter(\.mismatches)
+    return samples.map(\.name) + estimates.map(\.name) + standings.map(\.name) + sessions.map(\.name)
   }
 
   static let base: Int64 = 1_800_000_000_000
@@ -306,7 +356,7 @@ struct ClockOffsetVectorFile: Codable {
         are further from the estimate's than the floor plus the drift over the time between the two, that time \
         at most the window's span of heartbeats at the interval, starts the window again with that sample \
         alone. See docs/spec/time.md, "Measurement".
-        """ + " " + standingDescription,
+        """ + " " + standingDescription + " " + sessionDescription,
       samples: [
         .init(
           name: "clocks that agree, equal delays", exchange: .init(base, 0, 20, 25, 45),
@@ -430,8 +480,29 @@ struct ClockOffsetVectorFile: Codable {
           estimate: .init(lowest: 979, highest: 1_021, roundTrip: 40, dispersion: 21), discarded: 0,
           restarted: 1),
       ],
-      standings: standingCases)
+      standings: standingCases,
+      sessions: [
+        .init(name: "in step, the accept at once", hello: 0, elapsed: 0, issued: 0, offset: 0, bound: 1),
+        .init(
+          name: "in step, the hello late in its second", hello: 400, elapsed: 0, issued: 0, offset: 0,
+          bound: 1),
+        .init(name: "an accept 3 s in coming", hello: 0, elapsed: 3_000, issued: 1, offset: 0, bound: 3),
+        .init(name: "a responder 45 s ahead", hello: 0, elapsed: 20, issued: 45, offset: 45, bound: 1),
+        .init(name: "a responder 30 s behind", hello: 500, elapsed: 0, issued: -30, offset: -30, bound: 1),
+        .init(
+          name: "a midpoint half a second off, taken up", hello: -1, elapsed: 1, issued: 0, offset: 1,
+          bound: 2),
+      ])
   }
+
+  static let sessionDescription = """
+    Sessions: the initiator reads its clock, in Unix milliseconds, before it signs the hello, and its monotonic \
+    clock measures, rounded up to the millisecond, until it checks the accept, whose issued_at is the responder's \
+    clock in whole seconds, read in between. The responder's clock less the initiator's is then strictly more than \
+    issued_at * 1000 - hello_at - 1 - elapsed and strictly less than issued_at * 1000 + 1000 - hello_at. The offset \
+    is the bounds' midpoint to the nearest second, a half taken up, and the bound the whole seconds, rounded up, \
+    from it to the further of the two. See docs/spec/time.md, "Sessions".
+    """
 
   static let standingDescription = """
     Standings: readings of the node's clock less the coordinator's, in microseconds, the offset strictly more than \

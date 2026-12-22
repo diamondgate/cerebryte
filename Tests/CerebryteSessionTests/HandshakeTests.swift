@@ -19,6 +19,7 @@ import Testing
   #expect(session.sessionID == initiator.sessionID)
   #expect(session.responder == SessionFleet.responder)
   #expect(session.clockOffset == 0)
+  #expect(session.clockOffsetBound == 1)
   #expect(responder.initiator == SessionFleet.initiator)
 
   let request = SessionRequest(method: "GET", path: "/jobs?limit=5")
@@ -96,12 +97,37 @@ import Testing
   #expect(SessionID(bytes: Data(count: 17)) == nil)
 }
 
-@Test(.timeLimit(.minutes(1))) func theInitiatorLearnsTheResponderClockOffset() throws {
+/// The responder's clock less the initiator's, from the accept's whole second and the time the handshake took, with
+/// how far either way it may be (docs/spec/time.md, "Sessions").
+@Test(.timeLimit(.minutes(1)), arguments: [30, -30] as [TimeInterval])
+func theInitiatorLearnsTheResponderClockOffset(ahead: TimeInterval) throws {
   let fleet = try SessionFleet()
   let initiator = try fleet.initiator()
-  let pending = try fleet.responder().accept(initiator.hello)
+  let pending = try fleet.responder(clock: responderClock(fleet, ahead: ahead)).accept(initiator.hello)
+  let session = try initiator.accept(pending.accept).session
+  #expect(session.clockOffset == Int64(ahead))
+  #expect(session.clockOffsetBound == 1)
+}
+
+/// An accept slow in coming, by the monotonic clock, widens the bound: the responder read its clock somewhere in
+/// between. A step of the initiator's wall clock meanwhile moves neither.
+@Test(.timeLimit(.minutes(1))) func aSlowHandshakeWidensTheBoundAndAStepMovesNothing() throws {
+  let fleet = try SessionFleet()
+  let monotonic = ManualSleepClock()
+  let initiator = try fleet.initiator(monotonic: monotonic)
+  let pending = try fleet.responder(clock: responderClock(fleet, ahead: 1)).accept(initiator.hello)
+  monotonic.advance(by: .seconds(3))
   fleet.clock.advance(by: 30)
-  #expect(try initiator.accept(pending.accept).session.clockOffset == -30)
+  let session = try initiator.accept(pending.accept).session
+  #expect(session.clockOffset == 0)
+  #expect(session.clockOffsetBound == 3)
+}
+
+/// A clock `ahead` seconds from the fleet's.
+private func responderClock(_ fleet: SessionFleet, ahead: TimeInterval) -> ManualClock {
+  let clock = ManualClock(fleet.clock.unixSeconds)
+  clock.advance(by: ahead)
+  return clock
 }
 
 // MARK: - The hello, at the responder

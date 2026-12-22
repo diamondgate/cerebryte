@@ -175,6 +175,14 @@ func version(of roster: Data) -> UInt64 {
 /// A coordinator in memory with a session responder made from `CerebryteSession`, as the coordinator will serve
 /// sessions: it answers the responder hint, the hello and each frame, opens the requests inside them and answers
 /// each with ``answer(_:)``. The directory is ``DirectoryCoordinator``'s.
+/// `base`, `seconds` ahead.
+struct AheadClock: VerifyingClock, SigningClock {
+  let base: ManualClock
+  let seconds: TimeInterval
+
+  func now() -> Date { base.now().addingTimeInterval(seconds) }
+}
+
 final class SessionCoordinator: SessionCarrier {
   struct State {
     var hint = ClientFleet.coordinator
@@ -213,13 +221,19 @@ final class SessionCoordinator: SessionCarrier {
   let directory: DirectoryCoordinator
   let identity: SessionIdentity
   let clock: ManualClock
+  /// What the responder reads and signs by: the scene's clock, `clockAhead` seconds ahead.
+  private let responderClock: AheadClock
   private let replayStore = InMemoryReplayStore()
 
-  init(scene: ClientFleet, roster: VerifiedRoster? = nil, directory: DirectoryCoordinator) {
+  init(
+    scene: ClientFleet, roster: VerifiedRoster? = nil, directory: DirectoryCoordinator,
+    clockAhead: TimeInterval = 0
+  ) {
     state = Mutex(State(roster: roster ?? scene.roster))
     self.directory = directory
     identity = SessionIdentity(id: ClientFleet.coordinator, key: scene.coordinatorKey)
     clock = scene.clock
+    responderClock = AheadClock(base: scene.clock, seconds: clockAhead)
   }
 
   /// The roster the responder checks hellos under, and the one the directory publishes.
@@ -256,8 +270,8 @@ final class SessionCoordinator: SessionCarrier {
         return .refused(CoordinatorProblem(status: 401, reason: reason))
       }
       let responder = SessionResponder(
-        identity: identity, roster: state.roster, highestEpochSeen: state.roster.document.epoch, clock: clock,
-        signingClock: clock, replayStore: replayStore)
+        identity: identity, roster: state.roster, highestEpochSeen: state.roster.document.epoch,
+        clock: responderClock, signingClock: responderClock, replayStore: replayStore)
       switch Result(catching: { () throws(SessionRejection) in try responder.accept(hello) }) {
       case .success(let pending):
         state.pending = state.pendingToForget > 0 ? nil : pending
