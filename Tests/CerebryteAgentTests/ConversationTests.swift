@@ -1,4 +1,5 @@
 import CerebryteAgent
+import Logging
 import Synchronization
 import Testing
 
@@ -505,7 +506,7 @@ func conversation(
   cancel: CountingHandler = CountingHandler(), cancelHandler: (any ToolHandler)? = nil,
   approver: any Approver = RecordingApprover(.decline),
   rules: [PermissionRule] = [], extraTools: [Tool] = [], journal: AuditJournal? = nil,
-  metrics: AgentMetrics? = nil
+  metrics: AgentMetrics? = nil, logger: Logger = Logger(label: "test")
 ) throws -> Conversation {
   let route = Route(name: "only", provider: "p", model: "m", effort: "low")
   let router = try Router(
@@ -515,7 +516,7 @@ func conversation(
     tools: [tool("getJob", .read, read), tool("cancelJob", .signedChange, cancelHandler ?? cancel)]
       + extraTools,
     router: router, permissions: PermissionEngine(rules: rules), approver: approver, journal: journal,
-    metrics: metrics)
+    metrics: metrics, logger: logger)
 }
 
 func tool(_ name: String, _ effect: ToolDefinition.Effect, _ handler: any ToolHandler) -> Tool {

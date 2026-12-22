@@ -1,4 +1,5 @@
 import CerebryteMetrics
+import Foundation
 
 /// Records what a conversational client does, in a registry of its own process (docs/spec/metrics.md). Names
 /// from outside (routes, providers, tools) become the label of the same thing, or `other`.
@@ -52,6 +53,18 @@ public final class AgentMetrics: Sendable {
     registry.increment(
       MetricCatalogue.tuiProviderErrorsTotal,
       labels: [LabelValue(ProviderLabel(provider: provider)), LabelValue(reason)])
+  }
+
+  public func auditWriteFailure(line: AuditLineLabel) {
+    registry.increment(MetricCatalogue.tuiAuditWriteFailuresTotal, labels: [LabelValue(line)])
+  }
+
+  /// Counts an alert as the coordinator's sink does; whoever raises it logs it.
+  public func alert(_ alert: AlertLabel) {
+    registry.increment(MetricCatalogue.alertsTotal, labels: [LabelValue(alert)])
+    registry.set(
+      MetricCatalogue.alertLastRaisedTimestampSeconds, to: Date().timeIntervalSince1970,
+      labels: [LabelValue(alert)])
   }
 
   /// One line for each of the client's series, for the operator to read.

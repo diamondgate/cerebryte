@@ -274,6 +274,10 @@ public enum MetricCatalogue {
     "tui_provider_errors_total", .counter, "Model requests that failed, by provider and reason.",
     labels: [.enumeration("provider", ProviderLabel.self), .enumeration("reason", ProviderErrorLabel.self)])
 
+  public static let tuiAuditWriteFailuresTotal = MetricFamily(
+    "tui_audit_write_failures_total", .counter, "Lines the audit journal could not be written, by line.",
+    labels: [.enumeration("line", AuditLineLabel.self)])
+
   /// Every family, in the order above.
   public static let all: [MetricFamily] = [
     startTimeSeconds, buildInfo, metricsSeries, metricsSeriesDroppedTotal, metricsReadsTotal,
@@ -300,6 +304,7 @@ public enum MetricCatalogue {
     workerCoordinatorUnansweredSeconds,
     tuiModelRequestsTotal, tuiModelRequestSeconds, tuiToolCallSeconds, tuiTokensTotal, tuiToolCallsTotal,
     tuiApprovalsTotal, tuiTurnsTotal, tuiProviderErrorsTotal,
+    tuiAuditWriteFailuresTotal,
   ]
 
   /// The families a worker reports to the coordinator: the worker section.

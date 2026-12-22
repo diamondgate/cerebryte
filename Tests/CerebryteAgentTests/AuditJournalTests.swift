@@ -1,6 +1,7 @@
 import CerebryteAgent
 import CerebryteMetrics
 import Foundation
+import Logging
 import Synchronization
 import Testing
 
@@ -158,9 +159,10 @@ func journalRefusesGroupWritable(mode: Int) throws {
   let provider = ScriptedProvider(turns: [calling(cancelCall), done])
   let cancel = CountingHandler()
   let registry = MetricRegistry(role: .client, nodeID: nil, startedAt: 0)
+  let log = LogRecord()
   let conversation = try conversation(
     provider, cancel: cancel, approver: RecordingApprover(.once), journal: journal,
-    metrics: AgentMetrics(registry: registry))
+    metrics: AgentMetrics(registry: registry), logger: log.logger)
 
   let events = await events(of: conversation.send("go"))
 
@@ -174,9 +176,8 @@ func journalRefusesGroupWritable(mode: Int) throws {
   #expect(
     provider.requests.last?.messages.last?.parts
       == [.toolResult(id: "c", content: "The call was not run: audit journal unavailable.", isError: true)])
-  #expect(
-    registry.snapshot(collectedAt: 0).families.first { $0.name == "cerebryte_tui_tool_calls_total" }?
-      .samples.map(\.labels) == [["tool": "cancel_job", "outcome": "refused"]])
+  #expect(values("tui_tool_calls_total", in: registry) == [["tool": "cancel_job", "outcome": "refused"]: 1])
+  expectOneWriteFailure(of: "started", in: registry, log: log)
 }
 
 @Test(
@@ -191,10 +192,12 @@ func journalRefusesGroupWritable(mode: Int) throws {
 func outcomeWriteFailureIsNoticed(outcome: ToolOutcome, notice: String) async throws {
   let path = temporaryPath()
   defer { try? FileManager.default.removeItem(atPath: path) }
+  let registry = MetricRegistry(role: .client, nodeID: nil, startedAt: 0)
+  let log = LogRecord()
   let conversation = try conversation(
     ScriptedProvider(turns: [calling(cancelCall), done]),
     cancelHandler: LockingHandler(path: path, outcome: outcome), approver: RecordingApprover(.once),
-    journal: try AuditJournal(path: path))
+    journal: try AuditJournal(path: path), metrics: AgentMetrics(registry: registry), logger: log.logger)
 
   let events = await events(of: conversation.send("go"))
 
@@ -203,6 +206,7 @@ func outcomeWriteFailureIsNoticed(outcome: ToolOutcome, notice: String) async th
   let lines = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n")
   #expect(lines.count == 1)
   #expect(lines.allSatisfy { $0.contains(#""outcome":"started""#) })
+  expectOneWriteFailure(of: "outcome", in: registry, log: log)
 }
 
 @Test(.timeLimit(.minutes(1))) func outcomeUnknownIsJournaled() async throws {
@@ -219,16 +223,55 @@ func outcomeWriteFailureIsNoticed(outcome: ToolOutcome, notice: String) async th
 @Test(.timeLimit(.minutes(1))) func journalEscapesCharactersThatCouldDriveATerminal() throws {
   try withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
-    let hostile = "a\u{7F}\u{80}\u{9B}\u{9F}\u{202A}\u{202E}\u{2066}\u{2069}\u{2028}\u{2029}é\\"
+    let hostile =
+      "a\u{7F}\u{80}\u{9B}\u{9F}\u{202A}\u{202E}\u{2066}\u{2069}\u{2028}\u{2029}"
+      + "\u{200E}\u{200F}\u{61C}é\\"
     var written = entry(tool: "cancelJob", jobID: hostile)
     written.arguments = .object(["jobId": .string(hostile)])
 
     try AuditJournal(path: path).record(written)
 
     let line = try String(contentsOfFile: path, encoding: .utf8)
-    let escaped = #"a\u007f\u0080\u009b\u009f\u202a\u202e\u2066\u2069\u2028\u2029é\\"#
+    let escaped = #"a\u007f\u0080\u009b\u009f\u202a\u202e\u2066\u2069\u2028\u2029\u200e\u200f\u061cé\\"#
     #expect(line.components(separatedBy: escaped).count == 3)
     #expect(try JSONDecoder().decode(AuditEntry.self, from: Data(line.utf8)) == written)
+  }
+}
+
+/// One failed write: counted by its line, and raised as an alert.
+private func expectOneWriteFailure(of line: String, in registry: MetricRegistry, log: LogRecord) {
+  #expect(values("tui_audit_write_failures_total", in: registry) == [["line": line]: 1])
+  #expect(values("alerts_total", in: registry) == [["alert": "tui_audit_write_failed"]: 1])
+  #expect(values("alert_last_raised_timestamp_seconds", in: registry).values.allSatisfy { $0 > 0 })
+  #expect(values("alert_last_raised_timestamp_seconds", in: registry).count == 1)
+  #expect(log.all == ["warning tui_audit_write_failed alert=true line=\(line) reason=cannot be opened"])
+}
+
+/// Keeps what is logged through ``logger``.
+private final class LogRecord: Sendable {
+  private let lines = Mutex<[String]>([])
+
+  var all: [String] { lines.withLock { $0 } }
+
+  var logger: Logger {
+    Logger(label: "test") { _ in Handler(record: self) }
+  }
+
+  private struct Handler: LogHandler {
+    let record: LogRecord
+    var metadata: Logger.Metadata = [:]
+    var logLevel = Logger.Level.trace
+
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+      get { metadata[key] }
+      set { metadata[key] = newValue }
+    }
+
+    func log(event: LogEvent) {
+      let details = (event.metadata ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+      let line = (["\(event.level)", "\(event.message)"] + details).joined(separator: " ")
+      record.lines.withLock { $0.append(line) }
+    }
   }
 }
 

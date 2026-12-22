@@ -114,7 +114,7 @@ The vectors in [`spec/vectors/node-metrics.json`](../../spec/vectors/node-metric
 
 ## Client
 
-A conversational client (`CerebryteAgent`) keeps a registry of its own, with the role `client`, of the `tui_*` families ([operations.md](../operations.md#the-conversational-client)). The registry is in-process only and is not exported: the client opens no scrape listener and sends no reports, and what it counted is shown in the client itself and ends with the process. Whether to export it is an open question.
+A conversational client (`CerebryteAgent`) keeps a registry of its own, with the role `client`, of the `tui_*` families and of the alerts it raises ([operations.md](../operations.md#the-conversational-client)). The registry is in-process only and is not exported: the client opens no scrape listener and sends no reports, and what it counted is shown in the client itself and ends with the process. Whether to export it is an open question.
 
 ## Tests
 

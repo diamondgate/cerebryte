@@ -494,8 +494,15 @@ The library behind the conversational client (`CerebryteAgent`) counts what it d
 | `tui_approvals_total` | `tool`, `decision` | permission decisions, by the operator or a rule |
 | `tui_turns_total` | `outcome` | turns of a conversation, by how each ended |
 | `tui_provider_errors_total` | `provider`, `reason` | model requests that failed; a failure another route took over counts only as a `fallback` request |
+| `tui_audit_write_failures_total` | `line` | lines the audit journal could not be written: `started`, the line before a change runs, or `outcome` |
 
 A route, provider or tool the catalogue does not name counts as `other`. Apart from the counts, the library can keep an audit journal: a file only its owner can read or write (mode 0600, refused otherwise), of JSON lines that never holds what the model said. It covers the tool calls the permission rules judged; a call over the turn's limit, one with invalid input and one naming an unknown tool never reach them and are only counted. Among those judged, a change of state gets a `started` line before it runs and a line with its outcome after, and a refused or declined call gets one line; a read that succeeds is counted, not journaled. A change does not run if its `started` line cannot be written, and the operator is told when that happens or when an outcome line cannot be written.
+
+The client raises its alerts as the rest of the engine does: a warning under the token, with `alert` `true` among its metadata, counted in its own registry in `alerts_total{alert}` and `alert_last_raised_timestamp_seconds{alert}`.
+
+| Alert | Metadata | When |
+|---|---|---|
+| `tui_audit_write_failed` | `line`, `reason` | a line of the audit journal could not be written; every time |
 
 ### Worker log
 

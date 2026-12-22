@@ -405,6 +405,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   case clockSteppedForward = "clock_stepped_forward"
   case clockRefusalsRepeated = "clock_refusals_repeated"
   case clockResetApplied = "clock_reset_applied"
+  case tuiAuditWriteFailed = "tui_audit_write_failed"
 }
 
 /// A clock guard's state (docs/spec/time.md, "States").
@@ -487,4 +488,9 @@ public enum ProviderErrorLabel: String, MetricLabelEnum {
   case badRequest = "bad_request"
   case noCredential = "no_credential"
   case streamEnded = "stream_ended"
+}
+
+/// Which line of an audit journal: the one before a change runs, or the one saying what became of a call.
+public enum AuditLineLabel: String, MetricLabelEnum {
+  case started, outcome
 }

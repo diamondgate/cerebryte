@@ -151,11 +151,11 @@ private func routed(_ providers: [String: ScriptedProvider], metrics: AgentMetri
     permissions: PermissionEngine(rules: []), approver: RecordingApprover(.decline), metrics: metrics)
 }
 
-private func samples(_ name: String, in registry: MetricRegistry) -> [MetricsSnapshot.Sample] {
+func samples(_ name: String, in registry: MetricRegistry) -> [MetricsSnapshot.Sample] {
   registry.snapshot(collectedAt: 0).families.first { $0.name == "cerebryte_" + name }?.samples ?? []
 }
 
-private func values(_ name: String, in registry: MetricRegistry) -> [[String: String]: Double] {
+func values(_ name: String, in registry: MetricRegistry) -> [[String: String]: Double] {
   Dictionary(uniqueKeysWithValues: samples(name, in: registry).map { ($0.labels, $0.value ?? -1) })
 }
 

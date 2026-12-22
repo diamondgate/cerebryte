@@ -1,5 +1,6 @@
 import CerebryteMetrics
 import Foundation
+import Logging
 import Synchronization
 
 /// What a conversation reports while it answers.
@@ -51,6 +52,7 @@ public actor Conversation {
   private let limits: TurnLimits
   private let journal: AuditJournal?
   private let metrics: AgentMetrics?
+  private let logger: Logger
   /// Names this conversation in the journal.
   private let id = UUID().uuidString
   private var turn: Task<Void, Never>?
@@ -59,7 +61,8 @@ public actor Conversation {
 
   public init(
     system: String, tools: [Tool], router: Router, permissions: PermissionEngine, approver: any Approver,
-    limits: TurnLimits = .init(), journal: AuditJournal? = nil, metrics: AgentMetrics? = nil
+    limits: TurnLimits = .init(), journal: AuditJournal? = nil, metrics: AgentMetrics? = nil,
+    logger: Logger = Logger(label: "cerebryte.agent")
   ) {
     self.system = system
     self.tools = tools
@@ -69,6 +72,7 @@ public actor Conversation {
     self.limits = limits
     self.journal = journal
     self.metrics = metrics
+    self.logger = logger
   }
 
   /// Starts a turn with the operator's message. A message sent while a turn is running is refused. Cancelling the
@@ -275,6 +279,7 @@ public actor Conversation {
       do {
         try journal?.record(entry(call, permission, outcome: "started"))
       } catch {
+        auditFailed(.started, error)
         events.yield(.notice("The change was not made because the audit journal could not be written."))
         var answer = Answer.error(
           "The call was not run: audit journal unavailable.", summary: "audit journal unavailable",
@@ -307,12 +312,24 @@ public actor Conversation {
       try journal?.record(
         entry(call, permission, outcome: answer.outcome.rawValue, result: answer.result))
     } catch {
+      auditFailed(.outcome, error)
       events.yield(
         .notice(
           changed && answer.outcome == .ok
             ? "The change was made, but its outcome could not be written to the audit journal."
             : "The call's outcome could not be written to the audit journal."))
     }
+  }
+
+  /// Counts a line the journal did not take and raises the alert for it: a warning under its token with
+  /// `alert` `true`, counted, as every alert of the engine is.
+  private func auditFailed(_ line: AuditLineLabel, _ error: any Error) {
+    metrics?.auditWriteFailure(line: line)
+    let alert = AlertLabel.tuiAuditWriteFailed
+    metrics?.alert(alert)
+    let reason = (error as? AuditJournalError)?.rawValue ?? "unknown"
+    logger.warning(
+      "\(alert.rawValue)", metadata: ["alert": "true", "line": "\(line.rawValue)", "reason": "\(reason)"])
   }
 
   private func entry(
