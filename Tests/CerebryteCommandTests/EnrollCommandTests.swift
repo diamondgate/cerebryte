@@ -231,11 +231,11 @@ func enrollSaysTheClockOffsetAndStopsBeyondItsLimitHavingSentNothing() async thr
   #expect(stopped.output.isEmpty)
   #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
 
-  async let approved = enrolling.approveWhenReceived()
+  let approving = Task { try await enrolling.approveWhenReceived() }
   let ran = await enrolling.run(
     ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key", "--clock-offset-limit-seconds", "7"],
     input: [enrolling.bundle.line])
-  _ = try await approved
+  approving.cancel()
   #expect(ran.status == 0)
   #expect(
     ran.error
@@ -264,15 +264,14 @@ func enrollStopsOnlyWhenTheOffsetIsCertainlyBeyondItsLimit(
   let line =
     "cerebryte: clock_offset: the coordinator's clock is \(offset) ms from this one (bound \(bound) ms, limit "
     + "5000 ms)"
+  // Approves whatever the command sends, until the command ends, so one that stops waits for nothing.
+  let approving = Task { try await enrolling.approveWhenReceived() }
+  let ran = await enrolling.run(arguments, input: [enrolling.bundle.line])
+  approving.cancel()
+  #expect(ran.status == (sends ? 0 : 1))
   if sends {
-    async let approved = enrolling.approveWhenReceived()
-    let ran = await enrolling.run(arguments, input: [enrolling.bundle.line])
-    _ = try await approved
-    #expect(ran.status == 0)
     #expect(ran.error == line + "\n")
   } else {
-    let ran = await enrolling.run(arguments, input: [enrolling.bundle.line])
-    #expect(ran.status == 1)
     #expect(ran.error.split(separator: "\n").map(String.init).suffix(2).first == line)
     #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
   }
