@@ -291,6 +291,15 @@ func aStopReasonIsFinal(later: String) {
   }
 }
 
+@Test(.timeLimit(.minutes(1))) func refusalAfterToolUseStopWins() throws {
+  let events = try assemble(
+    stream(
+      toolStart(), blockStop(0), stopping("tool_use"),
+      ending("refusal", details: #"{"category":"cyber"}"#)))
+
+  #expect(events == [.stop(.refusal(category: "cyber"))])
+}
+
 @Test(.timeLimit(.minutes(1))) func aRepeatedStopReasonKeepsTheFirst() throws {
   let events = try assemble(
     stream(

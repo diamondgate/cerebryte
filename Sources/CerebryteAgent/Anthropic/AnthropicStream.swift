@@ -124,16 +124,17 @@ public struct AnthropicStreamAssembler: Sendable {
     open = nil
   }
 
-  /// The first stop reason is final: a later one must not turn a refusal into a call to run.
+  /// A stop reason is final, except that a refusal replaces any other: it can arrive after a `tool_use` stop
+  /// ("When a refusal arrives", build-with-claude/refusals-and-fallback), and it only takes permissions away.
   private mutating func messageDelta(_ payload: JSONValue) throws(ProviderError) -> [ModelEvent] {
     try requireMessage()
     isClosing = true
-    if case .string(let reason) = payload["delta"]?["stop_reason"] {
-      guard stopReason == nil || stopReason == reason else {
+    if case .string(let reason) = payload["delta"]?["stop_reason"], reason != stopReason {
+      guard stopReason == nil || reason == "refusal" else {
         throw .malformedStream("a second stop reason")
       }
       stopReason = reason
-      stop = stop ?? Self.stopReason(reason, details: payload["delta"]?["stop_details"])
+      stop = Self.stopReason(reason, details: payload["delta"]?["stop_details"])
     }
     return usage(payload["usage"])
   }
