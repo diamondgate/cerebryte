@@ -10,12 +10,19 @@ import Logging
 /// id is pinned in `client.sqlite` with the key and the chain adopted, and the trust file is written.
 public struct ClientEnrollment {
   public static let pollInterval = DeviceEnrollment.pollInterval
+  /// How far either way the client's clock may be from the coordinator's for it to enroll: a worker's default refuse
+  /// limit.
+  public static let defaultClockOffsetLimitMilliseconds: Int64 = 5_000
 
   private var enrollment: DeviceEnrollment
 
+  /// - Parameters:
+  ///   - monotonic: the clock the read of the authority is timed on, which measures the clock offset.
+  ///   - clockOffsetLimitMilliseconds: past it, certainly, the enrollment ends before anything is sent.
   public init(
     stateDirectory: String, database: Database, transport: any EnrollmentTransport,
-    wallClock: any VerifyingClock & SigningClock,
+    wallClock: any VerifyingClock & SigningClock, monotonic: any Clock<Duration> = ContinuousClock(),
+    clockOffsetLimitMilliseconds: Int64 = defaultClockOffsetLimitMilliseconds,
     logger: Logger
   ) {
     enrollment = DeviceEnrollment(
@@ -24,6 +31,8 @@ public struct ClientEnrollment {
         stateDirectory: stateDirectory, database: database, wallClock: wallClock, logger: logger),
       // A client has no clock guard: it judges and signs by the one clock.
       transport: transport, wallClock: wallClock, signingClock: wallClock,
+      clockCheck: EnrollmentClockCheck(
+        limitMilliseconds: clockOffsetLimitMilliseconds, elapsed: Self.stopwatch(monotonic)),
       alertResponseRefused: { requestID, reason in
         logger.warning(
           "enrollment_response_refused",
@@ -40,6 +49,12 @@ public struct ClientEnrollment {
     try EnrollmentFiles(stateDirectory: stateDirectory).handOff(
       EnrollmentHandoff(
         bundle: bundle, nodeID: id, keyStorage: keyStorage, confirmedAtConsole: confirmedAtConsole))
+  }
+
+  /// The time `clock` has measured since now.
+  private static func stopwatch<C: Clock<Duration>>(_ clock: C) -> @Sendable () -> Duration {
+    let start = clock.now
+    return { start.duration(to: clock.now) }
   }
 
   /// Takes steps until the client is enrolled, sleeping on `clock` whenever it has to wait.

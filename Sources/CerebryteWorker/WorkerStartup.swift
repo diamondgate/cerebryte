@@ -86,7 +86,8 @@ public enum WorkerStartup {
       // Enrollment judges the bundle by guarded time, as everything the worker verifies.
       var enrollment = WorkerEnrollment(
         stateDirectory: stateDirectory, database: database, transport: transport, clockGuard: clockGuard,
-        alerts: alertLogger(logger), logger: logger)
+        clockOffsetRefuseMilliseconds: limits.clockOffsetRefuseMilliseconds, alerts: alertLogger(logger),
+        logger: logger)
       try await enrollment.run(clock: clock)
     }
     // From here the worker measures its clock against the coordinator's, and until it has, it adopts no forward

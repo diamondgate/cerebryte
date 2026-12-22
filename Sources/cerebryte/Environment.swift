@@ -43,6 +43,8 @@ struct Environment: Sendable {
   var connect: @Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport
   /// How long opening the client database waits for another process's lock on it.
   var stateLockWaitMilliseconds = StateDatabase.defaultBusyTimeoutMilliseconds
+  /// What the command times an exchange on to measure the clock offset: a clock that never steps.
+  var monotonic: any Clock<Duration> = ContinuousClock()
 
   /// The process's.
   static var standard: Environment {
@@ -72,6 +74,44 @@ struct TerminalLogHandler: LogHandler {
       .map { " \(Text.printable($0.key))=\(Text.printable("\($0.value)"))" }
       .joined()
     terminal.write("\(event.level) \(Text.printable(event.message.description))\(fields)\n", to: .error)
+  }
+}
+
+/// Notes the clock offset the enrollment measured, from its `enrollment_clock_offset`, to tell the operator.
+final class EnrollmentClockReading: Sendable {
+  struct Reading: Equatable, Sendable {
+    let offsetMilliseconds: Int64
+    let boundMilliseconds: Int64
+    let limitMilliseconds: Int64
+  }
+
+  private let reading = Mutex<Reading?>(nil)
+
+  /// The latest reading, once the enrollment measured one.
+  var latest: Reading? { reading.withLock { $0 } }
+
+  var handler: any LogHandler { Handler(owner: self) }
+
+  fileprivate func note(_ measured: Reading) { reading.withLock { $0 = measured } }
+
+  private struct Handler: LogHandler {
+    let owner: EnrollmentClockReading
+    var metadata: Logger.Metadata = [:]
+    var logLevel: Logger.Level = .trace
+
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+      get { metadata[key] }
+      set { metadata[key] = newValue }
+    }
+
+    func log(event: LogEvent) {
+      guard event.message.description == "enrollment_clock_offset" else { return }
+      let value = { (key: String) in event.metadata?[key].flatMap { Int64("\($0)") } }
+      guard let offset = value("offset_milliseconds"), let bound = value("bound_milliseconds"),
+        let limit = value("limit_milliseconds")
+      else { return }
+      owner.note(Reading(offsetMilliseconds: offset, boundMilliseconds: bound, limitMilliseconds: limit))
+    }
   }
 }
 

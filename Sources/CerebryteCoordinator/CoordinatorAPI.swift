@@ -502,6 +502,8 @@ extension CoordinatorAPI {
   ) async throws -> Operations.getEnrollmentAuthority.Output {
     await respond(.getEnrollmentAuthority, or: Operations.getEnrollmentAuthority.Output.default) {
       () async throws(APIProblem) in
+      // The device measures its clock from these times before it sends anything (docs/spec/time.md, "Enrollment").
+      let received = clockGuard.rawReading()
       guard let authority = try await queued({ try await queue.enrollmentAuthority() }) else {
         throw .queue(.notFound)
       }
@@ -510,7 +512,9 @@ extension CoordinatorAPI {
           body: .json(
             .init(
               identity_key: Base64EncodedData(authority.identityKey),
-              prekey: Base64EncodedData(authority.prekey)))))
+              prekey: Base64EncodedData(authority.prekey),
+              clock: Components.Schemas.ExchangeTimes(
+                ExchangeTimes(received: received, repliedAt: clockGuard.elapsed))))))
     }
   }
 

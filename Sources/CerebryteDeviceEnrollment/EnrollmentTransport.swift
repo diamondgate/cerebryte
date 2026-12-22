@@ -20,8 +20,9 @@ public enum EnrollmentCall: Equatable, Sendable {
 }
 
 public enum EnrollmentAnswer: Equatable, Sendable {
-  /// The authority's identity key, RFC 10073 encoding, and its `enrollment-prekey`, exact bytes.
-  case authority(identityKey: Data, prekey: Data)
+  /// The authority's identity key, RFC 10073 encoding, and its `enrollment-prekey`, exact bytes, with the
+  /// coordinator's times of the exchange when it sent them: unverified.
+  case authority(identityKey: Data, prekey: Data, clock: CoordinatorTimes? = nil)
   /// The coordinator holds the request.
   case received
   /// The request is held, with no response yet.
@@ -97,8 +98,9 @@ public enum ProblemReason {
   }
 }
 
-/// When the coordinator received a heartbeat and when it replied, by its raw clock, in Unix milliseconds, as its
-/// answer says: unverified, so trusted no more than the channel it came by (docs/spec/time.md, "Measurement").
+/// When the coordinator received a heartbeat, or the read of the enrollment authority, and when it replied, by its
+/// raw clock, in Unix milliseconds, as its answer says: unverified, so trusted no more than the channel it came by
+/// (docs/spec/time.md, "Measurement").
 public struct CoordinatorTimes: Equatable, Sendable {
   public let receivedAt: Int64
   public let repliedAt: Int64

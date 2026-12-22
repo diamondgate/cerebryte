@@ -12,7 +12,8 @@ import ServiceLifecycle
 /// process, and the id pinned in its queue database.
 enum CoordinatorEnrollment {
   /// Enrolls into `trust`, the trust `queue` loaded unless told otherwise, judging by the guarded time of
-  /// `clockGuard`, the guard the queue judges by, and signing at its raw time.
+  /// `clockGuard`, the guard the queue judges by, and signing at its raw time. Its clock is measured against its own
+  /// refuse limit, as every device's is, though answered by its own handlers it always reads about none.
   static func make(
     stateDirectory: String, queue: JobQueue, trust: FleetTrust? = nil, clockGuard: ClockGuard,
     alerts: AlertSink, logger: Logger
@@ -25,6 +26,8 @@ enum CoordinatorEnrollment {
       transport: InProcessEnrollmentTransport(
         api: CoordinatorAPI(queue: queue, clockGuard: clockGuard, logger: logger), logger: logger),
       wallClock: wallClock, signingClock: clockGuard.rawClock,
+      clockCheck: EnrollmentClockCheck(
+        limitMilliseconds: queue.clockOffsetLimits.refuseMilliseconds, elapsed: { clockGuard.elapsed }),
       alertResponseRefused: { requestID, reason in
         alerts.raise(
           .enrollmentResponseRefused,
