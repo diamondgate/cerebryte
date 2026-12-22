@@ -154,6 +154,8 @@ func aClockOffsetRestartFloorInRangeIsTaken(floor: Int64) throws {
 @Test(.timeLimit(.minutes(1))) func theClockOffsetLimitsAreTakenOrRefused() throws {
   let standard = try Serve.parse(stateDir).clockOffsetLimits
   #expect(standard == .defaults)
+  #expect(standard.refusedSharePercent == 50)
+  #expect(standard.refusedShareMinimumNodes == 3)
   let parsed = try Serve.parse(
     stateDir + [
       "--clock-offset-warn-milliseconds", "2000", "--clock-offset-refuse-milliseconds", "8000",
@@ -185,19 +187,19 @@ func aClockOffsetRestartFloorInRangeIsTaken(floor: Int64) throws {
     ),
     (
       ["--clock-offset-refused-share-percent=9"],
-      "clock_offset_refused_share_percent is 9; it must be from 10 to 100"
+      "clock_offset_refused_share_percent is 9; it must be from 10 to 99"
     ),
     (
-      ["--clock-offset-refused-share-percent=101"],
-      "clock_offset_refused_share_percent is 101; it must be from 10 to 100"
+      ["--clock-offset-refused-share-percent=100"],
+      "clock_offset_refused_share_percent is 100; it must be from 10 to 99"
     ),
     (
-      ["--clock-offset-refused-share-min-nodes=0"],
-      "clock_offset_refused_share_min_nodes is 0; it must be from 1 to 1000"
+      ["--clock-offset-refused-share-min-nodes=1"],
+      "clock_offset_refused_share_min_nodes is 1; it must be from 2 to 1000"
     ),
     (
       ["--clock-offset-refused-share-min-nodes=1001"],
-      "clock_offset_refused_share_min_nodes is 1001; it must be from 1 to 1000"
+      "clock_offset_refused_share_min_nodes is 1001; it must be from 2 to 1000"
     ),
   ]
   for (arguments, message) in refusals {
