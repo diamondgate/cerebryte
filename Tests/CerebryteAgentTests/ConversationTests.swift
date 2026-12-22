@@ -524,6 +524,18 @@ func events(of stream: AsyncStream<ConversationEvent>) async -> [ConversationEve
   #expect(events.contains(.toolFinished(call, summary: "invalid input")))
 }
 
+@Test(.timeLimit(.minutes(1))) func toolNamesMustDiffer() throws {
+  func made(with names: [String]) throws -> Conversation {
+    try conversation(
+      ScriptedProvider(turns: []), extraTools: names.map { tool($0, .read, CountingHandler()) })
+  }
+
+  #expect(throws: ConversationError.duplicateTool("getJob")) { try made(with: ["getJob"]) }
+  #expect(throws: ConversationError.duplicateTool("a")) { try made(with: ["a", "b", "a"]) }
+  // Names that are only canonically equivalent are different tools.
+  #expect(throws: Never.self) { try made(with: ["K", "\u{212A}"]) }
+}
+
 func conversation(
   _ provider: any ModelProvider, read: any ToolHandler = CountingHandler(),
   cancel: CountingHandler = CountingHandler(), cancelHandler: (any ToolHandler)? = nil,
