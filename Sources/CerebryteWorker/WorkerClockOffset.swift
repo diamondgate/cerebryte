@@ -32,19 +32,21 @@ struct WorkerClockOffset {
 
   var estimate: ClockOffsetSample? { estimator.estimate }
 
-  /// Drops every sample and the exchange to echo, after a step of the clock: returns whether any sample was held.
-  mutating func restart() -> Bool {
-    lastExchange = nil
-    return estimator.reset()
-  }
+  /// Drops every sample, after a step of the clock: returns whether any was held. The exchange to echo stays: its
+  /// answered time is its sent time plus the monotonic clock's span, which no step moves.
+  mutating func restart() -> Bool { estimator.reset() }
 }
 
 extension ClockEvent {
-  /// Whether the guard saw the system clock step: forward, at once or creeping, or back behind the mark.
+  /// Whether the guard saw the system clock step: forward, at once or creeping, or back, falling from `ok` or
+  /// `holding` into a worse state by 2 s or more. Judged in whole seconds, a fall of 1 s may be a step back of a
+  /// millisecond that crossed a second; one of 2 s is a step back of more than a second.
   var isClockStep: Bool {
     switch kind {
     case .steppedForward, .driftDetected: true
-    case .stateChanged: to == .holding || to == .behind
+    case .stateChanged:
+      ((from == .ok && (to == .holding || to == .behind)) || (from == .holding && to == .behind))
+        && (seconds ?? 0) >= 2
     case .started, .startUnconfirmed, .restored, .resetApplied, .quarantineCompleted: false
     }
   }
@@ -64,8 +66,8 @@ extension WorkerEngine {
     metrics.set(MetricCatalogue.clockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000)
   }
 
-  /// Starts measuring again after a step the guard saw, which every sample before it straddles: the next heartbeat
-  /// echoes nothing, so the coordinator starts again too. Counted when anything was dropped.
+  /// Starts measuring again after a step the guard saw, which every sample before it straddles. Counted when
+  /// anything was dropped.
   func restartClockMeasure(after events: [ClockEvent]) {
     guard events.contains(where: \.isClockStep), clockOffset.restart() else { return }
     metrics.increment(MetricCatalogue.clockSamplesTotal, labels: [LabelValue(ClockSampleResult.reset)])
