@@ -512,6 +512,10 @@ The client raises its alerts as the rest of the engine does: a warning under the
 |---|---|---|
 | `tui_audit_write_failed` | `line`, `reason` | a line of the audit journal could not be written; every time |
 
+The client's Anthropic provider takes its credential from `ANTHROPIC_API_KEY` in its environment, which is the only source today. The next step adds the macOS Keychain and the `ant` CLI's sign-in ahead of it, and the vault comes first once it exists. An empty value counts as none; a value that is not 1 to 4096 visible ASCII characters is refused. A source that holds a credential but cannot give it ends the search, so a less preferred credential is never used in its place. It is logged as a warning `tui_credential_source_failed` with its `provider` and `source`, never the value or the error. When the API refuses the credential, the client asks its sources once for another and sends the request once more, never with the refused value; a second refusal fails the turn.
+
+The provider contacts only `https://api.anthropic.com`, with the credential in the `authorization` header and nowhere else. It follows no redirect, answers no authentication challenge (it only checks the server's certificate), and offers no stored credential, cookie or cache. A response's lines are at most 1 MiB each, a content block at most 4 MiB, a whole response at most 16 MiB and 256 blocks, and an error body at most 64 KiB. A reply that goes past a limit, or that holds stream content the client does not recognize, such as an unknown kind of delta, ends the turn, and nothing in it is run; only kinds of event it does not know are passed over, as the API asks. A reply the model pauses also ends the turn, with a notice; the operator can ask it to continue.
+
 ### Worker log
 
 The worker logs with a stable token as each line's message:
