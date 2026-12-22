@@ -1,0 +1,65 @@
+import Foundation
+
+/// What became of one run of a tool.
+public enum ToolOutcome: Equatable, Sendable {
+  /// What the model may see: the projection, and apart from it any text from outside.
+  case result(JSONValue, untrusted: [UntrustedText])
+  case refused(reason: String)
+  /// The request may or may not have been carried out.
+  case outcomeUnknown
+}
+
+/// Carries out one tool.
+public protocol ToolHandler: Sendable {
+  /// Runs the tool with an input that fits its definition. The task is cancelled if the operator interrupts; a
+  /// handler that then cannot tell whether its request was carried out returns `outcomeUnknown`.
+  func run(_ input: JSONValue) async -> ToolOutcome
+}
+
+/// A tool a conversation offers its model.
+public struct Tool: Sendable {
+  public var definition: ToolDefinition
+  public var handler: any ToolHandler
+
+  public init(definition: ToolDefinition, handler: any ToolHandler) {
+    self.definition = definition
+    self.handler = handler
+  }
+}
+
+extension ToolOutcome {
+  /// The content of the tool result that tells the model about this outcome, and whether it is an error.
+  var toolResult: (content: String, isError: Bool) {
+    switch self {
+    case .result(let value, let untrusted):
+      guard let json = try? value.encoded() else {
+        return ("The call was carried out, but its result could not be encoded.", true)
+      }
+      return (String(decoding: json, as: UTF8.self) + untrusted.map(\.wrapped).joined(), false)
+    case .refused(let reason):
+      return (reason.bounded, true)
+    case .outcomeUnknown:
+      return (
+        "The outcome is unknown: the request may or may not have been carried out. "
+          + "Read its status before trying again.", true
+      )
+    }
+  }
+}
+
+extension UntrustedText {
+  /// The text marked as data, unable to close its own mark.
+  fileprivate var wrapped: String {
+    let name = label.unicodeScalars.filter { $0.properties.isAlphabetic || "0"..."9" ~= $0 || $0 == "_" }
+    let body = text.replacingOccurrences(
+      of: "</untrusted", with: "</untrusted_", options: [.caseInsensitive, .literal])
+    return "\n<untrusted label=\"\(String(name))\">\n\(body)\n</untrusted>"
+  }
+}
+
+extension String {
+  /// Cut to a length that text from outside may take up in a message.
+  var bounded: String {
+    String(String.UnicodeScalarView(unicodeScalars.prefix(500)))
+  }
+}
