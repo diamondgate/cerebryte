@@ -184,25 +184,27 @@ public struct Renderer: Sendable {
       indent = 2
     }
 
-    var tokens = literalTokens(field.value)[...]
-    while !tokens.isEmpty {
-      lines.append(prefix + takeRow(from: &tokens, width: max(width - indent, 1)))
+    var tokens = literalTokens(field.value)
+    var start = 0
+    while start < tokens.count {
+      lines.append(prefix + takeRow(from: &tokens, at: &start, width: max(width - indent, 1)))
       prefix = "↪ " + String(repeating: " ", count: max(indent - 2, 0))
     }
     return lines
   }
 
-  /// Removes from `tokens` as many as make a row of at most `width` columns. A space that would start or end the
-  /// row is written as its escape, since a reader cannot tell it from the padding around the row.
-  private func takeRow(from tokens: inout ArraySlice<String>, width: Int) -> String {
+  /// Takes from `start` as many of `tokens` as make a row of at most `width` columns, and moves `start` past
+  /// them. A space that would start or end the row is written as its escape, since a reader cannot tell it from
+  /// the padding around the row. What is left of a token too wide for a row stays at `start`.
+  private func takeRow(from tokens: inout [String], at start: inout Int, width: Int) -> String {
     var row: [String] = []
     var used = 0
-    while let next = tokens.first {
-      let token = row.isEmpty && next == " " ? Self.escapedSpace : next
+    while start < tokens.count {
+      let token = row.isEmpty && tokens[start] == " " ? Self.escapedSpace : tokens[start]
       guard used + token.count <= width else { break }
       row.append(token)
       used += token.count
-      tokens.removeFirst()
+      start += 1
     }
     while row.last == " " {
       if used - 1 + Self.escapedSpace.count <= width {
@@ -210,16 +212,15 @@ public struct Renderer: Sendable {
       } else {
         row.removeLast()
         used -= 1
-        tokens = [" "] + tokens
+        start -= 1
       }
     }
-    guard row.isEmpty, let next = tokens.first else { return row.joined() }
+    guard row.isEmpty, start < tokens.count else { return row.joined() }
 
     // Wider than a whole row, which only a very narrow card has: cut, since nothing may be left out.
-    let token = next == " " ? Self.escapedSpace : next
+    let token = tokens[start] == " " ? Self.escapedSpace : tokens[start]
     let rest = String(token.dropFirst(width))
-    tokens.removeFirst()
-    if !rest.isEmpty { tokens = [rest] + tokens }
+    if rest.isEmpty { start += 1 } else { tokens[start] = rest }
     return String(token.prefix(width))
   }
 

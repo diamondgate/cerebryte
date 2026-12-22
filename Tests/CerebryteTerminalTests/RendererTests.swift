@@ -225,3 +225,18 @@ func cardEscapesNeverSplit(label: String) throws {
     }
   }
 }
+
+/// A value of this size has to be chunked in time linear in its length, or the card takes minutes.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    String(repeating: " ", count: 500_000),
+    String(repeating: "if x != \"a\\b\" { run(x) }\n", count: 20_000),
+  ])
+func cardValueOfHalfAMegabyteRendersPromptly(value: String) throws {
+  let start = ContinuousClock.now
+  let parts = literalParts(of: value, label: "v", width: 80)
+  // Generous for a slow runner: copying what is left at every row takes many times longer.
+  #expect(ContinuousClock.now - start < .seconds(20))
+  #expect(try JSONDecoder().decode(String.self, from: Data(parts.joined().utf8)) == value)
+}
