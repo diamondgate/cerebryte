@@ -1,6 +1,6 @@
 # Time
 
-Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. The signed `clock-reset` object, a node's checks before it applies one, its delivery and the quarantine after it are implemented as [Reset](#reset) and [Quarantine](#quarantine) say. Measuring clock offset between nodes and the operating limits are designed, not implemented, and are not yet specified here.
+Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. The signed `clock-reset` object, a node's checks before it applies one, its delivery and the quarantine after it are implemented as [Reset](#reset) and [Quarantine](#quarantine) say. Each node's clock is measured against the coordinator's as [Measurement](#measurement) says, by the coordinator and by the worker, and only measured: the operating limits that will judge it are designed, not implemented, and are not yet specified here.
 
 Every signed object is judged against the verifier's clock, within a 120 s tolerance either way ([signed-object.md](signed-object.md#verification)). A clock turned back far enough would make an expired object fresh again, revive an expired signer or prekey, and, once the object's replay record has been pruned, let the same object be accepted twice. The guard keeps a node's judgment of time from going backwards, whatever its system clock does.
 
@@ -49,7 +49,7 @@ A node that was stopped has no monotonic history of its own, so its mark is writ
 - **Within the same boot**, the boot clock says how far the system clock should have moved since the mark was written. Time that passed while the node was stopped is adopted at once, and the gap recorded in `started`. A system clock further ahead than that, by the limit or more, stepped: the node starts `unconfirmed`, on the old timeline where the boot clock puts it, records `stepped_forward`, and settles as for a step while running.
 - **After a reboot**, or with no boot clock, time that passed and a step look the same. The node starts `unconfirmed` at its stored mark, records `start_unconfirmed`, and settles before it adopts the system clock.
 
-A step made while a node was stopped across a reboot is therefore adopted once it settles, unseen by the node itself. For a worker, the planned measurement of its offset against the coordinator closes that gap; the coordinator has nothing to compare with, so for it the gap remains.
+A step made while a node was stopped across a reboot is therefore adopted once it settles, unseen by the node itself. For a worker, the planned check of its [measured offset](#measurement) against the coordinator closes that gap; the coordinator has nothing to compare with, so for it the gap remains.
 
 ### Creeping steps
 
@@ -59,7 +59,7 @@ The default drain, 500 parts per million, is the kernel's limit on an NTP freque
 
 The bucket is stored with the mark. A restart within one boot drains it by the time the boot clock says passed. After a reboot nothing says how long the node was stopped, so it is kept undrained, and the time the start adopts, under the limit, counts into it: the start is the more likely to settle first, never the less.
 
-A clock that runs ahead more slowly than the drain is never caught: the mark can creep about the drain rate times the time, about 43 s a day at 500 parts per million. For a worker, the planned measurement of its offset against the coordinator bounds that drift, and while the coordinator disputes a worker's clock the worker's guarded time is to advance only at its monotonic clock's pace. The coordinator has no clock to compare with, so for it this drift remains.
+A clock that runs ahead more slowly than the drain is never caught: the mark can creep about the drain rate times the time, about 43 s a day at 500 parts per million. For a worker, the planned check of its [measured offset](#measurement) against the coordinator bounds that drift, and while the coordinator disputes a worker's clock the worker's guarded time is to advance only at its monotonic clock's pace. The coordinator has no clock to compare with, so for it this drift remains.
 
 ## In the coordinator and the worker
 
@@ -230,6 +230,29 @@ A node whose clock is right, or behind the coordinator's by as much as freshness
 Nothing signed before the coordinator's reset can name such a reset, which the authority, by its own clock, had not yet signed; and a copy of a heartbeat signed since meets its replay record, which the coordinator's corrected clock keeps. So the node's reset is signed after the coordinator's is applied, and published to the coordinator, which must hold it for the heartbeat to be taken. The coordinator refuses to hold one signed before while the node's floor is ahead of its time (`reset_predates_coordinator_reset`, [Delivery](#delivery)). One signed before and handed to the node, which no coordinator checks, leaves the node's heartbeats refused until its clock passes its floor, and the node is taken for lost meanwhile, since once it has applied a reset it is no longer `behind` and takes no other. A claim names no reset, so the node's claims are refused until its clock passes its floor: it waits about as long as it ran ahead to take work again, while its heartbeats keep it alive and its running attempts going. A worker logs the first of these refusals as `claim_refused`, and none of the rest until a claim is answered otherwise; the coordinator counts every one.
 
 A node that ran ahead for long, by days or more, would wait as long. The way out is to give it a new identity: enroll a new, empty state directory under a new node id, with a token that names the old id it supersedes ([Operations](../operations.md#worker-state)). The new id has no floor. It costs what the old directory held: its prekeys, so a job sealed only to them cannot run; the attempts it had not yet ended, which the new id does not take over; and the results it had not yet delivered.
+
+## Measurement
+
+Every heartbeat exchange measures the node's clock against the coordinator's, on both sides. Nothing is judged by the measure yet: it is reported in each side's metrics, and no work is refused or withheld for it.
+
+An exchange has four times, each in whole Unix milliseconds, floored, from the raw clock of the side that reads it, never its guarded time:
+
+| Time | Read by | When |
+|---|---|---|
+| t1 | the node | as it signs the heartbeat, from the one reading its `issued_at` is made from too, so t1 is in that second |
+| t2 | the coordinator | as the request reaches the operation, before its body is read |
+| t3 | the coordinator | as it answers: t2 plus what its monotonic clock measured since |
+| t4 | the node | as the answer arrives: t1 plus what its monotonic clock measured since |
+
+A step of either system clock during an exchange therefore moves none of its times. The heartbeat carries t1 in its `clock` as `sent_at_milliseconds` ([job-spec.md](job-spec.md#heartbeat)). The coordinator's answer carries t2 and t3 as `clock`, `received_at_milliseconds` and `replied_at_milliseconds`: its reply to a heartbeat it took, and a refusal that carries rosters, which it gives only once the heartbeat's signatures verified ([job-queue.md](job-queue.md#rosters)). The node's next heartbeat echoes t1 and t4 as `last_exchange`, so the coordinator, which holds in memory the t1, t2 and t3 of its last answer to each node it took a heartbeat from, completes the same exchange. It matches the echo by t1; one of any other answer, a refusal, one lost on the way or one given before a restart, completes nothing. A heartbeat sent again unchanged after `roster_changed` keeps its t1, and its exchange is measured from it.
+
+The heartbeat reached the coordinator after it was signed, and the answer reached the node after it was sent, so the node's clock less the coordinator's lies strictly between t1 − t2 − 1 and t4 − t3 + 1 milliseconds, each bound widened by one for the flooring. The estimate is the midpoint of those bounds, and its bound half their width: the estimate is within its bound of the true offset whatever the delays each way, to the precision the clocks are read at. The round trip is the width less 2 ms, the node's wait less the coordinator's hold. An exchange whose bounds meet or cross, which honest clocks cannot give, or with a time beyond I-JSON's range, is discarded and counted.
+
+Each side's estimate is the narrowest of its latest `clock_offset_window` samples, 8 by default, from 1 to 32, the latest among equals, as NTP's clock filter takes, so one slow exchange widens nothing but itself. A discarded exchange takes no place in the window. Samples are kept in memory only: after a restart of either side, measuring starts again from the next exchange, and the coordinator forgets a node once its roster no longer lists it. A heartbeat without `sent_at_milliseconds` still completes the exchange it echoes, but leaves the answer the coordinator holds for the node as it was, since no echo could name its own.
+
+The coordinator reports each node's estimate as `node_clock_offset_seconds`, the node's clock less its own. The worker reports its own as `clock_offset_seconds`, the coordinator's clock less its own, as a client's `clock_offset_seconds` is ([operations.md](../operations.md#worker-metrics)).
+
+t1 and t4 reach the coordinator inside the node's signed heartbeat. t2 and t3 reach the node in the coordinator's answer, which is not signed: a worker's traffic is plain HTTP on loopback, and the answer's times are trusted no more than that. An answer forged on the way could make a worker's estimate wrong, which today changes only what it reports. Once the planned checks judge a worker by its own estimate, a forged answer could hold back its work, or have it agree with a coordinator clock that is itself wrong. The times are authenticated with the rest of the answer once a worker's traffic moves into sessions (#50).
 
 ## Event log
 
