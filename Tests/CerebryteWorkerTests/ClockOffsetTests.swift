@@ -1,0 +1,181 @@
+import CerebryteDeviceEnrollment
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@testable import CerebryteStorage
+@testable import CerebryteWorker
+
+// The worker measures its clock against the coordinator's from each heartbeat's answer, and echoes the times of the
+// last one in its next heartbeat, so the coordinator can measure it too (docs/spec/time.md, "Measurement").
+
+private struct NoBootClock: BootClock {
+  func now() -> BootReading? { nil }
+}
+
+/// The worker's clocks with a monotonic clock of their own, moved by hand: a move of the fleet's clock that the
+/// monotonic clock does not make is a step.
+private func steppingClocks(_ fleet: Fleet, monotonic: ManualSleepClock) -> NodeClocks {
+  NodeClocks(system: fleet.clock) { store in
+    try ClockGuard(
+      store: store, system: fleet.clock, monotonic: monotonic, boot: NoBootClock(),
+      markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  }
+}
+
+/// A worker whose monotonic clock the test moves by hand.
+private struct MeasuringWorker {
+  let setup: EngineSetup
+  let monotonic = ManualSleepClock()
+  let engine: WorkerEngine
+
+  init(limits: WorkerLimits = .standard) throws {
+    let fleet = try Fleet()
+    fleet.clock.advance(by: 0.25)
+    setup = try EngineSetup(fleet, limits: limits, clocks: steppingClocks(fleet, monotonic: monotonic))
+    engine = try setup.engine()
+  }
+
+  var metrics: MetricRegistry { engine.metrics }
+
+  /// One heartbeat round: the clock it reported, and its header's issued_at. The answer comes `wait` after it was
+  /// signed by the monotonic clock, `answer` given the heartbeat's clock.
+  @discardableResult
+  func round(
+    wait: Duration = .milliseconds(40), _ answer: (HeartbeatClock) throws -> CoordinatorAnswer
+  ) async throws -> (clock: HeartbeatClock, issuedAt: Int64) {
+    let engine = engine
+    let round = Task { try await engine.heartbeat() }
+    let request = try await setup.transport.nextHeartbeat()
+    let clock = try #require(try request.body(HeartbeatBody.self).clock)
+    monotonic.advance(by: wait)
+    request.answer(try answer(clock))
+    try await value(of: round)
+    return (clock, try request.object.header.issuedAt)
+  }
+
+  /// The coordinator's answer with its times: `behind` its clock behind the worker's, received `delay` after the
+  /// heartbeat was signed, and held for `hold`.
+  func reply(
+    to clock: HeartbeatClock, behind: Int64 = 2_000, delay: Int64 = 10, hold: Int64 = 5
+  ) throws -> CoordinatorAnswer {
+    let received = (clock.sentAtMilliseconds ?? 0) - behind + delay
+    return .heartbeat(
+      try setup.reply(
+        rosters: try setup.chain(), clock: CoordinatorTimes(receivedAt: received, repliedAt: received + hold))
+    )
+  }
+}
+
+/// A node 2 s ahead, its answer 40 ms after it signed, the coordinator receiving it 10 ms after and holding it 5 ms:
+/// the worker has the coordinator's clock less its own within the exchange's bounds, however its system clock was
+/// stepped meanwhile, and its next heartbeat echoes when it signed and when the answer came.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatSaysWhenItWasSignedAndTheNextEchoesItsAnswer() async throws {
+  let worker = try MeasuringWorker()
+  let first = try await worker.round { clock in
+    worker.setup.fleet.clock.advance(by: -3)
+    return try worker.reply(to: clock)
+  }
+  let sentAt = try #require(first.clock.sentAtMilliseconds)
+  #expect(sentAt == Fleet.start * 1_000 + 250)
+  #expect(wholeSeconds(milliseconds: sentAt) == first.issuedAt)
+  #expect(first.clock.lastExchange == nil)
+  // Bounds 1 989 and 2 026: the estimate 2 007.5 ms, within 18.5 ms, and the round trip 35 ms.
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == -2.0075)
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetBoundSeconds) == 0.0185)
+  #expect(worker.metrics.value(MetricCatalogue.clockRoundTripSeconds) == 0.035)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 1)
+  let second = try await worker.round { clock in try worker.reply(to: clock) }
+  #expect(
+    second.clock.lastExchange
+      == HeartbeatExchange(sentAtMilliseconds: sentAt, receivedAtMilliseconds: sentAt + 40))
+  #expect(second.clock.sentAtMilliseconds.map { wholeSeconds(milliseconds: $0) } == second.issuedAt)
+}
+
+/// A refusal with the coordinator's times measures the clock as an answer does: a node set back can still measure.
+@Test(.timeLimit(.minutes(1))) func aRefusalWithTheCoordinatorsTimesIsMeasured() async throws {
+  let worker = try MeasuringWorker()
+  try await worker.round { _ in .heartbeat(try worker.setup.reply(rosters: try worker.setup.chain())) }
+  let refused = try await worker.round { clock in
+    let received = (clock.sentAtMilliseconds ?? 0) + 10
+    return .refused(
+      CoordinatorProblem(
+        status: 409, reason: "stale_heartbeat",
+        rosters: DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil),
+        clock: CoordinatorTimes(receivedAt: received, repliedAt: received + 5)))
+  }
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 1)
+  let next = try await worker.round { clock in try worker.reply(to: clock) }
+  #expect(next.clock.lastExchange?.sentAtMilliseconds == refused.clock.sentAtMilliseconds)
+}
+
+/// An answer the coordinator could not have given, holding the heartbeat longer than the worker waited for it, or
+/// with times no clock reads, is discarded and counted, and leaves no estimate; the next heartbeat still echoes it,
+/// so the coordinator discards it too.
+@Test(.timeLimit(.minutes(1))) func anImpossibleAnswerIsDiscardedAndCounted() async throws {
+  let worker = try MeasuringWorker()
+  try await worker.round { clock in try worker.reply(to: clock, hold: 100) }
+  try await worker.round { _ in
+    .heartbeat(
+      try worker.setup.reply(clock: CoordinatorTimes(receivedAt: .min, repliedAt: .max)))
+  }
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "discarded"]) == 2)
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == nil)
+  let next = try await worker.round { clock in try worker.reply(to: clock) }
+  #expect(next.clock.lastExchange != nil)
+}
+
+/// An answer without the coordinator's times measures nothing and leaves the last exchange to echo.
+@Test(.timeLimit(.minutes(1))) func anAnswerWithoutTimesLeavesTheLastExchange() async throws {
+  let worker = try MeasuringWorker()
+  let first = try await worker.round { clock in try worker.reply(to: clock) }
+  let second = try await worker.round { _ in .heartbeat(try worker.setup.reply()) }
+  let third = try await worker.round { clock in try worker.reply(to: clock) }
+  #expect(second.clock.lastExchange == third.clock.lastExchange)
+  #expect(third.clock.lastExchange?.sentAtMilliseconds == first.clock.sentAtMilliseconds)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 2)
+}
+
+/// A heartbeat sent again after `roster_changed` is the same bytes, so its exchange is measured from when it was
+/// first signed.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatSentAgainIsMeasuredFromItsSigning() async throws {
+  let worker = try MeasuringWorker()
+  let engine = worker.engine
+  let round = Task { try await engine.heartbeat() }
+  let refused = try await worker.setup.transport.nextHeartbeat()
+  let sentAt = try #require(try refused.body(HeartbeatBody.self).clock?.sentAtMilliseconds)
+  worker.monotonic.advance(by: .milliseconds(20))
+  refused.answer(
+    .refused(
+      CoordinatorProblem(
+        status: 409, reason: "roster_changed", rosters: try worker.setup.chain(),
+        clock: CoordinatorTimes(receivedAt: sentAt + 5, repliedAt: sentAt + 6))))
+  try await worker.setup.advanceSleeper(by: .seconds(60))
+  let again = try await worker.setup.transport.nextHeartbeat()
+  #expect(again.request.object == refused.request.object)
+  worker.monotonic.advance(by: .milliseconds(30))
+  again.answer(try worker.reply(to: try #require(try again.body(HeartbeatBody.self).clock), behind: 0))
+  try await value(of: round)
+  let next = try await worker.round { clock in try worker.reply(to: clock) }
+  #expect(
+    next.clock.lastExchange
+      == HeartbeatExchange(sentAtMilliseconds: sentAt, receivedAtMilliseconds: sentAt + 50))
+}
+
+/// The estimate is the narrowest of as many exchanges as the window, a setting from 1 to 32.
+@Test(.timeLimit(.minutes(1))) func theWorkersEstimateIsTheNarrowestOfItsWindow() async throws {
+  #expect(WorkerLimits.clockOffsetWindowRange == 1...32)
+  #expect(WorkerLimits.standard.clockOffsetWindow == 8)
+  for value in [0, 33] as [Int64] {
+    #expect(
+      throws: WorkerLimitError(name: "clock_offset_window", value: value, allowed: 1...32)
+    ) { try WorkerLimits(clockOffsetWindow: value) }
+  }
+  let worker = try MeasuringWorker(limits: try WorkerLimits(clockOffsetWindow: 1))
+  try await worker.round(wait: .milliseconds(20)) { clock in try worker.reply(to: clock) }
+  try await worker.round(wait: .milliseconds(80)) { clock in try worker.reply(to: clock) }
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetBoundSeconds) == 0.0385)
+}

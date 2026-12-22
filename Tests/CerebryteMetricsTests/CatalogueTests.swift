@@ -85,7 +85,7 @@ struct CatalogueTests {
   }
 
   /// The reserved names of docs/operations.md, spelled without the namespace, and the family each maps to.
-  /// `suite_in_use` and `clock_offset_seconds` are reserved there too but have no family until they are counted.
+  /// `suite_in_use` is reserved there too but has no family until it is counted.
   private static let reservedNames = [
     "authz_roster_version", "authz_roster_age_seconds", "roster_epoch", "roster_chain_length",
     "roster_load_seconds", "roster_adoptions_total", "roster_rejections_total",
@@ -100,7 +100,7 @@ struct CatalogueTests {
     "replay_rejects_total", "authz_decisions_total",
     "enrollment_attempts_total", "enrollment_pending",
     "clock_state", "clock_high_water_timestamp_seconds", "clock_behind_seconds", "clock_events_total",
-    "clock_work_refused_total",
+    "clock_work_refused_total", "clock_offset_seconds",
   ]
 
   @Test(.timeLimit(.minutes(1))) func everyReservedNameOfTheOperationsGuideHasAFamily() throws {
