@@ -54,8 +54,10 @@ private func floors(_ database: Database) throws -> [String] {
   let database = try StateDatabase.open(floorsKind, in: directory.path, at: Fleet.start)
   try database.withConnection { connection in
     #expect(try RequestFloorStore.floor(of: "mac-1", in: connection) == nil)
+    #expect(try RequestFloorStore.latest(of: "mac-1", in: connection) == nil)
     try RequestFloorStore.raise("mac-1", to: 100, in: connection)
     try RequestFloorStore.raise("mac-1", to: 90, in: connection)
+    #expect(try RequestFloorStore.latest(of: "mac-1", in: connection) == 100)
     try RequestFloorStore.raise("mac-2", to: 50, in: connection)
     try RequestFloorStore.keepFloors(for: resetHash, in: connection)
     try RequestFloorStore.raise("mac-1", to: 120, in: connection)

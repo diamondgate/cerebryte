@@ -161,6 +161,60 @@ private final class SetRefusals: Sendable {
   #expect(harness.alerts.all.isEmpty)
 }
 
+/// A heartbeat signed before the claim that drew a held offer says nothing of that offer: one held in transit past
+/// the offer's timeout leaves it held, offered to no one else, and the node's next heartbeat signed since releases it.
+@Test(.timeLimit(.minutes(1))) func aDelayedHeartbeatSignedBeforeTheClaimLeavesTheOfferHeld() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit(schedule: sideEffects)
+  try await harness.heartbeat(Fleet.mac)
+  harness.clock.advance(by: 1)
+  let delayed = try harness.fleet.heartbeat()
+  harness.clock.advance(by: 1)
+  let offer = try #require(try await harness.claim())
+  try await harness.sweep(after: 61)
+  try await harness.heartbeat(Fleet.otherMac)
+  #expect(try await harness.queue.heartbeat(delayed).attempts.isEmpty)
+  #expect(try await harness.job(offer.jobID).attempts.map(\.state) == [.offered])
+  #expect(try await harness.claim(Fleet.otherMac) == nil)
+  #expect(try await harness.heartbeat(Fleet.mac).isEmpty)
+  #expect(try await harness.job(offer.jobID).state == .queued)
+  #expect(try await harness.claim(Fleet.otherMac)?.attempt == 2)
+}
+
+/// A copy of the node's last heartbeat before the claim, its replay record pruned, releases no held offer; nor does
+/// a heartbeat signed in the same second as the claim, which may have been signed before it.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aCopiedOrSameSecondHeartbeatLeavesTheOfferHeld(sameSecond: Bool) async throws {
+  // Under production trust, which records no development-key acceptance a copy would repeat.
+  let harness = try Harness(trust: .production)
+  _ = try await harness.submit(schedule: sideEffects)
+  let last = try harness.fleet.heartbeat()
+  _ = try await harness.queue.heartbeat(last)
+  if !sameSecond { harness.clock.advance(by: 1) }
+  let unlisted = sameSecond ? try harness.fleet.heartbeat() : last
+  let offer = try #require(try await harness.claim())
+  try await harness.sweep(after: 61)
+  try harness.database.withConnection { try $0.execute("DELETE FROM replay_entries") }
+  #expect(try await harness.queue.heartbeat(unlisted).attempts.isEmpty)
+  #expect(try await harness.job(offer.jobID).attempts.map(\.state) == [.offered])
+  #expect(try await harness.heartbeat(Fleet.mac).isEmpty)
+  #expect(try await harness.job(offer.jobID).attempts.map(\.state) == [.abandoned])
+}
+
+/// A heartbeat signed a second after the claim that drew a held offer, and after all else the coordinator took from
+/// the node, releases it.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatSignedASecondAfterTheClaimReleasesTheOffer() async throws {
+  let harness = try Harness()
+  _ = try await harness.submit(schedule: sideEffects)
+  try await harness.heartbeat(Fleet.mac)
+  let claimedAt = harness.clock.unixSeconds
+  let offer = try #require(try await harness.claim())
+  try await harness.sweep(after: 61)
+  let after = try harness.fleet.heartbeat(issuedAt: claimedAt + 1)
+  #expect(try await harness.queue.heartbeat(after).attempts.isEmpty)
+  #expect(try await harness.job(offer.jobID).attempts.map(\.state) == [.abandoned])
+}
+
 @Test(.timeLimit(.minutes(1))) func aHeldOfferListedInAHeartbeatIsALateStart() async throws {
   let harness = try Harness()
   _ = try await harness.submit(schedule: sideEffects)

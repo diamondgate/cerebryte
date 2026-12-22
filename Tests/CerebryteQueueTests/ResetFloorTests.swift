@@ -260,3 +260,25 @@ func aHeartbeatBelowItsFloorIsLetThroughOnlyForItsResetSinceTheCoordinators(_ ca
     metrics: .forTests(), latestClockReset: { latest })
   await expectRejection(.signedBeforeReset) { try await restarted.claim(try harness.fleet.claim()) }
 }
+
+/// A heartbeat let through below its node's floor, for the node's own reset, releases no held offer: it is signed
+/// before the claim the node made while it ran ahead, which drew the offer, so it says nothing of it. The offer stays
+/// held until the node's clock passes that claim.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatBelowItsFloorReleasesNoHeldOffer() async throws {
+  let harness = try Harness(trust: .production)
+  var sideEffects = Fleet.defaultSchedule
+  sideEffects.retrySafety = .sideEffects
+  harness.clock.advance(by: TimeInterval(ahead))
+  _ = try await harness.submit(schedule: sideEffects, lifetime: 2 * ahead)
+  let offer = try await harness.offer()
+  harness.clock.advance(by: TimeInterval(-ahead + 1))
+  try await harness.applyReset(lowered: ahead - 1)
+  harness.clock.advance(by: 10)
+  let reset = try await heldReset(harness)
+  _ = try await harness.queue.heartbeat(try heartbeat(harness, naming: reset))
+  harness.clock.advance(by: 55)
+  #expect(try await harness.queue.heartbeat(try heartbeat(harness, naming: reset)).attempts.isEmpty)
+  #expect(try await harness.job(offer.jobID).attempts.map(\.state) == [.offered])
+  try await harness.heartbeat(Fleet.otherMac)
+  #expect(try await harness.claim(Fleet.otherMac) == nil)
+}
