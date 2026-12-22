@@ -39,7 +39,9 @@ public struct CoordinatorAPI: APIProtocol {
     let alerts = AlertSink(metrics: queue.metrics, clock: SystemWallClock(), logger: logger)
     self.init(
       queue: queue,
-      clock: CoordinatorClock(clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger),
+      clock: CoordinatorClock(
+        clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger,
+        resetAgreementMilliseconds: queue.clockOffsetLimits.refuseMilliseconds),
       sessions: nil, logger: logger)
   }
 
