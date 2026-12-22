@@ -122,6 +122,10 @@ public enum MetricCatalogue {
     "node_heartbeats_credited_total", .counter,
     "Heartbeats refused stale_heartbeat whose signed clock showed the node set back, counted toward its liveness.",
     labels: [.node])
+  public static let nodeHeartbeatCreditFailuresTotal = MetricFamily(
+    "node_heartbeat_credit_failures_total", .counter,
+    "Heartbeats that would have counted toward the node's liveness, but could not be recorded.",
+    labels: [.node])
 
   // MARK: Authorization and roster
 
@@ -343,6 +347,7 @@ public enum MetricCatalogue {
     nodeClockOffsetSeconds, nodeClockOffsetBoundSeconds, nodeClockSamplesTotal, nodeClockStanding,
     nodeClockStandings, nodeClockRefusedShareFiring, nodeClockOffsetWithheldTotal,
     nodeHeartbeatsCreditedTotal,
+    nodeHeartbeatCreditFailuresTotal,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
     rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,
     rosterDeliveredTotal, rosterDeliveryBytes,

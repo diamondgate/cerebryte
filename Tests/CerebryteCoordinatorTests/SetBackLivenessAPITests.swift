@@ -62,3 +62,13 @@ private struct Refused: Decodable {
       "high_water": "1800000005",
     ])
 }
+
+/// A credit that could not be recorded is logged as a warning with its node and the queue's reason.
+@Test(.timeLimit(.minutes(1))) func aFailedCreditIsLoggedWithItsNodeAndReason() {
+  let log = CapturedLog()
+  CoordinatorServer.noticeLogger(Logger(label: "test") { _ in log })(
+    .heartbeatCreditFailed(node: Fleet.mac, reason: "store_unavailable"))
+  #expect(log.all.map(\.1) == ["heartbeat_credit_failed"])
+  #expect(log.all.first?.0 == .warning)
+  #expect(log.all.first?.2 == ["node_id": "\(Fleet.mac)", "reason": "store_unavailable"])
+}

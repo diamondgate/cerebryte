@@ -425,6 +425,7 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `node_clock_standing` | `node`, `standing` | 1 for the node's clock standing against the offset limits ([time.md](spec/time.md#limits)), 0 for every other: `unmeasured`, `ok`, `warning` or `refused`; set at each heartbeat, and lost at a restart |
 | `node_clock_offset_withheld_total` | `node` | claims and starts refused `clock_offset_exceeded`, offers ended `clock_offset` and waiting claims ended with no work, each for the node's clock standing |
 | `node_heartbeats_credited_total` | `node` | heartbeats refused `stale_heartbeat` whose signed `clock` showed the node set back, `holding` or `behind` a mark at or past its last heartbeat taken, each counted toward the node's liveness alone ([job-queue.md](spec/job-queue.md#node-liveness)) |
+| `node_heartbeat_credit_failures_total` | `node` | such heartbeats whose credit could not be recorded, as when the store fails; each still refused `stale_heartbeat` |
 | `authz_decisions_total` | `verifier`, `permission`, `result`, `reason` | every grant decision the coordinator made |
 | `enrollment_attempts_total` | `result` | enrollment requests, by `received`, `repeated` or `refused` |
 | `enrollment_pending` | none | requests held without a response whose slot has not expired |
@@ -468,7 +469,7 @@ The roster, sealing, session and enrollment alerts are in their own sections bel
 
 The three scheduling alerts were logged as prose messages (for example `a node reported a result for an attempt it was never told to start`, and one for each cause of a moved setting, now the `reason` metadata); they are now these tokens, so a log rule keyed on the old text must change to the token.
 
-The coordinator also logs `coordinator_setting_changed` (warning) at start, with `setting`, `value` and `default`, for each `serve` setting not at its default ([Coordinator settings](#coordinator-settings)), `metrics_report_refused` (info), with `node_id` and `reason`, for each worker report refused once its signature verified ([Worker metrics](#worker-metrics)), and `node_heartbeat_credited` (info), with `node_id`, `issued_at`, `last_heartbeat_issued_at` and `high_water`, for each heartbeat of a node set back counted toward its liveness ([job-queue.md](spec/job-queue.md#node-liveness)).
+The coordinator also logs `coordinator_setting_changed` (warning) at start, with `setting`, `value` and `default`, for each `serve` setting not at its default ([Coordinator settings](#coordinator-settings)), `metrics_report_refused` (info), with `node_id` and `reason`, for each worker report refused once its signature verified ([Worker metrics](#worker-metrics)), `node_heartbeat_credited` (info), with `node_id`, `issued_at`, `last_heartbeat_issued_at` and `high_water`, for each heartbeat of a node set back counted toward its liveness, and `heartbeat_credit_failed` (warning), with `node_id` and `reason`, for each such heartbeat whose credit could not be recorded ([job-queue.md](spec/job-queue.md#node-liveness)).
 
 Roster log lines carry a stable token as their message:
 
@@ -643,7 +644,7 @@ Until the alert webhook exists, the worker logs each alert as a warning under it
 
 | Alert | Metadata | When |
 |---|---|---|
-| `coordinator_unreachable` | `unanswered_seconds` | no heartbeat accepted, or refused for the node's standing, for `coordinator_unreachable_after_seconds`; once per outage |
+| `coordinator_unreachable` | `unanswered_seconds` | no heartbeat accepted, refused for the node's standing, or refused `stale_heartbeat` while the worker is `holding` or `behind` its mark, for `coordinator_unreachable_after_seconds`; once per outage. A stale refusal the coordinator gives no credit for, below the node's floor or with a mark lower than the last heartbeat taken after a crash, still counts as an answer here ([worker.md](spec/worker.md#outages)) |
 | `attempts_fenced_repeatedly` | `count`, `window_seconds` | `fenced_attempts_count` attempts fenced within the window; once per window |
 | `clock_skew_suspected` | `reason` | a heartbeat, result or prekey publication refused as `expired` or `not_yet_valid`; once until a heartbeat is answered or a result accepted, or, for a publication, until a publication is accepted. Raised once while both episodes last |
 | `roster_stale` | `age_seconds` (`none` with no checkpoint), `bound_seconds` | the worker's checkpoint crosses 15 minutes or 24 hours; once per crossing |

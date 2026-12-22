@@ -599,8 +599,20 @@ public actor WorkerEngine {
     }
   }
 
-  /// Ends any outage raised: the coordinator answered a heartbeat. Any other refusal is not enough, since the
-  /// coordinator counts only accepted heartbeats, so to it the node is suspect all the same.
+  /// Whether `problem`, refusing a heartbeat and received while this worker's guard is in `state`, is one the
+  /// coordinator counts toward the node's liveness: `stale_heartbeat` to a worker set back, `holding` or `behind` its
+  /// mark (docs/spec/job-queue.md, "Node liveness"). The coordinator counts it only when the heartbeat's mark is at
+  /// or past the last heartbeat it took and above its floor, which the worker cannot tell.
+  private static func countsTowardLiveness(_ problem: CoordinatorProblem, receivedWhile state: ClockState)
+    -> Bool
+  {
+    problem.status == 409 && problem.reason == "stale_heartbeat" && (state == .holding || state == .behind)
+  }
+
+  /// Ends any outage raised: the coordinator answered a heartbeat by taking it, by refusing it for the node's
+  /// standing, or by refusing it as stale while this worker is set back, which it counts toward the node's
+  /// liveness. Any other refusal is not enough: the coordinator counts none of them, so to it the node is suspect
+  /// all the same.
   private func coordinatorAnswered() {
     if unreachableRaised {
       unreachableRaised = false
@@ -719,6 +731,8 @@ public actor WorkerEngine {
         }
         backoff = Backoff()
       case .refused(let problem):
+        // Read as received, before a reset the refusal relays changes it.
+        let counted = Self.countsTowardLiveness(problem, receivedWhile: environment.clockGuard.status.state)
         measureClock(signed, answeredAt: answeredAt, times: problem.clock, took: false)
         _ = suspectClockSkew(problem)
         // A worker with no roster yet signs under epoch 0, which is always stale: expected, not a warning.
@@ -735,6 +749,7 @@ public actor WorkerEngine {
             for: backoff.next(retryAfterSeconds: honoredRetryAfter(problem), random: environment.random))
           continue
         }
+        if counted { coordinatorAnswered() }
         if refusesStanding(problem) {
           standingRefused(problem.reason)
         } else {

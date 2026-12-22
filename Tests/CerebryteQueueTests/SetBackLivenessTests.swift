@@ -1,6 +1,7 @@
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteStorage
 @_spi(Testing) import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
@@ -305,48 +306,68 @@ func aStaleHeartbeatThatShowsNoSetBackCreditsNothing(_ unproven: UnprovenSetBack
   #expect(setBack.credits() == 1)
 }
 
-/// A worker set back within its backwards limit is `holding`: it claims on, and its heartbeats are stale until its
-/// clock passes the last one taken, which they show as a set-back as well as `behind` does. At the limit's highest,
-/// 60 s, and liveness at its lowest, suspect after 30 s and lost after 60 s, the node is neither while it heartbeats,
-/// a heartbeat late on the way included; without the credit it would be suspect, then lost.
-@Test(.timeLimit(.minutes(1))) func aWorkerHoldingAtItsMarkStaysAliveAtTheLowestLiveness() async throws {
-  var tuning = QueuePolicy.Tuning()
-  tuning.nodeSuspectAfter = 30
-  tuning.nodeLostAfter = 60
-  let setBack = try await SetBack(policy: try QueuePolicy(tuning))
+/// A node already lost is lost until a heartbeat is taken: a set-back heartbeat counts nothing toward it, and is
+/// neither counted nor logged, nor makes its last heartbeat look any younger.
+@Test(.timeLimit(.minutes(1))) func aLostNodeIsCreditedNothing() async throws {
+  let setBack = try await SetBack()
   let harness = setBack.harness
-  let system = ManualClock(setBack.taken)
-  var settings = ClockGuardSettings()
-  settings.backwardsLimitSeconds = ClockGuardSettings.backwardsLimitRange.upperBound
-  let clockGuard = try ClockGuard(
-    store: ClockMarkStore(database: try inMemoryCoordinatorDatabase()), followingSystem: system,
-    settings: settings, markWriteInterval: ClockGuard.workerMarkWriteInterval)
-  #expect(clockGuard.status == ClockStatus(state: .ok, highWater: setBack.taken, behindSeconds: 0))
-  system.advance(by: -59)
-  var credited = 0
-  while system.unixSeconds + JobObjects.heartbeatInterval < setBack.taken {
-    try await setBack.pass()
-    system.advance(by: TimeInterval(JobObjects.heartbeatInterval))
-    let status = clockGuard.status
-    #expect(status.state == .holding)
-    let heartbeat = try setBack.heartbeat(
-      issuedAt: system.unixSeconds, clock: HeartbeatClock(state: .holding, highWater: status.highWater))
-    await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(heartbeat) }
-    credited += 1
-    try await harness.queue.sweep()
-    #expect(try setBack.node()?.hasSuffix(" alive") == true)
+  for _ in 0..<13 { try await setBack.pass() }
+  let lost = try setBack.node()
+  #expect(lost?.hasSuffix(" lost") == true)
+  let heartbeat = try setBack.setBack()
+  await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(heartbeat) }
+  #expect(try setBack.node() == lost)
+  #expect(setBack.credits() == nil)
+  #expect(setBack.creditNotices.isEmpty)
+}
+
+/// A credit that cannot be recorded leaves the refusal as it was: `stale_heartbeat`, with the reset held for the
+/// node's mark relayed in it. The failure is counted and logged.
+@Test(.timeLimit(.minutes(1))) func aCreditThatFailsLeavesTheRefusalAndItsRelayedReset() async throws {
+  let setBack = try await SetBack()
+  let harness = setBack.harness
+  try await setBack.pass()
+  let reset = try harness.fleet.clockReset(for: Fleet.mac, replaces: setBack.taken)
+  _ = try await harness.queue.holdClockReset(reset, for: Fleet.mac)
+  try harness.database.withConnection { connection in
+    try connection.execute(
+      """
+      CREATE TEMP TRIGGER refuse_credit BEFORE UPDATE OF last_heartbeat_received_at ON main.nodes
+      BEGIN SELECT RAISE(ABORT, 'refused'); END
+      """)
   }
-  // The next heartbeat, taken, is a second later than its interval: past the lost window since the last one taken.
-  harness.clock.advance(by: TimeInterval(JobObjects.heartbeatInterval + 1))
-  system.advance(by: TimeInterval(JobObjects.heartbeatInterval + 1))
-  try await harness.queue.sweep()
-  #expect(harness.clock.unixSeconds - setBack.taken > tuning.nodeLostAfter)
-  #expect(try setBack.node()?.hasSuffix(" alive") == true)
-  #expect(try setBack.attemptState() == "running")
-  #expect(setBack.credits() == Double(credited))
-  #expect(clockGuard.status.state == .ok)
+  let received = try setBack.node()
+  let heartbeat = try setBack.setBack()
+  await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(heartbeat) }
+  #expect(await harness.queue.clockReset(forRefused: heartbeat, .staleHeartbeat) == reset)
+  #expect(try setBack.node() == received)
+  #expect(setBack.credits() == nil)
+  #expect(
+    harness.queue.metrics.value(MetricCatalogue.nodeHeartbeatCreditFailuresTotal, ["node": Fleet.mac]) == 1)
+  #expect(
+    harness.notices.all.contains {
+      if case .heartbeatCreditFailed(node: Fleet.mac, _) = $0 { true } else { false }
+    })
+}
+
+/// A credit speaks for nothing the node holds: a `side_effects` offer held past its timeout stays held, offered
+/// to no one else, until a heartbeat is taken.
+@Test(.timeLimit(.minutes(1))) func aCreditLeavesAHeldSideEffectsOfferHeld() async throws {
+  let harness = try Harness()
+  var sideEffects = Fleet.defaultSchedule
+  sideEffects.retrySafety = .sideEffects
+  _ = try await harness.submit(schedule: sideEffects)
+  let taken = harness.clock.unixSeconds
   _ = try await harness.queue.heartbeat(
-    try setBack.heartbeat(
-      issuedAt: system.unixSeconds, clock: HeartbeatClock(state: .ok, highWater: system.unixSeconds)))
-  #expect(try setBack.node()?.hasPrefix("\(system.unixSeconds) ") == true)
+    try harness.fleet.heartbeat(issuedAt: taken, clock: HeartbeatClock(state: .ok, highWater: taken)))
+  let offer = try #require(try await harness.claim())
+  try await harness.sweep(after: 61)
+  try await harness.heartbeat(Fleet.otherMac)
+  // Signed 9 s before the last taken, fresh within the minute it lasts.
+  let setBack = try harness.fleet.heartbeat(
+    issuedAt: taken - 9, clock: HeartbeatClock(state: .behind, highWater: taken))
+  await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(setBack) }
+  #expect(harness.queue.metrics.value(MetricCatalogue.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == 1)
+  #expect(try await harness.job(offer.jobID).attempts.map(\.state) == [.offered])
+  #expect(try await harness.claim(Fleet.otherMac) == nil)
 }

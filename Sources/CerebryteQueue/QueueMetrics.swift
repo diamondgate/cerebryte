@@ -232,6 +232,11 @@ extension JobQueue {
     increment(MetricCatalogue.nodeHeartbeatsCreditedTotal, node: node)
   }
 
+  /// Counts a heartbeat from `node` that would have counted toward its liveness, but could not be recorded.
+  nonisolated func countCreditFailed(from node: String) {
+    increment(MetricCatalogue.nodeHeartbeatCreditFailuresTotal, node: node)
+  }
+
   private nonisolated func increment(
     _ family: MetricFamily, node: String, then labels: [LabelValue] = []
   ) {
