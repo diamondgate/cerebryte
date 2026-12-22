@@ -1,4 +1,5 @@
 import Dispatch
+import Foundation
 import Testing
 
 @testable import CerebryteTerminal
@@ -180,12 +181,18 @@ struct RawModeTests {
     try terminal.stallOutput()
     let flags = fcntl(terminal.slave, F_GETFL)
 
+    // On a thread of its own, and timed from when that runs: a queue's thread can be seconds away while other
+    // tests hold every core.
+    let started = DispatchSemaphore(value: 0)
     let returned = DispatchSemaphore(value: 0)
-    DispatchQueue.global().async {
+    Thread.detachNewThread {
+      started.signal()
       rawMode.restore()
       returned.signal()
     }
-    let prompt = returned.wait(timeout: .now() + 2) == .success
+    started.wait()
+    // A restore that waited for the output would never return, as nobody reads it.
+    let prompt = returned.wait(timeout: .now() + 10) == .success
     #expect(prompt)
     expectSameSettings(try terminal.attributes(), original)
     #expect(fcntl(terminal.slave, F_GETFL) == flags)
