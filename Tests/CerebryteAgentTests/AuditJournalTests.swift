@@ -359,14 +359,14 @@ final class LogRecord: Sendable {
     let other = try #require(FileHandle(forUpdatingAtPath: path))
     try #require(flock(other.fileDescriptor, LOCK_EX) == 0)
     let callers = 2 * ProcessInfo.processInfo.activeProcessorCount
-    let finished = Mutex(0)
+    let finished = SharedCount()
     let (calling, signal) = AsyncStream<Void>.makeStream()
 
     try await withThrowingTaskGroup(of: Void.self) { group in
       for index in 0..<callers {
         group.addTask {
           signal.yield()
-          defer { finished.withLock { $0 += 1 } }
+          defer { finished.add() }
           try await journal.record(entry(tool: "cancelJob", jobID: "\(index)"))
         }
       }
@@ -375,7 +375,7 @@ final class LogRecord: Sendable {
         waiting += 1
         if waiting == callers { break }
       }
-      #expect(finished.withLock { $0 } == 0)
+      #expect(finished.current == 0)
       try other.close()
       try await group.waitForAll()
     }
@@ -402,15 +402,15 @@ final class LogRecord: Sendable {
     let journal = try AuditJournal(path: path, sync: { AuditJournal.flush($0) }, lockWait: .seconds(50))
     let other = try #require(FileHandle(forUpdatingAtPath: path))
     try #require(flock(other.fileDescriptor, LOCK_EX) == 0)
-    let returned = Mutex(false)
+    let returned = SharedCount()
 
     let caller = Task {
       try await journal.record(entry(tool: "cancelJob", jobID: "kept"))
-      returned.withLock { $0 = true }
+      returned.add()
     }
     caller.cancel()
     await Task.yield()
-    #expect(!returned.withLock { $0 })
+    #expect(returned.current == 0)
     #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
 
     try other.close()
@@ -545,4 +545,13 @@ private func journaled(
     provider, read: read, cancel: cancel, approver: approver, rules: rules, journal: journal)
   _ = await events(of: conversation.send("go"))
   return try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").map(String.init)
+}
+
+/// A count that tasks can share.
+private final class SharedCount: Sendable {
+  private let value = Mutex(0)
+
+  var current: Int { value.withLock { $0 } }
+
+  func add() { value.withLock { $0 += 1 } }
 }
