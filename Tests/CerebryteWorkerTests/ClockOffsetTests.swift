@@ -221,6 +221,24 @@ private struct MeasuringWorker {
   #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == -5.0075)
 }
 
+/// A step the clock guard sees, forward or back, starts the estimate again: its gauges go, it is counted as
+/// `reset`, and the next heartbeat echoes nothing, so the coordinator starts its estimate of this node again too.
+@Test(.timeLimit(.minutes(1)), arguments: [10, -10] as [TimeInterval])
+func aStepTheGuardSeesStartsTheEstimateAgain(step: TimeInterval) async throws {
+  let worker = try MeasuringWorker()
+  try await worker.round { clock in try worker.reply(to: clock) }
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) != nil)
+  worker.setup.fleet.clock.advance(by: step)
+  await worker.engine.watch()
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "reset"]) == 1)
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == nil)
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetBoundSeconds) == nil)
+  #expect(worker.metrics.value(MetricCatalogue.clockRoundTripSeconds) == nil)
+  let next = try await worker.round { clock in try worker.reply(to: clock) }
+  #expect(next.clock.lastExchange == nil)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 2)
+}
+
 /// The estimate is the narrowest of as many exchanges as the window, a setting from 1 to 32.
 @Test(.timeLimit(.minutes(1))) func theWorkersEstimateIsTheNarrowestOfItsWindow() async throws {
   #expect(WorkerLimits.clockOffsetWindowRange == 1...32)
