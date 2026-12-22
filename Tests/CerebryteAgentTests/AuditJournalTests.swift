@@ -245,7 +245,9 @@ private func expectOneWriteFailure(of line: String, in registry: MetricRegistry,
   #expect(values("alerts_total", in: registry) == [["alert": "tui_audit_write_failed"]: 1])
   #expect(values("alert_last_raised_timestamp_seconds", in: registry).values.allSatisfy { $0 > 0 })
   #expect(values("alert_last_raised_timestamp_seconds", in: registry).count == 1)
-  #expect(log.all == ["warning tui_audit_write_failed alert=true line=\(line) reason=cannot be opened"])
+  // Root opens a file its mode says cannot be written, so there the check of the mode is what refuses it.
+  let reason: AuditJournalError = getuid() == 0 ? .wrongPermissions : .cannotOpen
+  #expect(log.all == ["warning tui_audit_write_failed alert=true line=\(line) reason=\(reason.rawValue)"])
 }
 
 /// Keeps what is logged through ``logger``.
