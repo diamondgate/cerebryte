@@ -1,0 +1,139 @@
+import CerebryteCore
+import CerebryteJobs
+import CerebryteMetrics
+import CerebryteTestSupport
+import Testing
+
+@testable import CerebryteQueue
+
+// The coordinator measures each node's clock from its heartbeat exchanges (docs/spec/time.md, "Measurement"): it
+// holds the times of its last answer to the node, and a heartbeat that echoes them completes the exchange.
+
+private let start = Fleet.start * 1_000
+
+/// A heartbeat's clock signed at `sentAt`, echoing `echo` as its last exchange.
+private func clock(sentAt: Int64?, echo: HeartbeatExchange? = nil) -> HeartbeatClock {
+  HeartbeatClock(state: .ok, highWater: Fleet.start, sentAtMilliseconds: sentAt, lastExchange: echo)
+}
+
+private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
+  metrics.value(MetricCatalogue.nodeClockSamplesTotal, ["node": Fleet.mac, "result": result])
+}
+
+/// A node 2 s ahead, 10 ms each way from the coordinator, which held its heartbeat 3 ms: the echo of the exchange
+/// gives the offset within 11 ms, which the coordinator exports in seconds.
+@Test(.timeLimit(.minutes(1))) func anEchoOfTheLastAnswerCompletesTheExchange() throws {
+  let metrics = MetricRegistry.forTests()
+  let offsets = NodeClockOffsets(window: 8, metrics: metrics)
+  offsets.exchanged(
+    by: Fleet.mac, reporting: clock(sentAt: start + 2_000), receivedAt: start + 10, repliedAt: start + 13)
+  #expect(offsets.estimate(of: Fleet.mac) == nil)
+  #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == nil)
+  offsets.exchanged(
+    by: Fleet.mac,
+    reporting: clock(
+      sentAt: start + 17_000,
+      echo: HeartbeatExchange(sentAtMilliseconds: start + 2_000, receivedAtMilliseconds: start + 2_023)),
+    receivedAt: start + 15_010, repliedAt: start + 15_013)
+  let estimate = try #require(offsets.estimate(of: Fleet.mac))
+  #expect(estimate.lowest == 1_989)
+  #expect(estimate.highest == 2_011)
+  #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == 2)
+  #expect(metrics.value(MetricCatalogue.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]) == 0.011)
+  #expect(samples(metrics, "taken") == 1)
+}
+
+/// An echo of an answer the coordinator does not hold, lost on the way or given before a restart, completes
+/// nothing and is counted; so is an exchange no offset fits, which leaves the estimate as it was.
+@Test(.timeLimit(.minutes(1))) func anEchoOfNoAnswerHeldOrOfAnImpossibleExchangeChangesNothing() throws {
+  let metrics = MetricRegistry.forTests()
+  let offsets = NodeClockOffsets(window: 8, metrics: metrics)
+  offsets.exchanged(
+    by: Fleet.mac,
+    reporting: clock(
+      sentAt: start,
+      echo: HeartbeatExchange(sentAtMilliseconds: start - 15_000, receivedAtMilliseconds: start)),
+    receivedAt: start, repliedAt: start + 1)
+  #expect(samples(metrics, "unmatched") == 1)
+  #expect(offsets.estimate(of: Fleet.mac) == nil)
+  offsets.exchanged(
+    by: Fleet.mac,
+    reporting: clock(
+      sentAt: start + 15_000,
+      echo: HeartbeatExchange(sentAtMilliseconds: start, receivedAtMilliseconds: start + 20)),
+    receivedAt: start + 15_000, repliedAt: start + 15_001)
+  #expect(samples(metrics, "taken") == 1)
+  let before = try #require(offsets.estimate(of: Fleet.mac))
+  // The coordinator held this one 40 ms, longer than the node says it waited for the answer.
+  offsets.exchanged(
+    by: Fleet.mac, reporting: clock(sentAt: start + 30_000), receivedAt: start + 30_000,
+    repliedAt: start + 30_040)
+  offsets.exchanged(
+    by: Fleet.mac,
+    reporting: clock(
+      sentAt: start + 45_000,
+      echo: HeartbeatExchange(sentAtMilliseconds: start + 30_000, receivedAtMilliseconds: start + 30_010)),
+    receivedAt: start + 45_000, repliedAt: start + 45_001)
+  #expect(samples(metrics, "discarded") == 1)
+  #expect(offsets.estimate(of: Fleet.mac) == before)
+}
+
+/// A heartbeat without the time it was signed at, from a node that does not measure, leaves the last answer held,
+/// and a heartbeat without a clock at all is no exchange.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatThatDoesNotMeasureLeavesTheAnswerHeld() throws {
+  let metrics = MetricRegistry.forTests()
+  let offsets = NodeClockOffsets(window: 8, metrics: metrics)
+  offsets.exchanged(by: Fleet.mac, reporting: clock(sentAt: start), receivedAt: start, repliedAt: start)
+  offsets.exchanged(
+    by: Fleet.mac, reporting: clock(sentAt: nil), receivedAt: start + 1_000, repliedAt: start + 1_000)
+  offsets.exchanged(by: Fleet.mac, reporting: nil, receivedAt: start + 2_000, repliedAt: start + 2_000)
+  offsets.exchanged(
+    by: Fleet.mac,
+    reporting: clock(
+      sentAt: start + 3_000,
+      echo: HeartbeatExchange(sentAtMilliseconds: start, receivedAtMilliseconds: start + 4)),
+    receivedAt: start + 3_000, repliedAt: start + 3_000)
+  #expect(samples(metrics, "taken") == 1)
+  #expect(offsets.estimate(of: Fleet.mac) != nil)
+}
+
+/// Of the latest exchanges, as many as the window, the estimate is the narrowest.
+@Test(.timeLimit(.minutes(1))) func theEstimateIsTheNarrowestOfTheWindow() throws {
+  let offsets = NodeClockOffsets(window: 2, metrics: .forTests())
+  var sentAt = start
+  for wait: Int64 in [4, 40, 60] {
+    offsets.exchanged(by: Fleet.mac, reporting: clock(sentAt: sentAt), receivedAt: sentAt, repliedAt: sentAt)
+    let next = sentAt + 15_000
+    offsets.exchanged(
+      by: Fleet.mac,
+      reporting: clock(
+        sentAt: next,
+        echo: HeartbeatExchange(sentAtMilliseconds: sentAt, receivedAtMilliseconds: sentAt + wait)),
+      receivedAt: next, repliedAt: next)
+    sentAt = next + 15_000
+  }
+  #expect(offsets.estimate(of: Fleet.mac)?.roundTripMilliseconds == 40)
+}
+
+/// A node no longer in the roster is forgotten, its series with it.
+@Test(.timeLimit(.minutes(1))) func aNodeLeftOutIsForgotten() throws {
+  let metrics = MetricRegistry.forTests()
+  let offsets = NodeClockOffsets(window: 8, metrics: metrics)
+  offsets.exchanged(by: Fleet.mac, reporting: clock(sentAt: start), receivedAt: start, repliedAt: start)
+  offsets.exchanged(
+    by: Fleet.mac,
+    reporting: clock(
+      sentAt: start + 15_000,
+      echo: HeartbeatExchange(sentAtMilliseconds: start, receivedAtMilliseconds: start + 4)),
+    receivedAt: start + 15_000, repliedAt: start + 15_000)
+  offsets.retain([Fleet.otherMac])
+  #expect(offsets.estimate(of: Fleet.mac) == nil)
+}
+
+/// The queue measures with the window it is given, within the setting's range.
+@Test(.timeLimit(.minutes(1))) func theQueueMeasuresWithItsWindow() throws {
+  #expect(JobQueue.clockOffsetWindowRange == 1...32)
+  #expect(JobQueue.defaultClockOffsetWindow == 8)
+  let harness = try Harness(clockOffsetWindow: 3)
+  #expect(harness.queue.clockOffsets.window == 3)
+}

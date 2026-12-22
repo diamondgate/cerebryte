@@ -101,6 +101,25 @@ private func changedSettings(
   #expect(standard.exportsNodeReports)
 }
 
+/// The window of heartbeat exchanges each node's clock offset is estimated from reaches the queue, and is logged when
+/// not at its default.
+@Test(.timeLimit(.minutes(1))) func theClockOffsetWindowReachesTheQueue() async throws {
+  let fleet = try Fleet()
+  let directory = try stateDirectory(fleet, storing: [fleet.roster])
+  let log = CapturedLog()
+  let queue = try await CoordinatorServer.openQueue(
+    stateDirectory: directory.path, clocks: .coordinator(following: fleet.clock), sleeper: ManualSleepClock(),
+    alerts: { _ in }, metrics: .forTests(), logger: Logger(label: "test") { _ in log }, clockOffsetWindow: 4
+  ).queue
+  #expect(queue.clockOffsets.window == 4)
+  #expect(
+    log.all.filter { $0.1 == "coordinator_setting_changed" }.map { $0.2.mapValues { "\($0)" } } == [
+      ["setting": "clock_offset_window", "value": "4", "default": "8"]
+    ])
+  let standard = try await open(try stateDirectory(fleet, storing: [fleet.roster]), fleet)
+  #expect(standard.clockOffsets.window == 8)
+}
+
 @Test(.timeLimit(.minutes(1))) func theEnrollmentLogWindowReachesTheQueue() async throws {
   let fleet = try Fleet()
   let directory = try stateDirectory(fleet, storing: [fleet.roster])
