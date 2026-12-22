@@ -113,5 +113,32 @@ public enum WorkerDatabase {
         WHEN EXISTS (SELECT 1 FROM worker_events WHERE sequence = NEW.sequence)
         BEGIN SELECT RAISE(ABORT, 'worker_events is append-only'); END;
         """),
+    // The attempts and the outbox refuse a replace too, on each key and the rowid, and an update that gives a row a
+    // key another row holds: either deletes that other row without firing a trigger, past the guard on its updates.
+    Migration(
+      component: "worker", version: 3,
+      sql: """
+        CREATE TRIGGER attempts_no_replacing_update BEFORE UPDATE ON attempts
+        WHEN EXISTS (SELECT 1 FROM attempts WHERE job_id = NEW.job_id AND attempt = NEW.attempt
+            AND rowid IS NOT OLD.rowid)
+          OR EXISTS (SELECT 1 FROM attempts WHERE rowid = NEW.rowid AND rowid IS NOT OLD.rowid)
+        BEGIN SELECT RAISE(ABORT, 'an attempt is never replaced'); END;
+
+        CREATE TRIGGER attempts_no_replace BEFORE INSERT ON attempts
+        WHEN EXISTS (SELECT 1 FROM attempts WHERE job_id = NEW.job_id AND attempt = NEW.attempt)
+          OR EXISTS (SELECT 1 FROM attempts WHERE rowid = NEW.rowid)
+        BEGIN SELECT RAISE(ABORT, 'an attempt is never replaced'); END;
+
+        CREATE TRIGGER outbox_no_replacing_update BEFORE UPDATE ON outbox
+        WHEN EXISTS (SELECT 1 FROM outbox WHERE job_id = NEW.job_id AND attempt = NEW.attempt
+            AND rowid IS NOT OLD.rowid)
+          OR EXISTS (SELECT 1 FROM outbox WHERE rowid = NEW.rowid AND rowid IS NOT OLD.rowid)
+        BEGIN SELECT RAISE(ABORT, 'a result is never replaced'); END;
+
+        CREATE TRIGGER outbox_no_replace BEFORE INSERT ON outbox
+        WHEN EXISTS (SELECT 1 FROM outbox WHERE job_id = NEW.job_id AND attempt = NEW.attempt)
+          OR EXISTS (SELECT 1 FROM outbox WHERE rowid = NEW.rowid)
+        BEGIN SELECT RAISE(ABORT, 'a result is never replaced'); END;
+        """),
   ]
 }
