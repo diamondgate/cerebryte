@@ -151,7 +151,8 @@ private let declaredInSources: Set<String> = [
   var named: Set<String> = []
   for file in try swiftFiles(under: "Sources") {
     let source = try String(contentsOf: file, encoding: .utf8)
-    if !source.matches(of: clockOffsetName()).isEmpty { named.insert(relativePath(of: file)) }
+    guard namesTheClockOffset(source) else { continue }
+    named.insert(relativePath(of: file))
     for line in clockOffsetMentionsOutsideDebug(in: source) {
       Issue.record("\(relativePath(of: file)):\(line) names the clock offset outside #if DEBUG")
     }
@@ -192,9 +193,11 @@ private let declaredInSources: Set<String> = [
   #expect(clockOffsetMentionsOutsideDebug(in: source) == [8, 10, 12, 15, 20])
 }
 
-/// The names of the development clock offset: its option, and the library's declarations.
-private func clockOffsetName() -> Regex<Substring> {
-  /[Ss]ystemClockOffset|OffsetSystemClock|clock-offset-seconds/
+/// Whether `text` names the development clock offset: its option, or the library's declarations.
+private func namesTheClockOffset(_ text: some StringProtocol) -> Bool {
+  ["SystemClockOffset", "systemClockOffset", "OffsetSystemClock", "clock-offset-seconds"].contains {
+    text.contains($0)
+  }
 }
 
 /// The lines, numbered from 1, that name the clock offset where a release build would compile them: outside every
@@ -210,7 +213,7 @@ private func clockOffsetMentionsOutsideDebug(in source: String) -> [Int] {
     case "#elseif", "#else": if !branchIsDebug.isEmpty { branchIsDebug[branchIsDebug.count - 1] = false }
     case "#endif": _ = branchIsDebug.popLast()
     default:
-      if !line.matches(of: clockOffsetName()).isEmpty, !branchIsDebug.contains(true) {
+      if namesTheClockOffset(line), !branchIsDebug.contains(true) {
         lines.append(index + 1)
       }
     }
