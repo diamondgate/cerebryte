@@ -11,6 +11,8 @@ public struct AnthropicStreamAssembler: Sendable {
   static let maxBlocks = 256
   /// The most bytes the deltas of one block may add up to.
   static let maxBlockBytes = 4 << 20
+  /// The most bytes the blocks of one response may add up to: the data that starts each, and their deltas.
+  static let maxResponseBytes = 16 << 20
   /// Far above any real count, and low enough that adding counts up cannot overflow.
   private static let maxTokenCount: Int64 = 1 << 40
   /// The categories the API reference lists for `stop_details.category`.
@@ -24,6 +26,8 @@ public struct AnthropicStreamAssembler: Sendable {
   private var isClosing = false
   private var blocks: [Block] = []
   private var open: OpenBlock?
+  private var responseBytes = 0
+  private var stopReason: String?
   private var stop: StopReason?
   /// The running totals already passed on.
   private var reported = Usage(input: 0, output: 0, cacheRead: 0, cacheWrite: 0)
@@ -31,25 +35,37 @@ public struct AnthropicStreamAssembler: Sendable {
   public init() {}
 
   public mutating func take(_ event: ServerSentEvent) throws(ProviderError) -> [ModelEvent] {
+    // Read for every event, one that is then passed over included.
+    let payload = try Self.payload(event.data)
     switch event.event {
-    case "message_start": return try start(payload(event))
-    case "content_block_start": try openBlock(payload(event))
-    case "content_block_delta": return try delta(payload(event))
-    case "content_block_stop": try closeBlock(payload(event))
-    case "message_delta": return try messageDelta(payload(event))
+    case "message_start": return try start(payload)
+    case "content_block_start": try openBlock(payload, bytes: event.data.utf8.count)
+    case "content_block_delta": return try delta(payload)
+    case "content_block_stop": try closeBlock(payload)
+    case "message_delta": return try messageDelta(payload)
     case "message_stop": return try finish()
-    case "error": throw Self.error(try payload(event))
+    case "error": throw Self.error(payload)
     // `ping`, and the event types the API may add, which it says to pass over.
     default: break
     }
     return []
   }
 
-  private func payload(_ event: ServerSentEvent) throws(ProviderError) -> JSONValue {
-    guard case .success(let value) = Self.object(in: event.data) else {
-      throw .malformedStream("data is not a JSON object")
+  private static func payload(_ data: String) throws(ProviderError) -> JSONValue {
+    switch object(in: data) {
+    case .success(let value):
+      guard case .object = value else { throw .malformedStream("data is not a JSON object") }
+      return value
+    case .failure(.duplicateKey): throw .malformedStream("data names a member twice")
+    case .failure(.tooDeep): throw .malformedStream("data is nested too deeply")
+    // A lone surrogate, too, which no string can hold.
+    case .failure(.invalid): throw .malformedStream("data is not valid JSON")
     }
-    return value
+  }
+
+  private mutating func count(_ bytes: Int) throws(ProviderError) {
+    responseBytes += bytes
+    guard responseBytes <= Self.maxResponseBytes else { throw .malformedStream("response too large") }
   }
 
   private mutating func start(_ payload: JSONValue) throws(ProviderError) -> [ModelEvent] {
@@ -62,7 +78,7 @@ public struct AnthropicStreamAssembler: Sendable {
     guard isStarted, !isStopped else { throw .malformedStream("event outside a message") }
   }
 
-  private mutating func openBlock(_ payload: JSONValue) throws(ProviderError) {
+  private mutating func openBlock(_ payload: JSONValue, bytes: Int) throws(ProviderError) {
     try requireMessage()
     guard !isClosing, open == nil, payload["index"] == .integer(Int64(blocks.count)) else {
       throw .malformedStream("unexpected content block")
@@ -76,7 +92,14 @@ public struct AnthropicStreamAssembler: Sendable {
       guard case .string = content["id"], case .string = content["name"] else {
         throw .malformedStream("tool call without an id or a name")
       }
+      guard case .object = content["input"] else {
+        throw .malformedStream("tool call without an input object")
+      }
+      guard !blocks.contains(where: { $0.type == type && $0.content["id"] == content["id"] }) else {
+        throw .malformedStream("a repeated tool call id")
+      }
     }
+    try count(bytes)
     open = OpenBlock(type: type, content: content)
   }
 
@@ -89,7 +112,10 @@ public struct AnthropicStreamAssembler: Sendable {
 
   private mutating func delta(_ payload: JSONValue) throws(ProviderError) -> [ModelEvent] {
     try requireOpenBlock(payload)
-    return try open?.take(payload["delta"]) ?? []
+    let before = open?.bytes ?? 0
+    let events = try open?.take(payload["delta"]) ?? []
+    try count((open?.bytes ?? 0) - before)
+    return events
   }
 
   private mutating func closeBlock(_ payload: JSONValue) throws(ProviderError) {
@@ -98,11 +124,16 @@ public struct AnthropicStreamAssembler: Sendable {
     open = nil
   }
 
+  /// The first stop reason is final: a later one must not turn a refusal into a call to run.
   private mutating func messageDelta(_ payload: JSONValue) throws(ProviderError) -> [ModelEvent] {
     try requireMessage()
     isClosing = true
     if case .string(let reason) = payload["delta"]?["stop_reason"] {
-      stop = Self.stopReason(reason, details: payload["delta"]?["stop_details"])
+      guard stopReason == nil || stopReason == reason else {
+        throw .malformedStream("a second stop reason")
+      }
+      stopReason = reason
+      stop = stop ?? Self.stopReason(reason, details: payload["delta"]?["stop_details"])
     }
     return usage(payload["usage"])
   }
@@ -138,11 +169,16 @@ public struct AnthropicStreamAssembler: Sendable {
     let before = blocks[..<last].filter { block in
       switch block.type {
       case "thinking", "redacted_thinking", "connector_text", "tool_use": false
-      case "server_tool_use": blocks.contains { $0.content["tool_use_id"] == block.content["id"] }
+      case "server_tool_use": hasResult(block)
       default: true
       }
     }
     return before + blocks[last...]
+  }
+
+  private func hasResult(_ serverToolUse: Block) -> Bool {
+    guard case .string(let id) = serverToolUse.content["id"] else { return false }
+    return blocks.contains { $0.content["tool_use_id"] == .string(id) }
   }
 
   /// The increments that `usage`'s running totals add to those passed on before.

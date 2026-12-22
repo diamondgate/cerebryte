@@ -20,8 +20,11 @@ public struct ServerSentEventParser: Sendable {
 
   public init() {}
 
-  /// Takes the next line, without its line feed, and returns the event that it ends. Every line has to be fed,
-  /// the empty ones too: an empty line is what ends an event.
+  /// Takes the next line and returns the event that it ends.
+  ///
+  /// Each call is one line with its terminator removed. The caller splits the stream on CRLF, LF or CR, each
+  /// counted as a single terminator, and strips one leading byte order mark from the stream. Every line has to
+  /// be fed, the empty ones too: an empty line is what ends an event.
   public mutating func feed(_ line: String) throws(ProviderError) -> ServerSentEvent? {
     guard line.utf8.count <= Self.maxBytes else { throw .malformedStream("line too long") }
     // By scalar, since a carriage return and a line feed make one `Character`.

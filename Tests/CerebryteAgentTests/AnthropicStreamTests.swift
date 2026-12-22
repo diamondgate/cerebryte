@@ -220,7 +220,8 @@ func stopReasonsMap(wire: String, reason: StopReason) throws {
 
 @Test(.timeLimit(.minutes(1))) func pingsAndUnknownEventsAreIgnored() throws {
   let events = try assemble(
-    stream(event("ping", #"{"type":"ping"}"#), event("brand_new", "not JSON"), ending("end_turn")))
+    stream(
+      event("ping", #"{"type":"ping"}"#), event("brand_new", #"{"type":"brand_new"}"#), ending("end_turn")))
 
   #expect(events == [.stop(.endTurn)])
 }
@@ -263,6 +264,96 @@ func malformedStreamsThrow(text: String) {
     return
   }
   #expect(message.hasPrefix("malformed stream: "))
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (event("ping", "{"), "data is not valid JSON"),
+    (event("brand_new", "not JSON"), "data is not valid JSON"),
+    (event("ping", "1"), "data is not a JSON object"),
+    (event("message_start", "1"), "data is not a JSON object"),
+    (event("message_stop", "[]"), "data is not a JSON object"),
+    (event("ping", #"{"a":"\ud800"}"#), "data is not valid JSON"),
+    (event("ping", #"{"a":1,"a":2}"#), "data names a member twice"),
+    (event("ping", String(repeating: "[", count: 80)), "data is nested too deeply"),
+  ])
+func everyEventNeedsAnObject(text: String, reason: String) {
+  #expect(throws: ProviderError.badRequest("malformed stream: \(reason)")) {
+    try assemble(text)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["tool_use", "end_turn"])
+func aStopReasonIsFinal(later: String) {
+  #expect(throws: ProviderError.badRequest("malformed stream: a second stop reason")) {
+    try assemble(stream(toolStart(), blockStop(0), stopping("refusal"), ending(later)))
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aRepeatedStopReasonKeepsTheFirst() throws {
+  let events = try assemble(
+    stream(
+      stopping("refusal", details: #"{"category":"bio"}"#), messageDelta(usage: "{}"), ending("refusal")))
+
+  #expect(events == [.stop(.refusal(category: "bio"))])
+}
+
+@Test(.timeLimit(.minutes(1))) func repeatedToolCallIdThrows() {
+  #expect(throws: ProviderError.badRequest("malformed stream: a repeated tool call id")) {
+    try assemble(stream(toolStart(), blockStop(0), toolStart(index: 1), blockStop(1), ending("tool_use")))
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["", #","input":"{}""#, #","input":null"#])
+func toolCallWithoutAnObjectInputThrows(input: String) {
+  let block = #"{"type":"tool_use","id":"toolu_1","name":"list_jobs"\#(input)}"#
+
+  #expect(throws: ProviderError.badRequest("malformed stream: tool call without an input object")) {
+    try assemble(stream(blockStart(0, block)))
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func serverToolUseWithoutAnIdHasNoResult() throws {
+  let events = try assemble(
+    stream(
+      blockStart(0, #"{"type":"server_tool_use","name":"web_search","input":{}}"#), blockStop(0),
+      blockStart(1, #"{"type":"fallback"}"#), blockStop(1), ending("end_turn")))
+
+  #expect(
+    events == [
+      .assistantContent(provider: "anthropic", .array([.object(["type": .string("fallback")])])),
+      .stop(.endTurn),
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func responseSizeIsBounded() throws {
+  let chunk = String(repeating: "a", count: 1 << 20)
+  var assembler = AnthropicStreamAssembler()
+  for event in try parse(stream()) { _ = try assembler.take(event) }
+  // Built without the parser, whose own bound these are over.
+  func take(_ name: String, _ data: String) throws {
+    _ = try assembler.take(ServerSentEvent(event: name, data: data))
+  }
+  // Deltas and the blocks' starts both count: 12 MiB of the one, then 1 MiB at a time of the other.
+  for index in 0..<3 {
+    for event in try parse(textStart(index)) { _ = try assembler.take(event) }
+    for _ in 0..<4 {
+      try take(
+        "content_block_delta", #"{"index":\#(index),"delta":{"type":"text_delta","text":"\#(chunk)"}}"#)
+    }
+    for event in try parse(blockStop(index)) { _ = try assembler.take(event) }
+  }
+  func whole(_ index: Int) -> String {
+    #"{"index":\#(index),"content_block":{"type":"new_kind","value":"\#(chunk)"}}"#
+  }
+  for index in 3..<6 {
+    try take("content_block_start", whole(index))
+    try take("content_block_stop", #"{"index":\#(index)}"#)
+  }
+  #expect(throws: ProviderError.badRequest("malformed stream: response too large")) {
+    try take("content_block_start", whole(6))
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func blockCountIsBounded() throws {
@@ -372,11 +463,14 @@ private func messageDelta(usage: String) -> String {
   event("message_delta", #"{"type":"message_delta","delta":{"stop_reason":null},"usage":\#(usage)}"#)
 }
 
-private func ending(_ reason: String, details: String = "null") -> String {
+private func stopping(_ reason: String, details: String = "null") -> String {
   event(
     "message_delta",
     #"{"type":"message_delta","delta":{"stop_reason":"\#(reason)","stop_details":\#(details)}}"#)
-    + event("message_stop", #"{"type":"message_stop"}"#)
+}
+
+private func ending(_ reason: String, details: String = "null") -> String {
+  stopping(reason, details: details) + event("message_stop", #"{"type":"message_stop"}"#)
 }
 
 private func errorEvent(_ type: String, _ message: String) -> String {
