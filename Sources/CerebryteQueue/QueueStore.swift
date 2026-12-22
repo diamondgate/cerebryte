@@ -494,6 +494,11 @@ extension Connection {
       """, [], nodeRow)
   }
 
+  /// Records that `node` was heard from at `now`, and nothing else of it.
+  func heard(from node: String, at now: Int64) throws {
+    try run("UPDATE nodes SET last_heartbeat_received_at = ?2 WHERE node_id = ?1", .text(node), .integer(now))
+  }
+
   func saveNode(_ node: NodeRow) throws {
     try run(
       """

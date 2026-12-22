@@ -423,6 +423,10 @@ paths:
         answered, with `clock_reset`, the newest valid reset
         (`publishClockReset`) held for that node that replaces exactly that
         mark, and a `stale_heartbeat` refusal carries the same. A heartbeat
+        refused `stale_heartbeat` whose `clock` reports `holding` or `behind`
+        a `high_water` at or past the node's last accepted heartbeat still
+        counts toward the node's liveness, and toward nothing else
+        (docs/spec/job-queue.md). A heartbeat
         issued before the node's last accepted one is still accepted, once per
         reset, when its `clock` names as `applied_reset` a reset of the node
         held by the coordinator that no accepted heartbeat has named yet: the

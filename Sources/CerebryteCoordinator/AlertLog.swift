@@ -58,6 +58,15 @@ extension CoordinatorServer {
             .merging(figures.metadata) { first, _ in first })
       case .clockOffsetOffersKept(let node, let reason):
         logger.warning("clock_offset_offers_kept", metadata: ["node_id": "\(node)", "reason": "\(reason)"])
+      case .heartbeatCredited(let node, let issuedAt, let lastTaken, let highWater):
+        logger.info(
+          "node_heartbeat_credited",
+          metadata: [
+            "node_id": "\(node)", "issued_at": "\(issuedAt)", "last_heartbeat_issued_at": "\(lastTaken)",
+            "high_water": "\(highWater)",
+          ])
+      case .heartbeatCreditFailed(let node, let reason):
+        logger.warning("heartbeat_credit_failed", metadata: ["node_id": "\(node)", "reason": "\(reason)"])
       case .clockOffsetRefusedShareCleared(let refused, let measured):
         logger.info(
           "clock_offset_refused_share_cleared",
