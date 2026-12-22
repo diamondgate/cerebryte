@@ -145,9 +145,37 @@ private func refuse(_ harness: Harness, carried: Bool) async {
   #expect(harness.queue.metrics.value(MetricCatalogue.nodeExclusionsTotal, ["node": Fleet.mac]) == nil)
 }
 
+/// A lapsed `side_effects` offer is held until its node's next heartbeat signed after the claim, as the node may have
+/// run it (docs/spec/job-queue.md, "Offers that lapse"): the move into `refused` leaves it held, and that heartbeat,
+/// not listing it, requeues it as lapsed.
+@Test(.timeLimit(.minutes(1))) func theMoveIntoRefusedLeavesALapsedSideEffectsOfferHeld() async throws {
+  var settings = ClockOffsetLimitSettings()
+  settings.samples = 1
+  let harness = try Harness(clockOffsetLimits: settings)
+  var sideEffects = Fleet.defaultSchedule
+  sideEffects.retrySafety = .sideEffects
+  let job = try await harness.submit(schedule: sideEffects)
+  _ = try await harness.offer()
+  try await harness.sweep(after: 61)
+  let moved = try #require(headerOnly(harness, ahead: 6, limits: settings.limits(vaultNode: false)))
+  #expect(moved.to == .refused)
+  await harness.queue.clockStandingChanged(moved)
+  let held = try await harness.job(job.jobID)
+  #expect(held.state == .assigned)
+  #expect(held.attempts.map(\.state) == [.offered])
+
+  #expect(try await harness.heartbeat().isEmpty)
+  let requeued = try await harness.job(job.jobID)
+  #expect(requeued.state == .queued)
+  #expect(requeued.stateReason == .offerTimedOut)
+  #expect(requeued.attempts.map(\.endReason) == [.offerTimedOut])
+}
+
 /// An offer ended `clock_offset` is no lapse in the exclusion count either: a node whose one lapse excludes it from
 /// a job is counted excluded at that lapse, whatever ended for its clock before it.
-@Test(.timeLimit(.minutes(1))) func anOfferEndedForTheClockLeavesTheExclusionToTheLapseThatMakesIt() async throws {
+@Test(.timeLimit(.minutes(1))) func anOfferEndedForTheClockLeavesTheExclusionToTheLapseThatMakesIt()
+  async throws
+{
   var settings = ClockOffsetLimitSettings()
   settings.samples = 1
   let limits = settings.limits(vaultNode: false)
