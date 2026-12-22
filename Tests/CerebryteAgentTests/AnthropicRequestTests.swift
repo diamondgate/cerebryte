@@ -297,6 +297,32 @@ func supportedParameterKindsAreAccepted(kind: Parameter.Kind) throws {
       ]))
 }
 
+/// Only headers known to hold nothing secret are shown; every other one, a proxy's credential among them, is not.
+@Test(.timeLimit(.minutes(1))) func requestPartsShowOnlyKnownHeaders() {
+  let secret = fakeValue()
+  let parts = HTTPRequestParts(
+    url: AnthropicRequest.endpoint,
+    headers: [
+      "x-api-key": secret, "proxy-authorization": "Basic \(secret)", "Authorization": "Bearer \(secret)",
+      "anthropic-version": "2026-10-21", "Content-Type": "application/json", "accept": "text/event-stream",
+      "anthropic-beta": "server-side-fallback-2026-07-01",
+    ],
+    body: Data())
+  var dumped = ""
+  dump(parts, to: &dumped)
+
+  for text in ["\(parts)", String(reflecting: parts), dumped] {
+    #expect(!text.contains(secret))
+  }
+  for shown in [
+    "x-api-key: redacted", "proxy-authorization: redacted", "Authorization: redacted",
+    "anthropic-version: 2026-10-21", "Content-Type: application/json", "accept: text/event-stream",
+    "anthropic-beta: server-side-fallback-2026-07-01",
+  ] {
+    #expect("\(parts)".contains(shown), "\(shown)")
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func requestPartsNeverShowCredential() throws {
   let secret = fakeValue()
   let parts = try AnthropicRequest.make(

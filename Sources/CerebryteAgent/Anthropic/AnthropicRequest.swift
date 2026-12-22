@@ -1,7 +1,8 @@
 import Foundation
 
 /// An HTTP request ready to send. Nothing that shows it, `description`, `debugDescription` or a mirror, contains
-/// the credential in its `authorization` header.
+/// the value of a header other than those known to hold nothing secret, so neither the credential in its
+/// `authorization` header nor one that any other header may carry.
 public struct HTTPRequestParts: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible,
   CustomReflectable
 {
@@ -15,9 +16,11 @@ public struct HTTPRequestParts: Equatable, Sendable, CustomStringConvertible, Cu
     self.body = body
   }
 
+  private static let shownHeaders: Set = ["anthropic-version", "anthropic-beta", "content-type", "accept"]
+
   public var description: String {
     let shown = headers.keys.sorted().map { name in
-      "\(name): \(name.lowercased() == "authorization" ? "redacted" : headers[name] ?? "")"
+      "\(name): \(Self.shownHeaders.contains(name.lowercased()) ? headers[name] ?? "" : "redacted")"
     }
     return "POST \(url.absoluteString), headers: \(shown.joined(separator: ", ")), body: \(body.count) bytes"
   }
