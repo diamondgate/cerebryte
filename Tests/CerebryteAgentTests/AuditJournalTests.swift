@@ -6,16 +6,16 @@ import Testing
 
 @testable import CerebryteAgent
 
-@Test(.timeLimit(.minutes(1))) func journalCreatesFile0600AndAppendsSortedLines() throws {
-  try withTemporaryDirectory { directory in
+@Test(.timeLimit(.minutes(1))) func journalCreatesFile0600AndAppendsSortedLines() async throws {
+  try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
     let journal = try AuditJournal(path: path)
     #expect(try permissions(of: path) == 0o600)
 
-    try journal.record(entry(tool: "cancelJob", jobID: "j1"))
+    try await journal.record(entry(tool: "cancelJob", jobID: "j1"))
     // A second journal on the same file appends to it.
     let second = try AuditJournal(path: path)
-    try second.record(entry(tool: "getJob", jobID: nil))
+    try await second.record(entry(tool: "getJob", jobID: nil))
 
     let expected =
       #"{"arguments":{"b":2,"jobId":"a\nb/c"},"conversation":"one","decision":"approved","#
@@ -50,14 +50,14 @@ func journalRefusesGroupWritable(mode: Int) throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func journalWritesNothingToAFileMadeUnsafeAfterItWasOpened() throws {
-  try withTemporaryDirectory { directory in
+@Test(.timeLimit(.minutes(1))) func journalWritesNothingToAFileMadeUnsafeAfterItWasOpened() async throws {
+  try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
     let journal = try AuditJournal(path: path)
     try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: path)
 
-    #expect(throws: AuditJournalError.wrongPermissions) {
-      try journal.record(entry(tool: "cancelJob", jobID: nil))
+    await #expect(throws: AuditJournalError.wrongPermissions) {
+      try await journal.record(entry(tool: "cancelJob", jobID: nil))
     }
     #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
   }
@@ -221,8 +221,8 @@ func outcomeWriteFailureIsNoticed(outcome: ToolOutcome, notice: String) async th
   #expect(outcomes == ["started", "outcome_unknown"])
 }
 
-@Test(.timeLimit(.minutes(1))) func journalEscapesCharactersThatCouldDriveATerminal() throws {
-  try withTemporaryDirectory { directory in
+@Test(.timeLimit(.minutes(1))) func journalEscapesCharactersThatCouldDriveATerminal() async throws {
+  try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
     let hostile =
       "a\u{7F}\u{80}\u{9B}\u{9F}\u{202A}\u{202E}\u{2066}\u{2069}\u{2028}\u{2029}"
@@ -230,7 +230,7 @@ func outcomeWriteFailureIsNoticed(outcome: ToolOutcome, notice: String) async th
     var written = entry(tool: "cancelJob", jobID: hostile)
     written.arguments = .object(["jobId": .string(hostile)])
 
-    try AuditJournal(path: path).record(written)
+    try await AuditJournal(path: path).record(written)
 
     let line = try String(contentsOfFile: path, encoding: .utf8)
     let escaped = #"a\u007f\u0080\u009b\u009f\u202a\u202e\u2066\u2069\u2028\u2029\u200e\u200f\u061cé\\"#
@@ -278,10 +278,10 @@ final class LogRecord: Sendable {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func failedAppendLeavesNoFragment() throws {
-  try withTemporaryDirectory { directory in
+@Test(.timeLimit(.minutes(1))) func failedAppendLeavesNoFragment() async throws {
+  try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
-    try AuditJournal(path: path).record(entry(tool: "cancelJob", jobID: "before"))
+    try await AuditJournal(path: path).record(entry(tool: "cancelJob", jobID: "before"))
     let before = try String(contentsOfFile: path, encoding: .utf8)
     // As a disk that fills: part of the line is written, then the write fails.
     let failing = try AuditJournal(path: path, sync: { _ in true }) { file, line in
@@ -289,37 +289,37 @@ final class LogRecord: Sendable {
       throw CocoaError(.fileWriteOutOfSpace)
     }
 
-    #expect(throws: AuditJournalError.cannotWrite) {
-      try failing.record(entry(tool: "cancelJob", jobID: "lost"))
+    await #expect(throws: AuditJournalError.cannotWrite) {
+      try await failing.record(entry(tool: "cancelJob", jobID: "lost"))
     }
     #expect(try String(contentsOfFile: path, encoding: .utf8) == before)
 
-    try AuditJournal(path: path).record(entry(tool: "cancelJob", jobID: "after"))
+    try await AuditJournal(path: path).record(entry(tool: "cancelJob", jobID: "after"))
     #expect(try jobIDs(in: path) == ["before", "after"])
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aLineThatCannotBeFlushedIsNotKept() throws {
-  try withTemporaryDirectory { directory in
+@Test(.timeLimit(.minutes(1))) func aLineThatCannotBeFlushedIsNotKept() async throws {
+  try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
     let journal = try AuditJournal(path: path, sync: { _ in false })
 
-    #expect(throws: AuditJournalError.cannotWrite) {
-      try journal.record(entry(tool: "cancelJob", jobID: "lost"))
+    await #expect(throws: AuditJournalError.cannotWrite) {
+      try await journal.record(entry(tool: "cancelJob", jobID: "lost"))
     }
     #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func anUnendedLineIsEndedBeforeTheNext() throws {
-  try withTemporaryDirectory { directory in
+@Test(.timeLimit(.minutes(1))) func anUnendedLineIsEndedBeforeTheNext() async throws {
+  try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
     let journal = try AuditJournal(path: path)
     let file = try #require(FileHandle(forWritingAtPath: path))
     try file.write(contentsOf: Data(#"{"arg"#.utf8))
     try file.close()
 
-    try journal.record(entry(tool: "cancelJob", jobID: "after"))
+    try await journal.record(entry(tool: "cancelJob", jobID: "after"))
 
     let lines = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n")
     #expect(lines.first == #"{"arg"#)
@@ -329,52 +329,121 @@ final class LogRecord: Sendable {
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aLockedJournalIsGivenUpOn() throws {
-  try withTemporaryDirectory { directory in
+@Test(.timeLimit(.minutes(1))) func aLockedJournalIsGivenUpOn() async throws {
+  try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
     let journal = try AuditJournal(path: path)
     let other = try #require(FileHandle(forUpdatingAtPath: path))
     try #require(flock(other.fileDescriptor, LOCK_EX) == 0)
 
-    let waited = ContinuousClock().measure {
-      #expect(throws: AuditJournalError.cannotWrite) {
-        try journal.record(entry(tool: "cancelJob", jobID: "lost"))
+    let waited = await ContinuousClock().measure {
+      await #expect(throws: AuditJournalError.cannotWrite) {
+        try await journal.record(entry(tool: "cancelJob", jobID: "lost"))
       }
     }
     #expect(waited >= .seconds(1) && waited < .seconds(10))
     #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
 
     try other.close()
-    try journal.record(entry(tool: "cancelJob", jobID: "after"))
+    try await journal.record(entry(tool: "cancelJob", jobID: "after"))
     #expect(try jobIDs(in: path) == ["after"])
   }
 }
 
+/// Writing the journal holds no thread of Swift's shared pool. More callers than the pool has threads all get as
+/// far as waiting on a held lock, and none gives up, so other work can still run while a line waits or syncs.
+@Test(.timeLimit(.minutes(1))) func recordsWaitingOnALockLeaveThePoolFree() async throws {
+  try await withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    let journal = try AuditJournal(path: path, sync: { AuditJournal.flush($0) }, lockWait: .seconds(50))
+    let other = try #require(FileHandle(forUpdatingAtPath: path))
+    try #require(flock(other.fileDescriptor, LOCK_EX) == 0)
+    let callers = 2 * ProcessInfo.processInfo.activeProcessorCount
+    let finished = Mutex(0)
+    let (calling, signal) = AsyncStream<Void>.makeStream()
+
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      for index in 0..<callers {
+        group.addTask {
+          signal.yield()
+          defer { finished.withLock { $0 += 1 } }
+          try await journal.record(entry(tool: "cancelJob", jobID: "\(index)"))
+        }
+      }
+      var waiting = 0
+      for await _ in calling {
+        waiting += 1
+        if waiting == callers { break }
+      }
+      #expect(finished.withLock { $0 } == 0)
+      try other.close()
+      try await group.waitForAll()
+    }
+    #expect(Set(try jobIDs(in: path)) == Set((0..<callers).map { "\($0)" }))
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func recordsFromOneCallerLandInCallOrder() async throws {
+  try await withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    let journal = try AuditJournal(path: path)
+
+    for index in 0..<20 { try await journal.record(entry(tool: "cancelJob", jobID: "\(index)")) }
+
+    #expect(try jobIDs(in: path) == (0..<20).map { "\($0)" })
+  }
+}
+
+/// A line that was asked for is written whole even if its caller is cancelled while it waits, and the caller is
+/// answered only once it is on disk.
+@Test(.timeLimit(.minutes(1))) func aCancelledCallerStillGetsItsWholeLine() async throws {
+  try await withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    let journal = try AuditJournal(path: path, sync: { AuditJournal.flush($0) }, lockWait: .seconds(50))
+    let other = try #require(FileHandle(forUpdatingAtPath: path))
+    try #require(flock(other.fileDescriptor, LOCK_EX) == 0)
+    let returned = Mutex(false)
+
+    let caller = Task {
+      try await journal.record(entry(tool: "cancelJob", jobID: "kept"))
+      returned.withLock { $0 = true }
+    }
+    caller.cancel()
+    await Task.yield()
+    #expect(!returned.withLock { $0 })
+    #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
+
+    try other.close()
+    try await caller.value
+    #expect(try jobIDs(in: path) == ["kept"])
+  }
+}
+
 /// Once flushed the line is on disk, so the change it announces must not be reported as unrecorded.
-@Test(.timeLimit(.minutes(1))) func aFailedCloseAfterTheFlushKeepsTheLine() throws {
-  try withTemporaryDirectory { directory in
+@Test(.timeLimit(.minutes(1))) func aFailedCloseAfterTheFlushKeepsTheLine() async throws {
+  try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
     let log = LogRecord()
     let journal = try AuditJournal(
       path: path, sync: { _ in true }, close: { _ in throw CocoaError(.fileWriteUnknown) },
       logger: log.logger)
 
-    try journal.record(entry(tool: "cancelJob", jobID: "kept"))
+    try await journal.record(entry(tool: "cancelJob", jobID: "kept"))
 
     #expect(try jobIDs(in: path) == ["kept"])
     #expect(log.all == ["warning tui_audit_close_failed"])
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func journalRefusesAFileWithAnotherName() throws {
-  try withTemporaryDirectory { directory in
+@Test(.timeLimit(.minutes(1))) func journalRefusesAFileWithAnotherName() async throws {
+  try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
     let journal = try AuditJournal(path: path)
     try FileManager.default.linkItem(atPath: path, toPath: directory + "/other")
 
     #expect(throws: AuditJournalError.linked) { try AuditJournal(path: path) }
-    #expect(throws: AuditJournalError.linked) {
-      try journal.record(entry(tool: "cancelJob", jobID: nil))
+    await #expect(throws: AuditJournalError.linked) {
+      try await journal.record(entry(tool: "cancelJob", jobID: nil))
     }
     #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
   }
@@ -383,10 +452,10 @@ final class LogRecord: Sendable {
 /// The umask is the whole process's, so it is changed in a process of its own.
 @Test(.timeLimit(.minutes(1))) func journalIsCreated0600WhateverTheUmask() async {
   await #expect(processExitsWith: .success) {
-    try withTemporaryDirectory { directory in
+    try await withTemporaryDirectory { directory in
       let path = directory + "/audit.jsonl"
       umask(0o277)
-      try AuditJournal(path: path).record(entry(tool: "cancelJob", jobID: nil))
+      try await AuditJournal(path: path).record(entry(tool: "cancelJob", jobID: nil))
       #expect(try permissions(of: path) == 0o600)
     }
   }

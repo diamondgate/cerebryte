@@ -1,6 +1,5 @@
 import Foundation
 import Logging
-import Synchronization
 
 #if canImport(Darwin)
   import Darwin
@@ -56,14 +55,17 @@ public final class AuditJournal: Sendable {
   typealias Close = @Sendable (FileHandle) throws -> Void
 
   /// How long to wait for another writer's lock: a change must not hang on one that is never released.
-  private static let lockWait = Duration.seconds(2)
+  private let lockWait: Duration
 
   private let path: String
   private let write: Write
   private let sync: Sync
   private let close: Close
   private let logger: Logger
-  private let writing = Mutex(())
+  /// Opening, locking, writing and syncing block, so they run here and never on a thread of Swift's shared pool:
+  /// a slow sync there would stop every other task in the process. Being serial, it also keeps one journal's lines
+  /// in the order they were asked for.
+  private let writing = DispatchQueue(label: "cerebryte.agent.audit-journal")
 
   /// Creates the file at `path` if there is none. Refuses anything there but a regular file of this user's with
   /// mode 0600 and no other name, and a symbolic link.
@@ -74,9 +76,11 @@ public final class AuditJournal: Sendable {
   init(
     path: String, sync: @escaping Sync,
     write: @escaping Write = { file, line in try file.write(contentsOf: line) },
-    close: @escaping Close = { try $0.close() }, logger: Logger = Logger(label: "cerebryte.agent")
+    close: @escaping Close = { try $0.close() }, logger: Logger = Logger(label: "cerebryte.agent"),
+    lockWait: Duration = .seconds(2)
   ) throws(AuditJournalError) {
     self.path = path
+    self.lockWait = lockWait
     self.write = write
     self.sync = sync
     self.close = close
@@ -85,29 +89,43 @@ public final class AuditJournal: Sendable {
   }
 
   /// Appends `entry` as one line and flushes it to disk, or throws and leaves no part of it. The file is opened
-  /// and checked anew, so that one moved away or opened up to others since gets nothing.
-  public func record(_ entry: AuditEntry) throws(AuditJournalError) {
-    try writing.withLock { _ throws(AuditJournalError) in
-      let file = try Self.openChecked(path)
-      defer { try? file.close() }
-      do {
-        try append(Self.line(entry), to: file)
-      } catch {
-        throw .cannotWrite
+  /// and checked anew, so that one moved away or opened up to others since gets nothing. Returns only once the
+  /// line is on disk or refused, even if the calling task is cancelled meanwhile.
+  public func record(_ entry: AuditEntry) async throws(AuditJournalError) {
+    let written = await withCheckedContinuation {
+      (continuation: CheckedContinuation<AuditJournalError?, Never>) in
+      writing.async {
+        do throws(AuditJournalError) {
+          try self.writeNow(entry)
+          continuation.resume(returning: nil)
+        } catch {
+          continuation.resume(returning: error)
+        }
       }
-      // The line is flushed by now, so it is recorded whatever closing says.
-      do {
-        try close(file)
-      } catch {
-        logger.warning("tui_audit_close_failed")
-      }
+    }
+    if let written { throw written }
+  }
+
+  private func writeNow(_ entry: AuditEntry) throws(AuditJournalError) {
+    let file = try Self.openChecked(path)
+    defer { try? file.close() }
+    do {
+      try append(Self.line(entry), to: file)
+    } catch {
+      throw .cannotWrite
+    }
+    // The line is flushed by now, so it is recorded whatever closing says.
+    do {
+      try close(file)
+    } catch {
+      logger.warning("tui_audit_close_failed")
     }
   }
 
   private func append(_ line: Data, to file: FileHandle) throws {
     let descriptor = file.fileDescriptor
     // Held until the file is closed, so that cutting a failed line off cannot cut off another process's.
-    try Self.lock(descriptor)
+    try Self.lock(descriptor, waiting: lockWait)
     var info = stat()
     guard fstat(descriptor, &info) == 0 else { throw AuditJournalError.cannotWrite }
     var line = line
@@ -126,7 +144,7 @@ public final class AuditJournal: Sendable {
     }
   }
 
-  private static func lock(_ descriptor: Int32) throws(AuditJournalError) {
+  private static func lock(_ descriptor: Int32, waiting lockWait: Duration) throws(AuditJournalError) {
     let deadline = ContinuousClock.now + lockWait
     while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
       guard errno == EWOULDBLOCK || errno == EINTR, ContinuousClock.now < deadline else { throw .cannotWrite }
@@ -134,7 +152,7 @@ public final class AuditJournal: Sendable {
     }
   }
 
-  private static func flush(_ descriptor: Int32) -> Bool {
+  static func flush(_ descriptor: Int32) -> Bool {
     #if canImport(Darwin)
       // On Darwin fsync leaves the data in the drive's cache; not every filesystem can do more.
       if fcntl(descriptor, F_FULLFSYNC) == 0 { return true }
