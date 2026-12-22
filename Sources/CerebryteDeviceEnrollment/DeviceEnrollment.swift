@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteEnrollment
 import CerebryteJobs
 import CerebryteProtocol
@@ -187,7 +188,7 @@ package struct DeviceEnrollment {
     let sent = clockCheck.start(on: signingClock)
     switch await transport.send(.authority) {
     case .authority(let key, let prekey, let times):
-      if let times { try checkClock(sent: sent, answeredAt: clockCheck.elapsed(), times: times) }
+      try checkClock(sent: sent, answeredAt: clockCheck.elapsed(), times: times)
       do {
         authority = try AuthorityPrekey.check(prekey, authorityKey: key, bundle: bundle, clock: wallClock)
       } catch {
@@ -229,11 +230,21 @@ package struct DeviceEnrollment {
 
   /// Logs what the read of the authority showed of the coordinator's clock less this one's, and ends the enrollment,
   /// before a key is made or anything sent, when it is certainly further than the limit: the token's slot stays open
-  /// for the same bundle once the clock is set right. Times no offset fits measure nothing.
-  private func checkClock(sent: RawReading, answeredAt: Duration, times: CoordinatorTimes)
+  /// for the same bundle once the clock is set right. An answer without times, or with times no offset fits,
+  /// measures nothing, and says so.
+  private func checkClock(sent: RawReading, answeredAt: Duration, times: CoordinatorTimes?)
     throws(EnrollmentStop)
   {
-    guard let offset = EnrollmentClockOffset(sent: sent, answeredAt: answeredAt, times: times) else { return }
+    guard let times else {
+      logUnmeasured("absent")
+      return
+    }
+    guard
+      let offset = EnrollmentClockOffset(authorityExchange(sent: sent, answeredAt: answeredAt, times: times))
+    else {
+      logUnmeasured("impossible")
+      return
+    }
     let beyond = offset.isBeyond(clockCheck.limitMilliseconds)
     logger.log(
       level: beyond ? .warning : .info, "enrollment_clock_offset",
@@ -243,6 +254,10 @@ package struct DeviceEnrollment {
         "limit_milliseconds": "\(clockCheck.limitMilliseconds)",
       ])
     if beyond { throw .refused(reason: "clock_offset_exceeded") }
+  }
+
+  private func logUnmeasured(_ reason: String) {
+    logger.info("enrollment_clock_unmeasured", metadata: ["reason": "\(reason)"])
   }
 
   /// The node key held as `storage` asks, made by this process. A key left by a step a restart cut short is used

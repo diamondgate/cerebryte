@@ -22,31 +22,10 @@ package struct EnrollmentClockCheck: Sendable {
   }
 }
 
-/// What one read of the authority shows of the coordinator's clock less the device's, in whole milliseconds: within
-/// ``boundMilliseconds`` of ``offsetMilliseconds``, strictly.
-struct EnrollmentClockOffset: Equatable {
-  /// The node's clock less the coordinator's, as every sample is.
-  private let sample: ClockOffsetSample
-  let offsetMilliseconds: Int64
-  let boundMilliseconds: Int64
-
-  /// The offset a read started at `sent` and answered when the monotonic clock read `answeredAt` shows, with the
-  /// coordinator's `times`; nil for times no offset fits, which honest clocks cannot give.
-  init?(sent: RawReading, answeredAt: Duration, times: CoordinatorTimes) {
-    let exchange = ClockExchange(
-      nodeSentAt: sent.milliseconds, coordinatorReceivedAt: times.receivedAt,
-      coordinatorRepliedAt: times.repliedAt, nodeReceivedAt: sent.milliseconds(at: answeredAt))
-    guard let sample = ClockOffsetSample(exchange) else { return nil }
-    self.sample = sample
-    // The coordinator's clock less the device's lies strictly between -highest and -lowest. Its midpoint is taken
-    // to the millisecond, half away from zero, and the bound from that, so the two still hold it.
-    let twice = -(sample.lowest + sample.highest)
-    let offset = twice >= 0 ? (twice + 1) / 2 : (twice - 1) / 2
-    offsetMilliseconds = offset
-    boundMilliseconds = max(-sample.lowest - offset, offset + sample.highest)
-  }
-
-  /// Whether the offset is certainly further than `limit` either way: only then does the device stop, so a slow
-  /// read, which widens the bound, never does.
-  func isBeyond(_ limit: Int64) -> Bool { sample.lowest >= limit || sample.highest <= -limit }
+/// The exchange a read of the authority started at `sent`, and answered when the monotonic clock read `answeredAt`,
+/// makes with the coordinator's `times`, the device as the node.
+func authorityExchange(sent: RawReading, answeredAt: Duration, times: CoordinatorTimes) -> ClockExchange {
+  ClockExchange(
+    nodeSentAt: sent.milliseconds, coordinatorReceivedAt: times.receivedAt,
+    coordinatorRepliedAt: times.repliedAt, nodeReceivedAt: sent.milliseconds(at: answeredAt))
 }

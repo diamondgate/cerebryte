@@ -226,6 +226,32 @@ package struct ClockOffsetEstimator: Sendable {
   }
 }
 
+/// What one exchange shows of the coordinator's clock less the node's, in whole milliseconds, as a device measures it
+/// from its read of the authority as it enrolls (docs/spec/time.md, "Enrollment"): strictly within
+/// ``boundMilliseconds`` of ``offsetMilliseconds``.
+package struct EnrollmentClockOffset: Equatable, Sendable {
+  /// The node's clock less the coordinator's, as every sample is.
+  private let sample: ClockOffsetSample
+  package let offsetMilliseconds: Int64
+  package let boundMilliseconds: Int64
+
+  /// Nil for times no offset fits, which honest clocks cannot give.
+  package init?(_ exchange: ClockExchange) {
+    guard let sample = ClockOffsetSample(exchange) else { return nil }
+    self.sample = sample
+    // The coordinator's clock less the node's lies strictly between -highest and -lowest. Its midpoint is taken to
+    // the millisecond, half away from zero, and the bound from that, so the two still hold it.
+    let twice = -(sample.lowest + sample.highest)
+    let offset = twice >= 0 ? (twice + 1) / 2 : (twice - 1) / 2
+    offsetMilliseconds = offset
+    boundMilliseconds = max(-sample.lowest - offset, offset + sample.highest)
+  }
+
+  /// Whether the offset is certainly further than `limit` either way: only then does the device stop, so a slow
+  /// read, which widens the sample, never does.
+  package func isBeyond(_ limit: Int64) -> Bool { sample.lowest >= limit || sample.highest <= -limit }
+}
+
 /// What a session handshake shows of the responder's clock less the initiator's, in whole seconds (docs/spec/time.md,
 /// "Sessions"). The responder read its clock for the accept's whole-second `issued_at` somewhere between the hello
 /// and the initiator's check of the accept, so the offset is strictly between `issued_at` less the check's time and
