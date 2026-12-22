@@ -4,6 +4,9 @@
 # from .github/workflows/swift.yml (see scripts/ci_toolchains.py). See CONTRIBUTING.md, "Matching CI's
 # toolchains".
 #
+# macos_test mirrors the steps of the macos-shard job in .github/workflows/swift.yml: change them together.
+# scripts/ci_toolchains_test.py fails when the commands this relies on leave that job.
+#
 # Usage:
 #   scripts/ci-toolchains.sh check                     # are swiftly, CI's two toolchains and their SDK installed?
 #   scripts/ci-toolchains.sh macos-test [--shard N/M]  # the macOS shard job: build and test, or test shard N of M
@@ -60,10 +63,11 @@ find_sdk() {
 
 # Sets swiftly, sdk and version: the installed Swift CI's `job` (macos or linux) uses.
 resolve() {
-  local wanted
+  local wanted list
   swiftly="$(swiftly_path)" || fail "swiftly is not installed; '$0 check' says how to install it"
   wanted="$("${helper[@]}" "$1-swift" "$workflow")"
-  version="$("$swiftly" list | "${helper[@]}" installed "$wanted")" ||
+  list="$("$swiftly" list)" || fail "'$swiftly list' failed, so the installed toolchains are unknown"
+  version="$("${helper[@]}" installed "$wanted" <<<"$list")" ||
     fail "CI's Swift $wanted is not installed; '$0 check' says how to install it"
   sdk="$(find_sdk)" || exit 1
   say "Swift $version, SDK $sdk, scratch path $scratch_root/swift-$version"
@@ -117,8 +121,8 @@ check() {
     say "macOS $major SDK: ${found#ci-toolchains: }"
   fi
   if ((missing)); then
-    say "'swiftly install' without --use leaves the toolchain swiftly uses as it is, and none of this changes the"
-    say "default swift."
+    say "--no-modify-profile keeps $swiftly_home/bin off your PATH, so the default swift is untouched; this script"
+    say "runs the toolchains through swiftly itself."
     exit 1
   fi
   say "ready"

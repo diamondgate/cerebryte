@@ -9,6 +9,8 @@ Usage:
   scripts/ci_toolchains.py installed WANTED < LIST  # the newest Swift in `swiftly list` output matching WANTED
   scripts/ci_toolchains.py sdk MAJOR DIR...         # the newest MacOSX<MAJOR>.x SDK in the directories
   scripts/ci_toolchains.py portable-targets PACKAGE # the targets declared before `#if os(macOS)`, one per line
+  scripts/ci_toolchains.py warn-swift-drift WORKFLOW < VERSION  # a ::warning:: if `swift --version` output differs
+                                                    # from MACOS_RUNNER_SWIFT; always exits 0
 
 Each prints its answer, or a message saying what is missing and exits 1.
 """
@@ -37,7 +39,7 @@ def job_lines(workflow, job):
     for index, line in enumerate(lines):
         if line == f"  {job}:":
             start = index + 1
-        elif start is not None and re.match(r"^  \S", line):
+        elif start is not None and re.match(r"^  [A-Za-z0-9_-]+:", line):
             return lines[start:index]
     if start is None:
         raise Missing(f"swift.yml has no job '{job}'")
@@ -89,11 +91,26 @@ def version_key(version):
 
 def installed(wanted, swiftly_list):
     """The newest installed release whose version is `wanted` or, for `wanted` of two parts, a patch of it."""
-    versions = re.findall(r"^Swift (\d+\.\d+\.\d+)\b", swiftly_list, re.MULTILINE)
+    versions = re.findall(r"^Swift (\d+\.\d+\.\d+)(?=\s|$)", swiftly_list, re.MULTILINE)
     matching = [v for v in versions if v == wanted or (wanted.count(".") == 1 and v.startswith(wanted + "."))]
     if not matching:
         raise Missing(f"Swift {wanted} is not installed with swiftly")
     return max(matching, key=version_key)
+
+
+def swift_drift(runner, version_output):
+    """A GitHub warning when the Swift `swift --version` reports differs from MACOS_RUNNER_SWIFT for `runner`, else
+    None. GitHub can change an image's Swift without a change here, so this warns and never fails a job."""
+    reported = re.search(r"Swift version (\d+\.\d+(?:\.\d+)?)", version_output)
+    if not reported:
+        return f"::warning::could not read a Swift version from `swift --version` on {runner}; check MACOS_RUNNER_SWIFT in scripts/ci_toolchains.py"
+    expected = MACOS_RUNNER_SWIFT.get(runner)
+    if reported.group(1) == expected:
+        return None
+    return (
+        f"::warning::{runner} has Swift {reported.group(1)}, but MACOS_RUNNER_SWIFT in scripts/ci_toolchains.py "
+        f"says {expected or 'nothing'}: update the table so scripts/ci-toolchains.sh matches CI"
+    )
 
 
 def sdk(major, directories):
@@ -147,6 +164,11 @@ def main(arguments, stdin):
             print(answer)
         elif command == "installed" and len(rest) == 1:
             print(installed(rest[0], stdin.read()))
+        elif command == "warn-swift-drift" and len(rest) == 1:
+            with open(rest[0]) as file:
+                warning = swift_drift(macos_runner(file.read()), stdin.read())
+            if warning:
+                print(warning)
         elif command == "sdk" and len(rest) >= 2:
             print(sdk(rest[0], rest[1:]))
         elif command == "portable-targets" and len(rest) == 1:

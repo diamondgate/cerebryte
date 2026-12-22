@@ -1,6 +1,8 @@
 import contextlib
 import io
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -82,8 +84,64 @@ class WorkflowTests(unittest.TestCase):
     def test_the_repositorys_workflow_is_read(self):
         with open(os.path.join(HERE, "..", ".github", "workflows", "swift.yml")) as file:
             workflow = file.read()
-        self.assertIn(ci_toolchains.macos_runner(workflow), ci_toolchains.MACOS_RUNNER_SWIFT)
+        self.assertIn(
+            ci_toolchains.macos_runner(workflow),
+            ci_toolchains.MACOS_RUNNER_SWIFT,
+            msg="swift.yml runs the macOS shards on a new runner image: add it to MACOS_RUNNER_SWIFT in "
+            "scripts/ci_toolchains.py, from that job's `swift --version` step",
+        )
         self.assertRegex(ci_toolchains.linux_swift(workflow), r"^\d+\.\d+(\.\d+)?$")
+
+
+    def test_a_two_space_comment_does_not_end_a_job(self):
+        workflow = WORKFLOW.replace("    steps:\n      - run: swift --version\n", "    steps:\n  # a comment\n      - run: swift --version\n")
+        self.assertIn("      - run: swift --version", ci_toolchains.job_lines(workflow, "macos-shard"))
+        self.assertNotIn("  macos:", ci_toolchains.job_lines(workflow, "macos-shard"))
+
+    def test_the_shell_script_still_matches_the_shard_jobs_commands(self):
+        with open(os.path.join(HERE, "..", ".github", "workflows", "swift.yml")) as file:
+            job = "\n".join(ci_toolchains.job_lines(file.read(), ci_toolchains.MACOS_JOB))
+        for command in (
+            "swift format lint --strict --recursive Sources Tests Package.swift Plugins",
+            "python3 -m unittest discover -s scripts -p '*_test.py'",
+            "swift build --build-tests",
+            "swift test list --skip-build",
+            "test_shard.py --total \"$SHARD_TOTAL\" --check",
+            "test_shard.py --total \"$SHARD_TOTAL\" --index",
+            "test_shard.py --total \"$SHARD_TOTAL\" --members",
+            "swift test --skip-build --filter",
+        ):
+            self.assertIn(
+                command,
+                job,
+                msg=f"the macos-shard job in swift.yml no longer runs `{command}`: update macos_test in "
+                "scripts/ci-toolchains.sh, which mirrors it, and this list",
+            )
+
+
+class SwiftDriftTests(unittest.TestCase):
+    def test_the_tables_version_is_no_drift(self):
+        self.assertIsNone(ci_toolchains.swift_drift("macos-26", "Apple Swift version 6.3.3 (swiftlang-6.3.3.1.1)"))
+
+    def test_another_version_is_a_warning_naming_the_table(self):
+        warning = ci_toolchains.swift_drift("macos-26", "Apple Swift version 6.3.4 (swiftlang-6.3.4.1.1)")
+        self.assertTrue(warning.startswith("::warning::"))
+        self.assertIn("MACOS_RUNNER_SWIFT in scripts/ci_toolchains.py", warning)
+        self.assertIn("6.3.4", warning)
+
+    def test_an_unknown_runner_or_unreadable_output_is_a_warning(self):
+        self.assertIn("nothing", ci_toolchains.swift_drift("macos-99", "Apple Swift version 6.3.3"))
+        self.assertIn("::warning::", ci_toolchains.swift_drift("macos-26", "no version here"))
+
+    def test_the_command_warns_and_exits_0(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".yml") as file:
+            file.write(WORKFLOW)
+            file.flush()
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = ci_toolchains.main(["warn-swift-drift", file.name], io.StringIO("Apple Swift version 6.4.0"))
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::", stdout.getvalue())
 
 
 class InstalledTests(unittest.TestCase):
@@ -91,6 +149,11 @@ class InstalledTests(unittest.TestCase):
         self.assertEqual(ci_toolchains.installed("6.3.3", SWIFTLY_LIST), "6.3.3")
         with self.assertRaisesRegex(ci_toolchains.Missing, "Swift 6.3.2 is not installed"):
             ci_toolchains.installed("6.3.2", SWIFTLY_LIST)
+
+    def test_a_release_candidate_is_not_a_release(self):
+        with self.assertRaises(ci_toolchains.Missing):
+            ci_toolchains.installed("6.2", "Swift 6.2.0-RC1\n")
+        self.assertEqual(ci_toolchains.installed("6.2", "Swift 6.2.0-RC1\nSwift 6.2.1\n"), "6.2.1")
 
     def test_a_minor_version_is_its_newest_patch(self):
         self.assertEqual(ci_toolchains.installed("6.2", SWIFTLY_LIST), "6.2.10")
@@ -157,6 +220,60 @@ class CommandTests(unittest.TestCase):
 
     def test_usage_is_exit_2(self):
         self.assertEqual(run(["sdk", "26"])[0], 2)
+
+
+SCRIPT = os.path.join(HERE, "ci-toolchains.sh")
+
+
+class ScriptTests(unittest.TestCase):
+    """The shell script's argument handling, with stub tools in place of swiftly, and nothing installed."""
+
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        self.bin = os.path.join(self.home.name, "bin")
+        os.mkdir(self.bin)
+        for tool in ("git", "python3", "dirname", "sed"):
+            os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
+        for stub in ("xcrun", "xcode-select"):
+            self.stub(stub, "exit 1")
+
+    def stub(self, name, body):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as file:
+            file.write(f"#!/bin/sh\n{body}\n")
+        os.chmod(path, 0o755)
+
+    def script(self, *arguments):
+        environment = {"PATH": self.bin, "HOME": self.home.name}
+        done = subprocess.run(
+            [shutil.which("bash"), SCRIPT, *arguments], env=environment, capture_output=True, text=True, timeout=60
+        )
+        return done.returncode, done.stdout + done.stderr
+
+    def test_shards_of_the_form_n_of_m_are_accepted(self):
+        self.stub("swiftly", "exit 0")  # lists nothing, so the run stops at the missing toolchain
+        code, output = self.script("macos-test", "--shard", "4/4")
+        self.assertEqual(code, 1)
+        self.assertNotIn("--shard", output)
+        self.assertIn("is not installed", output)
+
+    def test_other_shards_are_refused(self):
+        for shard in ("5/4", "x", "0/4"):
+            with self.subTest(shard=shard):
+                code, output = self.script("macos-test", "--shard", shard)
+                self.assertEqual(code, 1)
+                self.assertIn("--shard", output)
+
+    def test_an_unknown_subcommand_is_exit_2(self):
+        self.assertEqual(self.script("nonsense")[0], 2)
+
+    def test_check_without_swiftly_says_how_to_install_it(self):
+        code, output = self.script("check")
+        self.assertEqual(code, 1)
+        self.assertIn("swiftly: not installed", output)
+        self.assertIn("installer -pkg swiftly.pkg", output)
+        self.assertIn("init --no-modify-profile --skip-install", output)
 
 
 if __name__ == "__main__":
