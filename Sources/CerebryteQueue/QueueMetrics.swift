@@ -364,7 +364,7 @@ extension Connection {
       SELECT EXISTS (SELECT 1 FROM job_refusals WHERE job_id = ?1 AND node_id = ?2),
         (SELECT count(*) FROM attempts
           WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned'
-            AND end_reason NOT IN ('start_not_permitted', 'clock_refused')),
+            AND end_reason NOT IN ('start_not_permitted', 'clock_refused', 'clock_offset')),
         (SELECT count(*) FROM attempts
           WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned' AND end_reason = 'clock_refused')
       """, [.blob(job), .text(node)]
@@ -372,16 +372,5 @@ extension Connection {
       ExclusionBasis(
         refused: try $0.integer(0) != 0, abandoned: try $0.integer(1), clockRefused: try $0.integer(2))
     } ?? ExclusionBasis(refused: false, abandoned: 0, clockRefused: 0)
-  }
-
-  /// How many of `node`'s offers of the job lapsed.
-  func abandonedOffers(job: Data, node: String) throws -> Int64 {
-    try row(
-      """
-      SELECT count(*) FROM attempts
-      WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned'
-        AND end_reason NOT IN ('start_not_permitted', 'clock_refused')
-      """, [.blob(job), .text(node)]
-    ) { try $0.integer(0) } ?? 0
   }
 }
