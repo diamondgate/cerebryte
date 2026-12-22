@@ -327,6 +327,69 @@ private final class LogRecord: Sendable {
   }
 }
 
+@Test(.timeLimit(.minutes(1))) func aLockedJournalIsGivenUpOn() throws {
+  try withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    let journal = try AuditJournal(path: path)
+    let other = try #require(FileHandle(forUpdatingAtPath: path))
+    try #require(flock(other.fileDescriptor, LOCK_EX) == 0)
+
+    let waited = ContinuousClock().measure {
+      #expect(throws: AuditJournalError.cannotWrite) {
+        try journal.record(entry(tool: "cancelJob", jobID: "lost"))
+      }
+    }
+    #expect(waited >= .seconds(1) && waited < .seconds(10))
+    #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
+
+    try other.close()
+    try journal.record(entry(tool: "cancelJob", jobID: "after"))
+    #expect(try jobIDs(in: path) == ["after"])
+  }
+}
+
+/// Once flushed the line is on disk, so the change it announces must not be reported as unrecorded.
+@Test(.timeLimit(.minutes(1))) func aFailedCloseAfterTheFlushKeepsTheLine() throws {
+  try withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    let log = LogRecord()
+    let journal = try AuditJournal(
+      path: path, sync: { _ in true }, close: { _ in throw CocoaError(.fileWriteUnknown) },
+      logger: log.logger)
+
+    try journal.record(entry(tool: "cancelJob", jobID: "kept"))
+
+    #expect(try jobIDs(in: path) == ["kept"])
+    #expect(log.all == ["warning tui_audit_close_failed"])
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func journalRefusesAFileWithAnotherName() throws {
+  try withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    let journal = try AuditJournal(path: path)
+    try FileManager.default.linkItem(atPath: path, toPath: directory + "/other")
+
+    #expect(throws: AuditJournalError.linked) { try AuditJournal(path: path) }
+    #expect(throws: AuditJournalError.linked) {
+      try journal.record(entry(tool: "cancelJob", jobID: nil))
+    }
+    #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
+  }
+}
+
+/// The umask is the whole process's, so it is changed in a process of its own.
+@Test(.timeLimit(.minutes(1))) func journalIsCreated0600WhateverTheUmask() async {
+  await #expect(processExitsWith: .success) {
+    try withTemporaryDirectory { directory in
+      let path = directory + "/audit.jsonl"
+      umask(0o277)
+      try AuditJournal(path: path).record(entry(tool: "cancelJob", jobID: nil))
+      #expect(try permissions(of: path) == 0o600)
+    }
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func signedToolsRequireAJournal() throws {
   let route = Route(name: "only", provider: "p", model: "m", effort: "low")
   let router = try Router(
