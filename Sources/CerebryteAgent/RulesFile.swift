@@ -23,25 +23,16 @@ public enum RulesFileError: Error, Equatable {
 public enum RulesFile {
   /// The rules in the file at `path`; none when there is no file.
   public static func load(at path: String) throws(RulesFileError) -> [PermissionRule] {
-    let data: Data?
+    let file: (info: stat, contents: Data?)?
     do {
-      guard let attributes = try ConfigFile.attributes(at: path) else { return [] }
-      guard ConfigFile.isRegularFile(attributes) else {
-        throw RulesFileError.malformed("not a regular file")
-      }
-      guard (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else {
-        throw RulesFileError.notOwned(path)
-      }
-      guard (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600 else {
-        throw RulesFileError.insecureMode(path)
-      }
-      data = try ConfigFile.contents(at: path)
-    } catch let error as RulesFileError {
-      throw error
+      file = try ConfigFile.read(at: path)
     } catch {
-      throw .malformed("cannot be read")
+      throw .malformed(error.rawValue)
     }
-    guard let data else { throw .malformed(ConfigFile.tooLong) }
+    guard let file else { return [] }
+    guard file.info.st_uid == getuid() else { throw .notOwned(path) }
+    guard file.info.st_mode & 0o7777 == 0o600 else { throw .insecureMode(path) }
+    guard let data = file.contents else { throw .malformed(ConfigFile.tooLong) }
     return try rules(in: data)
   }
 
@@ -72,6 +63,11 @@ public enum RulesFile {
 
   /// Unknown members are refused: a misspelled "match" would otherwise widen a rule to every call.
   private static func rules(in data: Data) throws(RulesFileError) -> [PermissionRule] {
+    do {
+      try DuplicateKeyScan.check(data)
+    } catch {
+      throw .malformed(error.rawValue)
+    }
     guard let document = try? JSONDecoder().decode(JSONValue.self, from: data) else {
       throw .malformed("not valid JSON")
     }

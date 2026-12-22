@@ -12,6 +12,13 @@ import Testing
   #expect(decide([allow, ask, deny], cancelJob) == .deny(.session))
 }
 
+@Test(.timeLimit(.minutes(1))) func fileAskBeatsSessionAllow() {
+  var engine = PermissionEngine(rules: [rule(.ask, "cancelJob")])
+  engine.addSessionRule(for: call(cancelJob, [:]), exactArguments: false)
+
+  #expect(engine.decide(call(cancelJob, [:]), definition: cancelJob) == .ask)
+}
+
 @Test(.timeLimit(.minutes(1))) func noMatchFollowsEffect() {
   #expect(decide([], unlistedRead) == .allow(nil))
   #expect(decide([], unlistedChange) == .ask)
@@ -199,17 +206,52 @@ func rulesFileRefusesGroupReadable(mode: Int) throws {
   #expect(throws: RulesFileError.notOwned("/etc/hosts")) { try RulesFile.load(at: "/etc/hosts") }
 }
 
-@Test(.timeLimit(.minutes(1))) func rulesFileRefusesSymbolicLinksAndDirectories() throws {
+@Test(.timeLimit(.minutes(1))) func symlinkIsRefused() throws {
   try withTemporaryDirectory { directory in
     let target = "\(directory)/target"
     let link = "\(directory)/link"
     try write(#"{"rules":[]}"#, to: target, mode: 0o600)
     try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
 
-    for path in [link, directory] {
-      #expect(throws: RulesFileError.malformed("not a regular file")) { try RulesFile.load(at: path) }
-    }
+    #expect(throws: RulesFileError.malformed("not a regular file")) { try RulesFile.load(at: link) }
   }
+}
+
+@Test(.timeLimit(.minutes(1))) func rulesFileRefusesDirectories() throws {
+  try withTemporaryDirectory { directory in
+    #expect(throws: RulesFileError.malformed("not a regular file")) { try RulesFile.load(at: directory) }
+  }
+}
+
+/// Opening a pipe nothing writes to would wait for a writer.
+@Test(.timeLimit(.minutes(1))) func fifoIsRefusedWithoutBlocking() throws {
+  try withTemporaryDirectory { directory in
+    let path = "\(directory)/pipe"
+    try #require(mkfifo(path, 0o600) == 0)
+
+    #expect(throws: RulesFileError.malformed("not a regular file")) { try RulesFile.load(at: path) }
+  }
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    #"{"rules":[],"rules":[{"effect":"deny","tool":"a"}]}"#,
+    #"{"rules":[{"effect":"allow","effect":"deny","tool":"a"}]}"#,
+    #"{"rules":[{"effect":"allow","\u0065ffect":"deny","tool":"a"}]}"#,
+    #"{"rules":[{"effect":"deny","tool":"a","match":{"x":[{"k":1,"k":2}]}}]}"#,
+  ])
+func duplicateKeyRefusesRulesFile(text: String) {
+  #expect(throws: RulesFileError.malformed("duplicate key")) { try loaded(text) }
+}
+
+/// Keys are the same only when their scalars are, and a repeated value or a key in another object is no repeat.
+@Test(.timeLimit(.minutes(1))) func keysThatOnlyLookAlikeAreNotDuplicates() throws {
+  let text =
+    #"{"rules":[{"effect":"deny","tool":"a","match":{"K":"K","\u212A":"K"}},{"effect":"deny","tool":"a"}]}"#
+
+  let rules = try loaded(text)
+  #expect(rules.count == 2)
 }
 
 @Test(

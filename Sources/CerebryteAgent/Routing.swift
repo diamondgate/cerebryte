@@ -1,5 +1,11 @@
 import Foundation
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
 /// Which provider and model answer one kind of use.
 public struct Route: Codable, Equatable, Sendable {
   public var name: String
@@ -24,6 +30,8 @@ public enum RoutingConfigError: Error, Equatable {
   case malformed(String)
   /// No route has this name.
   case unknownRoute(String)
+  /// A route names this provider, and the client has none by that name.
+  case unknownProvider(String)
   /// Following the fallbacks from this route leads back to a route already tried.
   case fallbackCycle(String)
 }
@@ -77,30 +85,55 @@ public struct RoutingConfig: Codable, Equatable, Sendable {
     }
   }
 
-  /// The config in the file at `path`; ``defaults`` when there is no file.
-  public static func load(at path: String) throws(RoutingConfigError) -> RoutingConfig {
-    let data: Data?
+  /// The config in the file at `path`; ``defaults`` when there is no file. `providers` are the names of the
+  /// providers the client has: a config whose routes use any other is refused.
+  public static func load(
+    at path: String, providers: Set<String>
+  ) throws(RoutingConfigError) -> RoutingConfig {
+    let file: (info: stat, contents: Data?)?
     do {
-      guard let attributes = try ConfigFile.attributes(at: path) else { return .defaults }
-      guard ConfigFile.isRegularFile(attributes) else {
-        throw RoutingConfigError.malformed("not a regular file")
-      }
-      data = try ConfigFile.contents(at: path)
-    } catch let error as RoutingConfigError {
-      throw error
+      file = try ConfigFile.read(at: path)
     } catch {
-      throw .malformed("cannot be read")
+      throw .malformed(error.rawValue)
     }
-    guard let data else { throw .malformed(ConfigFile.tooLong) }
-    guard let config = try? JSONDecoder().decode(RoutingConfig.self, from: data) else {
-      throw .malformed("not a routing config")
+    let config = try file.map { file throws(RoutingConfigError) in
+      guard let data = file.contents else { throw .malformed(ConfigFile.tooLong) }
+      return try parse(data)
     }
-    try config.check()
+    let checked = config ?? .defaults
+    try checked.check(providers: providers)
+    return checked
+  }
+
+  /// Unknown members are refused: a misspelled "fallback" would otherwise be dropped without a word.
+  private static func parse(_ data: Data) throws(RoutingConfigError) -> RoutingConfig {
+    do {
+      try DuplicateKeyScan.check(data)
+    } catch {
+      throw .malformed(error.rawValue)
+    }
+    let decoder = JSONDecoder()
+    guard let document = try? decoder.decode(JSONValue.self, from: data),
+      let config = try? decoder.decode(RoutingConfig.self, from: data)
+    else { throw .malformed("not a routing config") }
+    guard hasOnlyKnownMembers(document) else { throw .malformed("unknown member") }
     return config
   }
 
+  private static func hasOnlyKnownMembers(_ document: JSONValue) -> Bool {
+    guard case .object(let members) = document, case .object(let routes) = members["routes"] else {
+      return false
+    }
+    let routeMembers: Set = ["name", "provider", "model", "effort", "fallback"]
+    return members.keys.allSatisfy { ["routes", "use"].contains($0) }
+      && routes.values.allSatisfy { route in
+        guard case .object(let fields) = route else { return false }
+        return fields.keys.allSatisfy(routeMembers.contains)
+      }
+  }
+
   /// Refuses a config the router could not follow to an end.
-  fileprivate func check() throws(RoutingConfigError) {
+  fileprivate func check(providers: Set<String>) throws(RoutingConfigError) {
     let names =
       routes.values.flatMap { [$0.name, $0.provider, $0.model, $0.effort] } + routes.keys + use.keys
       + use.values + routes.values.compactMap(\.fallback)
@@ -110,6 +143,9 @@ public struct RoutingConfig: Codable, Equatable, Sendable {
     guard use["conversation"] != nil else { throw .malformed(#"no route for "conversation""#) }
     if let missing = (use.values + routes.values.compactMap(\.fallback)).filter({ routes[$0] == nil }).min() {
       throw .unknownRoute(missing)
+    }
+    if let missing = routes.values.map(\.provider).filter({ !providers.contains($0) }).min() {
+      throw .unknownProvider(missing)
     }
     for start in routes.keys.sorted() {
       var tried: Set<String> = []
@@ -132,14 +168,10 @@ public struct Router: Sendable {
   private var config: RoutingConfig
   private let providers: [String: any ModelProvider]
 
-  /// `config` must be one that ``RoutingConfig/load(at:)`` would accept; `providers` are keyed by the names its
-  /// routes use.
-  public init(config: RoutingConfig, providers: [String: any ModelProvider]) {
-    do {
-      try config.check()
-    } catch {
-      preconditionFailure("unusable routing config: \(error)")
-    }
+  /// `providers` are keyed by the names routes use. Refuses a config that names a route or a provider there is
+  /// not, or whose fallbacks never end.
+  public init(config: RoutingConfig, providers: [String: any ModelProvider]) throws(RoutingConfigError) {
+    try config.check(providers: Set(providers.keys))
     self.config = config
     self.providers = providers
   }
@@ -163,12 +195,17 @@ public struct Router: Sendable {
   /// The response to `request` from the route for `use`, which replaces the request's own route. While a
   /// provider fails before its first event for want of reach, capacity, quota or a credential, the route's
   /// fallback is tried; any other failure, and any failure after an event, is the stream's.
-  public func stream(_ request: ModelRequest, use: String) -> AsyncThrowingStream<ModelEvent, any Error> {
+  ///
+  /// `onAttempt` is called with each route before it is tried, so before any of its events: the last route it
+  /// named is the one that answered or failed, and a second call means a fallback.
+  public func stream(
+    _ request: ModelRequest, use: String, onAttempt: @escaping @Sendable (Route) -> Void = { _ in }
+  ) -> AsyncThrowingStream<ModelEvent, any Error> {
     let first = route(for: use)
     return AsyncThrowingStream { continuation in
       let task = Task {
         do {
-          try await relay(request, from: first, into: continuation)
+          try await relay(request, from: first, onAttempt: onAttempt, into: continuation)
           continuation.finish()
         } catch {
           continuation.finish(throwing: error)
@@ -179,16 +216,18 @@ public struct Router: Sendable {
   }
 
   private func relay(
-    _ request: ModelRequest, from first: Route,
+    _ request: ModelRequest, from first: Route, onAttempt: @Sendable (Route) -> Void,
     into continuation: AsyncThrowingStream<ModelEvent, any Error>.Continuation
   ) async throws {
     var request = request
     request.route = first
     while true {
+      guard let provider = providers[request.route.provider] else {
+        preconditionFailure("a checked routing config has a provider for every route")
+      }
+      onAttempt(request.route)
       var answered = false
       do {
-        // A provider this client does not have is one it cannot reach.
-        guard let provider = providers[request.route.provider] else { throw ProviderError.unreachable }
         for try await event in provider.stream(request) {
           answered = true
           continuation.yield(event)

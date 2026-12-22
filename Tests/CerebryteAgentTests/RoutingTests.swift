@@ -1,5 +1,6 @@
 import CerebryteAgent
 import Foundation
+import Synchronization
 import Testing
 
 @Test(.timeLimit(.minutes(1))) func defaultsMatchSpec() {
@@ -16,7 +17,8 @@ import Testing
 
 @Test(.timeLimit(.minutes(1))) func missingRoutingFileGivesDefaults() throws {
   try withTemporaryDirectory { directory in
-    let config = try RoutingConfig.load(at: "\(directory)/tui-models.json")
+    let config = try RoutingConfig.load(
+      at: "\(directory)/tui-models.json", providers: providerNames)
     #expect(config == .defaults)
   }
 }
@@ -49,6 +51,17 @@ func malformedRoutingFileIsRefused(text: String) {
     guard case .malformed(let reason) = error as? RoutingConfigError else { return false }
     return reason.count < 100
   }
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    #"{"routes":{},"routes":{},"use":{}}"#,
+    #"{"routes":{"a":{"provider":"p","provider":"anthropic","model":"m","effort":"e"}},"use":{"conversation":"a"}}"#,
+    #"{"routes":{"a":{"provider":"p","model":"m","effort":"e"}},"use":{"conversation":"a","conv\u0065rsation":"a"}}"#,
+  ])
+func duplicateKeyRefusesRoutingFile(text: String) {
+  #expect(throws: RoutingConfigError.malformed("duplicate key")) { try loaded(text) }
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: [500, 30_000])
@@ -99,7 +112,7 @@ func fallbackCycleRefused(back: String) {
 func fallbackBeforeFirstEvent(error: ProviderError) async throws {
   let primary = ScriptedProvider(id: "primary", turns: [[]], failAfter: [0: (0, error)])
   let backup = ScriptedProvider(id: "backup", turns: [answer])
-  let router = router(primary, backup)
+  let router = try router(primary, backup)
 
   #expect(try await events(of: router.stream(request, use: "conversation")) == answer)
   #expect(primary.requests.map(\.route.name) == ["first"])
@@ -109,19 +122,19 @@ func fallbackBeforeFirstEvent(error: ProviderError) async throws {
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [ProviderError.unauthorized, .badRequest("no"), .streamEnded])
-func otherErrorsDoNotFallBack(error: ProviderError) async {
+func otherErrorsDoNotFallBack(error: ProviderError) async throws {
   let primary = ScriptedProvider(id: "primary", turns: [[]], failAfter: [0: (0, error)])
   let backup = ScriptedProvider(id: "backup", turns: [answer])
-  let router = router(primary, backup)
+  let router = try router(primary, backup)
 
   await #expect(throws: error) { _ = try await events(of: router.stream(request, use: "conversation")) }
   #expect(backup.requests.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func noFallbackAfterFirstEvent() async {
+@Test(.timeLimit(.minutes(1))) func noFallbackAfterFirstEvent() async throws {
   let primary = ScriptedProvider(id: "primary", turns: [answer], failAfter: [0: (1, .unreachable)])
   let backup = ScriptedProvider(id: "backup", turns: [answer])
-  let router = router(primary, backup)
+  let router = try router(primary, backup)
   var received: [ModelEvent] = []
 
   await #expect(throws: ProviderError.unreachable) {
@@ -131,26 +144,92 @@ func otherErrorsDoNotFallBack(error: ProviderError) async {
   #expect(backup.requests.isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) func lastRouteInTheChainRethrows() async {
+@Test(.timeLimit(.minutes(1))) func lastRouteInTheChainRethrows() async throws {
   let primary = ScriptedProvider(id: "primary", turns: [[]], failAfter: [0: (0, .unreachable)])
   let backup = ScriptedProvider(id: "backup", turns: [[]], failAfter: [0: (0, .overloaded)])
-  let router = router(primary, backup)
+  let router = try router(primary, backup)
 
   await #expect(throws: ProviderError.overloaded) {
     _ = try await events(of: router.stream(request, use: "conversation"))
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func routeWithoutAProviderFallsBack() async throws {
+@Test(.timeLimit(.minutes(1))) func unknownProviderIsAConfigError() throws {
   let backup = ScriptedProvider(id: "backup", turns: [answer])
-  let router = Router(config: config, providers: ["backup": backup])
 
-  #expect(try await events(of: router.stream(request, use: "conversation")) == answer)
+  #expect(throws: RoutingConfigError.unknownProvider("primary")) {
+    _ = try Router(config: config, providers: ["backup": backup])
+  }
+  #expect(throws: RoutingConfigError.unknownProvider("anthropc")) {
+    try loaded(
+      #"{"routes":{"a":{"provider":"anthropc","model":"m","effort":"e"}},"use":{"conversation":"a"}}"#)
+  }
+  // Without a file the defaults apply, and they are held to the same rule.
+  try withTemporaryDirectory { directory in
+    #expect(throws: RoutingConfigError.unknownProvider("anthropic")) {
+      try RoutingConfig.load(at: "\(directory)/absent", providers: ["p"])
+    }
+  }
+  #expect(backup.requests.isEmpty)
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    RoutingConfig(routes: config.routes, use: ["conversation": "first", "summary": "gone"]),
+    RoutingConfig(
+      routes: ["first": Route(name: "first", provider: "p", model: "m", effort: "e", fallback: "gone")],
+      use: ["conversation": "first"]),
+  ])
+func unknownUseOrFallbackIsAConfigError(config: RoutingConfig) throws {
+  let provider = ScriptedProvider(turns: [])
+  let providers = ["primary": provider, "backup": provider, "p": provider]
+
+  #expect(throws: RoutingConfigError.unknownRoute("gone")) {
+    _ = try Router(config: config, providers: providers)
+  }
+  let encoded = String(decoding: try JSONEncoder().encode(config), as: UTF8.self)
+  #expect(throws: RoutingConfigError.self) { try loaded(encoded) }
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    #"{"routes":{"a":{"provider":"p","model":"m","effort":"e"}},"use":{"conversation":"a"},"uses":{}}"#,
+    #"{"routes":{"a":{"provider":"p","model":"m","effort":"e","fallbak":"a"}},"use":{"conversation":"a"}}"#,
+  ])
+func routingFileRefusesUnknownMembers(text: String) {
+  #expect(throws: RoutingConfigError.malformed("unknown member")) { try loaded(text) }
+}
+
+@Test(.timeLimit(.minutes(1))) func routingFileRefusesSymbolicLinksAndPipes() throws {
+  try withTemporaryDirectory { directory in
+    let link = "\(directory)/link"
+    let pipe = "\(directory)/pipe"
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "\(directory)/absent")
+    try #require(mkfifo(pipe, 0o600) == 0)
+
+    for path in [link, pipe] {
+      #expect(throws: RoutingConfigError.malformed("not a regular file")) {
+        try RoutingConfig.load(at: path, providers: providerNames)
+      }
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func answeringRouteIsReported() async throws {
+  let primary = ScriptedProvider(
+    id: "primary", turns: [answer, []], failAfter: [1: (0, .overloaded)])
+  let backup = ScriptedProvider(id: "backup", turns: [answer])
+  let router = try router(primary, backup)
+
+  #expect(try await attempts(of: router) == ["first"])
+  #expect(try await attempts(of: router) == ["first", "second"])
 }
 
 @Test(.timeLimit(.minutes(1))) func switchConversationRoute() async throws {
   let backup = ScriptedProvider(id: "backup", turns: [answer])
-  var router = Router(config: config, providers: ["backup": backup])
+  var router = try Router(config: config, providers: ["primary": backup, "backup": backup])
   #expect(router.route(for: "conversation").name == "first")
   #expect(router.route(for: "unnamed use").name == "first")
 
@@ -164,6 +243,8 @@ func otherErrorsDoNotFallBack(error: ProviderError) async {
   #expect(router.route(for: "conversation").name == "second")
 }
 
+private let providerNames: Set = ["anthropic", "p"]
+
 private let config = RoutingConfig(
   routes: [
     "first": Route(name: "first", provider: "primary", model: "m1", effort: "low", fallback: "second"),
@@ -176,8 +257,20 @@ private let answer: [ModelEvent] = [.textDelta("hi"), .stop(.endTurn)]
 private let request = ModelRequest(
   system: "", messages: [], tools: [], route: Route(name: "", provider: "", model: "", effort: ""))
 
-private func router(_ primary: ScriptedProvider, _ backup: ScriptedProvider) -> Router {
-  Router(config: config, providers: ["primary": primary, "backup": backup])
+/// The names of the routes tried for one conversation request, in order.
+private func attempts(of router: Router) async throws -> [String] {
+  let names = Mutex<[String]>([])
+  let stream = router.stream(request, use: "conversation") { route in
+    names.withLock { $0.append(route.name) }
+  }
+  _ = try await events(of: stream)
+  return names.withLock { $0 }
+}
+
+private func router(
+  _ primary: ScriptedProvider, _ backup: ScriptedProvider
+) throws(RoutingConfigError) -> Router {
+  try Router(config: config, providers: ["primary": primary, "backup": backup])
 }
 
 private func events(of stream: AsyncThrowingStream<ModelEvent, any Error>) async throws -> [ModelEvent] {
@@ -190,6 +283,6 @@ private func loaded(_ text: String) throws -> RoutingConfig {
   try withTemporaryDirectory { directory in
     let path = "\(directory)/tui-models.json"
     try Data(text.utf8).write(to: URL(fileURLWithPath: path))
-    return try RoutingConfig.load(at: path)
+    return try RoutingConfig.load(at: path, providers: providerNames)
   }
 }
