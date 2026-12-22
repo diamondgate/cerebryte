@@ -350,6 +350,12 @@ public enum EnrollmentResult: String, MetricLabelEnum {
   case received, repeated, refused
 }
 
+/// What became of a heartbeat exchange measured for clock offset (docs/spec/time.md, "Measurement"): its sample
+/// taken, discarded as no offset fits it, or, on the coordinator, unmatched, the echo naming no answer it holds.
+public enum ClockSampleResult: String, MetricLabelEnum {
+  case taken, discarded, unmatched
+}
+
 /// The outcome of an offer a worker was given.
 public enum OfferResult: String, MetricLabelEnum {
   case admitted, refused

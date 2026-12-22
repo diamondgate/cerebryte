@@ -173,13 +173,21 @@ public struct CoordinatorAPI: APIProtocol {
   ) async throws -> Operations.reportHeartbeat.Output {
     await respond(.reportHeartbeat, or: Operations.reportHeartbeat.Output.default) {
       () async throws(APIProblem) in
+      // Before the body is read: the earlier the coordinator reads its clock after the heartbeat was sent, and the
+      // later before its answer goes, the wider the exchange's bounds, never wrong (docs/spec/time.md, "Measurement").
+      let received = clockGuard.rawReading()
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let reply = try await loggingRosterChange(of: Operations.reportHeartbeat.id, objectType: .heartbeat) {
         () async throws(APIProblem) in
-        try await carryingRosters(object) { () async throws(QueueRejection) in
-          try await queue.heartbeat(object)
+        try await timed(from: received) { () async throws(APIProblem) in
+          try await carryingRosters(object) { () async throws(QueueRejection) in
+            try await queue.heartbeat(object)
+          }
         }
       }
+      let times = ExchangeTimes(received: received, repliedAt: clockGuard.elapsed)
+      queue.clockOffsets.exchanged(
+        by: reply.node, reporting: reply.clock, receivedAt: times.receivedAt, repliedAt: times.repliedAt)
       return .ok(
         .init(
           body: .json(
@@ -190,7 +198,8 @@ public struct CoordinatorAPI: APIProtocol {
               roster_version: Int64(clamping: reply.roster.rosterVersion),
               roster_checkpoint: reply.roster.checkpoint.map(Base64EncodedData.init),
               prekey_id: reply.prekeyID.map(\.lowercased),
-              clock_reset: reply.clockReset.map(Base64EncodedData.init)))))
+              clock_reset: reply.clockReset.map(Base64EncodedData.init),
+              clock: Components.Schemas.ExchangeTimes(times)))))
     }
   }
 
@@ -414,6 +423,43 @@ extension CoordinatorAPI {
         refusal, delivery, clockReset: await queue.clockReset(forRefused: object, refusal))
     }
   }
+
+  /// Runs `body` for a heartbeat received at `received`; a refusal that carries rosters carries the times of the
+  /// exchange too, so a node refused for its clock can still measure it.
+  fileprivate func timed<T>(
+    from received: RawReading, _ body: () async throws(APIProblem) -> T
+  ) async throws(APIProblem) -> T {
+    do {
+      return try await body()
+    } catch {
+      guard case .refusedWithRosters(let refusal, let delivery, let clockReset, _) = error else {
+        throw error
+      }
+      throw .refusedWithRosters(
+        refusal, delivery, clockReset: clockReset,
+        clock: ExchangeTimes(received: received, repliedAt: clockGuard.elapsed))
+    }
+  }
+}
+
+/// When the coordinator received a heartbeat and when it replied, by its raw clock, in Unix milliseconds: the reply
+/// is the receipt plus what the monotonic clock measured since, so a step of the system clock between does not move
+/// it.
+struct ExchangeTimes: Equatable, Sendable {
+  let receivedAt: Int64
+  let repliedAt: Int64
+
+  /// - Parameter repliedAt: the monotonic clock's reading as the coordinator replies.
+  init(received: RawReading, repliedAt elapsed: Duration) {
+    receivedAt = received.milliseconds
+    repliedAt = received.milliseconds(at: elapsed)
+  }
+}
+
+extension Components.Schemas.ExchangeTimes {
+  init(_ times: ExchangeTimes) {
+    self.init(received_at_milliseconds: times.receivedAt, replied_at_milliseconds: times.repliedAt)
+  }
 }
 
 extension UUID {
@@ -607,7 +653,7 @@ extension CoordinatorAPI {
       return try await body()
     } catch {
       switch error {
-      case .queue(let rejection), .refusedWithRosters(let rejection, _, _):
+      case .queue(let rejection), .refusedWithRosters(let rejection, _, _, _):
         queue.metrics.increment(
           MetricCatalogue.queueRejectionsTotal,
           labels: [LabelValue(operation), LabelValue(Reason(token: rejection.reason))])
@@ -640,7 +686,7 @@ extension CoordinatorAPI {
     } catch {
       switch error {
       case .queue(.rosterChanged(let checked, let current)),
-        .refusedWithRosters(.rosterChanged(let checked, let current), _, _):
+        .refusedWithRosters(.rosterChanged(let checked, let current), _, _, _):
         logger.info(
           "request_refused_roster_changed",
           metadata: [

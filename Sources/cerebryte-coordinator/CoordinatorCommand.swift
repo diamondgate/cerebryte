@@ -152,6 +152,13 @@ struct Serve: AsyncParsableCommand {
       """)
   var nodeMetricsStaleAfterSeconds = JobQueue.defaultNodeMetricsStaleAfter
 
+  @Option(
+    help: """
+      Estimate each node's clock offset from the narrowest of its latest this many heartbeat exchanges. From 1 \
+      to 32.
+      """)
+  var clockOffsetWindow = JobQueue.defaultClockOffsetWindow
+
   /// On or off.
   enum Switch: String, ExpressibleByArgument, CaseIterable {
     case on, off
@@ -271,6 +278,7 @@ struct Serve: AsyncParsableCommand {
       JobQueue.clockRefusalsExclusionThresholdRange)
     try Self.check(
       "node_metrics_stale_after_seconds", nodeMetricsStaleAfterSeconds, JobQueue.nodeMetricsStaleAfterRange)
+    try Self.check("clock_offset_window", clockOffsetWindow, JobQueue.clockOffsetWindowRange)
     try Self.check(
       "clock_reset_refusal_log_window_seconds", clockResetRefusalLogWindowSeconds,
       CoordinatorServer.clockResetRefusalLogWindowRange)
@@ -322,7 +330,9 @@ struct Serve: AsyncParsableCommand {
       enrollmentLogWindow: enrollmentAlertWindowSeconds,
       nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfterSeconds,
       clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold,
-      nodeMetricsStaleAfter: nodeMetricsStaleAfterSeconds, exportsNodeReports: metricsExportNodeReports == .on
+      nodeMetricsStaleAfter: nodeMetricsStaleAfterSeconds,
+      exportsNodeReports: metricsExportNodeReports == .on,
+      clockOffsetWindow: clockOffsetWindow
     )
     let queue = opened.queue
     await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)

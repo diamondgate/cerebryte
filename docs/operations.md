@@ -378,6 +378,8 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `node_clock_refusals_total` | `node` | offers the node refused with `clock_refused`, its clock refusing new work |
 | `node_exclusions_total` | `node` | times the node became excluded from a job, by a refusal, too many abandoned offers or too many clock refusals |
 | `node_protocol_violations_total` | `node`, `reason` | `started_without_acknowledgement`, `fenced_not_assigned_to_node` |
+| `node_clock_offset_seconds`, `node_clock_offset_bound_seconds` | `node` | the node's clock less the coordinator's, as the coordinator estimates it from heartbeat exchanges, and how far the offset can be from the estimate; absent until an exchange is taken, and lost at a restart ([Time sync](#time-sync)) |
+| `node_clock_samples_total` | `node`, `result` | heartbeat exchanges an echo completed, by `taken`, `discarded` (no offset fits it) or `unmatched` (it echoes an answer the coordinator does not hold: lost on the way, or given before a restart) |
 | `authz_decisions_total` | `verifier`, `permission`, `result`, `reason` | every grant decision the coordinator made |
 | `enrollment_attempts_total` | `result` | enrollment requests, by `received`, `repeated` or `refused` |
 | `enrollment_pending` | none | requests held without a response whose slot has not expired |

@@ -1,0 +1,75 @@
+import CerebryteCore
+import CerebryteJobs
+import CerebryteMetrics
+import Synchronization
+
+/// Each node's clock offset as the coordinator measures it from heartbeat exchanges (docs/spec/time.md,
+/// "Measurement"). For each node it holds the times of its last answer to a heartbeat that carried the time it was
+/// signed at; the node's next heartbeat echoes when it signed that one and when the answer came, which completes the
+/// exchange. In memory only, as sessions are: a restart starts every node with no samples.
+public final class NodeClockOffsets: Sendable {
+  /// The samples each estimate is the narrowest of.
+  public let window: Int64
+  private let metrics: MetricRegistry
+  private let nodes = Mutex<[String: NodeClock]>([:])
+
+  private struct NodeClock {
+    var estimator: ClockOffsetEstimator
+    /// The last answer: when the heartbeat was signed, by the node's clock, and when the coordinator received it
+    /// and replied, by its own.
+    var answered: (sentAt: Int64, receivedAt: Int64, repliedAt: Int64)?
+  }
+
+  package init(window: Int64, metrics: MetricRegistry) {
+    self.window = window
+    self.metrics = metrics
+  }
+
+  /// Takes the exchange of a heartbeat taken from `node`, which reported `clock`, received at `receivedAt` and
+  /// answered at `repliedAt`, Unix milliseconds by the coordinator's raw clock.
+  public func exchanged(
+    by node: String, reporting clock: HeartbeatClock?, receivedAt: Int64, repliedAt: Int64
+  ) {
+    let (result, estimate) = nodes.withLock { nodes in
+      var held = nodes[node] ?? NodeClock(estimator: ClockOffsetEstimator(window: window))
+      defer { nodes[node] = held }
+      let result = clock?.lastExchange.map { echo in Self.complete(echo, in: &held) }
+      if let sentAt = clock?.sentAtMilliseconds {
+        held.answered = (sentAt, receivedAt, repliedAt)
+      }
+      return (result, held.estimator.estimate)
+    }
+    guard let id = MetricNodeID(node) else { return }
+    if let result {
+      metrics.increment(
+        MetricCatalogue.nodeClockSamplesTotal, labels: [LabelValue(node: id), LabelValue(result)])
+    }
+    if let estimate {
+      metrics.set(
+        MetricCatalogue.nodeClockOffsetSeconds, to: estimate.offsetMilliseconds / 1_000,
+        labels: [LabelValue(node: id)])
+      metrics.set(
+        MetricCatalogue.nodeClockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000,
+        labels: [LabelValue(node: id)])
+    }
+  }
+
+  private static func complete(_ echo: HeartbeatExchange, in held: inout NodeClock) -> ClockSampleResult {
+    guard let answered = held.answered, answered.sentAt == echo.sentAtMilliseconds else { return .unmatched }
+    held.answered = nil
+    let exchange = ClockExchange(
+      nodeSentAt: answered.sentAt, coordinatorReceivedAt: answered.receivedAt,
+      coordinatorRepliedAt: answered.repliedAt, nodeReceivedAt: echo.receivedAtMilliseconds)
+    return held.estimator.add(exchange) == nil ? .discarded : .taken
+  }
+
+  /// The estimate of `node`'s clock less the coordinator's; nil before an exchange is taken.
+  package func estimate(of node: String) -> ClockOffsetSample? {
+    nodes.withLock { $0[node]?.estimator.estimate }
+  }
+
+  /// Forgets every node not in `kept`, the nodes of the current roster. Their series go with the registry's.
+  func retain(_ kept: Set<String>) {
+    nodes.withLock { nodes in nodes = nodes.filter { kept.contains($0.key) } }
+  }
+}

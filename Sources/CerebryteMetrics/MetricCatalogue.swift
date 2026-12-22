@@ -93,6 +93,18 @@ public enum MetricCatalogue {
     "Reports that replaced a node's held report of another run: its restarts, or two processes under one identity.",
     labels: [.node])
 
+  public static let nodeClockOffsetSeconds = MetricFamily(
+    "node_clock_offset_seconds", .gauge, unit: .seconds,
+    "The node's clock less the coordinator's, as the coordinator estimates it from heartbeat exchanges.",
+    labels: [.node])
+  public static let nodeClockOffsetBoundSeconds = MetricFamily(
+    "node_clock_offset_bound_seconds", .gauge, unit: .seconds,
+    "How far the node's clock offset can be from the coordinator's estimate.", labels: [.node])
+  public static let nodeClockSamplesTotal = MetricFamily(
+    "node_clock_samples_total", .counter,
+    "Heartbeat exchanges an echo completed, by result: taken, discarded as impossible, or unmatched by any answer held.",
+    labels: [.node, .enumeration("result", ClockSampleResult.self)])
+
   // MARK: Authorization and roster
 
   public static let authzDecisionsTotal = MetricFamily(
@@ -288,6 +300,7 @@ public enum MetricCatalogue {
     nodeExclusionsTotal,
     nodeProtocolViolationsTotal, nodeCapacityMemoryBytes, nodeCapacityCpuMillis, nodeMetricsReportsTotal,
     nodeMetricsReportAgeSeconds, nodeMetricsSamplesDroppedTotal, nodeMetricsRunChangesTotal,
+    nodeClockOffsetSeconds, nodeClockOffsetBoundSeconds, nodeClockSamplesTotal,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
     rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,
     rosterDeliveredTotal, rosterDeliveryBytes,

@@ -60,6 +60,8 @@ public actor JobQueue {
   public nonisolated let nodeMetricsStaleAfter: Int64
   /// Whether the text output carries the series of the nodes' reports.
   public nonisolated let exportsNodeReports: Bool
+  /// Each node's clock offset, measured from its heartbeat exchanges, in memory only.
+  public nonisolated let clockOffsets: NodeClockOffsets
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
@@ -105,6 +107,7 @@ public actor JobQueue {
   ///     excluded from the job and `clock_refusals_repeated` is raised.
   ///   - nodeMetricsStaleAfter: seconds after the coordinator took a node's metrics report that it is stale.
   ///   - exportsNodeReports: whether the text output carries the series of the nodes' reports.
+  ///   - clockOffsetWindow: the heartbeat exchanges each node's clock offset estimate is the narrowest of.
   ///   - elapsed: time on the monotonic clock of the guard behind `clock`, which measures how long ago a report was
   ///     taken; with none, `clock` measures it, for a queue whose clock is not guarded.
   ///   - latestClockReset: the latest reset of the guard behind `clock`, nil before any. A heartbeat below its node's
@@ -120,7 +123,7 @@ public actor JobQueue {
     clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused },
     clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold,
     nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true,
-    elapsed: (@Sendable () -> Duration)? = nil,
+    clockOffsetWindow: Int64 = JobQueue.defaultClockOffsetWindow, elapsed: (@Sendable () -> Duration)? = nil,
     latestClockReset: @escaping @Sendable () -> LatestReset? = { nil }
   ) {
     self.database = database
@@ -137,6 +140,7 @@ public actor JobQueue {
     self.nodeWithoutPrekeyAfter = nodeWithoutPrekeyAfter
     self.nodeMetricsStaleAfter = nodeMetricsStaleAfter
     self.exportsNodeReports = exportsNodeReports
+    self.clockOffsets = NodeClockOffsets(window: clockOffsetWindow, metrics: metrics)
     self.startedAt = wholeSeconds(clock.now())
     self.clockRefusals = clockRefusals
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
@@ -149,6 +153,10 @@ public actor JobQueue {
   /// are counted apart.
   public static let defaultClockRefusalsExclusionThreshold: Int64 = 3
   public static let clockRefusalsExclusionThresholdRange: ClosedRange<Int64> = 2...10
+
+  /// Eight exchanges, two minutes of heartbeats, as NTP's clock filter keeps eight.
+  public static let defaultClockOffsetWindow = ClockOffsetEstimator.defaultWindow
+  public static let clockOffsetWindowRange = ClockOffsetEstimator.windowRange
 
   var now: Int64 { wholeSeconds(clock.now()) }
 
@@ -867,7 +875,7 @@ public actor JobQueue {
       )
     }
     return HeartbeatReply(
-      attempts: replies, maximumClaimWait: policy.maximumClaimWait,
+      node: node, clock: clock, attempts: replies, maximumClaimWait: policy.maximumClaimWait,
       roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID,
       clockReset: reset)
   }
