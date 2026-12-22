@@ -144,6 +144,10 @@ enum ToolFailure {
     case .outcomeUnknown, .waitEnded: .outcomeUnknown
     case _ where sent: .outcomeUnknown
     case .readUnanswered, .unreachable: .refused(reason: Failure.unreachable.token)
+    case _ where failure.token == "client_roster_stale":
+      .refused(
+        reason: "the client's roster is out of date; run any cerebryte command after the coordinator "
+          + "publishes")
     case .refused, .local, .usage: .refused(reason: failure.token)
     }
   }
