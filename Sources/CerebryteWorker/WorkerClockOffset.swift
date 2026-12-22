@@ -14,9 +14,9 @@ struct WorkerClockOffset {
   init(window: Int64) { estimator = ClockOffsetEstimator(window: window) }
 
   /// Takes the coordinator's `times` of the answer to a heartbeat signed at `signed`, which came when the monotonic
-  /// clock read `answeredAt`: the sample, or nil for one discarded.
+  /// clock read `answeredAt`.
   mutating func answered(_ signed: RawReading, at answeredAt: Duration, times: CoordinatorTimes)
-    -> ClockOffsetSample?
+    -> ClockOffsetAddition
   {
     let exchange = ClockExchange(
       nodeSentAt: signed.milliseconds, coordinatorReceivedAt: times.receivedAt,
@@ -35,11 +35,9 @@ extension WorkerEngine {
   /// counted, and exports the estimate as the coordinator's clock less this one's.
   func measureClock(_ signed: RawReading, answeredAt: Duration, times: CoordinatorTimes?) {
     guard let times else { return }
-    let sample = clockOffset.answered(signed, at: answeredAt, times: times)
-    metrics.increment(
-      MetricCatalogue.clockSamplesTotal,
-      labels: [LabelValue(sample == nil ? ClockSampleResult.discarded : .taken)])
-    guard let sample, let estimate = clockOffset.estimate else { return }
+    let added = clockOffset.answered(signed, at: answeredAt, times: times)
+    metrics.increment(MetricCatalogue.clockSamplesTotal, labels: [LabelValue(ClockSampleResult(added))])
+    guard let sample = added.sample, let estimate = clockOffset.estimate else { return }
     metrics.set(MetricCatalogue.clockRoundTripSeconds, to: Double(sample.roundTripMilliseconds) / 1_000)
     metrics.set(MetricCatalogue.clockOffsetSeconds, to: -estimate.offsetMilliseconds / 1_000)
     metrics.set(MetricCatalogue.clockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000)

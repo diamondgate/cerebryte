@@ -55,30 +55,62 @@ package struct ClockOffsetSample: Equatable, Sendable {
   package var roundTripMilliseconds: Int64 { max(0, highest - lowest - 2) }
 }
 
+/// What an exchange did to an estimate.
+package enum ClockOffsetAddition: Equatable, Sendable {
+  /// Its sample joined the window.
+  case taken(ClockOffsetSample)
+  /// Its sample shares no offset with the estimate, which a constant offset cannot give: a clock stepped, so the
+  /// window started again with this sample alone.
+  case restarted(ClockOffsetSample)
+  /// No offset fits it; the estimate is as it was.
+  case discarded
+
+  package var sample: ClockOffsetSample? {
+    switch self {
+    case .taken(let sample), .restarted(let sample): sample
+    case .discarded: nil
+    }
+  }
+}
+
 /// The estimate of a node's clock less the coordinator's, from the latest exchanges: of the last `window` samples,
 /// the narrowest, as NTP's clock filter takes, so a slow exchange does not widen the estimate.
 package struct ClockOffsetEstimator: Sendable {
   package static let defaultWindow: Int64 = 8
   package static let windowRange: ClosedRange<Int64> = 1...32
 
-  private let window: Int
+  /// The samples the estimate is the narrowest of, within ``windowRange``.
+  package let window: Int64
   /// The latest samples, oldest first.
   private var samples: [ClockOffsetSample] = []
 
   /// - Parameter window: within ``windowRange``, which a setting is checked against; a value outside it is taken
   ///   as its nearer end.
   package init(window: Int64 = defaultWindow) {
-    self.window = Int(min(max(window, Self.windowRange.lowerBound), Self.windowRange.upperBound))
+    self.window = Self.clamped(window)
   }
 
-  /// Takes `exchange`'s sample, dropping the oldest held past the window. Returns the sample, or nil for one
-  /// discarded, which leaves the estimate as it was.
-  @discardableResult
-  package mutating func add(_ exchange: ClockExchange) -> ClockOffsetSample? {
-    guard let sample = ClockOffsetSample(exchange) else { return nil }
+  /// `window` within ``windowRange``: a value outside it is taken as its nearer end.
+  package static func clamped(_ window: Int64) -> Int64 {
+    min(max(window, windowRange.lowerBound), windowRange.upperBound)
+  }
+
+  /// Takes `exchange`'s sample, dropping the oldest held past the window, or every one held when the sample shares
+  /// no offset with the estimate.
+  package mutating func add(_ exchange: ClockExchange) -> ClockOffsetAddition {
+    guard let sample = ClockOffsetSample(exchange) else { return .discarded }
+    // Both bounds are strict, so bounds that only meet share no offset either.
+    let restarts = estimate.map { max($0.lowest, sample.lowest) >= min($0.highest, sample.highest) } ?? false
+    if restarts { samples.removeAll() }
     samples.append(sample)
-    if samples.count > window { samples.removeFirst(samples.count - window) }
-    return sample
+    if samples.count > Int(window) { samples.removeFirst(samples.count - Int(window)) }
+    return restarts ? .restarted(sample) : .taken(sample)
+  }
+
+  /// Drops every sample, as after a clock step: returns whether any was held.
+  package mutating func reset() -> Bool {
+    defer { samples.removeAll() }
+    return !samples.isEmpty
   }
 
   /// The narrowest sample held, the latest of equally narrow ones; nil before any.

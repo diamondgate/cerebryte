@@ -60,7 +60,7 @@ public final class NodeClockOffsets: Sendable {
     let exchange = ClockExchange(
       nodeSentAt: answered.sentAt, coordinatorReceivedAt: answered.receivedAt,
       coordinatorRepliedAt: answered.repliedAt, nodeReceivedAt: echo.receivedAtMilliseconds)
-    return held.estimator.add(exchange) == nil ? .discarded : .taken
+    return ClockSampleResult(held.estimator.add(exchange))
   }
 
   /// The estimate of `node`'s clock less the coordinator's; nil before an exchange is taken.
