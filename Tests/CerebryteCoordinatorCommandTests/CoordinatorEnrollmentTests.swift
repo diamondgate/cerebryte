@@ -186,8 +186,8 @@ private struct CoordinatorEnrolling {
     // The coordinator's handlers log the request they hold, as for any device.
     #expect(
       enrolling.log.messages.filter { $0.hasPrefix("enrollment_") } == [
-        "enrollment_started", "enrollment_request_received", "enrollment_fingerprint_ready",
-        "enrollment_completed",
+        "enrollment_started", "enrollment_clock_offset", "enrollment_request_received",
+        "enrollment_fingerprint_ready", "enrollment_completed",
       ])
     #expect(
       enrolling.log.entries("enrollment_completed").first?.metadata == [

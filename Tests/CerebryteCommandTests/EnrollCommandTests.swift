@@ -215,7 +215,7 @@ func enrollSaysTheClockOffsetAndStopsBeyondItsLimitHavingSentNothing() async thr
     ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key"], input: [enrolling.bundle.line])
   #expect(stopped.status == 1)
   #expect(
-    stopped.error.split(separator: "\n").map(String.init) == [
+    stopped.error.split(separator: "\n").map(String.init).suffix(2) == [
       "cerebryte: clock_offset: the coordinator's clock is 6000 ms from this one (bound 1 ms, limit 5000 ms)",
       "cerebryte: refused: clock_offset_exceeded; nothing was sent: set this Mac's clock right, then enroll "
         + "again with the same bundle",

@@ -263,8 +263,8 @@ private let fingerprintKeys = "words-0"
     let messages = enrolling.log.messages.filter { $0.hasPrefix("enrollment_") || $0 == "roster_adopted" }
     #expect(
       messages == [
-        "enrollment_started", "enrollment_fingerprint_ready", "roster_adopted", "roster_adopted",
-        "enrollment_completed",
+        "enrollment_started", "enrollment_clock_offset", "enrollment_fingerprint_ready", "roster_adopted",
+        "roster_adopted", "enrollment_completed",
       ])
     #expect(
       enrolling.log.entries("enrollment_fingerprint_ready").first?.metadata == [
