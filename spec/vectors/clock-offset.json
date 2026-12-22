@@ -1,19 +1,21 @@
 {
-  "description" : "Heartbeat exchanges: when the node signed the heartbeat and received the answer, by its clock, and when the coordinator received it and replied, by its clock, each later time measured on its side's monotonic clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width, and the round trip their width less 2, never less than 0. An exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest of equally narrow ones. A sample whose bounds are further from the estimate's than the floor plus the drift over the time between the two, by the monotonic clock, starts the window again with that sample alone. See docs/spec/time.md, \"Measurement\".",
+  "description" : "Heartbeat exchanges: when the node signed the heartbeat and received the answer, by its clock, and when the coordinator received it and replied, by its clock, each later time measured on its side's monotonic clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width, and the round trip their width less 2, never less than 0. An exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest of equally narrow ones, each sample's bounds widened by its dispersion: the drift, in parts per million, of its age by the monotonic clock plus its width, rounded up to the microsecond. A sample whose bounds are further from the estimate's than the floor plus the drift over the time between the two, that time at most the window's span of heartbeats at the interval, starts the window again with that sample alone. See docs/spec/time.md, \"Measurement\".",
   "estimates" : [
     {
       "at_milliseconds" : [
         0,
-        15000,
-        30000
+        0,
+        0
       ],
       "discarded" : 0,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 20,
         "highest_milliseconds" : 19,
         "lowest_milliseconds" : -21,
         "round_trip_milliseconds" : 38
       },
+      "estimate_at_milliseconds" : 0,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000100,
@@ -35,6 +37,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "the narrowest of the window",
       "restarted" : 0,
       "window" : 8
@@ -42,15 +45,17 @@
     {
       "at_milliseconds" : [
         0,
-        15000
+        0
       ],
       "discarded" : 0,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 21,
         "highest_milliseconds" : 31,
         "lowest_milliseconds" : -11,
         "round_trip_milliseconds" : 40
       },
+      "estimate_at_milliseconds" : 0,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000020,
@@ -66,6 +71,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "the latest of equally narrow ones",
       "restarted" : 0,
       "window" : 8
@@ -73,16 +79,18 @@
     {
       "at_milliseconds" : [
         0,
-        15000,
-        30000
+        0,
+        0
       ],
       "discarded" : 0,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 26,
         "highest_milliseconds" : 26,
         "lowest_milliseconds" : -26,
         "round_trip_milliseconds" : 50
       },
+      "estimate_at_milliseconds" : 0,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000005,
@@ -104,6 +112,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "a narrow sample dropped past the window",
       "restarted" : 0,
       "window" : 2
@@ -111,15 +120,17 @@
     {
       "at_milliseconds" : [
         0,
-        15000
+        0
       ],
       "discarded" : 0,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 26,
         "highest_milliseconds" : 26,
         "lowest_milliseconds" : -26,
         "round_trip_milliseconds" : 50
       },
+      "estimate_at_milliseconds" : 0,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000005,
@@ -135,6 +146,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "a window of one, the latest alone",
       "restarted" : 0,
       "window" : 1
@@ -142,15 +154,17 @@
     {
       "at_milliseconds" : [
         0,
-        15000
+        0
       ],
       "discarded" : 1,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 21,
         "highest_milliseconds" : 21,
         "lowest_milliseconds" : -21,
         "round_trip_milliseconds" : 40
       },
+      "estimate_at_milliseconds" : 0,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000020,
@@ -166,6 +180,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "a discarded exchange leaves the estimate",
       "restarted" : 0,
       "window" : 8
@@ -173,15 +188,17 @@
     {
       "at_milliseconds" : [
         0,
-        15000
+        0
       ],
       "discarded" : 1,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 21,
         "highest_milliseconds" : 21,
         "lowest_milliseconds" : -21,
         "round_trip_milliseconds" : 40
       },
+      "estimate_at_milliseconds" : 0,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000020,
@@ -197,6 +214,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "a discarded exchange does not take a place in the window",
       "restarted" : 0,
       "window" : 1
@@ -207,6 +225,7 @@
       ],
       "discarded" : 1,
       "drift_parts_per_million" : 500,
+      "estimate_at_milliseconds" : 0,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000000,
@@ -216,6 +235,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "nothing but discarded exchanges",
       "restarted" : 0,
       "window" : 8
@@ -223,15 +243,17 @@
     {
       "at_milliseconds" : [
         0,
-        15000
+        0
       ],
       "discarded" : 0,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 21,
         "highest_milliseconds" : 5021,
         "lowest_milliseconds" : 4979,
         "round_trip_milliseconds" : 40
       },
+      "estimate_at_milliseconds" : 0,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000020,
@@ -247,6 +269,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "a sample that shares no offset with the estimate starts the window again",
       "restarted" : 1,
       "window" : 8
@@ -259,10 +282,12 @@
       "discarded" : 0,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 21,
         "highest_milliseconds" : 63,
         "lowest_milliseconds" : 21,
         "round_trip_milliseconds" : 40
       },
+      "estimate_at_milliseconds" : 0,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000020,
@@ -278,6 +303,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "bounds that only meet are within the floor",
       "restarted" : 0,
       "window" : 8
@@ -290,10 +316,12 @@
       "discarded" : 0,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 21,
         "highest_milliseconds" : 69,
         "lowest_milliseconds" : 27,
         "round_trip_milliseconds" : 40
       },
+      "estimate_at_milliseconds" : 0,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000020,
@@ -309,6 +337,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "a gap past the floor starts the window again",
       "restarted" : 1,
       "window" : 8
@@ -321,10 +350,12 @@
       "discarded" : 0,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 21,
         "highest_milliseconds" : 75,
         "lowest_milliseconds" : 33,
         "round_trip_milliseconds" : 40
       },
+      "estimate_at_milliseconds" : 15000,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000020,
@@ -340,6 +371,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "a gap within the floor and the drift since is kept",
       "restarted" : 0,
       "window" : 8
@@ -352,10 +384,12 @@
       "discarded" : 0,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 21,
         "highest_milliseconds" : 76,
         "lowest_milliseconds" : 34,
         "round_trip_milliseconds" : 40
       },
+      "estimate_at_milliseconds" : 15000,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000020,
@@ -371,6 +405,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "a gap past the floor and the drift since starts the window again",
       "restarted" : 1,
       "window" : 8
@@ -383,10 +418,12 @@
       "discarded" : 0,
       "drift_parts_per_million" : 100,
       "estimate" : {
+        "dispersion_microseconds" : 5,
         "highest_milliseconds" : 66,
         "lowest_milliseconds" : 24,
         "round_trip_milliseconds" : 40
       },
+      "estimate_at_milliseconds" : 15000,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000020,
@@ -402,6 +439,7 @@
         }
       ],
       "floor_milliseconds" : 1,
+      "interval_milliseconds" : 15000,
       "name" : "a tighter tolerance",
       "restarted" : 1,
       "window" : 8
@@ -409,16 +447,18 @@
     {
       "at_milliseconds" : [
         0,
-        15000,
-        30000
+        0,
+        0
       ],
       "discarded" : 0,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 21,
         "highest_milliseconds" : 62,
         "lowest_milliseconds" : 20,
         "round_trip_milliseconds" : 40
       },
+      "estimate_at_milliseconds" : 0,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000020,
@@ -440,6 +480,7 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "bounds that overlap by a millisecond are both kept",
       "restarted" : 0,
       "window" : 8
@@ -453,10 +494,12 @@
       "discarded" : 0,
       "drift_parts_per_million" : 500,
       "estimate" : {
+        "dispersion_microseconds" : 10,
         "highest_milliseconds" : 70,
         "lowest_milliseconds" : 50,
         "round_trip_milliseconds" : 18
       },
+      "estimate_at_milliseconds" : 30000,
       "exchanges" : [
         {
           "coordinator_received_at_milliseconds" : 1800000000100,
@@ -478,7 +521,103 @@
         }
       ],
       "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
       "name" : "a sample is judged against the estimate, not a wider sample",
+      "restarted" : 1,
+      "window" : 8
+    },
+    {
+      "at_milliseconds" : [
+        0
+      ],
+      "discarded" : 0,
+      "drift_parts_per_million" : 500,
+      "estimate" : {
+        "dispersion_microseconds" : 7521,
+        "highest_milliseconds" : 21,
+        "lowest_milliseconds" : -21,
+        "round_trip_milliseconds" : 40
+      },
+      "estimate_at_milliseconds" : 15000,
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000020,
+          "coordinator_replied_at_milliseconds" : 1800000000020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
+      "name" : "an estimate read later is widened by the drift since",
+      "restarted" : 0,
+      "window" : 8
+    },
+    {
+      "at_milliseconds" : [
+        0,
+        60000
+      ],
+      "discarded" : 0,
+      "drift_parts_per_million" : 500,
+      "estimate" : {
+        "dispersion_microseconds" : 21,
+        "highest_milliseconds" : 21,
+        "lowest_milliseconds" : -21,
+        "round_trip_milliseconds" : 40
+      },
+      "estimate_at_milliseconds" : 60000,
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000005,
+          "coordinator_replied_at_milliseconds" : 1800000000005,
+          "node_received_at_milliseconds" : 1800000000010,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1800000000020,
+          "coordinator_replied_at_milliseconds" : 1800000000020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
+      "name" : "a narrow sample grown stale loses to a fresh wider one",
+      "restarted" : 0,
+      "window" : 8
+    },
+    {
+      "at_milliseconds" : [
+        0,
+        28800000
+      ],
+      "discarded" : 0,
+      "drift_parts_per_million" : 500,
+      "estimate" : {
+        "dispersion_microseconds" : 21,
+        "highest_milliseconds" : 1021,
+        "lowest_milliseconds" : 979,
+        "round_trip_milliseconds" : 40
+      },
+      "estimate_at_milliseconds" : 28800000,
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000020,
+          "coordinator_replied_at_milliseconds" : 1800000000020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1799999999020,
+          "coordinator_replied_at_milliseconds" : 1799999999020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "floor_milliseconds" : 5,
+      "interval_milliseconds" : 15000,
+      "name" : "the drift a restart allows stops at the window's span of heartbeats",
       "restarted" : 1,
       "window" : 8
     }

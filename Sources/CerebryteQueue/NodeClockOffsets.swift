@@ -21,6 +21,8 @@ public final class NodeClockOffsets: Sendable {
     /// and replied, by its own; and the monotonic clock when it was received, which its exchange's sample is made
     /// at.
     var answered: (sentAt: Int64, receivedAt: Int64, repliedAt: Int64, elapsed: Duration)?
+    /// The monotonic clock when its latest heartbeat was received, which its estimate is reported as of.
+    var seen: Duration
   }
 
   package init(window: Int64, tolerance: ClockOffsetTolerance = .standard, metrics: MetricRegistry) {
@@ -41,7 +43,12 @@ public final class NodeClockOffsets: Sendable {
     // one of a node `retain` just forgot.
     nodes.withLock { nodes in
       var held =
-        nodes[node] ?? NodeClock(estimator: ClockOffsetEstimator(window: window, tolerance: tolerance))
+        nodes[node]
+        ?? NodeClock(
+          estimator: ClockOffsetEstimator(
+            window: window, tolerance: tolerance, interval: .seconds(JobObjects.heartbeatInterval)),
+          seen: elapsed)
+      held.seen = elapsed
       defer { nodes[node] = held }
       var result = clock?.lastExchange.map { echo in Self.complete(echo, in: &held) }
       if let sentAt = clock?.sentAtMilliseconds {
@@ -54,12 +61,12 @@ public final class NodeClockOffsets: Sendable {
         metrics.increment(
           MetricCatalogue.nodeClockSamplesTotal, labels: [LabelValue(node: id), LabelValue(result)])
       }
-      export(held.estimator.estimate, of: id)
+      export(held.estimator.estimate(at: elapsed), of: id)
     }
   }
 
   /// Sets `node`'s gauges to `estimate`, or clears them with none.
-  private func export(_ estimate: ClockOffsetSample?, of node: MetricNodeID) {
+  private func export(_ estimate: ClockOffsetEstimate?, of node: MetricNodeID) {
     if let estimate {
       metrics.set(
         MetricCatalogue.nodeClockOffsetSeconds, to: estimate.offsetMilliseconds / 1_000,
@@ -82,9 +89,10 @@ public final class NodeClockOffsets: Sendable {
     return ClockSampleResult(held.estimator.add(exchange, at: answered.elapsed))
   }
 
-  /// The estimate of `node`'s clock less the coordinator's; nil before an exchange is taken.
-  package func estimate(of node: String) -> ClockOffsetSample? {
-    nodes.withLock { $0[node]?.estimator.estimate }
+  /// The estimate of `node`'s clock less the coordinator's as of its latest heartbeat, which its gauges show; nil
+  /// before an exchange is taken.
+  package func estimate(of node: String) -> ClockOffsetEstimate? {
+    nodes.withLock { nodes in nodes[node].flatMap { $0.estimator.estimate(at: $0.seen) } }
   }
 
   /// Forgets every node not in `kept`, the nodes of the current roster, and clears its gauges.

@@ -102,7 +102,7 @@ public enum MetricCatalogue {
     "How far the node's clock offset can be from the coordinator's estimate.", labels: [.node])
   public static let nodeClockSamplesTotal = MetricFamily(
     "node_clock_samples_total", .counter,
-    "Heartbeat exchanges an echo completed, by result: taken, discarded as impossible, or unmatched by any answer held.",
+    "Heartbeats taken, by what each did to the estimate: taken, discarded, unmatched, reset or unmeasured.",
     labels: [.node, .enumeration("result", ClockSampleResult.self)])
 
   // MARK: Authorization and roster
@@ -216,7 +216,8 @@ public enum MetricCatalogue {
     "The latest heartbeat exchange's time between this node and the coordinator: its wait less the coordinator's hold."
   )
   public static let clockSamplesTotal = MetricFamily(
-    "clock_samples_total", .counter, "Heartbeat exchanges this node measured, by result: taken or discarded.",
+    "clock_samples_total", .counter,
+    "Answers this node measured, by result: taken, discarded, reset or stale.",
     labels: [.enumeration("result", ClockSampleResult.self)])
 
   // MARK: Alerts

@@ -10,21 +10,23 @@ struct WorkerClockOffset {
   private var estimator: ClockOffsetEstimator
   /// The last heartbeat the coordinator took and answered with its times, which the next heartbeat echoes.
   private(set) var lastExchange: HeartbeatExchange?
-  /// The monotonic clock when the guard last saw a step: an answer to a heartbeat signed before it is discarded.
+  /// The monotonic clock when the guard last saw a step: an answer to a heartbeat signed before it is stale.
   private var restartedAt: Duration?
 
   init(window: Int64, tolerance: ClockOffsetTolerance) {
-    estimator = ClockOffsetEstimator(window: window, tolerance: tolerance)
+    estimator = ClockOffsetEstimator(
+      window: window, tolerance: tolerance, interval: .seconds(JobObjects.heartbeatInterval))
   }
 
   /// Takes the coordinator's `times` of the answer to a heartbeat signed at `signed`, which came when the monotonic
   /// clock read `answeredAt`. Only a heartbeat the coordinator `took` is echoed: it holds the times of no other, and
-  /// a heartbeat it refused and then took when sent again would otherwise be echoed with the refusal's answer.
+  /// a heartbeat it refused and then took when sent again would otherwise be echoed with the refusal's answer. Nil
+  /// for a stale answer, to a heartbeat signed before the latest step the guard saw, which measures nothing.
   mutating func answered(_ signed: RawReading, at answeredAt: Duration, times: CoordinatorTimes, took: Bool)
-    -> ClockOffsetAddition
+    -> ClockOffsetAddition?
   {
     // Signed before the step, or at it, it would bring back a sample of the clock before it, and its echo.
-    guard restartedAt.map({ signed.elapsed > $0 }) ?? true else { return .discarded }
+    guard restartedAt.map({ signed.elapsed > $0 }) ?? true else { return nil }
     let exchange = ClockExchange(
       nodeSentAt: signed.milliseconds, coordinatorReceivedAt: times.receivedAt,
       coordinatorRepliedAt: times.repliedAt, nodeReceivedAt: signed.milliseconds(at: answeredAt))
@@ -33,10 +35,12 @@ struct WorkerClockOffset {
       lastExchange = HeartbeatExchange(
         sentAtMilliseconds: exchange.nodeSentAt, receivedAtMilliseconds: exchange.nodeReceivedAt)
     }
-    return estimator.add(exchange, at: answeredAt)
+    // Made as it was signed, so its dispersion counts the whole wait for the answer.
+    return estimator.add(exchange, at: signed.elapsed)
   }
 
-  var estimate: ClockOffsetSample? { estimator.estimate }
+  /// The estimate as the monotonic clock reads `now`.
+  func estimate(at now: Duration) -> ClockOffsetEstimate? { estimator.estimate(at: now) }
 
   /// Drops every sample, after a step of the clock the guard saw by the monotonic clock's `elapsed`: returns whether
   /// any was held. The exchange to echo stays: its answered time is its sent time plus the monotonic clock's span,
@@ -69,8 +73,9 @@ extension WorkerEngine {
   func measureClock(_ signed: RawReading, answeredAt: Duration, times: CoordinatorTimes?, took: Bool) {
     guard let times else { return }
     let added = clockOffset.answered(signed, at: answeredAt, times: times, took: took)
-    metrics.increment(MetricCatalogue.clockSamplesTotal, labels: [LabelValue(ClockSampleResult(added))])
-    guard let sample = added.sample, let estimate = clockOffset.estimate else { return }
+    let result = added.map(ClockSampleResult.init) ?? .stale
+    metrics.increment(MetricCatalogue.clockSamplesTotal, labels: [LabelValue(result)])
+    guard let sample = added?.sample, let estimate = clockOffset.estimate(at: answeredAt) else { return }
     metrics.set(MetricCatalogue.clockRoundTripSeconds, to: Double(sample.roundTripMilliseconds) / 1_000)
     metrics.set(MetricCatalogue.clockOffsetSeconds, to: -estimate.offsetMilliseconds / 1_000)
     metrics.set(MetricCatalogue.clockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000)
