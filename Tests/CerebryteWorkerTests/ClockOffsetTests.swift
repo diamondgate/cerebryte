@@ -244,6 +244,32 @@ func aStepTheGuardSeesStartsTheWorkersEstimateAgain(step: TimeInterval) async th
   #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 2)
 }
 
+/// An answer to a heartbeat signed before a step the guard saw, which arrives after it, is discarded: it would bring
+/// back a sample of the clock before the step, and its echo.
+@Test(.timeLimit(.minutes(1))) func anAnswerToAHeartbeatSignedBeforeAStepIsDiscarded() async throws {
+  let worker = try MeasuringWorker()
+  let first = try await worker.round { clock in try worker.reply(to: clock) }
+  let sentAt = try #require(first.clock.sentAtMilliseconds)
+  worker.pass(seconds: 15)
+  let engine = worker.engine
+  let round = Task { try await engine.heartbeat() }
+  let inFlight = try await worker.setup.transport.nextHeartbeat()
+  let clock = try #require(try inFlight.body(HeartbeatBody.self).clock)
+  worker.setup.fleet.clock.advance(by: 10)
+  await engine.watch()
+  worker.monotonic.advance(by: .milliseconds(40))
+  inFlight.answer(try worker.reply(to: clock))
+  try await value(of: round)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "discarded"]) == 1)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 1)
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == nil)
+  let next = try await worker.round { clock in try worker.reply(to: clock) }
+  #expect(
+    next.clock.lastExchange
+      == HeartbeatExchange(sentAtMilliseconds: sentAt, receivedAtMilliseconds: sentAt + 40))
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 2)
+}
+
 /// A step back under a second that only crosses a whole second, which the guard's whole seconds show as `holding`
 /// by 1 s, is no fall, and neither is a clock coming back from `behind` to `holding`: neither starts the estimate
 /// again.
