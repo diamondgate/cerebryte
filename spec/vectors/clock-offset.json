@@ -1,0 +1,287 @@
+{
+  "description" : "Heartbeat exchanges: when the node signed the heartbeat and received the answer, by its clock, and when the coordinator received it and replied, by its clock, each later time measured on its side's monotonic clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width. An exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest of equally narrow ones. See docs/spec/time.md, \"Measurement\".",
+  "estimates" : [
+    {
+      "discarded" : 0,
+      "estimate" : {
+        "highest_milliseconds" : 19,
+        "lowest_milliseconds" : -21,
+        "round_trip_milliseconds" : 38
+      },
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000100,
+          "coordinator_replied_at_milliseconds" : 1800000000102,
+          "node_received_at_milliseconds" : 1800000000200,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1800000000020,
+          "coordinator_replied_at_milliseconds" : 1800000000022,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1800000000060,
+          "coordinator_replied_at_milliseconds" : 1800000000062,
+          "node_received_at_milliseconds" : 1800000000120,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "name" : "the narrowest of the window",
+      "window" : 8
+    },
+    {
+      "discarded" : 0,
+      "estimate" : {
+        "highest_milliseconds" : 1021,
+        "lowest_milliseconds" : 979,
+        "round_trip_milliseconds" : 40
+      },
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000020,
+          "coordinator_replied_at_milliseconds" : 1800000000020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1799999999020,
+          "coordinator_replied_at_milliseconds" : 1799999999020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "name" : "the latest of equally narrow ones",
+      "window" : 8
+    },
+    {
+      "discarded" : 0,
+      "estimate" : {
+        "highest_milliseconds" : 26,
+        "lowest_milliseconds" : -26,
+        "round_trip_milliseconds" : 50
+      },
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000005,
+          "coordinator_replied_at_milliseconds" : 1800000000005,
+          "node_received_at_milliseconds" : 1800000000010,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1800000000025,
+          "coordinator_replied_at_milliseconds" : 1800000000025,
+          "node_received_at_milliseconds" : 1800000000050,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1800000000040,
+          "coordinator_replied_at_milliseconds" : 1800000000040,
+          "node_received_at_milliseconds" : 1800000000080,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "name" : "a narrow sample dropped past the window",
+      "window" : 2
+    },
+    {
+      "discarded" : 0,
+      "estimate" : {
+        "highest_milliseconds" : 26,
+        "lowest_milliseconds" : -26,
+        "round_trip_milliseconds" : 50
+      },
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000005,
+          "coordinator_replied_at_milliseconds" : 1800000000005,
+          "node_received_at_milliseconds" : 1800000000010,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1800000000025,
+          "coordinator_replied_at_milliseconds" : 1800000000025,
+          "node_received_at_milliseconds" : 1800000000050,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "name" : "a window of one, the latest alone",
+      "window" : 1
+    },
+    {
+      "discarded" : 1,
+      "estimate" : {
+        "highest_milliseconds" : 21,
+        "lowest_milliseconds" : -21,
+        "round_trip_milliseconds" : 40
+      },
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000020,
+          "coordinator_replied_at_milliseconds" : 1800000000020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1800000000000,
+          "coordinator_replied_at_milliseconds" : 1800000000010,
+          "node_received_at_milliseconds" : 1800000000005,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "name" : "a discarded exchange leaves the estimate",
+      "window" : 8
+    },
+    {
+      "discarded" : 1,
+      "estimate" : {
+        "highest_milliseconds" : 21,
+        "lowest_milliseconds" : -21,
+        "round_trip_milliseconds" : 40
+      },
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000020,
+          "coordinator_replied_at_milliseconds" : 1800000000020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1800000000000,
+          "coordinator_replied_at_milliseconds" : 1800000000010,
+          "node_received_at_milliseconds" : 1800000000005,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "name" : "a discarded exchange does not take a place in the window",
+      "window" : 1
+    },
+    {
+      "discarded" : 1,
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000000,
+          "coordinator_replied_at_milliseconds" : 1800000000010,
+          "node_received_at_milliseconds" : 1800000000005,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "name" : "nothing but discarded exchanges",
+      "window" : 8
+    }
+  ],
+  "samples" : [
+    {
+      "exchange" : {
+        "coordinator_received_at_milliseconds" : 1800000000020,
+        "coordinator_replied_at_milliseconds" : 1800000000025,
+        "node_received_at_milliseconds" : 1800000000045,
+        "node_sent_at_milliseconds" : 1800000000000
+      },
+      "name" : "clocks that agree, equal delays",
+      "sample" : {
+        "highest_milliseconds" : 21,
+        "lowest_milliseconds" : -21,
+        "round_trip_milliseconds" : 40
+      }
+    },
+    {
+      "exchange" : {
+        "coordinator_received_at_milliseconds" : 1799999998530,
+        "coordinator_replied_at_milliseconds" : 1799999998540,
+        "node_received_at_milliseconds" : 1800000000070,
+        "node_sent_at_milliseconds" : 1800000000000
+      },
+      "name" : "a node 1.5 s ahead",
+      "sample" : {
+        "highest_milliseconds" : 1531,
+        "lowest_milliseconds" : 1469,
+        "round_trip_milliseconds" : 60
+      }
+    },
+    {
+      "exchange" : {
+        "coordinator_received_at_milliseconds" : 1800000004100,
+        "coordinator_replied_at_milliseconds" : 1800000004102,
+        "node_received_at_milliseconds" : 1800000000112,
+        "node_sent_at_milliseconds" : 1800000000000
+      },
+      "name" : "a node 4 s behind, slow on the way there",
+      "sample" : {
+        "highest_milliseconds" : -3989,
+        "lowest_milliseconds" : -4101,
+        "round_trip_milliseconds" : 110
+      }
+    },
+    {
+      "exchange" : {
+        "coordinator_received_at_milliseconds" : 1800000000010,
+        "coordinator_replied_at_milliseconds" : 1800000000010,
+        "node_received_at_milliseconds" : 1800000000021,
+        "node_sent_at_milliseconds" : 1800000000000
+      },
+      "name" : "a midpoint half a millisecond off",
+      "sample" : {
+        "highest_milliseconds" : 12,
+        "lowest_milliseconds" : -11,
+        "round_trip_milliseconds" : 21
+      }
+    },
+    {
+      "exchange" : {
+        "coordinator_received_at_milliseconds" : 1800000000000,
+        "coordinator_replied_at_milliseconds" : 1800000000000,
+        "node_received_at_milliseconds" : 1800000000000,
+        "node_sent_at_milliseconds" : 1800000000000
+      },
+      "name" : "no time between the nodes",
+      "sample" : {
+        "highest_milliseconds" : 1,
+        "lowest_milliseconds" : -1,
+        "round_trip_milliseconds" : 0
+      }
+    },
+    {
+      "exchange" : {
+        "coordinator_received_at_milliseconds" : 1800000000000,
+        "coordinator_replied_at_milliseconds" : 1800000000005,
+        "node_received_at_milliseconds" : 1800000000004,
+        "node_sent_at_milliseconds" : 1800000000000
+      },
+      "name" : "a round trip of -1 ms, within the resolution",
+      "sample" : {
+        "highest_milliseconds" : 0,
+        "lowest_milliseconds" : -1,
+        "round_trip_milliseconds" : -1
+      }
+    },
+    {
+      "exchange" : {
+        "coordinator_received_at_milliseconds" : 1800000000000,
+        "coordinator_replied_at_milliseconds" : 1800000000005,
+        "node_received_at_milliseconds" : 1800000000003,
+        "node_sent_at_milliseconds" : 1800000000000
+      },
+      "name" : "a round trip of -2 ms, discarded"
+    },
+    {
+      "exchange" : {
+        "coordinator_received_at_milliseconds" : 1800000000000,
+        "coordinator_replied_at_milliseconds" : 1800000000010,
+        "node_received_at_milliseconds" : 1800000000005,
+        "node_sent_at_milliseconds" : 1800000000000
+      },
+      "name" : "a round trip of -5 ms, discarded"
+    },
+    {
+      "exchange" : {
+        "coordinator_received_at_milliseconds" : 9007199254740992,
+        "coordinator_replied_at_milliseconds" : 9007199254740993,
+        "node_received_at_milliseconds" : 9007199254740994,
+        "node_sent_at_milliseconds" : 9007199254740992
+      },
+      "name" : "a time past 2^53 - 1, discarded"
+    }
+  ]
+}
