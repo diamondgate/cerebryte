@@ -5,6 +5,8 @@ public enum EditorEvent: Equatable, Sendable {
   case interrupt, cleared, quit
   /// The text was replaced by walking the history.
   case historyChanged
+  /// Input was left out, being over the cap or a paste that was cut short, and the person should be told.
+  case refused
 }
 
 /// The text being typed, its cursor and the history of what was submitted. The text is always safe to display.
@@ -30,11 +32,10 @@ public struct LineEditor: Sendable {
     followsControlC = key == .controlC
 
     switch key {
-    case .character(let character): insert(String(character))
+    case .character(let character): return insert(String(character))
     // A paste that was cut short is refused whole: part of a command or a document can mean something else.
-    case .paste(let pasted, let truncated):
-      if !truncated { insert(pasted) }
-    case .newline: insert("\n")
+    case .paste(let pasted, let truncated): return truncated ? .refused : insert(pasted)
+    case .newline: return insert("\n")
     case .enter: return submit()
     case .escape: return .interrupt
     case .controlC:
@@ -87,10 +88,11 @@ public struct LineEditor: Sendable {
     return index
   }
 
-  private mutating func insert(_ raw: String) {
+  private mutating func insert(_ raw: String) -> EditorEvent {
     let inserted = SafeText.displayable(raw)
-    guard text.utf8.count + inserted.utf8.count <= Self.maximumInputBytes else { return }
+    guard text.utf8.count + inserted.utf8.count <= Self.maximumInputBytes else { return .refused }
     replaceText(beforeCursor: text.prefix(cursor) + inserted, afterCursor: String(text.dropFirst(cursor)))
+    return .none
   }
 
   private mutating func delete(_ range: Range<Int>) {
