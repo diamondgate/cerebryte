@@ -341,7 +341,9 @@ final class LogRecord: Sendable {
         try await journal.record(entry(tool: "cancelJob", jobID: "lost"))
       }
     }
-    #expect(waited >= .seconds(1) && waited < .seconds(10))
+    // Only a floor: the caller is resumed when the shared pool next has a thread, which on a busy runner can be
+    // long after the journal gave up. A wait that never gave up would trip the time limit instead.
+    #expect(waited >= .seconds(1))
     #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
 
     try other.close()
