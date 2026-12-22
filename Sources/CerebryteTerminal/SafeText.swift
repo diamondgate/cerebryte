@@ -22,7 +22,7 @@ public enum SafeText {
 
   /// Control characters (C0, DEL, C1), format characters such as bidirectional overrides and tags, the line and
   /// paragraph separators, and code points not yet assigned, which a later terminal could give any meaning.
-  private static func isUnsafe(_ scalar: Unicode.Scalar) -> Bool {
+  public static func isUnsafe(_ scalar: Unicode.Scalar) -> Bool {
     [.control, .format, .lineSeparator, .paragraphSeparator, .unassigned].contains(
       scalar.properties.generalCategory)
   }
