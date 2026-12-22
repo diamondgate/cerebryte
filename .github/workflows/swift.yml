@@ -71,13 +71,35 @@ jobs:
         run: swift test --skip "$REAL_PROCESS_TESTS"
       - name: Test (a real coordinator or worker)
         run: swift test --filter "$REAL_PROCESS_TESTS"
-      # Production nodes run a release build, which compiles out the development options. Both commands exit 64
-      # for other usage errors too, so the check also needs the unknown-option message.
+      # Production nodes run a release build, which compiles out the development options. It builds in a scratch
+      # path of its own, cached apart from the debug build. The key changes weekly, so main saves a newer build at
+      # most once a week, and unused entries expire after 7 days: at most two per Package.resolved stay on main. A
+      # branch saves only when it found nothing to restore, before main has one. A miss builds from scratch.
+      - name: Week of the release build cache
+        id: release-cache-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore the release build
+        id: release-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build-release
+          key: macos-release-${{ hashFiles('Package.resolved') }}-${{ steps.release-cache-week.outputs.week }}
+          restore-keys: |
+            macos-release-${{ hashFiles('Package.resolved') }}-
+            macos-release-
+      # Both commands exit 64 for other usage errors too, so the check also needs the unknown-option message.
       - name: Release build refuses development options
         run: |
-          swift build -c release --product cerebryte-coordinator
-          swift build -c release --product cerebryte-worker
-          bin=$(swift build -c release --show-bin-path)
+          release=(-c release --scratch-path .build-release)
+          # A scratch path restored from no cache has no checkouts yet: resolving them is retried.
+          for i in 1 2 3; do
+            swift package "${release[@]}" resolve && break
+            [ "$i" -lt 3 ] || exit 1
+            sleep $((i * 15))
+          done
+          swift build "${release[@]}" --product cerebryte-coordinator
+          swift build "${release[@]}" --product cerebryte-worker
+          bin=$(swift build "${release[@]}" --show-bin-path)
           refuses_offset() {
             code=0
             output=$("$@" --state-dir /nonexistent --clock-offset-seconds 5 2>&1) || code=$?
@@ -89,6 +111,14 @@ jobs:
           }
           refuses_offset "$bin/cerebryte-coordinator" serve
           refuses_offset "$bin/cerebryte-worker" run
+      - name: Save the release build
+        if: >-
+          steps.release-cache.outputs.cache-hit != 'true' &&
+          (github.ref == 'refs/heads/main' || steps.release-cache.outputs.cache-matched-key == '')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build-release
+          key: ${{ steps.release-cache.outputs.cache-primary-key }}
 
   linux:
     name: linux (portable core)
