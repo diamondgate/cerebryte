@@ -257,7 +257,7 @@ Every heartbeat lists the attempts the worker holds and has not reported. The re
 | `stop`, reason `superseded`, `not_assigned_to_node` or `unknown_attempt` | Fencing: the run stops and the attempt is `fenced`. No result is sent, since the coordinator has given the work to another attempt or never had it. |
 | an attempt the worker did not list | Ignored, and logged as `unexpected_attempt_reply`. |
 
-Every heartbeat also reports the worker's clock (`clock`, [job-spec.md](job-spec.md#heartbeat)). While the worker is `behind` its mark, the coordinator refuses its heartbeats signed before the last it took, `stale_heartbeat`, but counts each toward the node's liveness, so its running attempts are not lost meanwhile ([job-queue.md](job-queue.md#node-liveness)); it claims nothing until its clock is back. A reply carrying a `clock_reset` is checked and applied as [time.md](time.md#reset) says, and a `stale_heartbeat` refusal carrying one too, after which the worker heartbeats again at once. A reset it refuses is logged once, however often it is relayed.
+Every heartbeat also reports the worker's clock (`clock`, [job-spec.md](job-spec.md#heartbeat)). While the worker is `holding` or `behind` its mark, the coordinator refuses its heartbeats signed before the last it took, `stale_heartbeat`, but counts each toward the node's liveness, so its running attempts are not lost meanwhile ([job-queue.md](job-queue.md#node-liveness)); `behind`, it claims nothing until its clock is back. A reply carrying a `clock_reset` is checked and applied as [time.md](time.md#reset) says, and a `stale_heartbeat` refusal carrying one too, after which the worker heartbeats again at once. A reset it refuses is logged once, however often it is relayed.
 
 ## Capacity
 

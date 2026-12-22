@@ -1,7 +1,7 @@
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
-import CerebryteStorage
+@_spi(Testing) import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Testing
@@ -22,8 +22,8 @@ private struct SetBack {
   let offer: Offer
   let taken: Int64
 
-  init(trust: Fleet.Trust = .development) async throws {
-    harness = try Harness(trust: trust)
+  init(trust: Fleet.Trust = .development, policy: QueuePolicy = QueuePolicy()) async throws {
+    harness = try Harness(trust: trust, policy: policy)
     offer = try await harness.running(on: Fleet.mac)
     taken = harness.clock.unixSeconds
     _ = try await harness.queue.heartbeat(
@@ -177,13 +177,12 @@ enum UnprovenSetBack: String, CaseIterable, CustomTestStringConvertible {
   case noClock
   /// `ok`: a heartbeat signed before the last taken and delivered late.
   case ok
-  /// Within the backwards limit, held at the mark.
-  case holding
   case unconfirmed
   case quarantined
-  /// `behind` a mark lower than the last heartbeat taken: the guard did not see that time, so this clock never
-  /// showed it.
+  /// `behind` or `holding` a mark lower than the last heartbeat taken: the guard did not see that time, so this
+  /// clock never showed it.
   case behindALowerMark
+  case holdingALowerMark
 
   var testDescription: String { rawValue }
 
@@ -191,10 +190,10 @@ enum UnprovenSetBack: String, CaseIterable, CustomTestStringConvertible {
     switch self {
     case .noClock: nil
     case .ok: HeartbeatClock(state: .ok, highWater: taken)
-    case .holding: HeartbeatClock(state: .holding, highWater: taken)
     case .unconfirmed: HeartbeatClock(state: .unconfirmed, highWater: taken)
     case .quarantined: HeartbeatClock(state: .quarantined, highWater: taken)
     case .behindALowerMark: HeartbeatClock(state: .behind, highWater: taken - 1)
+    case .holdingALowerMark: HeartbeatClock(state: .holding, highWater: taken - 1)
     }
   }
 }
@@ -304,4 +303,50 @@ func aStaleHeartbeatThatShowsNoSetBackCreditsNothing(_ unproven: UnprovenSetBack
   #expect(try await harness.queue.job(queued.jobID, for: Fleet.laptop).state == .queued)
   #expect(harness.queue.metrics.series(MetricCatalogue.nodeClockStanding) == standing)
   #expect(setBack.credits() == 1)
+}
+
+/// A worker set back within its backwards limit is `holding`: it claims on, and its heartbeats are stale until its
+/// clock passes the last one taken, which they show as a set-back as well as `behind` does. At the limit's highest,
+/// 60 s, and liveness at its lowest, suspect after 30 s and lost after 60 s, the node is neither while it heartbeats,
+/// a heartbeat late on the way included; without the credit it would be suspect, then lost.
+@Test(.timeLimit(.minutes(1))) func aWorkerHoldingAtItsMarkStaysAliveAtTheLowestLiveness() async throws {
+  var tuning = QueuePolicy.Tuning()
+  tuning.nodeSuspectAfter = 30
+  tuning.nodeLostAfter = 60
+  let setBack = try await SetBack(policy: try QueuePolicy(tuning))
+  let harness = setBack.harness
+  let system = ManualClock(setBack.taken)
+  var settings = ClockGuardSettings()
+  settings.backwardsLimitSeconds = ClockGuardSettings.backwardsLimitRange.upperBound
+  let clockGuard = try ClockGuard(
+    store: ClockMarkStore(database: try inMemoryCoordinatorDatabase()), followingSystem: system,
+    settings: settings, markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  #expect(clockGuard.status == ClockStatus(state: .ok, highWater: setBack.taken, behindSeconds: 0))
+  system.advance(by: -59)
+  var credited = 0
+  while system.unixSeconds + JobObjects.heartbeatInterval < setBack.taken {
+    try await setBack.pass()
+    system.advance(by: TimeInterval(JobObjects.heartbeatInterval))
+    let status = clockGuard.status
+    #expect(status.state == .holding)
+    let heartbeat = try setBack.heartbeat(
+      issuedAt: system.unixSeconds, clock: HeartbeatClock(state: .holding, highWater: status.highWater))
+    await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(heartbeat) }
+    credited += 1
+    try await harness.queue.sweep()
+    #expect(try setBack.node()?.hasSuffix(" alive") == true)
+  }
+  // The next heartbeat, taken, is a second later than its interval: past the lost window since the last one taken.
+  harness.clock.advance(by: TimeInterval(JobObjects.heartbeatInterval + 1))
+  system.advance(by: TimeInterval(JobObjects.heartbeatInterval + 1))
+  try await harness.queue.sweep()
+  #expect(harness.clock.unixSeconds - setBack.taken > tuning.nodeLostAfter)
+  #expect(try setBack.node()?.hasSuffix(" alive") == true)
+  #expect(try setBack.attemptState() == "running")
+  #expect(setBack.credits() == Double(credited))
+  #expect(clockGuard.status.state == .ok)
+  _ = try await harness.queue.heartbeat(
+    try setBack.heartbeat(
+      issuedAt: system.unixSeconds, clock: HeartbeatClock(state: .ok, highWater: system.unixSeconds)))
+  #expect(try setBack.node()?.hasPrefix("\(system.unixSeconds) ") == true)
 }

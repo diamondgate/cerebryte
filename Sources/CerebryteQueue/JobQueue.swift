@@ -909,15 +909,19 @@ public actor JobQueue {
   }
 
   /// Counts a heartbeat refused as stale toward its node's liveness when its signed `clock` shows the node's clock
-  /// set back: `behind` a mark at or past `lastTaken`, the last heartbeat taken from it, so its own guard had seen
-  /// that time before it signed this one earlier. Nothing else of it is taken: not its capacity, attempts, time or
+  /// set back: `holding` or `behind` a mark at or past `lastTaken`, the last heartbeat taken from it, so its own
+  /// guard had seen that time before it signed this one earlier. Nothing else of it is taken: not its capacity, attempts, time or
   /// clock, which a heartbeat signed by a clock set back cannot speak for (docs/spec/job-queue.md, "Node
   /// liveness"). It is recorded as seen, so a copy is a repeat; one at or below its node's floor may itself be a
   /// copy whose record a clock that ran ahead pruned, so it counts for nothing.
+  /// The states of a guard whose system clock is behind its mark: within the backwards limit, and past it.
+  private static let setBackStates: Set<HeartbeatClockState> = [.holding, .behind]
+
   private func creditIfSetBack(
     _ request: CheckedRequest<HeartbeatBody>, lastTaken: Int64
   ) throws(QueueRejection) {
-    guard let clock = request.body.clock, clock.state == .behind, clock.highWater >= lastTaken,
+    guard let clock = request.body.clock, Self.setBackStates.contains(clock.state),
+      clock.highWater >= lastTaken,
       try isAboveItsNodesFloor(request, reporting: clock)
     else { return }
     let node = request.signer.id
