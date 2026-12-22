@@ -3,6 +3,8 @@ import Foundation
 /// The process a snapshot describes.
 public enum ProcessRole: String, Codable, Sendable {
   case coordinator, worker
+  /// A conversational client, whose registry stays in its own process (docs/spec/metrics.md).
+  case client
 }
 
 /// A point-in-time copy of a registry, which both encoders turn into their formats (docs/spec/metrics.md).

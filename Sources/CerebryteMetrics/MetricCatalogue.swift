@@ -242,6 +242,42 @@ public enum MetricCatalogue {
     "worker_coordinator_unanswered_seconds", .gauge, unit: .seconds,
     "Time since the coordinator last accepted a heartbeat.")
 
+  // MARK: Conversational client
+
+  public static let tuiModelRequestsTotal = MetricFamily(
+    "tui_model_requests_total", .counter,
+    "Requests to a model, by route, provider and outcome; an interrupted one is not counted.",
+    labels: [
+      .enumeration("route", RouteLabel.self), .enumeration("provider", ProviderLabel.self),
+      .enumeration("outcome", ModelOutcomeLabel.self),
+    ])
+  public static let tuiModelRequestSeconds = MetricFamily(
+    "tui_model_request_seconds", .summary, unit: .seconds,
+    "Time a request to a model took, as a count and a sum.",
+    labels: [.enumeration("route", RouteLabel.self)])
+  public static let tuiToolCallSeconds = MetricFamily(
+    "tui_tool_call_seconds", .summary, unit: .seconds,
+    "Time a tool that ran took, as a count and a sum.", labels: [.enumeration("tool", ToolLabel.self)])
+  public static let tuiTokensTotal = MetricFamily(
+    "tui_tokens_total", .counter, "Tokens the model's provider reported, by route and kind.",
+    labels: [.enumeration("route", RouteLabel.self), .enumeration("kind", TokenKindLabel.self)])
+  public static let tuiToolCallsTotal = MetricFamily(
+    "tui_tool_calls_total", .counter, "The model's tool calls, run or not, by tool and outcome.",
+    labels: [.enumeration("tool", ToolLabel.self), .enumeration("outcome", ToolOutcomeLabel.self)])
+  public static let tuiApprovalsTotal = MetricFamily(
+    "tui_approvals_total", .counter, "Permission decisions on tool calls, by tool and decision.",
+    labels: [.enumeration("tool", ToolLabel.self), .enumeration("decision", ApprovalDecisionLabel.self)])
+  public static let tuiTurnsTotal = MetricFamily(
+    "tui_turns_total", .counter, "Turns of a conversation, by how each ended.",
+    labels: [.enumeration("outcome", TurnOutcomeLabel.self)])
+  public static let tuiProviderErrorsTotal = MetricFamily(
+    "tui_provider_errors_total", .counter, "Model requests that failed, by provider and reason.",
+    labels: [.enumeration("provider", ProviderLabel.self), .enumeration("reason", ProviderErrorLabel.self)])
+
+  public static let tuiAuditWriteFailuresTotal = MetricFamily(
+    "tui_audit_write_failures_total", .counter, "Lines the audit journal could not be written, by line.",
+    labels: [.enumeration("line", AuditLineLabel.self)])
+
   /// Every family, in the order above.
   public static let all: [MetricFamily] = [
     startTimeSeconds, buildInfo, metricsSeries, metricsSeriesDroppedTotal, metricsReadsTotal,
@@ -266,6 +302,9 @@ public enum MetricCatalogue {
     workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,
     workerRestartRecoveriesTotal, workerAttemptsRunning, workerCapacityMemoryBytes, workerCapacityCpuMillis,
     workerCoordinatorUnansweredSeconds,
+    tuiModelRequestsTotal, tuiModelRequestSeconds, tuiToolCallSeconds, tuiTokensTotal, tuiToolCallsTotal,
+    tuiApprovalsTotal, tuiTurnsTotal, tuiProviderErrorsTotal,
+    tuiAuditWriteFailuresTotal,
   ]
 
   /// The families a worker reports to the coordinator: the worker section.

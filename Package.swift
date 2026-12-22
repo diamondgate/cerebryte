@@ -88,6 +88,12 @@ var targets: [Target] = [
   ),
   // The terminal of a conversational client, starting with text that cannot drive it.
   .target(name: "CerebryteTerminal", swiftSettings: strict),
+  // The model-agnostic core of a conversational client.
+  .target(
+    name: "CerebryteAgent",
+    dependencies: ["CerebryteCore", "CerebryteMetrics", .product(name: "Logging", package: "swift-log")],
+    swiftSettings: strict
+  ),
   // Throwaway keys, rosters and signed requests for tests. No executable links it.
   .target(
     name: "CerebryteTestSupport",
@@ -100,6 +106,7 @@ var targets: [Target] = [
   ),
   .testTarget(name: "CerebryteCoreTests", dependencies: ["CerebryteCore"], swiftSettings: strict),
   .testTarget(name: "CerebryteTerminalTests", dependencies: ["CerebryteTerminal"], swiftSettings: strict),
+  .testTarget(name: "CerebryteAgentTests", dependencies: ["CerebryteAgent"], swiftSettings: strict),
   .testTarget(
     name: "CerebryteMetricsTests", dependencies: ["CerebryteMetrics", "CerebryteCore"], swiftSettings: strict),
   .testTarget(

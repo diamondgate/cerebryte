@@ -480,6 +480,38 @@ scrape_configs:
 
 Or one Prometheus scrapes the coordinator alone, as in [Scraping the metrics](#scraping-the-metrics), and the workers' series come with its own, each labeled with its `node`, up to an interval old, and absent while a worker's report is stale. Its text is the coordinator's word: to check a worker's report against the worker's own signature, read it with `cerebryte metrics --node <id> --verify` ([cli.md](cli.md#fleet)), which refuses one the worker did not sign.
 
+### The conversational client
+
+The library behind the conversational client (`CerebryteAgent`) counts what it does in a registry of its own process. The registry is not exported: there is no scrape listener and no report to the coordinator, and the counts end with the process. A `/stats` command of the client, added in a later step, is to show them ([metrics](spec/metrics.md#client)).
+
+| Family | Labels | Counts or reads |
+|---|---|---|
+| `tui_model_requests_total` | `route`, `provider`, `outcome` | requests to a model; `fallback` is one given up for the next route; an interrupted one is not counted |
+| `tui_model_request_seconds` | `route` | how long those requests took, as a count and a sum |
+| `tui_tokens_total` | `route`, `kind` | tokens the provider reported |
+| `tui_tool_calls_total` | `tool`, `outcome` | the model's tool calls, whether or not they ran |
+| `tui_tool_call_seconds` | `tool` | how long the tools that ran took, as a count and a sum |
+| `tui_approvals_total` | `tool`, `decision` | permission decisions, by the operator or a rule |
+| `tui_turns_total` | `outcome` | turns of a conversation, by how each ended |
+| `tui_provider_errors_total` | `provider`, `reason` | model requests that failed; a failure another route took over counts only as a `fallback` request |
+| `tui_audit_write_failures_total` | `line` | lines the audit journal could not be written: `started`, the line before a change runs, or `outcome` |
+
+A route, provider or tool the catalogue does not name counts as `other`. Apart from the counts, the library keeps an audit journal, which a conversation with any tool that changes state cannot be made without: a file only its owner can read or write (mode 0600) and with no other name (no hard link), refused otherwise, of JSON lines that never holds what the model said. It covers the tool calls the permission rules judged. Among those, a change of state that runs gets a `started` line before it and a line with its outcome after; a call that a rule denies, that the operator declines or that the tool refuses gets one line with that outcome. These are only counted, never journaled:
+
+- a call that is not run because the turn reached its limit of tool calls, or because the response ended without asking for it;
+- a call with invalid input, and one naming an unknown tool;
+- a call interrupted before it ran, including while the operator was being asked about it;
+- a read that the tool did not refuse, whether it returned a result or its outcome is unknown;
+- a change held back because its `started` line could not be written.
+
+Each line is flushed to disk as it is written (on macOS through the drive's cache too, where the filesystem can), and a line that cannot be written or flushed leaves no part of itself. A write waits at most two seconds for another writer's lock, then fails. Once a line is flushed it counts as written, so a failure to close the file afterwards is only logged, as a warning `tui_audit_close_failed`. A change does not run if its `started` line cannot be written, and the operator is told when that happens or when an outcome line cannot be written.
+
+The client raises its alerts as the rest of the engine does: a warning under the token, with `alert` `true` among its metadata, counted in its own registry in `alerts_total{alert}` and `alert_last_raised_timestamp_seconds{alert}`.
+
+| Alert | Metadata | When |
+|---|---|---|
+| `tui_audit_write_failed` | `line`, `reason` | a line of the audit journal could not be written; every time |
+
 ### Worker log
 
 The worker logs with a stable token as each line's message:
