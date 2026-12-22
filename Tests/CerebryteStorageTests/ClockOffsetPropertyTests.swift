@@ -76,7 +76,8 @@ func anExchangeBoundsTheTrueOffsetWhateverItsDelaysAndSteps(seed: UInt64) throws
   for _ in 0..<200 {
     // A new offset, of up to an hour either way, which holds for a window's exchanges.
     node.step(units: Int64.random(in: -3_600 * second...3_600 * second, using: &random))
-    var estimator = ClockOffsetEstimator(window: Int64.random(in: 1...8, using: &random))
+    var estimator = ClockOffsetEstimator(
+      window: Int64.random(in: 1...8, using: &random), interval: .seconds(15))
     var offset: Int64?
     for _ in 0..<Int.random(in: 1...8, using: &random) {
       // Each way takes at least a grid unit and up to 2 s; the coordinator holds it for up to half a second. Each
@@ -113,7 +114,7 @@ func anExchangeBoundsTheTrueOffsetWhateverItsDelaysAndSteps(seed: UInt64) throws
       #expect(added == .taken(try #require(added.sample)))
       let sample = try #require(added.sample)
       #expect(bounds(sample, truth))
-      #expect(bounds(try #require(estimator.estimate), truth))
+      #expect(bounds(try #require(estimator.estimate(at: node.node.clockGuard.elapsed)).sample, truth))
       #expect(sample.roundTripMilliseconds * second <= (out + back) * 1_000 + 2 * second)
     }
   }

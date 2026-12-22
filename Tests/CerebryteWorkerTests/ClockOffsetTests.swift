@@ -89,9 +89,11 @@ private struct MeasuringWorker {
   #expect(sentAt == Fleet.start * 1_000 + 250)
   #expect(wholeSeconds(milliseconds: sentAt) == first.issuedAt)
   #expect(first.clock.lastExchange == nil)
-  // Bounds 1 989 and 2 026: the estimate 2 007.5 ms, within 18.5 ms, and the round trip 35 ms.
+  // Bounds 1 989 and 2 026: the estimate 2 007.5 ms, within 18.5 ms and the drift in the 40 ms and 37 ms width
+  // since it was signed, 500 ppm, 39 µs rounded up; and the round trip 35 ms.
   #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == -2.0075)
-  #expect(worker.metrics.value(MetricCatalogue.clockOffsetBoundSeconds) == 0.0185)
+  let bound = try #require(worker.metrics.value(MetricCatalogue.clockOffsetBoundSeconds))
+  #expect(abs(bound - 0.018539) < 1e-9)
   #expect(worker.metrics.value(MetricCatalogue.clockRoundTripSeconds) == 0.035)
   #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 1)
   let second = try await worker.round { clock in try worker.reply(to: clock) }
@@ -238,6 +240,26 @@ func anExchangeWithinTheToleranceIsTheSameOffset(behind: Int64, limits: WorkerLi
   #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == (restarted ? 1 : 2))
 }
 
+/// After 8 h without an exchange, the narrow samples from before are widened by the drift those hours allow, so the
+/// first exchange after it is the estimate at once, whether the offset crept 40 ms meanwhile or stepped 3 s. Only the
+/// step starts the estimate again: the drift a restart allows stops at the window's span of heartbeats.
+@Test(.timeLimit(.minutes(1)), arguments: [2_040, 5_000] as [Int64])
+func aWorkersEstimateGrownStaleGivesWayToTheNextExchangeAtOnce(behind: Int64) async throws {
+  let worker = try MeasuringWorker()
+  try await worker.round(wait: .milliseconds(20)) { clock in try worker.reply(to: clock) }
+  worker.pass(seconds: 15)
+  try await worker.round(wait: .milliseconds(20)) { clock in try worker.reply(to: clock) }
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == -1.9975)
+  worker.pass(seconds: 28_800)
+  try await worker.round { clock in try worker.reply(to: clock, behind: behind) }
+  // Bounds behind - 11 and behind + 26, within 18.5 ms and 39 µs of drift since it was signed.
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == -Double(2 * behind + 15) / 2_000)
+  let bound = try #require(worker.metrics.value(MetricCatalogue.clockOffsetBoundSeconds))
+  #expect(abs(bound - 0.018539) < 1e-9)
+  let reset = worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "reset"])
+  #expect(reset == (behind == 5_000 ? 1 : nil))
+}
+
 /// The tolerance's floor is from 1 to 1000 ms and its drift from 100 to 1000 ppm.
 @Test(.timeLimit(.minutes(1))) func theWorkersRestartToleranceIsSetWithinItsRanges() throws {
   #expect(WorkerLimits.clockOffsetRestartFloorRange == 1...1_000)
@@ -282,9 +304,9 @@ func aStepTheGuardSeesStartsTheWorkersEstimateAgain(step: TimeInterval) async th
   #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 2)
 }
 
-/// An answer to a heartbeat signed before a step the guard saw, which arrives after it, is discarded: it would bring
-/// back a sample of the clock before the step, and its echo.
-@Test(.timeLimit(.minutes(1))) func anAnswerToAHeartbeatSignedBeforeAStepIsDiscarded() async throws {
+/// An answer to a heartbeat signed before a step the guard saw, which arrives after it, is stale: it would bring back
+/// a sample of the clock before the step, and its echo. It is counted apart from an answer no offset fits.
+@Test(.timeLimit(.minutes(1))) func anAnswerToAHeartbeatSignedBeforeAStepIsStale() async throws {
   let worker = try MeasuringWorker()
   let first = try await worker.round { clock in try worker.reply(to: clock) }
   let sentAt = try #require(first.clock.sentAtMilliseconds)
@@ -298,7 +320,8 @@ func aStepTheGuardSeesStartsTheWorkersEstimateAgain(step: TimeInterval) async th
   worker.monotonic.advance(by: .milliseconds(40))
   inFlight.answer(try worker.reply(to: clock))
   try await value(of: round)
-  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "discarded"]) == 1)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "stale"]) == 1)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "discarded"]) == nil)
   #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 1)
   #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == nil)
   let next = try await worker.round { clock in try worker.reply(to: clock) }
@@ -346,5 +369,6 @@ func aStepTheGuardSeesStartsTheWorkersEstimateAgain(step: TimeInterval) async th
   let worker = try MeasuringWorker(limits: try WorkerLimits(clockOffsetWindow: 1))
   try await worker.round(wait: .milliseconds(20)) { clock in try worker.reply(to: clock) }
   try await worker.round(wait: .milliseconds(80)) { clock in try worker.reply(to: clock) }
-  #expect(worker.metrics.value(MetricCatalogue.clockOffsetBoundSeconds) == 0.0385)
+  let bound = try #require(worker.metrics.value(MetricCatalogue.clockOffsetBoundSeconds))
+  #expect(abs(bound - 0.038579) < 1e-9)
 }

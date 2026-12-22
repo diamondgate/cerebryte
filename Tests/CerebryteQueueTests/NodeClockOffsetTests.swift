@@ -47,10 +47,14 @@ private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
       echo: HeartbeatExchange(sentAtMilliseconds: start + 2_000, receivedAtMilliseconds: start + 2_023)),
     receivedAt: start + 15_010, repliedAt: start + 15_013)
   let estimate = try #require(offsets.estimate(of: Fleet.mac))
-  #expect(estimate.lowest == 1_989)
-  #expect(estimate.highest == 2_011)
+  #expect(estimate.sample.lowest == 1_989)
+  #expect(estimate.sample.highest == 2_011)
   #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == 2)
-  #expect(metrics.value(MetricCatalogue.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]) == 0.011)
+  // Within 11 ms when the heartbeat was received, and 15 s later, as the echo is, within 7.511 ms more: 500 ppm of
+  // those 15 s and of the sample's 22 ms width.
+  #expect(estimate.dispersionMicroseconds == 7_511)
+  let bound = try #require(metrics.value(MetricCatalogue.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]))
+  #expect(abs(bound - 0.018511) < 1e-9)
   #expect(samples(metrics, "taken") == 1)
 }
 
@@ -89,7 +93,7 @@ private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
       echo: HeartbeatExchange(sentAtMilliseconds: start + 30_000, receivedAtMilliseconds: start + 30_010)),
     receivedAt: start + 45_000, repliedAt: start + 45_001)
   #expect(samples(metrics, "discarded") == 1)
-  #expect(offsets.estimate(of: Fleet.mac) == before)
+  #expect(offsets.estimate(of: Fleet.mac)?.sample == before.sample)
 }
 
 /// A heartbeat refused `roster_changed` is not held; sent again and taken, its answer is, and if that answer is
@@ -116,7 +120,7 @@ private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
     receivedAt: start + 45_005, repliedAt: start + 45_006)
   #expect(samples(metrics, "unmatched") == 1)
   #expect(samples(metrics, "taken") == 2)
-  #expect(offsets.estimate(of: Fleet.mac)?.lowest == -6)
+  #expect(offsets.estimate(of: Fleet.mac)?.sample.lowest == -6)
 }
 
 /// A heartbeat without the time it was signed at, from a node that does not measure, leaves the last answer held,
@@ -166,9 +170,33 @@ private func exchange(
   #expect(samples(metrics, "reset") == 1)
   #expect(samples(metrics, "taken") == 2)
   let estimate = try #require(offsets.estimate(of: Fleet.mac))
-  #expect(estimate.lowest == 2_994)
-  #expect(estimate.highest == 3_015)
+  #expect(estimate.sample.lowest == 2_994)
+  #expect(estimate.sample.highest == 3_015)
   #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == 3.0045)
+}
+
+/// After 8 h without an exchange, the narrow samples from before are widened by the drift those hours allow, so the
+/// first exchange after it is the estimate at once, whether the offset crept 40 ms meanwhile or stepped 3 s. Only the
+/// step starts the estimate again: the drift a restart allows stops at the window's span of heartbeats, 2 minutes.
+@Test(.timeLimit(.minutes(1)), arguments: [40, 3_000] as [Int64])
+func anEstimateGrownStaleGivesWayToTheNextExchangeAtOnce(behind: Int64) throws {
+  let metrics = MetricRegistry.forTests()
+  let offsets = NodeClockOffsets(window: 8, metrics: metrics)
+  let eightHours: Int64 = 28_800_000
+  exchange(offsets, sentAt: start)
+  exchange(offsets, sentAt: start + 15_000, wait: 12, echoing: start)
+  exchange(offsets, sentAt: start + 30_000, wait: 12, echoing: start + 15_000)
+  #expect(offsets.estimate(of: Fleet.mac)?.sample.highest == 7)
+  let late = start + 30_000 + eightHours
+  exchange(offsets, sentAt: late, behind: behind, wait: 12, echoing: start + 30_000)
+  exchange(offsets, sentAt: late + 15_000, behind: behind, echoing: late)
+  let estimate = try #require(offsets.estimate(of: Fleet.mac))
+  #expect(estimate.sample.lowest == behind - 6)
+  #expect(estimate.sample.highest == behind + 15)
+  #expect(samples(metrics, "reset") == (behind == 3_000 ? 1 : nil))
+  // Its bound is the sample's 10.5 ms and the drift in the 15 s and 21 ms since it began: 500 ppm, 7.511 ms.
+  let bound = try #require(metrics.value(MetricCatalogue.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]))
+  #expect(abs(bound - 0.018011) < 1e-9)
 }
 
 /// Of the latest exchanges, as many as the window, the estimate is the narrowest.
@@ -180,7 +208,7 @@ private func exchange(
     exchange(offsets, sentAt: sentAt + 15_000, wait: wait, echoing: sentAt)
     sentAt += 15_000
   }
-  #expect(offsets.estimate(of: Fleet.mac)?.roundTripMilliseconds == 39)
+  #expect(offsets.estimate(of: Fleet.mac)?.sample.roundTripMilliseconds == 39)
 }
 
 /// A heartbeat that says when it was signed but echoes nothing comes from a node that has just started: its estimate

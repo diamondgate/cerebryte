@@ -67,9 +67,9 @@ private func heartbeat(
       "/nodes/heartbeat", try heartbeat(fleet, ahead: 2_000, echo: echo).object)
     #expect(second.status == .ok)
     let estimate = try #require(coordinator.queue.clockOffsets.estimate(of: Fleet.mac))
-    #expect(estimate.lowest == first.sentAt - answer.received_at_milliseconds - 1)
-    #expect(estimate.highest == 2_011)
-    #expect(estimate.lowest < 2_000)
+    #expect(estimate.sample.lowest == first.sentAt - answer.received_at_milliseconds - 1)
+    #expect(estimate.sample.highest == 2_011)
+    #expect(estimate.sample.lowest < 2_000)
     #expect(
       metrics.value(MetricCatalogue.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "taken"]) == 1)
     #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) != nil)
@@ -105,7 +105,7 @@ private func heartbeat(
   #expect(
     metrics.value(MetricCatalogue.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "reset"]) == nil)
   let estimate = try #require(coordinator.queue.clockOffsets.estimate(of: Fleet.mac))
-  #expect(estimate.lowest == 2_023)
+  #expect(estimate.sample.lowest == 2_023)
 }
 
 /// A coordinator that holds no answer the echo names, as after a restart, measures nothing from it.

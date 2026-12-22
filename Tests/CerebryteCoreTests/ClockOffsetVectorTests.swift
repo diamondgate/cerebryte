@@ -21,7 +21,7 @@ import Testing
 
 /// Exchanges taken and discarded, a round trip at the resolution's edge, which is never negative, and estimates over a full window, past
 /// it, with ties, with nothing but discarded exchanges, and started again by one further from it than the
-/// tolerance, or kept within it.
+/// tolerance, or kept within it; read later than the last exchange, and after a gap longer than the window's span.
 @Test(.timeLimit(.minutes(1))) func clockOffsetVectorsCoverEachRule() throws {
   let file = try ClockOffsetVectorFile.load()
   #expect(file.samples.contains { $0.sample?.roundTripMilliseconds == 0 && $0.exchange.roundTrip == -1 })
@@ -34,12 +34,18 @@ import Testing
   #expect(file.estimates.contains { $0.restarted > 0 })
   #expect(file.estimates.contains { $0.restarted == 0 && $0.exchanges.count > 1 })
   #expect(file.estimates.contains { $0.floorMilliseconds != ClockOffsetTolerance.defaultFloorMilliseconds })
+  #expect(file.estimates.contains { $0.estimateAtMilliseconds > ($0.atMilliseconds.last ?? 0) })
+  #expect(
+    file.estimates.contains { vectorCase in
+      vectorCase.restarted > 0
+        && (vectorCase.atMilliseconds.last ?? 0) > vectorCase.window * vectorCase.intervalMilliseconds
+    })
 }
 
 /// A reset empties the window, and says whether it held anything.
 @Test(.timeLimit(.minutes(1))) func aResetEmptiesTheWindow() throws {
   let base: Int64 = 1_800_000_000_000
-  var estimator = ClockOffsetEstimator()
+  var estimator = ClockOffsetEstimator(interval: .seconds(15))
   let heldNone = estimator.reset()
   #expect(!heldNone)
   let exchange = ClockExchange(
@@ -48,7 +54,7 @@ import Testing
   #expect(added == .taken(try #require(ClockOffsetSample(exchange))))
   let heldOne = estimator.reset()
   #expect(heldOne)
-  #expect(estimator.estimate == nil)
+  #expect(estimator.estimate(at: .zero) == nil)
 }
 
 /// The estimate is the bounds' midpoint and its bound half their width, halves of a millisecond included.
@@ -72,16 +78,16 @@ import Testing
       nodeSentAt: base, coordinatorReceivedAt: base, coordinatorRepliedAt: base,
       nodeReceivedAt: base + roundTrip)
   }
-  var none = ClockOffsetEstimator(window: 0)
+  var none = ClockOffsetEstimator(window: 0, interval: .seconds(15))
   _ = none.add(exchange(roundTrip: 10), at: .zero)
   _ = none.add(exchange(roundTrip: 50), at: .zero)
-  #expect(none.estimate?.roundTripMilliseconds == 50)
-  var many = ClockOffsetEstimator(window: 1_000)
+  #expect(none.estimate(at: .zero)?.sample.roundTripMilliseconds == 50)
+  var many = ClockOffsetEstimator(window: 1_000, interval: .seconds(15))
   for roundTrip in [10] + Array(repeating: Int64(50), count: Int(ClockOffsetEstimator.windowRange.upperBound))
   {
     _ = many.add(exchange(roundTrip: roundTrip), at: .zero)
   }
-  #expect(many.estimate?.roundTripMilliseconds == 50)
+  #expect(many.estimate(at: .zero)?.sample.roundTripMilliseconds == 50)
 }
 
 @Test(
@@ -108,42 +114,76 @@ struct ClockOffsetVectorFile: Codable {
     var sample: Sample?
   }
 
-  /// A run of exchanges, oldest first, through an estimator of `window` and the tolerance's floor and drift, each
-  /// made when the monotonic clock read its `at`; the estimate it leaves, how many exchanges it discarded, and how
-  /// many started it again.
+  /// A run of exchanges, oldest first, through an estimator of `window`, the tolerance's floor and drift, and the
+  /// heartbeats' nominal interval, each made when the monotonic clock read its `at`; the estimate it leaves, read
+  /// when the monotonic clock reads `estimate_at`, how many exchanges it discarded, and how many started it again.
   struct EstimateCase: Codable {
     var name: String
     var window: Int64
-    var floorMilliseconds: Int64 = ClockOffsetTolerance.defaultFloorMilliseconds
-    var driftPartsPerMillion: Int64 = ClockOffsetTolerance.defaultDriftPartsPerMillion
+    var floorMilliseconds: Int64
+    var driftPartsPerMillion: Int64
+    var intervalMilliseconds: Int64
     var exchanges: [Exchange]
     var atMilliseconds: [Int64]
-    var estimate: Sample?
+    var estimateAtMilliseconds: Int64
+    var estimate: Estimate?
     var discarded: Int
-    var restarted: Int = 0
+    var restarted: Int
 
     enum CodingKeys: String, CodingKey {
       case name, window, exchanges, estimate, discarded, restarted
       case floorMilliseconds = "floor_milliseconds"
       case driftPartsPerMillion = "drift_parts_per_million"
+      case intervalMilliseconds = "interval_milliseconds"
       case atMilliseconds = "at_milliseconds"
+      case estimateAtMilliseconds = "estimate_at_milliseconds"
     }
 
-    /// Exchanges 15 s apart, a heartbeat's interval, unless `at` says otherwise.
+    /// Exchanges all at once, read as the last is made, unless `at` and `estimateAt` say otherwise.
     init(
       name: String, window: Int64, floorMilliseconds: Int64 = ClockOffsetTolerance.defaultFloorMilliseconds,
       driftPartsPerMillion: Int64 = ClockOffsetTolerance.defaultDriftPartsPerMillion, exchanges: [Exchange],
-      at: [Int64]? = nil, estimate: Sample?, discarded: Int, restarted: Int = 0
+      at: [Int64]? = nil, estimateAt: Int64? = nil, estimate: Estimate?, discarded: Int, restarted: Int = 0
     ) {
       self.name = name
       self.window = window
       self.floorMilliseconds = floorMilliseconds
       self.driftPartsPerMillion = driftPartsPerMillion
+      intervalMilliseconds = 15_000
       self.exchanges = exchanges
-      atMilliseconds = at ?? exchanges.indices.map { Int64($0) * 15_000 }
+      atMilliseconds = at ?? exchanges.map { _ in 0 }
+      estimateAtMilliseconds = estimateAt ?? atMilliseconds.last ?? 0
       self.estimate = estimate
       self.discarded = discarded
       self.restarted = restarted
+    }
+  }
+
+  /// The estimate's sample, and the microseconds each of its bounds is widened by for the clocks' drift since.
+  struct Estimate: Codable, Equatable {
+    var lowestMilliseconds: Int64
+    var highestMilliseconds: Int64
+    var roundTripMilliseconds: Int64
+    var dispersionMicroseconds: Int64
+
+    enum CodingKeys: String, CodingKey {
+      case lowestMilliseconds = "lowest_milliseconds"
+      case highestMilliseconds = "highest_milliseconds"
+      case roundTripMilliseconds = "round_trip_milliseconds"
+      case dispersionMicroseconds = "dispersion_microseconds"
+    }
+
+    init(lowest: Int64, highest: Int64, roundTrip: Int64, dispersion: Int64) {
+      lowestMilliseconds = lowest
+      highestMilliseconds = highest
+      roundTripMilliseconds = roundTrip
+      dispersionMicroseconds = dispersion
+    }
+
+    init(_ estimate: ClockOffsetEstimate) {
+      self.init(
+        lowest: estimate.sample.lowest, highest: estimate.sample.highest,
+        roundTrip: estimate.sample.roundTripMilliseconds, dispersion: estimate.dispersionMicroseconds)
     }
   }
 
@@ -218,13 +258,15 @@ struct ClockOffsetVectorFile: Codable {
         window: vectorCase.window,
         tolerance: ClockOffsetTolerance(
           floorMilliseconds: vectorCase.floorMilliseconds,
-          driftPartsPerMillion: vectorCase.driftPartsPerMillion))
+          driftPartsPerMillion: vectorCase.driftPartsPerMillion),
+        interval: .milliseconds(vectorCase.intervalMilliseconds))
       let added = zip(vectorCase.exchanges, vectorCase.atMilliseconds).map {
         estimator.add($0.exchange, at: .milliseconds($1))
       }
       let discarded = added.filter { $0 == .discarded }.count
       let restarted = added.filter { if case .restarted = $0 { true } else { false } }.count
-      return estimator.estimate.map(Sample.init) != vectorCase.estimate || discarded != vectorCase.discarded
+      let estimate = estimator.estimate(at: .milliseconds(vectorCase.estimateAtMilliseconds))
+      return estimate.map(Estimate.init) != vectorCase.estimate || discarded != vectorCase.discarded
         || restarted != vectorCase.restarted
     }
     return (samples.map(\.name) + estimates.map(\.name))
@@ -243,8 +285,10 @@ struct ClockOffsetVectorFile: Codable {
         round trip their width less 2, never less than 0. An \
         exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's \
         integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest \
-        of equally narrow ones. A sample whose bounds are further from the estimate's than the floor plus the \
-        drift over the time between the two, by the monotonic clock, starts the window again with that sample \
+        of equally narrow ones, each sample's bounds widened by its dispersion: the drift, in parts per million, \
+        of its age by the monotonic clock plus its width, rounded up to the microsecond. A sample whose bounds \
+        are further from the estimate's than the floor plus the drift over the time between the two, that time \
+        at most the window's span of heartbeats at the interval, starts the window again with that sample \
         alone. See docs/spec/time.md, "Measurement".
         """,
       samples: [
@@ -280,32 +324,32 @@ struct ClockOffsetVectorFile: Codable {
           exchanges: [
             .init(base, 0, 100, 102, 200), .init(base, 0, 20, 22, 40), .init(base, 0, 60, 62, 120),
           ],
-          estimate: .init(lowest: -21, highest: 19, roundTrip: 38), discarded: 0),
+          estimate: .init(lowest: -21, highest: 19, roundTrip: 38, dispersion: 20), discarded: 0),
         .init(
           name: "the latest of equally narrow ones",
           window: 8,
           exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, 10, 10, 40)],
-          estimate: .init(lowest: -11, highest: 31, roundTrip: 40), discarded: 0),
+          estimate: .init(lowest: -11, highest: 31, roundTrip: 40, dispersion: 21), discarded: 0),
         .init(
           name: "a narrow sample dropped past the window",
           window: 2,
           exchanges: [.init(base, 0, 5, 5, 10), .init(base, 0, 25, 25, 50), .init(base, 0, 40, 40, 80)],
-          estimate: .init(lowest: -26, highest: 26, roundTrip: 50), discarded: 0),
+          estimate: .init(lowest: -26, highest: 26, roundTrip: 50, dispersion: 26), discarded: 0),
         .init(
           name: "a window of one, the latest alone",
           window: 1,
           exchanges: [.init(base, 0, 5, 5, 10), .init(base, 0, 25, 25, 50)],
-          estimate: .init(lowest: -26, highest: 26, roundTrip: 50), discarded: 0),
+          estimate: .init(lowest: -26, highest: 26, roundTrip: 50, dispersion: 26), discarded: 0),
         .init(
           name: "a discarded exchange leaves the estimate",
           window: 8,
           exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, 0, 10, 5)],
-          estimate: .init(lowest: -21, highest: 21, roundTrip: 40), discarded: 1),
+          estimate: .init(lowest: -21, highest: 21, roundTrip: 40, dispersion: 21), discarded: 1),
         .init(
           name: "a discarded exchange does not take a place in the window",
           window: 1,
           exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, 0, 10, 5)],
-          estimate: .init(lowest: -21, highest: 21, roundTrip: 40), discarded: 1),
+          estimate: .init(lowest: -21, highest: 21, roundTrip: 40, dispersion: 21), discarded: 1),
         .init(
           name: "nothing but discarded exchanges",
           window: 8,
@@ -315,42 +359,60 @@ struct ClockOffsetVectorFile: Codable {
           name: "a sample that shares no offset with the estimate starts the window again",
           window: 8,
           exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -4_980, -4_980, 40)],
-          estimate: .init(lowest: 4_979, highest: 5_021, roundTrip: 40), discarded: 0, restarted: 1),
+          estimate: .init(lowest: 4_979, highest: 5_021, roundTrip: 40, dispersion: 21), discarded: 0,
+          restarted: 1),
         .init(
           name: "bounds that only meet are within the floor",
           window: 8,
-          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -22, -22, 40)], at: [0, 0],
-          estimate: .init(lowest: 21, highest: 63, roundTrip: 40), discarded: 0, restarted: 0),
+          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -22, -22, 40)],
+          estimate: .init(lowest: 21, highest: 63, roundTrip: 40, dispersion: 21), discarded: 0, restarted: 0),
         .init(
           name: "a gap past the floor starts the window again",
           window: 8,
-          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -28, -28, 40)], at: [0, 0],
-          estimate: .init(lowest: 27, highest: 69, roundTrip: 40), discarded: 0, restarted: 1),
+          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -28, -28, 40)],
+          estimate: .init(lowest: 27, highest: 69, roundTrip: 40, dispersion: 21), discarded: 0, restarted: 1),
         .init(
           name: "a gap within the floor and the drift since is kept",
           window: 8,
-          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -34, -34, 40)],
-          estimate: .init(lowest: 33, highest: 75, roundTrip: 40), discarded: 0, restarted: 0),
+          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -34, -34, 40)], at: [0, 15_000],
+          estimate: .init(lowest: 33, highest: 75, roundTrip: 40, dispersion: 21), discarded: 0, restarted: 0),
         .init(
           name: "a gap past the floor and the drift since starts the window again",
           window: 8,
-          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -35, -35, 40)],
-          estimate: .init(lowest: 34, highest: 76, roundTrip: 40), discarded: 0, restarted: 1),
+          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -35, -35, 40)], at: [0, 15_000],
+          estimate: .init(lowest: 34, highest: 76, roundTrip: 40, dispersion: 21), discarded: 0, restarted: 1),
         .init(
           name: "a tighter tolerance",
           window: 8, floorMilliseconds: 1, driftPartsPerMillion: 100,
-          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -25, -25, 40)],
-          estimate: .init(lowest: 24, highest: 66, roundTrip: 40), discarded: 0, restarted: 1),
+          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -25, -25, 40)], at: [0, 15_000],
+          estimate: .init(lowest: 24, highest: 66, roundTrip: 40, dispersion: 5), discarded: 0, restarted: 1),
         .init(
           name: "bounds that overlap by a millisecond are both kept",
           window: 8,
           exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -21, -21, 40), .init(base, 0, 50, 50, 100)],
-          estimate: .init(lowest: 20, highest: 62, roundTrip: 40), discarded: 0, restarted: 0),
+          estimate: .init(lowest: 20, highest: 62, roundTrip: 40, dispersion: 21), discarded: 0, restarted: 0),
         .init(
           name: "a sample is judged against the estimate, not a wider sample",
           window: 8,
           exchanges: [.init(base, 0, 100, 100, 200), .init(base, 0, 5, 5, 10), .init(base, 0, -51, -51, 18)],
-          estimate: .init(lowest: 50, highest: 70, roundTrip: 18), discarded: 0, restarted: 1),
+          at: [0, 15_000, 30_000],
+          estimate: .init(lowest: 50, highest: 70, roundTrip: 18, dispersion: 10), discarded: 0, restarted: 1),
+        .init(
+          name: "an estimate read later is widened by the drift since",
+          window: 8,
+          exchanges: [.init(base, 0, 20, 20, 40)], estimateAt: 15_000,
+          estimate: .init(lowest: -21, highest: 21, roundTrip: 40, dispersion: 7_521), discarded: 0),
+        .init(
+          name: "a narrow sample grown stale loses to a fresh wider one",
+          window: 8,
+          exchanges: [.init(base, 0, 5, 5, 10), .init(base, 0, 20, 20, 40)], at: [0, 60_000],
+          estimate: .init(lowest: -21, highest: 21, roundTrip: 40, dispersion: 21), discarded: 0),
+        .init(
+          name: "the drift a restart allows stops at the window's span of heartbeats",
+          window: 8,
+          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -980, -980, 40)], at: [0, 28_800_000],
+          estimate: .init(lowest: 979, highest: 1_021, roundTrip: 40, dispersion: 21), discarded: 0,
+          restarted: 1),
       ])
   }
 }
