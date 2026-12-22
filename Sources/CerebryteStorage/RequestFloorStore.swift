@@ -56,6 +56,13 @@ public enum RequestFloorStore {
       .integer(issuedAt))
   }
 
+  /// The latest `issued_at` of a claim or heartbeat taken from `node`; nil when none was.
+  public static func latest(of node: String, in connection: Connection) throws -> Int64? {
+    try connection.row("SELECT issued_at FROM node_request_high_water WHERE node_id = ?1", [.text(node)]) {
+      try $0.integer(0)
+    }
+  }
+
   /// Keeps each node's latest time as its floor for the reset whose content hash is `resetHash`, once: keeping them
   /// again for the same reset changes no floor.
   public static func keepFloors(for resetHash: Data, in connection: Connection) throws {
