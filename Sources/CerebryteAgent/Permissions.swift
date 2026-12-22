@@ -87,6 +87,26 @@ public struct PermissionEngine: Sendable {
     rule.exactArguments = exactArguments
     rules.append(rule)
   }
+
+  /// Puts the file rules among `fileRules` in place of the earlier ones, keeping built-in and session rules.
+  mutating func replaceFileRules(_ fileRules: [PermissionRule]) {
+    rules =
+      rules.filter { $0.source == .builtin } + fileRules.filter { $0.source == .file }
+      + rules.filter { $0.source == .session }
+  }
+
+  mutating func addSessionRule(_ rule: PermissionRule) {
+    var rule = rule
+    rule.source = .session
+    rules.append(rule)
+  }
+
+  /// Removes every session rule equal to `rule`, and says whether there was one.
+  mutating func removeSessionRule(_ rule: PermissionRule) -> Bool {
+    let count = rules.count
+    rules.removeAll { $0.source == .session && $0 == rule }
+    return rules.count < count
+  }
 }
 
 extension PermissionRule {

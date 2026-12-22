@@ -12,6 +12,9 @@ public enum ConversationEvent: Equatable, Sendable {
   /// A call has its result, whether or not the tool ran.
   case toolFinished(ToolCall, summary: String)
   case notice(String)
+  /// The request's route could not answer, so another is answering. Once per model request, before anything
+  /// that route sends.
+  case routeFellBack(from: String, to: String)
   /// The last event of every turn.
   case turnEnded(TurnOutcome)
 }
@@ -43,6 +46,19 @@ public enum ConversationError: Error, Equatable {
   case journalRequired
   /// Two tools have this name, so that a call could not say which it means.
   case duplicateTool(String)
+  /// The history to resume has a tool call without its result, or a message of the operator's without its
+  /// answer.
+  case unfinishedHistory
+}
+
+/// Why a conversation cannot be changed as asked.
+public enum ConversationControlError: Error, Equatable {
+  case turnRunning
+  case routing(RoutingConfigError)
+  /// A rule would allow this tool, which can require the operator's presence.
+  case touchToolCannotBeAllowed(String)
+  /// A rule names this tool, and the conversation has none by that name.
+  case unknownTool(String)
 }
 
 /// A conversation between the operator and a model that can use tools, one turn at a time.
@@ -54,7 +70,7 @@ public enum ConversationError: Error, Equatable {
 public actor Conversation {
   private let system: String
   private let tools: [Tool]
-  private let router: Router
+  private var router: Router
   private var permissions: PermissionEngine
   private let approver: any Approver
   private let limits: TurnLimits
@@ -62,17 +78,22 @@ public actor Conversation {
   private let metrics: AgentMetrics?
   private let logger: Logger
   /// Names this conversation in the journal.
-  private let id = UUID().uuidString
+  public nonisolated let id: String
+  private let onAppend: (@Sendable (ModelMessage) -> Void)?
   private var turn: Task<Void, Never>?
 
-  public private(set) var history: [ModelMessage] = []
+  public private(set) var history: [ModelMessage]
 
   /// Refuses two tools of one name, and a tool that changes state without a `journal`: no change is run
-  /// unrecorded.
+  /// unrecorded. So is a `history` that no provider would accept.
+  ///
+  /// A resumed conversation is given its earlier `history` and `id`. `onAppend` is called with each message
+  /// added after that, in order, on the conversation's actor, so it must not block.
   public init(
     system: String, tools: [Tool], router: Router, permissions: PermissionEngine, approver: any Approver,
     limits: TurnLimits = .init(), journal: AuditJournal? = nil, metrics: AgentMetrics? = nil,
-    logger: Logger = Logger(label: "cerebryte.agent")
+    logger: Logger = Logger(label: "cerebryte.agent"), history: [ModelMessage] = [],
+    onAppend: (@Sendable (ModelMessage) -> Void)? = nil, id: String = UUID().uuidString
   ) throws(ConversationError) {
     guard journal != nil || tools.allSatisfy({ $0.definition.effect != .signedChange }) else {
       throw .journalRequired
@@ -81,6 +102,7 @@ public actor Conversation {
     for name in tools.map(\.definition.name) {
       guard names.insert(Array(name.unicodeScalars)).inserted else { throw .duplicateTool(name) }
     }
+    guard Self.isAnswered(history) else { throw .unfinishedHistory }
     self.system = system
     self.tools = tools
     self.router = router
@@ -90,6 +112,82 @@ public actor Conversation {
     self.journal = journal
     self.metrics = metrics
     self.logger = logger
+    self.history = history
+    self.onAppend = onAppend
+    self.id = id
+  }
+
+  /// The route the next request takes.
+  public var conversationRoute: Route { router.route(for: "conversation") }
+
+  /// Every route there is, by name.
+  public var routes: [Route] { router.routes }
+
+  /// Makes the route `name` the conversation's. Refused while a turn is running.
+  public func switchRoute(to name: String) throws(ConversationControlError) {
+    guard turn == nil else { throw .turnRunning }
+    do {
+      try router.switchConversationRoute(to: name)
+    } catch {
+      throw .routing(error)
+    }
+  }
+
+  /// Every permission rule in force, built-in ones first.
+  public var rules: [PermissionRule] { permissions.rules }
+
+  /// Puts the file rules among `rules` in place of the earlier ones. Built-in and session rules stay. Nothing
+  /// changes when one of them is refused.
+  public func replaceFileRules(_ rules: [PermissionRule]) throws(ConversationControlError) {
+    for rule in rules where rule.source == .file {
+      try check(rule)
+    }
+    permissions.replaceFileRules(rules)
+  }
+
+  /// Adds `rule` as a session rule.
+  public func addSessionRule(_ rule: PermissionRule) throws(ConversationControlError) {
+    try check(rule)
+    permissions.addSessionRule(rule)
+  }
+
+  /// Whether there was such a session rule to remove.
+  public func removeSessionRule(_ rule: PermissionRule) -> Bool {
+    permissions.removeSessionRule(rule)
+  }
+
+  private func check(_ rule: PermissionRule) throws(ConversationControlError) {
+    guard let tool = tools.first(where: { $0.definition.name.isExactly(rule.tool) }) else {
+      throw .unknownTool(rule.tool)
+    }
+    guard rule.effect != .allow || !tool.definition.touchPossible else {
+      throw .touchToolCannotBeAllowed(rule.tool)
+    }
+  }
+
+  /// Whether every tool call has its result in the next message, and the operator is not waiting for an answer.
+  /// Results alone do not wait: an interrupted turn and one at its limit both end in them.
+  private static func isAnswered(_ history: [ModelMessage]) -> Bool {
+    let calls = history.enumerated().allSatisfy { index, message in
+      let next = history.dropFirst(index + 1).first
+      return message.parts.allSatisfy { part in
+        guard message.role == .assistant, case .toolCall(let call) = part else { return true }
+        return next?.role == .operator_ && next?.parts.contains { $0.isResult(of: call) } == true
+      }
+    }
+    let isWaiting =
+      history.last.map { last in
+        last.role == .operator_
+          && last.parts.contains { part in
+            if case .text = part { true } else { false }
+          }
+      } ?? false
+    return calls && !isWaiting
+  }
+
+  private func append(_ message: ModelMessage) {
+    history.append(message)
+    onAppend?(message)
   }
 
   /// Starts a turn with the operator's message. A message sent while a turn is running is refused, and so is one
@@ -108,7 +206,7 @@ public actor Conversation {
       events.finish()
       return stream
     }
-    history.append(ModelMessage(role: .operator_, parts: [.text(text)]))
+    append(ModelMessage(role: .operator_, parts: [.text(text)]))
     let task = Task {
       let outcome = await run(into: events)
       turn = nil
@@ -158,7 +256,7 @@ public actor Conversation {
       }
 
       if !response.message.parts.isEmpty || !response.message.providerContent.isEmpty {
-        history.append(response.message)
+        append(response.message)
       }
       var results: [ContentPart] = []
       for requested in response.calls {
@@ -169,7 +267,7 @@ public actor Conversation {
         events.yield(.toolFinished(requested.call, summary: answer.summary))
         results.append(.toolResult(id: requested.call.id, content: answer.content, isError: answer.isError))
       }
-      if !results.isEmpty { history.append(ModelMessage(role: .operator_, parts: results)) }
+      if !results.isEmpty { append(ModelMessage(role: .operator_, parts: results)) }
 
       if Task.isCancelled { return .interrupted }
       // Not resent: a request that ends in the model's own message is rejected.
@@ -202,8 +300,14 @@ public actor Conversation {
       route: router.route(for: "conversation"))
     var response = Response()
     let attempts = AttemptLog()
+    var reportedFallback = false
     do {
       for try await event in router.stream(request, use: "conversation", onAttempt: attempts.add) {
+        let tried = attempts.all
+        if !reportedFallback, tried.count > 1, let first = tried.first, let last = tried.last {
+          events.yield(.routeFellBack(from: first.route.name, to: last.route.name))
+          reportedFallback = true
+        }
         switch event {
         case .textDelta(let text):
           response.append(text)
@@ -377,6 +481,12 @@ public actor Conversation {
     case .streamEnded: "the stream ended early."
     case nil: "the model request failed."
     }
+  }
+}
+
+extension ContentPart {
+  fileprivate func isResult(of call: ToolCall) -> Bool {
+    if case .toolResult(let id, _, _) = self { id.isExactly(call.id) } else { false }
   }
 }
 

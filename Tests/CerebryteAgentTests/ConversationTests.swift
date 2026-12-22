@@ -675,7 +675,7 @@ private final class LateApprover: Approver {
 }
 
 /// Sends the start of a response and then nothing.
-private final class StallingProvider: ModelProvider {
+final class StallingProvider: ModelProvider {
   let id = "stalling"
   /// Yields when a response is asked for.
   let started: AsyncStream<Void>
