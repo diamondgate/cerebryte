@@ -109,7 +109,9 @@ func anExchangeBoundsTheTrueOffsetWhateverItsDelaysAndSteps(seed: UInt64) throws
       #expect(offset == nil || offset == truth)
       offset = truth
       let added = estimator.add(exchange)
-      let sample = try #require(added)
+      // A constant offset never starts the window again.
+      #expect(added == .taken(try #require(added.sample)))
+      let sample = try #require(added.sample)
       #expect(bounds(sample, truth))
       #expect(bounds(try #require(estimator.estimate), truth))
       #expect(sample.roundTripMilliseconds * second <= (out + back) * 1_000 + 2 * second)

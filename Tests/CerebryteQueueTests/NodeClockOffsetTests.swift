@@ -97,6 +97,37 @@ private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
   #expect(offsets.estimate(of: Fleet.mac) != nil)
 }
 
+/// One exchange of a heartbeat signed at `sentAt` and answered `wait` later, the coordinator's clock `behind` the
+/// node's: the heartbeat that leaves the answer, then the next one that echoes it.
+private func exchange(
+  _ offsets: NodeClockOffsets, sentAt: Int64, behind: Int64 = 0, wait: Int64 = 20,
+  echoing earlier: Int64? = nil
+) {
+  let echo = earlier.map { HeartbeatExchange(sentAtMilliseconds: $0, receivedAtMilliseconds: $0 + wait) }
+  offsets.exchanged(
+    by: Fleet.mac, reporting: clock(sentAt: sentAt, echo: echo), receivedAt: sentAt - behind + 5,
+    repliedAt: sentAt - behind + 6)
+}
+
+/// An exchange whose bounds share no offset with the estimate's shows the node's clock, or the coordinator's,
+/// stepped: the estimate starts again from it alone, counted as `reset`.
+@Test(.timeLimit(.minutes(1))) func anExchangeThatSharesNoOffsetWithTheEstimateStartsItAgain() throws {
+  let metrics = MetricRegistry.forTests()
+  let offsets = NodeClockOffsets(window: 8, metrics: metrics)
+  exchange(offsets, sentAt: start)
+  exchange(offsets, sentAt: start + 15_000, echoing: start)
+  #expect(samples(metrics, "taken") == 1)
+  // Answered 3 s behind: the node's clock stepped 3 s ahead after it was answered.
+  exchange(offsets, sentAt: start + 30_000, behind: 3_000, echoing: start + 15_000)
+  exchange(offsets, sentAt: start + 45_000, behind: 3_000, echoing: start + 30_000)
+  #expect(samples(metrics, "reset") == 1)
+  #expect(samples(metrics, "taken") == 2)
+  let estimate = try #require(offsets.estimate(of: Fleet.mac))
+  #expect(estimate.lowest == 2_994)
+  #expect(estimate.highest == 3_015)
+  #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == 3.0045)
+}
+
 /// Of the latest exchanges, as many as the window, the estimate is the narrowest.
 @Test(.timeLimit(.minutes(1))) func theEstimateIsTheNarrowestOfTheWindow() throws {
   let offsets = NodeClockOffsets(window: 2, metrics: .forTests())

@@ -4,7 +4,8 @@ import Testing
 
 // Clock offset vectors (spec/vectors/clock-offset.json, docs/spec/time.md, "Measurement"): the four times of a
 // heartbeat exchange, in Unix milliseconds, and the bounds they give the node's clock less the coordinator's, or
-// none for an exchange discarded; then runs of exchanges and the estimate each run leaves. The expected values
+// none for an exchange discarded; then runs of exchanges, the estimate each run leaves, and how often it started
+// again. The expected values
 // are written by hand in the generator below, not computed by the code under test. Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 
@@ -19,7 +20,7 @@ import Testing
 }
 
 /// Exchanges taken and discarded, a round trip at the resolution's edge, which is never negative, and estimates over a full window, past
-/// it, with ties, and with nothing but discarded exchanges.
+/// it, with ties, with nothing but discarded exchanges, and started again by one that shares no offset with it.
 @Test(.timeLimit(.minutes(1))) func clockOffsetVectorsCoverEachRule() throws {
   let file = try ClockOffsetVectorFile.load()
   #expect(file.samples.contains { $0.sample?.roundTripMilliseconds == 0 && $0.exchange.roundTrip == -1 })
@@ -29,6 +30,23 @@ import Testing
   #expect(file.estimates.contains { $0.exchanges.count > $0.window })
   #expect(file.estimates.contains { $0.estimate == nil && $0.discarded > 0 })
   #expect(file.estimates.contains { $0.estimate != nil && $0.discarded > 0 })
+  #expect(file.estimates.contains { $0.restarted > 0 })
+  #expect(file.estimates.contains { $0.restarted == 0 && $0.exchanges.count > 1 })
+}
+
+/// A reset empties the window, and says whether it held anything.
+@Test(.timeLimit(.minutes(1))) func aResetEmptiesTheWindow() throws {
+  let base: Int64 = 1_800_000_000_000
+  var estimator = ClockOffsetEstimator()
+  let heldNone = estimator.reset()
+  #expect(!heldNone)
+  let exchange = ClockExchange(
+    nodeSentAt: base, coordinatorReceivedAt: base, coordinatorRepliedAt: base, nodeReceivedAt: base + 10)
+  let added = estimator.add(exchange)
+  #expect(added == .taken(try #require(ClockOffsetSample(exchange))))
+  let heldOne = estimator.reset()
+  #expect(heldOne)
+  #expect(estimator.estimate == nil)
 }
 
 /// The estimate is the bounds' midpoint and its bound half their width, halves of a millisecond included.
@@ -53,13 +71,13 @@ import Testing
       nodeReceivedAt: base + roundTrip)
   }
   var none = ClockOffsetEstimator(window: 0)
-  none.add(exchange(roundTrip: 10))
-  none.add(exchange(roundTrip: 50))
+  _ = none.add(exchange(roundTrip: 10))
+  _ = none.add(exchange(roundTrip: 50))
   #expect(none.estimate?.roundTripMilliseconds == 50)
   var many = ClockOffsetEstimator(window: 1_000)
   for roundTrip in [10] + Array(repeating: Int64(50), count: Int(ClockOffsetEstimator.windowRange.upperBound))
   {
-    many.add(exchange(roundTrip: roundTrip))
+    _ = many.add(exchange(roundTrip: roundTrip))
   }
   #expect(many.estimate?.roundTripMilliseconds == 50)
 }
@@ -88,14 +106,15 @@ struct ClockOffsetVectorFile: Codable {
     var sample: Sample?
   }
 
-  /// A run of exchanges, oldest first, through an estimator of `window`; the estimate it leaves, and how many
-  /// exchanges it discarded.
+  /// A run of exchanges, oldest first, through an estimator of `window`; the estimate it leaves, how many
+  /// exchanges it discarded, and how many started it again.
   struct EstimateCase: Codable {
     var name: String
     var window: Int64
     var exchanges: [Exchange]
     var estimate: Sample?
     var discarded: Int
+    var restarted: Int = 0
   }
 
   struct Exchange: Codable {
@@ -166,8 +185,11 @@ struct ClockOffsetVectorFile: Codable {
     let samples = samples.filter { ClockOffsetSample($0.exchange.exchange).map(Sample.init) != $0.sample }
     let estimates = estimates.filter { vectorCase in
       var estimator = ClockOffsetEstimator(window: vectorCase.window)
-      let discarded = vectorCase.exchanges.filter { estimator.add($0.exchange) == nil }.count
+      let added = vectorCase.exchanges.map { estimator.add($0.exchange) }
+      let discarded = added.filter { $0 == .discarded }.count
+      let restarted = added.filter { if case .restarted = $0 { true } else { false } }.count
       return estimator.estimate.map(Sample.init) != vectorCase.estimate || discarded != vectorCase.discarded
+        || restarted != vectorCase.restarted
     }
     return (samples.map(\.name) + estimates.map(\.name))
   }
@@ -185,7 +207,9 @@ struct ClockOffsetVectorFile: Codable {
         round trip their width less 2, never less than 0. An \
         exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's \
         integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest \
-        of equally narrow ones. See docs/spec/time.md, "Measurement".
+        of equally narrow ones. A sample whose bounds share no offset with the estimate's, which a constant \
+        offset cannot give, starts the window again with that sample alone. See docs/spec/time.md, \
+        "Measurement".
         """,
       samples: [
         .init(
@@ -224,8 +248,8 @@ struct ClockOffsetVectorFile: Codable {
         .init(
           name: "the latest of equally narrow ones",
           window: 8,
-          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -980, -980, 40)],
-          estimate: .init(lowest: 979, highest: 1_021, roundTrip: 40), discarded: 0),
+          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, 10, 10, 40)],
+          estimate: .init(lowest: -11, highest: 31, roundTrip: 40), discarded: 0),
         .init(
           name: "a narrow sample dropped past the window",
           window: 2,
@@ -251,6 +275,26 @@ struct ClockOffsetVectorFile: Codable {
           window: 8,
           exchanges: [.init(base, 0, 0, 10, 5)],
           estimate: nil, discarded: 1),
+        .init(
+          name: "a sample that shares no offset with the estimate starts the window again",
+          window: 8,
+          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -4_980, -4_980, 40)],
+          estimate: .init(lowest: 4_979, highest: 5_021, roundTrip: 40), discarded: 0, restarted: 1),
+        .init(
+          name: "bounds that only meet share no offset",
+          window: 8,
+          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -22, -22, 40)],
+          estimate: .init(lowest: 21, highest: 63, roundTrip: 40), discarded: 0, restarted: 1),
+        .init(
+          name: "bounds that overlap by a millisecond are both kept",
+          window: 8,
+          exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -21, -21, 40), .init(base, 0, 50, 50, 100)],
+          estimate: .init(lowest: 20, highest: 62, roundTrip: 40), discarded: 0, restarted: 0),
+        .init(
+          name: "a sample is judged against the estimate, not a wider sample",
+          window: 8,
+          exchanges: [.init(base, 0, 100, 100, 200), .init(base, 0, 5, 5, 10), .init(base, 0, -51, -51, 18)],
+          estimate: .init(lowest: 50, highest: 70, roundTrip: 18), discarded: 0, restarted: 1),
       ])
   }
 }

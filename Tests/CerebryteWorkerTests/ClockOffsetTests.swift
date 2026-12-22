@@ -165,6 +165,18 @@ private struct MeasuringWorker {
       == HeartbeatExchange(sentAtMilliseconds: sentAt, receivedAtMilliseconds: sentAt + 50))
 }
 
+/// A step too small for the guard to see, here 3 s ahead between two heartbeats, shows as an exchange that shares
+/// no offset with the estimate: the estimate starts again from it alone, counted as `reset`.
+@Test(.timeLimit(.minutes(1))) func anExchangeThatSharesNoOffsetWithTheEstimateStartsItAgain() async throws {
+  let worker = try MeasuringWorker()
+  try await worker.round { clock in try worker.reply(to: clock) }
+  worker.setup.fleet.clock.advance(by: 3)
+  try await worker.round { clock in try worker.reply(to: clock, behind: 5_000) }
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 1)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "reset"]) == 1)
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == -5.0075)
+}
+
 /// The estimate is the narrowest of as many exchanges as the window, a setting from 1 to 32.
 @Test(.timeLimit(.minutes(1))) func theWorkersEstimateIsTheNarrowestOfItsWindow() async throws {
   #expect(WorkerLimits.clockOffsetWindowRange == 1...32)

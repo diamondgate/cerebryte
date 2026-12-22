@@ -1,5 +1,5 @@
 {
-  "description" : "Heartbeat exchanges: when the node signed the heartbeat and received the answer, by its clock, and when the coordinator received it and replied, by its clock, each later time measured on its side's monotonic clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width, and the round trip their width less 2, never less than 0. An exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest of equally narrow ones. See docs/spec/time.md, \"Measurement\".",
+  "description" : "Heartbeat exchanges: when the node signed the heartbeat and received the answer, by its clock, and when the coordinator received it and replied, by its clock, each later time measured on its side's monotonic clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width, and the round trip their width less 2, never less than 0. An exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest of equally narrow ones. A sample whose bounds share no offset with the estimate's, which a constant offset cannot give, starts the window again with that sample alone. See docs/spec/time.md, \"Measurement\".",
   "estimates" : [
     {
       "discarded" : 0,
@@ -29,13 +29,14 @@
         }
       ],
       "name" : "the narrowest of the window",
+      "restarted" : 0,
       "window" : 8
     },
     {
       "discarded" : 0,
       "estimate" : {
-        "highest_milliseconds" : 1021,
-        "lowest_milliseconds" : 979,
+        "highest_milliseconds" : 31,
+        "lowest_milliseconds" : -11,
         "round_trip_milliseconds" : 40
       },
       "exchanges" : [
@@ -46,13 +47,14 @@
           "node_sent_at_milliseconds" : 1800000000000
         },
         {
-          "coordinator_received_at_milliseconds" : 1799999999020,
-          "coordinator_replied_at_milliseconds" : 1799999999020,
+          "coordinator_received_at_milliseconds" : 1800000000010,
+          "coordinator_replied_at_milliseconds" : 1800000000010,
           "node_received_at_milliseconds" : 1800000000040,
           "node_sent_at_milliseconds" : 1800000000000
         }
       ],
       "name" : "the latest of equally narrow ones",
+      "restarted" : 0,
       "window" : 8
     },
     {
@@ -83,6 +85,7 @@
         }
       ],
       "name" : "a narrow sample dropped past the window",
+      "restarted" : 0,
       "window" : 2
     },
     {
@@ -107,6 +110,7 @@
         }
       ],
       "name" : "a window of one, the latest alone",
+      "restarted" : 0,
       "window" : 1
     },
     {
@@ -131,6 +135,7 @@
         }
       ],
       "name" : "a discarded exchange leaves the estimate",
+      "restarted" : 0,
       "window" : 8
     },
     {
@@ -155,6 +160,7 @@
         }
       ],
       "name" : "a discarded exchange does not take a place in the window",
+      "restarted" : 0,
       "window" : 1
     },
     {
@@ -168,6 +174,119 @@
         }
       ],
       "name" : "nothing but discarded exchanges",
+      "restarted" : 0,
+      "window" : 8
+    },
+    {
+      "discarded" : 0,
+      "estimate" : {
+        "highest_milliseconds" : 5021,
+        "lowest_milliseconds" : 4979,
+        "round_trip_milliseconds" : 40
+      },
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000020,
+          "coordinator_replied_at_milliseconds" : 1800000000020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1799999995020,
+          "coordinator_replied_at_milliseconds" : 1799999995020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "name" : "a sample that shares no offset with the estimate starts the window again",
+      "restarted" : 1,
+      "window" : 8
+    },
+    {
+      "discarded" : 0,
+      "estimate" : {
+        "highest_milliseconds" : 63,
+        "lowest_milliseconds" : 21,
+        "round_trip_milliseconds" : 40
+      },
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000020,
+          "coordinator_replied_at_milliseconds" : 1800000000020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1799999999978,
+          "coordinator_replied_at_milliseconds" : 1799999999978,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "name" : "bounds that only meet share no offset",
+      "restarted" : 1,
+      "window" : 8
+    },
+    {
+      "discarded" : 0,
+      "estimate" : {
+        "highest_milliseconds" : 62,
+        "lowest_milliseconds" : 20,
+        "round_trip_milliseconds" : 40
+      },
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000020,
+          "coordinator_replied_at_milliseconds" : 1800000000020,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1799999999979,
+          "coordinator_replied_at_milliseconds" : 1799999999979,
+          "node_received_at_milliseconds" : 1800000000040,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1800000000050,
+          "coordinator_replied_at_milliseconds" : 1800000000050,
+          "node_received_at_milliseconds" : 1800000000100,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "name" : "bounds that overlap by a millisecond are both kept",
+      "restarted" : 0,
+      "window" : 8
+    },
+    {
+      "discarded" : 0,
+      "estimate" : {
+        "highest_milliseconds" : 70,
+        "lowest_milliseconds" : 50,
+        "round_trip_milliseconds" : 18
+      },
+      "exchanges" : [
+        {
+          "coordinator_received_at_milliseconds" : 1800000000100,
+          "coordinator_replied_at_milliseconds" : 1800000000100,
+          "node_received_at_milliseconds" : 1800000000200,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1800000000005,
+          "coordinator_replied_at_milliseconds" : 1800000000005,
+          "node_received_at_milliseconds" : 1800000000010,
+          "node_sent_at_milliseconds" : 1800000000000
+        },
+        {
+          "coordinator_received_at_milliseconds" : 1799999999949,
+          "coordinator_replied_at_milliseconds" : 1799999999949,
+          "node_received_at_milliseconds" : 1800000000018,
+          "node_sent_at_milliseconds" : 1800000000000
+        }
+      ],
+      "name" : "a sample is judged against the estimate, not a wider sample",
+      "restarted" : 1,
       "window" : 8
     }
   ],
