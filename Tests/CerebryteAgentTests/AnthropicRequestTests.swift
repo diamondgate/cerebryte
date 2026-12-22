@@ -1,6 +1,7 @@
-import CerebryteAgent
 import Foundation
 import Testing
+
+@testable import CerebryteAgent
 
 @Test(.timeLimit(.minutes(1))) func bodyMatchesGolden() throws {
   let parts = try AnthropicRequest.make(goldenRequest, credential: fakeCredential(.apiKey))
@@ -53,7 +54,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func fixedHeadersAreSent() throws {
   let headers = try AnthropicRequest.make(request(), credential: fakeCredential(.bearer)).headers
 
-  #expect(headers["anthropic-version"] == "2023-06-01")
+  #expect(headers["anthropic-version"] == "2026-10-21")
   #expect(headers["content-type"] == "application/json")
   #expect(headers["accept"] == "text/event-stream")
 }
@@ -149,17 +150,73 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func unsupportedSchemaKeywordIsRefused() throws {
-  let tool = ToolDefinition(
-    name: "tune", description: "Tunes a limit.",
-    parameters: [
-      Parameter(name: "limit", kind: .integer(min: 1, max: 50), required: true, description: "Limit")
-    ],
-    effect: .signedChange, touchPossible: false)
-
-  #expect(throws: AnthropicRequestError.unsupportedSchemaKeyword(tool: "tune", keyword: "maximum")) {
-    try AnthropicRequest.make(request(tools: [tool]), credential: fakeCredential(.apiKey))
+@Test(.timeLimit(.minutes(1))) func unsupportedSchemaKeywordIsFound() {
+  func property(_ members: [String: JSONValue]) -> JSONValue {
+    .object([
+      "type": .string("object"), "additionalProperties": .bool(false), "required": .array([]),
+      "properties": .object(["p": .object(members)]),
+    ])
   }
+
+  #expect(StrictSchema.unsupportedKeyword(in: property(["type": .string("integer")])) == nil)
+  #expect(
+    StrictSchema.unsupportedKeyword(in: property(["type": .string("integer"), "minimum": .integer(1)]))
+      == "minimum")
+  #expect(
+    StrictSchema.unsupportedKeyword(in: property(["type": .string("string"), "pattern": .string("^a$")]))
+      == "pattern")
+  #expect(StrictSchema.unsupportedKeyword(in: .object(["type": .string("object")])) == "additionalProperties")
+}
+
+@Test(.timeLimit(.minutes(1))) func integerRangeMovesIntoWireDescription() throws {
+  let tools = try body(of: request(tools: [tuneTool]))["tools"]
+
+  #expect(
+    tools?[0]?["input_schema"]?["properties"]?["limit"]
+      == .object(["type": .string("integer"), "description": .string("Queued limit. Range: 1 to 50.")]))
+  #expect(
+    tools?[0]?["input_schema"]?["properties"]?["dryRun"] == tuneTool.inputSchema["properties"]?["dryRun"])
+}
+
+@Test(.timeLimit(.minutes(1))) func neutralSchemaKeepsIntegerRange() throws {
+  _ = try AnthropicRequest.make(request(tools: [tuneTool]), credential: fakeCredential(.apiKey))
+
+  #expect(
+    tuneTool.inputSchema["properties"]?["limit"]
+      == .object([
+        "type": .string("integer"), "description": .string("Queued limit"), "minimum": .integer(1),
+        "maximum": .integer(50),
+      ]))
+}
+
+@Test(.timeLimit(.minutes(1))) func outOfRangeIntegerIsStillRefusedByValidate() {
+  guard case .failure(let problem) = tuneTool.validate(.object(["limit": .integer(51)])) else {
+    Issue.record("an out-of-range limit was accepted")
+    return
+  }
+  #expect(problem.message == "limit must be between 1 and 50")
+}
+
+@Test(.timeLimit(.minutes(1))) func fallbackBlocksDroppedWithoutTheBeta() throws {
+  let thinking = JSONValue.object([
+    "type": .string("thinking"), "thinking": .string(""), "signature": .string("s"),
+  ])
+  let fallback = JSONValue.object([
+    "type": .string("fallback"), "from": .object(["model": .string("claude-opus-5-6")]),
+    "to": .object(["model": .string("claude-opus-5-5")]),
+  ])
+  let answer = textBlock("Done.")
+  let assistant = ModelMessage(
+    role: .assistant, parts: [.text("Done.")],
+    providerContent: ["anthropic": .array([thinking, fallback, answer])])
+  let history = [operatorText("Hi"), assistant, operatorText("Again")]
+
+  let toHaiku = try body(of: request(model: "claude-haiku-5-5", messages: history))["messages"]?[1]?[
+    "content"]
+  let toOpus = try body(of: request(model: "claude-opus-5-6", messages: history))["messages"]?[1]?["content"]
+
+  #expect(toHaiku == .array([thinking, answer]))
+  #expect(toOpus == .array([thinking, fallback, answer]))
 }
 
 @Test(
@@ -249,6 +306,14 @@ private let goldenRequest = ModelRequest(
   ],
   route: Route(name: "default", provider: "anthropic", model: "claude-opus-5-6", effort: "medium"))
 
+private let tuneTool = ToolDefinition(
+  name: "tune", description: "Tunes the queued limit.",
+  parameters: [
+    Parameter(name: "limit", kind: .integer(min: 1, max: 50), required: true, description: "Queued limit"),
+    Parameter(name: "dryRun", kind: .boolean, required: false, description: "Only preview"),
+  ],
+  effect: .signedChange, touchPossible: false)
+
 private enum FakeKind { case apiKey, bearer }
 
 private func fakeValue() -> String { "fake-\(UUID().uuidString)" }
@@ -301,4 +366,12 @@ private func toolEntry(_ tool: ToolDefinition) -> JSONValue {
     "name": .string(tool.name), "description": .string(tool.description), "input_schema": tool.inputSchema,
     "strict": .bool(true), "eager_input_streaming": .bool(true),
   ])
+}
+
+extension JSONValue {
+  /// The element at `index` of an array; nil when there is none or the value is not an array.
+  fileprivate subscript(index: Int) -> JSONValue? {
+    guard case .array(let elements) = self, elements.indices.contains(index) else { return nil }
+    return elements[index]
+  }
 }

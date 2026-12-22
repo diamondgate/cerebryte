@@ -79,10 +79,10 @@ public enum AnthropicRequest {
           "cache_control": .object(["type": .string("ephemeral")]),
         ])
       ]),
-      "messages": .array(try messages(request.messages)),
+      "messages": .array(try messages(request.messages, keepingFallbackBlocks: fallback)),
     ]
     var headers = [
-      "anthropic-version": "2023-06-01",
+      "anthropic-version": "2026-10-21",
       "content-type": "application/json",
       "accept": "text/event-stream",
       // Both kinds go here: the API takes a developer key as a bearer token, and `x-api-key` is its legacy header.
@@ -96,7 +96,7 @@ public enum AnthropicRequest {
   }
 
   private static func tool(_ definition: ToolDefinition) throws -> JSONValue {
-    let schema = definition.inputSchema
+    let schema = wireSchema(of: definition)
     if let keyword = StrictSchema.unsupportedKeyword(in: schema) {
       throw AnthropicRequestError.unsupportedSchemaKeyword(tool: definition.name, keyword: keyword)
     }
@@ -109,9 +109,35 @@ public enum AnthropicRequest {
     ])
   }
 
+  /// The tool's input schema with each integer's range moved into its description: strict tool use answers
+  /// `minimum` and `maximum` with a 400 error. `ToolDefinition.validate` still enforces the range.
+  private static func wireSchema(of definition: ToolDefinition) -> JSONValue {
+    guard case .object(var schema) = definition.inputSchema,
+      case .object(var properties) = schema["properties"]
+    else { return definition.inputSchema }
+    for parameter in definition.parameters {
+      guard case .integer(let min, let max) = parameter.kind,
+        case .object(var property) = properties[parameter.name]
+      else { continue }
+      property["minimum"] = nil
+      property["maximum"] = nil
+      property["description"] = .string(appending("Range: \(min) to \(max).", to: parameter.description))
+      properties[parameter.name] = .object(property)
+    }
+    schema["properties"] = .object(properties)
+    return .object(schema)
+  }
+
+  private static func appending(_ sentence: String, to description: String) -> String {
+    guard let last = description.last else { return sentence }
+    return description + (".!?".contains(last) ? " " : ". ") + sentence
+  }
+
   /// A run of operator messages is sent as one user message, its tool results first: the API refuses a user
   /// message with text before a tool result.
-  private static func messages(_ messages: [ModelMessage]) throws -> [JSONValue] {
+  private static func messages(
+    _ messages: [ModelMessage], keepingFallbackBlocks: Bool
+  ) throws -> [JSONValue] {
     var encoded: [JSONValue] = []
     var results: [JSONValue] = []
     var texts: [JSONValue] = []
@@ -138,7 +164,11 @@ public enum AnthropicRequest {
         }
       case .assistant:
         endOperatorRun()
-        encoded.append(.object(["role": .string("assistant"), "content": try assistantContent(message)]))
+        encoded.append(
+          .object([
+            "role": .string("assistant"),
+            "content": try assistantContent(message, keepingFallbackBlocks: keepingFallbackBlocks),
+          ]))
       }
     }
     endOperatorRun()
@@ -146,8 +176,16 @@ public enum AnthropicRequest {
   }
 
   /// The provider's own content when there is some, so that blocks such as signed thinking go back unchanged.
-  private static func assistantContent(_ message: ModelMessage) throws -> JSONValue {
-    if let content = message.providerContent[providerID] { return content }
+  /// The exception is a `fallback` block, which the API accepts only with a server-side fallback beta ("Send the
+  /// turn back", build-with-claude/refusals-and-fallback/server-side-fallback/responses): a request without the
+  /// beta, such as one to a model without server-side fallback, leaves it out.
+  private static func assistantContent(
+    _ message: ModelMessage, keepingFallbackBlocks: Bool
+  ) throws -> JSONValue {
+    if let content = message.providerContent[providerID] {
+      guard !keepingFallbackBlocks, case .array(let blocks) = content else { return content }
+      return .array(blocks.filter { $0["type"] != .string("fallback") })
+    }
     return .array(
       try message.parts.map { part in
         switch part {
@@ -170,8 +208,9 @@ public enum AnthropicRequest {
 /// The part of the JSON Schema subset that strict tool use supports which tool schemas here use
 /// (https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules, retrieved 2026-12-21).
 /// Every other keyword is refused, among them the numeric constraints `minimum` and `maximum`, which the API
-/// answers with a 400 error. `maxLength` is accepted but not enforced by the API, so the client checks it.
-private enum StrictSchema {
+/// answers with a 400 error; the encoder moves an integer's range into its description first. `maxLength` is
+/// accepted but not enforced by the API, so the client checks it.
+enum StrictSchema {
   private static let types: Set = ["object", "array", "string", "integer", "number", "boolean", "null"]
 
   /// The first keyword, in sorted order and depth first, that the API would refuse; nil when there is none.
