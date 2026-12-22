@@ -90,8 +90,8 @@ public struct DiagnosticTask: Equatable, Sendable {
   static let kind = "diagnostic"
   /// The only class it runs as, and the only task that class runs.
   public static let jobClass = "cerebryte.diagnostic"
-  static let runSecondsRange: ClosedRange<Int64> = 0...86_400
-  static let exitCodeRange: ClosedRange<Int64> = 0...255
+  public static let runSecondsRange: ClosedRange<Int64> = 0...86_400
+  public static let exitCodeRange: ClosedRange<Int64> = 0...255
 
   public var runSeconds: Int64
   public var exitCode: Int64

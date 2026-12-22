@@ -12,8 +12,8 @@ struct DiagnosticSpec: Sendable {
   static let defaultMemoryBytes: Int64 = 1 << 30
   static let defaultRetrySafety = RetrySafety.idempotent
 
-  static let runSecondsRange: ClosedRange<Int64> = 0...86_400
-  static let exitCodeRange: ClosedRange<Int64> = 0...255
+  static let runSecondsRange = DiagnosticTask.runSecondsRange
+  static let exitCodeRange = DiagnosticTask.exitCodeRange
   /// Positive, and an integer JSON carries exactly.
   static let maxRuntimeSecondsRange: ClosedRange<Int64> = 1...((1 << 53) - 1)
   static let memoryBytesRange: ClosedRange<Int64> = 1...((1 << 53) - 1)
@@ -74,12 +74,12 @@ extension Invocation {
   /// Signs a job-cancel and sends it; the job after the cancel.
   func cancel(jobID: String) async throws(Failure) -> Components.Schemas.Job {
     let requests = JobRequests(identity: identity, clock: environment.wallClock)
-    let cancel = try signed { () throws(JobRequestError) in
+    let signedCancel = try signed { () throws(JobRequestError) in
       try requests.cancel(jobID, under: roster.held)
     }
     let job = try await sendingAgainOnRosterChange { () async throws(Failure) in
       let answer = try await call {
-        try await api.cancelJob(path: .init(jobId: jobID), body: .signed(cancel))
+        try await api.cancelJob(path: .init(jobId: jobID), body: .signed(signedCancel))
       }
       switch answer {
       case .ok(let ok): return try decoded { try ok.body.json }
@@ -107,7 +107,9 @@ extension Invocation {
 
   /// Job `jobID` with the verdict on its result. The directory read before the verdict is asked again up to
   /// `retries` times.
-  func judgedJob(_ jobID: String, retrying retries: Int = 3) async throws(Failure) -> JudgedJob {
+  func judgedJob(_ jobID: String, retrying retries: Int = JobView.defaultPollRetries)
+    async throws(Failure) -> JudgedJob
+  {
     try await reading { () async throws(Failure) in
       try await judged(try await JobView.job(jobID, self), of: jobID, retrying: retries)
     }

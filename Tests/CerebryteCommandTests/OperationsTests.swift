@@ -34,30 +34,51 @@ func submitDiagnosticReturnsTheJob() async throws {
   }
 }
 
-/// The spec's ranges are the job's own: one past either end of a range is refused, so nothing is sent.
+/// The spec's ranges are the job's own: one past either end of a range is refused, so nothing is sent, and neither
+/// end is.
 @Test(.timeLimit(.minutes(1)))
 func diagnosticSpecRangesAreThoseAJobIsRefusedOutside() async throws {
   let scene = try await CommandScene()
-  let outside: [DiagnosticSpec] = [
-    DiagnosticSpec(runSeconds: DiagnosticSpec.runSecondsRange.upperBound + 1),
-    DiagnosticSpec(exitCode: DiagnosticSpec.exitCodeRange.upperBound + 1),
-    DiagnosticSpec(maxRuntimeSeconds: DiagnosticSpec.maxRuntimeSecondsRange.lowerBound - 1),
-    DiagnosticSpec(memoryBytes: DiagnosticSpec.memoryBytesRange.upperBound + 1),
+  let ranges: [(WritableKeyPath<DiagnosticSpec, Int64> & Sendable, ClosedRange<Int64>)] = [
+    (\.runSeconds, DiagnosticSpec.runSecondsRange),
+    (\.exitCode, DiagnosticSpec.exitCodeRange),
+    (\.maxRuntimeSeconds, DiagnosticSpec.maxRuntimeSecondsRange),
+    (\.memoryBytes, DiagnosticSpec.memoryBytesRange),
   ]
+  @Sendable func spec(
+    _ field: WritableKeyPath<DiagnosticSpec, Int64> & Sendable, _ value: Int64
+  ) -> DiagnosticSpec {
+    var spec = DiagnosticSpec()
+    spec[keyPath: field] = value
+    return spec
+  }
   try await serving(scene) { coordinator in
-    for spec in outside {
-      await #expect {
+    /// The token the submission of `spec` is refused with, or nil when it is accepted.
+    func refusal(_ spec: DiagnosticSpec) async throws -> String? {
+      do {
         _ = try await operating(scene, at: coordinator) { (invocation) async throws(Failure) in
           try await invocation.submitDiagnostic(spec)
         }
-      } throws: { error in
-        (error as? Failure)?.token == "usage"
+        return nil
+      } catch let failure as Failure {
+        return failure.token
+      }
+    }
+    for (field, range) in ranges {
+      for value in [range.lowerBound - 1, range.upperBound + 1] {
+        #expect(try await refusal(spec(field, value)) == "usage", "\(value) in \(range)")
       }
     }
     let jobs = try await operating(scene, at: coordinator) { (invocation) async throws(Failure) in
       try await invocation.jobPage(state: nil, band: nil, limit: nil, cursor: nil)
     }
     #expect(jobs.jobs.isEmpty)
+    // An end may still be refused for want of a node to run it, but not as a job no worker would take.
+    for (field, range) in ranges {
+      for value in [range.lowerBound, range.upperBound] {
+        #expect(try await refusal(spec(field, value)) != "usage", "\(value) in \(range)")
+      }
+    }
   }
 }
 

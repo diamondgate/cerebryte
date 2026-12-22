@@ -45,7 +45,7 @@ struct Submit: Command {
   var wait = false
 
   @Option(help: "While waiting, how many times in a row a poll that failed is asked again, 0 to 10.")
-  var pollRetries = 3
+  var pollRetries = JobView.defaultPollRetries
 
   /// How long past the job's expiry and maximum runtime --wait goes on: the coordinator's runtime grace, and as long
   /// again for its sweep and the worker's report.
@@ -124,7 +124,7 @@ struct Status: Command {
   @Option(
     help: "How many times in a row the directory read before a verdict is asked again when it fails, 0 to 10."
   )
-  var pollRetries = 3
+  var pollRetries = JobView.defaultPollRetries
 
   func validate() throws {
     try JobView.validate(jobID)
@@ -211,6 +211,8 @@ struct Cancel: Command {
 
 /// Reading and showing one job.
 enum JobView {
+  static let defaultPollRetries = 3
+
   static func validate(pollRetries: Int) throws {
     guard (0...10).contains(pollRetries) else { throw ValidationError("--poll-retries must be 0 to 10.") }
   }
