@@ -163,8 +163,11 @@ struct Invocation {
     let roster = try loadRoster(
       directory: directory, database: database, identity: identity, environment: environment, logger: logger)
     let carrier = environment.connect(address, logger)
+    let terminal = environment.terminal
+    let warningSeconds = options.clockOffsetWarningSeconds
     let session = SessionClient(
-      identity: identity, roster: roster, carrier: carrier, clock: environment.wallClock, logger: logger)
+      identity: identity, roster: roster, carrier: carrier, clock: environment.wallClock, logger: logger,
+      onSessionOpened: { opened in warnOfClockOffset(opened, beyond: warningSeconds, on: terminal) })
     let lastAnswer = LastAnswer()
     let api = Client(
       serverURL: address.url, transport: SessionClientTransport(client: session), middlewares: [lastAnswer])
@@ -172,6 +175,17 @@ struct Invocation {
       stateDirectory: directory, identity: identity, roster: roster,
       submittedJobs: SubmittedJobs(database: database), session: session, carrier: carrier, api: api,
       lastAnswer: lastAnswer, printsJSON: options.json, environment: environment)
+  }
+
+  /// The warning of a clock further off than `seconds` that a session opened showed, on standard error: signed
+  /// requests carry their time, and verifiers refuse those too far from their own.
+  private static func warnOfClockOffset(
+    _ opened: OpenedSession, beyond seconds: Int64, on terminal: any Terminal
+  ) {
+    guard opened.clockOffsetSeconds.magnitude > seconds.magnitude else { return }
+    terminal.write(
+      "cerebryte: clock_offset: the coordinator's clock is \(opened.clockOffsetSeconds) s from this one (bound "
+        + "\(opened.clockOffsetBoundSeconds) s), more than \(seconds) s; check both clocks\n", to: .error)
   }
 
   static func address(_ options: GlobalOptions) throws(Failure) -> CoordinatorAddress {

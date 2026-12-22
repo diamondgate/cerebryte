@@ -21,7 +21,19 @@ struct GlobalOptions: ParsableArguments {
   @Flag(help: "Log the client's session and roster events to standard error.")
   var verbose = false
 
+  @Option(
+    help: """
+      Warn on standard error, at each session opened, when the coordinator's clock is further than this many \
+      seconds from this one, 2 to 120.
+      """)
+  var clockOffsetWarningSeconds: Int64 = 5
+
+  static let clockOffsetWarningRange: ClosedRange<Int64> = 2...120
+
   func validate() throws {
+    guard Self.clockOffsetWarningRange.contains(clockOffsetWarningSeconds) else {
+      throw ValidationError("--clock-offset-warning-seconds must be 2 to 120.")
+    }
     do {
       _ = try CoordinatorAddress(coordinator)
     } catch {

@@ -14,20 +14,12 @@ struct Whoami: Command {
     discussion: """
       Opens a session, which sends no request, and reports what the client holds: its id and kind, how its key is \
       protected as the roster records it, the roster's version and how old its checkpoint is, and the clock \
-      offset the handshake showed. A clock further off than the warning bound is reported on standard error: \
+      offset the handshake showed, with how far either way it may be. A clock further off than \
+      --clock-offset-warning-seconds is reported on standard error, as by every command that opens a session: \
       signed requests carry their time, and a coordinator or worker refuses those too far from its own.
       """)
 
   @OptionGroup var global: GlobalOptions
-
-  @Option(help: "Warn when the clocks are further apart than this many seconds, 1 to 120.")
-  var clockOffsetWarningSeconds: Int64 = 30
-
-  func validate() throws {
-    guard (1...120).contains(clockOffsetWarningSeconds) else {
-      throw ValidationError("--clock-offset-warning-seconds must be 1 to 120.")
-    }
-  }
 
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     try await Invocation.run(global, in: environment, logger: logger) {
@@ -38,11 +30,6 @@ struct Whoami: Command {
         invocation.environment.terminal.write(try identity.json(), to: .output)
       } else {
         invocation.print(lines: identity.lines)
-      }
-      if abs(opened.clockOffsetSeconds) > clockOffsetWarningSeconds {
-        invocation.warn(
-          "clock_offset: the coordinator's clock is \(opened.clockOffsetSeconds) s from this one, more than "
-            + "\(clockOffsetWarningSeconds) s; check both clocks")
       }
     }
   }
@@ -67,6 +54,7 @@ struct Whoami: Command {
     let checkpoint_bound_seconds: Int64
     let coordinator: String
     let clock_offset_seconds: Int64
+    let clock_offset_bound_seconds: Int64
 
     init(_ invocation: Invocation, session: OpenedSession) {
       let held = invocation.roster.held
@@ -88,6 +76,7 @@ struct Whoami: Command {
       checkpoint_bound_seconds = RosterStaleness.otherWorkBound
       coordinator = session.responder
       clock_offset_seconds = session.clockOffsetSeconds
+      clock_offset_bound_seconds = session.clockOffsetBoundSeconds
     }
 
     var lines: [String] {
@@ -105,6 +94,7 @@ struct Whoami: Command {
         "roster_checkpoint: \(checkpoint)",
         "coordinator: \(coordinator)",
         "clock_offset_seconds: \(clock_offset_seconds)",
+        "clock_offset_bound_seconds: \(clock_offset_bound_seconds)",
       ]
     }
 
