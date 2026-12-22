@@ -171,6 +171,7 @@ private func changedSettings(
   var limits = ClockOffsetLimitSettings()
   limits.refuseMilliseconds = 8_000
   limits.samples = 50
+  limits.refusedSharePercent = 80
   let queue = try await CoordinatorServer.openQueue(
     stateDirectory: directory.path,
     clocks: .coordinator(following: fleet.clock), sleeper: ManualSleepClock(), alerts: { _ in },
@@ -182,6 +183,7 @@ private func changedSettings(
     log.all.filter { $0.1 == "coordinator_setting_changed" }.map { $0.2.mapValues { "\($0)" } } == [
       ["setting": "clock_offset_refuse_milliseconds", "value": "8000", "default": "5000"],
       ["setting": "clock_offset_samples", "value": "20", "default": "3"],
+      ["setting": "clock_offset_refused_share_percent", "value": "80", "default": "50"],
     ])
   let standard = try await open(try stateDirectory(fleet, storing: [fleet.roster]), fleet)
   #expect(standard.clockOffsetLimits == .defaults)

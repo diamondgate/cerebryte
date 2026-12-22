@@ -158,7 +158,8 @@ func aClockOffsetRestartFloorInRangeIsTaken(floor: Int64) throws {
     stateDir + [
       "--clock-offset-warn-milliseconds", "2000", "--clock-offset-refuse-milliseconds", "8000",
       "--clock-offset-samples", "5", "--clock-offset-vault-warn-milliseconds", "500",
-      "--clock-offset-vault-refuse-milliseconds", "1500",
+      "--clock-offset-vault-refuse-milliseconds", "1500", "--clock-offset-refused-share-percent", "75",
+      "--clock-offset-refused-share-min-nodes", "4",
     ]
   ).clockOffsetLimits
   #expect(parsed.warnMilliseconds == 2_000)
@@ -166,6 +167,8 @@ func aClockOffsetRestartFloorInRangeIsTaken(floor: Int64) throws {
   #expect(parsed.samples == 5)
   #expect(parsed.vaultWarnMilliseconds == 500)
   #expect(parsed.vaultRefuseMilliseconds == 1_500)
+  #expect(parsed.refusedSharePercent == 75)
+  #expect(parsed.refusedShareMinimumNodes == 4)
   let refusals: [([String], String)] = [
     (["--clock-offset-samples=0"], "clock_offset_samples is 0; it must be from 1 to 20"),
     (
@@ -179,6 +182,22 @@ func aClockOffsetRestartFloorInRangeIsTaken(floor: Int64) throws {
     (
       ["--clock-offset-vault-warn-milliseconds=3000"],
       "clock_offset_vault_refuse_milliseconds is 2000; it must be at least clock_offset_vault_warn_milliseconds, 3000"
+    ),
+    (
+      ["--clock-offset-refused-share-percent=9"],
+      "clock_offset_refused_share_percent is 9; it must be from 10 to 100"
+    ),
+    (
+      ["--clock-offset-refused-share-percent=101"],
+      "clock_offset_refused_share_percent is 101; it must be from 10 to 100"
+    ),
+    (
+      ["--clock-offset-refused-share-min-nodes=0"],
+      "clock_offset_refused_share_min_nodes is 0; it must be from 1 to 1000"
+    ),
+    (
+      ["--clock-offset-refused-share-min-nodes=1001"],
+      "clock_offset_refused_share_min_nodes is 1001; it must be from 1 to 1000"
     ),
   ]
   for (arguments, message) in refusals {
