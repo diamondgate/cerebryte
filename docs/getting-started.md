@@ -51,6 +51,8 @@ swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/us
 
 The first build downloads Swift package dependencies (pinned in `Package.resolved`) and generates the API code from `Sources/CerebryteAPI/openapi.yaml`.
 
+`swift build` makes a debug build, for development only. Production nodes run a release build, `swift build -c release`, which leaves out the development options ([Operations](operations.md#node-bootstrap-outline)).
+
 ## Run the coordinator
 
 The coordinator keeps its queue in a state directory you create, owned by you and closed to everyone else. It also needs the fleet's trust file there before it starts. Until the vault and its console exist, create an **insecure development fleet**, whose rosters are signed by a development key alone, with `cerebryte-dev` (macOS only, never part of a release):
