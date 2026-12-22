@@ -1,7 +1,6 @@
 import ArgumentParser
 import CerebryteAPI
 import CerebryteClient
-import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import Foundation
@@ -126,12 +125,7 @@ struct Policy: Command {
   }
 
   private static func show(_ invocation: Invocation) async throws(Failure) {
-    let answer = try await invocation.call { try await invocation.api.getSchedulingTuning() }
-    let policy: Components.Schemas.SchedulingPolicy
-    switch answer {
-    case .ok(let ok): policy = try invocation.decoded { try ok.body.json }
-    case .default(let status, let problem): throw Invocation.refusal(status, problem)
-    }
+    let policy = try await invocation.schedulingTuning()
     guard !invocation.printsJSON else { return try invocation.printAnswer() }
     invocation.print(lines: lines(policy))
   }
@@ -259,11 +253,7 @@ struct Metrics: Command {
 
   /// The API's JSON, once it decodes as a snapshot.
   private static func showJSON(_ invocation: Invocation) async throws(Failure) {
-    let answer = try await invocation.call { try await invocation.api.getMetrics() }
-    switch answer {
-    case .ok(let ok): _ = try invocation.decoded { try ok.body.json }
-    case .default(let status, let problem): throw Invocation.refusal(status, problem)
-    }
+    _ = try await invocation.metricsSnapshot()
     try invocation.printAnswer()
   }
 
@@ -291,8 +281,7 @@ private enum NodeReportView {
   static func show(
     _ node: String, verifying: Bool, asJSON: Bool, maxAgeSeconds: Int64, _ invocation: Invocation
   ) async throws(Failure) {
-    let report = try await fetched(node, invocation)
-    let read = verifying ? try await verified(report, of: node, invocation) : try unchecked(report, of: node)
+    let read = try await invocation.nodeReport(node, verifying: verifying)
     let kept = read.body.samples.compactMap {
       ReportedSample(name: $0.name, labels: $0.labels, value: $0.value)
     }
@@ -317,7 +306,7 @@ private enum NodeReportView {
   /// When the report was signed, how long ago on this client's clock, and the run it counts: on standard error in
   /// every format, so a report served as current but minutes old is seen as such.
   private static func warnOfAge(
-    _ read: Read, of node: String, maxAgeSeconds: Int64, _ invocation: Invocation
+    _ read: NodeReportRead, of node: String, maxAgeSeconds: Int64, _ invocation: Invocation
   ) {
     let name = Text.printable(node)
     let age = wholeSeconds(invocation.environment.wallClock.now()) - read.signedAt
@@ -339,52 +328,6 @@ private enum NodeReportView {
     }
   }
 
-  /// A report, and when it was signed, with whether the client verified it.
-  struct Read {
-    let body: NodeMetricsBody
-    let signedAt: Int64
-    let verified: Bool
-  }
-
-  /// The report's exact bytes, as the coordinator served them.
-  private static func fetched(_ node: String, _ invocation: Invocation) async throws(Failure) -> Data {
-    let answer = try await invocation.call {
-      try await invocation.api.getNodeMetricsReport(path: .init(nodeId: node))
-    }
-    switch answer {
-    case .ok(let ok):
-      _ = try invocation.decoded { try ok.body.application_vnd_period_cerebryte_period_signed_hyphen_object }
-    case .default(let status, let problem): throw Invocation.refusal(status, problem)
-    }
-    return try invocation.lastAnswerBody()
-  }
-
-  /// The report once it verifies under the roster the directory serves now: one within its freshness bound may
-  /// predate the node's suspension.
-  private static func verified(_ report: Data, of node: String, _ invocation: Invocation)
-    async throws(Failure)
-    -> Read
-  {
-    _ = try await invocation.readDirectory()
-    switch ReportCheck.verdict(on: report, of: node, under: invocation.roster.held) {
-    case .verified(let body, let signedAt):
-      return Read(body: body, signedAt: signedAt, verified: true)
-    case .unverified(let reason):
-      throw .noted(
-        .refused(reason: "report_unverified", status: nil),
-        "\(reason): node \(Text.printable(node))'s report as the coordinator served it does not verify against "
-          + "this client's roster; do not trust it")
-    }
-  }
-
-  /// The report as served, read but not checked.
-  private static func unchecked(_ report: Data, of node: String) throws(Failure) -> Read {
-    guard let object = try? SignedObject(parsing: report),
-      let body = try? StrictJSONBody.decode(NodeMetricsBody.self, from: object.body)
-    else { throw .outcomeUnknown("invalid_response") }
-    return Read(body: body, signedAt: object.header.issuedAt, verified: false)
-  }
-
   private static func printJSON(_ line: ReportLine, _ invocation: Invocation) throws(Failure) {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -403,7 +346,7 @@ private struct ReportLine: Encodable {
   let verified: Bool
   let families: [MetricsSnapshot.Family]
 
-  init(node: String, read: NodeReportView.Read, families: [MetricsSnapshot.Family]) {
+  init(node: String, read: NodeReportRead, families: [MetricsSnapshot.Family]) {
     node_id = node
     started_at = read.body.startedAt
     sequence = read.body.sequence

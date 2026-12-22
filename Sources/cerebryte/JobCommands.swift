@@ -24,19 +24,19 @@ struct Submit: Command {
   @OptionGroup var global: GlobalOptions
 
   @Option(help: "How long the task waits before it reports, 0 to 86400.")
-  var runSeconds: Int64 = 5
+  var runSeconds = DiagnosticSpec.defaultRunSeconds
 
   @Option(help: "The exit code the task reports, 0 to 255.")
-  var exitCode: Int64 = 0
+  var exitCode = DiagnosticSpec.defaultExitCode
 
   @Option(help: "The job's maximum runtime; past it the worker stops it as failed.")
-  var maxRuntimeSeconds: Int64 = 60
+  var maxRuntimeSeconds = DiagnosticSpec.defaultMaxRuntimeSeconds
 
   @Option(help: "The memory the job asks for, in bytes.")
-  var memoryBytes: Int64 = 1 << 30
+  var memoryBytes = DiagnosticSpec.defaultMemoryBytes
 
   @Option(help: "idempotent, side_effects or checkpointed.")
-  var retrySafety = RetrySafety.idempotent
+  var retrySafety = DiagnosticSpec.defaultRetrySafety
 
   @Option(help: "interactive, ci, batch or background. Default: batch.")
   var band: Band?
@@ -56,42 +56,23 @@ struct Submit: Command {
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     try await Invocation.run(global, in: environment, logger: logger) {
       (invocation) async throws(Failure) -> Void in
-      let job = try await sealedJob(invocation)
-      try record(job, invocation)
-      let submitted = try await submitted(job, invocation)
+      let job = try await invocation.submitDiagnostic(
+        DiagnosticSpec(
+          runSeconds: runSeconds, exitCode: exitCode, maxRuntimeSeconds: maxRuntimeSeconds,
+          memoryBytes: memoryBytes, retrySafety: retrySafety, band: band))
       do throws(Failure) {
-        try await follow(job, submitted, invocation)
+        try await follow(job, invocation)
       } catch {
         throw error.noting("job \(job.jobID) was submitted; see it with `cerebryte status \(job.jobID)`")
       }
     }
   }
 
-  /// Sends `job`, and once more if the roster changed under it; a failure names the job and says whether it was
-  /// submitted.
-  private func submitted(_ job: SealedJob, _ invocation: Invocation) async throws(Failure)
-    -> Components.Schemas.Job
-  {
-    do {
-      let submitted = try await invocation.sendingAgainOnRosterChange { () async throws(Failure) in
-        try await submit(job.signed, invocation)
-      }
-      try JobView.require(submitted, is: job.jobID)
-      return submitted
-    } catch {
-      guard case .outcomeUnknown = error else { throw error.noting("job \(job.jobID) was not submitted") }
-      throw error.noting(
-        "job \(job.jobID) may have been submitted: check with `cerebryte status \(job.jobID)`")
-    }
-  }
-
   /// Reports the job submitted, then waits for it if asked.
-  private func follow(_ job: SealedJob, _ submitted: Components.Schemas.Job, _ invocation: Invocation)
-    async throws(Failure)
-  {
+  private func follow(_ job: SubmittedDiagnostic, _ invocation: Invocation) async throws(Failure) {
     if global.json { try invocation.writeLine(json: SubmissionLine(job)) }
     if !global.json || !wait {
-      try report(job, submitted, invocation)
+      try report(job, invocation)
     }
     guard wait else { return }
     try await JobView.await(
@@ -99,58 +80,22 @@ struct Submit: Command {
   }
 
   /// When the job could no longer be running, by its own spec: its expiry, its maximum runtime and the grace.
-  private func waitDeadline(_ job: SealedJob) throws(Failure) -> Int64 {
+  private func waitDeadline(_ job: SubmittedDiagnostic) throws(Failure) -> Int64 {
     guard let header = try? SignedObject(parsing: job.signed).header else {
       throw .local("the job signed does not parse")
     }
     return header.expiresAt + maxRuntimeSeconds + Self.waitGraceSeconds
   }
 
-  /// Records `job`'s spec before it is sent, so its result can be judged against it (``SubmittedJobs``).
-  private func record(_ job: SealedJob, _ invocation: Invocation) throws(Failure) {
-    do {
-      try invocation.submittedJobs.record(job, at: wholeSeconds(invocation.environment.wallClock.now()))
-    } catch {
-      throw .local(
-        "state_directory_unusable: the job could not be recorded: \(error.detail); it was not submitted")
-    }
-  }
-
-  /// The job, sealed to the nodes the directory read now shows.
-  private func sealedJob(_ invocation: Invocation) async throws(Failure) -> SealedJob {
-    let requests = JobRequests(identity: invocation.identity, clock: invocation.environment.wallClock)
-    let directory = try await invocation.readDirectory()
-    let schedule = Schedule(
-      jobClass: DiagnosticTask.jobClass, band: band, resources: ResourceRequest(memoryBytes: memoryBytes),
-      retrySafety: retrySafety, maxRuntimeSeconds: maxRuntimeSeconds)
-    let payload = JobPayload(task: .diagnostic(DiagnosticTask(runSeconds: runSeconds, exitCode: exitCode)))
-    return try signed { () throws(JobRequestError) in
-      try requests.job(
-        schedule, payload: payload, prekeys: directory.prekeys.map { Data($0.data) },
-        under: invocation.roster.held)
-    }
-  }
-
-  private func submit(_ job: Data, _ invocation: Invocation) async throws(Failure) -> Components.Schemas.Job {
-    let answer = try await invocation.call { try await invocation.api.submitJob(body: .signed(job)) }
-    switch answer {
-    case .created(let created): return try invocation.decoded { try created.body.json }
-    case .ok(let ok): return try invocation.decoded { try ok.body.json }
-    case .default(let status, let problem): throw Invocation.refusal(status, problem)
-    }
-  }
-
-  private func report(_ job: SealedJob, _ submitted: Components.Schemas.Job, _ invocation: Invocation)
-    throws(Failure)
-  {
+  private func report(_ job: SubmittedDiagnostic, _ invocation: Invocation) throws(Failure) {
     guard !global.json else { return try invocation.printAnswer() }
     var lines = [
       "job_id: \(job.jobID)",
-      "state: \(submitted.state.rawValue)",
-      "sealed_to: \(job.recipients.joined(separator: ", "))",
+      "state: \(job.state.rawValue)",
+      "sealed_to: \(job.sealedTo.joined(separator: ", "))",
     ]
     for leftOut in job.leftOut {
-      lines.append("left_out: \(leftOut.node) (\(leftOut.reason.rawValue))")
+      lines.append("left_out: \(leftOut.node) (\(leftOut.reason))")
     }
     for refused in job.refused {
       lines.append("prekey_refused: \(refused.node ?? "unnamed") (\(refused.reason))")
@@ -190,8 +135,7 @@ struct Status: Command {
     try await Invocation.run(global, in: environment, logger: logger) {
       (invocation) async throws(Failure) -> Void in
       try await invocation.reading { () async throws(Failure) in
-        try await JobView.show(
-          try await JobView.job(jobID, invocation), of: jobID, retrying: pollRetries, invocation)
+        try JobView.show(try await invocation.judgedJob(jobID, retrying: pollRetries), invocation)
       }
     }
   }
@@ -228,14 +172,7 @@ struct Jobs: Command {
   }
 
   private func list(_ invocation: Invocation) async throws(Failure) {
-    let answer = try await invocation.call {
-      try await invocation.api.listJobs(query: .init(state: state, band: band, limit: limit, cursor: cursor))
-    }
-    let page: Components.Schemas.JobPage
-    switch answer {
-    case .ok(let ok): page = try invocation.decoded { try ok.body.json }
-    case .default(let status, let problem): throw Invocation.refusal(status, problem)
-    }
+    let page = try await invocation.jobPage(state: state, band: band, limit: limit, cursor: cursor)
     guard !global.json else { return try invocation.printAnswer() }
     var lines = page.jobs.map { job in
       "\(job.job_id)  \(job.state.rawValue)  \(job.band.rawValue)  \(job.job_class)  "
@@ -265,20 +202,7 @@ struct Cancel: Command {
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     try await Invocation.run(global, in: environment, logger: logger) {
       (invocation) async throws(Failure) -> Void in
-      let requests = JobRequests(identity: invocation.identity, clock: invocation.environment.wallClock)
-      let cancel = try signed { () throws(JobRequestError) in
-        try requests.cancel(jobID, under: invocation.roster.held)
-      }
-      let job = try await invocation.sendingAgainOnRosterChange { () async throws(Failure) in
-        let answer = try await invocation.call {
-          try await invocation.api.cancelJob(path: .init(jobId: jobID), body: .signed(cancel))
-        }
-        switch answer {
-        case .ok(let ok): return try invocation.decoded { try ok.body.json }
-        case .default(let status, let problem): throw Invocation.refusal(status, problem)
-        }
-      }
-      try JobView.require(job, is: jobID)
+      let job = try await invocation.cancel(jobID: jobID)
       guard !global.json else { return try invocation.printAnswer() }
       invocation.print(lines: ["job_id: \(job.job_id)", "state: \(job.state.rawValue) (\(job.state_reason))"])
     }
@@ -330,7 +254,7 @@ enum JobView {
       }
       job = try await polled(jobID, retrying: retries, invocation)
     }
-    try await show(job, of: jobID, retrying: retries, invocation)
+    try show(try await invocation.judged(job, of: jobID, retrying: retries), invocation)
   }
 
   /// Job `jobID`, asked again after a pause when no answer came back or the coordinator was not reached. An answer
@@ -378,14 +302,11 @@ enum JobView {
   }
 
   /// Prints the job, and the verdict on its result: in text, or, for `--json`, the API's JSON with the verdict on
-  /// standard error. The directory read before the verdict is asked again up to `retries` times.
-  static func show(
-    _ job: Components.Schemas.Job, of jobID: String, retrying retries: Int, _ invocation: Invocation
-  ) async throws(Failure) {
-    // The job's JSON, kept before the directory read the verdict makes answers.
-    let answer = invocation.printsJSON ? try invocation.lastAnswerBody() : nil
-    let judgment = try await judgment(on: job, of: jobID, retrying: retries, invocation)
-    if let answer {
+  /// standard error.
+  static func show(_ judged: JudgedJob, _ invocation: Invocation) throws(Failure) {
+    let job = judged.job
+    let judgment = judged.judgment
+    if let answer = judged.answer {
       try invocation.printAnswer(answer)
       try invocation.writeLine(json: VerdictLine(judgment))
       return
@@ -427,7 +348,7 @@ enum JobView {
   /// still within its freshness bound may predate the signer's revocation, or its enrollment. When the directory
   /// cannot be read, the result is judged under the roster held, which the session found within its bound, and the
   /// judgment says so.
-  private static func judgment(
+  static func judgment(
     on job: Components.Schemas.Job, of jobID: String, retrying retries: Int, _ invocation: Invocation
   ) async throws(Failure) -> Judgment? {
     guard let result = job.result_object.map({ Data($0.data) }) else { return nil }
@@ -459,7 +380,7 @@ enum JobView {
 }
 
 /// A verdict, and whether the roster it was judged under was refreshed from the directory first.
-private struct Judgment {
+struct Judgment {
   let verdict: ResultVerdict
   /// Why the directory read failed; nil once it was read.
   let rosterRefreshFailure: String?
@@ -492,10 +413,10 @@ private struct SubmissionLine: Encodable {
   let left_out: [LeftOut]
   let prekey_refused: [Refused]
 
-  init(_ job: SealedJob) {
+  init(_ job: SubmittedDiagnostic) {
     job_id = job.jobID
-    sealed_to = job.recipients
-    left_out = job.leftOut.map { LeftOut(node: $0.node, reason: $0.reason.rawValue) }
+    sealed_to = job.sealedTo
+    left_out = job.leftOut.map { LeftOut(node: $0.node, reason: $0.reason) }
     prekey_refused = job.refused.map { Refused(node: $0.node, reason: $0.reason) }
   }
 }
