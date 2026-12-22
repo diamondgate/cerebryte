@@ -82,9 +82,6 @@ public enum WorkerStartup {
     } catch {
       throw .clockMark("\(error)")
     }
-    // A worker measures its clock against the coordinator's: until it has, it adopts no forward step, enrolling
-    // included.
-    clockGuard.observeAgreement(.unsure)
     if try WorkerEnrollment.isNeeded(stateDirectory: stateDirectory, database: database) {
       // Enrollment judges the bundle by guarded time, as everything the worker verifies.
       var enrollment = WorkerEnrollment(
@@ -92,6 +89,10 @@ public enum WorkerStartup {
         alerts: alertLogger(logger), logger: logger)
       try await enrollment.run(clock: clock)
     }
+    // From here the worker measures its clock against the coordinator's, and until it has, it adopts no forward
+    // step. Not while enrolling: it has nothing to measure by until enrolled, and a step left unadopted would keep
+    // it refusing its approval, signed on the new time.
+    clockGuard.observeAgreement(.unsure)
     let trust: FleetTrust
     do {
       trust = try FleetTrustFile.load(from: stateDirectory)

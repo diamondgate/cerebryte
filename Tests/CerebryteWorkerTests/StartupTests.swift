@@ -61,8 +61,9 @@ private struct WorkerState {
     ])
 }
 
-/// A worker's clock guard is fed its measure from the start, before enrollment or anything else reads it: with
-/// none yet, a forward step is adopted only once the worker's estimate agrees (docs/spec/time.md, "Limits").
+/// A worker's clock guard is fed its measure from the start of its engine, before anything the engine does reads
+/// it: with none yet, a forward step is adopted only once the worker's estimate agrees (docs/spec/time.md,
+/// "Limits").
 @Test(.timeLimit(.minutes(1))) func aWorkersClockGuardAwaitsItsMeasureFromTheStart() async throws {
   let engine = try await WorkerState().open()
   #expect(await engine.environment.clockGuard.agreement == .unsure)
