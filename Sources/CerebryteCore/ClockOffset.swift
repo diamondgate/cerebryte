@@ -51,8 +51,8 @@ package struct ClockOffsetSample: Equatable, Sendable {
   package var boundMilliseconds: Double { (Double(highest) - Double(lowest)) / 2 }
 
   /// The time the exchange spent between the two nodes: the node's wait for the answer less the coordinator's
-  /// time holding it.
-  package var roundTripMilliseconds: Int64 { highest - lowest - 2 }
+  /// time holding it. Flooring can make that -1 ms, which is taken as none.
+  package var roundTripMilliseconds: Int64 { max(0, highest - lowest - 2) }
 }
 
 /// The estimate of a node's clock less the coordinator's, from the latest exchanges: of the last `window` samples,
