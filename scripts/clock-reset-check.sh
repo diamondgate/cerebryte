@@ -46,28 +46,39 @@ forget() {
 }
 
 # Starts a command in the background, reading what launch reads, with its output in file $1, and keeps its PID in
-# $launched.
+# $launched. Each line of pids is a PID, its program and its subcommand, separated by tabs.
 launch() {
   local output=$1
   shift
   "$@" <&0 >"$output" 2>&1 &
   launched=$!
   started="$started $launched"
-  printf '%s %s\n' "$launched" "$2" >>"$work/pids"
+  printf '%s\t%s\t%s\n' "$launched" "$1" "${2:-}" >>"$work/pids"
 }
 
-# Stops one process this script started: SIGTERM, then SIGKILL if it has not exited within 30 s.
+# Whether PID $1 is still the process launch started under it: a child of this script running the program pids
+# records for it, not a process that took the PID once it had ended.
+still_ours() {
+  local program parent command
+  program="$(awk -F'\t' -v pid="$1" '$1 == pid { program = $2 } END { print program }' "$work/pids")"
+  read -r parent command < <(ps -p "$1" -o ppid= -o command= 2>/dev/null) || return 1
+  [[ -n $program && $parent == "$$" && $command == "$program "* ]]
+}
+
+# Stops one process this script started, if it still runs: SIGTERM, then SIGKILL if it has not exited within 30 s.
 stop() {
   local pid=$1 deadline=$((SECONDS + 30))
-  kill -TERM "$pid" 2>/dev/null || true
-  while kill -0 "$pid" 2>/dev/null; do
-    if ((SECONDS >= deadline)); then
-      kill -KILL "$pid" 2>/dev/null || true
-      break
-    fi
-    sleep 1
-  done
-  wait "$pid" 2>/dev/null || true
+  if still_ours "$pid"; then
+    kill -TERM "$pid" 2>/dev/null || true
+    while still_ours "$pid"; do
+      if ((SECONDS >= deadline)); then
+        kill -KILL "$pid" 2>/dev/null || true
+        break
+      fi
+      sleep 1
+    done
+    wait "$pid" 2>/dev/null || true
+  fi
   forget "$pid"
 }
 
@@ -134,17 +145,27 @@ line_of() {
   done < <(grep -nE " $event\$" "$file" 2>/dev/null)
 }
 
-# The value of field $3 in the last line of log $1 for event $2.
+# Sets variable $1 to the value of field $4 in the last line of log $2 for event $3; fails the check if there is
+# none.
 field_of() {
-  grep -E " $2\$" "$1" | tail -1 | tr ' ' '\n' | sed -n "s/^$3=//p" | tail -1
+  local value
+  value="$({ grep -E " $3\$" "$2" || true; } | tail -1 | tr ' ' '\n' | sed -n "s/^$4=//p" | tail -1)"
+  [[ -n $value ]] || fail "no $4 in the last $3 of $2"
+  printf -v "$1" '%s' "$value"
 }
+
+# Whether the JSON answer in file $1 has member $2 with the string value $3.
+answered() { grep -Eq "^ *\"$2\" *: *\"$3\",?\$" "$1"; }
+
+# Every request to a listener is bounded, so one that takes a connection but never answers cannot stall the check.
+http() { curl --max-time 10 "$@"; }
 
 say "building the debug executables"
 swift build --package-path "$repo_root" >"$work/build.log" 2>&1 || fail "the build failed; see build.log"
 bin="$(swift build --package-path "$repo_root" --show-bin-path)"
 dev() { "$bin/cerebryte-dev" "$@"; }
 device=(--state-directory "$device_state" --coordinator "$url")
-curl -fs -o /dev/null "$url/health" && fail "something already answers on port $port; set CEREBRYTE_CHECK_PORT"
+http -fs -o /dev/null "$url/health" && fail "something already answers on port $port; set CEREBRYTE_CHECK_PORT"
 
 coordinator_pid=""
 coordinator_starts=0
@@ -156,7 +177,7 @@ start_coordinator() {
     --metrics-listen "$coordinator_scrape" --clock-step-settle-seconds "$settle" --clock-offset-seconds "$1" \
     </dev/null
   coordinator_pid=$launched
-  wait_until 60 curl -fs -o /dev/null "$url/health" || fail "the coordinator did not answer its health check"
+  wait_until 60 http -fs -o /dev/null "$url/health" || fail "the coordinator did not answer its health check"
   kill -0 "$coordinator_pid" 2>/dev/null || fail "the coordinator stopped; see $coordinator_log"
 }
 
@@ -200,7 +221,7 @@ publish_checkpoint() {
   newest="$(ls "$fleet" | sed -n 's/^roster-\([0-9]*\)\.cbo$/\1/p' | sort -n | tail -1)"
   checkpoint="$fleet/checkpoint-$newest-at-$SECONDS.cbo"
   dev checkpoint sign --dir "$fleet" --roster "$fleet/roster-$newest.cbo" --output "$checkpoint" >/dev/null
-  curl -fsS -o /dev/null -X PUT -H 'Content-Type: application/vnd.cerebryte.signed-object' \
+  http -fsS -o /dev/null -X PUT -H 'Content-Type: application/vnd.cerebryte.signed-object' \
     --data-binary @"$checkpoint" "$url/roster/checkpoint" ||
     fail "the coordinator refused a new checkpoint"
 }
@@ -215,7 +236,7 @@ submit_job() {
 # Waits at most 180 s for the job submitted as $1 to succeed.
 job_succeeded() {
   await "$job_pid" 180 || fail "the job ($1) did not end in time, or was refused; see job-$1.txt"
-  grep -q 'succeeded' "$work/job-$1.txt" || fail "the job ($1) did not succeed; see job-$1.txt"
+  grep -q '^state: succeeded ' "$work/job-$1.txt" || fail "the job ($1) did not succeed; see job-$1.txt"
 }
 
 # Submits a short job and waits at most 180 s for it to succeed.
@@ -234,7 +255,7 @@ offered_after() {
 
 # The scrape token is read here only to pass it to curl through a file descriptor, never on the command line.
 scrape() {
-  curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$1/metrics-scrape-token")") "http://$2/metrics"
+  http -fsS -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$1/metrics-scrape-token")") "http://$2/metrics"
 }
 
 # Whether the worker, once it has run until $SECONDS reaches $1, is still behind its mark.
@@ -249,7 +270,7 @@ start_coordinator 0
 for object in roster-1 checkpoint-1; do
   endpoint=/roster
   [[ $object == checkpoint-1 ]] && endpoint=/roster/checkpoint
-  curl -fsS -o /dev/null -X PUT -H 'Content-Type: application/vnd.cerebryte.signed-object' \
+  http -fsS -o /dev/null -X PUT -H 'Content-Type: application/vnd.cerebryte.signed-object' \
     --data-binary @"$fleet/$object.cbo" "$url$endpoint" || fail "the coordinator refused $object"
 done
 dev enrollment prekey --dir "$fleet" --send --coordinator "$url" >"$work/prekey.txt" 2>&1
@@ -339,9 +360,9 @@ stop "$coordinator_pid"
 say "the coordinator's clock is corrected: it is behind its mark"
 start_coordinator 0
 wait_until 30 logged "$coordinator_log" clock_gap_at_start state=behind || fail "the coordinator did not start behind"
-high_water="$(field_of "$coordinator_log" clock_gap_at_start high_water)"
-status="$(curl -sS -o "$work/behind-answer.json" -w '%{http_code}' "$url/sessions/responder")"
-[[ $status == 503 ]] && grep -q clock_behind "$work/behind-answer.json" ||
+field_of high_water "$coordinator_log" clock_gap_at_start high_water
+status="$(http -sS -o "$work/behind-answer.json" -w '%{http_code}' "$url/sessions/responder")"
+[[ $status == 503 ]] && answered "$work/behind-answer.json" reason clock_behind ||
   fail "the coordinator answered $status, not 503 clock_behind"
 scrape "$coordinator_state" "$coordinator_scrape" |
   grep -E '^cerebryte_clock_state\{.*state="behind".*\} 1' >/dev/null ||
@@ -354,20 +375,20 @@ dev clock reset --dir "$fleet" --node coordinator-1 --replaces $((high_water - 1
   --output "$fleet/clock-reset-coordinator-wrong-mark.cbo" --send --coordinator "$url" \
   >"$work/reset-wrong-mark.txt" 2>&1 &&
   fail "the coordinator applied a reset naming another mark"
-grep -q mark_mismatch "$work/reset-wrong-mark.txt" || fail "the coordinator did not refuse it as mark_mismatch"
+answered "$work/reset-wrong-mark.txt" reason mark_mismatch || fail "the coordinator did not refuse it as mark_mismatch"
 
 say "a reset of the coordinator's mark, $high_water"
 dev clock reset --dir "$fleet" --node coordinator-1 --replaces "$high_water" --reason "local clock reset check" \
   --output "$fleet/clock-reset-coordinator.cbo" --send --coordinator "$url" >"$work/reset-coordinator.txt" 2>&1 ||
   fail "the coordinator refused its reset; see reset-coordinator.txt"
-grep -q applied "$work/reset-coordinator.txt" || fail "the coordinator did not apply its reset"
+answered "$work/reset-coordinator.txt" outcome applied || fail "the coordinator did not apply its reset"
 wait_until 30 logged "$coordinator_log" clock_reset_applied "replaced_high_water=$high_water" ||
   fail "the coordinator logged no clock_reset_applied"
 wait_until 30 logged "$coordinator_log" clock_state_changed from=quarantined to=ok ||
   fail "the coordinator did not complete its quarantine"
 publish_checkpoint
 job_succeeds after-coordinator-reset
-grep -q session_opened "$work/job-after-coordinator-reset.txt" || fail "the device opened no new session"
+grep -q '^info session_opened ' "$work/job-after-coordinator-reset.txt" || fail "the device opened no new session"
 
 say "the worker's clock runs $ahead s ahead until its mark follows"
 stop "$worker_pid"
@@ -379,13 +400,13 @@ stop "$worker_pid"
 say "the worker's clock is corrected: it is behind its mark"
 start_worker 0
 wait_until 30 logged "$worker_log" clock_gap_at_start state=behind || fail "the worker did not start behind"
-high_water="$(field_of "$worker_log" clock_gap_at_start high_water)"
+field_of high_water "$worker_log" clock_gap_at_start high_water
 
 say "a reset of the worker's mark, $high_water, relayed by the coordinator"
 dev clock reset --dir "$fleet" --node mac-1 --replaces "$high_water" --reason "local clock reset check" \
   --output "$fleet/clock-reset-mac-1.cbo" --send --coordinator "$url" >"$work/reset-worker.txt" 2>&1 ||
   fail "the coordinator refused the worker's reset; see reset-worker.txt"
-grep -q held "$work/reset-worker.txt" || fail "the coordinator did not hold the worker's reset"
+answered "$work/reset-worker.txt" outcome held || fail "the coordinator did not hold the worker's reset"
 wait_until 60 logged "$worker_log" clock_state_changed from=quarantined to=ok ||
   fail "the worker did not apply its reset and complete its quarantine"
 logged "$worker_log" clock_reset_applied "replaced_high_water=$high_water" ||
