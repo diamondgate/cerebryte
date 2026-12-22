@@ -50,13 +50,10 @@ extension ToolOutcome {
     }
   }
 
-  /// The job an unknown outcome concerned, if what the handler gave is a job id, 64 lowercase hex digits: it goes
-  /// to the model and the journal as it is.
+  /// The job an unknown outcome concerned, when the handler gave a job id.
   var unknownJobID: String? {
-    guard case .outcomeUnknown(let jobID?) = self, jobID.utf8.count == 64,
-      jobID.utf8.allSatisfy({ "0123456789abcdef".utf8.contains($0) })
-    else { return nil }
-    return jobID
+    guard case .outcomeUnknown(let jobID?) = self else { return nil }
+    return jobID.asJobID
   }
 }
 
@@ -71,6 +68,11 @@ extension UntrustedText {
 }
 
 extension String {
+  /// This text if it is a job id, 64 lowercase hex digits; only such a one goes to the model or the journal as an id.
+  var asJobID: String? {
+    utf8.count == 64 && utf8.allSatisfy({ "0123456789abcdef".utf8.contains($0) }) ? self : nil
+  }
+
   /// Cut to a length that text from outside may take up in a message.
   var bounded: String {
     String(String.UnicodeScalarView(unicodeScalars.prefix(500)))

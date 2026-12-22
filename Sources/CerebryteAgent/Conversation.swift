@@ -483,9 +483,10 @@ public actor Conversation {
     _ call: ToolCall, _ permission: Permission, outcome: String, result: JSONValue? = nil,
     unknownJobID: String? = nil
   ) -> AuditEntry {
+    // A submission names no job in its input: its result does.
     var jobID = unknownJobID
-    if jobID == nil, case .string(let named) = result?["jobId"] ?? call.input["jobId"] {
-      jobID = named.bounded
+    if jobID == nil, case .string(let named) = call.input["job_id"] ?? result?["job_id"] {
+      jobID = named.asJobID
     }
     return AuditEntry(
       time: Int64(Date().timeIntervalSince1970), conversation: id, tool: call.name, arguments: call.input,

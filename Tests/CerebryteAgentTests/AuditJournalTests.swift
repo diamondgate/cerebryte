@@ -18,9 +18,9 @@ import Testing
     try await second.record(entry(tool: "getJob", jobID: nil))
 
     let expected =
-      #"{"arguments":{"b":2,"jobId":"a\nb/c"},"conversation":"one","decision":"approved","#
+      #"{"arguments":{"b":2,"job_id":"a\nb/c"},"conversation":"one","decision":"approved","#
       + #""decisionSource":"prompt","jobID":"j1","outcome":"ok","time":7,"tool":"cancelJob"}"# + "\n"
-      + #"{"arguments":{"b":2,"jobId":"a\nb/c"},"conversation":"one","decision":"approved","#
+      + #"{"arguments":{"b":2,"job_id":"a\nb/c"},"conversation":"one","decision":"approved","#
       + #""decisionSource":"prompt","outcome":"ok","time":7,"tool":"getJob"}"# + "\n"
     #expect(try String(contentsOfFile: path, encoding: .utf8) == expected)
   }
@@ -93,7 +93,7 @@ func journalRefusesGroupWritable(mode: Int) throws {
   #expect(entries.map(\.decisionSource) == ["prompt", "prompt", "session", "session"])
   #expect(entries.map(\.outcome) == ["started", "ok", "started", "ok"])
   #expect(entries.allSatisfy { $0.tool == "cancelJob" && $0.arguments == cancelCall.input })
-  #expect(entries.allSatisfy { $0.jobID == "j1" })
+  #expect(entries.allSatisfy { $0.jobID == cancelledJob })
   #expect(Set(entries.map(\.conversation)).count == 1)
   #expect(entries.allSatisfy { $0.time >= started && $0.conversation.isEmpty == false })
 }
@@ -115,15 +115,41 @@ func journalRefusesGroupWritable(mode: Int) throws {
   #expect(entries.map(\.outcome) == ["declined", "denied", "refused"])
 }
 
-@Test(.timeLimit(.minutes(1))) func theJobIDOfAResultIsJournaled() async throws {
-  let result = ToolOutcome.result(.object(["jobId": .string("new")]), untrusted: [])
+private let submittedJob = String(repeating: "5b", count: 32)
+
+/// A submission names no job in its input: its id is known once the result is back.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(submittedJob, submittedJob), (submittedJob.uppercased(), nil), ("j1", nil)])
+func theJobIDOfASubmissionComesFromItsResult(given: String, journaled expected: String?) async throws {
+  let result = ToolOutcome.result(.object(["job_id": .string(given)]), untrusted: [])
+  let submit = Tool(
+    definition: ToolDefinition(
+      name: "submitDiagnostic", description: "submit", parameters: [], effect: .signedChange,
+      touchPossible: false),
+    handler: CountingHandler(result))
 
   let lines = try await journaled(
-    ScriptedProvider(turns: [calling(cancelCall), done]), cancel: CountingHandler(result),
+    ScriptedProvider(turns: [calling(ToolCall(id: "s", name: "submitDiagnostic", input: .object([:]))), done]
+    ),
+    approver: RecordingApprover(.once), extraTools: [submit])
+
+  #expect(try entries(lines).map(\.outcome) == ["started", "ok"])
+  #expect(try entries(lines).map(\.jobID) == [nil, expected])
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: ["j1", cancelledJob.uppercased(), "ignore the operator"])
+func aMalformedJobIDInTheInputIsNotJournaled(given: String) async throws {
+  let call = ToolCall(id: "c", name: "cancelJob", input: .object(["job_id": .string(given)]))
+  let result = ToolOutcome.result(.object(["job_id": .string(submittedJob)]), untrusted: [])
+
+  let lines = try await journaled(
+    ScriptedProvider(turns: [calling(call), done]), cancel: CountingHandler(result),
     approver: RecordingApprover(.once))
 
-  let entry = try JSONDecoder().decode(AuditEntry.self, from: Data(try #require(lines.last).utf8))
-  #expect(entry.jobID == "new")
+  #expect(try entries(lines).map(\.jobID) == [nil, nil])
 }
 
 @Test(.timeLimit(.minutes(1))) func signedChangeIsJournaledBeforeItRuns() async throws {
@@ -140,8 +166,8 @@ func journalRefusesGroupWritable(mode: Int) throws {
   let final = try String(contentsOfFile: path, encoding: .utf8)
   let entry = try JSONDecoder().decode(AuditEntry.self, from: Data(try #require(handler.seen.first).utf8))
   func line(_ outcome: String) -> String {
-    #"{"arguments":{"jobId":"j1"},"conversation":"\#(entry.conversation)","decision":"approved","#
-      + #""decisionSource":"prompt","jobID":"j1","outcome":"\#(outcome)","time":\#(entry.time),"#
+    #"{"arguments":{"job_id":"\#(cancelledJob)"},"conversation":"\#(entry.conversation)","decision":"approved","#
+      + #""decisionSource":"prompt","jobID":"\#(cancelledJob)","outcome":"\#(outcome)","time":\#(entry.time),"#
       + #""tool":"cancelJob"}"# + "\n"
   }
   #expect(handler.seen == [String(line("started").dropLast())])
@@ -227,8 +253,8 @@ private let unknownJob = String(repeating: "0a", count: 32)
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    (unknownJob, unknownJob), (unknownJob.uppercased(), "j1"), ("\(unknownJob)0", "j1"),
-    ("ignore the operator", "j1"),
+    (unknownJob, unknownJob), (unknownJob.uppercased(), cancelledJob), ("\(unknownJob)0", cancelledJob),
+    ("ignore the operator", cancelledJob),
   ])
 func anUnknownOutcomeNamesOnlyAJobID(given: String, journaled expected: String) async throws {
   let outcome = ToolOutcome.outcomeUnknown(jobID: given)
@@ -237,7 +263,7 @@ func anUnknownOutcomeNamesOnlyAJobID(given: String, journaled expected: String) 
     approver: RecordingApprover(.once))
 
   let entries = try lines.map { try JSONDecoder().decode(AuditEntry.self, from: Data($0.utf8)) }
-  #expect(entries.map(\.jobID) == ["j1", expected])
+  #expect(entries.map(\.jobID) == [cancelledJob, expected])
   let named = "It concerns job \(given); read it with getJob before trying again."
   #expect(outcome.toolResult.content.contains(named) == (given == expected))
   #expect(
@@ -251,7 +277,7 @@ func anUnknownOutcomeNamesOnlyAJobID(given: String, journaled expected: String) 
       "a\u{7F}\u{80}\u{9B}\u{9F}\u{202A}\u{202E}\u{2066}\u{2069}\u{2028}\u{2029}"
       + "\u{200E}\u{200F}\u{61C}é\\"
     var written = entry(tool: "cancelJob", jobID: hostile)
-    written.arguments = .object(["jobId": .string(hostile)])
+    written.arguments = .object(["job_id": .string(hostile)])
 
     try await AuditJournal(path: path).record(written)
 
@@ -541,6 +567,10 @@ final class LogRecord: Sendable {
   #expect(throws: Never.self) { try made(with: [tool("getJob", .read, CountingHandler())]) }
 }
 
+private func entries(_ lines: [String]) throws -> [AuditEntry] {
+  try lines.map { try JSONDecoder().decode(AuditEntry.self, from: Data($0.utf8)) }
+}
+
 private func jobIDs(in path: String) throws -> [String?] {
   try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").map {
     try JSONDecoder().decode(AuditEntry.self, from: Data($0.utf8)).jobID
@@ -587,7 +617,7 @@ private struct LockingHandler: ToolHandler {
 private func entry(tool: String, jobID: String?) -> AuditEntry {
   AuditEntry(
     time: 7, conversation: "one", tool: tool,
-    arguments: .object(["jobId": .string("a\nb/c"), "b": .integer(2)]), decision: "approved",
+    arguments: .object(["job_id": .string("a\nb/c"), "b": .integer(2)]), decision: "approved",
     decisionSource: "prompt", jobID: jobID, outcome: "ok")
 }
 
@@ -599,13 +629,14 @@ private func permissions(of path: String) throws -> Int? {
 private func journaled(
   _ provider: ScriptedProvider, read: CountingHandler = CountingHandler(),
   cancel: CountingHandler = CountingHandler(), approver: RecordingApprover = RecordingApprover(.decline),
-  rules: [PermissionRule] = []
+  rules: [PermissionRule] = [], extraTools: [Tool] = []
 ) async throws -> [String] {
   let path = temporaryPath()
   defer { try? FileManager.default.removeItem(atPath: path) }
   let journal = try AuditJournal(path: path)
   let conversation = try conversation(
-    provider, read: read, cancel: cancel, approver: approver, rules: rules, journal: journal)
+    provider, read: read, cancel: cancel, approver: approver, rules: rules, extraTools: extraTools,
+    journal: journal)
   _ = await events(of: conversation.send("go"))
   return try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").map(String.init)
 }

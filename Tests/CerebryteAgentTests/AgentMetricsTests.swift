@@ -3,7 +3,7 @@ import CerebryteMetrics
 import Testing
 
 @Test(.timeLimit(.minutes(1))) func approvalsCountedByDecision() async throws {
-  let list = ToolCall(id: "l", name: "listJobs", input: .object(["jobId": .string("j1")]))
+  let list = ToolCall(id: "l", name: "listJobs", input: .object(["job_id": .string("j1")]))
   let provider = ScriptedProvider(turns: [calling(list, cancelCall), done])
   let registry = clientRegistry()
   let conversation = try conversation(
