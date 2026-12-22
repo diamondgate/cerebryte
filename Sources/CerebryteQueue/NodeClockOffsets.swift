@@ -8,7 +8,7 @@ import Synchronization
 /// signed at; the node's next heartbeat echoes when it signed that one and when the answer came, which completes the
 /// exchange. In memory only, as sessions are: a restart starts every node with no samples.
 public final class NodeClockOffsets: Sendable {
-  /// The samples each estimate is the narrowest of.
+  /// The samples each estimate is the narrowest of, within the setting's range.
   public let window: Int64
   private let metrics: MetricRegistry
   private let nodes = Mutex<[String: NodeClock]>([:])
@@ -21,7 +21,7 @@ public final class NodeClockOffsets: Sendable {
   }
 
   package init(window: Int64, metrics: MetricRegistry) {
-    self.window = window
+    self.window = ClockOffsetEstimator.clamped(window)
     self.metrics = metrics
   }
 

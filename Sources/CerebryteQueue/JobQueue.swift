@@ -107,7 +107,8 @@ public actor JobQueue {
   ///     excluded from the job and `clock_refusals_repeated` is raised.
   ///   - nodeMetricsStaleAfter: seconds after the coordinator took a node's metrics report that it is stale.
   ///   - exportsNodeReports: whether the text output carries the series of the nodes' reports.
-  ///   - clockOffsetWindow: the heartbeat exchanges each node's clock offset estimate is the narrowest of.
+  ///   - clockOffsetWindow: the heartbeat exchanges each node's clock offset estimate is the narrowest of; one
+  ///     outside ``clockOffsetWindowRange`` is taken as its nearer end.
   ///   - elapsed: time on the monotonic clock of the guard behind `clock`, which measures how long ago a report was
   ///     taken; with none, `clock` measures it, for a queue whose clock is not guarded.
   ///   - latestClockReset: the latest reset of the guard behind `clock`, nil before any. A heartbeat below its node's

@@ -91,7 +91,7 @@ extension CoordinatorServer {
           JobQueue.defaultClockRefusalsExclusionThreshold
         ),
         ("node_metrics_stale_after_seconds", nodeMetricsStaleAfter, JobQueue.defaultNodeMetricsStaleAfter),
-        ("clock_offset_window", clockOffsetWindow, JobQueue.defaultClockOffsetWindow),
+        ("clock_offset_window", queue.clockOffsets.window, JobQueue.defaultClockOffsetWindow),
       ] + clockGuard.settings.values, logger: logger)
     warnOfChangedSettings(
       [("metrics_export_node_reports", exportsNodeReports ? "on" : "off", "on")], logger: logger)
