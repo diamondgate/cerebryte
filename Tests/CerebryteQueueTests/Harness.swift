@@ -8,13 +8,20 @@ import Testing
 
 @testable import CerebryteQueue
 
-/// The time a coordinator's latest clock reset was applied, set by hand.
-final class ResetFloor: Sendable {
-  private let value = Mutex<Int64?>(nil)
+/// The coordinator's latest clock reset, as its guard holds it, set by hand.
+final class HeldLatestReset: Sendable {
+  private let value = Mutex<LatestReset?>(nil)
 
-  var current: Int64? { value.withLock { $0 } }
+  var current: LatestReset? { value.withLock { $0 } }
 
-  func set(_ floor: Int64) { value.withLock { $0 = floor } }
+  func set(_ reset: LatestReset) { value.withLock { $0 = reset } }
+}
+
+/// A reset of the coordinator's own mark, applied at `appliedAt`, that lowered it by `lowered`: what its guard
+/// says of it. Its hash stands for the reset's, which no test here signs.
+func coordinatorReset(lowered: Int64, appliedAt: Int64) -> LatestReset {
+  LatestReset(
+    hash: Data((0..<32).map { _ in UInt8.random(in: .min ... .max) }), lowered: lowered, appliedAt: appliedAt)
 }
 
 /// A queue on an in-memory coordinator database, with a test fleet and hand-moved clocks.
@@ -25,8 +32,8 @@ struct Harness {
   let sleeper = ManualSleepClock()
   let alerts = AlertLog()
   let notices = NoticeLog()
-  /// The time of the coordinator's latest clock reset, as its guard holds it; none until a test sets it.
-  let resetFloor = ResetFloor()
+  /// The coordinator's latest clock reset, as its guard holds it; none until a test applies one.
+  let latestReset = HeldLatestReset()
   let queue: JobQueue
 
   /// - Parameter published: whether the fleet's genesis roster is held, as if loaded; otherwise none is, as
@@ -41,17 +48,26 @@ struct Harness {
     fleet = try Fleet(trust: trust)
     database = try inMemoryCoordinatorDatabase()
     self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
-    let resetFloor = resetFloor
+    let latestReset = latestReset
     queue = JobQueue(
       database: database, roster: self.roster, clock: fleet.clock, sleeper: sleeper, metrics: .forTests(),
       policy: policy,
       alerts: alerts.record, notices: notices.record, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter,
       clockRefusals: clockRefusals, clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold,
       nodeMetricsStaleAfter: nodeMetricsStaleAfter, exportsNodeReports: exportsNodeReports,
-      clockResetFloor: { resetFloor.current })
+      latestClockReset: { latestReset.current })
   }
 
   var clock: ManualClock { fleet.clock }
+
+  /// A reset of the coordinator's own mark applied now, lowering it by `lowered`, and the queue's part of its
+  /// quarantine carried out: what that moved back.
+  @discardableResult
+  func applyReset(lowered: Int64) async throws -> [MovedAhead] {
+    let reset = coordinatorReset(lowered: lowered, appliedAt: clock.unixSeconds)
+    latestReset.set(reset)
+    return try await queue.quarantineDatedAhead(after: reset).moved
+  }
 
   func submit(_ spec: Data) async throws -> JobRecord {
     guard case .created(let job) = try await queue.submit(spec) else { throw HarnessError.notCreated }

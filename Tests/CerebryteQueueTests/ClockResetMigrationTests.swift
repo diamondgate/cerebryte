@@ -19,10 +19,12 @@ let addedByClockResets = [
   "trigger clock_resets_no_update", "queue 9",
 ]
 
-/// The coordinator database of the release before the clock reset: every migration but queue 9.
+/// The coordinator database of the release before the clock reset: every migration but queue 9 and later. The request
+/// floors, which apply before the queue's, stay, though that release had none: the fixture takes no claim or
+/// heartbeat before the upgrade, so they stay empty and the restore back carries none.
 private let releaseBefore = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
-  migrations: CoordinatorDatabase.kind.migrations.filter { !($0.component == "queue" && $0.version == 9) },
+  migrations: CoordinatorDatabase.kind.migrations.filter { !($0.component == "queue" && $0.version >= 9) },
   replayHolds: CoordinatorDatabase.kind.replayHolds, carriesRosters: true)
 
 private func objects(of database: Database) throws -> [String] {
@@ -64,7 +66,7 @@ private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async thr
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    #expect(after.filter { !before.contains($0) } == addedByClockResets)
+    #expect(after.filter { !before.contains($0) && !addedByRequestFloors.contains($0) } == addedByClockResets)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
       sleeper: ManualSleepClock(), metrics: .forTests())

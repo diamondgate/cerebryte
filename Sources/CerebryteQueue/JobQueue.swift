@@ -67,8 +67,9 @@ public actor JobQueue {
   var startedAt: Int64
   /// How long the coordinator's clock has refused new work (docs/spec/time.md, "In the coordinator and the worker").
   private let clockRefusals: @Sendable () -> ClockRefusals
-  /// When the coordinator's latest clock reset was applied, if one was (docs/spec/time.md, "Quarantine").
-  private nonisolated let clockResetFloor: @Sendable () -> Int64?
+  /// The coordinator's latest clock reset, if one was applied (docs/spec/time.md, "Claims and heartbeats signed
+  /// before a reset").
+  nonisolated let latestClockReset: @Sendable () -> LatestReset?
   /// Time on the monotonic clock since the queue's clock guard was made, which measures how long ago the reports
   /// held were taken.
   private nonisolated let elapsed: @Sendable () -> Duration
@@ -106,8 +107,9 @@ public actor JobQueue {
   ///   - exportsNodeReports: whether the text output carries the series of the nodes' reports.
   ///   - elapsed: time on the monotonic clock of the guard behind `clock`, which measures how long ago a report was
   ///     taken; with none, `clock` measures it, for a queue whose clock is not guarded.
-  ///   - clockResetFloor: when the latest reset of the guard behind `clock` was applied, nil before any. A claim or
-  ///     heartbeat signed before it is refused `signed_before_reset`.
+  ///   - latestClockReset: the latest reset of the guard behind `clock`, nil before any. A heartbeat below its node's
+  ///     floor is taken only for a reset of its node signed since this one was applied, and one signed before is not
+  ///     held while its node's floor is ahead.
   public init(
     database: Database, roster: RosterHolder, clock: any VerifyingClock, sleeper: any Clock<Duration>,
     metrics: MetricRegistry, policy: QueuePolicy = QueuePolicy(),
@@ -118,7 +120,8 @@ public actor JobQueue {
     clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused },
     clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold,
     nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true,
-    elapsed: (@Sendable () -> Duration)? = nil, clockResetFloor: @escaping @Sendable () -> Int64? = { nil }
+    elapsed: (@Sendable () -> Duration)? = nil,
+    latestClockReset: @escaping @Sendable () -> LatestReset? = { nil }
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
@@ -138,7 +141,7 @@ public actor JobQueue {
     self.clockRefusals = clockRefusals
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
     self.elapsed = elapsed ?? { .seconds(clock.now().timeIntervalSince1970) }
-    self.clockResetFloor = clockResetFloor
+    self.latestClockReset = latestClockReset
   }
 
   /// An honest worker refuses an offer of one job for its clock at most once each time its clock refuses work, so
@@ -338,9 +341,13 @@ public actor JobQueue {
     let node = request.signer.id
     let claimID = request.object.header.uniqueID.bytes
     if request.isRepeat { return try repeatedClaim(node: node, claimID: claimID) }
-    try requireSignedSinceReset(request)
+    try requireAboveItsNodesFloor(request, reporting: nil)
     guard try read({ try $0.node(node) })?.liveness == .alive else { throw .heartbeatRequired }
-    guard try accept(request, { _, _ in true }) != nil else {
+    let accepted = try accept(request) { connection, _ in
+      try RequestFloorStore.raise(node, to: request.object.header.issuedAt, in: connection)
+      return true
+    }
+    guard accepted != nil else {
       return try repeatedClaim(node: node, claimID: claimID)
     }
     let wait = request.body.waitSeconds
@@ -737,11 +744,27 @@ public actor JobQueue {
     }
   }
 
-  /// Refuses a claim or heartbeat signed before the coordinator's latest reset was applied. Its clock ran ahead
-  /// before that reset and pruned the replay records it held then, so nothing else tells a copy from the first:
-  /// a copied claim would draw an offer its node never sees, and a copied heartbeat would be acted on as the next.
-  private func requireSignedSinceReset<Body>(_ request: CheckedRequest<Body>) throws(QueueRejection) {
-    if let floor = clockResetFloor(), request.object.header.issuedAt < floor { throw .signedBeforeReset }
+  /// Refuses a claim or heartbeat signed no later than its node's floor: the latest `issued_at` of one the
+  /// coordinator took from that node before a reset of its mark. Its clock ran ahead before that reset and pruned
+  /// the replay records it held then, so nothing else tells a copy from the first: a copied claim would draw an offer
+  /// its node never sees, and a copied heartbeat would be acted on as the next. A heartbeat whose `clock` names a
+  /// reset of its node signed since the coordinator's latest was applied, itself signed since too, is taken all the
+  /// same: nothing signed before can name that reset, and a copy of one signed since meets its replay record.
+  private func requireAboveItsNodesFloor<Body>(
+    _ request: CheckedRequest<Body>, reporting clock: HeartbeatClock?
+  ) throws(QueueRejection) {
+    let node = request.signer.id
+    let issuedAt = request.object.header.issuedAt
+    guard let floor = try read({ try RequestFloorStore.floor(of: node, in: $0) }), issuedAt <= floor else {
+      return
+    }
+    if let latest = latestClockReset(), issuedAt >= latest.appliedAt, let named = clock?.appliedReset,
+      let reset = try read({ try $0.clockReset(withHash: named) }), reset.nodeID == node,
+      reset.issuedAt >= latest.appliedAt
+    {
+      return
+    }
+    throw .signedBeforeReset
   }
 
   // MARK: Heartbeat
@@ -778,7 +801,6 @@ public actor JobQueue {
     try refreshPolicy()
     try makeUpForRefusals()
     try authorize(.nodeHeartbeat, request, attributes: RequestAttributes())
-    try requireSignedSinceReset(request)
     let node = request.signer.id
     let labels = Set(request.signer.labels)
     let refusal = { [self] (job: JobRow, connection: Connection) throws -> TransitionReason? in
@@ -798,6 +820,8 @@ public actor JobQueue {
     {
       throw .staleHeartbeat
     }
+    // After the stale check, whose refusal relays the reset a node behind its own mark needs to be taken again.
+    try requireAboveItsNodesFloor(request, reporting: clock)
     let wasSuspect = known.map { $0.liveness != .alive } ?? false
     let now = self.now
     let replies = try accept(request) { connection, _ in
@@ -805,6 +829,7 @@ public actor JobQueue {
         NodeRow(
           nodeID: node, lastHeartbeatIssuedAt: issuedAt, lastHeartbeatReceivedAt: now,
           capacity: request.body.capacity, liveness: .alive))
+      try RequestFloorStore.raise(node, to: issuedAt, in: connection)
       try recordClockResetReports(from: node, reporting: clock, issuedAt: issuedAt, at: now, in: connection)
       // Attempts the node does not list are left alone: their results may still be on the way.
       let replies = try listed.map { reference in

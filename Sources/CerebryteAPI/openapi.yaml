@@ -286,9 +286,11 @@ paths:
         A claim checked under a roster replaced before it was recorded is refused
         unrecorded with 409 `roster_changed`, without waiting; send it again. A
         claim already waiting is not refused: each placement judges the node
-        under the roster held then. A claim signed before the coordinator's
-        latest clock reset was applied is refused 409 `signed_before_reset`,
-        since it may be a copy (docs/spec/time.md); sign a new one.
+        under the roster held then. After a reset of the coordinator's clock
+        mark, a claim signed no later than the latest claim or heartbeat it
+        took from the node before the reset is refused 409
+        `signed_before_reset`, since it may be a copy (docs/spec/time.md);
+        sign a new one once the node's clock is past that time.
       x-cerebryte-authz:
         permission: node.jobs.run
         scopes: [job_classes, node_labels]
@@ -414,19 +416,23 @@ paths:
         answered, with `clock_reset`, the newest valid reset
         (`publishClockReset`) held for that node that replaces exactly that
         mark, and a `stale_heartbeat` refusal carries the same. A heartbeat
-        issued before the node's last accepted one is still accepted once it
-        reports a mark below one such reset replaced, signed no more than 60 s
-        before that reset: the node applied it after a clock that had run
-        ahead was corrected. A heartbeat outside its
+        issued before the node's last accepted one is still accepted, once per
+        reset, when its `clock` names as `applied_reset` a reset of the node
+        held by the coordinator that no accepted heartbeat has named yet: the
+        node signs that only once it has applied the reset, after a clock
+        that had run ahead was corrected. A heartbeat outside its
         validity on the coordinator's clock (issued more than 120 s ahead, or
         expired more than 120 s ago) carries none, and is refused 400
         `not_yet_valid` or `expired` instead of the reason found first, so a
         node whose clock is out of step learns of it. A heartbeat
         checked under a roster replaced before it was applied is refused with
         409 `roster_changed`, changing nothing: apply the rosters it carries,
-        then send it again. A heartbeat signed before the coordinator's latest
-        clock reset was applied is refused 409 `signed_before_reset`, without
-        rosters, since it may be a copy (docs/spec/time.md); sign a new one.
+        then send it again. After a reset of the coordinator's clock mark, a
+        heartbeat signed no later than the latest claim or heartbeat it took
+        from the node before the reset is refused 409 `signed_before_reset`,
+        without rosters, since it may be a copy (docs/spec/time.md), unless its
+        `clock` names a reset of the node, held by the coordinator, signed
+        since the coordinator's was applied, and it is signed since too.
       x-cerebryte-authz:
         permission: node.heartbeat
         also_requires: [node.jobs.run]
@@ -1156,7 +1162,13 @@ paths:
         for the node it names, which must be an active `node` identity (404
         `not_found`), while it is valid by the coordinator's clock: it is
         relayed in that node's heartbeat answers while the node reports the
-        mark it replaces. The same bytes again change nothing. The
+        mark it replaces. One signed before the coordinator's latest reset
+        of its own mark was applied is refused 409
+        `reset_predates_coordinator_reset` while the latest claim or
+        heartbeat the coordinator took from the node before that reset is
+        ahead of the coordinator's time: the node's heartbeats naming it
+        would be refused `signed_before_reset` all the same
+        (`reportHeartbeat`). The same bytes again change nothing. The
         coordinator verifies a reset only to hold or apply it; the node it
         names verifies it again against its own roster.
       x-cerebryte-authz:

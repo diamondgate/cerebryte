@@ -181,10 +181,10 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     ]] == 5)
 }
 
-/// Once a reset naming the coordinator is applied, a claim or heartbeat signed before it is refused 409
-/// `signed_before_reset`, and counted with the queue's refusals, not as refused by the clock; one signed at its time
-/// is taken.
-@Test(.timeLimit(.minutes(1))) func theAPIRefusesAClaimOrHeartbeatSignedBeforeTheCoordinatorsReset()
+/// Once a reset naming the coordinator is applied, a claim or heartbeat from a node signed no later than the latest
+/// the coordinator took from it before is refused 409 `signed_before_reset`, and counted with the queue's refusals,
+/// not as refused by the clock; one signed later is taken.
+@Test(.timeLimit(.minutes(1))) func theAPIRefusesAClaimOrHeartbeatSignedNoLaterThanItsNodesFloor()
   async throws
 {
   let coordinator = try Coordinator()
@@ -193,11 +193,14 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     case .pinned = try await coordinator.queue.pinCoordinatorIdentity(
       nodeID: Fleet.otherMac, publicKey: fleet.key(Fleet.otherMac).publicKey, requestID: UUID())
   else { throw CoordinatorTestError.unexpected }
+  let heard = Fleet.start - 1
+  _ = try await coordinator.queue.heartbeat(try fleet.heartbeat(by: Fleet.mac, issuedAt: heard))
+  #expect(try await coordinator.queue.claim(try fleet.claim(by: Fleet.mac, issuedAt: heard)) == .noWork)
   fleet.clock.advance(by: 3_600)
   _ = coordinator.clockGuard.status
   fleet.clock.advance(by: -3_600)
-  let claim = try fleet.claim(by: Fleet.mac, issuedAt: Fleet.start - 1)
-  let heartbeat = try fleet.heartbeat(by: Fleet.mac, issuedAt: Fleet.start - 1)
+  let claim = try fleet.claim(by: Fleet.mac, issuedAt: heard)
+  let heartbeat = try fleet.heartbeat(by: Fleet.mac, issuedAt: heard)
   try await coordinator.application().test(.router) { client in
     let applied = try await client.put(
       "/nodes/\(Fleet.otherMac)/clock-reset", try fleet.clockReset(for: Fleet.otherMac, replaces: futureMark))
@@ -222,6 +225,45 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
       metrics.value(
         MetricCatalogue.queueRejectionsTotal, ["operation": operation, "reason": "signed_before_reset"]) == 1)
   }
+}
+
+/// Once a reset naming the coordinator is applied, a reset of another node, signed before that, is refused 409
+/// `reset_predates_coordinator_reset` while the node's floor is ahead of the coordinator's time, and counted and
+/// logged as a refused reset; one signed since is held.
+@Test(.timeLimit(.minutes(1))) func theAPIRefusesAResetSignedBeforeTheCoordinatorsWhileItsNodesFloorIsAhead()
+  async throws
+{
+  let coordinator = try Coordinator()
+  let fleet = coordinator.fleet
+  let log = CapturedLog()
+  guard
+    case .pinned = try await coordinator.queue.pinCoordinatorIdentity(
+      nodeID: Fleet.otherMac, publicKey: fleet.key(Fleet.otherMac).publicKey, requestID: UUID())
+  else { throw CoordinatorTestError.unexpected }
+  // Signed ahead of the coordinator's clock, within the tolerance: the node's floor is ahead of the time it resets to.
+  _ = try await coordinator.queue.heartbeat(try fleet.heartbeat(by: Fleet.mac, issuedAt: Fleet.start + 100))
+  fleet.clock.advance(by: 3_600)
+  _ = coordinator.clockGuard.status
+  fleet.clock.advance(by: -3_600)
+  let applied = fleet.clock.unixSeconds
+  try await coordinator.application(log: log).test(.router) { client in
+    let own = try await client.put(
+      "/nodes/\(Fleet.otherMac)/clock-reset", try fleet.clockReset(for: Fleet.otherMac, replaces: futureMark))
+    #expect(own.status == .ok)
+    let refused = try await client.put(
+      "/nodes/\(Fleet.mac)/clock-reset",
+      try fleet.clockReset(for: Fleet.mac, replaces: futureMark, issuedAt: applied - 1))
+    #expect(refused.status == .conflict)
+    #expect(refused.problem?.reason == "reset_predates_coordinator_reset")
+    let held = try await client.put(
+      "/nodes/\(Fleet.mac)/clock-reset", try fleet.clockReset(for: Fleet.mac, replaces: futureMark))
+    #expect(try held.json(Publication.self).outcome == "held")
+  }
+  #expect(
+    coordinator.queue.metrics.series(MetricCatalogue.clockResetRefusedTotal) == [
+      ["reason": "reset_predates_coordinator_reset"]: 1
+    ])
+  #expect(log.lines("clock_reset_refused").map { $0["reason"] } == ["reset_predates_coordinator_reset"])
 }
 
 /// A coordinator behind its mark refuses every reset but one naming itself, which its guard applies at once.

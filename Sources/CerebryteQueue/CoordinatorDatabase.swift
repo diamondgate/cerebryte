@@ -9,11 +9,13 @@ public enum CoordinatorDatabase {
   public static let applicationID: Int32 = 0x4342_434F
 
   /// The clock's migrations come before the queue's: clock migration 1 seeds the mark from the latest time a
-  /// migration was applied, which must be one an earlier start applied, never queue 8, which ships with it.
+  /// migration was applied, which must be one an earlier start applied, never queue 8, which ships with it. The
+  /// request floors' come before the queue's too: queue migration 10 seeds them.
   public static let kind = DatabaseKind(
     name: "coordinator", applicationID: applicationID,
     migrations: [
-      SQLiteReplayStore.migrations, ClockMarkStore.migrations, queueMigrations, RosterStore.migrations,
+      SQLiteReplayStore.migrations, ClockMarkStore.migrations, RequestFloorStore.migrations, queueMigrations,
+      RosterStore.migrations,
     ]
     .flatMap { $0 },
     replayHolds: replayHolds, carriesRosters: true)
@@ -402,6 +404,15 @@ public enum CoordinatorDatabase {
         CREATE TRIGGER clock_reset_reports_no_replace BEFORE INSERT ON clock_reset_reports
         WHEN EXISTS (SELECT 1 FROM clock_reset_reports WHERE content_hash = NEW.content_hash)
         BEGIN SELECT RAISE(ABORT, 'clock_reset_reports is append-only'); END;
+        """),
+    // Each node's latest time starts from its last heartbeat (docs/spec/time.md, "Claims and heartbeats signed
+    // before a reset").
+    Migration(
+      component: "queue", version: 10,
+      sql: """
+        INSERT INTO node_request_high_water (node_id, issued_at)
+        SELECT node_id, last_heartbeat_issued_at FROM nodes
+        WHERE node_id NOT IN (SELECT node_id FROM node_request_high_water);
         """),
   ]
 }

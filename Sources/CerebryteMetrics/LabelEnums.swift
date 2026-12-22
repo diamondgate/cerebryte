@@ -87,6 +87,7 @@ public enum Reason: String, MetricLabelEnum {
   case heartbeatRequired = "heartbeat_required"
   case staleHeartbeat = "stale_heartbeat"
   case signedBeforeReset = "signed_before_reset"
+  case resetPredatesCoordinatorReset = "reset_predates_coordinator_reset"
   case rosterUnavailable = "roster_unavailable"
   case storeUnavailable = "store_unavailable"
   case invalidQuery = "invalid_query"

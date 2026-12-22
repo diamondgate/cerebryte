@@ -430,16 +430,16 @@ enum CoordinatorTestError: Error {
   // Signed before the connection opens: the idle timeout runs from the heartbeat's answer, and signing between the
   // two can outlast it on a loaded runner, closing the connection before the claim is sent.
   let heartbeat = try coordinator.fleet.heartbeat()
-  let claim = try coordinator.fleet.claim(waitSeconds: 2)
-  let app = try coordinator.application(.init(port: 0, idleTimeoutSeconds: 1))
+  let claim = try coordinator.fleet.claim(waitSeconds: 6)
+  let app = try coordinator.application(.init(port: 0, idleTimeoutSeconds: 3))
   try await app.test(.live) { client in
     _ = try await client.post("/nodes/heartbeat", heartbeat)
     let started = ContinuousClock.now
     let claimed = try await client.post("/attempts/claim", claim)
     #expect(claimed.status == .noContent)
-    #expect(ContinuousClock.now - started >= .seconds(2))
+    #expect(ContinuousClock.now - started >= .seconds(6))
     // An idle connection is still closed.
-    try await Task.sleep(for: .milliseconds(1500))
+    try await Task.sleep(for: .milliseconds(4500))
     await #expect(throws: (any Error).self) { try await client.execute(uri: "/health", method: .get) }
   }
 }

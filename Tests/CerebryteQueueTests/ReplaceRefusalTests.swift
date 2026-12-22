@@ -36,13 +36,14 @@ let addedByReplaceRefusal = [
         received_at)
       VALUES (zeroblob(32), 'mac-1', 1, 0, 300, x'00', 0);
       INSERT INTO clock_reset_reports (content_hash, reported_high_water, heartbeat_issued_at, received_at)
-      VALUES (zeroblob(32), 0, 0, 0)
+      VALUES (zeroblob(32), 0, 0, 0);
+      INSERT INTO node_request_floors (node_id, reset_hash, issued_at) VALUES ('mac-1', zeroblob(32), 0)
       """)
     #expect(
       try appendOnlyTables(in: connection) == [
         "clock_events", "clock_mark", "clock_reset_reports", "clock_resets", "coordinator_identity",
         "development_key_acceptances", "job_events",
-        "node_events", "rosters",
+        "node_events", "node_request_floors", "node_request_high_water", "rosters",
         "scheduling_policy_events", "scheduling_tunings",
       ])
     #expect(try checkReplaceGuards(in: connection) == .passed)
@@ -257,11 +258,13 @@ private let policyEvents: StaticString = """
 
 // MARK: - Migration
 
-/// The coordinator database of the release before the replace guards.
+/// The coordinator database of the release before the replace guards, with the request floors, though that release
+/// had none: this engine's queue, which writes the fixture, raises a node's latest time in them with every claim and
+/// heartbeat it takes.
 private let seventhRelease = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
-  migrations: SQLiteReplayStore.migrations + Array(CoordinatorDatabase.queueMigrations.prefix(6))
-    + Array(RosterStore.migrations.prefix(1)))
+  migrations: SQLiteReplayStore.migrations + RequestFloorStore.migrations
+    + Array(CoordinatorDatabase.queueMigrations.prefix(6)) + Array(RosterStore.migrations.prefix(1)))
 
 private func objects(of database: Database) throws -> [String] {
   try database.withConnection { connection in
@@ -344,6 +347,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
       after.filter {
         !before.objects.contains($0) && !addedByRefusedSeconds.contains($0)
           && !addedByClockMigration.contains($0) && !addedByClockResets.contains($0)
+          && !addedByRequestFloors.contains($0)
       }
         == addedByReplaceRefusal)
     #expect(migrated.rows == before.rows)

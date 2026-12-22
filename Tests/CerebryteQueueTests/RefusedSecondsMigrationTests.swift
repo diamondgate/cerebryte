@@ -15,7 +15,9 @@ import Testing
 /// What queue migration 8 adds, as `objects(of:)` lists it: a column, which is no object.
 let addedByRefusedSeconds = ["queue 8"]
 
-/// The coordinator database of the release before the clock guard: neither queue 8 nor the clock's migration.
+/// The coordinator database of the release before the clock guard: neither queue 8 nor the clock's migration. The
+/// request floors stay, though that release had none: this engine's queue, which writes the fixture, raises a node's
+/// latest time in them with every claim and heartbeat it takes.
 private let releaseBefore = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
   migrations: CoordinatorDatabase.kind.migrations.filter {
@@ -65,6 +67,7 @@ private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async thr
     #expect(
       after.filter {
         !before.contains($0) && !addedByClockMigration.contains($0) && !addedByClockResets.contains($0)
+          && !addedByRequestFloors.contains($0)
       } == addedByRefusedSeconds)
     #expect(
       try database.withConnection { connection in

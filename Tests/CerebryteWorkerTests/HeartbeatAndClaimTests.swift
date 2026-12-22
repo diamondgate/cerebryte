@@ -286,6 +286,30 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
       == [["object_type": "job-claim", "reason": "roster_changed"]: 1])
 }
 
+/// A node whose clock ran ahead with the coordinator's has every claim refused `signed_before_reset` until its clock
+/// passes its floor, so that refusal is logged once until a claim is answered otherwise, and any other refusal every
+/// time; the coordinator counts each one.
+@Test(.timeLimit(.minutes(1))) func aClaimSignedBeforeAResetIsLoggedOncePerEpisode() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  let early = CoordinatorAnswer.refused(CoordinatorProblem(status: 409, reason: "signed_before_reset"))
+  let notGranted = CoordinatorAnswer.refused(
+    CoordinatorProblem(status: 403, reason: "permission_not_granted"))
+  let offer = CoordinatorAnswer.offer(try setup.fleet.offer(try setup.fleet.diagnosticSpec()))
+  let answers = [early, early, .noOffer, early, early, offer, early, notGranted, notGranted, early]
+  for answer in answers {
+    let claim = Task { try await engine.claim() }
+    try await setup.transport.next().answer(answer)
+    _ = try await value(of: claim)
+  }
+  #expect(
+    setup.log.entries("claim_refused").map { $0.metadata["reason"] } == [
+      "signed_before_reset", "signed_before_reset", "signed_before_reset", "permission_not_granted",
+      "permission_not_granted", "signed_before_reset",
+    ])
+}
+
 /// Heartbeats go every 15 s on the worker's own clock, whatever the wall clock does; a worker with nothing to
 /// claim yet tries again on the same cadence.
 @Test(.timeLimit(.minutes(1))) func theWorkerHeartbeatsEvery15Seconds() async throws {

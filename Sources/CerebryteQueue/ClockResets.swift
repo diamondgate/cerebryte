@@ -69,8 +69,10 @@ extension JobQueue {
   }
 
   /// Holds a reset of another node's mark for that node's heartbeat answers, append-only: refused unless it is
-  /// valid by the coordinator's clock and names an active `node` identity of the current roster. A copy already held
-  /// changes nothing. It is verified off the queue.
+  /// valid by the coordinator's clock and names an active `node` identity of the current roster, and, while that
+  /// node's floor is ahead of the coordinator's time, unless it was signed since the coordinator's latest reset was
+  /// applied, as its heartbeats below the floor must name (docs/spec/time.md, "Claims and heartbeats signed before
+  /// a reset"). A copy already held changes nothing. It is verified off the queue.
   public nonisolated func holdClockReset(_ encoded: Data, for nodeID: String) async throws(QueueRejection)
     -> ClockResetHolding
   {
@@ -86,6 +88,11 @@ extension JobQueue {
       roster.document.identities.first(where: { $0.id == nodeID })?.kind == .node,
       Self.isActive(nodeID, in: roster, at: now)
     else { throw .notFound }
+    if let latest = latestClockReset(), verified.object.header.issuedAt < latest.appliedAt,
+      let floor = try read({ try RequestFloorStore.floor(of: nodeID, in: $0) }), floor > now
+    {
+      throw .resetPredatesCoordinatorReset
+    }
     let reset = HeldClockReset(verified)
     let isNew = try write { connection in
       guard try connection.clockReset(withHash: reset.contentHash) == nil else { return false }
@@ -213,20 +220,26 @@ public struct DatedAhead: Equatable, Sendable {
 }
 
 extension JobQueue {
-  /// The queue's part of the coordinator's quarantine (docs/spec/time.md, "Quarantine"), in one transaction:
+  /// The queue's part of the coordinator's quarantine after `reset` (docs/spec/time.md, "Quarantine"), in one
+  /// transaction:
   ///
+  /// - keeps, for each node, the latest `issued_at` of a claim or heartbeat taken from it as its floor for `reset`:
+  ///   one signed no later is refused from then on, but for a heartbeat naming a reset of its node signed since
+  ///   (docs/spec/time.md, "Claims and heartbeats signed before a reset");
   /// - drops every prekey of a node, the authority's enrollment prekey and the checkpoint held when issued more
   ///   than the clock tolerance after the coordinator's time: each would keep a newer genuine one out. A node whose
   ///   prekey is dropped is told it holds none, and publishes its current one again;
   /// - brings back every time of a live job, attempt or node the coordinator stamped by its own clock after the new
   ///   time, which only a clock that ran ahead stamped. A running attempt's start moves back by `lowered`, how far
-  ///   the reset lowered the mark, so it keeps the runtime it has had, never to after the new time; another time
+  ///   `reset` lowered the mark, so it keeps the runtime it has had, never to after the new time; another time
   ///   something started at becomes the new time; an offer's timeout keeps its window, counted from the new time.
   ///   Then the times held in memory, the queue's own start among them, the same way.
-  public func quarantineDatedAhead(loweredBy lowered: Int64) throws(QueueRejection) -> DatedAhead {
+  public func quarantineDatedAhead(after reset: LatestReset?) throws(QueueRejection) -> DatedAhead {
     let now = self.now
     let limit = now + SignedObjectVerifier.clockTolerance
+    let lowered = reset?.lowered ?? 0
     let (dropped, moved) = try write { connection -> ([DroppedAhead], [MovedAhead]) in
+      if let reset { try RequestFloorStore.keepFloors(for: reset.hash, in: connection) }
       let prekeys = try connection.rows(
         "SELECT node_id, issued_at FROM node_prekeys WHERE issued_at > ?1 ORDER BY node_id", [.integer(limit)]
       ) { DroppedAhead(objectType: .prekey, issuedAt: try $0.integer(1), nodeID: try $0.text(0)) }
