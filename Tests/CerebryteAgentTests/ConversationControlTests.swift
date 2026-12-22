@@ -1,0 +1,228 @@
+import CerebryteAgent
+import Synchronization
+import Testing
+
+@Test(.timeLimit(.minutes(1))) func switchRouteChangesTheNextRequest() async throws {
+  let provider = ScriptedProvider(turns: [done])
+  let conversation = try routed(provider)
+
+  try await conversation.switchRoute(to: "quick")
+  _ = await events(of: conversation.send("hi"))
+
+  #expect(provider.requests.map(\.route.name) == ["quick"])
+  #expect(await conversation.conversationRoute.name == "quick")
+  #expect(await conversation.routes.map(\.name) == ["default", "quick"])
+}
+
+@Test(.timeLimit(.minutes(1))) func switchRouteIsRefusedWhileATurnRuns() async throws {
+  let conversation = try routed(StallingProvider())
+
+  let stream = await conversation.send("hi")
+  await #expect(throws: ConversationControlError.turnRunning) {
+    try await conversation.switchRoute(to: "quick")
+  }
+  await conversation.interrupt()
+  _ = await events(of: stream)
+
+  #expect(await conversation.conversationRoute.name == "default")
+}
+
+@Test(.timeLimit(.minutes(1))) func unknownRouteIsARoutingError() async throws {
+  let conversation = try routed(ScriptedProvider(turns: []))
+
+  await #expect(throws: ConversationControlError.routing(.unknownRoute("nope"))) {
+    try await conversation.switchRoute(to: "nope")
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func fallbackIsReported() async throws {
+  let provider = ScriptedProvider(
+    turns: [[], [.textDelta("o"), .textDelta("k"), .stop(.endTurn)]], failAfter: [0: (0, .overloaded)])
+  let conversation = try routed(provider)
+
+  let events = await events(of: conversation.send("hi"))
+
+  #expect(
+    events == [
+      .routeFellBack(from: "default", to: "quick"), .text("o"), .text("k"), .turnEnded(.completed),
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func sessionAllowForATouchToolIsRefused() async throws {
+  let conversation = try conversation(ScriptedProvider(turns: []), extraTools: [touchTool])
+  let allow = PermissionRule(effect: .allow, tool: "rotate", match: [:], source: .session)
+  let file = PermissionRule(effect: .allow, tool: "rotate", match: [:], source: .file)
+  let before = await conversation.rules
+
+  await #expect(throws: ConversationControlError.touchToolCannotBeAllowed("rotate")) {
+    try await conversation.addSessionRule(allow)
+  }
+  await #expect(throws: ConversationControlError.touchToolCannotBeAllowed("rotate")) {
+    try await conversation.replaceFileRules([file])
+  }
+  #expect(await conversation.rules == before)
+
+  try await conversation.addSessionRule(
+    PermissionRule(effect: .deny, tool: "rotate", match: [:], source: .session))
+}
+
+@Test(.timeLimit(.minutes(1))) func ruleForAnUnknownToolIsRefused() async throws {
+  let conversation = try conversation(ScriptedProvider(turns: []))
+  let session = PermissionRule(effect: .deny, tool: "cancelJbo", match: [:], source: .session)
+  let file = PermissionRule(effect: .deny, tool: "cancelJbo", match: [:], source: .file)
+  let before = await conversation.rules
+
+  await #expect(throws: ConversationControlError.unknownTool("cancelJbo")) {
+    try await conversation.addSessionRule(session)
+  }
+  await #expect(throws: ConversationControlError.unknownTool("cancelJbo")) {
+    try await conversation.replaceFileRules([file])
+  }
+  #expect(await conversation.rules == before)
+}
+
+@Test(.timeLimit(.minutes(1))) func replaceFileRulesKeepsSessionRules() async throws {
+  let provider = ScriptedProvider(turns: [calling(cancelCall), done])
+  let cancel = CountingHandler()
+  let approver = RecordingApprover(.decline)
+  let old = PermissionRule(effect: .deny, tool: "cancelJob", match: [:], source: .file)
+  let new = PermissionRule(effect: .ask, tool: "getJob", match: [:], source: .file)
+  let session = PermissionRule(effect: .allow, tool: "cancelJob", match: [:], source: .session)
+  let conversation = try conversation(provider, cancel: cancel, approver: approver, rules: [old])
+
+  try await conversation.addSessionRule(session)
+  try await conversation.replaceFileRules([new])
+  _ = await events(of: conversation.send("go"))
+
+  #expect(cancel.inputs == [cancelCall.input])
+  #expect(approver.requests.isEmpty)
+  let rules = await conversation.rules
+  #expect(rules.filter { $0.source != .builtin } == [new, session])
+}
+
+@Test(.timeLimit(.minutes(1))) func replaceFileRulesTakesOnlyFileRules() async throws {
+  let conversation = try conversation(ScriptedProvider(turns: []))
+  let before = await conversation.rules
+
+  try await conversation.replaceFileRules(before)
+
+  #expect(await conversation.rules == before)
+}
+
+@Test(.timeLimit(.minutes(1))) func removedSessionRuleNoLongerDecides() async throws {
+  let provider = ScriptedProvider(turns: [calling(cancelCall), done])
+  let approver = RecordingApprover(.decline)
+  let file = PermissionRule(effect: .ask, tool: "getJob", match: [:], source: .file)
+  let conversation = try conversation(provider, approver: approver, rules: [file])
+  // A rule added at run time is a session rule whatever source it was given.
+  try await conversation.addSessionRule(
+    PermissionRule(effect: .allow, tool: "cancelJob", match: [:], source: .file))
+  let session = PermissionRule(effect: .allow, tool: "cancelJob", match: [:], source: .session)
+
+  #expect(await conversation.removeSessionRule(file) == false)
+  #expect(await conversation.removeSessionRule(session))
+  #expect(await conversation.removeSessionRule(session) == false)
+  _ = await events(of: conversation.send("go"))
+
+  #expect(approver.requests.map(\.call) == [cancelCall])
+}
+
+@Test(.timeLimit(.minutes(1))) func resumedHistoryIsSentFirst() async throws {
+  let provider = ScriptedProvider(turns: [done])
+  let history = [
+    ModelMessage(role: .operator_, parts: [.text("earlier")]),
+    ModelMessage(
+      role: .assistant, parts: [.text("answer")], providerContent: ["scripted": .string("kept")]),
+  ]
+  let conversation = try routed(provider, history: history, id: "resumed")
+
+  _ = await events(of: conversation.send("again"))
+
+  #expect(conversation.id == "resumed")
+  #expect(
+    provider.requests.map(\.messages)
+      == [history + [ModelMessage(role: .operator_, parts: [.text("again")])]])
+}
+
+/// An interrupted turn and one at its limit both leave the history ending in results.
+@Test(.timeLimit(.minutes(1))) func historyEndingInToolResultsIsResumed() throws {
+  #expect(throws: Never.self) {
+    try routed(ScriptedProvider(turns: []), history: [asked, calls, answered])
+  }
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    [asked, calls],
+    [asked, calls, asked],
+    [asked, calls, ModelMessage(role: .operator_, parts: [result("other")])],
+    [asked, calls, ModelMessage(role: .assistant, parts: [result("r")])],
+    [asked],
+  ])
+func historyWithAnUnansweredToolCallIsRefused(history: [ModelMessage]) {
+  #expect(throws: ConversationError.unfinishedHistory) {
+    try routed(ScriptedProvider(turns: []), history: history)
+  }
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    [reply],
+    [answered, reply],
+    [asked, reply, answered],
+    [asked, calls, ModelMessage(role: .operator_, parts: [result("r"), result("other")])],
+    [asked, calls, answered, reply, answered],
+    [ModelMessage(role: .operator_, parts: [.toolCall(readCall)]), reply],
+    [asked, ModelMessage(role: .assistant, parts: [.toolCall(readCall), .toolCall(readCall)]), answered],
+  ])
+func historyNoProviderWouldAcceptIsRefused(history: [ModelMessage]) {
+  #expect(throws: ConversationError.unfinishedHistory) {
+    try routed(ScriptedProvider(turns: []), history: history)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func onAppendSeesEveryMessageInOrder() async throws {
+  let provider = ScriptedProvider(turns: [calling(readCall), done])
+  let appended = Mutex<[ModelMessage]>([])
+  let conversation = try routed(provider, onAppend: { message in appended.withLock { $0.append(message) } })
+
+  _ = await events(of: conversation.send("status"))
+
+  let history = await conversation.history
+  #expect(history.map(\.role) == [.operator_, .assistant, .operator_, .assistant])
+  #expect(appended.withLock { $0 } == history)
+}
+
+private let asked = ModelMessage(role: .operator_, parts: [.text("status")])
+private let reply = ModelMessage(role: .assistant, parts: [.text("done")])
+private let calls = ModelMessage(role: .assistant, parts: [.toolCall(readCall)])
+private let answered = ModelMessage(role: .operator_, parts: [result("r")])
+
+private func result(_ id: String) -> ContentPart {
+  .toolResult(id: id, content: "null", isError: false)
+}
+
+private let touchTool: Tool = {
+  var rotate = tool("rotate", .read, CountingHandler())
+  rotate.definition.touchPossible = true
+  return rotate
+}()
+
+/// A conversation with the routes "default", which falls back, and "quick".
+private func routed(
+  _ provider: any ModelProvider, history: [ModelMessage] = [], id: String = "c",
+  onAppend: (@Sendable (ModelMessage) -> Void)? = nil
+) throws -> Conversation {
+  let config = RoutingConfig(
+    routes: [
+      "default": Route(name: "default", provider: "p", model: "m", effort: "low", fallback: "quick"),
+      "quick": Route(name: "quick", provider: "p", model: "n", effort: "low"),
+    ],
+    use: ["conversation": "default"])
+  return try Conversation(
+    system: "system", tools: [tool("getJob", .read, CountingHandler())],
+    router: Router(config: config, providers: ["p": provider]), permissions: PermissionEngine(rules: []),
+    approver: RecordingApprover(.decline), history: history, onAppend: onAppend, id: id)
+}
