@@ -56,10 +56,14 @@ package struct ClockOffsetLimits: Equatable, Sendable {
 package struct ClockOffsetReading: Equatable, Sendable {
   package let lowestMicroseconds: Int64
   package let highestMicroseconds: Int64?
+  /// From a heartbeat that carries only its header's whole second, as every heartbeat of its node does: no reading
+  /// of it can show the node behind, nor within a limit, so it is back inside one once no longer shown beyond it.
+  package let headerOnly: Bool
 
-  package init(lowestMicroseconds: Int64, highestMicroseconds: Int64?) {
+  package init(lowestMicroseconds: Int64, highestMicroseconds: Int64?, headerOnly: Bool = false) {
     self.lowestMicroseconds = lowestMicroseconds
     self.highestMicroseconds = highestMicroseconds
+    self.headerOnly = headerOnly
   }
 
   /// The estimate's bounds, each widened by its dispersion.
@@ -82,6 +86,15 @@ package struct ClockOffsetReading: Equatable, Sendable {
       highestMicroseconds: nil)
   }
 
+  /// A heartbeat whose body carries no time of its own, signed within the whole second `issuedAt`, Unix seconds, so
+  /// at its start or later.
+  package init(issuedAt: Int64, receivedAt: Int64) {
+    let (sentAt, overflowed) = issuedAt.multipliedReportingOverflow(by: 1_000)
+    let lowest = ClockOffsetReading(
+      sentAt: overflowed ? (issuedAt < 0 ? .min : .max) : sentAt, receivedAt: receivedAt)
+    self.init(lowestMicroseconds: lowest.lowestMicroseconds, highestMicroseconds: nil, headerOnly: true)
+  }
+
   /// Whether the offset is certainly further than `limit` milliseconds either way, or its bounds are so wide that
   /// they cannot show it within the limit: a node cannot keep work by widening its own bounds.
   package func isBeyond(_ limit: Int64) -> Bool {
@@ -92,8 +105,10 @@ package struct ClockOffsetReading: Equatable, Sendable {
       || width > saturatingSum(limit, limit)
   }
 
-  /// Whether the offset is certainly no further than `limit` milliseconds either way.
+  /// Whether the offset is certainly no further than `limit` milliseconds either way; for a header-only reading,
+  /// whether it is not shown beyond it.
   package func isWithin(_ limit: Int64) -> Bool {
+    if headerOnly { return !isBeyond(limit) }
     let limit = microseconds(milliseconds: limit)
     guard let highest = highestMicroseconds else { return false }
     return lowestMicroseconds >= -limit && highest <= limit
