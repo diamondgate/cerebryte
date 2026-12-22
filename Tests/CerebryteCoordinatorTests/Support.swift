@@ -35,7 +35,7 @@ struct Coordinator {
     queue = JobQueue(
       database: database, roster: self.roster, clock: clockGuard.clock, sleeper: sleeper,
       metrics: .forTests(),
-      clockResetFloor: { clockGuard.latestReset?.appliedAt })
+      latestClockReset: { clockGuard.latestReset })
   }
 
   /// The API over the queue, gated on the guard, as the application serves it.

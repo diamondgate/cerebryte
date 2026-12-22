@@ -6,11 +6,13 @@ import Testing
 @testable import CerebryteQueue
 @testable import CerebryteStorage
 
-/// A coordinator database with the replay store and the clock's mark only, before the queue: opening it as the
-/// coordinator's migrates it, taking a snapshot first. The mark is in it as a restore never drops one.
+/// A coordinator database with the replay store, the clock's mark and the request floors only, before the queue:
+/// opening it as the coordinator's migrates it, taking a snapshot first. The mark and the floors are in it as a
+/// restore never drops them.
 private let replayOnly = DatabaseKind(
   name: CoordinatorDatabase.kind.name, applicationID: CoordinatorDatabase.applicationID,
-  migrations: [SQLiteReplayStore.migrations, ClockMarkStore.migrations].flatMap { $0 })
+  migrations: [SQLiteReplayStore.migrations, ClockMarkStore.migrations, RequestFloorStore.migrations].flatMap
+  { $0 })
 
 /// A state directory whose newest snapshot predates `spec`: the replay-only database, upgraded (which
 /// snapshots it), then `spec` submitted and run to success. Returns the heartbeat the node sent meanwhile.

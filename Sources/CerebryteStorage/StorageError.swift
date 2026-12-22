@@ -37,6 +37,9 @@ public enum StorageError: Error, Equatable, Sendable {
   /// The snapshot predates the clock tables, but the database it would replace holds a clock mark: restoring it
   /// would take the node's clock guard back to no mark.
   case restoreWouldDropClockMark
+  /// The snapshot predates the coordinator's request floors, but the database it would replace holds them: restoring
+  /// it would let a claim or heartbeat copied from before a reset of the coordinator's mark be taken again.
+  case restoreWouldDropRequestFloors
   /// The snapshot's own roster chain does not re-verify against the fleet trust.
   case restoredRosterChainRefused(RosterLoadError)
   /// A restore could not hold the replay records it carries over (`cause`), and putting the current state

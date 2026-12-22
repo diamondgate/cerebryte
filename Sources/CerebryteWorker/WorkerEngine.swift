@@ -105,6 +105,10 @@ public actor WorkerEngine {
   /// Why the coordinator last refused a heartbeat for the node's standing, until it accepts one: while set, the
   /// worker claims nothing.
   private(set) var standingRefusal: String?
+  /// Whether the last claim answered was refused `signed_before_reset`, logged once until a claim is answered
+  /// otherwise: a node whose clock ran ahead with the coordinator's is refused so at every claim until its clock
+  /// passes its floor (docs/spec/time.md, "Claims and heartbeats signed before a reset").
+  private var claimSignedBeforeReset = false
   /// When repeated fencing was last raised, in uptime.
   var fencingRaisedAt: Int64?
   private var clockSkewRaised = false
@@ -735,15 +739,17 @@ public actor WorkerEngine {
       try Task.checkCancellation()
       switch await environment.transport.send(.claim(request.encoded)) {
       case .offer(let offer):
+        claimSignedBeforeReset = false
         return .offer(offer)
       case .noOffer:
+        claimSignedBeforeReset = false
         return .noOffer
       case .refused(let problem) where problem.isRetryable:
         if problem.isRosterChanged { countResend(of: .jobClaim) }
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: honoredRetryAfter(problem), random: environment.random))
       case .refused(let problem):
-        environment.logger.warning("claim_refused", metadata: ["reason": "\(problem.reason)"])
+        claimRefused(problem.reason)
         return .refused(problem.reason)
       case .unreachable, .heartbeat, .accepted, .prekeyHeld:
         try await environment.clock.sleep(
@@ -755,6 +761,14 @@ public actor WorkerEngine {
         request = try requestSigner.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
       }
     }
+  }
+
+  /// Logs `claim_refused`, but a refusal as `signed_before_reset` only when the claim before was not refused so.
+  private func claimRefused(_ reason: String) {
+    let signedBeforeReset = reason == "signed_before_reset"
+    defer { claimSignedBeforeReset = signedBeforeReset }
+    guard !(signedBeforeReset && claimSignedBeforeReset) else { return }
+    environment.logger.warning("claim_refused", metadata: ["reason": "\(reason)"])
   }
 
   /// The wait a claim asks for: the coordinator's maximum, already held to the configured bounds.

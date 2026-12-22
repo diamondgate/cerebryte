@@ -67,8 +67,10 @@ private let requestID = UUID(
     #expect(
       after.filter {
         !before.contains($0)
-          && ![addedByReplaceRefusal, addedByRefusedSeconds, addedByClockMigration, addedByClockResets]
-            .joined().contains($0)
+          && ![
+            addedByReplaceRefusal, addedByRefusedSeconds, addedByClockMigration, addedByClockResets,
+            addedByRequestFloors,
+          ].joined().contains($0)
       }
         == addedByCoordinatorIdentity)
 

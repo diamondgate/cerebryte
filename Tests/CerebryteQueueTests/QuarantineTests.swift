@@ -25,8 +25,7 @@ private func excursionAndReset(_ harness: Harness) async throws -> Int64 {
   try harness.database.withConnection { try $0.execute("DELETE FROM replay_entries") }
   harness.clock.advance(by: -excursion + 1)
   let applied = harness.clock.unixSeconds
-  harness.resetFloor.set(applied)
-  _ = try await harness.queue.quarantineDatedAhead(loweredBy: Int64(excursion) - 1)
+  try await harness.applyReset(lowered: Int64(excursion) - 1)
   return applied
 }
 
@@ -69,22 +68,26 @@ private func excursionAndReset(_ harness: Harness) async throws -> Int64 {
   #expect(try harness.scalar("SELECT count(*) FROM job_events") == events)
 }
 
-/// A heartbeat signed before the reset is refused `signed_before_reset`, the node's last one too, which its
-/// `issued_at` alone would take again as the next: the coordinator would act on what it lists. One signed at the
-/// reset's time or later is taken.
-@Test(.timeLimit(.minutes(1))) func aHeartbeatSignedBeforeAResetIsRefused() async throws {
+/// A heartbeat signed no later than the latest claim or heartbeat the coordinator took from its node before the reset
+/// is refused `signed_before_reset`: the node's last one too, which its `issued_at` alone would take again as the
+/// next, and the coordinator would act on what it lists. One older than the last is refused as stale first. One
+/// signed later is taken.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatSignedNoLaterThanItsNodesFloorIsRefused() async throws {
   let harness = try Harness(trust: .production)
   let first = try harness.fleet.heartbeat()
   _ = try await harness.queue.heartbeat(first)
   harness.clock.advance(by: 15)
   let last = try harness.fleet.heartbeat()
   _ = try await harness.queue.heartbeat(last)
+  let floor = harness.clock.unixSeconds
   let applied = try await excursionAndReset(harness)
-  for copy in [first, last] {
+  let sameSecond = try harness.fleet.heartbeat(issuedAt: floor)
+  await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(first) }
+  for copy in [last, sameSecond] {
     await expectRejection(.signedBeforeReset) { try await harness.queue.heartbeat(copy) }
   }
-  let atTheReset = try harness.fleet.heartbeat(issuedAt: applied)
-  _ = try await harness.queue.heartbeat(atTheReset)
+  #expect(applied > floor)
+  _ = try await harness.queue.heartbeat(try harness.fleet.heartbeat(issuedAt: applied))
 }
 
 @Test(.timeLimit(.minutes(1))) func aMetricsReportAcceptedBeforeAResetIsNoNewerThanItself() async throws {
@@ -170,17 +173,20 @@ private func excursionAndReset(_ harness: Harness) async throws -> Int64 {
   #expect(try await harness.queue.holdClockReset(reset, for: Fleet.mac).isNew == false)
 }
 
-/// A claim signed before the reset is refused `signed_before_reset`: nothing of its own tells a copy from a new
-/// claim, and a copy would draw an offer the node never sees. One signed at the reset's time or later draws one.
-@Test(.timeLimit(.minutes(1))) func aClaimSignedBeforeAResetIsRefused() async throws {
+/// A claim signed no later than its node's floor is refused `signed_before_reset`: nothing of its own tells a copy
+/// from a new claim, and a copy would draw an offer the node never sees. One signed later draws one.
+@Test(.timeLimit(.minutes(1))) func aClaimSignedNoLaterThanItsNodesFloorIsRefused() async throws {
   let harness = try Harness(trust: .production)
   _ = try await harness.heartbeat(Fleet.mac)
   let empty = try harness.fleet.claim(by: Fleet.mac)
   #expect(try await harness.queue.claim(empty) == .noWork)
+  let floor = harness.clock.unixSeconds
   let applied = try await excursionAndReset(harness)
   _ = try await harness.heartbeat(Fleet.mac)
   let waiting = try await harness.submit()
-  await expectRejection(.signedBeforeReset) { try await harness.queue.claim(empty) }
+  for claim in [empty, try harness.fleet.claim(by: Fleet.mac, issuedAt: floor)] {
+    await expectRejection(.signedBeforeReset) { try await harness.queue.claim(claim) }
+  }
   let atTheReset = try harness.fleet.claim(by: Fleet.mac, issuedAt: applied)
   guard case .offer(let drawn) = try await harness.queue.claim(atTheReset) else {
     Issue.record("a claim signed at the reset drew no offer")
@@ -189,12 +195,11 @@ private func excursionAndReset(_ harness: Harness) async throws -> Int64 {
   #expect(drawn.jobID == waiting.jobID)
 }
 
-/// A node whose clock lags the coordinator's is refused `signed_before_reset` for as long as it lags after a
-/// reset, which freshness allows up to a heartbeat's 120 s lifetime and the 120 s tolerance. It heartbeats all along.
-/// Lagging 150 s, it is suspect meanwhile and carries on; lagging 230 s, its heartbeats are refused past the lost
-/// window, and its running attempt is lost, though the node is taken again once one is accepted.
-@Test(.timeLimit(.minutes(1)), arguments: [150, 230] as [Int64])
-func aLaggingNodeIsRefusedForAsLongAsItLags(lag: Int64) async throws {
+/// A node whose clock is right, or lags the coordinator's by as much as freshness allows, a heartbeat's 120 s
+/// lifetime and the 120 s tolerance, is never refused after a reset: what it signs since is later than anything the
+/// coordinator took from it before. It heartbeats and claims all along, and its running attempt carries on.
+@Test(.timeLimit(.minutes(1)), arguments: [0, 150, 230] as [Int64])
+func aNodeInStepOrLaggingIsNotRefusedAfterAReset(lag: Int64) async throws {
   let harness = try Harness(trust: .production)
   let offer = try await harness.running(on: Fleet.mac)
   let running = [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)]
@@ -208,24 +213,36 @@ func aLaggingNodeIsRefusedForAsLongAsItLags(lag: Int64) async throws {
   harness.clock.advance(by: TimeInterval(lag + 30))
   _ = try await harness.queue.heartbeat(try lagging())
   let applied = harness.clock.unixSeconds
-  harness.resetFloor.set(applied)
+  try await harness.applyReset(lowered: 1)
   while harness.clock.unixSeconds < applied + 240 {
     harness.clock.advance(by: 30)
-    if harness.clock.unixSeconds - lag < applied {
-      await expectRejection(.signedBeforeReset) { try await harness.queue.heartbeat(try lagging()) }
-    } else {
-      _ = try await harness.queue.heartbeat(try lagging())
-    }
+    _ = try await harness.queue.heartbeat(try lagging())
+    let claim = try harness.fleet.sign(
+      .jobClaim, body: harness.fleet.encode(ClaimBody(waitSeconds: 0)), by: Fleet.mac,
+      issuedAt: harness.clock.unixSeconds - lag, lifetime: 120)
+    #expect(try await harness.queue.claim(claim) == .noWork)
     try await harness.queue.sweep()
   }
-  let expected = lag < QueuePolicy().nodeLostAfter ? "alive running" : "alive lost"
   let state = try harness.database.withConnection {
     try $0.row("SELECT (SELECT liveness FROM nodes) || ' ' || state FROM attempts", []) { try $0.text(0) }
   }
-  #expect(state == expected)
+  #expect(state == "alive running")
 }
 
-/// A start is not held to the reset's time: one signed before it, for an offer still standing, is taken. An offer
+/// A node the coordinator never heard from before a reset has no floor.
+@Test(.timeLimit(.minutes(1))) func aNodeNeverHeardFromBeforeAResetIsNotRefused() async throws {
+  let harness = try Harness(trust: .production)
+  _ = try await harness.heartbeat(Fleet.mac)
+  harness.clock.advance(by: 5)
+  try await harness.applyReset(lowered: 1)
+  _ = try await harness.queue.heartbeat(
+    try harness.fleet.heartbeat(by: Fleet.otherMac, issuedAt: Fleet.start))
+  #expect(
+    try await harness.queue.claim(try harness.fleet.claim(by: Fleet.otherMac, issuedAt: Fleet.start))
+      == .noWork)
+}
+
+/// A start is not held to its node's floor: one signed before the reset, for an offer still standing, is taken. An offer
 /// standing from before the reset survives the quarantine and may still be started, and the attempt's state refuses
 /// a second start.
 @Test(.timeLimit(.minutes(1))) func aStartSignedBeforeAResetIsTaken() async throws {
@@ -234,7 +251,7 @@ func aLaggingNodeIsRefusedForAsLongAsItLags(lag: Int64) async throws {
   let offer = try await harness.offer()
   let start = try harness.fleet.start(offer.jobID, attempt: offer.attempt)
   harness.clock.advance(by: 5)
-  harness.resetFloor.set(harness.clock.unixSeconds)
+  try await harness.applyReset(lowered: 1)
   _ = try await harness.queue.start(start, jobID: offer.jobID, attempt: offer.attempt)
   #expect(try harness.scalar("SELECT count(*) FROM attempts WHERE state = 'running'") == 1)
 }
@@ -254,7 +271,7 @@ private func aheadAndReset(_ harness: Harness, during: () async throws -> Void) 
   harness.clock.advance(by: ranAhead)
   try await during()
   harness.clock.advance(by: -ranAhead + 1)
-  return try await harness.queue.quarantineDatedAhead(loweredBy: lowered).moved
+  return try await harness.applyReset(lowered: lowered)
 }
 
 private func liveness(of node: String, _ harness: Harness) throws -> String? {
@@ -316,7 +333,10 @@ private func liveness(of node: String, _ harness: Harness) throws -> String? {
   #expect(moved.contains(MovedAhead(column: "attempts.started_at", count: 1)))
   #expect(moved.contains(MovedAhead(column: "jobs.submitted_at", count: 2)))
   #expect(moved.contains(MovedAhead(column: "jobs.not_before", count: 2)))
-  #expect(try await harness.claim(Fleet.mac) != nil)
+  // The Mac claimed at the ahead time, so it claims again only once its clock passes that; a node that did not run
+  // ahead is offered a requeued job at once.
+  await expectRejection(.signedBeforeReset) { try await harness.claim(Fleet.mac) }
+  _ = try await harness.offer(to: Fleet.otherMac)
 }
 
 private func runningAttempts(of node: String, _ harness: Harness) throws -> [AttemptReference] {
@@ -339,7 +359,8 @@ private func runningAttempts(of node: String, _ harness: Harness) throws -> [Att
     database: harness.database, roster: harness.roster, clock: harness.fleet.clock, sleeper: harness.sleeper,
     metrics: .forTests())
   harness.clock.advance(by: -ranAhead + 1)
-  _ = try await restarted.quarantineDatedAhead(loweredBy: lowered)
+  _ = try await restarted.quarantineDatedAhead(
+    after: coordinatorReset(lowered: lowered, appliedAt: harness.clock.unixSeconds))
   harness.clock.advance(by: 181)
   try await restarted.sweep()
   #expect(try liveness(of: Fleet.mac, harness) == "lost")
@@ -369,10 +390,10 @@ private func runningAttempts(of node: String, _ harness: Harness) throws -> [Att
   _ = try await harness.running(on: Fleet.mac)
   harness.clock.advance(by: -ranAhead + 1)
   let now = harness.clock.unixSeconds
-  _ = try await harness.queue.quarantineDatedAhead(loweredBy: 60)
+  try await harness.applyReset(lowered: 60)
   #expect(try harness.scalar("SELECT started_at FROM attempts WHERE state = 'running'") == now)
   harness.clock.advance(by: 5)
-  let again = try await harness.queue.quarantineDatedAhead(loweredBy: 60).moved
+  let again = try await harness.queue.quarantineDatedAhead(after: harness.latestReset.current).moved
   #expect(!again.contains { $0.column == "attempts.started_at" })
   #expect(try harness.scalar("SELECT started_at FROM attempts WHERE state = 'running'") == now)
 }

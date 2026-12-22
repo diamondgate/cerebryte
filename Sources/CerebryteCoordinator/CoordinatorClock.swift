@@ -67,7 +67,7 @@ final class CoordinatorClock: Sendable {
     guard clockGuard.status.state == .quarantined else { return }
     sessions?.closeAll(.clockReset)
     do throws(QueueRejection) {
-      let dated = try await queue.quarantineDatedAhead(loweredBy: clockGuard.latestReset?.lowered ?? 0)
+      let dated = try await queue.quarantineDatedAhead(after: clockGuard.latestReset)
       for moved in dated.moved {
         logger.info("dated_ahead_moved", metadata: ["column": "\(moved.column)", "count": "\(moved.count)"])
       }
