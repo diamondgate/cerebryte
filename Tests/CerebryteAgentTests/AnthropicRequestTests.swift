@@ -182,8 +182,8 @@ import Testing
     StrictSchema.unsupportedKeyword(in: property(["type": .string("integer"), "minimum": .integer(1)]))
       == "minimum")
   #expect(
-    StrictSchema.unsupportedKeyword(in: property(["type": .string("string"), "pattern": .string("^a$")]))
-      == "pattern")
+    StrictSchema.unsupportedKeyword(in: property(["type": .string("string"), "oneOf": .array([])])) == "oneOf"
+  )
   #expect(StrictSchema.unsupportedKeyword(in: .object(["type": .string("object")])) == "additionalProperties")
 }
 
