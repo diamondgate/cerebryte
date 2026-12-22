@@ -33,22 +33,55 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
             echo "swift=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if git diff --name-only "$BASE" HEAD | grep -qE '^(Sources/|Tests/|spec/vectors/|Package\.swift|Package\.resolved|\.swift-format|\.github/workflows/swift\.yml)'; then
+          if git diff --name-only "$BASE" HEAD | grep -qE '^(Sources/|Tests/|spec/vectors/|Package\.swift|Package\.resolved|\.swift-format|scripts/test_shard|\.github/workflows/swift\.yml)'; then
             echo "swift=true" >> "$GITHUB_OUTPUT"
           else
             echo "swift=false" >> "$GITHUB_OUTPUT"
           fi
 
-  macos:
-    name: macos (format, build, test)
+  # The macOS tests run as four parallel shards (#91), and `macos` below gathers them into the one required check.
+  #
+  # WHY SHARD. Swift Testing starts every test at once, in one process, and each test's 60 s time limit starts
+  # with the process. On the 3-core runner the ~2,100 tests that do not drive a real coordinator or worker cost
+  # about 160 CPU-seconds, so the process drains in 44 to 75 s, right at the limit, and tests that wait on
+  # background work time out (#91, #72). Running them in one process also hides slow tests: nothing shows which
+  # one is slow. Local Xcode runs one process per test target and so never shows this.
+  #
+  # WHY FOUR. Three shards split the 160 CPU-seconds, about 45 s each, which drain in about 15 s on 3 cores, a
+  # quarter of the limit, with room for a slower runner. The fourth shard holds the tests that drive a real
+  # coordinator or worker, as before in a process of their own (about 20 CPU-seconds), and also does the format
+  # check. Two general shards would drain in about 28 s, closer to the limit than is comfortable.
+  #
+  # COST. Each shard pays for a checkout and a build from the cache, so a run bills about three more macOS jobs
+  # than the single job did, in return for a shorter wall clock and tests that no longer race their own limit.
+  # The four shards restore one cache key; whichever finishes first saves it and the others log that the entry
+  # already exists, which is harmless.
+  #
+  # CORRECTNESS. SwiftPM has no --shard, so scripts/test_shard.py partitions the output of `swift test list`:
+  # the real-process tests go to the last shard, every other suite (or test outside any suite) goes to one of
+  # the others by a hash of its name. The hash ignores the rest of the list, so adding a test moves no other
+  # test. Each shard first checks that every listed test matches exactly one shard's filter, then runs its own
+  # and checks that the test run reports the number of tests the partition expects, so a filter SwiftPM reads
+  # differently from the script fails the shard. The partitioner has tests of its own, which run in the last
+  # shard.
+  #
+  # The shard number and count come from `strategy.job-index` and `strategy.job-total`, not typed in twice, so
+  # a matrix of k entries always runs shards 1..k. Reproduce shard i of 4 locally as described in
+  # docs/getting-started.md.
+  macos-shard:
+    name: macos shard ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: changes
     if: needs.changes.outputs.swift == 'true'
     runs-on: macos-26
     # Runs take 2-3 minutes warm; a cold build of the server dependencies takes longer.
     timeout-minutes: 20
-    env:
-      # The tests that drive a real coordinator or worker; see the Test steps.
-      REAL_PROCESS_TESTS: ^(CerebryteWorkerTests|CerebryteCoordinatorTests)\.
+    strategy:
+      # Every shard runs to completion, so one run reports every failure.
+      fail-fast: false
+      matrix:
+        # Labels only, and must be exactly 1..N in order (checked in the Test step). The last one is the shard
+        # of the real-process tests, the format check and the partitioner's own tests.
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
@@ -58,19 +91,74 @@ jobs:
           key: macos-build-${{ hashFiles('Package.resolved') }}
           restore-keys: macos-build-
       - name: Lint
+        if: matrix.shard == strategy.job-total
         run: swift format lint --strict --recursive Sources Tests Package.swift
+      - name: Partitioner tests
+        if: matrix.shard == strategy.job-total
+        run: python3 -m unittest discover -s scripts -p '*_test.py'
       - name: Resolve dependencies (retried on transient failure)
         run: for i in 1 2 3; do swift package resolve && exit 0; sleep $((i * 15)); done; exit 1
       - name: Build
-        run: swift build
-      # Swift Testing starts every test at once, so on this 3-core runner each test lasts about as long as the
-      # whole run. The tests that drive a real coordinator or worker wait on them with fixed limits, so they
-      # run in a step of their own, not behind 1,400 other tests. The two steps split the tests by one pattern,
-      # so every test runs in exactly one of them.
-      - name: Test (everything but a real coordinator or worker)
-        run: swift test --skip "$REAL_PROCESS_TESTS"
-      - name: Test (a real coordinator or worker)
-        run: swift test --filter "$REAL_PROCESS_TESTS"
+        run: swift build --build-tests
+      - name: Test
+        shell: bash
+        env:
+          SHARD_LABEL: ${{ matrix.shard }}
+          SHARD_INDEX: ${{ strategy.job-index }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
+        run: |
+          shard=$((SHARD_INDEX + 1))
+          if [ "$SHARD_LABEL" != "$shard" ]; then
+            echo "::error::matrix.shard is '$SHARD_LABEL' but this is matrix job $shard of $SHARD_TOTAL; the shard list must be exactly 1..N in order"
+            exit 1
+          fi
+          list="$RUNNER_TEMP/tests.txt"
+          swift test list --skip-build > "$list"
+          python3 scripts/test_shard.py --total "$SHARD_TOTAL" --check "$list"
+          filter=$(python3 scripts/test_shard.py --total "$SHARD_TOTAL" --index "$shard" "$list")
+          expected=$(python3 scripts/test_shard.py --total "$SHARD_TOTAL" --members "$shard" "$list" | wc -l | tr -d ' ')
+          SECONDS=0
+          swift test --skip-build --filter "$filter" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          echo "::notice::shard $shard/$SHARD_TOTAL: test process took ${SECONDS}s for $expected tests"
+          ran=$(sed -n 's/.*Test run with \([0-9][0-9]*\) tests.*/\1/p' "$RUNNER_TEMP/test.log" | tail -1)
+          if [ "$ran" != "$expected" ]; then
+            echo "::error::shard $shard ran ${ran:-no} tests, but the partition gives it $expected"
+            exit 1
+          fi
+
+  # The "macos (format, build, test)" check, required by the main ruleset. Its name is unchanged from the single
+  # job it replaces, so the ruleset did not change. It is green only when the whole suite passed.
+  #
+  # `always()`, not `!cancelled()`: a skipped required check counts as passing, so this job must run and judge
+  # the shards itself. When the changes job found no Swift change the shards are skipped and this passes, as the
+  # skipped single job did; when it did, anything but success from the shards (failure, cancelled, skipped) fails
+  # here. A failed or cancelled `changes` job fails here too, so the check is never missing or pending forever.
+  macos:
+    name: macos (format, build, test)
+    needs: [changes, macos-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every shard passed
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          SWIFT_CHANGED: ${{ needs.changes.outputs.swift }}
+          SHARDS_RESULT: ${{ needs.macos-shard.result }}
+        run: |
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::The changes job finished as '$CHANGES_RESULT'."
+            exit 1
+          fi
+          if [ "$SWIFT_CHANGED" != "true" ]; then
+            echo "No Swift changes; the macOS shards were skipped."
+            exit 0
+          fi
+          if [ "$SHARDS_RESULT" != "success" ]; then
+            echo "::error::The macOS shards finished as '$SHARDS_RESULT'; see the 'macos shard i/N' jobs in this run."
+            exit 1
+          fi
+          echo "All macOS shards passed."
 
   # Production nodes run a release build, which compiles out the development options. It builds in a scratch path
   # of its own, cached apart from the debug build, in a job of its own so a build from nothing has time to finish.
