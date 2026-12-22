@@ -251,7 +251,7 @@ private func expectOneWriteFailure(of line: String, in registry: MetricRegistry,
 }
 
 /// Keeps what is logged through ``logger``.
-private final class LogRecord: Sendable {
+final class LogRecord: Sendable {
   private let lines = Mutex<[String]>([])
 
   var all: [String] { lines.withLock { $0 } }

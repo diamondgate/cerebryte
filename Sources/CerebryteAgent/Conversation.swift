@@ -92,12 +92,19 @@ public actor Conversation {
     self.logger = logger
   }
 
-  /// Starts a turn with the operator's message. A message sent while a turn is running is refused. Cancelling the
-  /// task that reads the events interrupts the turn.
+  /// Starts a turn with the operator's message. A message sent while a turn is running is refused, and so is one
+  /// with nothing but whitespace, which would stay in the history for every later request. Cancelling the task
+  /// that reads the events interrupts the turn.
   public func send(_ text: String) -> AsyncStream<ConversationEvent> {
     let (stream, events) = AsyncStream<ConversationEvent>.makeStream()
     guard turn == nil else {
       events.yield(.turnEnded(.failed("A turn is already running.")))
+      events.finish()
+      return stream
+    }
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      events.yield(.notice("An empty message is not sent."))
+      events.yield(.turnEnded(.failed("The message is empty.")))
       events.finish()
       return stream
     }
@@ -122,7 +129,6 @@ public actor Conversation {
   private func run(into events: AsyncStream<ConversationEvent>.Continuation) async -> TurnOutcome {
     var requests = 0
     var calls = 0
-    var continued = false
     var retried = false
     while true {
       if Task.isCancelled { return .interrupted }
@@ -175,12 +181,11 @@ public actor Conversation {
       switch response.stop {
       case .toolUse where !results.isEmpty:
         continue
+      // Not continued: the API continues a paused reply from a request that ends in it, which is rejected.
       case .pauseTurn:
-        guard continued else {
-          continued = true
-          continue
-        }
-        events.yield(.notice("The response was cut off again, so it may be incomplete."))
+        events.yield(
+          .notice(
+            "The model paused its reply, so it may be incomplete; ask to continue if you need the rest."))
         return .completed
       default:
         return .completed
