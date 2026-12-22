@@ -5,12 +5,16 @@ enum GeneratorError: Error, Equatable, CustomStringConvertible {
   case noPaths
   case missing(String, operation: String)
   case duplicateOperationID(String)
+  case notAMapping(path: String)
+  case notAString(String, operation: String)
 
   var description: String {
     switch self {
     case .noPaths: "the spec has no paths"
     case .missing(let key, let operation): "operation \(operation) has no \(key)"
     case .duplicateOperationID(let id): "operationId \(id) is used more than once"
+    case .notAMapping(let path): "path \(path) is not a mapping"
+    case .notAString(let key, let operation): "operation \(operation) has a \(key) that is not a string"
     }
   }
 }
@@ -51,10 +55,11 @@ enum CatalogueGenerator {
 
   private static func operations(fromYAML yaml: String) throws -> [Operation] {
     guard let spec = try Yams.load(yaml: yaml) as? [String: Any],
-      let paths = spec["paths"] as? [String: [String: Any]]
+      let paths = spec["paths"] as? [String: Any]
     else { throw GeneratorError.noPaths }
-    return try paths.flatMap { path, item in
-      try item.filter { methods.contains($0.key) }.map { method, value in
+    return try paths.flatMap { path, value in
+      guard let item = value as? [String: Any] else { throw GeneratorError.notAMapping(path: path) }
+      return try item.filter { methods.contains($0.key) }.map { method, value in
         try operation(value, method: method, path: path)
       }
     }
@@ -72,6 +77,10 @@ enum CatalogueGenerator {
     guard let authz = fields["x-cerebryte-authz"] as? [String: Any] else {
       throw GeneratorError.missing("x-cerebryte-authz", operation: id)
     }
+    let session = authz["session"]
+    guard session == nil || session is String else {
+      throw GeneratorError.notAString("session", operation: id)
+    }
     let body = fields["requestBody"] as? [String: Any]
     return Operation(
       id: id,
@@ -81,7 +90,7 @@ enum CatalogueGenerator {
       permission: try required("permission", in: authz),
       condition: try required("condition", in: authz),
       transport: try required("transport", in: authz),
-      session: authz["session"] as? String,
+      session: session as? String,
       signedRequest: body?["$ref"] as? String == "#/components/requestBodies/SignedObject")
   }
 

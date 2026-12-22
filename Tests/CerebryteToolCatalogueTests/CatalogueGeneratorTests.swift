@@ -110,6 +110,24 @@ func missingAuthzFactIsAnError(key: String) {
   }
 }
 
+@Test(.timeLimit(.minutes(1)), arguments: ["", " nothing", " [get]"])
+func pathItemThatIsNotAMappingIsAnError(item: String) {
+  let yaml = spec(healthPath, "  /x:\(item)")
+
+  #expect(throws: GeneratorError.notAMapping(path: "/x")) {
+    try CatalogueGenerator.source(fromYAML: yaml)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["", " 1", " true", " [required]"])
+func sessionThatIsNotAStringIsAnError(value: String) {
+  let yaml = spec(healthPath.replacing("transport: any", with: "transport: any\n        session:\(value)"))
+
+  #expect(throws: GeneratorError.notAString("session", operation: "getHealth")) {
+    try CatalogueGenerator.source(fromYAML: yaml)
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func duplicateOperationIDIsAnError() {
   let other = healthPath.replacing("/health:", with: "/alive:")
 
