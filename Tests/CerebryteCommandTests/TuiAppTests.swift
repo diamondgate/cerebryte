@@ -1,4 +1,5 @@
 import CerebryteAgent
+import CerebryteTestSupport
 import Foundation
 import Logging
 import Synchronization
@@ -7,35 +8,111 @@ import Testing
 @testable import CerebryteTerminal
 @testable import cerebryte
 
-/// A terminal a test types into and reads back, with no TTY behind it.
+/// A terminal a test types into and reads back, with no TTY behind it. It counts the reads its reader asks for, and
+/// can hold a write open, so that a test can type while the app is writing.
 final class ScriptedTerminal: TerminalDevice {
+  private struct Input {
+    var queued: [[UInt8]] = []
+    var waiting: CheckedContinuation<[UInt8]?, Never>?
+    var asked = 0
+    var cancelled = false
+  }
+
+  private struct Output {
+    var columns: Int
+    var rows: Int
+    var writes: [String] = []
+    var holdText: String?
+    var holding = false
+  }
+
   let colorAllowed: Bool
-  private let state: Mutex<(columns: Int, rows: Int, writes: [String])>
-  private let input = AsyncStream<[UInt8]>.makeStream()
+  private let input = Mutex(Input())
+  private let state: Mutex<Output>
+  private let held = DispatchSemaphore(value: 0)
   private let resize = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
   init(columns: Int = 80, rows: Int = 24, colorAllowed: Bool = false) {
     self.colorAllowed = colorAllowed
-    state = Mutex((columns, rows, []))
+    state = Mutex(Output(columns: columns, rows: rows))
   }
 
   var writes: [String] { state.withLock { $0.writes } }
   var output: String { writes.joined() }
 
+  /// The next write that contains `text` waits for ``releaseWrite()`` before it is recorded and returns.
+  func holdWrite(containing text: String) {
+    state.withLock { $0.holdText = text }
+  }
+
+  var isHoldingWrite: Bool { state.withLock { $0.holding } }
+
+  func releaseWrite() {
+    held.signal()
+  }
+
   func write(_ text: String) throws(TerminalError) {
-    state.withLock { $0.writes.append(text) }
+    let mustHold = state.withLock { state in
+      guard let hold = state.holdText, text.contains(hold) else { return false }
+      state.holdText = nil
+      state.holding = true
+      return true
+    }
+    if mustHold { held.wait() }
+    state.withLock {
+      $0.writes.append(text)
+      $0.holding = false
+    }
   }
 
   func size() -> (columns: Int, rows: Int) {
     state.withLock { ($0.columns, $0.rows) }
   }
 
-  func bytes() -> AsyncStream<[UInt8]> { input.stream }
+  func bytes() -> AsyncStream<[UInt8]> {
+    AsyncStream(unfolding: { [self] in await nextRead() })
+  }
+
   func resizes() -> AsyncStream<Void> { resize.stream }
+
+  /// How many reads the reader has asked for: one more than it has taken while it waits for the next.
+  var readsAsked: Int { input.withLock { $0.asked } }
+  var isWaitingForRead: Bool { input.withLock { $0.waiting != nil } }
 
   /// Delivers `text` as one read.
   func type(_ text: String) {
-    input.continuation.yield(Array(text.utf8))
+    let bytes = Array(text.utf8)
+    let waiting = input.withLock { input in
+      guard let waiting = input.waiting else {
+        input.queued.append(bytes)
+        return CheckedContinuation<[UInt8]?, Never>?.none
+      }
+      input.waiting = nil
+      return waiting
+    }
+    waiting?.resume(returning: bytes)
+  }
+
+  private func nextRead() async -> [UInt8]? {
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<[UInt8]?, Never>) in
+        let ready = input.withLock { input -> [UInt8]?? in
+          input.asked += 1
+          if input.cancelled { return .some(nil) }
+          if !input.queued.isEmpty { return .some(input.queued.removeFirst()) }
+          input.waiting = continuation
+          return .none
+        }
+        if let ready { continuation.resume(returning: ready) }
+      }
+    } onCancel: {
+      let waiting = input.withLock { input in
+        input.cancelled = true
+        defer { input.waiting = nil }
+        return input.waiting
+      }
+      waiting?.resume(returning: nil)
+    }
   }
 
   func resize(columns: Int, rows: Int) {
@@ -48,13 +125,21 @@ final class ScriptedTerminal: TerminalDevice {
 
   /// Waits, a bounded time, for the output to contain `text`.
   func waitForOutput(containing text: String) async -> Bool {
-    for _ in 0..<4000 {
-      if output.contains(text) { return true }
-      try? await Task.sleep(for: .milliseconds(5))
-    }
-    return false
+    await eventually { output.contains(text) }
   }
 }
+
+/// Waits, a bounded time, for `condition`.
+func eventually(_ condition: () -> Bool) async -> Bool {
+  for _ in 0..<4000 {
+    if condition() { return true }
+    try? await Task.sleep(for: .milliseconds(5))
+  }
+  return false
+}
+
+/// The signer every test card names.
+let testSigner = OperatorIdentity(kind: "operator", deviceID: "device-1")
 
 /// A clock that moves only when the test moves it. A sleep ends once the clock reaches its deadline, or throws if
 /// its task is cancelled first.
@@ -208,7 +293,7 @@ struct LoopHarness {
     conversation: (TerminalApprover) throws -> Conversation
   ) throws {
     self.device = device
-    let made = try conversation(TerminalApprover(inbox: inbox))
+    let made = try conversation(TerminalApprover(inbox: inbox, signer: testSigner))
     loop = EventLoop(
       device: device, inbox: inbox, conversation: made, commands: commands, clock: clock,
       clockOffsetWarningSeconds: 5)
@@ -483,4 +568,34 @@ struct LoopHarness {
   #expect(harness.device.output.contains("! hello\n"))
   #expect(await harness.read("/quit\r") == false)
   #expect(provider.requests.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func sessionOpenedFeedsTheClockWarning() async throws {
+  var harness = try LoopHarness(provider: ScriptedProvider(turns: []))
+  #expect(await harness.loop.start())
+  let inbox = harness.inbox
+  func readOnce(coordinatorClockOffset: TimeInterval) async throws {
+    let scene = try await CommandScene(coordinatorClockOffset: coordinatorClockOffset)
+    try await serving(scene) { coordinator in
+      let options = try GlobalOptions.parse(
+        ["--state-directory", scene.state.path, "--coordinator", coordinator])
+      var environment = scene.environment(TestTerminal())
+      environment.sessionOpened = inbox.sessionOpened
+      let tools = ToolInvocations(
+        global: options, environment: environment, logger: scene.log.logger, stateLockWaitMilliseconds: 100)
+      _ = await tools.read { (invocation) async throws(Failure) in
+        try await invocation.jobPage(state: nil, band: nil, limit: nil, cursor: nil).jobs.count
+      }
+    }
+  }
+  let isClockOffset = { (input: TuiInput) in if case .clockOffset = input { true } else { false } }
+
+  try await readOnce(coordinatorClockOffset: 40)
+  #expect(await harness.handle(until: isClockOffset))
+  let warned = try #require(harness.device.writes.last)
+  #expect(warned.contains("clock: coordinator 4") && warned.contains(" s ahead (±"))
+
+  try await readOnce(coordinatorClockOffset: 0)
+  #expect(await harness.handle(until: isClockOffset))
+  #expect(harness.device.writes.last?.contains("clock:") == false)
 }

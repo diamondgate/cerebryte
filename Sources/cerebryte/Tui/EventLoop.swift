@@ -90,6 +90,7 @@ struct EventLoop {
   private static let escapeWait = Duration.milliseconds(50)
   private static let pasteWait = Duration.seconds(1)
   private static let quitWait = Duration.seconds(2)
+  private static let tooNarrow = "terminal too narrow to approve; widen it and ask again"
 
   private let device: any TerminalDevice
   private let inbox: TuiInbox
@@ -113,8 +114,13 @@ struct EventLoop {
   private var lastTool: ToolLine?
   /// Calls waiting for an answer, the first of them on the screen when `shownCard` is set.
   private var approvals: [PendingApproval] = []
-  /// The count of cards drawn once the first approval's card was.
+  /// The count of cards drawn once the first approval's card was written to the terminal.
   private var shownCard: Int?
+  /// The first approval's card is in the output not yet written. It counts as drawn once the write returns, so
+  /// that a key read while the write is pending is typeahead.
+  private var cardBeingDrawn = false
+  /// The count of cards drawn when the last read was read: an Escape it leaves pending is that read's.
+  private var lastReadCardsDrawn = 0
 
   init(
     device: any TerminalDevice, inbox: TuiInbox, conversation: Conversation, commands: any SlashCommandTable,
@@ -143,6 +149,9 @@ struct EventLoop {
     case .inputEnded: going = false
     case .resized:
       screen.noteResize()
+      if shownCard != nil, screen.width < ApprovalPrompt.minimumWidth {
+        decide(.decline, saying: Self.tooNarrow)
+      }
       if let end = reply.printedEnd {
         reply.printedRows = screen.rows(of: .assistantText(String(reply.text[..<end]))).count
       }
@@ -158,7 +167,12 @@ struct EventLoop {
       showNextCard()
     case .approvalWithdrawn(let answer): withdraw(answer)
     }
-    return await flush() && going
+    let wrote = await flush()
+    if wrote, cardBeingDrawn {
+      cardBeingDrawn = false
+      shownCard = inbox.noteCardDrawn()
+    }
+    return wrote && going
   }
 
   /// Stops the timers and the turn, declines every call still waiting, and erases the input area.
@@ -184,15 +198,21 @@ struct EventLoop {
     } else {
       cancel(.paste)
     }
+    lastReadCardsDrawn = cardsDrawn
     guard let shownCard else { return await type(keys) }
-    if cardsDrawn >= shownCard { answer(with: keys) }
-    return true
+    guard cardsDrawn >= shownCard else {
+      if !keys.isEmpty { say(.notice("typed ahead text discarded before the approval")) }
+      return true
+    }
+    return await answer(with: keys)
   }
 
   private mutating func fire(_ timer: TuiTimer) async -> Bool {
     switch timer {
     case .escape:
       guard decoder.flushPendingEscape().contains(.escape) else { return true }
+      // Typed before the card was drawn, so not an answer to it.
+      if let shownCard, lastReadCardsDrawn < shownCard { return true }
       return await pressEscape()
     case .paste:
       let keys = decoder.endUnterminatedPaste()
@@ -261,7 +281,7 @@ struct EventLoop {
     return true
   }
 
-  /// A lone Escape: it declines the call on the screen, and interrupts the turn.
+  /// A lone Escape, or Ctrl-C at a card: it declines the call on the screen, and interrupts the turn.
   private mutating func pressEscape() async -> Bool {
     if quitAsked {
       quitAsked = false
@@ -301,7 +321,7 @@ struct EventLoop {
   // MARK: Approvals
 
   private mutating func showNextCard() {
-    guard shownCard == nil else { return }
+    guard shownCard == nil, !cardBeingDrawn else { return }
     while let next = approvals.first {
       guard next.answer.given == nil else {
         approvals.removeFirst()
@@ -310,44 +330,49 @@ struct EventLoop {
       guard screen.width >= ApprovalPrompt.minimumWidth else {
         approvals.removeFirst()
         next.answer.give(.decline)
-        say(.notice("terminal too narrow to approve; widen it and ask again"))
+        say(.notice(Self.tooNarrow))
         continue
       }
-      say(.approval(ApprovalPrompt.card(for: next.request, width: screen.width)))
-      shownCard = inbox.noteCardDrawn()
+      say(.approval(ApprovalPrompt.card(for: next.request, signer: next.signer, width: screen.width)))
+      cardBeingDrawn = true
       return
     }
   }
 
-  /// Answers the card on the screen with the first key of `keys` that is one of its choices. Only characters
-  /// count: a paste or Enter never answers. Keys after the answer are dropped with the rest of the read.
-  private mutating func answer(with keys: [Key]) {
-    guard let request = approvals.first?.request else { return }
-    for key in Self.withoutChords(keys) {
-      guard case .character(let character) = key,
-        let choice = ApprovalPrompt.choice(for: character, in: request)
-      else { continue }
-      switch choice {
-      case .show: say(.approval(ApprovalPrompt.exactRequest(for: request)))
-      case .decide(let decision):
-        decide(decision)
-        return
-      }
+  /// Answers the card on the screen with a read of one key, one of its choices. A read of more is ignored, since
+  /// pasted or mistyped text holds choice letters too: only characters count, so a paste or Enter never answers.
+  /// Ctrl-C declines, as Escape does, wherever it is in the read; Ctrl-D is ignored.
+  private mutating func answer(with keys: [Key]) async -> Bool {
+    guard let pending = approvals.first else { return true }
+    let keys = Self.withoutChords(keys)
+    if keys.contains(.controlC) { return await pressEscape() }
+    guard !keys.isEmpty, keys != [.controlD] else { return true }
+    guard keys.count == 1, case .character(let character) = keys[0],
+      let choice = ApprovalPrompt.choice(for: character, in: pending.request)
+    else {
+      say(.notice("press one key to answer"))
+      return true
     }
+    switch choice {
+    case .show: say(.approval(ApprovalPrompt.exactRequest(for: pending.request, signer: pending.signer)))
+    case .decide(let decision): decide(decision)
+    }
+    return true
   }
 
-  private mutating func decide(_ decision: ApprovalDecision) {
+  private mutating func decide(_ decision: ApprovalDecision, saying notice: String? = nil) {
     let pending = approvals.removeFirst()
     shownCard = nil
-    if pending.answer.give(decision) { say(.notice(ApprovalPrompt.describe(decision))) }
+    if pending.answer.give(decision) { say(.notice(notice ?? ApprovalPrompt.describe(decision))) }
     showNextCard()
   }
 
   private mutating func withdraw(_ answer: ApprovalAnswer) {
     guard let index = approvals.firstIndex(where: { $0.answer === answer }) else { return }
     approvals.remove(at: index)
-    if index == 0, shownCard != nil {
+    if index == 0, shownCard != nil || cardBeingDrawn {
       shownCard = nil
+      cardBeingDrawn = false
       say(.notice("the call is no longer waiting for approval"))
     }
     showNextCard()

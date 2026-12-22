@@ -6,6 +6,8 @@ import Synchronization
 /// returns the answer. A cancelled call is declined.
 struct TerminalApprover: Approver {
   let inbox: TuiInbox
+  /// Whose key signs each change approved.
+  let signer: OperatorIdentity
 
   func approve(_ request: ApprovalRequest) async -> ApprovalDecision {
     let answer = ApprovalAnswer()
@@ -13,7 +15,9 @@ struct TerminalApprover: Approver {
       await withCheckedContinuation { continuation in
         guard answer.wait(continuation) else { return }
         // An app that has stopped draws nothing more.
-        if !inbox.post(.approval(PendingApproval(request: request, answer: answer))) { answer.give(.decline) }
+        if !inbox.post(.approval(PendingApproval(request: request, signer: signer, answer: answer))) {
+          answer.give(.decline)
+        }
       }
     } onCancel: {
       if answer.give(.decline) { inbox.post(.approvalWithdrawn(answer)) }
@@ -21,9 +25,16 @@ struct TerminalApprover: Approver {
   }
 }
 
+/// The operator's enrolled identity, as whoami names it: what signs a change.
+struct OperatorIdentity: Sendable {
+  var kind: String
+  var deviceID: String
+}
+
 /// A call waiting at the app for the operator's answer.
 struct PendingApproval: Sendable {
   let request: ApprovalRequest
+  let signer: OperatorIdentity
   let answer: ApprovalAnswer
 }
 
@@ -81,25 +92,29 @@ enum ApprovalPrompt {
   /// The field rows a card shows, so that long values cannot push its choices off the screen.
   static let maximumFieldRows = 12
 
-  /// The card for `request`, with as many of its fields as fit in ``maximumFieldRows`` at `width`.
-  static func card(for request: ApprovalRequest, width: Int) -> ApprovalCard {
-    let fields = fields(of: request)
+  /// The card for `request`, with the program's own fields and as many of the arguments as fit in
+  /// ``maximumFieldRows`` at `width`.
+  static func card(for request: ApprovalRequest, signer: OperatorIdentity, width: Int) -> ApprovalCard {
+    let own = ownFields(of: request, signer: signer)
+    var rows = own.reduce(0) { $0 + rowCount(of: $1, width: width) }
+    let arguments = argumentFields(of: request)
     var shown: [ApprovalField] = []
-    var rows = 0
-    for field in fields {
+    for field in arguments {
       let fieldRows = rowCount(of: field, width: width)
-      guard shown.isEmpty || rows + fieldRows <= maximumFieldRows else { break }
+      guard rows + fieldRows <= maximumFieldRows else { break }
       shown.append(field)
       rows += fieldRows
     }
-    let hidden = fields.count - shown.count
+    let hidden = arguments.count - shown.count
     let more = hidden > 0 ? ["… \(hidden) more (press s to show the exact request)"] : []
-    return ApprovalCard(title: title(of: request), fields: shown, choices: more + choices(for: request))
+    return ApprovalCard(title: title(of: request), fields: own + shown, choices: more + choices(for: request))
   }
 
   /// The card with every field, as `s` shows it.
-  static func exactRequest(for request: ApprovalRequest) -> ApprovalCard {
-    ApprovalCard(title: title(of: request), fields: fields(of: request), choices: choices(for: request))
+  static func exactRequest(for request: ApprovalRequest, signer: OperatorIdentity) -> ApprovalCard {
+    ApprovalCard(
+      title: title(of: request), fields: ownFields(of: request, signer: signer) + argumentFields(of: request),
+      choices: choices(for: request))
   }
 
   /// What `character` chooses at the card for `request`, if anything. A tool whose authorization can require the
@@ -130,9 +145,16 @@ enum ApprovalPrompt {
     "Approve \(request.definition.name)?"
   }
 
-  private static func fields(of request: ApprovalRequest) -> [ApprovalField] {
-    [ApprovalField(label: "tool", value: request.definition.name)]
-      + request.summary.map { ApprovalField(label: "argument", value: SafeText.printable($0)) }
+  /// The tool, and for a change the identity that signs it.
+  private static func ownFields(of request: ApprovalRequest, signer: OperatorIdentity) -> [ApprovalField] {
+    let tool = ApprovalField(label: "tool", value: request.definition.name)
+    guard request.definition.effect == .signedChange else { return [tool] }
+    let signs = SafeText.printable(signer.kind) + " " + SafeText.printable(signer.deviceID)
+    return [tool, ApprovalField(label: "signs as", value: signs)]
+  }
+
+  private static func argumentFields(of request: ApprovalRequest) -> [ApprovalField] {
+    request.summary.map { ApprovalField(label: "argument", value: SafeText.printable($0)) }
   }
 
   private static func choices(for request: ApprovalRequest) -> [String] {
