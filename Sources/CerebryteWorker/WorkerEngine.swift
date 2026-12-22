@@ -356,6 +356,7 @@ public actor WorkerEngine {
 
   /// Logs, counts and raises the clock events just written, and gauges the guard.
   func recordClockEvents(_ events: [ClockEvent]) {
+    restartClockMeasure(after: events)
     Self.record(events, in: &clockReport, environment)
     metrics.countClockEvents(events)
     metrics.exportClock(environment.clockGuard.status)

@@ -31,6 +31,23 @@ struct WorkerClockOffset {
   }
 
   var estimate: ClockOffsetSample? { estimator.estimate }
+
+  /// Drops every sample and the exchange to echo, after a step of the clock: returns whether any sample was held.
+  mutating func restart() -> Bool {
+    lastExchange = nil
+    return estimator.reset()
+  }
+}
+
+extension ClockEvent {
+  /// Whether the guard saw the system clock step: forward, at once or creeping, or back behind the mark.
+  var isClockStep: Bool {
+    switch kind {
+    case .steppedForward, .driftDetected: true
+    case .stateChanged: to == .holding || to == .behind
+    case .started, .startUnconfirmed, .restored, .resetApplied, .quarantineCompleted: false
+    }
+  }
 }
 
 extension WorkerEngine {
@@ -45,5 +62,15 @@ extension WorkerEngine {
     metrics.set(MetricCatalogue.clockRoundTripSeconds, to: Double(sample.roundTripMilliseconds) / 1_000)
     metrics.set(MetricCatalogue.clockOffsetSeconds, to: -estimate.offsetMilliseconds / 1_000)
     metrics.set(MetricCatalogue.clockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000)
+  }
+
+  /// Starts measuring again after a step the guard saw, which every sample before it straddles: the next heartbeat
+  /// echoes nothing, so the coordinator starts again too. Counted when anything was dropped.
+  func restartClockMeasure(after events: [ClockEvent]) {
+    guard events.contains(where: \.isClockStep), clockOffset.restart() else { return }
+    metrics.increment(MetricCatalogue.clockSamplesTotal, labels: [LabelValue(ClockSampleResult.reset)])
+    metrics.clear(MetricCatalogue.clockOffsetSeconds)
+    metrics.clear(MetricCatalogue.clockOffsetBoundSeconds)
+    metrics.clear(MetricCatalogue.clockRoundTripSeconds)
   }
 }
