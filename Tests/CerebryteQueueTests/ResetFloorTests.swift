@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -149,6 +150,20 @@ func aHeartbeatBelowItsFloorIsLetThroughOnlyForItsResetSinceTheCoordinators(_ ca
     clock: HeartbeatClock(state: .behind, highWater: Fleet.start + ahead, appliedReset: nil))
   await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(behind) }
   #expect(await harness.queue.clockReset(forRefused: behind, .staleHeartbeat) == reset)
+}
+
+/// A node behind its own mark below its floor shows a set-back in its signed `clock`, but nothing tells its heartbeat
+/// from a copy whose replay record the clock that ran ahead pruned: it counts nothing toward the node's liveness.
+@Test(.timeLimit(.minutes(1))) func aSetBackBelowItsNodesFloorCreditsNothing() async throws {
+  let harness = try Harness(trust: .production)
+  _ = try await ranAheadTogether(harness)
+  harness.clock.advance(by: 10)
+  let behind = try harness.fleet.heartbeat(
+    clock: HeartbeatClock(state: .behind, highWater: Fleet.start + ahead, appliedReset: nil))
+  await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(behind) }
+  #expect(
+    harness.queue.metrics.value(MetricCatalogue.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == nil)
+  #expect(!harness.notices.all.contains { if case .heartbeatCredited = $0 { true } else { false } })
 }
 
 /// A reset of a node signed before the coordinator's latest was applied is refused while that node's floor is ahead of

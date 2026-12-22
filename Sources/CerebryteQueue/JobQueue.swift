@@ -791,18 +791,21 @@ public actor JobQueue {
   private func requireAboveItsNodesFloor<Body>(
     _ request: CheckedRequest<Body>, reporting clock: HeartbeatClock?
   ) throws(QueueRejection) {
+    guard try isAboveItsNodesFloor(request, reporting: clock) else { throw .signedBeforeReset }
+  }
+
+  private func isAboveItsNodesFloor<Body>(
+    _ request: CheckedRequest<Body>, reporting clock: HeartbeatClock?
+  ) throws(QueueRejection) -> Bool {
     let node = request.signer.id
     let issuedAt = request.object.header.issuedAt
     guard let floor = try read({ try RequestFloorStore.floor(of: node, in: $0) }), issuedAt <= floor else {
-      return
+      return true
     }
-    if let latest = latestClockReset(), issuedAt >= latest.appliedAt, let named = clock?.appliedReset,
-      let reset = try read({ try $0.clockReset(withHash: named) }), reset.nodeID == node,
-      reset.issuedAt >= latest.appliedAt
-    {
-      return
-    }
-    throw .signedBeforeReset
+    guard let latest = latestClockReset(), issuedAt >= latest.appliedAt, let named = clock?.appliedReset,
+      let reset = try read({ try $0.clockReset(withHash: named) })
+    else { return false }
+    return reset.nodeID == node && reset.issuedAt >= latest.appliedAt
   }
 
   // MARK: Heartbeat
@@ -857,6 +860,7 @@ public actor JobQueue {
     if let known, issuedAt < known.lastHeartbeatIssuedAt,
       try !read({ try acceptsAfterReset(from: node, reporting: clock, in: $0) })
     {
+      creditIfSetBack(request, known: known)
       throw .staleHeartbeat
     }
     // After the stale check, whose refusal relays the reset a node behind its own mark needs to be taken again.
@@ -902,6 +906,42 @@ public actor JobQueue {
       attempts: replies, maximumClaimWait: policy.maximumClaimWait,
       roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID,
       clockReset: reset)
+  }
+
+  /// The states of a guard whose system clock is behind its mark: within the backwards limit, and past it.
+  private static let setBackStates: Set<HeartbeatClockState> = [.holding, .behind]
+
+  /// Counts a heartbeat refused as stale toward its node's liveness when its signed `clock` shows the node's clock
+  /// set back: `holding` or `behind` a mark at or past `known`'s last heartbeat taken, so its guard had read a time
+  /// at or past that heartbeat's, and this one was signed earlier. Nothing else of it is taken: not its capacity,
+  /// attempts, time or clock, which a heartbeat signed by a clock set back cannot speak for (docs/spec/job-queue.md,
+  /// "Node liveness"). It is recorded as seen, so a copy is a repeat; one at or below its node's floor may itself
+  /// be a copy whose record a clock that ran ahead pruned, and a node already lost stays lost until a heartbeat is
+  /// taken, so neither counts for anything, nor does one that expired since it was checked. A credit that cannot be
+  /// recorded is logged and counted, and the refusal stands as it is.
+  private func creditIfSetBack(_ request: CheckedRequest<HeartbeatBody>, known: NodeRow) {
+    let node = request.signer.id
+    let lastTaken = known.lastHeartbeatIssuedAt
+    do throws(QueueRejection) {
+      guard known.liveness != .lost, let clock = request.body.clock, Self.setBackStates.contains(clock.state),
+        clock.highWater >= lastTaken, try isAboveItsNodesFloor(request, reporting: clock)
+      else { return }
+      let now = self.now
+      guard try accept(request, { connection, _ in try connection.heard(from: node, at: now) }) != nil else {
+        return
+      }
+      countCredited(from: node)
+      notices(
+        .heartbeatCredited(
+          node: node, issuedAt: request.object.header.issuedAt, lastTaken: lastTaken,
+          highWater: clock.highWater))
+    } catch .object(.expired), .object(.signerExpired) {
+      // Expired since it was checked: as for a copy recorded first, there is nothing to credit, and nothing failed.
+      return
+    } catch {
+      countCreditFailed(from: node)
+      notices(.heartbeatCreditFailed(node: node, reason: error.reason))
+    }
   }
 
   /// Ends an offer that never started: what was pending applies, a cancel first, then the spec's expiry, and

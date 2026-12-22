@@ -373,6 +373,9 @@ wait_until 90 logged "$worker_log" clock_state_changed from=behind || fail "the 
 wait_until 30 logged "$worker_log" clock_state_changed to=ok || fail "the worker did not return to ok"
 logged "$worker_log" heartbeat_refused reason=stale_heartbeat ||
   fail "the coordinator did not refuse the worker's heartbeats signed before its last"
+# Behind a mark at or past its last heartbeat taken, each of them still counts toward its liveness.
+logged_after "$coordinator_log" "$seen" node_heartbeat_credited node_id=mac-1 ||
+  fail "the coordinator did not count the worker's heartbeats signed behind its mark toward its liveness"
 wait_until 90 logged_after "$coordinator_log" "$seen" node_clock_standing_changed node_id=mac-1 to=refused ||
   fail "the coordinator did not refuse the worker"
 wait_until 30 logged "$worker_log" clock_unmeasured || fail "the worker did not hold its claims for its clock"
