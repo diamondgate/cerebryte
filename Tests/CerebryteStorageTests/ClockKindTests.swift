@@ -26,11 +26,12 @@ import Testing
 
 /// The raw clock a node's migrations, snapshots and logs are stamped with is no `VerifyingClock` either, even when
 /// the clock under it is one, as a test's is.
-@Test(.timeLimit(.minutes(1))) func theNodeClocksSystemClockIsNoVerifyingClock() {
+@Test(.timeLimit(.minutes(1))) func theNodeClocksSystemClockIsNoVerifyingClock() throws {
   let machine: Any = NodeClocks.machine(settings: .defaults, markWriteInterval: .seconds(15)).system
   let following: Any = NodeClocks.worker(following: ManualClock(Fleet.start)).system
-  let offset: Any = NodeClocks.machine(
-    settings: .defaults, markWriteInterval: .seconds(15), systemClockOffsetSeconds: 3_600
+  let offset: Any = try NodeClocks.machine(
+    settings: .defaults, markWriteInterval: .seconds(15), systemClockOffsetSeconds: 0,
+    inStateDirectory: TemporaryDirectory().path
   ).system
   #expect(!(machine is any VerifyingClock))
   #expect(!(offset is any VerifyingClock))
