@@ -51,6 +51,9 @@ public struct Renderer: Sendable {
 
   private static let inverse = "\u{1B}[7m"
   private static let reset = "\u{1B}[0m"
+  private static let escapedSpace = "\\u0020"
+  /// The length of a `\uXXXX` escape.
+  private static let longestToken = 6
 
   private let width: Int
   private let color: Bool
@@ -168,46 +171,75 @@ public struct Renderer: Sendable {
       + ["╰" + rule + "╯"]
   }
 
-  /// `label: value`, with the value cut at the width and nothing dropped. Every further line is marked and
-  /// indented, so that no part of a value can pass for a field or a choice of its own.
+  /// `label: value`, with the value cut at the width, between its escapes, and nothing dropped. Every further line
+  /// is marked and indented, so that no part of a value can pass for a field or a choice of its own.
   private func fieldLines(_ field: ApprovalField, width: Int) -> [String] {
     let name = SafeText.printable(field.label) + ":"
     var prefix = name + " "
     var indent = displayWidth(prefix)
     var lines: [String] = []
-    if indent >= width {
+    if indent + Self.longestToken > width {
       lines = wrap(name, width: width)
       prefix = "↪ "
       indent = 2
     }
 
-    var rest = Substring(asciiLiteral(field.value))
-    repeat {
-      let chunk = rest.prefix(max(width - indent, 1))
-      lines.append(prefix + chunk)
-      rest = rest.dropFirst(chunk.count)
+    var tokens = literalTokens(field.value)[...]
+    while !tokens.isEmpty {
+      lines.append(prefix + takeRow(from: &tokens, width: max(width - indent, 1)))
       prefix = "↪ " + String(repeating: " ", count: max(indent - 2, 0))
-    } while !rest.isEmpty
+    }
     return lines
   }
 
+  /// Removes from `tokens` as many as make a row of at most `width` columns. A space that would start or end the
+  /// row is written as its escape, since a reader cannot tell it from the padding around the row.
+  private func takeRow(from tokens: inout ArraySlice<String>, width: Int) -> String {
+    var row: [String] = []
+    var used = 0
+    while let next = tokens.first {
+      let token = row.isEmpty && next == " " ? Self.escapedSpace : next
+      guard used + token.count <= width else { break }
+      row.append(token)
+      used += token.count
+      tokens.removeFirst()
+    }
+    while row.last == " " {
+      if used - 1 + Self.escapedSpace.count <= width {
+        row[row.count - 1] = Self.escapedSpace
+      } else {
+        row.removeLast()
+        used -= 1
+        tokens = [" "] + tokens
+      }
+    }
+    guard row.isEmpty, let next = tokens.first else { return row.joined() }
+
+    // Wider than a whole row, which only a very narrow card has: cut, since nothing may be left out.
+    let token = next == " " ? Self.escapedSpace : next
+    let rest = String(token.dropFirst(width))
+    tokens.removeFirst()
+    if !rest.isEmpty { tokens = [rest] + tokens }
+    return String(token.prefix(width))
+  }
+
   /// `text` as a quoted JSON string of printable ASCII only, which every terminal measures the same way and which
-  /// hides no character.
-  private func asciiLiteral(_ text: String) -> String {
-    var literal = "\""
+  /// hides no character. Each element is one character or one escape.
+  private func literalTokens(_ text: String) -> [String] {
+    var tokens = ["\""]
     for scalar in text.unicodeScalars {
       switch scalar {
-      case "\"": literal += "\\\""
-      case "\\": literal += "\\\\"
-      case "\n": literal += "\\n"
-      case " "..."~": literal.unicodeScalars.append(scalar)
+      case "\"": tokens.append("\\\"")
+      case "\\": tokens.append("\\\\")
+      case "\n": tokens.append("\\n")
+      case " "..."~": tokens.append(String(scalar))
       default:
         for unit in scalar.utf16 {
           let hex = String(unit, radix: 16)
-          literal += "\\u" + String(repeating: "0", count: 4 - hex.count) + hex
+          tokens.append("\\u" + String(repeating: "0", count: 4 - hex.count) + hex)
         }
       }
     }
-    return literal + "\""
+    return tokens + ["\""]
   }
 }

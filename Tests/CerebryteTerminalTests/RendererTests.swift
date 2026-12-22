@@ -1,4 +1,5 @@
 import CerebryteTerminal
+import Foundation
 import Testing
 
 private let escape = "\u{1B}"
@@ -149,6 +150,49 @@ private func rows(of fields: [ApprovalField], width: Int) -> [Substring] {
   #expect(shown.dropFirst().allSatisfy { $0.hasPrefix("│ ↪  ") })
   let literal = shown.map { $0.dropFirst(5).dropLast(2) }.joined()
   #expect(String(literal.reversed().drop { $0 == " " }.reversed()) == #""a  b\"\n\u65e5""#)
+}
+
+@Test(.timeLimit(.minutes(1))) func cardBoundarySpaceIsVisible() {
+  // Long enough that the first row ends at the slash, so the only difference is at the start of the second.
+  let start = String(repeating: "x", count: 55) + "&& rm -rf /"
+  let shown = ["tmp/cache", " tmp/cache"].map { end in
+    rows(of: [ApprovalField(label: "command", value: start + end)], width: 80).map { $0.filter { $0 != " " } }
+  }
+  #expect(shown[0] != shown[1])
+}
+
+/// The part of the value's literal that each row shows, for a label that shares its row with the value.
+private func literalParts(of value: String, label: String, width: Int) -> [String] {
+  rows(of: [ApprovalField(label: label, value: value)], width: width).map { row in
+    let content = String(row.dropFirst(2).dropLast(2).dropFirst(label.count + 2))
+    return String(content.reversed().drop { $0 == " " }.reversed())
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["v", "command"])
+func cardEscapesNeverSplit(label: String) throws {
+  let values = [
+    String(repeating: "日\"\\", count: 40), String(repeating: "日 \"  \\   x\n", count: 20),
+    "a" + String(repeating: " ", count: 200) + "b",
+  ]
+  let wholeTokens = try Regex(#"(\\u[0-9a-f]{4}|\\["\\n]|[^\\])*"#)
+  for value in values {
+    for width in 20...80 {
+      let parts = literalParts(of: value, label: label, width: width)
+      #expect(parts.allSatisfy { $0.wholeMatch(of: wholeTokens) != nil }, "width \(width): \(parts)")
+      #expect(parts.allSatisfy { !$0.hasPrefix(" ") }, "width \(width): \(parts)")
+      let decoded = try JSONDecoder().decode(String.self, from: Data(parts.joined().utf8))
+      #expect(decoded == value, "width \(width)")
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func cardTooNarrowForAnEscapeStillShowsAllOfIt() {
+  for width in 7...11 {
+    let shown = rows(of: [ApprovalField(label: "v", value: "日 ")], width: width)
+    let text = shown.map { String($0.dropFirst(4).dropLast(2).reversed().drop { $0 == " " }.reversed()) }.joined()
+    #expect(text.hasSuffix(#"\u65e5\u0020""#) || text.hasSuffix(#"\u65e5 ""#), "width \(width): \(shown)")
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func cardValueEscapesEverythingOutsidePrintableASCII() {
