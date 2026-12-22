@@ -29,6 +29,16 @@ func integerBeyondInt64IsRejected(text: String) {
   }
 }
 
+@Test(.timeLimit(.minutes(1))) func nestingIsBounded() throws {
+  func nested(_ depth: Int) -> String {
+    String(repeating: "[", count: depth) + String(repeating: "]", count: depth)
+  }
+
+  #expect(try reencoded(nested(64)) == nested(64))
+  #expect(throws: DecodingError.self) { try decoded(nested(65)) }
+  #expect(throws: DecodingError.self) { try decoded(nested(500)) }
+}
+
 @Test(.timeLimit(.minutes(1))) func doublesRoundTrip() throws {
   #expect(try decoded("1.5") == .number(1.5))
   #expect(try reencoded("1.5") == "1.5")

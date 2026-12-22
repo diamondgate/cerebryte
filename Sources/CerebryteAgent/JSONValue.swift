@@ -15,8 +15,14 @@ public enum JSONValue: Codable, Equatable, Sendable {
   /// Above this magnitude not every integer has a `Double`, so one too large for `Int64` could not be kept.
   private static let firstInexactInteger = 0x1p53
 
+  /// Decoding recurses once per level, so unbounded nesting from outside would exhaust a thread's stack.
+  private static let maxDepth = 64
+
   public init(from decoder: any Decoder) throws {
     let container = try decoder.singleValueContainer()
+    guard decoder.codingPath.count < Self.maxDepth else {
+      throw DecodingError.dataCorruptedError(in: container, debugDescription: "nested too deeply")
+    }
     if container.decodeNil() {
       self = .null
     } else if let value = try? container.decode(Bool.self) {
