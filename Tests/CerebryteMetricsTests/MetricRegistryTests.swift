@@ -214,6 +214,22 @@ struct MetricRegistryTests {
     #expect(texts.count == 1)
   }
 
+  /// One series of a gauge cleared, for one node whose value has become unknown; its other series stay.
+  @Test(.timeLimit(.minutes(1))) func aGaugesSeriesIsClearedAlone() {
+    let registry = registry()
+    for name in ["worker-1", "worker-2"] {
+      registry.set(MetricCatalogue.nodeClockOffsetSeconds, to: 1, labels: [node(name)])
+    }
+    registry.increment(MetricCatalogue.nodeOffersLapsedTotal, labels: [node("worker-1")])
+    registry.clear(MetricCatalogue.nodeClockOffsetSeconds, labels: [node("worker-1")])
+    registry.clear(MetricCatalogue.nodeOffersLapsedTotal, labels: [node("worker-1")])
+    let snapshot = registry.snapshot(collectedAt: 1)
+    #expect(snapshot.value(of: MetricCatalogue.nodeClockOffsetSeconds, ["node": "worker-1"]) == nil)
+    #expect(snapshot.value(of: MetricCatalogue.nodeClockOffsetSeconds, ["node": "worker-2"]) == 1)
+    #expect(snapshot.value(of: MetricCatalogue.nodeOffersLapsedTotal, ["node": "worker-1"]) == 1)
+    #expect(snapshot.seriesCount == 2)
+  }
+
   @Test(.timeLimit(.minutes(1))) func retainingNodesDropsTheSeriesAndSlotsOfAnyOtherNode() {
     let registry = registry()
     for name in ["worker-1", "worker-2", "worker-3"] {

@@ -66,8 +66,11 @@ private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
   let before = try #require(offsets.estimate(of: Fleet.mac))
   // The coordinator held this one 40 ms, longer than the node says it waited for the answer.
   offsets.exchanged(
-    by: Fleet.mac, reporting: clock(sentAt: start + 30_000), receivedAt: start + 30_000,
-    repliedAt: start + 30_040)
+    by: Fleet.mac,
+    reporting: clock(
+      sentAt: start + 30_000,
+      echo: HeartbeatExchange(sentAtMilliseconds: start + 15_000, receivedAtMilliseconds: start + 15_020)),
+    receivedAt: start + 30_000, repliedAt: start + 30_040)
   offsets.exchanged(
     by: Fleet.mac,
     reporting: clock(
@@ -158,19 +161,33 @@ private func exchange(
 /// Of the latest exchanges, as many as the window, the estimate is the narrowest.
 @Test(.timeLimit(.minutes(1))) func theEstimateIsTheNarrowestOfTheWindow() throws {
   let offsets = NodeClockOffsets(window: 2, metrics: .forTests())
+  exchange(offsets, sentAt: start)
   var sentAt = start
   for wait: Int64 in [4, 40, 60] {
-    offsets.exchanged(by: Fleet.mac, reporting: clock(sentAt: sentAt), receivedAt: sentAt, repliedAt: sentAt)
-    let next = sentAt + 15_000
-    offsets.exchanged(
-      by: Fleet.mac,
-      reporting: clock(
-        sentAt: next,
-        echo: HeartbeatExchange(sentAtMilliseconds: sentAt, receivedAtMilliseconds: sentAt + wait)),
-      receivedAt: next, repliedAt: next)
-    sentAt = next + 15_000
+    exchange(offsets, sentAt: sentAt + 15_000, wait: wait, echoing: sentAt)
+    sentAt += 15_000
   }
-  #expect(offsets.estimate(of: Fleet.mac)?.roundTripMilliseconds == 40)
+  #expect(offsets.estimate(of: Fleet.mac)?.roundTripMilliseconds == 39)
+}
+
+/// A heartbeat that says when it was signed but echoes nothing comes from a node that has just started, or whose
+/// clock stepped: its estimate starts again, counted as `reset` when there was one, and its gauges go.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatThatEchoesNothingStartsTheEstimateAgain() throws {
+  let metrics = MetricRegistry.forTests()
+  let offsets = NodeClockOffsets(window: 8, metrics: metrics)
+  exchange(offsets, sentAt: start)
+  exchange(offsets, sentAt: start + 15_000, echoing: start)
+  #expect(offsets.estimate(of: Fleet.mac) != nil)
+  exchange(offsets, sentAt: start + 30_000)
+  #expect(offsets.estimate(of: Fleet.mac) == nil)
+  #expect(samples(metrics, "reset") == 1)
+  #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == nil)
+  #expect(metrics.value(MetricCatalogue.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]) == nil)
+  // Nothing held, nothing to count; the answer it got is still the one the next heartbeat completes.
+  exchange(offsets, sentAt: start + 45_000)
+  #expect(samples(metrics, "reset") == 1)
+  exchange(offsets, sentAt: start + 60_000, echoing: start + 45_000)
+  #expect(offsets.estimate(of: Fleet.mac) != nil)
 }
 
 /// A node no longer in the roster is forgotten, its series with it.
