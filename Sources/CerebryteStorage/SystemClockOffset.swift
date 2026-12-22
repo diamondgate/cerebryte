@@ -14,21 +14,20 @@
     /// offset is the system clock stepped, as a time source would step it. A process takes it as it starts, so
     /// the offset changes only with a restart.
     ///
-    /// - Parameter seconds: within ``systemClockOffsetRange``, and taken only under a development fleet's trust
-    ///   (``checkSystemClockOffset(_:inStateDirectory:)``).
+    /// An offset other than 0 is refused unless the node in `stateDirectory` trusts a development fleet: a node of
+    /// a production fleet, or one that holds no trust yet, never gets an offset clock. Only the trust file is read.
+    ///
+    /// - Parameter seconds: within ``systemClockOffsetRange``.
     public static func machine(
-      settings: ClockGuardSettings, markWriteInterval: Duration, systemClockOffsetSeconds seconds: Int64
-    ) -> NodeClocks {
-      machine(
+      settings: ClockGuardSettings, markWriteInterval: Duration, systemClockOffsetSeconds seconds: Int64,
+      inStateDirectory stateDirectory: String
+    ) throws(SystemClockOffsetRefusal) -> NodeClocks {
+      if seconds != 0 { try requireDevelopmentTrust(in: stateDirectory) }
+      return machine(
         system: OffsetSystemClock(seconds: seconds), settings: settings, markWriteInterval: markWriteInterval)
     }
 
-    /// Refuses an offset other than 0 unless the node in `stateDirectory` trusts a development fleet: a node of a
-    /// production fleet, or one that holds no trust yet, is never started at an offset.
-    public static func checkSystemClockOffset(
-      _ seconds: Int64, inStateDirectory stateDirectory: String
-    ) throws(SystemClockOffsetRefusal) {
-      guard seconds != 0 else { return }
+    private static func requireDevelopmentTrust(in stateDirectory: String) throws(SystemClockOffsetRefusal) {
       let trust: FleetTrust
       do {
         trust = try FleetTrustFile.load(from: stateDirectory)

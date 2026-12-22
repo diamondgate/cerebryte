@@ -267,15 +267,9 @@ struct ClockGuardOptions: ParsableArguments {
   }
 
   #if DEBUG
-    /// Refuses an offset other than 0 unless this node trusts a development fleet, and warns of one, as of every
-    /// setting not at its default.
-    func checkSystemClockOffset(inStateDirectory stateDirectory: String, logger: Logger) throws {
+    /// Warns of an offset other than 0, as of every setting not at its default.
+    func warnOfSystemClockOffset(logger: Logger) {
       guard systemClockOffsetSeconds != 0 else { return }
-      do {
-        try NodeClocks.checkSystemClockOffset(systemClockOffsetSeconds, inStateDirectory: stateDirectory)
-      } catch {
-        throw ValidationError(error.description)
-      }
       logger.warning(
         "worker_setting_changed",
         metadata: ["setting": "clock_offset_seconds", "value": "\(systemClockOffsetSeconds)", "default": "0"])
@@ -346,15 +340,22 @@ struct Run: AsyncParsableCommand {
       "Answer a prekey id the coordinator names that this node does not hold at most once within this long.")
   var unknownPrekeyReplacementIntervalSeconds = WorkerLimits.standard.unknownPrekeyReplacementIntervalSeconds
 
-  /// The machine's clocks, the guard on them made with the clock settings as given.
+  /// The machine's clocks, the guard on them made with the clock settings as given. A clock offset is refused
+  /// here, before anything is opened, unless the state directory trusts a development fleet.
   var clocks: NodeClocks {
-    #if DEBUG
-      .machine(
-        settings: clockGuard.settings, markWriteInterval: ClockGuard.workerMarkWriteInterval,
-        systemClockOffsetSeconds: clockGuard.systemClockOffsetSeconds)
-    #else
-      .machine(settings: clockGuard.settings, markWriteInterval: ClockGuard.workerMarkWriteInterval)
-    #endif
+    get throws {
+      #if DEBUG
+        do {
+          return try .machine(
+            settings: clockGuard.settings, markWriteInterval: ClockGuard.workerMarkWriteInterval,
+            systemClockOffsetSeconds: clockGuard.systemClockOffsetSeconds, inStateDirectory: state.stateDir)
+        } catch {
+          throw ValidationError(error.description)
+        }
+      #else
+        .machine(settings: clockGuard.settings, markWriteInterval: ClockGuard.workerMarkWriteInterval)
+      #endif
+    }
   }
 
   @Option(help: "Send the coordinator the worker's metrics this often.")
@@ -453,15 +454,16 @@ struct Run: AsyncParsableCommand {
 
   func run() async throws {
     let logger = Logger(label: "cerebryte-worker")
+    // A refused clock offset stops the start before the state directory is written to.
+    let clocks = try clocks
     #if DEBUG
-      try clockGuard.checkSystemClockOffset(inStateDirectory: state.stateDir, logger: logger)
+      clockGuard.warnOfSystemClockOffset(logger: logger)
     #endif
     let coordinator = try coordinatorAddress
     let alertThresholds = try alertThresholds
     let limits = try limits
     let stateDirectory = state.stateDir
     let systemReserveBytes = systemReserveBytes
-    let clocks = clocks
     // Made before anything starts, so a token that cannot be read or written stops the command.
     let scrape = try metricsListen.map { address in
       ScrapeListener.Configuration(
