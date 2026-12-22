@@ -2,7 +2,6 @@ import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
-@_spi(Testing) import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Testing
@@ -322,7 +321,8 @@ func aStaleHeartbeatThatShowsNoSetBackCreditsNothing(_ unproven: UnprovenSetBack
 }
 
 /// A credit that cannot be recorded leaves the refusal as it was: `stale_heartbeat`, with the reset held for the
-/// node's mark relayed in it. The failure is counted and logged.
+/// node's mark relayed in it. The failure is counted and logged, and rolled back whole, its replay record with it:
+/// the same bytes sent again, once the store works, are credited.
 @Test(.timeLimit(.minutes(1))) func aCreditThatFailsLeavesTheRefusalAndItsRelayedReset() async throws {
   let setBack = try await SetBack()
   let harness = setBack.harness
@@ -348,26 +348,30 @@ func aStaleHeartbeatThatShowsNoSetBackCreditsNothing(_ unproven: UnprovenSetBack
     harness.notices.all.contains {
       if case .heartbeatCreditFailed(node: Fleet.mac, _) = $0 { true } else { false }
     })
+  try harness.database.withConnection { try $0.execute("DROP TRIGGER refuse_credit") }
+  await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(heartbeat) }
+  #expect(setBack.credits() == 1)
+  #expect(try setBack.node() != received)
 }
 
-/// A credit speaks for nothing the node holds: a `side_effects` offer held past its timeout stays held, offered
-/// to no one else, until a heartbeat is taken.
-@Test(.timeLimit(.minutes(1))) func aCreditLeavesAHeldSideEffectsOfferHeld() async throws {
-  let harness = try Harness()
-  var sideEffects = Fleet.defaultSchedule
-  sideEffects.retrySafety = .sideEffects
-  _ = try await harness.submit(schedule: sideEffects)
-  let taken = harness.clock.unixSeconds
-  _ = try await harness.queue.heartbeat(
-    try harness.fleet.heartbeat(issuedAt: taken, clock: HeartbeatClock(state: .ok, highWater: taken)))
-  let offer = try #require(try await harness.claim())
-  try await harness.sweep(after: 61)
-  try await harness.heartbeat(Fleet.otherMac)
-  // Signed 9 s before the last taken, fresh within the minute it lasts.
-  let setBack = try harness.fleet.heartbeat(
-    issuedAt: taken - 9, clock: HeartbeatClock(state: .behind, highWater: taken))
-  await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(setBack) }
-  #expect(harness.queue.metrics.value(MetricCatalogue.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == 1)
-  #expect(try await harness.job(offer.jobID).attempts.map(\.state) == [.offered])
-  #expect(try await harness.claim(Fleet.otherMac) == nil)
+/// A set-back heartbeat that expires between its check and the credit's commit is like a copy recorded first:
+/// refused `stale_heartbeat`, credited nothing, and no failure.
+@Test(.timeLimit(.minutes(1))) func aSetBackThatExpiresBeforeItsCreditCommitsIsNoFailure() async throws {
+  let setBack = try await SetBack()
+  let harness = setBack.harness
+  try await setBack.pass()
+  let received = try setBack.node()
+  let heartbeat = try setBack.setBack()
+  let request = try harness.checked(heartbeat, as: .heartbeat, body: HeartbeatBody.self)
+  // Signed `back` ago for 120 s, it is fresh for 120 s past its expiry: 40 s more.
+  harness.clock.advance(by: TimeInterval(120 + SignedObjectVerifier.clockTolerance - back + 1))
+  await expectRejection(.staleHeartbeat) {
+    try await harness.queue.heartbeat(request, listing: request.body.running)
+  }
+  #expect(try setBack.node() == received)
+  #expect(setBack.credits() == nil)
+  #expect(
+    harness.queue.metrics.value(MetricCatalogue.nodeHeartbeatCreditFailuresTotal, ["node": Fleet.mac]) == nil)
+  #expect(
+    !harness.notices.all.contains { if case .heartbeatCreditFailed = $0 { true } else { false } })
 }

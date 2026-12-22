@@ -599,20 +599,21 @@ public actor WorkerEngine {
     }
   }
 
-  /// Whether `problem`, refusing a heartbeat and received while this worker's guard is in `state`, is one the
-  /// coordinator counts toward the node's liveness: `stale_heartbeat` to a worker set back, `holding` or `behind` its
-  /// mark (docs/spec/job-queue.md, "Node liveness"). The coordinator counts it only when the heartbeat's mark is at
-  /// or past the last heartbeat it took and above its floor, which the worker cannot tell.
-  private static func countsTowardLiveness(_ problem: CoordinatorProblem, receivedWhile state: ClockState)
-    -> Bool
-  {
+  /// Whether `problem`, refusing a heartbeat that reported the guard's `state`, is one the coordinator may count
+  /// toward the node's liveness: `stale_heartbeat` to a heartbeat signed while the worker was set back, `holding`
+  /// or `behind` its mark, as the coordinator judges it (docs/spec/job-queue.md, "Node liveness"). The coordinator
+  /// counts it only when, besides, the node is not lost, the heartbeat's mark is at or past the last heartbeat it
+  /// took and above its floor, and the credit is recorded, which the worker cannot tell.
+  private static func countsTowardLiveness(
+    _ problem: CoordinatorProblem, signedWhile state: HeartbeatClockState
+  ) -> Bool {
     problem.status == 409 && problem.reason == "stale_heartbeat" && (state == .holding || state == .behind)
   }
 
   /// Ends any outage raised: the coordinator answered a heartbeat by taking it, by refusing it for the node's
-  /// standing, or by refusing it as stale while this worker is set back, which it counts toward the node's
-  /// liveness. Any other refusal is not enough: the coordinator counts none of them, so to it the node is suspect
-  /// all the same.
+  /// standing, or by refusing it as stale when it was signed while this worker was set back, which it may count
+  /// toward the node's liveness. Any other refusal is not enough: the coordinator counts none of them, so to it the
+  /// node is suspect all the same.
   private func coordinatorAnswered() {
     if unreachableRaised {
       unreachableRaised = false
@@ -689,23 +690,26 @@ public actor WorkerEngine {
   @discardableResult
   private func exchangeHeartbeats() async throws -> Bool {
     var backoff = Backoff()
-    var again: (request: SignedRequest, listed: [AttemptReference], signed: RawReading)?
+    // With the guard's state the heartbeat reports, which the coordinator judges it by.
+    var again:
+      (request: SignedRequest, listed: [AttemptReference], signed: RawReading, state: HeartbeatClockState)?
     while true {
       try Task.checkCancellation()
       let request: SignedRequest
       let listed: [AttemptReference]
       let signed: RawReading
+      let signedState: HeartbeatClockState
       if let again, again.request.expiresAt > now {
-        (request, listed, signed) = again
+        (request, listed, signed, signedState) = again
       } else {
         readSwap()
         listed = try listedAttempts()
         signed = environment.clockGuard.rawReading()
-        let body = HeartbeatBody(
-          capacity: environment.capacity, running: listed,
-          clock: HeartbeatClock(
-            environment.clockGuard.status, appliedReset: environment.clockGuard.appliedReset,
-            sentAt: signed.milliseconds, lastExchange: clockOffset.lastExchange))
+        let clock = HeartbeatClock(
+          environment.clockGuard.status, appliedReset: environment.clockGuard.appliedReset,
+          sentAt: signed.milliseconds, lastExchange: clockOffset.lastExchange)
+        signedState = clock.state
+        let body = HeartbeatBody(capacity: environment.capacity, running: listed, clock: clock)
         request = try requestSigner.sign(.heartbeat, at: signed.instant, body: body, under: roster.held)
       }
       again = nil
@@ -731,8 +735,7 @@ public actor WorkerEngine {
         }
         backoff = Backoff()
       case .refused(let problem):
-        // Read as received, before a reset the refusal relays changes it.
-        let counted = Self.countsTowardLiveness(problem, receivedWhile: environment.clockGuard.status.state)
+        let counted = Self.countsTowardLiveness(problem, signedWhile: signedState)
         measureClock(signed, answeredAt: answeredAt, times: problem.clock, took: false)
         _ = suspectClockSkew(problem)
         // A worker with no roster yet signs under epoch 0, which is always stale: expected, not a warning.
@@ -742,7 +745,7 @@ public actor WorkerEngine {
         let reset = problem.clockReset.map { applyClockReset($0, from: .heartbeat) } ?? false
         if problem.isRosterChanged {
           countResend(of: .heartbeat)
-          again = (request, listed, signed)
+          again = (request, listed, signed, signedState)
         }
         if problem.isRetryable {
           try await environment.clock.sleep(

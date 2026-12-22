@@ -123,6 +123,35 @@ func aRefusalTheCoordinatorCountsTowardNothingStillRaisesTheOutage(_ refusal: Un
   #expect(outages(setup) == 1)
 }
 
+/// The state a heartbeat was signed under decides whether its stale refusal is an answer, as it decides for the
+/// coordinator whether to count it, whatever the guard says by the time the refusal arrives: one signed while
+/// set back and refused after the clock came back is an answer, and one signed while `ok` and refused after the
+/// clock went back is not.
+@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+func theStateAHeartbeatWasSignedUnderDecidesWhetherItsStaleRefusalIsAnAnswer(signedSetBack: Bool) async throws
+{
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  if signedSetBack { await turnBack(setup, engine, by: TimeInterval(SetBackStep.behind.rawValue)) }
+  let threshold = WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds
+  setup.clock.advance(by: .seconds(threshold))
+  let round = Task { try await engine.heartbeat() }
+  let sent = try await setup.transport.nextHeartbeat()
+  let reported = try sent.body(HeartbeatBody.self).clock?.state
+  #expect(reported == (signedSetBack ? .behind : .ok))
+  if signedSetBack {
+    setup.fleet.clock.advance(by: TimeInterval(SetBackStep.behind.rawValue))
+  } else {
+    await turnBack(setup, engine, by: TimeInterval(SetBackStep.behind.rawValue))
+  }
+  #expect(await engine.environment.clockGuard.status.state == (signedSetBack ? .ok : .behind))
+  sent.answer(.refused(CoordinatorProblem(status: 409, reason: "stale_heartbeat")))
+  try await value(of: round)
+  setup.clock.advance(by: .seconds(1))
+  await engine.watch()
+  #expect(outages(setup) == (signedSetBack ? 0 : 1))
+}
+
 /// A worker set back by the highest backwards limit, 60 s, is `holding`, and its heartbeats, their `clock` made as
 /// the worker makes it from its guard, are stale until its clock passes the last one taken. With liveness at its
 /// lowest, suspect after 30 s and lost after 60 s, the node is neither while it heartbeats, a heartbeat a second

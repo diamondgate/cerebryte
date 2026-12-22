@@ -917,8 +917,8 @@ public actor JobQueue {
   /// attempts, time or clock, which a heartbeat signed by a clock set back cannot speak for (docs/spec/job-queue.md,
   /// "Node liveness"). It is recorded as seen, so a copy is a repeat; one at or below its node's floor may itself
   /// be a copy whose record a clock that ran ahead pruned, and a node already lost stays lost until a heartbeat is
-  /// taken, so neither counts for anything. A credit that cannot be recorded is logged and counted, and the
-  /// refusal stands as it is.
+  /// taken, so neither counts for anything, nor does one that expired since it was checked. A credit that cannot be
+  /// recorded is logged and counted, and the refusal stands as it is.
   private func creditIfSetBack(_ request: CheckedRequest<HeartbeatBody>, known: NodeRow) {
     let node = request.signer.id
     let lastTaken = known.lastHeartbeatIssuedAt
@@ -935,6 +935,9 @@ public actor JobQueue {
         .heartbeatCredited(
           node: node, issuedAt: request.object.header.issuedAt, lastTaken: lastTaken,
           highWater: clock.highWater))
+    } catch .object(.expired), .object(.signerExpired) {
+      // Expired since it was checked: as for a copy recorded first, there is nothing to credit, and nothing failed.
+      return
     } catch {
       countCreditFailed(from: node)
       notices(.heartbeatCreditFailed(node: node, reason: error.reason))
