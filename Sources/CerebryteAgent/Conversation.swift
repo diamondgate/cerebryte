@@ -1,3 +1,7 @@
+import CerebryteMetrics
+import Foundation
+import Synchronization
+
 /// What a conversation reports while it answers.
 public enum ConversationEvent: Equatable, Sendable {
   /// A piece of the model's text, untrusted like all of it.
@@ -35,7 +39,8 @@ public struct TurnLimits: Sendable {
 /// A conversation between the operator and a model that can use tools, one turn at a time.
 ///
 /// The history only grows: a response is added once it is complete, and every tool call in it is then answered.
-/// No tool call is ever run a second time by the conversation itself.
+/// No tool call is ever run a second time by the conversation itself. Calls that changed state, or were refused
+/// or declined once the permission rules had judged them, are written to the journal.
 public actor Conversation {
   private let system: String
   private let tools: [Tool]
@@ -43,13 +48,17 @@ public actor Conversation {
   private var permissions: PermissionEngine
   private let approver: any Approver
   private let limits: TurnLimits
+  private let journal: AuditJournal?
+  private let metrics: AgentMetrics?
+  /// Names this conversation in the journal.
+  private let id = UUID().uuidString
   private var turn: Task<Void, Never>?
 
   public private(set) var history: [ModelMessage] = []
 
   public init(
     system: String, tools: [Tool], router: Router, permissions: PermissionEngine, approver: any Approver,
-    limits: TurnLimits = .init()
+    limits: TurnLimits = .init(), journal: AuditJournal? = nil, metrics: AgentMetrics? = nil
   ) {
     self.system = system
     self.tools = tools
@@ -57,6 +66,8 @@ public actor Conversation {
     self.permissions = permissions
     self.approver = approver
     self.limits = limits
+    self.journal = journal
+    self.metrics = metrics
   }
 
   /// Starts a turn with the operator's message. A message sent while a turn is running is refused. Cancelling the
@@ -72,6 +83,7 @@ public actor Conversation {
     let task = Task {
       let outcome = await run(into: events)
       turn = nil
+      metrics?.turn(outcome)
       events.yield(.turnEnded(outcome))
       events.finish()
     }
@@ -125,6 +137,7 @@ public actor Conversation {
         calls += 1
         let answer = await answer(
           requested, overLimit: calls > limits.toolCalls, asked: response.stop == .toolUse, into: events)
+        record(requested.call, answer)
         events.yield(.toolFinished(requested.call, summary: answer.summary))
         results.append(.toolResult(id: requested.call.id, content: answer.content, isError: answer.isError))
       }
@@ -161,25 +174,50 @@ public actor Conversation {
       system: system, messages: history, tools: tools.map(\.definition),
       route: router.route(for: "conversation"))
     var response = Response()
-    for try await event in router.stream(request, use: "conversation") {
-      switch event {
-      case .textDelta(let text):
-        response.append(text)
-        events.yield(.text(text))
-      case .toolCall(let call):
-        response.append(call, invalid: nil)
-      case .invalidToolCall(let id, let name, let reason):
-        response.append(ToolCall(id: id, name: name, input: .object([:])), invalid: reason)
-      case .assistantContent(let provider, let content):
-        response.message.providerContent[provider] = content
-      case .usage:
-        break
-      case .stop(let reason):
-        response.stop = reason
-        return response
+    let attempts = AttemptLog()
+    do {
+      for try await event in router.stream(request, use: "conversation", onAttempt: attempts.add) {
+        switch event {
+        case .textDelta(let text):
+          response.append(text)
+          events.yield(.text(text))
+        case .toolCall(let call):
+          response.append(call, invalid: nil)
+        case .invalidToolCall(let id, let name, let reason):
+          response.append(ToolCall(id: id, name: name, input: .object([:])), invalid: reason)
+        case .assistantContent(let provider, let content):
+          response.message.providerContent[provider] = content
+        case .usage(let usage):
+          if let route = attempts.all.last?.route { metrics?.tokens(route: route.name, usage: usage) }
+        case .stop(let reason):
+          response.stop = reason
+          count(attempts.all, as: ModelOutcomeLabel(reason))
+          return response
+        }
       }
+      throw ProviderError.streamEnded
+    } catch {
+      // An interrupted request is not a failure of its provider.
+      count(attempts.all, as: Task.isCancelled ? nil : .failed)
+      if !Task.isCancelled, let route = attempts.all.last?.route {
+        metrics?.providerError(provider: route.provider, reason: ProviderErrorLabel(error))
+      }
+      throw error
     }
-    throw ProviderError.streamEnded
+  }
+
+  /// Counts one response's requests: every route given up for the next, and then the last one as `outcome`
+  /// says, or not at all when that is nil.
+  private func count(_ attempts: [AttemptLog.Attempt], as outcome: ModelOutcomeLabel?) {
+    let now = ContinuousClock.now
+    for (index, attempt) in attempts.enumerated() {
+      let isLast = index == attempts.count - 1
+      guard let outcome = isLast ? outcome : .fallback else { continue }
+      let end = isLast ? now : attempts[index + 1].start
+      metrics?.modelRequest(
+        route: attempt.route.name, provider: attempt.route.provider, outcome: outcome,
+        seconds: attempt.start.duration(to: end).inSeconds)
+    }
   }
 
   /// Runs `requested` if everything allows it, and says what to tell the model either way. `asked` is whether
@@ -191,37 +229,69 @@ public actor Conversation {
     let call = requested.call
     if Task.isCancelled { return .interrupted }
     if overLimit {
-      return .error("Not run: this turn reached its limit of tool calls.", summary: "over the limit")
+      return .error(
+        "Not run: this turn reached its limit of tool calls.", summary: "over the limit", outcome: .refused)
     }
     if let reason = requested.invalid { return .invalidInput(reason) }
-    if !asked { return .error("Not run: the response ended before asking for it.", summary: "not run") }
+    if !asked {
+      return .error(
+        "Not run: the response ended before asking for it.", summary: "not run", outcome: .refused)
+    }
     guard let tool = tools.first(where: { $0.definition.name.isExactly(call.name) }) else {
-      return .error("No tool has that name.", summary: "unknown tool")
+      return .error("No tool has that name.", summary: "unknown tool", outcome: .invalidInput)
     }
     if case .failure(let problem) = tool.definition.validate(call.input) {
       return .invalidInput(problem.message)
     }
 
+    var permission = Permission(.autoAllowed, by: "builtin", to: tool.definition.effect)
     switch permissions.decide(call, definition: tool.definition) {
-    case .allow:
-      break
-    case .deny:
-      return .error("A permission rule denies this call.", summary: "denied by a rule")
+    case .allow(let source):
+      if let source { permission.source = source.journalName }
+    case .deny(let source):
+      permission.decision = .deniedByRule
+      permission.source = source.journalName
+      return .error("A permission rule denies this call.", summary: "denied by a rule", outcome: .denied)
+        .decided(permission)
     case .ask:
       let decision = await approver.approve(ApprovalRequest(call: call, definition: tool.definition))
       if Task.isCancelled { return .interrupted }
+      permission.source = "prompt"
       switch decision {
       case .once:
-        break
+        permission.decision = .approved
       case .session(let exactArguments):
+        permission.decision = .approvedSession
         permissions.addSessionRule(for: call, exactArguments: exactArguments)
       case .decline:
-        return .error("The operator declined this call.", summary: "declined")
+        permission.decision = .declined
+        return .error("The operator declined this call.", summary: "declined", outcome: .declined)
+          .decided(permission)
       }
     }
 
     events.yield(.toolStarted(call))
-    return Answer(await tool.handler.run(call.input))
+    let started = ContinuousClock.now
+    var answer = Answer(await tool.handler.run(call.input))
+    answer.seconds = started.duration(to: .now).inSeconds
+    return answer.decided(permission)
+  }
+
+  /// Counts one call, and journals it if it changed state or was refused or declined.
+  private func record(_ call: ToolCall, _ answer: Answer) {
+    metrics?.toolCall(tool: call.name, outcome: answer.outcome, seconds: answer.seconds)
+    guard let permission = answer.permission else { return }
+    metrics?.approval(tool: call.name, decision: permission.decision)
+
+    let changed = permission.effect == .signedChange && answer.seconds != nil
+    guard changed || [.refused, .declined, .denied].contains(answer.outcome) else { return }
+    var jobID: String?
+    if case .string(let id) = answer.result?["jobId"] ?? call.input["jobId"] { jobID = id.bounded }
+    journal?.record(
+      AuditEntry(
+        time: Int64(Date().timeIntervalSince1970), conversation: id, tool: call.name, arguments: call.input,
+        decision: permission.decision.rawValue, decisionSource: permission.source, jobID: jobID,
+        outcome: answer.outcome.rawValue))
   }
 
   /// A fixed sentence for each failure: a provider's own words are not repeated.
@@ -265,31 +335,89 @@ private struct Response {
   }
 }
 
-/// What the model is told about one call, and the operator in a few words.
+/// The routes tried for one response, in order, with when each was tried.
+private final class AttemptLog: Sendable {
+  struct Attempt {
+    var route: Route
+    var start: ContinuousClock.Instant
+  }
+
+  private let attempts = Mutex<[Attempt]>([])
+
+  var all: [Attempt] { attempts.withLock { $0 } }
+
+  @Sendable func add(_ route: Route) {
+    attempts.withLock { $0.append(Attempt(route: route, start: .now)) }
+  }
+}
+
+/// What the permission rules, or the operator they asked, made of one call.
+private struct Permission {
+  var decision: ApprovalDecisionLabel
+  /// The prompt, or where the rule came from.
+  var source: String
+  var effect: ToolDefinition.Effect
+
+  init(_ decision: ApprovalDecisionLabel, by source: String, to effect: ToolDefinition.Effect) {
+    self.decision = decision
+    self.source = source
+    self.effect = effect
+  }
+}
+
+extension RuleSource {
+  fileprivate var journalName: String {
+    switch self {
+    case .builtin: "builtin"
+    case .file: "file"
+    case .session: "session"
+    }
+  }
+}
+
+/// What the model is told about one call, and the operator in a few words, with what is counted and journaled.
 private struct Answer {
   var content: String
   var isError: Bool
   var summary: String
+  var outcome: ToolOutcomeLabel
+  /// Nil for a call that the permission rules never judged.
+  var permission: Permission?
+  /// How long the tool ran; nil when it did not.
+  var seconds: Double?
+  /// What the tool returned, when it returned a result.
+  var result: JSONValue?
 
-  static let interrupted = error("Interrupted by the operator.", summary: "interrupted")
+  static let interrupted = error(
+    "Interrupted by the operator.", summary: "interrupted", outcome: .interrupted)
 
-  static func error(_ content: String, summary: String) -> Answer {
-    Answer(content: content, isError: true, summary: summary)
+  static func error(_ content: String, summary: String, outcome: ToolOutcomeLabel) -> Answer {
+    Answer(content: content, isError: true, summary: summary, outcome: outcome)
   }
 
   static func invalidInput(_ reason: String) -> Answer {
-    error("Your tool input was not valid JSON for its schema: \(reason.bounded).", summary: "invalid input")
+    error(
+      "Your tool input was not valid JSON for its schema: \(reason.bounded).", summary: "invalid input",
+      outcome: .invalidInput)
+  }
+
+  func decided(_ permission: Permission) -> Answer {
+    var answer = self
+    answer.permission = permission
+    return answer
   }
 }
 
 extension Answer {
-  init(_ outcome: ToolOutcome) {
-    (content, isError) = outcome.toolResult
-    summary =
-      switch outcome {
-      case .result: "done"
-      case .refused: "refused"
-      case .outcomeUnknown: "outcome unknown"
-      }
+  init(_ toolOutcome: ToolOutcome) {
+    (content, isError) = toolOutcome.toolResult
+    switch toolOutcome {
+    case .result(let value, _):
+      (summary, outcome, result) = ("done", .ok, value)
+    case .refused:
+      (summary, outcome) = ("refused", .refused)
+    case .outcomeUnknown:
+      (summary, outcome) = ("outcome unknown", .outcomeUnknown)
+    }
   }
 }

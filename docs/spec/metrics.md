@@ -1,6 +1,6 @@
 # Metrics
 
-Status: implemented for the coordinator and the worker. The library (`CerebryteMetrics`) is tested on macOS and Linux. The coordinator records into it, in one registry shared by its queue, sessions and alert sink ([operations.md](../operations.md#coordinator-metrics)), and exports it inside encrypted sessions and to a local scraper ([Export](#export)). The worker keeps a registry of its own, serves it to a local scraper of its own Mac, and reports it to the coordinator, signed ([Worker reports](#worker-reports)). The names below are the reserved names of [operations.md](../operations.md#observability).
+Status: implemented for the coordinator, the worker and the library of the conversational client ([Client](#client)). The library (`CerebryteMetrics`) is tested on macOS and Linux. The coordinator records into it, in one registry shared by its queue, sessions and alert sink ([operations.md](../operations.md#coordinator-metrics)), and exports it inside encrypted sessions and to a local scraper ([Export](#export)). The worker keeps a registry of its own, serves it to a local scraper of its own Mac, and reports it to the coordinator, signed ([Worker reports](#worker-reports)). The names below are the reserved names of [operations.md](../operations.md#observability).
 
 A process keeps one registry of counters, gauges and durations. Every metric is declared in a compiled catalogue, so the set of names, labels and label values is closed: nothing is created at run time, and nothing a request carries becomes a label value.
 
@@ -25,7 +25,7 @@ A value that is not finite is dropped, and so is a negative duration, or one tha
 
 ## Labels and cardinality
 
-A label's values are either the cases of a compiled enum (states, reasons, results, object types, operation ids, permissions, alert tokens) or a node id. A reason enum has an `other` case: the caller maps a reason it does not know to it, since no other value can be built. Never a job id, session id, token id, request id, hash, address or text a user supplied.
+A label's values are either the cases of a compiled enum (states, reasons, results, object types, operation ids, permissions, alert tokens, and the client's routes, providers, tools and decisions) or a node id. A reason enum has an `other` case: the caller maps a reason it does not know to it, since no other value can be built. Never a job id, session id, token id, request id, hash, address or text a user supplied.
 
 | Limit | Value | When exceeded |
 |---|---|---|
@@ -46,7 +46,7 @@ A sample that does not fit its family is dropped and counted in every build. Rep
 One snapshot of the registry, two encoders. Both order the output by name, so the same snapshot gives the same bytes.
 
 - **Text** is the Prometheus text exposition format, version 0.0.4, `text/plain; version=0.0.4`. OpenMetrics is not emitted. Each family has one `HELP` and one `TYPE` line, then its samples. A label value escapes backslash, double quote and line feed; help text escapes backslash and line feed. A value is `NaN`, `+Inf`, `-Inf`, an integer without a fraction, or the shortest decimal that reads back the same.
-- **JSON** has `process` (`role`, `node_id`, `version`, `started_at`, `collected_at`) and `families`. Each family has `name`, `type`, `help`, an optional `unit` and `samples`. A sample has a `labels` object and either a `value`, or a `count` and a `sum` for a duration. Times are Unix seconds. The coordinator's JSON also has `nodes`, the workers' reports it holds ([Worker reports](#worker-reports)).
+- **JSON** has `process` (`role`, `node_id`, `version`, `started_at`, `collected_at`) and `families`. `role` is `coordinator`, `worker` or `client`; a client's snapshot stays in its own process ([Client](#client)), so the control API serves only the first two. Each family has `name`, `type`, `help`, an optional `unit` and `samples`. A sample has a `labels` object and either a `value`, or a `count` and a `sum` for a duration. Times are Unix seconds. The coordinator's JSON also has `nodes`, the workers' reports it holds ([Worker reports](#worker-reports)).
 
 ## Export
 
@@ -111,6 +111,10 @@ flowchart TD
 ```
 
 The vectors in [`spec/vectors/node-metrics.json`](../../spec/vectors/node-metrics.json) give, for a set of report bodies, what a coordinator keeps of each, and how many samples it drops, or the reason it refuses the body whole, each under the signed header's `issued_at`. Their `encoded_cases` are exact body bytes, in base64, for what only bytes can show: one taken in another member order and spacing, and the rest each with the reason strict parsing refuses it first: an unknown member (`unknown_field`), a key given twice (`duplicate_member_name`), a fraction or an exponent (`non_integer_number`), a missing member, a `null` or an integer past Int64 (`malformed_body`), and a negative time (`invalid_body`).
+
+## Client
+
+A conversational client (`CerebryteAgent`) keeps a registry of its own, with the role `client`, of the `tui_*` families ([operations.md](../operations.md#the-conversational-client)). The registry is in-process only and is not exported: the client opens no scrape listener and sends no reports, and what it counted is shown in the client itself and ends with the process. Whether to export it is an open question.
 
 ## Tests
 

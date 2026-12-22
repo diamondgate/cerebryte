@@ -480,6 +480,23 @@ scrape_configs:
 
 Or one Prometheus scrapes the coordinator alone, as in [Scraping the metrics](#scraping-the-metrics), and the workers' series come with its own, each labeled with its `node`, up to an interval old, and absent while a worker's report is stale. Its text is the coordinator's word: to check a worker's report against the worker's own signature, read it with `cerebryte metrics --node <id> --verify` ([cli.md](cli.md#fleet)), which refuses one the worker did not sign.
 
+### The conversational client
+
+The library behind the conversational client (`CerebryteAgent`) counts what it does in a registry of its own process. The registry is not exported: there is no scrape listener and no report to the coordinator, the client itself shows the counts, and they end with the process ([metrics](spec/metrics.md#client)).
+
+| Family | Labels | Counts or reads |
+|---|---|---|
+| `tui_model_requests_total` | `route`, `provider`, `outcome` | requests to a model; `fallback` is one given up for the next route; an interrupted one is not counted |
+| `tui_model_request_seconds` | `route` | how long those requests took, as a count and a sum |
+| `tui_tokens_total` | `route`, `kind` | tokens the provider reported |
+| `tui_tool_calls_total` | `tool`, `outcome` | the model's tool calls, whether or not they ran |
+| `tui_tool_call_seconds` | `tool` | how long the tools that ran took, as a count and a sum |
+| `tui_approvals_total` | `tool`, `decision` | permission decisions, by the operator or a rule |
+| `tui_turns_total` | `outcome` | turns of a conversation, by how each ended |
+| `tui_provider_errors_total` | `provider`, `reason` | model requests that failed; a failure another route took over counts only as a `fallback` request |
+
+A route, provider or tool the catalogue does not name counts as `other`. Apart from the counts, the library can keep an audit journal: a file only its owner can read or write (mode 0600, refused otherwise), with one JSON line for each tool call that changed state or was refused or declined, and never what the model said. Reads are counted, not journaled.
+
 ### Worker log
 
 The worker logs with a stable token as each line's message:

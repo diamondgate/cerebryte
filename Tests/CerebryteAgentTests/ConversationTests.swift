@@ -467,11 +467,11 @@ func cutOffResponseEndsTheTurn(withCall: Bool) async throws {
   #expect(resultContents(provider.requests.last).first?.contains("outcome is unknown") == true)
 }
 
-private let readCall = ToolCall(id: "r", name: "getJob", input: .object(["jobId": .string("j1")]))
-private let cancelCall = ToolCall(id: "c", name: "cancelJob", input: .object(["jobId": .string("j1")]))
-private let done: [ModelEvent] = [.textDelta("ok"), .stop(.endTurn)]
+let readCall = ToolCall(id: "r", name: "getJob", input: .object(["jobId": .string("j1")]))
+let cancelCall = ToolCall(id: "c", name: "cancelJob", input: .object(["jobId": .string("j1")]))
+let done: [ModelEvent] = [.textDelta("ok"), .stop(.endTurn)]
 
-private func calling(_ calls: ToolCall...) -> [ModelEvent] {
+func calling(_ calls: ToolCall...) -> [ModelEvent] {
   calls.map { .toolCall($0) } + [.stop(.toolUse)]
 }
 
@@ -494,27 +494,29 @@ private func isNotice(_ event: ConversationEvent) -> Bool {
   if case .notice = event { true } else { false }
 }
 
-private func events(of stream: AsyncStream<ConversationEvent>) async -> [ConversationEvent] {
+func events(of stream: AsyncStream<ConversationEvent>) async -> [ConversationEvent] {
   var events: [ConversationEvent] = []
   for await event in stream { events.append(event) }
   return events
 }
 
-private func conversation(
+func conversation(
   _ provider: any ModelProvider, read: any ToolHandler = CountingHandler(),
   cancel: CountingHandler = CountingHandler(), approver: any Approver = RecordingApprover(.decline),
-  rules: [PermissionRule] = []
+  rules: [PermissionRule] = [], extraTools: [Tool] = [], journal: AuditJournal? = nil,
+  metrics: AgentMetrics? = nil
 ) throws -> Conversation {
   let route = Route(name: "only", provider: "p", model: "m", effort: "low")
   let router = try Router(
     config: RoutingConfig(routes: ["only": route], use: ["conversation": "only"]), providers: ["p": provider])
   return Conversation(
     system: "system",
-    tools: [tool("getJob", .read, read), tool("cancelJob", .signedChange, cancel)],
-    router: router, permissions: PermissionEngine(rules: rules), approver: approver)
+    tools: [tool("getJob", .read, read), tool("cancelJob", .signedChange, cancel)] + extraTools,
+    router: router, permissions: PermissionEngine(rules: rules), approver: approver, journal: journal,
+    metrics: metrics)
 }
 
-private func tool(_ name: String, _ effect: ToolDefinition.Effect, _ handler: any ToolHandler) -> Tool {
+func tool(_ name: String, _ effect: ToolDefinition.Effect, _ handler: any ToolHandler) -> Tool {
   let jobId = Parameter(name: "jobId", kind: .string(maxLength: 64), required: true, description: "The job")
   return Tool(
     definition: ToolDefinition(
@@ -522,7 +524,7 @@ private func tool(_ name: String, _ effect: ToolDefinition.Effect, _ handler: an
     handler: handler)
 }
 
-private final class CountingHandler: ToolHandler {
+final class CountingHandler: ToolHandler {
   private let outcome: ToolOutcome
   private let recorded = Mutex<[JSONValue]>([])
 
@@ -561,7 +563,7 @@ private final class BlockingHandler: ToolHandler {
   }
 }
 
-private final class RecordingApprover: Approver {
+final class RecordingApprover: Approver {
   private let decision: ApprovalDecision
   private let recorded = Mutex<[ApprovalRequest]>([])
 

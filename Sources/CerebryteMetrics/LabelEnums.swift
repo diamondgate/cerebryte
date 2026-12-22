@@ -423,3 +423,68 @@ public enum ClockEventLabel: String, MetricLabelEnum {
   case resetApplied = "reset_applied"
   case quarantineCompleted = "quarantine_completed"
 }
+
+/// A route of a conversational client's model routing: its built-in ones by name.
+public enum RouteLabel: String, MetricLabelEnum {
+  case `default`, quick, other
+}
+
+/// A source of model responses.
+public enum ProviderLabel: String, MetricLabelEnum {
+  case anthropic, local, scripted, other
+}
+
+/// What became of one request to a model; `fallback` is one that another route's request replaced.
+public enum ModelOutcomeLabel: String, MetricLabelEnum {
+  case completed, refused, failed, fallback
+}
+
+/// Which of a provider's token counts.
+public enum TokenKindLabel: String, MetricLabelEnum {
+  case input, output
+  case cacheRead = "cache_read"
+  case cacheWrite = "cache_write"
+}
+
+/// A tool of a conversational client.
+public enum ToolLabel: String, MetricLabelEnum {
+  case fleetHealth = "fleet_health"
+  case listNodes = "list_nodes"
+  case nodeReport = "node_report"
+  case listJobs = "list_jobs"
+  case getJob = "get_job"
+  case getPolicy = "get_policy"
+  case submitDiagnostic = "submit_diagnostic"
+  case cancelJob = "cancel_job"
+  case other
+}
+
+/// What became of one tool call.
+public enum ToolOutcomeLabel: String, MetricLabelEnum {
+  case ok, refused, declined, denied, interrupted
+  case invalidInput = "invalid_input"
+  case outcomeUnknown = "outcome_unknown"
+}
+
+/// Whether a tool call was allowed to run, and by whom.
+public enum ApprovalDecisionLabel: String, MetricLabelEnum {
+  case approved, declined
+  case approvedSession = "approved_session"
+  case autoAllowed = "auto_allowed"
+  case deniedByRule = "denied_by_rule"
+}
+
+/// How a turn of a conversation ended.
+public enum TurnOutcomeLabel: String, MetricLabelEnum {
+  case completed, interrupted, refused, failed
+  case limitReached = "limit_reached"
+}
+
+/// Why a model's provider could not complete a response.
+public enum ProviderErrorLabel: String, MetricLabelEnum {
+  case unreachable, unauthorized, overloaded, other
+  case rateLimited = "rate_limited"
+  case badRequest = "bad_request"
+  case noCredential = "no_credential"
+  case streamEnded = "stream_ended"
+}
