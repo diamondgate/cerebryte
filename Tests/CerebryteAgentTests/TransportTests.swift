@@ -30,8 +30,35 @@ import Testing
 
   let result = await read(from: transport, clock: clock)
 
+  #expect(result.error as? ProviderError == .overloaded)
+  #expect(transport.sendCount == 2)
+  #expect(clock.slept == [.seconds(7)])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["30.001", "120", "1e300", "inf", "+infinity"])
+func retryAfterBeyondMaximumGivesUp(header: String) async throws {
+  let transport = FakeTransport(
+    .answer(status: 429, headers: ["retry-after": header], lines: []),
+    .answer(status: 200, lines: lines(of: textStream)))
+  let clock = RecordingClock()
+
+  let result = await read(from: transport, clock: clock)
+
+  #expect(result.error as? ProviderError == .rateLimited)
+  #expect(transport.sendCount == 1)
+  #expect(clock.slept.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func retryAfterOfExactlyTheMaximumIsWaited() async throws {
+  let transport = FakeTransport(
+    .answer(status: 429, headers: ["retry-after": "30"], lines: []),
+    .answer(status: 200, lines: lines(of: textStream)))
+  let clock = RecordingClock()
+
+  let result = await read(from: transport, clock: clock)
+
   #expect(result.events == textEvents)
-  #expect(clock.slept == [.seconds(7), .seconds(30)])
+  #expect(clock.slept == [.seconds(30)])
 }
 
 @Test(.timeLimit(.minutes(1))) func backsOffWithoutRetryAfter() async throws {
@@ -147,20 +174,18 @@ func failureAfterALineIsNeverRetried(failure: any Error, expected: ProviderError
 }
 
 @Test(.timeLimit(.minutes(1))) func cancellingStopsARetrySleep() async throws {
-  // The send cancels its own task, so the sleep for the 30 s that follows must end at once.
   let transport = FakeTransport(
-    .answer(status: 529, headers: ["retry-after": "30"], lines: []),
-    .answer(status: 200, lines: lines(of: textStream)),
-    onSend: { withUnsafeCurrentTask { $0?.cancel() } })
-  let task = Task {
-    try await RetryPolicy().response(
-      to: request, over: transport, sleeper: ContinuousClock())
-  }
+    .answer(status: 529, lines: []), .answer(status: 200, lines: lines(of: textStream)))
+  let clock = SuspendingClock()
+  let task = Task { try await steady.response(to: request, over: transport, sleeper: clock) }
 
+  await clock.waitUntilEntered()
+  task.cancel()
   let result = await task.result
 
   #expect(throws: CancellationError.self) { try result.get() }
   #expect(transport.sendCount == 1)
+  #expect(clock.wasEntered)
 }
 
 @Test(.timeLimit(.minutes(1))) func cancellingTheReadIsNotAStreamEnd() async throws {
@@ -250,8 +275,8 @@ func classifyPassesSuccess(status: Int) {
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    ("7", Duration.seconds(7)), ("0", .zero), ("1.5", .milliseconds(1500)), ("120", .seconds(30)),
-    ("1e300", .seconds(30)), ("-1", .seconds(4)), ("inf", .seconds(4)), ("nan", .seconds(4)),
+    ("7", Duration.seconds(7)), ("0", .zero), ("1.5", .milliseconds(1500)), ("30", .seconds(30)),
+    ("-1", .seconds(4)), ("inf", .seconds(4)), ("nan", .seconds(4)),
     ("", .seconds(4)),
     ("Wed, 21 Oct 2015 07:28:00 GMT", .seconds(4)),
   ])
@@ -396,9 +421,44 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
     await StubProtocol.waitUntilStopped("hang.invalid")
   }
 
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (NSURLAuthenticationMethodServerTrust, true), (NSURLAuthenticationMethodHTTPBasic, false),
+      (NSURLAuthenticationMethodHTTPDigest, false), (NSURLAuthenticationMethodHTMLForm, false),
+      (NSURLAuthenticationMethodNTLM, false), (NSURLAuthenticationMethodNegotiate, false),
+      (NSURLAuthenticationMethodClientCertificate, false), ("SomethingNew", false),
+    ])
+  func sessionAnswersOnlyTheServerTrustChallenge(method: String, isHandled: Bool) async {
+    // The task is never resumed, so nothing is sent.
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    let task = session.dataTask(with: AnthropicRequest.endpoint)
+    let space = URLProtectionSpace(
+      host: "api.anthropic.com", port: 443, protocol: NSURLProtectionSpaceHTTPS, realm: nil,
+      authenticationMethod: method)
+    let offered = URLCredential(user: "throwaway", password: "throwaway", persistence: .none)
+    let challenge = URLAuthenticationChallenge(
+      protectionSpace: space, proposedCredential: offered, previousFailureCount: 0, failureResponse: nil,
+      error: nil, sender: IgnoredSender())
+
+    let (disposition, credential) = await RequestGuard().urlSession(
+      session, task: task, didReceive: challenge)
+
+    #expect(disposition == (isHandled ? .performDefaultHandling : .cancelAuthenticationChallenge))
+    #expect(credential == nil)
+  }
+
   private func stubRequest(to host: String) throws -> HTTPRequestParts {
     let url = try #require(URL(string: "https://\(host)/v1/messages"))
     return HTTPRequestParts(url: url, headers: request.headers, body: Data("{}".utf8))
+  }
+
+  /// A challenge's sender that the delegate under test never needs.
+  final class IgnoredSender: NSObject, URLAuthenticationChallengeSender, Sendable {
+    func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {}
+    func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {}
+    func cancel(_ challenge: URLAuthenticationChallenge) {}
   }
 
   /// Answers by host, without a network, and records each request it is given.
@@ -592,6 +652,34 @@ private final class RecordingClock: Clock {
       state.slept.append(state.now.duration(to: deadline))
       state.now = deadline
     }
+  }
+}
+
+/// A clock whose sleep says that it began, then lasts until its task is cancelled.
+private final class SuspendingClock: Clock {
+  typealias Instant = RecordingClock.Instant
+
+  private let entered = AsyncStream<Void>.makeStream()
+  private let entries = Mutex(0)
+
+  var now: Instant { Instant(offset: .zero) }
+  var minimumResolution: Duration { .zero }
+  var wasEntered: Bool { entries.withLock { $0 } > 0 }
+
+  func waitUntilEntered() async {
+    for await _ in entered.stream { return }
+  }
+
+  func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+    entries.withLock { $0 += 1 }
+    entered.continuation.yield()
+    let wake = AsyncStream<Void>.makeStream()
+    await withTaskCancellationHandler {
+      for await _ in wake.stream {}
+    } onCancel: {
+      wake.continuation.finish()
+    }
+    throw CancellationError()
   }
 }
 

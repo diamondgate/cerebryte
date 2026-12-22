@@ -38,7 +38,8 @@ public struct RetryPolicy: Sendable {
   public init() {}
 
   /// How long to wait after the failed send numbered `attempt`, counted from 1. A `retry-after` in seconds
-  /// wins, up to the maximum; without one the delay doubles from the base delay.
+  /// wins; without one the delay doubles from the base delay. Either is cut to the maximum, but a request whose
+  /// `retry-after` is longer than that is not sent again: retrying before the server said would fail anyway.
   public func delay(attempt: Int, retryAfter: String?) -> Duration {
     if let seconds = retryAfter.flatMap(Double.init), seconds.isFinite, seconds >= 0 {
       return seconds >= maximumDelay.inSeconds ? maximumDelay : min(.seconds(seconds), maximumDelay)
@@ -114,10 +115,16 @@ extension RetryPolicy {
       } catch ProviderError.unreachable {
         (failure, retryAfter, isRetryable) = (.unreachable, nil, true)
       }
-      guard isRetryable, attempt < attempts else { throw failure }
+      guard isRetryable, attempt < attempts, !isBeyondMaximum(retryAfter) else { throw failure }
       try await sleeper.sleep(for: delay(attempt: attempt, retryAfter: retryAfter))
       attempt += 1
     }
+  }
+
+  /// Whether `retry-after` asks for a longer wait than the maximum, an endless one included.
+  private func isBeyondMaximum(_ retryAfter: String?) -> Bool {
+    guard let seconds = retryAfter.flatMap(Double.init), seconds > 0 else { return false }
+    return !seconds.isFinite || seconds > maximumDelay.inSeconds
   }
 
   /// `x-should-retry` decides when it is sent. Otherwise the statuses the docs' SDKs retry are retried, except

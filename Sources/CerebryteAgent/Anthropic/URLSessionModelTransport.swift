@@ -26,7 +26,7 @@
       configuration.timeoutIntervalForRequest = Self.idleTimeout
       if let protocolClasses { configuration.protocolClasses = protocolClasses }
       session = Session(
-        URLSession(configuration: configuration, delegate: RedirectRefusal(), delegateQueue: nil))
+        URLSession(configuration: configuration, delegate: RequestGuard(), delegateQueue: nil))
     }
 
     var configuration: URLSessionConfiguration { session.urlSession.configuration }
@@ -107,13 +107,22 @@
   }
 
   /// Refuses every redirect, so that the request and its credential are only ever sent where they were meant
-  /// to go. The redirect's own response is then the answer.
-  private final class RedirectRefusal: NSObject, URLSessionTaskDelegate, Sendable {
+  /// to go. The redirect's own response is then the answer. Of the challenges, only the server's certificate
+  /// is checked, the system's way; no other credential, such as Kerberos, NTLM or a client certificate, is ever
+  /// offered.
+  final class RequestGuard: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(
       _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
       newRequest request: URLRequest
     ) async -> URLRequest? {
       nil
+    }
+
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge
+    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+      challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
+        ? (.performDefaultHandling, nil) : (.cancelAuthenticationChallenge, nil)
     }
   }
 #endif
