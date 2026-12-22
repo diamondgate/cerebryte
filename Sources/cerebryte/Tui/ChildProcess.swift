@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 /// Why a child process gave no answer. It holds nothing the child printed.
 enum ChildProcessFailure: Error, Equatable, CustomStringConvertible {
@@ -11,6 +12,8 @@ enum ChildProcessFailure: Error, Equatable, CustomStringConvertible {
   case outputTooLong
   /// Reading its output, or waiting for it, failed with this error number; it was killed.
   case cannotRead(Int32)
+  /// The task running it was cancelled, and it was killed.
+  case cancelled
 
   var description: String {
     switch self {
@@ -18,6 +21,7 @@ enum ChildProcessFailure: Error, Equatable, CustomStringConvertible {
     case .timedOut: "child_process_timed_out"
     case .outputTooLong: "child_process_failed: output over \(ChildProcess.outputLimit) bytes"
     case .cannotRead(let number): "child_process_failed: cannot read its output (errno \(number))"
+    case .cancelled: "child_process_cancelled"
     }
   }
 }
@@ -32,15 +36,27 @@ enum ChildProcess {
   /// until it exits or `timeout` passes. SIGINT, SIGTERM and SIGHUP are reset to their default action and no
   /// signal is blocked in the child, whatever this process ignores or blocks. The status is the exit code, or 128
   /// plus the signal that ended it. A child still running at the deadline, or printing more than ``outputLimit``,
-  /// is killed with its process group, and reaped.
+  /// is killed and reaped, and so is one whose task is cancelled, at once.
+  ///
+  /// The child stays in this process's process group, so a Ctrl-C or a closed terminal reaches it as it reaches
+  /// this process. Only the child is killed, not what it started: `ant` is a single process.
   static func run(
     _ path: String, _ arguments: [String], environment: [String: String], timeout: Duration
   ) async throws(ChildProcessFailure) -> (status: Int32, stdout: Data) {
-    let child = scrubbed(environment)
-    // Spawning, reading and `waitpid` block.
-    return try await Blocking.run { () throws(ChildProcessFailure) in
-      try runNow(path, arguments, environment: child, deadline: .now.advanced(by: timeout))
+    let given = scrubbed(environment)
+    let child = RunningChild()
+    let ran = await withTaskCancellationHandler {
+      // Spawning, reading and waiting block.
+      await Blocking.run { () -> Result<(status: Int32, stdout: Data), ChildProcessFailure> in
+        Result { () throws(ChildProcessFailure) in
+          try runNow(path, arguments, environment: given, deadline: .now.advanced(by: timeout), child: child)
+        }
+      }
+    } onCancel: {
+      child.cancel()
     }
+    guard !child.isCancelled else { throw .cancelled }
+    return try ran.get()
   }
 
   /// `environment` without the provider's key and token, which a helper would answer from or pass on, and
@@ -52,8 +68,10 @@ enum ChildProcess {
   }
 
   private static func runNow(
-    _ path: String, _ arguments: [String], environment: [String: String], deadline: ContinuousClock.Instant
+    _ path: String, _ arguments: [String], environment: [String: String], deadline: ContinuousClock.Instant,
+    child: RunningChild
   ) throws(ChildProcessFailure) -> (status: Int32, stdout: Data) {
+    guard !child.isCancelled else { throw .cancelled }
     var ends: [Int32] = [-1, -1]
     guard pipe(&ends) == 0 else { throw .cannotStart(errno) }
     let (readEnd, writeEnd) = (ends[0], ends[1])
@@ -67,14 +85,15 @@ enum ChildProcess {
     let spawned = spawn(path, arguments, environment: environment, output: writeEnd)
     close(writeEnd)
     let pid = try spawned.get()
+    child.started(pid)
     let output: Data
     do {
       output = try read(readEnd, until: deadline)
     } catch {
-      killAndReap(pid)
+      killAndReap(pid, child)
       throw error
     }
-    return (try exitStatus(of: pid, by: deadline), output)
+    return (try exitStatus(of: pid, child, by: deadline), output)
   }
 
   private static func spawn(
@@ -101,9 +120,8 @@ enum ChildProcess {
     }.flatMap { $0 }
   }
 
-  /// Gives `body` the attributes every child is spawned with: its own process group, so that killing the group
-  /// ends whatever it started too; SIGINT, SIGTERM and SIGHUP at their default action and no signal blocked,
-  /// whatever this process ignores or blocks; and no descriptor but the three it is given.
+  /// Gives `body` the attributes every child is spawned with: SIGINT, SIGTERM and SIGHUP at their default action
+  /// and no signal blocked, whatever this process ignores or blocks, and no descriptor but the three it is given.
   static func withAttributes<Value>(
     _ body: (inout posix_spawnattr_t?) -> Value
   ) -> Result<Value, ChildProcessFailure> {
@@ -116,12 +134,10 @@ enum ChildProcess {
     for number in [SIGINT, SIGTERM, SIGHUP] { sigaddset(&defaults, number) }
     var unblocked = sigset_t()
     sigemptyset(&unblocked)
-    let flags =
-      POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP
+    let flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
     let prepared = [
       posix_spawnattr_setsigdefault(&attributes, &defaults),
       posix_spawnattr_setsigmask(&attributes, &unblocked),
-      posix_spawnattr_setpgroup(&attributes, 0),
       posix_spawnattr_setflags(&attributes, Int16(flags)),
     ]
     if let failed = prepared.first(where: { $0 != 0 }) { return .failure(.cannotStart(failed)) }
@@ -154,32 +170,45 @@ enum ChildProcess {
   }
 
   /// The child's status once it exits; one that closed its output but is still running at the deadline is killed.
-  private static func exitStatus(of pid: pid_t, by deadline: ContinuousClock.Instant)
-    throws(ChildProcessFailure)
-    -> Int32
+  private static func exitStatus(of pid: pid_t, _ child: RunningChild, by deadline: ContinuousClock.Instant)
+    throws(ChildProcessFailure) -> Int32
   {
-    while true {
-      var status: Int32 = 0
-      let reaped = waitpid(pid, &status, WNOHANG)
-      if reaped == pid { return decoded(status) }
-      if reaped < 0, errno != EINTR {
-        let number = errno
-        killAndReap(pid)
-        throw .cannotRead(number)
+    do throws(ChildProcessFailure) {
+      while true {
+        if let status = try reaped(pid, child, waiting: false) { return status }
+        guard ContinuousClock.now < deadline else { throw .timedOut }
+        usleep(5_000)
       }
-      guard ContinuousClock.now < deadline else {
-        killAndReap(pid)
-        throw .timedOut
-      }
-      usleep(5_000)
+    } catch {
+      // A wait that failed leaves the child's pid unknown, as one reaped elsewhere may be another process's now.
+      if error == .timedOut { killAndReap(pid, child) }
+      throw error
     }
   }
 
-  /// Kills the child's process group, which holds whatever it started, then reaps the child.
-  private static func killAndReap(_ pid: pid_t) {
-    _ = kill(-pid, SIGKILL)
+  private static func killAndReap(_ pid: pid_t, _ child: RunningChild) {
+    _ = kill(pid, SIGKILL)
+    _ = try? reaped(pid, child, waiting: true)
+  }
+
+  /// The status of a child that has exited, which is then reaped; nil while it runs, unless `waiting`. It is seen
+  /// to exit before it is reaped, and forgotten in between, so that a cancel never signals its pid once the system
+  /// may have given it to another process.
+  private static func reaped(_ pid: pid_t, _ child: RunningChild, waiting: Bool) throws(ChildProcessFailure)
+    -> Int32?
+  {
+    var info = siginfo_t()
+    let options = WEXITED | WNOWAIT | (waiting ? 0 : WNOHANG)
+    while waitid(P_PID, id_t(pid), &info, options) != 0 {
+      guard errno == EINTR else { throw .cannotRead(errno) }
+    }
+    guard info.si_pid == pid else { return nil }
+    child.exited()
     var status: Int32 = 0
-    while waitpid(pid, &status, 0) < 0, errno == EINTR {}
+    while waitpid(pid, &status, 0) < 0 {
+      guard errno == EINTR else { throw .cannotRead(errno) }
+    }
+    return decoded(status)
   }
 
   /// The exit code, or 128 plus the signal that ended the child, as a shell reports it.
@@ -187,4 +216,34 @@ enum ChildProcess {
     let signal = status & 0x7F
     return signal == 0 ? (status >> 8) & 0xFF : 128 + signal
   }
+}
+
+/// The child a run started, so that cancelling the run kills it at once. Its pid is held only until it is about to
+/// be reaped.
+private final class RunningChild: Sendable {
+  private struct State {
+    var pid: pid_t?
+    var cancelled = false
+  }
+
+  private let state = Mutex(State())
+
+  var isCancelled: Bool { state.withLock { $0.cancelled } }
+
+  /// Notes the spawned child; one whose run was cancelled meanwhile is killed now.
+  func started(_ pid: pid_t) {
+    state.withLock { state in
+      state.pid = pid
+      if state.cancelled { _ = kill(pid, SIGKILL) }
+    }
+  }
+
+  func cancel() {
+    state.withLock { state in
+      state.cancelled = true
+      if let pid = state.pid { _ = kill(pid, SIGKILL) }
+    }
+  }
+
+  func exited() { state.withLock { $0.pid = nil } }
 }

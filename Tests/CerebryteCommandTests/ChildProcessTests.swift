@@ -1,3 +1,4 @@
+import CerebryteTestSupport
 import Foundation
 import Testing
 
@@ -24,25 +25,23 @@ import Testing
     var flags: Int16 = 0
     var defaults = sigset_t()
     var mask = sigset_t()
-    var group = pid_t(-1)
     let results = [
       posix_spawnattr_getflags(&attributes, &flags), posix_spawnattr_getsigdefault(&attributes, &defaults),
-      posix_spawnattr_getsigmask(&attributes, &mask), posix_spawnattr_getpgroup(&attributes, &group),
+      posix_spawnattr_getsigmask(&attributes, &mask),
     ]
     let defaulted = (1..<NSIG).filter { sigismember(&defaults, $0) == 1 }
     let blocked = (1..<NSIG).filter { sigismember(&mask, $0) == 1 }
-    return (results: results, flags: Int32(flags), defaulted: defaulted, blocked: blocked, group: group)
+    return (results: results, flags: Int32(flags), defaulted: defaulted, blocked: blocked)
   }.get()
 
-  #expect(read.results == [0, 0, 0, 0])
-  for flag in [
-    POSIX_SPAWN_SETSIGDEF, POSIX_SPAWN_SETSIGMASK, POSIX_SPAWN_CLOEXEC_DEFAULT, POSIX_SPAWN_SETPGROUP,
-  ] {
+  #expect(read.results == [0, 0, 0])
+  for flag in [POSIX_SPAWN_SETSIGDEF, POSIX_SPAWN_SETSIGMASK, POSIX_SPAWN_CLOEXEC_DEFAULT] {
     #expect(read.flags & flag == flag)
   }
   #expect(read.defaulted == [SIGHUP, SIGINT, SIGTERM].sorted())
   #expect(read.blocked.isEmpty)
-  #expect(read.group == 0)
+  // In this process's group, so a Ctrl-C or a closed terminal reaches the child too.
+  #expect(read.flags & POSIX_SPAWN_SETPGROUP == 0)
 }
 
 /// Spawned from a dispatch thread, which blocks signals, the child blocks none: the signal it sends itself ends it.
@@ -56,10 +55,21 @@ import Testing
 }
 
 @Test(.timeLimit(.minutes(1))) func childTimeoutKills() async throws {
+  let directory = try TemporaryDirectory()
+  let noted = directory.file("pid")
+  // `/bin/sleep 30` itself, by `exec`, once it has noted its pid.
+  let sleeping = "/bin/echo $$ > '\(noted)'; exec /bin/sleep 30"
+  defer {
+    if let pid = (try? String(contentsOfFile: noted, encoding: .utf8)).flatMap({ pid_t($0.dropLast()) }),
+      isSleeping(pid)
+    {
+      _ = kill(pid, SIGKILL)
+    }
+  }
   let started = ContinuousClock.now
 
   await #expect(throws: ChildProcessFailure.timedOut) {
-    try await ChildProcess.run("/bin/sleep", ["30"], environment: [:], timeout: .milliseconds(200))
+    try await ChildProcess.run("/bin/sh", ["-c", sleeping], environment: [:], timeout: .milliseconds(200))
   }
 
   #expect(ContinuousClock.now - started < .seconds(2))
@@ -102,4 +112,14 @@ import Testing
   await #expect(throws: ChildProcessFailure.cannotStart(ENOENT)) {
     try await ChildProcess.run("/nonexistent/program", [], environment: [:], timeout: .seconds(10))
   }
+}
+
+/// Whether `pid` is a `/bin/sleep` that a test started and may kill: a pid is checked before it is killed, since
+/// once reaped it may be another process's.
+func isSleeping(_ pid: pid_t) -> Bool {
+  var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+  let length = proc_pidpath(pid, &path, UInt32(path.count))
+  guard length > 0 else { return false }
+  return String(decoding: path.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    == "/bin/sleep"
 }

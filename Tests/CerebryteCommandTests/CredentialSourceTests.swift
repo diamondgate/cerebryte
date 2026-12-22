@@ -186,9 +186,11 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(partial.keys.sorted() == ["PATH"])
 }
 
-/// A hung `ant` answers nil, so the chain moves on to the environment; the log says so once.
+/// A hung `ant` answers nil, so the chain moves on to the environment; the log says so once. Nothing here depends
+/// on how far the fake got before it was killed.
 @Test(.timeLimit(.minutes(1))) func antTimedOutIsNilAndLogged() async throws {
   let ant = try FakeAnt(prints: "", hangs: true)
+  defer { ant.killLeftovers() }
   let log = CapturedLog()
   let source = AntSource(
     variables: ["PATH": ant.directory.path], timeout: .milliseconds(200), logger: log.logger)
@@ -199,26 +201,26 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(try await chain.credential(for: "anthropic").source == "environment")
   #expect(try await source.credential(for: "anthropic") == nil)
 
-  #expect(ant.runs == 2)
   let lines = log.lines("tui_ant_timed_out")
   #expect(lines.count == 1)
   #expect(lines.first?["timeout_milliseconds"] == "200")
 }
 
-/// What a hung `ant` started is killed with it: the child runs in its own process group, which is killed whole.
-@Test(.timeLimit(.minutes(1))) func antTimeoutKillsWhatItStarted() async throws {
+/// Cancelling the task that asks ends the run at once, well before the 10 s timeout, and the child is killed and
+/// reaped.
+@Test(.timeLimit(.minutes(1))) func antCancelledKillsTheChild() async throws {
   let ant = try FakeAnt(prints: "", hangs: true)
-  let source = AntSource(
-    variables: ["PATH": ant.directory.path], timeout: .milliseconds(500), logger: CapturedLog().logger)
+  defer { ant.killLeftovers() }
+  let source = AntSource(variables: ["PATH": ant.directory.path], logger: CapturedLog().logger)
+  let asking = Task { try await source.credential(for: "anthropic") }
+  let child = try await ant.firstPid(within: .seconds(5))
 
-  #expect(try await source.credential(for: "anthropic") == nil)
+  let cancelled = ContinuousClock.now
+  asking.cancel()
+  await #expect(throws: CancellationError.self) { try await asking.value }
 
-  let grandchild = try #require(ant.grandchild)
-  let deadline = ContinuousClock.now + .seconds(5)
-  while kill(grandchild, 0) == 0, ContinuousClock.now < deadline {
-    try await Task.sleep(for: .milliseconds(20))
-  }
-  #expect(kill(grandchild, 0) == -1 && errno == ESRCH)
+  #expect(ContinuousClock.now - cancelled < .seconds(5))
+  #expect(kill(child, 0) == -1 && errno == ESRCH)
 }
 
 // MARK: cerebryte tui credentials
@@ -414,8 +416,8 @@ private final class CredentialStore {
 }
 
 /// An `ant` written into a temporary directory: it prints `prints` and exits with `exitStatus` when given
-/// `auth print-credentials --access-token`, and notes each run and the environment it got. One that `hangs` starts a
-/// process of its own that it notes, then never exits.
+/// `auth print-credentials --access-token`, and notes each run and the environment it got. One that `hangs` notes
+/// its pid, then sleeps as that process for 30 s.
 private final class FakeAnt {
   let directory: TemporaryDirectory
 
@@ -423,9 +425,8 @@ private final class FakeAnt {
     directory = try TemporaryDirectory()
     let runs = directory.file("runs")
     let environment = directory.file("environment")
-    let grandchild = directory.file("grandchild")
-    let ending =
-      hangs ? "/bin/sleep 30 &\n/bin/echo $! > '\(grandchild)'\nexec /bin/sleep 30" : "exit \(exitStatus)"
+    let pids = directory.file("pids")
+    let ending = hangs ? "/bin/echo $$ >> '\(pids)'\nexec /bin/sleep 30" : "exit \(exitStatus)"
     let script = """
       #!/bin/sh
       [ "$*" = "auth print-credentials --access-token" ] || exit 64
@@ -440,10 +441,22 @@ private final class FakeAnt {
     guard chmod(path, 0o700) == 0 else { throw POSIXError(.EPERM) }
   }
 
-  /// The process a hung run started.
-  var grandchild: pid_t? {
-    (try? String(contentsOfFile: directory.file("grandchild"), encoding: .utf8))
-      .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+  /// The pid of each hung run, in order.
+  var pids: [pid_t] {
+    ((try? String(contentsOfFile: directory.file("pids"), encoding: .utf8)) ?? "").split(separator: "\n")
+      .compactMap { pid_t($0) }
+  }
+
+  /// The first hung run's pid, once it has noted it.
+  func firstPid(within limit: Duration) async throws -> pid_t {
+    let deadline = ContinuousClock.now + limit
+    while pids.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    return try #require(pids.first)
+  }
+
+  /// Kills any hung run still sleeping, whatever became of the test.
+  func killLeftovers() {
+    for pid in pids where isSleeping(pid) { _ = kill(pid, SIGKILL) }
   }
 
   var runs: Int {

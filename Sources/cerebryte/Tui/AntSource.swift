@@ -40,6 +40,7 @@ final class AntSource: CredentialSource {
     do throws(ChildProcessFailure) {
       ran = try await ChildProcess.run(ant, Self.arguments, environment: variables, timeout: timeout)
     } catch {
+      guard error != .cancelled else { throw CancellationError() }
       guard error == .timedOut else { throw error }
       if !timeoutLogged.exchange(true, ordering: .relaxed) {
         logger.warning(
