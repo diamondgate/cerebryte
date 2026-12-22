@@ -142,13 +142,15 @@ enum ToolFailure {
     // With a status, the coordinator's own answer: it says the request was not carried out.
     case .refused(let reason, .some): .refused(reason: reason)
     case .outcomeUnknown, .waitEnded: .outcomeUnknown
-    case _ where sent: .outcomeUnknown
-    case .readUnanswered, .unreachable: .refused(reason: Failure.unreachable.token)
+    // Raised here, before anything was sent, whatever the caller knows.
     case _ where failure.token == "client_roster_stale":
       .refused(
         reason: "the client's roster is out of date; run any cerebryte command after the coordinator "
           + "publishes")
-    case .refused, .local, .usage: .refused(reason: failure.token)
+    case .local: .refused(reason: failure.token)
+    case _ where sent: .outcomeUnknown
+    case .readUnanswered, .unreachable: .refused(reason: Failure.unreachable.token)
+    case .refused, .usage: .refused(reason: failure.token)
     }
   }
 }

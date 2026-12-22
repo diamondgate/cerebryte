@@ -1,5 +1,6 @@
 import CerebryteAPI
 import CerebryteAgent
+import CerebryteDeviceEnrollment
 import CerebryteMetrics
 import CerebryteProtocol
 import Foundation
@@ -10,9 +11,22 @@ enum Projection {
   /// The most samples of one family of a node's report.
   private static let samplesPerFamily = 20
 
-  /// `text` when it is a token, as ids and stable reasons are; a coordinator could put anything in their place.
-  static func identifier(_ text: String) -> JSONValue {
-    Token.isValid(text) ? .string(text) : .null
+  /// The most of a rejected value that is passed on.
+  private static let rejectedScalars = 500
+
+  /// A stable reason, as the API's problems and states give them.
+  static func isReason(_ text: String) -> Bool { ProblemReason.checked(text) == text }
+
+  static func isJobID(_ text: String) -> Bool { (try? JobView.validate(text)) != nil }
+
+  /// A dotted lowercase name, such as `cerebryte.diagnostic`.
+  static func isJobClass(_ text: String) -> Bool {
+    text.utf8.count <= 64 && text.wholeMatch(of: #/[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*/#) != nil
+  }
+
+  /// Opaque to the client. The colon is the coordinator's own separator.
+  static func isCursor(_ text: String) -> Bool {
+    text.wholeMatch(of: #/[A-Za-z0-9_:-]{1,256}/#) != nil
   }
 
   static func fleetHealth(_ snapshot: Components.Schemas.MetricsSnapshot) -> JSONValue {
@@ -31,7 +45,7 @@ enum Projection {
     let heartbeats = samples(of: MetricCatalogue.nodeHeartbeatAgeSeconds, in: metrics)
     let listed = nodes.map { node -> JSONValue in
       var members: [String: JSONValue] = [
-        "id": identifier(node.id), "kind": .string(node.kind.rawValue),
+        "id": .string(node.id), "kind": .string(node.kind.rawValue),
       ]
       if let age = heartbeats.first(where: { $0.labels.additionalProperties["node"] == node.id })?.value {
         members["heartbeat_age_seconds"] = whole(age)
@@ -73,35 +87,41 @@ enum Projection {
     ])
   }
 
-  static func jobs(_ page: Components.Schemas.JobPage) -> JSONValue {
+  static func jobs(_ page: Components.Schemas.JobPage) -> (JSONValue, [UntrustedText]) {
+    var rejected: [UntrustedText] = []
     let jobs = page.jobs.map { job -> JSONValue in
       .object([
-        "job_id": identifier(job.job_id), "state": .string(job.state.rawValue),
-        "band": .string(job.band.rawValue), "job_class": identifier(job.job_class),
+        "job_id": checked(job.job_id, "job_id", isJobID, &rejected),
+        "state": .string(job.state.rawValue), "band": .string(job.band.rawValue),
+        "job_class": checked(job.job_class, "job_class", isJobClass, &rejected),
         "submitted_at": .integer(job.submitted_at),
       ])
     }
     var members: [String: JSONValue] = ["jobs": .array(jobs)]
-    if let next = page.next_cursor { members["next_cursor"] = identifier(next) }
-    return .object(members)
+    if let next = page.next_cursor {
+      let cursor = checked(next, "next_cursor", isCursor, &rejected)
+      if cursor != .null { members["next_cursor"] = cursor }
+    }
+    return (.object(members), rejected)
   }
 
-  static func job(_ judged: JudgedJob) -> JSONValue {
+  static func job(_ judged: JudgedJob) -> (JSONValue, [UntrustedText]) {
     let job = judged.job
+    var rejected: [UntrustedText] = []
     var members: [String: JSONValue] = [
-      "job_id": identifier(job.job_id), "state": .string(job.state.rawValue),
-      "state_reason": identifier(job.state_reason), "band": .string(job.band.rawValue),
-      "verified": .bool(false),
+      "job_id": checked(job.job_id, "job_id", isJobID, &rejected), "state": .string(job.state.rawValue),
+      "state_reason": checked(job.state_reason, "state_reason", isReason, &rejected),
+      "band": .string(job.band.rawValue), "verified": .bool(false),
     ]
     if case .verified(let body, _) = judged.judgment?.verdict {
       members["verified"] = .bool(true)
       if let exitCode = body.exitCode { members["exit_code"] = .integer(exitCode) }
     }
-    return .object(members)
+    return (.object(members), rejected + result(of: judged))
   }
 
   /// The outcome of the job's result and the reason for it, or why it could not be verified.
-  static func result(of judged: JudgedJob) -> [UntrustedText] {
+  private static func result(of judged: JudgedJob) -> [UntrustedText] {
     guard let judgment = judged.judgment else { return [] }
     var lines: [String]
     switch judgment.verdict {
@@ -115,7 +135,11 @@ enum Projection {
     return [UntrustedText(label: "result", text: lines.joined(separator: "\n"))]
   }
 
-  static func policy(_ policy: Components.Schemas.SchedulingPolicy) throws(Failure) -> JSONValue {
+  /// - Parameter devices: the ids of the roster held, one of which the tuning's signer must be.
+  static func policy(
+    _ policy: Components.Schemas.SchedulingPolicy, devices: Set<String>
+  ) throws(Failure) -> (JSONValue, [UntrustedText]) {
+    var rejected: [UntrustedText] = []
     var members: [String: JSONValue] = [
       "roster_version": .integer(policy.roster_version), "effective": try numbers(policy.effective),
     ]
@@ -123,19 +147,40 @@ enum Projection {
     // Not the signed tuning, nor its hash.
     if let tuning = policy.tuning {
       members["tuning"] = .object([
-        "signer": identifier(tuning.signer), "applied_at": .integer(tuning.applied_at),
+        "signer": checked(
+          tuning.signer, "signer", { Token.isValid($0) && devices.contains($0) }, &rejected),
+        "applied_at": .integer(tuning.applied_at),
       ])
     }
-    return .object(members)
+    return (.object(members), rejected)
   }
 
-  /// A schema whose every field is a number, under its own names.
-  private static func numbers(_ value: some Encodable) throws(Failure) -> JSONValue {
-    do {
-      return try JSONDecoder().decode(JSONValue.self, from: try JSONEncoder().encode(value))
-    } catch {
-      throw .readUnanswered("invalid_response")
+  /// A schema whose every field is a number, under its own names; anything else is refused.
+  static func numbers(_ value: some Encodable) throws(Failure) -> JSONValue {
+    guard let encoded = try? JSONEncoder().encode(value),
+      let decoded = try? JSONDecoder().decode(JSONValue.self, from: encoded), holdsOnlyNumbers(decoded)
+    else { throw .readUnanswered("invalid_response") }
+    return decoded
+  }
+
+  private static func holdsOnlyNumbers(_ value: JSONValue) -> Bool {
+    switch value {
+    case .integer, .number: true
+    case .array(let items): items.allSatisfy(holdsOnlyNumbers)
+    case .object(let members): members.values.allSatisfy(holdsOnlyNumbers)
+    case .null, .bool, .string: false
     }
+  }
+
+  /// `text` when `isValid`: a coordinator could put anything in a field's place. Otherwise null, and `text` is added
+  /// to `rejected` under the field's name.
+  private static func checked(
+    _ text: String, _ field: String, _ isValid: (String) -> Bool, _ rejected: inout [UntrustedText]
+  ) -> JSONValue {
+    guard !isValid(text) else { return .string(text) }
+    let cut = String(String.UnicodeScalarView(text.unicodeScalars.prefix(rejectedScalars)))
+    rejected.append(UntrustedText(label: field, text: cut))
+    return .null
   }
 
   private static func samples(

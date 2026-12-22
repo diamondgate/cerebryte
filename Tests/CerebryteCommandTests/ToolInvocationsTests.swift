@@ -238,7 +238,13 @@ func cliWarningUnchangedWithoutTheSeam() async throws {
     (.readUnanswered("invalid_response"), false, .refused(reason: "coordinator_unreachable")),
     (.readUnanswered("invalid_response"), true, .outcomeUnknown),
     (.local("not_enrolled: nothing here"), false, .refused(reason: "not_enrolled")),
-    (.local("not_enrolled: nothing here"), true, .outcomeUnknown),
+    (.local("not_enrolled: nothing here"), true, .refused(reason: "not_enrolled")),
+    (
+      Failure(.rosterStale), true,
+      .refused(
+        reason: "the client's roster is out of date; run any cerebryte command after the coordinator "
+          + "publishes")
+    ),
     (.usage("the job id must be 64 lowercase hex digits"), false, .refused(reason: "usage")),
     (.waitEnded(jobID: "a", deadline: 0), false, .outcomeUnknown),
     (.noted(.outcomeUnknown("unreachable"), "job a"), false, .outcomeUnknown),

@@ -26,8 +26,9 @@ enum ReadTools {
   private static func listNodes(_ invocations: ToolInvocations) -> Tool {
     tool(
       "listNodes",
-      "Returns every node of the fleet: its id, kind, labels and the seconds since its last heartbeat, if it "
-        + "was heard from. How many are alive, suspect or lost is in fleetHealth, not here."
+      "Returns every node of the fleet: its id, kind and the seconds since its last heartbeat, if it was heard "
+        + "from. Node labels come back apart, as untrusted text. How many are alive, suspect or lost is in "
+        + "fleetHealth, not here."
     ) { _ in
       await reading(invocations) { (invocation) async throws(Failure) in
         // Brings the roster held up to date.
@@ -48,8 +49,10 @@ enum ReadTools {
       [Parameter(name: "node", kind: .string(maxLength: 128), required: true, description: "The node's id.")]
     ) { input in
       let node = input.string("node") ?? ""
+      guard let id = MetricNodeID(node) else {
+        return .refused(reason: "The node id must be a node's roster id, and not other.")
+      }
       return await reading(invocations) { (invocation) async throws(Failure) in
-        guard let id = MetricNodeID(node) else { throw .usage("not a node id") }
         let read = try await invocation.nodeReport(node, verifying: true)
         return Answer(Projection.report(read, of: id))
       }
@@ -80,9 +83,9 @@ enum ReadTools {
       let limit = input.integer("limit")
       let cursor = input.string("cursor")
       return await reading(invocations) { (invocation) async throws(Failure) in
-        Answer(
-          Projection.jobs(
-            try await invocation.jobPage(state: state, band: band, limit: limit, cursor: cursor)))
+        let (value, untrusted) = Projection.jobs(
+          try await invocation.jobPage(state: state, band: band, limit: limit, cursor: cursor))
+        return Answer(value, untrusted: untrusted)
       }
     }
   }
@@ -105,8 +108,8 @@ enum ReadTools {
         return .refused(reason: "\(error)")
       }
       return await reading(invocations) { (invocation) async throws(Failure) in
-        let judged = try await invocation.judgedJob(jobID)
-        return Answer(Projection.job(judged), untrusted: Projection.result(of: judged))
+        let (value, untrusted) = Projection.job(try await invocation.judgedJob(jobID))
+        return Answer(value, untrusted: untrusted)
       }
     }
   }
@@ -117,7 +120,10 @@ enum ReadTools {
       "Returns the scheduling policy: every setting in force, its bounds, and who tuned it and when."
     ) { _ in
       await reading(invocations) { (invocation) async throws(Failure) in
-        Answer(try Projection.policy(try await invocation.schedulingTuning()))
+        let policy = try await invocation.schedulingTuning()
+        let devices = Set(invocation.roster.held.head.document.identities.map(\.id))
+        let (value, untrusted) = try Projection.policy(policy, devices: devices)
+        return Answer(value, untrusted: untrusted)
       }
     }
   }
