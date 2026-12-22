@@ -48,8 +48,9 @@
       do {
         (bytes, response) = try await session.urlSession.bytes(for: urlRequest)
       } catch {
-        // The error is dropped, not passed on: what the session reports is its own business.
-        if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+        // The error is dropped, not passed on: what the session reports is its own business. A session that
+        // cancels its own task, which the caller did not, could not reach the API.
+        if Task.isCancelled { throw CancellationError() }
         throw ProviderError.unreachable
       }
       guard let http = response as? HTTPURLResponse else {
@@ -108,8 +109,9 @@
 
   /// Refuses every redirect, so that the request and its credential are only ever sent where they were meant
   /// to go. The redirect's own response is then the answer. Of the challenges, only the server's certificate
-  /// is checked, the system's way; no other credential, such as Kerberos, NTLM or a client certificate, is ever
-  /// offered.
+  /// is checked, the system's way. Every other one is answered with no credential at all, so no Kerberos,
+  /// NTLM, password or client certificate is ever offered: the request goes on without one, and the response
+  /// that asked, such as a 401 or a proxy's 407, is classified like any other.
   final class RequestGuard: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(
       _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -122,7 +124,7 @@
       _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge
     ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
       challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
-        ? (.performDefaultHandling, nil) : (.cancelAuthenticationChallenge, nil)
+        ? (.performDefaultHandling, nil) : (.useCredential, nil)
     }
   }
 #endif

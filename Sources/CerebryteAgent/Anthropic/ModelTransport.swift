@@ -63,6 +63,8 @@ public func classify(status: Int, body: String) -> ProviderError? {
   case 200..<300: return nil
   case 401, 403: return .unauthorized
   case 429: return .rateLimited
+  // A proxy on the way that wants a credential, which is never offered to one.
+  case 407: return .unreachable
   case 529: return .overloaded
   case _ where error?.type == "overloaded_error": return .overloaded
   case 500..<600: return .unreachable

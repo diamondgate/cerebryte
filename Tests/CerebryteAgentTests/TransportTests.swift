@@ -231,7 +231,8 @@ func failureAfterALineIsNeverRetried(failure: any Error, expected: ProviderError
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    (401, "", ProviderError.unauthorized), (403, "", .unauthorized), (429, "", .rateLimited),
+    (401, "", ProviderError.unauthorized), (403, "", .unauthorized), (407, "", .unreachable),
+    (429, "", .rateLimited),
     (529, "", .overloaded), (500, errorJSON("overloaded_error", "Overloaded"), .overloaded),
     (500, errorJSON("api_error", "Internal"), .unreachable), (502, "", .unreachable), (503, "", .unreachable),
     (504, errorJSON("timeout_error", "Timed out"), .unreachable), (501, "", .unreachable),
@@ -282,6 +283,11 @@ func classifyPassesSuccess(status: Int) {
   ])
 func retryAfterInSecondsWins(header: String, delay: Duration) {
   #expect(steady.delay(attempt: 3, retryAfter: header) == delay)
+}
+
+@Test(.timeLimit(.minutes(1))) func retryAfterBeyondMaximumIsCutWithoutTrapping() {
+  #expect(steady.delay(attempt: 1, retryAfter: "1e300") == steady.maximumDelay)
+  #expect(steady.delay(attempt: 1, retryAfter: "120") == steady.maximumDelay)
 }
 
 @Test(
@@ -445,8 +451,33 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
     let (disposition, credential) = await RequestGuard().urlSession(
       session, task: task, didReceive: challenge)
 
-    #expect(disposition == (isHandled ? .performDefaultHandling : .cancelAuthenticationChallenge))
+    #expect(disposition == (isHandled ? .performDefaultHandling : .useCredential))
     #expect(credential == nil)
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [("basic401.invalid", ProviderError.unauthorized), ("proxy407.invalid", .unreachable)])
+  func refusedChallengeLeavesTheResponseToClassify(host: String, expected: ProviderError) async throws {
+    let transport = URLSessionModelTransport(protocolClasses: [StubProtocol.self])
+
+    await #expect(throws: expected) {
+      try await steady.response(to: try stubRequest(to: host), over: transport, sleeper: RecordingClock())
+    }
+    // Through a URL protocol the session answers with default handling for any disposition but a cancel, so
+    // this shows that the challenge was neither cancelled nor given a credential.
+    let answers = StubProtocol.answers(to: host)
+    #expect(answers.count == 1)
+    #expect(!answers.contains("credential"))
+    #expect(!answers.contains("cancel"))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func sessionCancelOfAnUncancelledCallerIsUnreachable() async throws {
+    let transport = URLSessionModelTransport(protocolClasses: [StubProtocol.self])
+
+    await #expect(throws: ProviderError.unreachable) {
+      try await transport.send(try stubRequest(to: "cancelled.invalid"))
+    }
   }
 
   private func stubRequest(to host: String) throws -> HTTPRequestParts {
@@ -461,12 +492,40 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
     func cancel(_ challenge: URLAuthenticationChallenge) {}
   }
 
-  /// Answers by host, without a network, and records each request it is given.
+  /// Passes the session's answer to a challenge back to the stub that sent it. URLSession calls it once, for
+  /// the one challenge of a stub's load, which is what makes the unchecked sendability hold.
+  final class ChallengeResponder: NSObject, URLAuthenticationChallengeSender, @unchecked Sendable {
+    private let stub: StubProtocol
+
+    init(_ stub: StubProtocol) {
+      self.stub = stub
+    }
+
+    func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {
+      stub.answered("credential")
+    }
+
+    func continueWithoutCredential(for challenge: URLAuthenticationChallenge) { stub.answered("without") }
+
+    func cancel(_ challenge: URLAuthenticationChallenge) { stub.answered("cancel") }
+
+    func performDefaultHandling(for challenge: URLAuthenticationChallenge) { stub.answered("default") }
+
+    func rejectProtectionSpaceAndContinue(with challenge: URLAuthenticationChallenge) {
+      stub.answered("reject")
+    }
+  }
+
+  /// Answers by host, without a network, and records each request it is given and each answer to a challenge
+  /// it sends.
   final class StubProtocol: URLProtocol {
     private static let seen = Mutex<[String: [URLRequest]]>([:])
+    private static let challengeAnswers = Mutex<[String: [String]]>([:])
     private static let stops = AsyncStream<String>.makeStream()
 
     static func requests(to host: String) -> [URLRequest] { seen.withLock { $0[host] ?? [] } }
+
+    static func answers(to host: String) -> [String] { challengeAnswers.withLock { $0[host] ?? [] } }
 
     static func waitUntilStopped(_ host: String) async {
       for await stopped in stops.stream where stopped == host { return }
@@ -487,6 +546,18 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
           finishing: true)
       case "redirect.invalid":
         redirect(to: "https://elsewhere.invalid/v1/messages")
+      case "basic401.invalid":
+        challenge(
+          URLProtectionSpace(
+            host: host, port: 443, protocol: NSURLProtectionSpaceHTTPS, realm: "api",
+            authenticationMethod: NSURLAuthenticationMethodHTTPBasic))
+      case "proxy407.invalid":
+        challenge(
+          URLProtectionSpace(
+            proxyHost: "proxy.invalid", port: 8080, type: NSURLProtectionSpaceHTTPSProxy, realm: "proxy",
+            authenticationMethod: NSURLAuthenticationMethodHTTPBasic))
+      case "cancelled.invalid":
+        client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
       case "hang.invalid":
         respond(
           headers: ["Content-Type": "text/event-stream"], chunks: [Data("data: x\n\n".utf8)], finishing: false
@@ -506,6 +577,36 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
       for chunk in chunks { client?.urlProtocol(self, didLoad: chunk) }
       if finishing { client?.urlProtocolDidFinishLoading(self) }
+    }
+
+    private func challenge(_ space: URLProtectionSpace) {
+      let challenge = URLAuthenticationChallenge(
+        protectionSpace: space, proposedCredential: nil, previousFailureCount: 0, failureResponse: nil,
+        error: nil,
+        sender: ChallengeResponder(self))
+      client?.urlProtocol(self, didReceive: challenge)
+    }
+
+    /// Goes on as the server would: a cancelled challenge cancels the load, and any other answer gets the
+    /// response that asked for the credential.
+    fileprivate func answered(_ answer: String) {
+      let host = request.url?.host() ?? ""
+      Self.challengeAnswers.withLock { $0[host, default: []].append(answer) }
+      guard answer != "cancel" else {
+        client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+        return
+      }
+      let isProxy = host == "proxy407.invalid"
+      let header = isProxy ? "Proxy-Authenticate" : "WWW-Authenticate"
+      guard let url = request.url,
+        let response = HTTPURLResponse(
+          url: url, statusCode: isProxy ? 407 : 401, httpVersion: "HTTP/1.1",
+          headerFields: ["Content-Type": "application/json", header: #"Basic realm="api""#])
+      else { return }
+      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+      client?.urlProtocol(
+        self, didLoad: Data(#"{"type":"error","error":{"type":"authentication_error","message":"no"}}"#.utf8))
+      client?.urlProtocolDidFinishLoading(self)
     }
 
     private func redirect(to target: String) {
