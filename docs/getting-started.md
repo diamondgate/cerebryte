@@ -51,6 +51,8 @@ swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/us
 
 The first build downloads Swift package dependencies (pinned in `Package.resolved`) and generates the API code from `Sources/CerebryteAPI/openapi.yaml`.
 
+`swift build` makes a debug build, for development only. Production nodes run a release build, `swift build -c release`, which leaves out the development options ([Operations](operations.md#node-bootstrap-outline)).
+
 ## Run the coordinator
 
 The coordinator keeps its queue in a state directory you create, owned by you and closed to everyone else. It also needs the fleet's trust file there before it starts. Until the vault and its console exist, create an **insecure development fleet**, whose rosters are signed by a development key alone, with `cerebryte-dev` (macOS only, never part of a release):
@@ -233,5 +235,6 @@ Each command exits 0 when done, 1 when refused (with the reason on standard erro
 | `Sources/cerebryte` | The `cerebryte` CLI ([cli.md](cli.md)). macOS only. |
 | `Sources/cerebryte-dev` | Insecure development tooling that plays a development fleet's authority: create the fleet, issue enrollment tokens and approve enrollments, set identities' status, and sign rosters and checkpoints with its development key, sending them to a loopback coordinator on request. macOS only; never a release product. |
 | `Tests/` | Swift Testing suites, one per target. |
+| `scripts/` | `setup-dev.sh`, the one-time setup for committing, and `clock-reset-check.sh`, a local end-to-end check of clock resets on real processes, for development only ([Operations](operations.md#checking-clock-resets-end-to-end)). |
 | `docs/` | Design reference, this guide and the deployment guide. `docs/spec/` holds the wire-format specifications. |
 | `spec/vectors/` | Language-neutral JSON test vectors for the wire formats, loaded by the Swift tests. |

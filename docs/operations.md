@@ -24,6 +24,8 @@ A step-by-step guide from first power-on to enrollment will be part of the publi
 6. Enroll the node: single-use token from the vault console, fingerprint comparison, Touch ID approval (see [protocol.md](protocol.md)).
 7. Wire GitHub JIT runners. To be written.
 
+Production nodes run a release build of the engine, `swift build -c release`. A debug build, which plain `swift build` makes, is for development only: it has options a production node must not have, such as `--clock-offset-seconds` ([Clock faults in development](#clock-faults-in-development)).
+
 Still to be written: job-class, secret and network matrix template with worked examples.
 
 ## Coordinator state
@@ -281,6 +283,34 @@ The coordinator also logs `clock_reset_published` (info) with `node_id`, `replac
 They are logged when the event is written to the clock's event log: at once at start, then at the coordinator's next sweep, or a worker's next check, every 15 s. A start whose clock cannot be told from a step logs only `clock_gap_at_start`, with `state` `unconfirmed`, and raises nothing. The coordinator's `clock_behind` and `clock_stepped_forward` alerts go through its alert sink ([Coordinator metrics](#coordinator-metrics)), a worker's as its other alerts ([Worker log](#worker-log)), and the coordinator exports the guard's state ([Coordinator metrics](#coordinator-metrics)).
 
 Measuring each node's clock offset against the coordinator, with its own metric, alert and limits, is planned; until it exists, a worker's clock out of step is seen only as requests refused for their time window (`clock_skew_suspected`).
+
+### Clock faults in development
+
+A debug build of `cerebryte-coordinator serve` and `cerebryte-worker run`, as `swift build` makes it ([Getting started](getting-started.md)), takes `--clock-offset-seconds`: the node reads its system clock that many seconds ahead, or behind when negative, from -315 360 000 to 315 360 000, 10 years either way. It injects a clock fault into a real process without changing the Mac's clock, for testing the guard and its recovery. It is never for production:
+
+- Only a debug build has it. A release build (`swift build -c release`) has no such option and refuses it as unknown (exit code 64), which CI checks. A debug build leaves it out of `--help`; `--help-hidden` shows it.
+- A node refuses to start with an offset other than 0 unless it trusts a development fleet: under a production fleet's trust, or a worker's with no trust yet because it is not enrolled, it stops before it opens anything.
+- An offset other than 0 is logged at start as `coordinator_setting_changed` or `worker_setting_changed`, with `setting` `clock_offset_seconds`.
+
+Only the node's raw time moves. Its monotonic and boot clocks are the machine's, so to the guard an offset is the system clock stepped ([time.md](spec/time.md#forward-steps)): a node started at +3 600 s on a state directory that holds a mark settles before it adopts that time, and one started again at 0 is a clock corrected, `behind` the mark it left. The offset is read once, as the process starts; changing it means a restart. Everything else on the Mac reads the machine's clock, the clients, `cerebryte-dev` and the other node included, so an offset of more than the 120 s tolerance has the node's signed requests refused by its peers, and theirs by it, as a clock that far out would.
+
+#### Checking clock resets end to end
+
+`scripts/clock-reset-check.sh [work directory]` runs the recovery above on real processes of a debug build on this Mac, in a new development fleet, and stops at the first step that does not turn out as expected:
+
+1. It builds the debug executables, makes the fleet, starts a coordinator, enrolls it, a worker and an operator device, each with a software key, and runs a job.
+2. It restarts the worker at +8 s: a step of more than `clock_backwards_limit_seconds`, so the worker starts `unconfirmed` and claims a job only once the step has settled. It restarts the worker at 0: behind its mark by about 8 s, it catches up by itself and runs a job.
+3. It restarts the worker at -30 s: `behind`, still so 20 s on, and it claims nothing until its clock passes its mark, then runs the job waiting for it. It restarts the worker at 0: 30 s ahead of its mark, it settles once more, by itself, and runs a job.
+4. It restarts the coordinator at +3 600 s, with `clock_step_settle_seconds` at 30, until the coordinator adopts that time, then at 0. The coordinator starts `behind`, answers 503 `clock_behind` but for its health check, its scrape listener shows `clock_state` `behind`, and the device opens no session.
+5. It signs and publishes a reset naming a mark one second lower, which the coordinator refuses (`mark_mismatch`), then a reset of the coordinator's mark with `cerebryte-dev clock reset --send`: `applied`, and the coordinator completes its quarantine. After a new checkpoint the device opens a new session and a job runs on the worker, which carried on through it all.
+6. It restarts the worker at +3 600 s until the worker adopts that time, then at 0: `behind`.
+7. It publishes a reset of the worker's mark. The coordinator holds it and relays it in a heartbeat answer; the worker applies it, deletes its prekey, completes its quarantine, publishes a new prekey, and runs a job.
+
+It needs a git checkout of the repository, as it finds the package to build with `git` from its own path. It takes about 5 minutes once built, most of it the four settles and the waits for heartbeats, which is why it is a script and not a test: a test has 1 minute, and CI does not run it. It never changes the Mac's clock, listens on loopback ports 23740 to 23742 (`CEREBRYTE_CHECK_PORT` sets the first), and stops only the processes it started, by the PIDs it lists in `pids` in the work directory, each with its program, and only while that PID still runs that program. The work directory, by default a new one under `$TMPDIR`, is kept with every process's log; remove it when done.
+
+A worker set back keeps heartbeating, but the coordinator refuses each heartbeat signed before the last one it took, `stale_heartbeat`, until the worker's clock passes it: after 30 s back, for about 30 s, during which the worker claims nothing anyway. The check expects those refusals. What it cannot check yet is the coordinator's own view of a worker's clock, a worker 8 s ahead standing `warning` and then `refused` with no work offered to it: that needs the measurement of each node's clock offset, which is planned ([Time sync](#time-sync)). Until then the coordinator takes a worker's requests whenever they are within the 120 s tolerance.
+
+One step of the quarantine it cannot show: the coordinator ending every open session (`session_closed` with `reason` `clock_reset`). The coordinator holds sessions in memory alone, so the restart that corrects its clock has already ended them, and while it is `behind` it opens none. The coordinator's tests cover that step.
 
 ## Vault-node hardening
 
