@@ -16,6 +16,9 @@ worker_scrape="127.0.0.1:$((port + 2))"
 url="http://127.0.0.1:$port"
 ahead=3600
 settle=30
+# Under the 120 s freshness tolerance, so the coordinator takes the worker's heartbeats signed this far ahead, and
+# under the worker's widest refuse limit, 60 s, so the worker agrees to its own step.
+worker_ahead=50
 
 umask 077
 if [[ $# -gt 0 ]]; then
@@ -145,6 +148,21 @@ line_of() {
   done < <(grep -nE " $event\$" "$file" 2>/dev/null)
 }
 
+# Whether log $1 has a line after line $2 for event $3 with every field=value after it.
+logged_after() {
+  local file=$1 after=$2 event=$3 field number line
+  shift 3
+  while IFS=: read -r number line; do
+    ((number > after)) || continue
+    for field in "$@"; do [[ " $line " == *" $field "* ]] || continue 2; done
+    return 0
+  done < <(grep -nE " $event\$" "$file" 2>/dev/null)
+  return 1
+}
+
+# The number of lines in log $1 so far: what logged_after looks past.
+lines_of() { wc -l <"$1" | tr -d ' '; }
+
 # Sets variable $1 to the value of field $4 in the last line of log $2 for event $3; fails the check if there is
 # none.
 field_of() {
@@ -183,14 +201,14 @@ start_coordinator() {
 
 worker_pid=""
 worker_starts=0
-# Starts the worker, at the offset $1, logging to worker-<n>.log. Its waits after a refusal for its clock are
-# kept short, so it is back soon after the coordinator's clock is.
+# Starts the worker, at the offset $1 and with any options after it, logging to worker-<n>.log. Its waits after a
+# refusal for its clock are kept short, so it is back soon after the coordinator's clock is.
 start_worker() {
   worker_starts=$((worker_starts + 1))
   worker_log="$work/worker-$worker_starts.log"
   launch "$worker_log" "$bin/cerebryte-worker" run --state-dir "$worker_state" --coordinator "$url" \
     --metrics-listen "$worker_scrape" --clock-step-settle-seconds "$settle" --clock-skew-backoff-floor-seconds 10 \
-    --clock-skew-backoff-cap-seconds 60 --clock-offset-seconds "$1" </dev/null
+    --clock-skew-backoff-cap-seconds 60 --clock-offset-seconds "$1" "${@:2}" </dev/null
   worker_pid=$launched
 }
 
@@ -244,6 +262,9 @@ job_succeeds() {
   submit_job "$1"
   job_succeeded "$1"
 }
+
+# Whether the job submitted as $1 is still waiting.
+waiting() { kill -0 "$job_pid" 2>/dev/null; }
 
 # Whether the worker's offer of the job submitted as $1 came after line $2 of its log.
 offered_after() {
@@ -300,34 +321,49 @@ approve "$work/enroll-device.txt"
 await "$device_enroll" 60 || fail "the device's enrollment failed; see enroll-device.txt"
 job_succeeds before
 
-say "the worker's clock steps 8 s ahead: it settles before it claims work"
+# The coordinator judges each heartbeat's own time against its offset limits, and refuses a worker work once three
+# in a row are past its refuse limit, 5 s; the worker's own estimate vetoes a step past its refuse limit.
+say "the worker's clock steps 8 s ahead: it vetoes the step, the coordinator refuses it work, and no job is offered"
 stop "$worker_pid"
+seen="$(lines_of "$coordinator_log")"
 start_worker 8
 wait_until 30 logged "$worker_log" clock_gap_at_start state=unconfirmed ||
   fail "the worker did not start unconfirmed"
 logged "$worker_log" clock_stepped_forward cause=step || fail "the worker logged no clock_stepped_forward"
 submit_job step-ahead
-wait_until $((settle + 60)) logged "$worker_log" clock_state_changed from=unconfirmed to=ok ||
-  fail "the worker's step did not settle"
-job_succeeded step-ahead
-offered_after step-ahead "$(line_of "$worker_log" clock_state_changed from=unconfirmed to=ok)" ||
-  fail "the worker took the job before its step settled"
+wait_until $((settle + 60)) logged "$worker_log" clock_step_vetoed || fail "the worker did not veto its step"
+wait_until 90 logged_after "$coordinator_log" "$seen" node_clock_standing_changed node_id=mac-1 to=refused ||
+  fail "the coordinator did not refuse the worker"
+logged_after "$coordinator_log" "$seen" clock_offset_refused node_id=mac-1 alert=true ||
+  fail "the coordinator raised no clock_offset_refused"
+scrape "$coordinator_state" "$coordinator_scrape" |
+  grep -qE '^cerebryte_node_clock_standing\{.*node="mac-1".*standing="refused".*\} 1' ||
+  fail "the coordinator's scrape does not show the worker refused"
+wait_until 30 logged "$worker_log" clock_offset_refused alert=true ||
+  fail "the worker raised no clock_offset_refused for the coordinator's standing"
+logged "$worker_log" clock_state_changed from=unconfirmed && fail "the worker adopted its step"
+logged "$worker_log" offer_admitted && fail "the worker was offered a job while refused"
+waiting || fail "the job (step-ahead) ended while the worker was refused; see job-step-ahead.txt"
 
 # A clock set back has its heartbeats refused as older than the last one taken, stale_heartbeat, until it passes
-# that one, about when it passes its own mark.
-say "the worker's clock is corrected: it catches up its mark by itself and works again"
+# that one.
+say "the worker's clock is set right: its mark never moved, the coordinator takes it back, and the job runs"
 stop "$worker_pid"
+seen="$(lines_of "$coordinator_log")"
 start_worker 0
 wait_until 30 logged "$worker_log" clock_gap_at_start || fail "the worker did not start"
 if ! logged "$worker_log" clock_gap_at_start state=ok; then
   wait_until 60 logged "$worker_log" clock_state_changed to=ok || fail "the worker did not catch up its mark"
 fi
-job_succeeds step-corrected
+wait_until 120 logged_after "$coordinator_log" "$seen" node_clock_standing_changed node_id=mac-1 from=refused \
+  to=ok || fail "the coordinator did not take the worker back"
+job_succeeded step-ahead
 logged "$worker_log" heartbeat_refused reason=stale_heartbeat ||
   fail "the coordinator did not refuse the worker's heartbeats signed before its last"
 
-say "the worker's clock is set 30 s behind: it claims nothing, and its heartbeats are refused, until it catches up"
+say "the worker's clock is set 30 s behind: the coordinator refuses it work, and it claims nothing"
 stop "$worker_pid"
+seen="$(lines_of "$coordinator_log")"
 start_worker -30
 wait_until 30 logged "$worker_log" clock_gap_at_start state=behind || fail "the worker did not start behind"
 behind_since=$SECONDS
@@ -335,20 +371,27 @@ submit_job behind
 wait_until 40 still_behind $((behind_since + 20)) || fail "the worker was not still behind 20 s on"
 wait_until 90 logged "$worker_log" clock_state_changed from=behind || fail "the worker did not catch up its mark"
 wait_until 30 logged "$worker_log" clock_state_changed to=ok || fail "the worker did not return to ok"
-job_succeeded behind
-offered_after behind "$(line_of "$worker_log" clock_state_changed from=behind)" ||
-  fail "the worker took the job while behind"
 logged "$worker_log" heartbeat_refused reason=stale_heartbeat ||
   fail "the coordinator did not refuse the worker's heartbeats signed before its last"
+wait_until 90 logged_after "$coordinator_log" "$seen" node_clock_standing_changed node_id=mac-1 to=refused ||
+  fail "the coordinator did not refuse the worker"
+wait_until 30 logged "$worker_log" clock_unmeasured || fail "the worker did not hold its claims for its clock"
+logged "$worker_log" offer_admitted && fail "the worker was offered a job 30 s behind"
+waiting || fail "the job (behind) ended while the worker was 30 s behind; see job-behind.txt"
 
-say "the worker's clock is corrected: 30 s ahead of its mark, it settles once more"
+say "the worker's clock is corrected: 30 s ahead of its mark, it agrees with the coordinator and settles once more"
 stop "$worker_pid"
+seen="$(lines_of "$coordinator_log")"
 start_worker 0
 wait_until 30 logged "$worker_log" clock_gap_at_start state=unconfirmed ||
   fail "the worker did not start unconfirmed"
 wait_until $((settle + 60)) logged "$worker_log" clock_state_changed from=unconfirmed to=ok ||
   fail "the worker's correction did not settle"
-job_succeeds corrected
+logged "$worker_log" clock_step_vetoed && fail "the worker vetoed a step its estimate agreed with"
+wait_until 120 logged_after "$coordinator_log" "$seen" node_clock_standing_changed node_id=mac-1 from=refused \
+  to=ok || fail "the coordinator did not take the worker back"
+job_succeeded behind
+offered_after behind 0 || fail "the job (behind) was not offered to the corrected worker"
 
 say "the coordinator's clock runs $ahead s ahead until its mark follows"
 stop "$coordinator_pid"
@@ -390,11 +433,14 @@ publish_checkpoint
 job_succeeds after-coordinator-reset
 grep -q '^info session_opened ' "$work/job-after-coordinator-reset.txt" || fail "the device opened no new session"
 
-say "the worker's clock runs $ahead s ahead until its mark follows"
+say "the worker's clock runs $worker_ahead s ahead, within a refuse limit of 60 s, until its mark follows"
 stop "$worker_pid"
-start_worker "$ahead"
-wait_until $((settle + 60)) logged "$worker_log" clock_state_changed to=ok ||
+seen="$(lines_of "$coordinator_log")"
+start_worker "$worker_ahead" --clock-offset-refuse-milliseconds 60000
+wait_until $((settle + 60)) logged "$worker_log" clock_state_changed from=unconfirmed to=ok ||
   fail "the worker's clock did not settle ahead"
+wait_until 90 logged_after "$coordinator_log" "$seen" node_clock_standing_changed node_id=mac-1 to=refused ||
+  fail "the coordinator did not refuse the worker"
 stop "$worker_pid"
 
 say "the worker's clock is corrected: it is behind its mark"
@@ -414,6 +460,8 @@ logged "$worker_log" clock_reset_applied "replaced_high_water=$high_water" ||
 logged "$worker_log" prekey_deleted cause=clock_reset || fail "the worker's quarantine deleted no prekey"
 wait_until 60 logged "$worker_log" prekey_published || fail "the worker did not publish a new prekey"
 publish_checkpoint
+wait_until 120 logged_after "$coordinator_log" "$seen" node_clock_standing_changed node_id=mac-1 from=refused \
+  to=ok || fail "the coordinator did not take the worker back"
 job_succeeds after-worker-reset
 
 stop_all
