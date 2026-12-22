@@ -118,7 +118,7 @@ The node applies a verified reset only when all of these hold, in this order, an
 | It names this node | `other_node` |
 | No quarantine from an earlier reset is pending. A quarantined node still reports how far its clock is behind its mark | `quarantine_pending` |
 | It replaces the mark this node holds | `mark_mismatch` |
-| Its `issued_at` is no more than the agreement limit ahead of this node's raw clock: the node's refuse limit, `clock_offset_refuse_milliseconds` ([Limits](#limits)), held to `clock_backwards_limit_seconds`, in whole seconds, rounded down. The authority's clock and the node's agree | `clock_disagrees` |
+| Its `issued_at` is no more than the agreement limit ahead of this node's raw clock: the node's refuse limit, `clock_offset_refuse_milliseconds` ([Limits](#limits)), held to `clock_backwards_limit_seconds`, in whole seconds, rounded down. Both times are compared as whole seconds, and `issued_at` can be no finer, so a reset is refused only when certainly further ahead than that limit, and one signed up to a second further ahead can pass: never one a full second further. The authority's clock and the node's agree | `clock_disagrees` |
 | This node's raw clock is not past its `expires_at` | `expired` |
 | The node is `behind` | `not_behind` |
 | Within this boot, its raw clock has not gone back since the node fell behind: against its monotonic clock, by no more than `clock_backwards_limit_seconds` and what `clock_drift_drain_ppm` lets a time service slew it by in the time | `clock_set_back` |

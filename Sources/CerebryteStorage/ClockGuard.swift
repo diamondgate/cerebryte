@@ -462,9 +462,11 @@ public final class ClockGuard: Sendable {
     held.reckoning.observe(system: system.now().timeIntervalSince1970, monotonic: monotonic())
   }
 
-  /// Whether `issuedAt` is at most `limit` ahead of the system clock `system`, in whole seconds. Only this side is
-  /// bounded: a reset reaches a node some time after it was signed, by a heartbeat reply or by hand, and how late
-  /// it may be is bounded by its lifetime.
+  /// Whether `issuedAt` is at most `limit` ahead of the system clock `system`, in whole seconds, `limit` rounded
+  /// down. A header's `issued_at` is a whole second, rounded down, so no finer comparison is possible: a reset
+  /// signed up to, but not a full, second further ahead than `limit` passes, and one refused is certainly further.
+  /// Only this side is bounded: a reset reaches a node some time after it was signed, by a heartbeat reply or by
+  /// hand, and how late it may be is bounded by its lifetime.
   private static func isNotAhead(_ issuedAt: Int64, of system: Int64, by limit: Duration) -> Bool {
     let (ahead, overflow) = issuedAt.subtractingReportingOverflow(system)
     return overflow ? issuedAt < system : ahead <= max(0, limit.components.seconds)
