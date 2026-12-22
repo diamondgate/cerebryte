@@ -201,7 +201,8 @@ private actor SkewedNode {
 }
 
 /// A node whose heartbeats carry only their header's whole second, as an older worker's, stands `ok` from its first,
-/// and is refused only once certainly ahead, at 2 s or more: here 6 s, three heartbeats in a row.
+/// and is refused only once certainly ahead, at 2 s or more: here 6 s, three heartbeats in a row. Its answers give the
+/// limits it is judged by, the warn limit held to 2 s.
 @Test(.timeLimit(.minutes(1))) func aNodeWithoutItsOwnTimeIsJudgedByItsHeaderSecond() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
@@ -211,6 +212,8 @@ private actor SkewedNode {
       let heartbeat = try fleet.heartbeat(issuedAt: fleet.clock.unixSeconds + ahead)
       let answer = try await client.post("/nodes/heartbeat", heartbeat).json(Answer.self)
       seen.append(answer.clock_standing?.standing ?? "none")
+      #expect(answer.clock_standing?.warn_milliseconds == 2_000)
+      #expect(answer.clock_standing?.refuse_milliseconds == 5_000)
       if seen.count == 1 {
         #expect(try await client.post("/attempts/claim", try fleet.claim()).status == .noContent)
       }
