@@ -30,7 +30,10 @@ public final class NodeClockOffsets: Sendable {
   public func exchanged(
     by node: String, reporting clock: HeartbeatClock?, receivedAt: Int64, repliedAt: Int64
   ) {
-    let (result, estimate) = nodes.withLock { nodes in
+    let id = MetricNodeID(node)
+    // The gauges are set under the lock, so a heartbeat taken at the same time cannot leave an older estimate, nor
+    // one of a node `retain` just forgot.
+    nodes.withLock { nodes in
       var held = nodes[node] ?? NodeClock(estimator: ClockOffsetEstimator(window: window))
       defer { nodes[node] = held }
       var result = clock?.lastExchange.map { echo in Self.complete(echo, in: &held) }
@@ -39,23 +42,27 @@ public final class NodeClockOffsets: Sendable {
         if clock?.lastExchange == nil, held.estimator.reset() { result = .reset }
         held.answered = (sentAt, receivedAt, repliedAt)
       }
-      return (result, held.estimator.estimate)
+      guard let id else { return }
+      if let result {
+        metrics.increment(
+          MetricCatalogue.nodeClockSamplesTotal, labels: [LabelValue(node: id), LabelValue(result)])
+      }
+      export(held.estimator.estimate, of: id)
     }
-    guard let id = MetricNodeID(node) else { return }
-    if let result {
-      metrics.increment(
-        MetricCatalogue.nodeClockSamplesTotal, labels: [LabelValue(node: id), LabelValue(result)])
-    }
+  }
+
+  /// Sets `node`'s gauges to `estimate`, or clears them with none.
+  private func export(_ estimate: ClockOffsetSample?, of node: MetricNodeID) {
     if let estimate {
       metrics.set(
         MetricCatalogue.nodeClockOffsetSeconds, to: estimate.offsetMilliseconds / 1_000,
-        labels: [LabelValue(node: id)])
+        labels: [LabelValue(node: node)])
       metrics.set(
         MetricCatalogue.nodeClockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000,
-        labels: [LabelValue(node: id)])
+        labels: [LabelValue(node: node)])
     } else {
-      metrics.clear(MetricCatalogue.nodeClockOffsetSeconds, labels: [LabelValue(node: id)])
-      metrics.clear(MetricCatalogue.nodeClockOffsetBoundSeconds, labels: [LabelValue(node: id)])
+      metrics.clear(MetricCatalogue.nodeClockOffsetSeconds, labels: [LabelValue(node: node)])
+      metrics.clear(MetricCatalogue.nodeClockOffsetBoundSeconds, labels: [LabelValue(node: node)])
     }
   }
 
@@ -73,8 +80,13 @@ public final class NodeClockOffsets: Sendable {
     nodes.withLock { $0[node]?.estimator.estimate }
   }
 
-  /// Forgets every node not in `kept`, the nodes of the current roster. Their series go with the registry's.
+  /// Forgets every node not in `kept`, the nodes of the current roster, and clears its gauges.
   func retain(_ kept: Set<String>) {
-    nodes.withLock { nodes in nodes = nodes.filter { kept.contains($0.key) } }
+    nodes.withLock { nodes in
+      for node in nodes.keys where !kept.contains(node) {
+        if let id = MetricNodeID(node) { export(nil, of: id) }
+      }
+      nodes = nodes.filter { kept.contains($0.key) }
+    }
   }
 }
