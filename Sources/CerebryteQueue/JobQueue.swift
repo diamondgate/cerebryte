@@ -786,7 +786,7 @@ public actor JobQueue {
       throw .invalidBody("running lists at most \(QueuePolicy.maximumListedAttempts) attempts")
     }
     do {
-      try request.body.clock?.validated()
+      try request.body.clock?.validated(issuedAt: request.object.header.issuedAt)
     } catch {
       throw QueueRejection(error)
     }

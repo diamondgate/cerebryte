@@ -215,31 +215,79 @@ public struct HeartbeatBody: Codable, Equatable, Sendable {
   }
 }
 
-/// A heartbeat's `clock`: the state of the node's clock guard and its mark. The coordinator relays a reset of
-/// exactly this mark to a node that says it is `behind`.
+/// A heartbeat's `clock`: the state of the node's clock guard and its mark, and the times the coordinator measures
+/// the node's clock by. The coordinator relays a reset of exactly this mark to a node that says it is `behind`.
 public struct HeartbeatClock: Codable, Equatable, Sendable {
   public var state: HeartbeatClockState
   /// The mark, Unix seconds.
   public var highWater: Int64
   /// The content hash of the latest reset the node applied, base64; absent before any.
   public var appliedReset: Data?
+  /// The node's raw clock when it signed the heartbeat, Unix milliseconds, in the whole second of the header's
+  /// `issued_at`; absent from a node that does not measure.
+  public var sentAtMilliseconds: Int64?
+  /// The last heartbeat the node had an answer to; absent before any.
+  public var lastExchange: HeartbeatExchange?
 
-  public init(state: HeartbeatClockState, highWater: Int64, appliedReset: Data? = nil) {
+  public init(
+    state: HeartbeatClockState, highWater: Int64, appliedReset: Data? = nil, sentAtMilliseconds: Int64? = nil,
+    lastExchange: HeartbeatExchange? = nil
+  ) {
     self.state = state
     self.highWater = highWater
     self.appliedReset = appliedReset
+    self.sentAtMilliseconds = sentAtMilliseconds
+    self.lastExchange = lastExchange
   }
 
   enum CodingKeys: String, CodingKey {
     case state
     case highWater = "high_water"
     case appliedReset = "applied_reset"
+    case sentAtMilliseconds = "sent_at_milliseconds"
+    case lastExchange = "last_exchange"
   }
 
-  public func validated() throws(JobBodyError) {
+  /// - Parameter issuedAt: the heartbeat header's.
+  public func validated(issuedAt: Int64) throws(JobBodyError) {
     guard isIJSONInteger(highWater) else { throw .invalidBody("high_water out of range") }
     guard appliedReset.map({ $0.count == 32 }) ?? true else {
       throw .invalidBody("applied_reset is not a content hash")
+    }
+    if let sentAtMilliseconds {
+      guard isIJSONInteger(sentAtMilliseconds) else {
+        throw .invalidBody("sent_at_milliseconds out of range")
+      }
+      guard wholeSeconds(milliseconds: sentAtMilliseconds) == issuedAt else {
+        throw .invalidBody("sent_at_milliseconds is not in the second of issued_at")
+      }
+    }
+    try lastExchange?.validated()
+  }
+}
+
+/// A heartbeat the node had an answer to, by its clock, Unix milliseconds: when it signed it, and when the answer
+/// came, which is the first plus the time its monotonic clock measured between them.
+public struct HeartbeatExchange: Codable, Equatable, Sendable {
+  public var sentAtMilliseconds: Int64
+  public var receivedAtMilliseconds: Int64
+
+  public init(sentAtMilliseconds: Int64, receivedAtMilliseconds: Int64) {
+    self.sentAtMilliseconds = sentAtMilliseconds
+    self.receivedAtMilliseconds = receivedAtMilliseconds
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case sentAtMilliseconds = "sent_at_milliseconds"
+    case receivedAtMilliseconds = "received_at_milliseconds"
+  }
+
+  func validated() throws(JobBodyError) {
+    guard isIJSONInteger(sentAtMilliseconds), isIJSONInteger(receivedAtMilliseconds) else {
+      throw .invalidBody("last_exchange out of range")
+    }
+    guard receivedAtMilliseconds >= sentAtMilliseconds else {
+      throw .invalidBody("last_exchange received before it was sent")
     }
   }
 }
