@@ -43,7 +43,7 @@ public final class NodeClockOffsets: Sendable {
         held.answered = (sentAt, receivedAt, repliedAt)
       }
       guard let id else { return }
-      if let result {
+      for result in [result, clock?.sentAtMilliseconds == nil ? .unmeasured : nil].compactMap(\.self) {
         metrics.increment(
           MetricCatalogue.nodeClockSamplesTotal, labels: [LabelValue(node: id), LabelValue(result)])
       }
