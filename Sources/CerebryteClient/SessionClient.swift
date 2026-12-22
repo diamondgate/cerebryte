@@ -61,22 +61,31 @@ public actor SessionClient {
   private let carrier: any SessionCarrier
   private let clock: any VerifyingClock & SigningClock
   private let logger: Logger
+  private let monotonic: any Clock<Duration>
+  private let onSessionOpened: (@Sendable (OpenedSession) -> Void)?
   private var current: OpenSession?
   private var isClosed = false
   /// Whether a call holds the turn, and the calls waiting for it, oldest first.
   private var isBusy = false
   private var waiting: [CheckedContinuation<Void, Never>] = []
 
+  /// - Parameters:
+  ///   - monotonic: what each handshake is timed on, for the clock offset: a clock that never steps.
+  ///   - onSessionOpened: handed each session as it opens, a new one after the coordinator lost the last included, so
+  ///     its caller can warn of the clock offset as it chooses.
   public init(
     identity: SessionIdentity, roster: ClientRoster, carrier: any SessionCarrier,
     clock: any VerifyingClock & SigningClock,
-    logger: Logger
+    logger: Logger, monotonic: any Clock<Duration> = ContinuousClock(),
+    onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil
   ) {
     self.identity = identity
     self.roster = roster
     self.carrier = carrier
     self.clock = clock
     self.logger = logger
+    self.monotonic = monotonic
+    self.onSessionOpened = onSessionOpened
   }
 
   /// Sends `request` inside the session, opening one first if none is open, and answers its response. Once a request
@@ -114,8 +123,7 @@ public actor SessionClient {
     await takeTurn()
     defer { passTurn() }
     guard !isClosed else { throw .closed }
-    let session = try await openSession().session
-    return OpenedSession(responder: session.responder, clockOffsetSeconds: session.clockOffset)
+    return OpenedSession(try await openSession().session)
   }
 
   /// Sends `close` for the open session, if any, and ends the client: every later call is refused.
@@ -200,6 +208,7 @@ public actor SessionClient {
           switch try await send(finish: finish) {
           case nil:
             logOpened(session, under: held)
+            onSessionOpened?(OpenedSession(session))
             return OpenSession(
               session: session, entry: entry(of: responder, in: held), epoch: held.head.document.epoch)
           case let problem? where problem.reason == ClientSessionEnd.sessionUnknown.rawValue && !finishResent:
@@ -261,7 +270,7 @@ public actor SessionClient {
     do {
       return try SessionInitiator(
         identity: identity, responder: responder, roster: held.head, highestEpochSeen: held.highestEpochSeen,
-        clock: clock)
+        clock: clock, monotonic: monotonic)
     } catch {
       throw .handshake(error)
     }
@@ -380,6 +389,7 @@ public actor SessionClient {
         "session_id": "\(session.sessionID)", "responder": "\(session.responder)",
         "roster_version": "\(held.head.rosterVersion)", "epoch": "\(held.head.document.epoch)",
         "clock_offset_seconds": "\(session.clockOffset)",
+        "clock_offset_bound_seconds": "\(session.clockOffsetBound)",
       ])
   }
 }
@@ -388,8 +398,16 @@ public actor SessionClient {
 public struct OpenedSession: Equatable, Sendable {
   /// The responder's roster id, checked under the client's roster.
   public let responder: String
-  /// The responder's clock less this one's when the accept was checked, in whole seconds.
+  /// The responder's clock less this one's, as the handshake showed it, in whole seconds.
   public let clockOffsetSeconds: Int64
+  /// How far either way the offset may be from ``clockOffsetSeconds``, in whole seconds, rounded up.
+  public let clockOffsetBoundSeconds: Int64
+
+  init(_ session: InitiatorSession) {
+    responder = session.responder
+    clockOffsetSeconds = session.clockOffset
+    clockOffsetBoundSeconds = session.clockOffsetBound
+  }
 }
 
 extension InitiatorSession {

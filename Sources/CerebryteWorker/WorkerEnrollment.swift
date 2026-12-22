@@ -6,6 +6,7 @@ import Logging
 
 /// A worker enrolling from a bundle handed over by `cerebryte-worker enroll` (docs/spec/worker.md, "Enrollment"): the
 /// device's enrollment, which pins the node id in `worker.sqlite` with the chain it adopted, and writes the trust file.
+/// It enrolls only with its clock within its own refuse limit of the coordinator's.
 struct WorkerEnrollment {
   static let pollInterval = DeviceEnrollment.pollInterval
   static let tokenWindow = DeviceEnrollment.tokenWindow
@@ -14,7 +15,7 @@ struct WorkerEnrollment {
 
   init(
     stateDirectory: String, database: Database, transport: any EnrollmentTransport, clockGuard: ClockGuard,
-    alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
+    clockOffsetRefuseMilliseconds: Int64, alerts: @escaping @Sendable (WorkerAlert) -> Void, logger: Logger,
     adoptionLimit: Int = EnrollmentFiles.adoptionLimit
   ) {
     enrollment = DeviceEnrollment(
@@ -22,6 +23,8 @@ struct WorkerEnrollment {
       pin: WorkerPin(
         stateDirectory: stateDirectory, database: database, wallClock: clockGuard.clock, logger: logger),
       transport: transport, wallClock: clockGuard.clock, signingClock: clockGuard.rawClock,
+      clockCheck: EnrollmentClockCheck(
+        limitMilliseconds: clockOffsetRefuseMilliseconds, elapsed: { clockGuard.elapsed }),
       alertResponseRefused: { alerts(.enrollmentResponseRefused(requestID: $0, reason: $1)) }, logger: logger,
       adoptionLimit: adoptionLimit)
   }

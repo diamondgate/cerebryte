@@ -746,7 +746,10 @@ paths:
         development key from `fleet-trust.json`. Both are unauthenticated: a
         device checks the key against its bundle's key hash, and the prekey
         against the key, before it seals anything to it. 404 `not_found` when
-        no prekey is held whose signer is still an authority.
+        no prekey is held whose signer is still an authority. The answer says
+        when the coordinator received the request and replied (`clock`), so a
+        device measures its clock against the coordinator's before it sends
+        anything (docs/spec/time.md, "Enrollment").
       x-cerebryte-authz:
         permission: public
         scopes: []
@@ -1821,8 +1824,9 @@ components:
         When the coordinator received a heartbeat and when it replied, by its
         raw clock, in Unix milliseconds: the second is the first plus the time
         its monotonic clock measured between them. In a heartbeat's answer,
-        and in a `Problem` with `rosters` refusing a heartbeat. Unsigned, so a
-        node trusts them no more than the channel they came by
+        in a `Problem` with `rosters` refusing a heartbeat, and in the
+        enrollment authority's answer, for the request that read it. Unsigned,
+        so a node trusts them no more than the channel they came by
         (docs/spec/time.md, "Measurement").
       properties:
         received_at_milliseconds:
@@ -1905,6 +1909,8 @@ components:
           type: string
           contentEncoding: base64
           description: The signed `enrollment-prekey`, exact bytes.
+        clock:
+          $ref: "#/components/schemas/ExchangeTimes"
     EnrollmentPrekeyState:
       type: object
       required: [prekey_id, expires_at]

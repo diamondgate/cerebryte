@@ -29,6 +29,7 @@ Every command takes `--help`. `cerebryte help <command>` shows the same.
 | `--coordinator <url>` | `http://127.0.0.1:23732` | The coordinator: plain HTTP to a loopback address literal on this Mac, such as `http://127.0.0.1:<port>` or `http://[::1]:<port>`. Names, including `localhost`, other addresses and `https` are refused before anything is sent. |
 | `--json` | off | Print the API's JSON answer, unchanged, instead of text ([Output](#output)). |
 | `--verbose` | off | Log the client's session and roster events to standard error ([Logging](#logging)). |
+| `--clock-offset-warning-seconds <n>` | 5 | Warn on standard error when a session shows the coordinator's clock further than this from this one ([Sessions](#sessions)). 2 to 120. `enroll`, which opens no session, checks it but has its own limit, `--clock-offset-limit-seconds` ([Enrollment](#enrollment)). |
 
 ## Exit codes
 
@@ -79,6 +80,20 @@ If the first six match, type the last six at the authority to approve.
 It then waits. Once the request is approved it checks the answer, adopts the fleet's rosters and exits with `Enrolled as <id>, an operator device, at roster version <n>.` A denied, expired or refused request ends with exit code 1 and the reason. If `enroll` is stopped while it waits, run `cerebryte enroll` again with no `--bundle` to resume it. A directory that is enrolled refuses another bundle (`already_enrolled`).
 
 With `--json`, `enroll` prints `{"request_id": ..., "words": [[...], ...]}` once the request is held and `{"identity_id": ..., "roster_version": ...}` once enrolled, one line each.
+
+Before it makes a key or sends anything, `enroll` measures the coordinator's clock against this Mac's as it reads the authority ([time.md](spec/time.md#enrollment)), and says so on standard error:
+
+```text
+cerebryte: clock_offset: the coordinator's clock is <n> ms from this one (bound <b> ms, limit <l> ms)
+```
+
+With `--json` that line is `{"clock_offset_bound_milliseconds":<b>,"clock_offset_limit_milliseconds":<l>,"clock_offset_milliseconds":<n>}`, still on standard error. When the offset is certainly further than `--clock-offset-limit-seconds` either way, 5 by default, 2 to 120, `enroll` stops with exit code 1, having sent nothing:
+
+```text
+cerebryte: refused: clock_offset_exceeded; nothing was sent: set this Mac's clock right, then enroll again with the same bundle
+```
+
+The token is not used, so the same bundle enrolls once the clock is set right, until the token expires. `--clock-offset-warning-seconds` plays no part here. A coordinator that does not send its times, or sends times no offset fits, is not measured, and `enroll` says nothing of the clock on standard error; with `--verbose` the log says why (`enrollment_clock_unmeasured`).
 
 The device has no presence key, so its grants are used without a touch. A request the roster allows only with Touch ID is refused before anything is signed (`presence_required`, exit code 1).
 
@@ -176,13 +191,10 @@ roster_version: <n>
 roster_checkpoint: <n> s old, bound 86400 s
 coordinator: <the coordinator's id>
 clock_offset_seconds: <n>
+clock_offset_bound_seconds: <b>
 ```
 
-The clock offset is the coordinator's clock less this one's, from the handshake. When it is further off than `--clock-offset-warning-seconds` (30 by default, 1 to 120), `whoami` warns on standard error, since every signed request carries its time and verifiers refuse those too far from their own:
-
-```text
-cerebryte: clock_offset: the coordinator's clock is <n> s from this one, more than <bound> s; check both clocks
-```
+The clock offset is the coordinator's clock less this one's, as the handshake showed it, and its bound how far either way it may be, at least 1 s ([time.md](spec/time.md#sessions)). `whoami` warns of an offset further than `--clock-offset-warning-seconds`, as every command does ([Sessions](#sessions)).
 
 `policy` prints the roster version, the tuning applied (`tuning: none; every setting is its default`, or its signer, time and content hash), and each setting with the value in force and its bounds, or `(not tunable)`. It needs `policy.read`, which the built-in `operator-submit` role holds ([job-queue.md](spec/job-queue.md#tunable-values)).
 
@@ -206,6 +218,12 @@ Everything the coordinator sends is printed with every character a terminal woul
 ## Sessions
 
 Every command but `enroll` opens one encrypted session with the coordinator ([session.md](spec/session.md#the-client)), sends everything through it, and closes it at exit, whatever the outcome. Before the handshake it checks that its roster is fresh, catching up through the directory when it is not, and that its roster lists the coordinator as an active node that may route. Nothing of a session is written to disk. A coordinator restarted while a command runs costs one new handshake; the request is sent again only when the coordinator's answer shows it was not carried out.
+
+Each session opened shows the coordinator's clock against this one's ([time.md](spec/time.md#sessions)). When the offset is further than `--clock-offset-warning-seconds`, 5 by default, 2 to 120, the command warns on standard error, once for each session it opens, since every signed request carries its time and verifiers refuse those too far from their own:
+
+```text
+cerebryte: clock_offset: the coordinator's clock is <n> s from this one (bound <b> s), more than <w> s; check both clocks
+```
 
 ## Clock resets
 

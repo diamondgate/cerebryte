@@ -31,6 +31,12 @@ private final class EnrollmentCoordinator: EnrollmentTransport {
     var envelopes: [Data] = []
     var responses: [UUID: Data] = [:]
     var rosters: [Data] = []
+    /// The clock the authority's answer is timed by, this far ahead of it, in milliseconds, and the client's
+    /// monotonic clock, moved on by how long the answer takes to come back.
+    var clock: ManualClock?
+    var clockAheadMilliseconds: Int64 = 0
+    var monotonic: ManualSleepClock?
+    var answerTakes: Duration = .zero
   }
 
   let state = Mutex(State())
@@ -42,7 +48,11 @@ private final class EnrollmentCoordinator: EnrollmentTransport {
         guard let authority = state.authority else {
           return .refused(CoordinatorProblem(status: 404, reason: "not_found"))
         }
-        return .authority(identityKey: authority.key, prekey: authority.prekey)
+        let received = state.clock.map { wholeMilliseconds($0.now()) + state.clockAheadMilliseconds }
+        state.monotonic?.advance(by: state.answerTakes)
+        return .authority(
+          identityKey: authority.key, prekey: authority.prekey,
+          clock: received.map { CoordinatorTimes(receivedAt: $0, repliedAt: $0) })
       case .request(let envelope):
         state.envelopes.append(envelope)
         return .received
@@ -86,6 +96,8 @@ private struct Enrolling {
   let log = CapturedLog()
   let bundle: EnrollmentBundle
   let grant: EnrollmentGrant
+  /// The client's monotonic clock, which the read of the authority is timed on.
+  let monotonic = ManualSleepClock()
 
   init(grant: EnrollmentGrant = operatorDeviceGrant()) throws {
     self.grant = grant
@@ -96,15 +108,22 @@ private struct Enrolling {
     bundle = try scene.issue(grant).bundle
     let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
     let genesis = fleet.roster.encoded
+    let clock = fleet.clock
+    let monotonic = monotonic
     coordinator.state.withLock {
       $0.authority = served
       $0.rosters = [genesis]
+      $0.clock = clock
+      $0.monotonic = monotonic
     }
   }
 
-  func enrollment() -> ClientEnrollment {
+  func enrollment(
+    clockOffsetLimitMilliseconds: Int64 = ClientEnrollment.defaultClockOffsetLimitMilliseconds
+  ) -> ClientEnrollment {
     ClientEnrollment(
       stateDirectory: directory.path, database: database, transport: coordinator, wallClock: fleet.clock,
+      monotonic: monotonic, clockOffsetLimitMilliseconds: clockOffsetLimitMilliseconds,
       logger: log.logger)
   }
 
@@ -201,6 +220,56 @@ private func enroll(
     try Set(FileManager.default.contentsOfDirectory(atPath: enrolling.directory.path)).subtracting([
       "client.sqlite", "client.sqlite-shm", "client.sqlite-wal", "snapshots",
     ]) == [FleetTrustFile.name, NodeKeyFile.name])
+}
+
+/// One read of the authority as a test sets it: the coordinator `ahead` milliseconds ahead, its answer `takes`
+/// seconds in coming, and what the client measures of it, against its limit of `limit` milliseconds.
+struct ClientClockCase: Sendable, CustomTestStringConvertible {
+  let ahead: Int64
+  let takes: Int64
+  let limit: Int64
+  let offset: Int64
+  let bound: Int64
+  let sends: Bool
+
+  var testDescription: String { "\(ahead) ms ahead, \(takes) s, limit \(limit) ms" }
+}
+
+/// A client measures its clock against the coordinator's as it reads the authority, and stops there, before it makes
+/// a key or sends anything, when it is certainly further off than its limit: the token's slot stays open. A midpoint
+/// past the limit stops nothing while the offset may still be within it; at either edge, the coordinator 2001 ms
+/// ahead or behind, the offset is certainly beyond 2000 ms, and 1 ms short of it, not.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ClientClockCase(ahead: 1_500, takes: 0, limit: 2_000, offset: 1_500, bound: 1, sends: true),
+    ClientClockCase(ahead: 2_500, takes: 0, limit: 2_000, offset: 2_500, bound: 1, sends: false),
+    ClientClockCase(ahead: 8_000, takes: 4, limit: 5_000, offset: 6_000, bound: 2_001, sends: true),
+    ClientClockCase(ahead: 2_001, takes: 0, limit: 2_000, offset: 2_001, bound: 1, sends: false),
+    ClientClockCase(ahead: -2_001, takes: 0, limit: 2_000, offset: -2_001, bound: 1, sends: false),
+    ClientClockCase(ahead: 2_000, takes: 0, limit: 2_000, offset: 2_000, bound: 1, sends: true),
+    ClientClockCase(ahead: -2_000, takes: 0, limit: 2_000, offset: -2_000, bound: 1, sends: true),
+  ])
+func aClientEnrollsOnlyWithinItsClockOffsetLimit(_ read: ClientClockCase) async throws {
+  let enrolling = try Enrolling()
+  enrolling.coordinator.state.withLock {
+    $0.clockAheadMilliseconds = read.ahead
+    $0.answerTakes = .seconds(read.takes)
+  }
+  let sends = read.sends
+  try enrolling.handOff(.software, atConsole: false)
+  var enrollment = enrolling.enrollment(clockOffsetLimitMilliseconds: read.limit)
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  let measured = enrolling.log.entries("enrollment_clock_offset").map { entry in
+    ["offset_milliseconds", "bound_milliseconds", "limit_milliseconds"].map {
+      entry.metadata[$0].map { "\($0)" } ?? "none"
+    }
+  }
+  #expect(measured == [["\(read.offset)", "\(read.bound)", "\(read.limit)"]])
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.count } == (sends ? 1 : 0))
+  let failed = enrolling.log.entries("enrollment_failed").map { $0.metadata["reason"].map { "\($0)" } }
+  #expect(failed == (sends ? [] : ["clock_offset_exceeded"]))
+  #expect(FileManager.default.fileExists(atPath: enrolling.directory.file(NodeKeyFile.name)) == sends)
 }
 
 /// A software key holds even a device confirmed at its own console to the ceiling: an operator-submit binding not

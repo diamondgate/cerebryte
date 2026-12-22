@@ -122,14 +122,19 @@ public final class InitiatorSession: Sendable {
   public let sessionID: SessionID
   /// The responder's roster id.
   public let responder: String
-  /// The responder's clock minus the initiator's when the accept was checked, in whole seconds.
+  /// The responder's clock minus the initiator's, as the handshake showed it, in whole seconds: the midpoint of
+  /// what the accept's time and the handshake's span allow (docs/spec/time.md, "Sessions").
   public let clockOffset: Int64
+  /// How far either way the offset may be from ``clockOffset``, in whole seconds, rounded up: at least 1, for the
+  /// accept's time is a whole second.
+  public let clockOffsetBound: Int64
   let channel: Mutex<SessionChannel>
 
-  init(channel: SessionChannel, responder: String, clockOffset: Int64) {
+  init(channel: SessionChannel, responder: String, clockOffset: Int64, clockOffsetBound: Int64) {
     sessionID = channel.sessionID
     self.responder = responder
     self.clockOffset = clockOffset
+    self.clockOffsetBound = clockOffsetBound
     self.channel = Mutex(channel)
   }
 

@@ -16,7 +16,9 @@ package enum EnrollmentCalls {
       switch try await api.getEnrollmentAuthority(.init()) {
       case .ok(let ok):
         let authority = try ok.body.json
-        return .authority(identityKey: Data(authority.identity_key.data), prekey: Data(authority.prekey.data))
+        return .authority(
+          identityKey: Data(authority.identity_key.data), prekey: Data(authority.prekey.data),
+          clock: authority.clock.map(CoordinatorTimes.init))
       case .default(let status, let problem): return .refused(try CoordinatorProblem(status: status, problem))
       }
     case .request(let envelope):

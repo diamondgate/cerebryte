@@ -265,7 +265,7 @@ It opens a session when it first needs one:
 
 A session it does not open is logged as `session_refused` (`reason`).
 
-It then carries one request at a time, in the order they were made, and logs `session_opened` (`session_id`, `responder`, `roster_version`, `epoch`, `clock_offset_seconds`) and `session_closed` (`session_id`, `responder`, `reason`). The client opens a new session once and sends the request again when the coordinator answers the request frame in one of these ways, and in no other:
+It then carries one request at a time, in the order they were made, and logs `session_opened` (`session_id`, `responder`, `roster_version`, `epoch`, `clock_offset_seconds`, `clock_offset_bound_seconds`, the clock offset the handshake showed and how far either way it may be: [time.md](time.md#sessions)) and `session_closed` (`session_id`, `responder`, `reason`). The client opens a new session once and sends the request again when the coordinator answers the request frame in one of these ways, and in no other:
 
 - it refuses it as `session_unknown`, as after it restarts;
 - it refuses it as `frame_rejected`, or for a reason of [Opening a frame](#opening-a-frame) (`malformed_frame`, `wrong_session`, `unexpected_frame_type`, `counter_out_of_order`, `frame_unseal_failed`, `invalid_padding`, `invalid_message`);

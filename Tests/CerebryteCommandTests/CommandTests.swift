@@ -30,6 +30,7 @@ func whoamiShowsTheIdentityItsRosterAndTheClockOffset() async throws {
         "identity_id: laptop-2", "kind: operator-device", "status: active",
         "key_protection: mldsa software, ecdsa software", "roster_version: 3",
         "roster_checkpoint: 0 s old, bound 86400 s", "coordinator: coordinator-1", "clock_offset_seconds: 0",
+        "clock_offset_bound_seconds: 1",
       ])
 
     let json = await scene.run(["whoami", "--json"], at: coordinator)
@@ -39,27 +40,70 @@ func whoamiShowsTheIdentityItsRosterAndTheClockOffset() async throws {
     #expect(object["kind"] as? String == "operator-device")
     #expect(object["roster_version"] as? Int == 3)
     #expect(object["clock_offset_seconds"] as? Int == 0)
+    #expect(object["clock_offset_bound_seconds"] as? Int == 1)
     #expect(object["checkpoint_bound_seconds"] as? Int == 86_400)
     #expect(object["key_protection"] as? [String: String] == ["mldsa": "software", "ecdsa": "software"])
   }
 }
 
+/// The warning, once per session opened, on standard error: from a clock further off than
+/// `--clock-offset-warning-seconds`, 5 by default, with the bound the handshake showed.
 @Test(.timeLimit(.minutes(1)))
 func whoamiWarnsWhenTheClocksAreFurtherApartThanTheBound() async throws {
   let scene = try await CommandScene(coordinatorClockOffset: 45)
   try await serving(scene) { coordinator in
     let warned = await scene.run(["whoami"], at: coordinator)
     #expect(warned.status == 0)
-    #expect(warned.output.contains("clock_offset_seconds: 45"))
-    #expect(warned.error.contains("cerebryte: clock_offset: the coordinator's clock is 45 s from this one"))
+    #expect(warned.output.contains("clock_offset_seconds: 45\nclock_offset_bound_seconds: 1\n"))
+    #expect(
+      warned.error
+        == "cerebryte: clock_offset: the coordinator's clock is 45 s from this one (bound 1 s), more than 5 s; "
+        + "check both clocks\n")
     let within = await scene.run(["whoami", "--clock-offset-warning-seconds", "60"], at: coordinator)
     #expect(within.status == 0)
     #expect(within.error.isEmpty)
-    for bound in ["0", "121"] {
+    for bound in ["1", "121"] {
       let refused = await scene.run(["whoami", "--clock-offset-warning-seconds", bound], at: coordinator)
       #expect(refused.status == 2)
       #expect(refused.output.isEmpty)
+      #expect(refused.error.contains("--clock-offset-warning-seconds must be 2 to 120."))
     }
+    #expect(await scene.run(["whoami", "--clock-offset-warning-seconds", "2"], at: coordinator).status == 0)
+  }
+}
+
+/// The command times its handshake on the environment's monotonic clock: one slow in coming, by it, widens the bound
+/// whoami shows, and a coordinator 1 s ahead then shows as 0 within 3 s.
+@Test(.timeLimit(.minutes(1)))
+func whoamiShowsTheBoundASlowHandshakeWidens() async throws {
+  let scene = try await CommandScene(coordinatorClockOffset: 1, handshakeTakes: .seconds(3))
+  try await serving(scene) { coordinator in
+    let ran = await scene.run(["whoami"], at: coordinator)
+    #expect(ran.status == 0)
+    #expect(ran.output.hasSuffix("clock_offset_seconds: 0\nclock_offset_bound_seconds: 3\n"))
+  }
+}
+
+/// Every command that opens a session warns of the clock offset, as `whoami` does, at the default of 5 s; one off by
+/// less does not.
+@Test(.timeLimit(.minutes(1)), arguments: [(6, true), (4, false)] as [(TimeInterval, Bool)])
+func everyCommandThatOpensASessionWarnsOfTheClockOffset(offset: TimeInterval, warns: Bool) async throws {
+  let scene = try await CommandScene(coordinatorClockOffset: offset)
+  let warning =
+    "cerebryte: clock_offset: the coordinator's clock is \(Int(offset)) s from this one (bound 1 s), more than 5 s; "
+    + "check both clocks\n"
+  try await serving(scene) { coordinator in
+    let submitted = await scene.run(["submit"], at: coordinator)
+    #expect(submitted.error.hasPrefix(warns ? warning : "") && submitted.error.contains(warning) == warns)
+    let id = try jobID(in: submitted.output)
+    for arguments in [["jobs"], ["status", id], ["policy"], ["metrics"], ["cancel", id]] {
+      let ran = await scene.run(arguments, at: coordinator)
+      #expect(ran.status == 0, "\(arguments)")
+      #expect(ran.error == (warns ? warning : ""), "\(arguments)")
+    }
+    let quieter = await scene.run(["jobs", "--clock-offset-warning-seconds", "10"], at: coordinator)
+    #expect(quieter.status == 0)
+    #expect(quieter.error.isEmpty)
   }
 }
 

@@ -17,7 +17,9 @@ struct Enroll: Command {
       or once the enrollment ends. The bundle holds a single-use token: give a file holding it, or - to read it \
       from standard input, never the bundle itself, since a value on the command line is visible in other users' \
       process listings. Run again without --bundle to resume an enrollment that was stopped. The state directory \
-      is created, mode 0700, if it is missing, once the bundle parses.
+      is created, mode 0700, if it is missing, once the bundle parses. It says on standard error how far the \
+      coordinator's clock is from this Mac's, and stops before sending anything when that is certainly more than \
+      --clock-offset-limit-seconds.
       """)
 
   @OptionGroup var global: GlobalOptions
@@ -42,10 +44,21 @@ struct Enroll: Command {
       """)
   var confirmedAtConsole = false
 
+  @Option(
+    help: """
+      Stop before sending anything when the coordinator's clock is certainly further than this many seconds from \
+      this Mac's, 2 to 120.
+      """)
+  var clockOffsetLimitSeconds: Int64 = ClientEnrollment.defaultClockOffsetLimitMilliseconds / 1_000
+
   /// The most a bundle file may hold.
   static let bundleLimit = 64 << 10
+  static let clockOffsetLimitRange: ClosedRange<Int64> = 2...120
 
   func validate() throws {
+    guard Self.clockOffsetLimitRange.contains(clockOffsetLimitSeconds) else {
+      throw ValidationError("--clock-offset-limit-seconds must be 2 to 120.")
+    }
     guard bundle != nil else {
       guard id == nil, !softwareKey, !confirmedAtConsole else {
         throw ValidationError("--id, --software-key and --confirmed-at-console go with --bundle.")
@@ -72,19 +85,31 @@ struct Enroll: Command {
     let database = try Invocation.openDatabase(in: directory, environment)
     if let line { try handOff(line, in: directory) }
     let ending = EnrollmentEnding()
+    let clock = EnrollmentClockReading()
     let terminal = TerminalLogHandler(terminal: environment.terminal, logLevel: logger.logLevel)
-    let enrolling = Logger(label: "cerebryte") { _ in MultiplexLogHandler([terminal, ending.handler]) }
+    let enrolling = Logger(label: "cerebryte") { _ in
+      MultiplexLogHandler([terminal, ending.handler, clock.handler])
+    }
     var enrollment = ClientEnrollment(
       stateDirectory: directory, database: database, transport: environment.connect(address, enrolling),
-      wallClock: environment.wallClock, logger: enrolling)
+      wallClock: environment.wallClock, monotonic: environment.monotonic,
+      clockOffsetLimitMilliseconds: clockOffsetLimitSeconds * 1_000, logger: enrolling)
     var shown = false
+    var shownReading: EnrollmentClockReading.Reading?
     while true {
       let progress = try await Self.advance(&enrollment)
+      if let reading = clock.latest, reading != shownReading {
+        try show(reading, in: environment)
+        shownReading = reading
+      }
       if progress == .enrolled { break }
       switch await Self.progress(of: files) {
       case .sent(let requestID, let fingerprint) where !shown:
         show(requestID, fingerprint, in: environment)
         shown = true
+      case .ended where ending.lastReason == "clock_offset_exceeded":
+        throw Failure.refused(reason: "clock_offset_exceeded", status: nil).noting(
+          "nothing was sent: set this Mac's clock right, then enroll again with the same bundle")
       case .ended:
         throw .refused(reason: ending.lastReason ?? ProblemReason.unrecognized, status: nil)
       default:
@@ -176,6 +201,27 @@ struct Enroll: Command {
   /// How far the enrollment in `files` got, from the files alone, without waiting.
   private static func progress(of files: EnrollmentFiles) async -> HandoffOutcome {
     await files.awaitRequest(within: .zero, polling: .zero, clock: ContinuousClock())
+  }
+
+  /// The clock offset the enrollment measured, on standard error: one line of JSON with --json.
+  private func show(_ reading: EnrollmentClockReading.Reading, in environment: Environment) throws(Failure) {
+    guard !global.json else {
+      let fields = [
+        "clock_offset_bound_milliseconds": reading.boundMilliseconds,
+        "clock_offset_limit_milliseconds": reading.limitMilliseconds,
+        "clock_offset_milliseconds": reading.offsetMilliseconds,
+      ]
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys]
+      guard let encoded = try? encoder.encode(fields) else {
+        throw .local("the clock offset does not encode as JSON")
+      }
+      environment.terminal.write(String(decoding: encoded, as: UTF8.self) + "\n", to: .error)
+      return
+    }
+    environment.terminal.write(
+      "cerebryte: clock_offset: the coordinator's clock is \(reading.offsetMilliseconds) ms from this one (bound "
+        + "\(reading.boundMilliseconds) ms, limit \(reading.limitMilliseconds) ms)\n", to: .error)
   }
 
   private func show(_ requestID: UUID, _ fingerprint: EnrollmentFingerprint, in environment: Environment) {

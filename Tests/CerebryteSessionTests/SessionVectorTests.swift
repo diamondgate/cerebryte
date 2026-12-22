@@ -370,7 +370,8 @@ extension SessionVectorFile {
       hello: signed, responder: body.responder,
       identity: SessionIdentity(id: initiator, key: try SoftwareCompositeSigningKey()),
       verifier: HandshakeVerifier(roster: roster, highestEpochSeen: roster.document.epoch, clock: clock),
-      signingClock: clock, ephemeral: try helloKey())
+      signingClock: clock, start: HandshakeStart(clock: clock, monotonic: ManualSleepClock()),
+      ephemeral: try helloKey())
   }
 
   /// The responder's pending session from the handshake's hello and accept, holding Kr.
@@ -652,7 +653,8 @@ struct SessionVectorGenerator {
     return SessionInitiator(
       hello: object, responder: responder, identity: identity,
       verifier: HandshakeVerifier(roster: fleet.roster, highestEpochSeen: 1, clock: fleet.clock),
-      signingClock: fleet.clock, ephemeral: ki)
+      signingClock: fleet.clock, start: HandshakeStart(clock: fleet.clock, monotonic: ManualSleepClock()),
+      ephemeral: ki)
   }
 
   func file() throws -> SessionVectorFile {

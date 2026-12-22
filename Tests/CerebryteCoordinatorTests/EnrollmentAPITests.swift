@@ -19,6 +19,12 @@ private let enrollmentRequestMediaType = "application/vnd.cerebryte.enrollment-r
 private struct AuthorityBody: Decodable {
   let identity_key: String
   let prekey: String
+  let clock: Times?
+
+  struct Times: Decodable {
+    let received_at_milliseconds: Int64
+    let replied_at_milliseconds: Int64
+  }
 }
 
 private struct SlotBody: Decodable, Equatable {
@@ -46,6 +52,22 @@ private func enrollment(
 ) throws -> (coordinator: Coordinator, scene: EnrollmentScene) {
   let coordinator = try Coordinator(published: false, trust: trust)
   return (coordinator, try EnrollmentScene(fleet: coordinator.fleet))
+}
+
+/// The authority's answer says when the coordinator received the request and replied, by its raw clock, so a device
+/// measures its clock before it sends anything (docs/spec/time.md, "Enrollment").
+@Test(.timeLimit(.minutes(1))) func theAuthoritysAnswerSaysWhenTheCoordinatorReceivedItAndReplied()
+  async throws
+{
+  let (coordinator, scene) = try enrollment()
+  coordinator.fleet.clock.advance(by: 0.25)
+  try await coordinator.application().test(.router) { client in
+    #expect(try await client.put("/roster", coordinator.fleet.roster.encoded).status == .ok)
+    #expect(try await client.put("/enrollment/authority", scene.prekeyObject).status == .ok)
+    let times = try #require(try await client.get("/enrollment/authority").json(AuthorityBody.self).clock)
+    #expect(times.received_at_milliseconds == Fleet.start * 1_000 + 250)
+    #expect(times.replied_at_milliseconds >= times.received_at_milliseconds)
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func aDeviceEnrollsThroughTheCoordinator() async throws {

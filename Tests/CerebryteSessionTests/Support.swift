@@ -48,10 +48,12 @@ struct SessionFleet {
   func identity(_ id: String) -> SessionIdentity { SessionIdentity(id: id, key: fleet.key(id)) }
 
   func initiator(
-    as id: String = SessionFleet.initiator, to responder: String = SessionFleet.responder
+    as id: String = SessionFleet.initiator, to responder: String = SessionFleet.responder,
+    monotonic: any Clock<Duration> = ManualSleepClock()
   ) throws -> SessionInitiator {
     try SessionInitiator(
-      identity: identity(id), responder: responder, roster: roster, highestEpochSeen: 1, clock: clock)
+      identity: identity(id), responder: responder, roster: roster, highestEpochSeen: 1, clock: clock,
+      monotonic: monotonic)
   }
 
   /// An initiator whose hello carries `uniqueID`, as a signer reusing another's unique id would sign it.
@@ -64,13 +66,16 @@ struct SessionFleet {
     return SessionInitiator(
       hello: hello, responder: SessionFleet.responder, identity: identity(id),
       verifier: HandshakeVerifier(roster: roster, highestEpochSeen: 1, clock: clock),
-      signingClock: clock, ephemeral: key)
+      signingClock: clock, start: HandshakeStart(clock: clock, monotonic: ManualSleepClock()), ephemeral: key)
   }
 
+  /// - Parameter clock: what the responder reads and signs by, the fleet's unless given.
   func responder(
-    as id: String = SessionFleet.responder, replayStore: any ReplayStore = InMemoryReplayStore()
+    as id: String = SessionFleet.responder, replayStore: any ReplayStore = InMemoryReplayStore(),
+    clock: ManualClock? = nil
   ) -> SessionResponder {
-    SessionResponder(
+    let clock = clock ?? self.clock
+    return SessionResponder(
       identity: identity(id), roster: roster, highestEpochSeen: 1, clock: clock, signingClock: clock,
       replayStore: replayStore)
   }

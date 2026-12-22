@@ -124,6 +124,12 @@ package struct RawReading: Sendable {
   /// The monotonic clock at the reading.
   package let elapsed: Duration
 
+  /// - Parameter elapsed: the monotonic clock, read just before `instant`.
+  package init(instant: SigningInstant, elapsed: Duration) {
+    self.instant = instant
+    self.elapsed = elapsed
+  }
+
   /// Raw time at the reading, in whole Unix milliseconds.
   package var milliseconds: Int64 { wholeMilliseconds(instant.date) }
 

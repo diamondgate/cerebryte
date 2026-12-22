@@ -186,8 +186,8 @@ private struct CoordinatorEnrolling {
     // The coordinator's handlers log the request they hold, as for any device.
     #expect(
       enrolling.log.messages.filter { $0.hasPrefix("enrollment_") } == [
-        "enrollment_started", "enrollment_request_received", "enrollment_fingerprint_ready",
-        "enrollment_completed",
+        "enrollment_started", "enrollment_clock_offset", "enrollment_request_received",
+        "enrollment_fingerprint_ready", "enrollment_completed",
       ])
     #expect(
       enrolling.log.entries("enrollment_completed").first?.metadata == [
@@ -199,6 +199,23 @@ private struct CoordinatorEnrolling {
     #expect(try await enrollment.advance() == .enrolled)
     #expect(enrolling.log.all.count == logged)
   }
+}
+
+/// The coordinator measures its clock as every device does, against its own refuse limit; answered by its own
+/// handlers, it always finds about none.
+@Test(.timeLimit(.minutes(1))) func theCoordinatorMeasuresItsClockAgainstItselfAtEnrollment() async throws {
+  let enrolling = try await CoordinatorEnrolling()
+  let opened = try await enrolling.openQueue()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment(opened)
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  let measured = enrolling.log.entries("enrollment_clock_offset").map { entry in
+    ["offset_milliseconds", "bound_milliseconds", "limit_milliseconds"].map {
+      entry.metadata[$0].map { "\($0)" } ?? "none"
+    }
+  }
+  #expect(measured == [["0", "1", "\(ClockOffsetLimitSettings.defaults.refuseMilliseconds)"]])
+  #expect(enrolling.log.entries("enrollment_fingerprint_ready").count == 1)
 }
 
 /// Every step on a fresh coordinator start, the queue opened again each time: the enrollment resumes where it was,
@@ -605,6 +622,7 @@ private final class FailingPin: EnrollmentPin, Sendable {
     transport: InProcessEnrollmentTransport(
       api: CoordinatorAPI(queue: queue, clockGuard: opened.clockGuard, logger: logger), logger: logger),
     wallClock: opened.clockGuard.clock, signingClock: opened.clockGuard.rawClock,
+    clockCheck: EnrollmentClockCheck(limitMilliseconds: 5_000, elapsed: { opened.clockGuard.elapsed }),
     alertResponseRefused: { _, _ in }, logger: logger)
   let sleeper = ManualSleepClock()
   let service = EnrollmentService(enrollment: enrollment, sleeper: sleeper, logger: logger)

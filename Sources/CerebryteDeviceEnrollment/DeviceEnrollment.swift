@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteEnrollment
 import CerebryteJobs
 import CerebryteProtocol
@@ -76,6 +77,8 @@ package struct DeviceEnrollment {
   /// What the device's requests are signed at: its clock as it reads, which on a node may be behind `wallClock`, the
   /// guarded time it judges by (docs/spec/time.md, "Two clocks").
   let signingClock: any SigningClock
+  /// How far the device's clock may be from the coordinator's, measured as it reads the authority.
+  let clockCheck: EnrollmentClockCheck
   /// Raises `enrollment_response_refused` for the request with this id, refused for this reason.
   let alertResponseRefused: @Sendable (UUID, String) -> Void
   let logger: Logger
@@ -93,8 +96,8 @@ package struct DeviceEnrollment {
   package init(
     stateDirectory: String, kind: IdentityKind = .node, pin: any EnrollmentPin,
     transport: any EnrollmentTransport, wallClock: any VerifyingClock, signingClock: any SigningClock,
-    alertResponseRefused: @escaping @Sendable (UUID, String) -> Void, logger: Logger,
-    adoptionLimit: Int = EnrollmentFiles.adoptionLimit
+    clockCheck: EnrollmentClockCheck, alertResponseRefused: @escaping @Sendable (UUID, String) -> Void,
+    logger: Logger, adoptionLimit: Int = EnrollmentFiles.adoptionLimit
   ) {
     self.stateDirectory = stateDirectory
     self.kind = kind
@@ -102,6 +105,7 @@ package struct DeviceEnrollment {
     self.transport = transport
     self.wallClock = wallClock
     self.signingClock = signingClock
+    self.clockCheck = clockCheck
     self.alertResponseRefused = alertResponseRefused
     self.logger = logger
     files = EnrollmentFiles(stateDirectory: stateDirectory, adoptionLimit: adoptionLimit)
@@ -181,8 +185,10 @@ package struct DeviceEnrollment {
       throw .refused(reason: error.rawValue)
     }
     let authority: VerifiedAuthority
+    let sent = clockCheck.start(on: signingClock)
     switch await transport.send(.authority) {
-    case .authority(let key, let prekey):
+    case .authority(let key, let prekey, let times):
+      try checkClock(sent: sent, answeredAt: clockCheck.elapsed(), times: times)
       do {
         authority = try AuthorityPrekey.check(prekey, authorityKey: key, bundle: bundle, clock: wallClock)
       } catch {
@@ -220,6 +226,38 @@ package struct DeviceEnrollment {
     try fileStep(files.storeRequest(saved))
     try fileStep(files.remove(EnrollmentFiles.handoffName))
     return .advanced
+  }
+
+  /// Logs what the read of the authority showed of the coordinator's clock less this one's, and ends the enrollment,
+  /// before a key is made or anything sent, when it is certainly further than the limit: the token's slot stays open
+  /// for the same bundle once the clock is set right. An answer without times, or with times no offset fits,
+  /// measures nothing, and says so.
+  private func checkClock(sent: RawReading, answeredAt: Duration, times: CoordinatorTimes?)
+    throws(EnrollmentStop)
+  {
+    guard let times else {
+      logUnmeasured("absent")
+      return
+    }
+    guard
+      let offset = EnrollmentClockOffset(authorityExchange(sent: sent, answeredAt: answeredAt, times: times))
+    else {
+      logUnmeasured("impossible")
+      return
+    }
+    let beyond = offset.isBeyond(clockCheck.limitMilliseconds)
+    logger.log(
+      level: beyond ? .warning : .info, "enrollment_clock_offset",
+      metadata: [
+        "offset_milliseconds": "\(offset.offsetMilliseconds)",
+        "bound_milliseconds": "\(offset.boundMilliseconds)",
+        "limit_milliseconds": "\(clockCheck.limitMilliseconds)",
+      ])
+    if beyond { throw .refused(reason: "clock_offset_exceeded") }
+  }
+
+  private func logUnmeasured(_ reason: String) {
+    logger.info("enrollment_clock_unmeasured", metadata: ["reason": "\(reason)"])
   }
 
   /// The node key held as `storage` asks, made by this process. A key left by a step a restart cut short is used

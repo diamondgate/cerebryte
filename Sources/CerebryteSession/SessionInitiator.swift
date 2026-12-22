@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteProtocol
 import Crypto
 import Foundation
@@ -18,14 +19,19 @@ public final class SessionInitiator: Sendable {
   let verifier: HandshakeVerifier
   /// What the finish is issued at.
   let signingClock: any SigningClock
+  /// When the hello was made, which times the handshake for the clock offset.
+  let start: HandshakeStart
   /// Ki, until an accept passes.
   private let ephemeral: Mutex<XWingMLKEM768X25519.PrivateKey?>
 
-  /// - Parameter highestEpochSeen: raise it only from vault-signed rosters, never from other objects.
+  /// - Parameters:
+  ///   - highestEpochSeen: raise it only from vault-signed rosters, never from other objects.
+  ///   - monotonic: the clock the handshake is timed on, for the clock offset: one that never steps.
   public convenience init(
     identity: SessionIdentity, responder: String, roster: VerifiedRoster, highestEpochSeen: UInt64,
-    clock: any VerifyingClock & SigningClock
+    clock: any VerifyingClock & SigningClock, monotonic: any Clock<Duration> = ContinuousClock()
   ) throws(SessionRejection) {
+    let start = HandshakeStart(clock: clock, monotonic: monotonic)
     let key = try generateEphemeralKey()
     let hello = try identity.sign(
       .sessionHello, body: SessionHelloBody(responder: responder, publicKey: key.publicKey.rawRepresentation),
@@ -33,13 +39,13 @@ public final class SessionInitiator: Sendable {
     self.init(
       hello: hello, responder: responder, identity: identity,
       verifier: HandshakeVerifier(roster: roster, highestEpochSeen: highestEpochSeen, clock: clock),
-      signingClock: clock, ephemeral: key)
+      signingClock: clock, start: start, ephemeral: key)
   }
 
-  /// From a hello already signed with `ephemeral`.
+  /// From a hello already signed with `ephemeral`, made at `start`.
   init(
     hello: SignedObject, responder: String, identity: SessionIdentity, verifier: HandshakeVerifier,
-    signingClock: any SigningClock, ephemeral: XWingMLKEM768X25519.PrivateKey
+    signingClock: any SigningClock, start: HandshakeStart, ephemeral: XWingMLKEM768X25519.PrivateKey
   ) {
     self.hello = hello.encoded
     helloObject = hello
@@ -47,6 +53,7 @@ public final class SessionInitiator: Sendable {
     self.identity = identity
     self.verifier = verifier
     self.signingClock = signingClock
+    self.start = start
     self.ephemeral = Mutex(ephemeral)
   }
 
@@ -125,10 +132,13 @@ public final class SessionInitiator: Sendable {
     } catch {
       throw .sealingFailed
     }
+    let offset = HandshakeClockOffset(
+      helloAtMilliseconds: start.milliseconds, elapsedMilliseconds: start.elapsedMilliseconds(),
+      acceptIssuedAt: accept.header.issuedAt)
     let session = InitiatorSession(
       channel: SessionChannel(
         sessionID: sessionID, sender: sender, recipient: recipient, sent: 1, received: 0),
-      responder: responder, clockOffset: accept.header.issuedAt - wholeSeconds(verifier.clock.now()))
+      responder: responder, clockOffset: offset.offsetSeconds, clockOffsetBound: offset.boundSeconds)
     return (session, frame)
   }
 
@@ -138,6 +148,33 @@ public final class SessionInitiator: Sendable {
   private func isRouting(_ id: String) -> Bool {
     GrantEvaluator(roster: verifier.roster).holds(
       .nodeRoute, by: id, evidence: .none, at: wholeSeconds(verifier.clock.now())) == .allowed
+  }
+}
+
+/// The initiator's clock as a handshake starts, and the monotonic clock that times it from then.
+struct HandshakeStart: Sendable {
+  /// Whole Unix milliseconds, read after the monotonic clock, so the time since is never measured short.
+  let milliseconds: Int64
+  private let elapsed: @Sendable () -> Duration
+
+  init(clock: any WallClock, monotonic: any Clock<Duration>) {
+    elapsed = Self.stopwatch(monotonic)
+    milliseconds = wholeMilliseconds(clock.now())
+  }
+
+  /// What the monotonic clock has measured since, in milliseconds rounded up; none for a clock gone back.
+  func elapsedMilliseconds() -> Int64 {
+    let (seconds, attoseconds) = elapsed().components
+    guard seconds >= 0, seconds > 0 || attoseconds > 0 else { return 0 }
+    let (whole, overflowed) = seconds.multipliedReportingOverflow(by: 1_000)
+    let (rounded, past) = whole.addingReportingOverflow(
+      (attoseconds + 999_999_999_999_999) / 1_000_000_000_000_000)
+    return overflowed || past ? .max : rounded
+  }
+
+  private static func stopwatch<C: Clock<Duration>>(_ clock: C) -> @Sendable () -> Duration {
+    let start = clock.now
+    return { start.duration(to: clock.now) }
   }
 }
 

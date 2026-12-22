@@ -34,6 +34,12 @@ private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
     var rosters: [Data] = []
     /// Refuses every request with this reason.
     var refusesRequests: String?
+    /// The clock the authority's answer is timed by, this far ahead of it, in milliseconds, and the client's
+    /// monotonic clock, moved on by how long the answer takes to come back.
+    var clock: ManualClock?
+    var clockAheadMilliseconds: Int64 = 0
+    var monotonic: ManualSleepClock?
+    var answerTakes: Duration = .zero
   }
 
   let state = Mutex(State())
@@ -45,7 +51,11 @@ private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
         guard let authority = state.authority else {
           return .refused(CoordinatorProblem(status: 404, reason: "not_found"))
         }
-        return .authority(identityKey: authority.key, prekey: authority.prekey)
+        let received = state.clock.map { wholeMilliseconds($0.now()) + state.clockAheadMilliseconds }
+        state.monotonic?.advance(by: state.answerTakes)
+        return .authority(
+          identityKey: authority.key, prekey: authority.prekey,
+          clock: received.map { CoordinatorTimes(receivedAt: $0, repliedAt: $0) })
       case .request(let envelope):
         if let reason = state.refusesRequests {
           return .refused(CoordinatorProblem(status: 403, reason: reason))
@@ -84,6 +94,8 @@ private final class Enrolling: @unchecked Sendable {
   let coordinator = EnrollmentCoordinator()
   let grant: EnrollmentGrant
   let bundle: EnrollmentBundle
+  /// The client's monotonic clock, which the read of the authority is timed on.
+  let monotonic = ManualSleepClock()
 
   /// - Parameter scoped: whether the grant is held to the `routine` tier, below the ceiling.
   init(scoped: Bool = true) throws {
@@ -99,9 +111,13 @@ private final class Enrolling: @unchecked Sendable {
     bundle = try scene.issue(grant).bundle
     let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
     let genesis = fleet.roster.encoded
+    let clock = fleet.clock
+    let monotonic = monotonic
     coordinator.state.withLock {
       $0.authority = served
       $0.rosters = [genesis]
+      $0.clock = clock
+      $0.monotonic = monotonic
     }
   }
 
@@ -109,9 +125,11 @@ private final class Enrolling: @unchecked Sendable {
 
   func environment(_ terminal: TestTerminal) -> cerebryte.Environment {
     let coordinator = coordinator
-    return cerebryte.Environment(
+    var environment = cerebryte.Environment(
       terminal: terminal, variables: [:], homeDirectory: parent.path, wallClock: fleet.clock,
       sleeper: ContinuousClock(), pollInterval: .milliseconds(10), connect: { _, _ in coordinator })
+    environment.monotonic = monotonic
+    return environment
   }
 
   func run(_ arguments: [String], input: [String] = [], terminal: TestTerminal? = nil) async -> Ran {
@@ -119,6 +137,22 @@ private final class Enrolling: @unchecked Sendable {
     let status = await Cerebryte.run(
       arguments + ["--state-directory", state], in: environment(terminal))
     return Ran(status: status, output: terminal.output, error: terminal.error)
+  }
+
+  /// Runs `arguments` while approving the request the command sends, if it sends one. The approval ends with the
+  /// command, so one that stops waits for nothing, and a failure of the approval ends the command and the test.
+  func runApproving(_ arguments: [String], input: [String]) async throws -> Ran {
+    try await withThrowingTaskGroup(of: Ran?.self) { group in
+      group.addTask { await self.run(arguments, input: input) }
+      group.addTask {
+        _ = try await self.approveWhenReceived()
+        return nil
+      }
+      var ran: Ran?
+      while ran == nil, let finished = try await group.next() { ran = finished }
+      group.cancelAll()
+      return try #require(ran)
+    }
   }
 
   /// Approves the request once the coordinator holds it, with the words the device computed; answers them.
@@ -180,7 +214,10 @@ func enrollPrintsJSONLines() async throws {
     input: [enrolling.bundle.line])
   let words = try await approved
   #expect(ran.status == 0)
-  #expect(ran.error.isEmpty)
+  #expect(
+    ran.error
+      == #"{"clock_offset_bound_milliseconds":1,"clock_offset_limit_milliseconds":5000,"clock_offset_milliseconds":0}"#
+      + "\n")
   let lines = ran.output.split(separator: "\n").map { Data($0.utf8) }
   try #require(lines.count == 2)
   let request = try #require(try JSONSerialization.jsonObject(with: lines[0]) as? [String: Any])
@@ -189,6 +226,77 @@ func enrollPrintsJSONLines() async throws {
   let enrolled = try #require(try JSONSerialization.jsonObject(with: lines[1]) as? [String: Any])
   #expect(enrolled["identity_id"] as? String == Enrolling.id)
   #expect(enrolled["roster_version"] as? Int == 2)
+}
+
+/// `enroll` says how far the coordinator's clock is from this Mac's, from its answer to the authority read, on
+/// standard error; certainly further than `--clock-offset-limit-seconds`, it stops there, having sent nothing, so
+/// the same bundle enrolls once the clock is set right.
+@Test(.timeLimit(.minutes(1)))
+func enrollSaysTheClockOffsetAndStopsBeyondItsLimitHavingSentNothing() async throws {
+  let enrolling = try Enrolling()
+  enrolling.coordinator.state.withLock { $0.clockAheadMilliseconds = 6_000 }
+  let stopped = await enrolling.run(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key"], input: [enrolling.bundle.line])
+  #expect(stopped.status == 1)
+  #expect(
+    stopped.error.split(separator: "\n").map(String.init).suffix(2) == [
+      "cerebryte: clock_offset: the coordinator's clock is 6000 ms from this one (bound 1 ms, limit 5000 ms)",
+      "cerebryte: refused: clock_offset_exceeded; nothing was sent: set this Mac's clock right, then enroll "
+        + "again with the same bundle",
+    ])
+  #expect(stopped.output.isEmpty)
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
+
+  let ran = try await enrolling.runApproving(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key", "--clock-offset-limit-seconds", "7"],
+    input: [enrolling.bundle.line])
+  #expect(ran.status == 0)
+  #expect(
+    ran.error
+      == "cerebryte: clock_offset: the coordinator's clock is 6000 ms from this one (bound 1 ms, limit "
+      + "7000 ms)\n")
+  #expect(ran.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
+}
+
+/// `enroll` stops only when the offset is certainly further than its limit: a midpoint past it, from an answer slow
+/// in coming, stops nothing, and of the coordinator 5001 ms or 5000 ms ahead or behind, only the first stops.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (8_000, 4, "6000", "2001", true), (5_001, 0, "5001", "1", false), (-5_001, 0, "-5001", "1", false),
+    (5_000, 0, "5000", "1", true), (-5_000, 0, "-5000", "1", true),
+  ] as [(Int64, Int64, String, String, Bool)])
+func enrollStopsOnlyWhenTheOffsetIsCertainlyBeyondItsLimit(
+  ahead: Int64, takes: Int64, offset: String, bound: String, sends: Bool
+) async throws {
+  let enrolling = try Enrolling()
+  enrolling.coordinator.state.withLock {
+    $0.clockAheadMilliseconds = ahead
+    $0.answerTakes = .seconds(takes)
+  }
+  let arguments = ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key"]
+  let line =
+    "cerebryte: clock_offset: the coordinator's clock is \(offset) ms from this one (bound \(bound) ms, limit "
+    + "5000 ms)"
+  let ran = try await enrolling.runApproving(arguments, input: [enrolling.bundle.line])
+  #expect(ran.status == (sends ? 0 : 1))
+  if sends {
+    #expect(ran.error == line + "\n")
+  } else {
+    #expect(ran.error.split(separator: "\n").map(String.init).suffix(2).first == line)
+    #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["1", "121"])
+func theClockOffsetLimitOfEnrollIsRefusedOutsideItsRange(limit: String) async throws {
+  let enrolling = try Enrolling()
+  let ran = await enrolling.run(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id, "--clock-offset-limit-seconds", limit],
+    input: [enrolling.bundle.line])
+  #expect(ran.status == 2)
+  #expect(ran.error.contains("--clock-offset-limit-seconds must be 2 to 120."))
+  #expect(!FileManager.default.fileExists(atPath: enrolling.state))
 }
 
 @Test(.timeLimit(.minutes(1)))
