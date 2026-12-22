@@ -44,6 +44,7 @@ public enum Decision: Equatable, Sendable {
 /// Rules see only a call's own arguments, never anything looked up about what they name. Among the operator's
 /// rules (file and session) a deny beats an ask, which beats an allow. Built-in rules apply only to calls that
 /// none of the operator's rules match: otherwise a built-in ask would outrank every allow the operator gives.
+/// A built-in allow is for a read, so it never applies to a tool that changes state, whatever its name.
 public struct PermissionEngine: Sendable {
   private static let builtinRules: [PermissionRule] = {
     let reads = ["fleetHealth", "listNodes", "nodeReport", "listJobs", "getJob", "getPolicy"]
@@ -63,7 +64,10 @@ public struct PermissionEngine: Sendable {
   /// What to do with `call`, a call to the tool `definition` describes. A tool that can require the operator's
   /// presence is never allowed without asking, and neither is a call that names another tool than `definition`.
   public func decide(_ call: ToolCall, definition: ToolDefinition) -> Decision {
-    let matching = rules.filter { $0.matches(call) }
+    let matching = rules.filter { rule in
+      let allowsBuiltInRead = rule.source == .builtin && rule.effect == .allow
+      return rule.matches(call) && (!allowsBuiltInRead || definition.effect == .read)
+    }
     let operators = matching.filter { $0.source != .builtin }
     let applicable = operators.isEmpty ? matching : operators
 

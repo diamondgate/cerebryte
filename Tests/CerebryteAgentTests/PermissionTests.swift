@@ -36,6 +36,14 @@ import Testing
   #expect(decide([], cancelJob) == .ask)
 }
 
+/// A tool that changes state is not allowed for bearing the name of a built-in read.
+@Test(.timeLimit(.minutes(1))) func builtInAllowsApplyOnlyToReads() {
+  let change = tool("getJob", .signedChange)
+
+  #expect(decide([], change) == .ask)
+  #expect(decide([rule(.allow, "getJob")], change) == .allow(.file))
+}
+
 /// Built-in rules are what applies when the operator has said nothing, so the operator's own rules replace them.
 @Test(.timeLimit(.minutes(1))) func operatorRulesComeBeforeBuiltInRules() {
   #expect(decide([rule(.ask, "listNodes")], listNodes) == .ask)
