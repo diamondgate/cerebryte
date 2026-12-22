@@ -227,7 +227,7 @@ import Testing
   let answer = textBlock("Done.")
   let assistant = ModelMessage(
     role: .assistant, parts: [.text("Done.")],
-    providerContent: ["anthropic": .array([thinking, fallback, answer])])
+    providerContent: ["anthropic": .array([fallback, thinking, answer])])
   let history = [operatorText("Hi"), assistant, operatorText("Again")]
 
   let toHaiku = try body(of: request(model: "claude-haiku-5-5", messages: history))["messages"]?[1]?[
@@ -235,7 +235,7 @@ import Testing
   let toOpus = try body(of: request(model: "claude-opus-5-6", messages: history))["messages"]?[1]?["content"]
 
   #expect(toHaiku == .array([thinking, answer]))
-  #expect(toOpus == .array([thinking, fallback, answer]))
+  #expect(toOpus == .array([fallback, thinking, answer]))
 }
 
 @Test(
