@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteJobs
 import Foundation
@@ -73,10 +74,13 @@ public struct HeartbeatReply: Equatable, Sendable {
   public let clockReset: Data?
   /// The coordinator's times of the exchange: unverified.
   public let clock: CoordinatorTimes?
+  /// The node's clock standing by the coordinator's measure: unverified, and only reported, never acted on.
+  public let clockStanding: ReportedClockStanding?
 
   public init(
     attempts: [AttemptAnswer], maximumClaimWaitSeconds: Int64, rosters: DeliveredRosters,
-    prekeyID: UUID? = nil, clockReset: Data? = nil, clock: CoordinatorTimes? = nil
+    prekeyID: UUID? = nil, clockReset: Data? = nil, clock: CoordinatorTimes? = nil,
+    clockStanding: ReportedClockStanding? = nil
   ) {
     self.attempts = attempts
     self.maximumClaimWaitSeconds = maximumClaimWaitSeconds
@@ -84,6 +88,28 @@ public struct HeartbeatReply: Equatable, Sendable {
     self.prekeyID = prekeyID
     self.clockReset = clockReset
     self.clock = clock
+    self.clockStanding = clockStanding
+  }
+}
+
+/// Where the coordinator says the node's clock stands against the offset limits it judges the node by
+/// (docs/spec/time.md, "Limits"), its offset the node's clock less the coordinator's.
+public struct ReportedClockStanding: Equatable, Sendable {
+  public let standing: ClockStanding
+  public let offsetMilliseconds: Int64?
+  public let boundMilliseconds: Int64?
+  public let warnMilliseconds: Int64
+  public let refuseMilliseconds: Int64
+
+  public init(
+    standing: ClockStanding, offsetMilliseconds: Int64?, boundMilliseconds: Int64?, warnMilliseconds: Int64,
+    refuseMilliseconds: Int64
+  ) {
+    self.standing = standing
+    self.offsetMilliseconds = offsetMilliseconds
+    self.boundMilliseconds = boundMilliseconds
+    self.warnMilliseconds = warnMilliseconds
+    self.refuseMilliseconds = refuseMilliseconds
   }
 }
 

@@ -89,6 +89,10 @@ public enum WorkerStartup {
         alerts: alertLogger(logger), logger: logger)
       try await enrollment.run(clock: clock)
     }
+    // From here the worker measures its clock against the coordinator's, and until it has, it adopts no forward
+    // step. Not while enrolling: it has nothing to measure by until enrolled, and a step left unadopted would keep
+    // it refusing its approval, signed on the new time.
+    clockGuard.observeAgreement(.unsure)
     let trust: FleetTrust
     do {
       trust = try FleetTrustFile.load(from: stateDirectory)
@@ -182,6 +186,8 @@ extension WorkerAlert {
     case .clockBehind: "clock_behind"
     case .clockSteppedForward: "clock_stepped_forward"
     case .clockResetApplied: "clock_reset_applied"
+    case .clockOffsetWarning: "clock_offset_warning"
+    case .clockOffsetRefused: "clock_offset_refused"
     case .prekeyUnpublished: "prekey_unpublished"
     case .payloadUnsealFailed: "payload_unseal_failed"
     case .prekeyChurn: "prekey_churn"
@@ -222,6 +228,8 @@ extension WorkerAlert {
         "replaced_high_water": "\(replacedHighWater)", "high_water": "\(highWater)",
         "reset_hash": "\(resetHash)",
       ]
+    case .clockOffsetWarning(let reported), .clockOffsetRefused(let reported):
+      reported.metadata
     case .prekeyUnpublished(let unpublished):
       ["unpublished_seconds": "\(unpublished)"]
     case .payloadUnsealFailed(let jobID, let attempt):

@@ -58,7 +58,8 @@ extension WorkerEngine {
       return error.reason
     }
     let reset = ClockReset(verified)
-    let limit = Duration.seconds(environment.clockGuard.settings.backwardsLimitSeconds)
+    // The worker's own limit, never the coordinator's word; the guard holds it to the backwards limit.
+    let limit = Duration.milliseconds(environment.limits.clockOffsetRefuseMilliseconds)
     let events: [ClockEvent]
     do {
       events = try environment.clockGuard.applyReset(

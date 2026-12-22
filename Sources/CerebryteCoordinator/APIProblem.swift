@@ -84,7 +84,7 @@ enum APIProblem: Error {
     case .sessionRequired, .sessionUnknown: 401
     case .queue(.wrongIdentityKind), .queue(.notOwn), .queue(.permissionDenied),
       .queue(.signersNotAuthorized),
-      .queue(.tokenNotOpen):
+      .queue(.tokenNotOpen), .queue(.clockOffsetExceeded):
       403
     case .queue(.notFound): 404
     case .queue(.conflictingResubmission), .queue(.alreadyTerminal), .queue(.staleAttempt),
@@ -201,6 +201,10 @@ enum APIProblem: Error {
     switch self {
     case .queue(let rejection):
       body.detail = rejection.detail
+      if case .clockOffsetExceeded(let figures) = rejection {
+        body.clock_offset_milliseconds = figures.offsetMilliseconds
+        body.clock_offset_bound_milliseconds = figures.boundMilliseconds
+      }
     case .refusedWithRosters(let rejection, let delivery, let clockReset, let clock):
       body.detail = rejection.detail
       body.rosters = delivery.rosters.map(Base64EncodedData.init)

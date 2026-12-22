@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteMetrics
@@ -64,15 +65,24 @@ private struct MeasuringWorker {
   }
 
   /// The coordinator's answer with its times: `behind` its clock behind the worker's, received `delay` after the
-  /// heartbeat was signed, and held for `hold`.
+  /// heartbeat was signed, and held for `hold`; with the node's clock `standing` as the coordinator reports it.
   func reply(
-    to clock: HeartbeatClock, behind: Int64 = 2_000, delay: Int64 = 10, hold: Int64 = 5
+    to clock: HeartbeatClock, behind: Int64 = 2_000, delay: Int64 = 10, hold: Int64 = 5,
+    standing: ReportedClockStanding? = nil
   ) throws -> CoordinatorAnswer {
     let received = (clock.sentAtMilliseconds ?? 0) - behind + delay
     return .heartbeat(
       try setup.reply(
-        rosters: try setup.chain(), clock: CoordinatorTimes(receivedAt: received, repliedAt: received + hold))
-    )
+        rosters: try setup.chain(), clock: CoordinatorTimes(receivedAt: received, repliedAt: received + hold),
+        clockStanding: standing))
+  }
+
+  /// A claim the worker sends, answered with no offer.
+  func claimSent() async throws -> ClaimOutcome {
+    let engine = engine
+    let claiming = Task { try await engine.claim() }
+    try await setup.transport.next { if case .claim = $0 { true } else { false } }.answer(.noOffer)
+    return try await value(of: claiming)
   }
 }
 
@@ -178,7 +188,7 @@ private struct MeasuringWorker {
 @Test(.timeLimit(.minutes(1))) func anAnswerWithoutTimesLeavesTheLastExchange() async throws {
   let worker = try MeasuringWorker()
   let first = try await worker.round { clock in try worker.reply(to: clock) }
-  let second = try await worker.round { _ in .heartbeat(try worker.setup.reply()) }
+  let second = try await worker.round { _ in .heartbeat(try worker.setup.reply(clock: .some(nil))) }
   let third = try await worker.round { clock in try worker.reply(to: clock) }
   #expect(second.clock.lastExchange == third.clock.lastExchange)
   #expect(third.clock.lastExchange?.sentAtMilliseconds == first.clock.sentAtMilliseconds)
@@ -371,4 +381,165 @@ func aStepTheGuardSeesStartsTheWorkersEstimateAgain(step: TimeInterval) async th
   try await worker.round(wait: .milliseconds(80)) { clock in try worker.reply(to: clock) }
   let bound = try #require(worker.metrics.value(MetricCatalogue.clockOffsetBoundSeconds))
   #expect(abs(bound - 0.038579) < 1e-9)
+}
+
+// MARK: Limits
+
+/// The worker's own limit on its clock's offset from the coordinator's, which its start gate is judged by: from 1000
+/// to 60000 ms, and over what a step can go unseen by in its estimate, the restart tolerance over the window's span
+/// of heartbeats, so the estimate cannot show within the limit a clock that stepped past it.
+@Test(.timeLimit(.minutes(1))) func theWorkersRefuseLimitIsWithinItsRangeAndOverTheRestartTolerance() throws {
+  #expect(WorkerLimits.clockOffsetRefuseRange == 1_000...60_000)
+  #expect(WorkerLimits.standard.clockOffsetRefuseMilliseconds == 5_000)
+  for value in [999, 60_001] as [Int64] {
+    #expect(
+      throws: WorkerLimitError(
+        name: "clock_offset_refuse_milliseconds", value: value, allowed: 1_000...60_000)
+    ) { try WorkerLimits(clockOffsetRefuseMilliseconds: value) }
+  }
+  // 1 000 ms, plus 1 000 ppm of 32 heartbeats' 480 s: a step of up to 1 480 ms can go unseen.
+  func widest(refuse: Int64) throws -> WorkerLimits {
+    try WorkerLimits(
+      clockOffsetWindow: 32, clockOffsetRestartFloorMilliseconds: 1_000, clockOffsetRestartDriftPpm: 1_000,
+      clockOffsetRefuseMilliseconds: refuse)
+  }
+  #expect(
+    throws: WorkerLimitError(name: "clock_offset_refuse_milliseconds", value: 1_480, allowed: 1_481...60_000)
+  ) { try widest(refuse: 1_480) }
+  #expect(try widest(refuse: 1_481).clockOffsetRefuseMilliseconds == 1_481)
+}
+
+/// After a start the worker claims nothing until its own estimate is certainly within its refuse limit, its bound
+/// included (docs/spec/time.md, "Limits"), and logs `clock_unmeasured` once. An answer without the coordinator's
+/// times measures nothing; one beyond the limit, or reaching past it, keeps the gate shut. Once open it stays open
+/// until the worker starts again. This worker's clock is ahead of the coordinator's on purpose.
+@Test(.timeLimit(.minutes(1))) func aWorkerClaimsNothingUntilItsClockIsCertainlyWithinItsRefuseLimit()
+  async throws
+{
+  let worker = try MeasuringWorker()
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetMeasured) == 0)
+  try await worker.round { _ in
+    .heartbeat(try worker.setup.reply(rosters: try worker.setup.chain(), clock: .some(nil)))
+  }
+  #expect(try await worker.engine.claim() == .notClaiming)
+  #expect(try await worker.engine.claim() == .notClaiming)
+  #expect(worker.setup.log.entries("clock_unmeasured").map { $0.metadata["refuse_milliseconds"] } == ["5000"])
+  // 6 s ahead, then within 5 s by its offset but not by its bound: [4 980, 5 015] ms.
+  for behind: Int64 in [6_000, 4_990] {
+    try await worker.round { clock in try worker.reply(to: clock, behind: behind) }
+    #expect(try await worker.engine.claim() == .notClaiming)
+  }
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetMeasured) == 0)
+  try await worker.round { clock in try worker.reply(to: clock, behind: 4_000) }
+  #expect(try await worker.claimSent() == .noOffer)
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetMeasured) == 1)
+  try await worker.round { clock in try worker.reply(to: clock, behind: 6_000) }
+  #expect(try await worker.claimSent() == .noOffer)
+  #expect(worker.setup.log.entries("clock_unmeasured").count == 1)
+}
+
+/// A start shuts the gate again: the worker measures afresh, from its first answer.
+@Test(.timeLimit(.minutes(1))) func aRestartedWorkerClaimsNothingUntilItMeasuresItsClockAgain() async throws {
+  let setup = try EngineSetup()
+  _ = try await setup.readyEngine()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(clock: .some(nil)))
+  #expect(try await engine.claim() == .notClaiming)
+  #expect(setup.log.entries("clock_unmeasured").count == 1)
+  try await setup.heartbeatRound(engine, reply: try setup.reply())
+  let claiming = Task { try await engine.claim() }
+  try await setup.transport.next { if case .claim = $0 { true } else { false } }.answer(.noOffer)
+  #expect(try await value(of: claiming) == .noOffer)
+}
+
+/// The worker logs each move of its clock standing the coordinator reports, raises `clock_offset_warning` or
+/// `clock_offset_refused` for a move into either, and exports it; an answer without one leaves it. It refuses
+/// nothing on the coordinator's word: by its own estimate, 2 s, it claims. The coordinator here reports the node
+/// beyond its limits on purpose.
+@Test(.timeLimit(.minutes(1))) func aWorkerReportsTheStandingTheCoordinatorGivesItAndRefusesNothingOnIt()
+  async throws
+{
+  let worker = try MeasuringWorker()
+  func reported(_ standing: ClockStanding) -> ReportedClockStanding {
+    ReportedClockStanding(
+      standing: standing, offsetMilliseconds: 6_000, boundMilliseconds: 18, warnMilliseconds: 1_000,
+      refuseMilliseconds: 5_000)
+  }
+  for standing: ClockStanding in [.ok, .refused, .refused, .warning] {
+    try await worker.round { clock in try worker.reply(to: clock, standing: reported(standing)) }
+  }
+  try await worker.round { clock in try worker.reply(to: clock) }
+  #expect(
+    worker.setup.alerts.all == [
+      .clockOffsetRefused(reported(.refused)), .clockOffsetWarning(reported(.warning)),
+    ])
+  let moves = worker.setup.log.entries("clock_standing_changed")
+  #expect(
+    moves.map { "\($0.metadata["from"] ?? "")-\($0.metadata["to"] ?? "")" } == [
+      "none-ok", "ok-refused", "refused-warning",
+    ])
+  #expect(moves.last?.metadata["offset_milliseconds"] == "6000")
+  #expect(moves.last?.metadata["bound_milliseconds"] == "18")
+  #expect(moves.last?.metadata["refuse_milliseconds"] == "5000")
+  #expect(worker.metrics.value(MetricCatalogue.clockStanding, ["standing": "warning"]) == 1)
+  #expect(worker.metrics.value(MetricCatalogue.clockStanding, ["standing": "refused"]) == 0)
+  #expect(try await worker.claimSent() == .noOffer)
+}
+
+/// A coordinator that reports the node `unmeasured`, as it does after it starts, completes its reading from the
+/// next heartbeat's echo: the worker sends that heartbeat at once, at most once a round, and only after an answer
+/// with the coordinator's times, which the echo carries back.
+@Test(.timeLimit(.minutes(1))) func aWorkerTheCoordinatorHasNotMeasuredHeartbeatsAgainAtOnce() async throws {
+  let worker = try MeasuringWorker()
+  let unmeasured = ReportedClockStanding(
+    standing: .unmeasured, offsetMilliseconds: nil, boundMilliseconds: nil, warnMilliseconds: 1_000,
+    refuseMilliseconds: 5_000)
+  let engine = worker.engine
+  let round = Task { try await engine.heartbeat() }
+  let first = try await worker.setup.transport.nextHeartbeat()
+  let firstClock = try #require(try first.body(HeartbeatBody.self).clock)
+  worker.monotonic.advance(by: .milliseconds(40))
+  first.answer(try worker.reply(to: firstClock, standing: unmeasured))
+  let second = try await worker.setup.transport.nextHeartbeat()
+  let secondClock = try #require(try second.body(HeartbeatBody.self).clock)
+  #expect(secondClock.lastExchange?.sentAtMilliseconds == firstClock.sentAtMilliseconds)
+  second.answer(try worker.reply(to: secondClock, standing: unmeasured))
+  try await value(of: round)
+  #expect(worker.setup.transport.sent == 2)
+  try await worker.round { _ in
+    .heartbeat(
+      try worker.setup.reply(rosters: try worker.setup.chain(), clock: .some(nil), clockStanding: unmeasured))
+  }
+  #expect(worker.setup.transport.sent == 3)
+  #expect(!worker.setup.transport.hasPending)
+}
+
+/// The worker feeds its clock guard its estimate against its refuse limit, bound included, at each answer and each
+/// watch: `agrees` certainly within, `disputes` certainly beyond, `unsure` neither, with none, after a step the
+/// guard saw, or once the estimate has aged past the limit. The guard adopts a forward step only while it agrees,
+/// and keeps the monotonic clock's pace while it disputes. This worker's clock is ahead on purpose.
+@Test(.timeLimit(.minutes(1))) func aWorkerFeedsItsClockGuardItsEstimateAgainstItsRefuseLimit() async throws {
+  let worker = try MeasuringWorker()
+  let clockGuard = await worker.engine.environment.clockGuard
+  #expect(clockGuard.agreement == .unsure)
+  for (behind, agreement): (Int64, ClockAgreement) in [
+    (2_000, .agrees), (6_000, .disputes), (4_990, .unsure),
+  ] {
+    try await worker.round { clock in try worker.reply(to: clock, behind: behind) }
+    #expect(clockGuard.agreement == agreement)
+  }
+  // [4 890, 4 925] ms: within, until 150 s of drift at 500 ppm reach past 5 s.
+  try await worker.round { clock in try worker.reply(to: clock, behind: 4_900) }
+  #expect(clockGuard.agreement == .agrees)
+  worker.pass(seconds: 140)
+  await worker.engine.watch()
+  #expect(clockGuard.agreement == .agrees)
+  worker.pass(seconds: 20)
+  await worker.engine.watch()
+  #expect(clockGuard.agreement == .unsure)
+  try await worker.round { clock in try worker.reply(to: clock) }
+  #expect(clockGuard.agreement == .agrees)
+  worker.setup.fleet.clock.advance(by: 10)
+  await worker.engine.watch()
+  #expect(clockGuard.agreement == .unsure)
 }

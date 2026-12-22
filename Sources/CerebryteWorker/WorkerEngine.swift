@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteMetrics
@@ -139,6 +140,12 @@ public actor WorkerEngine {
   private var clockReport: ClockReport
   /// The clock's offset from the coordinator's, measured from heartbeat exchanges, in memory only.
   var clockOffset: WorkerClockOffset
+  /// Whether an estimate since the worker started has been certainly within its refuse limit: until then it
+  /// claims nothing (docs/spec/time.md, "Limits").
+  var clockOffsetMeasured = false
+  var clockUnmeasuredLogged = false
+  /// The node's clock standing the coordinator last reported; nil before one.
+  var reportedClockStanding: ClockStanding?
   /// The resets refused lately, by content hash, or exact bytes for one that does not parse.
   var refusedResets = RecentContentHashes(capacity: WorkerEngine.refusedResetsRemembered)
   /// Whether a reset handed over could not be read, logged once until one is taken up.
@@ -194,6 +201,7 @@ public actor WorkerEngine {
     }
     clockReport = report
     metrics.exportClock(environment.clockGuard.status)
+    metrics.set(MetricCatalogue.clockOffsetMeasured, to: 0)
     gaugeCapacity()
   }
 
@@ -516,6 +524,8 @@ public actor WorkerEngine {
   /// prunes results answered long enough ago, and raises an outage once no heartbeat has been accepted for longer
   /// than the configured threshold.
   func watch() {
+    // The estimate ages between answers, and an outage brings none.
+    feedClockAgreement(at: environment.clockGuard.elapsed)
     writeClockMark { try environment.clockGuard.checkpoint() }
     takeHandedOverReset()
     carryOutClockQuarantine()
@@ -652,16 +662,20 @@ public actor WorkerEngine {
   /// Sends heartbeats until one is answered definitively, applying every roster delivered. Each send is a fresh
   /// heartbeat, since the coordinator refuses a repeat as `replayed`, except after `roster_changed`, which asks for
   /// the same bytes again. A worker still behind the coordinator's roster after a reply, or one that caught up from
-  /// an authenticated refusal, heartbeats again at once.
+  /// an authenticated refusal, heartbeats again at once. So does one the coordinator reports `unmeasured`, once a
+  /// round, after an answer with its times: the next heartbeat's echo completes the coordinator's reading, as it
+  /// must after the coordinator starts before it offers the node work.
   func heartbeat() async throws {
-    try await exchangeHeartbeats()
+    if try await exchangeHeartbeats() { try await exchangeHeartbeats() }
     try enforceStanding()
     // Results kept for the node's standing, or left by an outage, are tried again with every heartbeat.
     scheduleDelivery()
     try maintainPrekeys()
   }
 
-  private func exchangeHeartbeats() async throws {
+  /// Whether the last answer asked for the echo of its times at once.
+  @discardableResult
+  private func exchangeHeartbeats() async throws -> Bool {
     var backoff = Backoff()
     var again: (request: SignedRequest, listed: [AttemptReference], signed: RawReading)?
     while true {
@@ -688,6 +702,7 @@ public actor WorkerEngine {
       switch answer {
       case .heartbeat(let reply):
         measureClock(signed, answeredAt: answeredAt, times: reply.clock, took: true)
+        reportClockStanding(reply.clockStanding)
         heartbeatAnswered()
         clocksAgree()
         coordinatorHolds(reply.prekeyID)
@@ -699,7 +714,9 @@ public actor WorkerEngine {
         let moved = roster.receive(reply.rosters)
         if let reset = reply.clockReset { applyClockReset(reset, from: .heartbeat) }
         try await settle(reply.attempts, listed: Set(listed))
-        guard moved, (roster.held?.head.rosterVersion ?? 0) < reply.rosters.rosterVersion else { return }
+        guard moved, (roster.held?.head.rosterVersion ?? 0) < reply.rosters.rosterVersion else {
+          return reply.clock != nil && reply.clockStanding?.standing == .unmeasured
+        }
         backoff = Backoff()
       case .refused(let problem):
         measureClock(signed, answeredAt: answeredAt, times: problem.clock, took: false)
@@ -725,7 +742,7 @@ public actor WorkerEngine {
             level: bootstrapping ? .info : .warning, "heartbeat_refused",
             metadata: ["reason": "\(problem.reason)"])
         }
-        guard moved || reset else { return }
+        guard moved || reset else { return false }
         backoff = Backoff()
       case .unreachable, .offer, .noOffer, .accepted, .prekeyHeld:
         try await environment.clock.sleep(
@@ -742,6 +759,10 @@ public actor WorkerEngine {
     guard maximumClaimWait != nil, standingRefusal == nil, clockRefusal == nil, roster.permitsClaims(at: now),
       try hasRoom()
     else {
+      return .notClaiming
+    }
+    guard clockOffsetMeasured else {
+      clockUnmeasured()
       return .notClaiming
     }
     let wait = claimWait
@@ -861,6 +882,6 @@ enum ClaimOutcome: Equatable, Sendable {
   case noOffer
   case refused(String)
   /// No claim was sent: no heartbeat answered yet, the roster does not let the node claim, its clock refuses new
-  /// work, or it has no room.
+  /// work or is not yet measured within its refuse limit, or it has no room.
   case notClaiming
 }

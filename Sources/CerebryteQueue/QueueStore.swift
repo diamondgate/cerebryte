@@ -239,7 +239,7 @@ extension Connection {
         UNION
         SELECT job_id FROM attempts
         WHERE node_id = ?1 AND state = 'abandoned'
-          AND end_reason NOT IN ('start_not_permitted', 'clock_refused')
+          AND end_reason NOT IN ('start_not_permitted', 'clock_refused', 'clock_offset')
         GROUP BY job_id HAVING count(*) >= ?2
         UNION
         SELECT job_id FROM attempts
@@ -439,6 +439,16 @@ extension Connection {
         WHERE a.state IN ('offered', 'running') GROUP BY j.submitter
         """
       ) { row in (try row.text(0), Int(try row.integer(1))) })
+  }
+
+  /// Every offer the node holds unstarted.
+  func offers(on node: String) throws -> [AttemptRow] {
+    try rows(
+      """
+      SELECT job_id, number, node_id, claim_unique_id, state, offered_at, offer_expires_at, started_at, ended_at,
+        end_reason, result_object
+      FROM attempts WHERE node_id = ?1 AND state = 'offered'
+      """, [.text(node)], attemptRow)
   }
 
   /// Offers the node holds that it has not started.

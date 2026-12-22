@@ -385,16 +385,19 @@ struct EngineSetup {
     }
   }
 
-  /// A new engine, as a process starting on this state would make it: with a registry of its own.
+  /// A new engine, as a process starting on this state would make it: with a registry of its own, and a clock guard
+  /// awaiting the worker's measure from its start.
   func engine() throws -> WorkerEngine {
-    try WorkerEngine(
+    let clockGuard = try clocks.clockGuard(on: database)
+    clockGuard.observeAgreement(.unsure)
+    return try WorkerEngine(
       WorkerEnvironment(
         identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, prekeyFiles: prekeyFiles,
         clockResetHandoff: ClockResetHandoff(stateDirectory: stateDirectory.path), capacity: capacity,
         metrics: MetricRegistry(
           role: .worker, nodeID: MetricNodeID(Fleet.mac), startedAt: Double(fleet.clock.unixSeconds)),
         transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), memory: memory,
-        clockGuard: try clocks.clockGuard(on: database),
+        clockGuard: clockGuard,
         clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,
         logger: log.logger,
         random: { 0.5 }))
@@ -408,16 +411,21 @@ struct EngineSetup {
 
   /// - Parameter prekeyID: the prekey the coordinator holds for the node; the one the worker started with unless
   ///   given.
-  /// - Parameter clock: the coordinator's times of the exchange; none, as a reply without them.
+  /// - Parameter clock: the coordinator's times of the exchange; unless given, both the fleet's clock as the reply
+  ///   is made, which a heartbeat signed and answered then measures as no offset, opening the worker's start gate.
+  ///   `.some(nil)` for a reply without them.
+  /// - Parameter clockStanding: the node's clock standing as the coordinator reports it; none unless given.
   func reply(
     attempts: [AttemptAnswer] = [], maximumClaimWaitSeconds: Int64 = 25, rosters: DeliveredRosters? = nil,
-    prekeyID: UUID?? = nil, clock: CoordinatorTimes? = nil
+    prekeyID: UUID?? = nil, clock: CoordinatorTimes?? = nil, clockStanding: ReportedClockStanding? = nil
   ) throws -> HeartbeatReply {
-    HeartbeatReply(
+    let now = wholeMilliseconds(fleet.clock.now())
+    return HeartbeatReply(
       attempts: attempts, maximumClaimWaitSeconds: maximumClaimWaitSeconds,
       rosters: try rosters
         ?? DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: fleet.checkpoint(of: fleet.roster)),
-      prekeyID: prekeyID ?? self.prekeyID, clock: clock)
+      prekeyID: prekeyID ?? self.prekeyID, clock: clock ?? CoordinatorTimes(receivedAt: now, repliedAt: now),
+      clockStanding: clockStanding)
   }
 
   /// Runs one heartbeat round answered with `reply`.

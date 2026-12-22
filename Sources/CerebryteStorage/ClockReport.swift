@@ -63,6 +63,11 @@ public struct ClockReport: Sendable {
               "cause": event.kind == .driftDetected ? "drift" : "step",
             ]))
         alerts.append(.clockSteppedForward(stepSeconds: step, settleSeconds: settleSeconds))
+      case .stepVetoed:
+        lines.append(
+          Line(
+            token: "clock_step_vetoed", isWarning: true,
+            metadata: ["step_seconds": "\(event.seconds ?? 0)", "high_water": "\(event.highWater)"]))
       case .startUnconfirmed, .restored:
         // The start's own line says it began unconfirmed; a restore writes its event with the node stopped.
         break

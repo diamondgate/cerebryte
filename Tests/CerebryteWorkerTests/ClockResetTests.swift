@@ -405,3 +405,20 @@ func aClockSetBackBeforeTheStartBeginsANewReportRun(by back: TimeInterval, newRu
   #expect((report.runID != first.runID) == newRun)
   #expect(report.sequence == (newRun ? 1 : 2))
 }
+
+/// The worker agrees to a reset only while it is issued no further ahead of its system clock than its own refuse
+/// limit, `clock_offset_refuse_milliseconds`, held to the backwards limit: one 4 s ahead is refused
+/// `clock_disagrees` at a 3 s limit and applied at the 5 s default. The coordinator's word cannot widen it. This
+/// worker's clock ran ahead and was set back on purpose.
+@Test(.timeLimit(.minutes(1)), arguments: [(3_000, false), (5_000, true)] as [(Int64, Bool)])
+func aResetMustAgreeWithTheWorkersClockWithinItsRefuseLimit(refuse: Int64, applies: Bool) async throws {
+  let setup = try EngineSetup(limits: try WorkerLimits(clockOffsetRefuseMilliseconds: refuse))
+  let (engine, mark) = try await behindWorker(setup)
+  let reset = try setup.fleet.clockReset(
+    for: Fleet.mac, replaces: mark, issuedAt: setup.fleet.clock.unixSeconds + 4)
+  _ = try await round(setup, engine, carrying: reset)
+  let refusals = setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] }
+  #expect(refusals == (applies ? [] : ["clock_disagrees"]))
+  let highWater = await engine.environment.clockGuard.status.highWater
+  #expect(applies ? highWater < mark : highWater == mark)
+}

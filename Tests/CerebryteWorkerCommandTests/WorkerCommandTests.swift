@@ -86,6 +86,11 @@ func everySettingHasAnOptionThatReachesTheWorker(name: String) throws {
       "the coordinator must be on this host: 192.168.1.5 is not a loopback address (use 127.0.0.1 or [::1])"
     ),
     (["--system-reserve-bytes=-1"], "--system-reserve-bytes must not be negative."),
+    // A step of up to 1 060 ms can go unseen by the estimate: 1 000 ms, plus 500 ppm of 8 heartbeats' 120 s.
+    (
+      ["--clock-offset-restart-floor-milliseconds", "1000", "--clock-offset-refuse-milliseconds", "1000"],
+      "clock_offset_refuse_milliseconds is 1000; it must be from 1061 to 60000"
+    ),
   ])
 func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
   #expect {

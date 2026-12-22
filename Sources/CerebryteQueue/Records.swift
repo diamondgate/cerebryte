@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteStorage
@@ -148,6 +149,18 @@ public enum QueueAlert: Equatable, Sendable {
   /// only across that many episodes of its clock refusing: it is excluded from the job. Raised once per node and
   /// job; `jobID` is lowercase hex.
   case clockRefusalsRepeated(node: String, jobID: String, refusals: Int64)
+  /// The node's clock standing moved to `warning`: by the coordinator's reading, its clock is beyond the warn limit,
+  /// or cannot be told within it (docs/spec/time.md, "Limits"). Raised once per move.
+  case clockOffsetWarning(node: String, figures: ClockOffsetFigures)
+  /// The node's clock standing moved to `refused`, as for `warning` against the refuse limit: it gets no new work.
+  /// Raised once per move.
+  case clockOffsetRefused(node: String, figures: ClockOffsetFigures)
+  /// More than `clock_offset_refused_share_percent` of the alive nodes measured since the coordinator started, none
+  /// judged by its header's second alone, and at least `clock_offset_refused_share_min_nodes` of them, stand `refused`
+  /// at once: the coordinator's own clock is the likelier one wrong. `medianOffsetMilliseconds` is the median of
+  /// their latest readings, nil with none. Raised
+  /// once per crossing; nothing of it changes how a node is judged (docs/spec/time.md, "Limits").
+  case clockOffsetRefusedShare(refused: Int64, measured: Int64, medianOffsetMilliseconds: Int64?)
 }
 
 /// The coordinator's current roster and how current it is.
@@ -267,9 +280,14 @@ public struct SchedulingState: Equatable, Sendable {
 
 /// The answer to a heartbeat.
 public struct HeartbeatReply: Equatable, Sendable {
-  /// The node the heartbeat was signed by, and the clock it reported, which the answer's times measure.
+  /// The node the heartbeat was signed by, when it signed it, Unix seconds, and the clock it reported, which the
+  /// answer's times measure.
   public let node: String
+  public let issuedAt: Int64
   public let clock: HeartbeatClock?
+  /// The limits this heartbeat judges the node's clock offset by, under the roster it was taken under: held to
+  /// 2 s for one carrying only its header's second.
+  package let clockLimits: ClockOffsetLimits
   /// One per attempt the heartbeat listed, in its order.
   public let attempts: [AttemptReply]
   /// The longest `wait_seconds` a claim may ask for now; it can change with the tuning.

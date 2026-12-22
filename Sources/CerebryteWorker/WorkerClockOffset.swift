@@ -3,6 +3,7 @@ import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteStorage
+import Logging
 
 /// The worker's measure of its clock against the coordinator's, from the answers to its heartbeats
 /// (docs/spec/time.md, "Measurement"). In memory only: a restart measures again from its first answer.
@@ -61,7 +62,7 @@ extension ClockEvent {
     case .stateChanged:
       ((from == .ok && (to == .holding || to == .behind)) || (from == .holding && to == .behind))
         && (seconds ?? 0) >= 2
-    case .started, .startUnconfirmed, .restored, .resetApplied, .quarantineCompleted: false
+    case .started, .startUnconfirmed, .restored, .stepVetoed, .resetApplied, .quarantineCompleted: false
     }
   }
 }
@@ -79,6 +80,71 @@ extension WorkerEngine {
     metrics.set(MetricCatalogue.clockRoundTripSeconds, to: Double(sample.roundTripMilliseconds) / 1_000)
     metrics.set(MetricCatalogue.clockOffsetSeconds, to: -estimate.offsetMilliseconds / 1_000)
     metrics.set(MetricCatalogue.clockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000)
+    openStartGate(by: estimate)
+    feedClockAgreement(at: answeredAt)
+  }
+
+  /// Feeds the clock guard the estimate as the monotonic clock reads `now`, judged by the refuse limit, bound
+  /// included: the guard adopts a forward step only while it agrees, and keeps the monotonic clock's pace while it
+  /// disputes. With no estimate, or one aged past the limit, neither.
+  func feedClockAgreement(at now: Duration) {
+    let limit = environment.limits.clockOffsetRefuseMilliseconds
+    let agreement: ClockAgreement =
+      clockOffset.estimate(at: now).map { estimate in
+        let reading = ClockOffsetReading(estimate)
+        return reading.isWithin(limit) ? .agrees : reading.isBeyond(limit) ? .disputes : .unsure
+      } ?? .unsure
+    environment.clockGuard.observeAgreement(agreement)
+  }
+
+  /// Opens the start gate once `estimate` is certainly within the refuse limit, its bound included: one beyond it,
+  /// or reaching past it, keeps it shut. Once open it stays open until the worker starts again: a step the guard
+  /// sees refuses work by the guard's state.
+  private func openStartGate(by estimate: ClockOffsetEstimate) {
+    let limit = environment.limits.clockOffsetRefuseMilliseconds
+    guard !clockOffsetMeasured, ClockOffsetReading(estimate).isWithin(limit) else { return }
+    clockOffsetMeasured = true
+    metrics.set(MetricCatalogue.clockOffsetMeasured, to: 1)
+    environment.logger.info(
+      "clock_offset_measured",
+      metadata: [
+        "offset_milliseconds": "\(Int64(estimate.offsetMilliseconds.rounded()))",
+        "bound_milliseconds": "\(Int64(estimate.boundMilliseconds.rounded(.up)))",
+        "refuse_milliseconds": "\(limit)",
+      ])
+  }
+
+  /// Logs `clock_unmeasured` once: the worker would claim, but has not measured its clock within its refuse limit
+  /// since it started.
+  func clockUnmeasured() {
+    guard !clockUnmeasuredLogged else { return }
+    clockUnmeasuredLogged = true
+    environment.logger.info(
+      "clock_unmeasured",
+      metadata: ["refuse_milliseconds": "\(environment.limits.clockOffsetRefuseMilliseconds)"])
+  }
+
+  /// Logs a move of the standing the coordinator reports, exports it, and raises a move into `warning` or
+  /// `refused`. Only reported: the coordinator's word is unauthenticated, and the worker acts on its own estimate.
+  func reportClockStanding(_ reported: ReportedClockStanding?) {
+    guard let reported, reported.standing != reportedClockStanding else { return }
+    let from = reportedClockStanding?.rawValue ?? "none"
+    reportedClockStanding = reported.standing
+    for each in ClockStanding.allCases {
+      metrics.set(
+        MetricCatalogue.clockStanding, to: each == reported.standing ? 1 : 0, labels: [LabelValue(each)])
+    }
+    environment.logger.log(
+      level: reported.standing.withholdsWork ? .warning : .info, "clock_standing_changed",
+      metadata: ["from": "\(from)", "to": "\(reported.standing.rawValue)"].merging(reported.metadata) {
+        first, _ in
+        first
+      })
+    switch reported.standing {
+    case .warning: environment.alerts(.clockOffsetWarning(reported))
+    case .refused: environment.alerts(.clockOffsetRefused(reported))
+    case .unmeasured, .ok: break
+    }
   }
 
   /// Starts measuring again after a step the guard saw, which every sample before it straddles. Counted when
@@ -92,5 +158,17 @@ extension WorkerEngine {
     metrics.clear(MetricCatalogue.clockOffsetSeconds)
     metrics.clear(MetricCatalogue.clockOffsetBoundSeconds)
     metrics.clear(MetricCatalogue.clockRoundTripSeconds)
+    environment.clockGuard.observeAgreement(.unsure)
+  }
+}
+
+extension ReportedClockStanding {
+  /// As the coordinator logs a node's figures; `none` for a figure not reported.
+  var metadata: Logger.Metadata {
+    [
+      "offset_milliseconds": "\(offsetMilliseconds.map(String.init) ?? "none")",
+      "bound_milliseconds": "\(boundMilliseconds.map(String.init) ?? "none")",
+      "refuse_milliseconds": "\(refuseMilliseconds)",
+    ]
   }
 }

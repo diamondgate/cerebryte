@@ -42,6 +42,7 @@ extension ClockEventLabel {
     case .startUnconfirmed: self = .startUnconfirmed
     case .restored: self = .restored
     case .driftDetected: self = .driftDetected
+    case .stepVetoed: self = .stepVetoed
     case .resetApplied: self = .resetApplied
     case .quarantineCompleted: self = .quarantineCompleted
     }

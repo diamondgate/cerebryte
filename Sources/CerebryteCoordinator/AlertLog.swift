@@ -51,6 +51,17 @@ extension CoordinatorServer {
         logger.warning("metrics_refresh_failed", metadata: ["reason": "\(reason)"])
       case .metricsReportRefused(let node, let reason):
         logger.info("metrics_report_refused", metadata: ["node_id": "\(node)", "reason": "\(reason)"])
+      case .clockStandingChanged(let node, let from, let to, let figures):
+        logger.info(
+          "node_clock_standing_changed",
+          metadata: ["node_id": "\(node)", "from": "\(from.rawValue)", "to": "\(to.rawValue)"]
+            .merging(figures.metadata) { first, _ in first })
+      case .clockOffsetOffersKept(let node, let reason):
+        logger.warning("clock_offset_offers_kept", metadata: ["node_id": "\(node)", "reason": "\(reason)"])
+      case .clockOffsetRefusedShareCleared(let refused, let measured):
+        logger.info(
+          "clock_offset_refused_share_cleared",
+          metadata: ["refused": "\(refused)", "measured": "\(measured)"])
       }
     }
   }
@@ -71,6 +82,9 @@ extension QueueAlert {
     case .sealingCheckFailed: .sealingCheckFailed
     case .enrollmentWithoutToken: .enrollmentWithoutToken
     case .clockRefusalsRepeated: .clockRefusalsRepeated
+    case .clockOffsetWarning: .clockOffsetWarning
+    case .clockOffsetRefused: .clockOffsetRefused
+    case .clockOffsetRefusedShare: .clockOffsetRefusedShare
     }
   }
 
@@ -106,6 +120,32 @@ extension QueueAlert {
       ["token_id": "\(tokenID)", "suppressed": "\(suppressed)"]
     case .clockRefusalsRepeated(let node, let jobID, let refusals):
       ["node_id": "\(node)", "job_id": "\(jobID)", "refusals": "\(refusals)"]
+    case .clockOffsetWarning(let node, let figures), .clockOffsetRefused(let node, let figures):
+      figures.metadata.merging(["node_id": "\(node)"]) { first, _ in first }
+    case .clockOffsetRefusedShare(let refused, let measured, let median):
+      [
+        "refused": "\(refused)", "measured": "\(measured)",
+        "median_offset_milliseconds": "\(median.map(String.init) ?? "none")",
+        "fix": .string(Self.refusedShareFix),
+      ]
     }
+  }
+}
+
+extension QueueAlert {
+  /// What `clock_offset_refused_share` tells the operator to do.
+  fileprivate static let refusedShareFix =
+    "most measured nodes are refused at once, so the coordinator's own clock may be the one wrong: check it "
+    + "against a trusted time source first (docs/operations.md, \"Clock offset limits\", step 3)"
+}
+
+extension ClockOffsetFigures {
+  /// The estimate and its bound, `none` for a reading that bounds the offset from below only, and the refuse limit.
+  var metadata: Logger.Metadata {
+    [
+      "offset_milliseconds": "\(offsetMilliseconds)",
+      "bound_milliseconds": "\(boundMilliseconds.map(String.init) ?? "none")",
+      "refuse_milliseconds": "\(refuseMilliseconds)",
+    ]
   }
 }

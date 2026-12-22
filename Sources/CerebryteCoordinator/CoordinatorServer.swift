@@ -111,7 +111,8 @@ public enum CoordinatorServer {
     // their 4xx status instead of a 500. Each handler is also recorded, for a session's requests.
     let coordinatorClock = CoordinatorClock(
       clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger,
-      resetRefusalLogWindow: clockResetRefusalLogWindow)
+      resetRefusalLogWindow: clockResetRefusalLogWindow,
+      resetAgreementMilliseconds: queue.clockOffsetLimits.refuseMilliseconds)
     try CoordinatorAPI(queue: queue, clock: coordinatorClock, sessions: sessions, logger: logger)
       .registerHandlers(
         on: RecordingTransport(transport: router, recorded: handlers),

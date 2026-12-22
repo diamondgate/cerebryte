@@ -1,6 +1,6 @@
 # Time
 
-Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. The signed `clock-reset` object, a node's checks before it applies one, its delivery and the quarantine after it are implemented as [Reset](#reset) and [Quarantine](#quarantine) say. Each node's clock is measured against the coordinator's as [Measurement](#measurement) says, by the coordinator and by the worker, and only measured: the operating limits that will judge it are designed, not implemented, and are not yet specified here.
+Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. The signed `clock-reset` object, a node's checks before it applies one, its delivery and the quarantine after it are implemented as [Reset](#reset) and [Quarantine](#quarantine) say. Each node's clock is measured against the coordinator's as [Measurement](#measurement) says, by the coordinator and by the worker, and judged by the operating limits [Limits](#limits) gives: the coordinator withholds work from a node beyond them, and a worker takes no work after it starts, and adopts no forward step, until its own measure agrees.
 
 Every signed object is judged against the verifier's clock, within a 120 s tolerance either way ([signed-object.md](signed-object.md#verification)). A clock turned back far enough would make an expired object fresh again, revive an expired signer or prekey, and, once the object's replay record has been pruned, let the same object be accepted twice. The guard keeps a node's judgment of time from going backwards, whatever its system clock does.
 
@@ -49,7 +49,7 @@ A node that was stopped has no monotonic history of its own, so its mark is writ
 - **Within the same boot**, the boot clock says how far the system clock should have moved since the mark was written. Time that passed while the node was stopped is adopted at once, and the gap recorded in `started`. A system clock further ahead than that, by the limit or more, stepped: the node starts `unconfirmed`, on the old timeline where the boot clock puts it, records `stepped_forward`, and settles as for a step while running.
 - **After a reboot**, or with no boot clock, time that passed and a step look the same. The node starts `unconfirmed` at its stored mark, records `start_unconfirmed`, and settles before it adopts the system clock.
 
-A step made while a node was stopped across a reboot is therefore adopted once it settles, unseen by the node itself. For a worker, the planned check of its [measured offset](#measurement) against the coordinator closes that gap; the coordinator has nothing to compare with, so for it the gap remains.
+A step made while a node was stopped across a reboot is therefore adopted once it settles, unseen by the node itself. For a worker, its [measured offset](#limits) against the coordinator closes that gap: once enrolled, it adopts a step only while its estimate is within its refuse limit, and takes no work after it starts until it is. The coordinator has nothing to compare with, so for it the gap remains.
 
 ### Creeping steps
 
@@ -59,7 +59,7 @@ The default drain, 500 parts per million, is the kernel's limit on an NTP freque
 
 The bucket is stored with the mark. A restart within one boot drains it by the time the boot clock says passed. After a reboot nothing says how long the node was stopped, so it is kept undrained, and the time the start adopts, under the limit, counts into it: the start is the more likely to settle first, never the less.
 
-A clock that runs ahead more slowly than the drain is never caught: the mark can creep about the drain rate times the time, about 43 s a day at 500 parts per million. For a worker, the planned check of its [measured offset](#measurement) against the coordinator bounds that drift, and while the coordinator disputes a worker's clock the worker's guarded time is to advance only at its monotonic clock's pace. The coordinator has no clock to compare with, so for it this drift remains.
+A clock that runs ahead more slowly than the drain is never caught: the mark can creep about the drain rate times the time, about 43 s a day at 500 parts per million. For a worker, its [measured offset](#limits) against the coordinator bounds that drift: while its estimate is beyond its refuse limit, its guarded time advances only at its monotonic clock's pace. The coordinator has no clock to compare with, so for it this drift remains.
 
 ## In the coordinator and the worker
 
@@ -118,7 +118,7 @@ The node applies a verified reset only when all of these hold, in this order, an
 | It names this node | `other_node` |
 | No quarantine from an earlier reset is pending. A quarantined node still reports how far its clock is behind its mark | `quarantine_pending` |
 | It replaces the mark this node holds | `mark_mismatch` |
-| Its `issued_at` is no more than `clock_backwards_limit_seconds` ahead of this node's raw clock: the authority's clock and the node's agree | `clock_disagrees` |
+| Its `issued_at` is no more than the agreement limit ahead of this node's raw clock: the node's refuse limit, `clock_offset_refuse_milliseconds` ([Limits](#limits)), held to `clock_backwards_limit_seconds`, in whole seconds, rounded down. Both times are compared as whole seconds, and `issued_at` can be no finer, so a reset is refused only when certainly further ahead than that limit, and one signed up to a second further ahead can pass: never one a full second further. A limit that is not whole seconds is rounded down first: with a refuse limit of 1 500 ms the limit applied is 1 s, so a reset signed 1.2 s ahead, inside the configured limit, can be refused. The authority's clock and the node's agree | `clock_disagrees` |
 | This node's raw clock is not past its `expires_at` | `expired` |
 | The node is `behind` | `not_behind` |
 | Within this boot, its raw clock has not gone back since the node fell behind: against its monotonic clock, by no more than `clock_backwards_limit_seconds` and what `clock_drift_drain_ppm` lets a time service slew it by in the time | `clock_set_back` |
@@ -233,7 +233,7 @@ A node that ran ahead for long, by days or more, would wait as long. The way out
 
 ## Measurement
 
-Every heartbeat exchange measures the node's clock against the coordinator's, on both sides. Nothing is judged by the measure yet: it is reported in each side's metrics, and no work is refused or withheld for it.
+Every heartbeat exchange measures the node's clock against the coordinator's, on both sides. Each side reports the measure in its metrics, and judges the node's clock by it as [Limits](#limits) says.
 
 An exchange has four times, each in whole Unix milliseconds, floored, from the raw clock of the side that reads it, never its guarded time:
 
@@ -260,7 +260,99 @@ A restart of the coordinator loses what it held for every node, and it measures 
 
 The coordinator reports each node's estimate as `node_clock_offset_seconds`, the node's clock less its own, and counts in `node_clock_samples_total` what each heartbeat it took did. An echo counts what it did to the estimate: `taken`, `discarded`, `reset` (the estimate started again from it), or `unmatched` (an echo of no answer held). A heartbeat that says when it was signed and echoes nothing counts `reset` if it dropped an estimate, and nothing otherwise, as a node's first heartbeat does. A heartbeat without `sent_at_milliseconds`, or without a `clock`, counts `unmeasured`, besides what its echo did. The worker reports its own estimate as `clock_offset_seconds`, the coordinator's clock less its own, as a client's `clock_offset_seconds` is, and counts `taken`, `discarded` (an answer no offset fits), `reset` and `stale` (an answer to a heartbeat signed before a step its guard saw) ([operations.md](../operations.md#worker-metrics)). Each side's gauges are absent while it holds no estimate: the coordinator's after a heartbeat that echoes nothing, the worker's after a step its guard saw, and both until an exchange is taken.
 
-The received and replied times reach the node in the coordinator's answer, which is not signed: a worker's traffic is plain HTTP on loopback. The sent and answered times reach the coordinator inside the node's signed heartbeat, but the signature vouches only that the node read them: the answered time is when an answer arrived, and an answer forged on the way arrives when the forger chooses. Until a worker's traffic moves into sessions (#50), each side's estimate therefore rests on the loopback channel. A party on it can make a worker's estimate whatever its forged times say, or start it again. It can also hold a heartbeat for some time before passing it on, and answer the worker itself at once: the coordinator receives the heartbeat that much late and, from the echo of the forged answer, takes a narrow sample shifted by that much toward the node's clock reading behind its own. So a node whose clock is ahead can be made to read within any limit, an honest node can be made to read behind, and the coordinator's estimate can be made to start again. Today that changes only what each side reports. Once the planned checks judge a node by either estimate, a forged answer could hold back its work, or let a node whose clock is out of step take work. The times are authenticated with the rest of the answer once a worker's traffic moves into sessions (#50).
+The received and replied times reach the node in the coordinator's answer, which is not signed: a worker's traffic is plain HTTP on loopback. The sent and answered times reach the coordinator inside the node's signed heartbeat, but the signature vouches only that the node read them: the answered time is when an answer arrived, and an answer forged on the way arrives when the forger chooses. What that lets a party on the loopback channel do to the checks is under [Limits](#limits).
+
+## Limits
+
+Each side judges the node's clock by its measure against limits, always by its bounds, never by the estimate alone: the estimate's bounds widened by their dispersion, or a one-way bound ([Readings](#readings)). Against a limit `L`, in milliseconds either way, the node's clock is:
+
+- **certainly beyond** `L` when its lower bound is at or past `L`, its upper bound at or below `-L`, or its bounds more than `2L` apart. Bounds that wide can never show the clock within `L`, and a node can always widen its own: one whose round trips grow could otherwise never be judged beyond. So a node too uncertain to show within a limit is judged beyond it;
+- **certainly within** `L` when both bounds are within `-L` and `L`;
+- otherwise neither: no move is made for it.
+
+So no node passes for a slow network. A network slow enough to widen a node's bounds past twice a limit is judged beyond that limit on its own, however right the clock: the bound in the alert tells that case from a wrong clock ([Clock offset limits](../operations.md#clock-offset-limits)).
+
+### Readings
+
+The coordinator judges every heartbeat it takes, as it takes it:
+
+- by its estimate of the node, when it holds one, unless the heartbeat's own lower bound, below, shows the node further ahead than the estimate's upper bound: the estimate is then certainly stale, as after a step since the exchanges it holds, and the heartbeat is judged by that bound;
+- otherwise by the heartbeat's own sent time: the heartbeat arrived after it was sent, so the node's clock less the coordinator's is at least sent − received − 1 ms. That is a lower bound only: it can show the node ahead, beyond a limit, but never within one, nor behind;
+- for a heartbeat without `sent_at_milliseconds`, as an older worker's, by its header's `issued_at` second the same way, against limits of at least 2 s, since a whole second loses up to one. Such a node can never show within a limit, so it is judged within one whenever it is not shown beyond it, and cannot be shown behind.
+
+A heartbeat the coordinator refuses is not judged: a node set back is first refused `stale_heartbeat`, and judged once its heartbeats are taken again.
+
+### The coordinator's standing of a node
+
+| Setting | Default | Range |
+|---|---|---|
+| `clock_offset_warn_milliseconds` | 1 000 | 250 to 30 000 |
+| `clock_offset_refuse_milliseconds` | 5 000 | 1 000 to 60 000, and no less than the warn limit |
+| `clock_offset_samples` | 3 | 1 to 20 |
+| `clock_offset_vault_warn_milliseconds` | 1 000 | 250 to 30 000 |
+| `clock_offset_vault_refuse_milliseconds` | 2 000 | 1 000 to 60 000, and no less than the vault warn limit |
+| `clock_offset_refused_share_percent` | 50 | 10 to 99 |
+| `clock_offset_refused_share_min_nodes` | 3 | 2 to 1 000 |
+
+A node the roster names in `vault_nodes` is judged by the lesser of each vault limit and the fleet's, so the vault's can never loosen them. Every limit is under the 120 s freshness tolerance. `serve` refuses to start with a warn limit at or under what a step can go unseen by in an estimate: `clock_offset_restart_floor_milliseconds` plus `clock_offset_restart_drift_ppm` over the window's span of heartbeats ([Measurement](#measurement)), 65 ms at the defaults. A step under that tolerance leaves an estimate stale by up to it until the window moves past the step, so a smaller limit could be passed by a clock that stepped past it. A limit too close to the tolerance is refused rather than widened, because a limit the operator did not set is a limit nobody checks.
+
+Each node has a standing, moved by readings in a row, `N` being `clock_offset_samples`:
+
+| Standing | When | Work |
+|---|---|---|
+| `unmeasured` | The coordinator started and has had no reading of the node within the refuse limit since, for a node whose heartbeats say when they were signed | No new work offered |
+| `ok` | Within the warn limit, or not shown beyond it | Offered |
+| `warning` | `N` readings in a row beyond the warn limit | Offered; raises `clock_offset_warning` |
+| `refused` | `N` readings in a row beyond the refuse limit, from any standing | None; raises `clock_offset_refused` |
+
+- `unmeasured` moves at the first reading within the refuse limit: to `warning` if the last `N` were beyond the warn limit, to `ok` otherwise. A one-way reading is never within, so the first complete exchange decides it, which is the heartbeat after the first since the coordinator started: a worker told it is `unmeasured` sends that heartbeat at once, at most once a round, so the gap after a coordinator restart is a second, not 15 s. A node whose heartbeats carry no sent time starts `ok`.
+- `ok` moves to `warning` after `N` readings beyond the warn limit; `warning` back to `ok` after `N` within it.
+- `refused` moves once `N` readings in a row are within the refuse limit: to `ok` if they are within the warn limit too, to `warning` otherwise.
+
+```mermaid
+flowchart TD
+  U["unmeasured:<br/>no new work"] -- "a reading within<br/>the refuse limit" --> O["ok"]
+  U -- "that, after N beyond<br/>the warn limit" --> W["warning:<br/>alert"]
+  O -- "N beyond<br/>the warn limit" --> W
+  W -- "N within<br/>the warn limit" --> O
+  O -- "N beyond the<br/>refuse limit" --> R["refused: no new<br/>work, alert"]
+  W -- "N beyond the<br/>refuse limit" --> R
+  U -- "N beyond the<br/>refuse limit" --> R
+  R -- "N within the<br/>warn limit" --> O
+  R -- "N within the refuse<br/>limit, not the warn" --> W
+```
+
+The standings are in memory only: a coordinator that restarts judges every node again from its next heartbeats, and a node it has not heard from since it started is offered nothing. While a node is `unmeasured` or `refused` it is offered no new work. While it is `refused`, its claims and starts are refused 403 `clock_offset_exceeded`, with the reading as `clock_offset_milliseconds` and `clock_offset_bound_milliseconds`, and an offer its heartbeat lists is answered `withdrawn`. Its move into `refused` ends its waiting claims with no work and every offer it holds and has not started, but a lapsed `side_effects` offer, which waits for the node's next heartbeat signed after the claim as ever ([job-queue.md](job-queue.md#offers-that-lapse)): each attempt is abandoned with the reason `clock_offset`, and the job queued again at once, with no retry counted and nothing toward excluding the node, so a job only that node can take still runs there once its clock is back. What it runs goes on, its heartbeats are taken, and its results delivered. The heartbeat whose reading makes a move answers the offers it lists by the standing before it.
+
+When more than `clock_offset_refused_share_percent` of the nodes measured, 50 % by default, stand `refused` at once, and at least `clock_offset_refused_share_min_nodes` of them, 3, are measured, the coordinator raises `clock_offset_refused_share`: so many clocks out of step together point at its own. Half is not more than half, so one refused of two, the other agreeing with the coordinator, raises nothing. Only alive nodes count, neither suspect nor lost, so a refused node switched off does not hold the alert up, nor do silent ones dilute it. A node `unmeasured`, or judged only by its header's second, as an older worker's, is never measured and counts neither way, nor in the median. It is checked at each move of a standing and at each sweep, with or without a roster held, raised once per crossing, with the counts and the nodes' median offset, and noted when the share is no longer past the threshold. It is an alert only: no node is judged otherwise, nor offered other work, for it.
+
+Each heartbeat answer carries the node's standing as `clock_standing`, with the reading and the limits that heartbeat was judged by, held to 2 s for one without its own time. Like the times beside it, it is unsigned: the node reports it, and acts only on its own measure.
+
+### The worker
+
+| Setting | Default | Range |
+|---|---|---|
+| `clock_offset_refuse_milliseconds` | 5 000 | 1 000 to 60 000, and over what a step can go unseen by in its estimate, as the coordinator's warn limit is |
+
+The worker judges its own estimate by its own refuse limit, never by limits the coordinator's answer gives, since the same limit guards the reset agreement, which no coordinator may loosen:
+
+- **Start gate.** After every start it claims nothing until its estimate is certainly within its refuse limit, logging `clock_unmeasured` once, and `clock_offset_measured` when it opens; `clock_offset_measured` is 0 until then. Once open it stays open until the worker starts again: a step its guard sees refuses work by the guard's state.
+- **Forward-step veto.** A forward step, or creeping steps caught, settles as [Forward steps](#forward-steps) says, but is adopted only while the estimate is certainly within the refuse limit. Otherwise the guard writes `step_vetoed` once and stays `unconfirmed`, on the old timeline; it settles again, for `clock_step_settle_seconds`, from the next estimate within the limit. Its guard is fed the estimate from the start of its engine, once enrolled, at every answer and at every check, so an estimate aged past the limit by its dispersion, or none at all, as after a step its guard saw, vetoes too. While it enrolls it has nothing to measure by, so a step settles there as on the coordinator: left unadopted, it would have the worker refuse its approval, signed on the new time, as more than 120 s ahead.
+- **Pace while disputed.** While the estimate is certainly beyond the refuse limit, guarded time advances only at the monotonic clock's pace, whatever the system clock does. The mark then does not follow a clock creeping ahead too slowly for the drift bucket. Once the dispute ends, what the system clock gained meanwhile counts as one move of the mark: under `clock_backwards_limit_seconds` it is adopted at once, at or over it the bucket catches it, and it settles as a step does.
+- **Reset agreement.** A reset is applied only while issued no further ahead of the raw clock than the refuse limit, held to the backwards limit ([Reset](#reset)). The coordinator holds a reset of its own mark to its own `clock_offset_refuse_milliseconds`.
+- **The coordinator's word.** The worker logs each move of the standing the coordinator reports, `clock_standing_changed`, raises `clock_offset_warning` or `clock_offset_refused` for a move into either, and exports it as `clock_standing`, but refuses nothing on it.
+
+The coordinator never feeds its own guard a measure: it has nothing to measure against, so it adopts a settled step, and follows its clock, as it always has.
+
+### What the loopback channel can do
+
+Until a worker's traffic moves into sessions (#50), both estimates rest on the loopback channel, unauthenticated. A party on it can make a worker's estimate whatever its forged times say, or start it again. It can also hold a heartbeat for some time before passing it on, and answer the worker itself at once: the coordinator receives the heartbeat that much late and, from the echo of the forged answer, takes a narrow sample shifted by that much toward the node's clock reading behind its own. So, against the checks above:
+
+- a node whose clock is ahead can be made to read within the coordinator's limits, and be offered work it should not get, and a worker whose clock is out of step can be made to agree with it: its start gate opens, its forward step is adopted, and a reset it should refuse is applied;
+- an honest node can be made to read behind, or beyond either limit, and be refused work, and an honest worker can be kept from claiming after a start, from adopting a correct forward step, or made to hold its guarded time to the monotonic pace: a denial of service;
+- either estimate can be made to start again.
+
+It can do as much to the requests themselves, which also travel on that channel. The times are authenticated with the rest of the answer once a worker's traffic moves into sessions (#50).
 
 ## Event log
 
@@ -276,9 +368,9 @@ The received and replied times reach the node in the coordinator's answer, which
 | `start_unconfirmed` | `seconds`, how far the system clock is ahead of the stored mark at a start that cannot tell a step from time that passed ([Forward steps](#forward-steps)) |
 | `restored` | `seconds`, how far the restore raised the mark above the snapshot's ([The mark](#the-mark)) |
 | `drift_detected` | `seconds`, how far the mark had crept ahead of the monotonic clock ([Creeping steps](#creeping-steps)) |
-| `step_vetoed` | Reserved for a check not yet built; nothing writes it |
+| `step_vetoed` | `seconds`, how far the system clock is ahead of the old timeline when a settled step is not adopted ([Limits](#the-worker)) |
 
-The kinds are a closed list, checked by the database, so a mistaken write is refused. It already holds the kind the planned clock-offset checks may need, because widening it later would mean rebuilding an append-only table.
+The kinds are a closed list, checked by the database, so a mistaken write is refused. `step_vetoed` was in it before anything wrote it, because widening it later would mean rebuilding an append-only table.
 
 ## Settings
 

@@ -60,8 +60,12 @@ public actor JobQueue {
   public nonisolated let nodeMetricsStaleAfter: Int64
   /// Whether the text output carries the series of the nodes' reports.
   public nonisolated let exportsNodeReports: Bool
-  /// Each node's clock offset, measured from its heartbeat exchanges, in memory only.
+  /// Each node's clock offset, measured from its heartbeat exchanges, and its standing, in memory only.
   public nonisolated let clockOffsets: NodeClockOffsets
+  /// The limits each node's clock offset is judged by, each within its range.
+  public nonisolated let clockOffsetLimits: ClockOffsetLimitSettings
+  /// Whether `clock_offset_refused_share` stands raised: from its crossing until the share falls below it.
+  private var refusedShareRaised = false
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
@@ -112,6 +116,8 @@ public actor JobQueue {
   ///   - clockOffsetRestartFloor, clockOffsetRestartDriftPPM: how far, in milliseconds plus parts per million of the
   ///     time since the estimate's sample, an exchange's bounds may be from the estimate's before it starts again;
   ///     each one outside its range is taken as its nearer end.
+  ///   - clockOffsetLimits: the limits each node's clock offset is judged by; each one outside its range is taken as
+  ///     its nearer end.
   ///   - elapsed: time on the monotonic clock of the guard behind `clock`, which measures how long ago a report was
   ///     taken; with none, `clock` measures it, for a queue whose clock is not guarded.
   ///   - latestClockReset: the latest reset of the guard behind `clock`, nil before any. A heartbeat below its node's
@@ -130,6 +136,7 @@ public actor JobQueue {
     clockOffsetWindow: Int64 = JobQueue.defaultClockOffsetWindow,
     clockOffsetRestartFloor: Int64 = JobQueue.defaultClockOffsetRestartFloor,
     clockOffsetRestartDriftPPM: Int64 = JobQueue.defaultClockOffsetRestartDriftPPM,
+    clockOffsetLimits: ClockOffsetLimitSettings = .defaults,
     elapsed: (@Sendable () -> Duration)? = nil,
     latestClockReset: @escaping @Sendable () -> LatestReset? = { nil }
   ) {
@@ -152,6 +159,8 @@ public actor JobQueue {
       tolerance: ClockOffsetTolerance(
         floorMilliseconds: clockOffsetRestartFloor, driftPartsPerMillion: clockOffsetRestartDriftPPM),
       metrics: metrics)
+    self.clockOffsetLimits = clockOffsetLimits.clamped
+    metrics.set(MetricCatalogue.nodeClockRefusedShareFiring, to: 0)
     self.startedAt = wholeSeconds(clock.now())
     self.clockRefusals = clockRefusals
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
@@ -366,6 +375,7 @@ public actor JobQueue {
     if request.isRepeat { return try repeatedClaim(node: node, claimID: claimID) }
     try requireAboveItsNodesFloor(request, reporting: nil)
     guard try read({ try $0.node(node) })?.liveness == .alive else { throw .heartbeatRequired }
+    try requireClockNotRefused(node)
     let accepted = try accept(request) { connection, _ in
       try RequestFloorStore.raise(node, to: request.object.header.issuedAt, in: connection)
       return true
@@ -421,7 +431,8 @@ public actor JobQueue {
   /// roster lets the node run, within its capacity as capped by the roster.
   private func offer(to node: String, claimID: Data) throws(QueueRejection) -> Offer? {
     let now = self.now
-    guard let roster = gate.roster.current?.roster,
+    // Only to a node heard since the coordinator started, and measured within the refuse limit if it measures.
+    guard !clockOffsets.withholdsWork(from: node), let roster = gate.roster.current?.roster,
       let eligibility = NodeEligibility(node, under: roster, at: now)
     else { return nil }
     return try write { connection in
@@ -580,6 +591,10 @@ public actor JobQueue {
     if now > attempt.offerExpiresAt {
       try abandon(attempt, of: job, reason: .offerTimedOut, at: now)
       throw .offerExpired
+    }
+    if let refusal = clockRefusal(of: attempt.nodeID) {
+      try abandon(attempt, of: job, reason: .clockOffset, at: now)
+      throw refusal
     }
     // Refused before it ran: the job goes back to the queue for a node that may run it.
     do {
@@ -827,6 +842,7 @@ public actor JobQueue {
     let node = request.signer.id
     let labels = Set(request.signer.labels)
     let refusal = { [self] (job: JobRow, connection: Connection) throws -> TransitionReason? in
+      if clockOffsets.standing(of: node) == .refused { return .clockOffset }
       let attributes = Self.runAttributes(of: job, labels: labels)
       guard decision(.nodeJobsRun, request, attributes: attributes) == .allowed else {
         return .startNotPermitted
@@ -847,6 +863,7 @@ public actor JobQueue {
     try requireAboveItsNodesFloor(request, reporting: clock)
     let wasSuspect = known.map { $0.liveness != .alive } ?? false
     let now = self.now
+    clockOffsets.heard(node, reporting: clock)
     let replies = try accept(request) { connection, _ in
       // Signed after every claim and heartbeat taken from the node before, the claim that drew each of its held
       // offers among them, which raised the latest: only such a heartbeat speaks for what the node holds now.
@@ -866,18 +883,8 @@ public actor JobQueue {
       // A held offer the node does not list never ran: what was pending applies, a cancel first, and
       // otherwise it can go to another node now. A heartbeat signed no later than the claim that drew it may
       // have been signed before the node had it, so it leaves the offer held (docs/spec/job-queue.md).
-      for var attempt in try signedAfterAllTaken ? connection.heldOffers(on: node, at: now) : [] {
-        guard var job = try connection.job(attempt.jobID) else { throw CorruptRow() }
-        let (state, reason, event): (AttemptState, TransitionReason, QueueEvent) =
-          if job.state == .cancelRequested {
-            (.cancelled, .cancelledBySubmitter, .neverRanCancelled)
-          } else if now > job.expiresAt {
-            (.abandoned, .specExpired, .specExpired)
-          } else {
-            (.abandoned, .offerTimedOut, .offerAbandoned(.offerTimedOut))
-          }
-        try end(&attempt, as: state, reason: reason, at: now, in: connection)
-        try applyExpected(event, to: &job, attempt: attempt.number, node: node, at: now, in: connection)
+      for attempt in try signedAfterAllTaken ? connection.heldOffers(on: node, at: now) : [] {
+        try endUnstarted(attempt, otherwise: .offerTimedOut, at: now, in: connection)
       }
       return replies
     }
@@ -890,9 +897,121 @@ public actor JobQueue {
       )
     }
     return HeartbeatReply(
-      node: node, clock: clock, attempts: replies, maximumClaimWait: policy.maximumClaimWait,
+      node: node, issuedAt: issuedAt, clock: clock,
+      clockLimits: clockOffsetLimits(for: node, under: request.trust.roster).judging(clock),
+      attempts: replies, maximumClaimWait: policy.maximumClaimWait,
       roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID,
       clockReset: reset)
+  }
+
+  /// Ends an offer that never started: what was pending applies, a cancel first, then the spec's expiry, and
+  /// otherwise `reason`, which requeues it.
+  private func endUnstarted(
+    _ attempt: AttemptRow, otherwise reason: TransitionReason, at now: Int64, in connection: Connection
+  ) throws {
+    var attempt = attempt
+    guard var job = try connection.job(attempt.jobID) else { throw CorruptRow() }
+    let (state, reason, event): (AttemptState, TransitionReason, QueueEvent) =
+      if job.state == .cancelRequested {
+        (.cancelled, .cancelledBySubmitter, .neverRanCancelled)
+      } else if now > job.expiresAt {
+        (.abandoned, .specExpired, .specExpired)
+      } else {
+        (.abandoned, reason, .offerAbandoned(reason))
+      }
+    try end(&attempt, as: state, reason: reason, at: now, in: connection)
+    try applyExpected(event, to: &job, attempt: attempt.number, node: attempt.nodeID, at: now, in: connection)
+  }
+
+  // MARK: Clock standing
+
+  /// The limits `node`'s clock offset is judged by under `roster`: a vault node's tightened by the vault's.
+  nonisolated func clockOffsetLimits(for node: String, under roster: VerifiedRoster) -> ClockOffsetLimits {
+    clockOffsetLimits.limits(vaultNode: roster.document.vaultNodes.contains(node))
+  }
+
+  /// The refusal of a claim or start from `node` while its clock standing is `refused`; nil otherwise.
+  private nonisolated func clockRefusal(of node: String) -> QueueRejection? {
+    guard clockOffsets.standing(of: node) == .refused, let figures = clockOffsets.figures(of: node) else {
+      return nil
+    }
+    return .clockOffsetExceeded(figures)
+  }
+
+  /// Refuses a claim from `node` while its clock standing is `refused`, counted.
+  private nonisolated func requireClockNotRefused(_ node: String) throws(QueueRejection) {
+    guard let refusal = clockRefusal(of: node) else { return }
+    countWithheld(from: node)
+    throw refusal
+  }
+
+  /// Carries out a move of a node's clock standing (docs/spec/time.md, "Limits"): logged, and raised when to
+  /// `warning` or `refused`. Into `refused`, its waiting claims end with no work and every offer it holds ends
+  /// `clock_offset`, requeued with no retry counted and no exclusion, but a held side-effects offer, left to the
+  /// node's next heartbeat (docs/spec/job-queue.md, "Offers that lapse"); what it runs is left alone. Out of a standing
+  /// that withholds work, its waiting claims look again.
+  package func clockStandingChanged(_ change: ClockStandingChange) {
+    notices(
+      .clockStandingChanged(node: change.node, from: change.from, to: change.to, figures: change.figures))
+    switch change.to {
+    case .warning: alerts(.clockOffsetWarning(node: change.node, figures: change.figures))
+    case .refused: alerts(.clockOffsetRefused(node: change.node, figures: change.figures))
+    case .ok, .unmeasured: break
+    }
+    if change.to == .refused {
+      for (id, waiter) in waiters where waiter.node == change.node && !waiter.expired {
+        countWithheld(from: change.node)
+        expire(id)
+      }
+      let now = self.now
+      do {
+        try write { connection in
+          for attempt in try connection.offers(on: change.node) {
+            guard let job = try connection.job(attempt.jobID) else { throw CorruptRow() }
+            // A held side-effects offer the node may have run waits for its next heartbeat, as always.
+            guard try !isHeld(attempt, of: job, at: now, in: connection) else { continue }
+            try endUnstarted(attempt, otherwise: .clockOffset, at: now, in: connection)
+          }
+        }
+      } catch {
+        // Each still ends when the node lists it or starts it, or when it times out.
+        notices(.clockOffsetOffersKept(node: change.node, reason: error.reason))
+      }
+    }
+    do {
+      checkRefusedShare(alive: Self.alive(try read { try $0.nodes() }))
+    } catch {
+      // Left as it was rather than counting nodes that may not be alive; the sweep checks it again.
+      notices(.metricsRefreshFailed(reason: error.reason))
+    }
+    // The node's own claims look again out of a standing that withholds work, and others for the jobs requeued.
+    wakeWaiters()
+  }
+
+  /// The nodes alive among `rows`: neither suspect nor lost.
+  static func alive(_ rows: [NodeRow]) -> Set<String> {
+    Set(rows.filter { $0.liveness == .alive }.map(\.nodeID))
+  }
+
+  /// Raises `clock_offset_refused_share` once more than its share of the `alive` nodes measured stand `refused`, with
+  /// enough measured, and notes when they fall back to it; `node_clock_refused_share_firing` follows. Only an alert:
+  /// it changes no standing.
+  func checkRefusedShare(alive: Set<String>) {
+    let tally = clockOffsets.tally(among: alive)
+    let reached =
+      tally.measured >= clockOffsetLimits.refusedShareMinimumNodes
+      && tally.refused * 100 > clockOffsetLimits.refusedSharePercent * tally.measured
+    guard reached != refusedShareRaised else { return }
+    refusedShareRaised = reached
+    metrics.set(MetricCatalogue.nodeClockRefusedShareFiring, to: reached ? 1 : 0)
+    if reached {
+      alerts(
+        .clockOffsetRefusedShare(
+          refused: tally.refused, measured: tally.measured,
+          medianOffsetMilliseconds: tally.medianOffsetMilliseconds))
+    } else {
+      notices(.clockOffsetRefusedShareCleared(refused: tally.refused, measured: tally.measured))
+    }
   }
 
   /// The most raw roster bytes one heartbeat reply carries; at least one roster goes whatever its size.

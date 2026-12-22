@@ -109,6 +109,8 @@ enum Counted {
   case overCapacity(node: String)
   /// The node refused an offer because its clock refuses new work.
   case clockRefused(node: String)
+  /// An offer ended for the node's clock standing.
+  case clockOffsetWithheld(node: String)
   /// The node may have become excluded from a job: an offer of it ended abandoned, for its clock or otherwise, or a
   /// refusal of it was recorded. Whether it did is read once the transaction has committed, as a failed read inside
   /// it could roll it back.
@@ -134,6 +136,7 @@ extension JobQueue {
       case .lapsedOffer(let node): increment(MetricCatalogue.nodeOffersLapsedTotal, node: node)
       case .overCapacity(let node): increment(MetricCatalogue.nodeOverCapacityTotal, node: node)
       case .clockRefused(let node): increment(MetricCatalogue.nodeClockRefusalsTotal, node: node)
+      case .clockOffsetWithheld(let node): countWithheld(from: node)
       case .exclusionCandidate: break
       case .decision(let labels, _): metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
       case .violation(let node, let reason):
@@ -159,9 +162,10 @@ extension JobQueue {
     case .offerTimedOut, .nodeSuspect: uncommitted.append(.lapsedOffer(node: attempt.nodeID))
     case .overCapacity: uncommitted.append(.overCapacity(node: attempt.nodeID))
     case .clockRefused: uncommitted.append(.clockRefused(node: attempt.nodeID))
+    case .clockOffset: uncommitted.append(.clockOffsetWithheld(node: attempt.nodeID))
     default: break
     }
-    guard state == .abandoned, reason != .startNotPermitted else { return }
+    guard state == .abandoned, reason != .startNotPermitted, reason != .clockOffset else { return }
     uncommitted.append(
       .exclusionCandidate(
         job: attempt.jobID, node: attempt.nodeID, end: reason == .clockRefused ? .clockRefused : .abandoned,
@@ -218,6 +222,11 @@ extension JobQueue {
     }
   }
 
+  /// Counts a claim, start or offer withheld from `node` for its clock standing.
+  nonisolated func countWithheld(from node: String) {
+    increment(MetricCatalogue.nodeClockOffsetWithheldTotal, node: node)
+  }
+
   private nonisolated func increment(
     _ family: MetricFamily, node: String, then labels: [LabelValue] = []
   ) {
@@ -243,6 +252,8 @@ extension JobQueue {
       notices(.metricsRefreshFailed(reason: error.reason))
       return
     }
+    // Last, once the nodes the roster no longer lists are forgotten; with no roster, of every node heard.
+    defer { checkRefusedShare(alive: Self.alive(reading.nodes)) }
     for state in OpenJobState.allCases {
       metrics.set(
         MetricCatalogue.queueJobs, to: Double(reading.jobs[state.rawValue] ?? 0), labels: [LabelValue(state)])
@@ -355,7 +366,7 @@ extension Connection {
       SELECT EXISTS (SELECT 1 FROM job_refusals WHERE job_id = ?1 AND node_id = ?2),
         (SELECT count(*) FROM attempts
           WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned'
-            AND end_reason NOT IN ('start_not_permitted', 'clock_refused')),
+            AND end_reason NOT IN ('start_not_permitted', 'clock_refused', 'clock_offset')),
         (SELECT count(*) FROM attempts
           WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned' AND end_reason = 'clock_refused')
       """, [.blob(job), .text(node)]
@@ -363,16 +374,5 @@ extension Connection {
       ExclusionBasis(
         refused: try $0.integer(0) != 0, abandoned: try $0.integer(1), clockRefused: try $0.integer(2))
     } ?? ExclusionBasis(refused: false, abandoned: 0, clockRefused: 0)
-  }
-
-  /// How many of `node`'s offers of the job lapsed.
-  func abandonedOffers(job: Data, node: String) throws -> Int64 {
-    try row(
-      """
-      SELECT count(*) FROM attempts
-      WHERE job_id = ?1 AND node_id = ?2 AND state = 'abandoned'
-        AND end_reason NOT IN ('start_not_permitted', 'clock_refused')
-      """, [.blob(job), .text(node)]
-    ) { try $0.integer(0) } ?? 0
   }
 }

@@ -104,6 +104,20 @@ public enum MetricCatalogue {
     "node_clock_samples_total", .counter,
     "Heartbeats taken, by what each did to the estimate: taken, discarded, unmatched, reset or unmeasured.",
     labels: [.node, .enumeration("result", ClockSampleResult.self)])
+  public static let nodeClockStanding = MetricFamily(
+    "node_clock_standing", .gauge,
+    "1 for the node's clock standing against the offset limits, 0 for every other.",
+    labels: [.node, .enumeration("standing", ClockStanding.self)])
+  public static let nodeClockStandings = MetricFamily(
+    "node_clock_standings", .gauge, "Nodes heard since the coordinator started, by clock standing.",
+    labels: [.enumeration("standing", ClockStanding.self)])
+  public static let nodeClockRefusedShareFiring = MetricFamily(
+    "node_clock_refused_share_firing", .gauge,
+    "1 from a raise of clock_offset_refused_share until it clears, 0 otherwise.")
+  public static let nodeClockOffsetWithheldTotal = MetricFamily(
+    "node_clock_offset_withheld_total", .counter,
+    "Claims and starts refused, and offers and waiting claims ended, for the node's clock standing.",
+    labels: [.node])
 
   // MARK: Authorization and roster
 
@@ -219,6 +233,14 @@ public enum MetricCatalogue {
     "clock_samples_total", .counter,
     "Answers this node measured, by result: taken, discarded, reset or stale.",
     labels: [.enumeration("result", ClockSampleResult.self)])
+  public static let clockOffsetMeasured = MetricFamily(
+    "clock_offset_measured", .gauge,
+    "1 once this node's estimate since it started has been within its refuse limit, and it takes work; 0 until then."
+  )
+  public static let clockStanding = MetricFamily(
+    "clock_standing", .gauge,
+    "1 for this node's clock standing as the coordinator last reported it, 0 for every other.",
+    labels: [.enumeration("standing", ClockStanding.self)])
 
   // MARK: Alerts
 
@@ -314,7 +336,8 @@ public enum MetricCatalogue {
     nodeExclusionsTotal,
     nodeProtocolViolationsTotal, nodeCapacityMemoryBytes, nodeCapacityCpuMillis, nodeMetricsReportsTotal,
     nodeMetricsReportAgeSeconds, nodeMetricsSamplesDroppedTotal, nodeMetricsRunChangesTotal,
-    nodeClockOffsetSeconds, nodeClockOffsetBoundSeconds, nodeClockSamplesTotal,
+    nodeClockOffsetSeconds, nodeClockOffsetBoundSeconds, nodeClockSamplesTotal, nodeClockStanding,
+    nodeClockStandings, nodeClockRefusedShareFiring, nodeClockOffsetWithheldTotal,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
     rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,
     rosterDeliveredTotal, rosterDeliveryBytes,
@@ -324,7 +347,7 @@ public enum MetricCatalogue {
     enrollmentAttemptsTotal, enrollmentPending,
     clockState, clockHighWaterTimestampSeconds, clockBehindSeconds, clockEventsTotal, clockWorkRefusedTotal,
     clockResetPublishedTotal, clockResetRefusedTotal, clockResetAppliedTotal, clockOffsetSeconds,
-    clockOffsetBoundSeconds, clockRoundTripSeconds, clockSamplesTotal,
+    clockOffsetBoundSeconds, clockRoundTripSeconds, clockSamplesTotal, clockOffsetMeasured, clockStanding,
     alertsTotal, alertLastRaisedTimestampSeconds,
     workerSystemReserveBytes, workerMemoryPressureEventsTotal, workerSwapUsedBytes, workerRequestsResentTotal,
     workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,

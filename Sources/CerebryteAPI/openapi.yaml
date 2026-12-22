@@ -290,7 +290,11 @@ paths:
         mark, a claim signed no later than the latest claim or heartbeat it
         took from the node before the reset is refused 409
         `signed_before_reset`, since it may be a copy (docs/spec/time.md);
-        sign a new one once the node's clock is past that time.
+        sign a new one once the node's clock is past that time. While the
+        node's clock standing is `refused`, a claim is refused with 403
+        `clock_offset_exceeded`, carrying the coordinator's reading, and a
+        claim waiting when it turns `refused` ends with no work; while it is
+        `unmeasured`, a claim waits (docs/spec/time.md, "Limits").
       x-cerebryte-authz:
         permission: node.jobs.run
         scopes: [job_classes, node_labels]
@@ -326,7 +330,10 @@ paths:
         the node's own report is exceeded, `roster_cap_exceeded` when only its
         roster caps are. A start checked under a roster replaced before it was
         applied is refused with 409 `roster_changed` and the offer stands; send
-        it again.
+        it again. While the node's clock standing is `refused`, a start is
+        refused with 403 `clock_offset_exceeded`, carrying the coordinator's
+        reading, and the offer ends `clock_offset`, requeued with no retry
+        counted and no exclusion (docs/spec/time.md, "Limits").
       x-cerebryte-authz:
         permission: node.jobs.run
         scopes: [job_classes, node_labels]
@@ -439,7 +446,11 @@ paths:
         raw clock, so the node can measure its clock's offset. A heartbeat
         whose `clock` echoes the times of the node's last answered heartbeat
         gives the coordinator its own measure of the node's clock
-        (docs/spec/time.md, "Measurement").
+        (docs/spec/time.md, "Measurement"). Each heartbeat taken moves the
+        node's clock standing against the offset limits, which the response
+        carries in `clock_standing`. A heartbeat is never refused for it; while
+        it is `refused`, an offer the heartbeat lists is answered `withdrawn`
+        and ends `clock_offset` (docs/spec/time.md, "Limits").
       x-cerebryte-authz:
         permission: node.heartbeat
         also_requires: [node.jobs.run]
@@ -1481,6 +1492,21 @@ components:
             `clock-reset` the heartbeat's answer would have carried.
         clock:
           $ref: "#/components/schemas/ExchangeTimes"
+        clock_offset_milliseconds:
+          type: integer
+          format: int64
+          description: |
+            On `clock_offset_exceeded` only: the coordinator's estimate of the
+            node's clock less its own, rounded to the millisecond. Without
+            `clock_offset_bound_milliseconds` the coordinator holds no estimate,
+            and the offset is more than this, rounded down (docs/spec/time.md,
+            "Limits").
+        clock_offset_bound_milliseconds:
+          type: integer
+          format: int64
+          description: |
+            With `clock_offset_milliseconds`, how far the offset can be from the
+            estimate, rounded up.
     Band:
       type: string
       enum: [urgent, interactive, ci, batch, background]
@@ -1744,6 +1770,50 @@ components:
             The node verifies it against its own roster before applying it.
         clock:
           $ref: "#/components/schemas/ExchangeTimes"
+        clock_standing:
+          $ref: "#/components/schemas/ClockStanding"
+    ClockStanding:
+      type: object
+      required: [standing, warn_milliseconds, refuse_milliseconds]
+      description: |
+        Where the node's clock stands against the offset limits the coordinator
+        judges it by, after the heartbeat answered (docs/spec/time.md,
+        "Limits"). Unsigned, as `ExchangeTimes` is: a node acts on its own
+        measure, never on this.
+      properties:
+        standing:
+          type: string
+          enum: [unmeasured, ok, warning, refused]
+          description: |
+            `unmeasured` until a reading is within the refuse limit since the
+            coordinator started, for a node whose heartbeats carry
+            `clock.sent_at_milliseconds`; `warning` and `refused` past the warn
+            and refuse limits. While `unmeasured` or `refused`, the node is
+            offered no new work; while `refused`, its claims and starts are
+            refused with 403 `clock_offset_exceeded`.
+        offset_milliseconds:
+          type: integer
+          format: int64
+          description: |
+            The coordinator's latest reading of the node's clock less its own,
+            as `Problem.clock_offset_milliseconds`. Absent before one.
+        bound_milliseconds:
+          type: integer
+          format: int64
+          description: As `Problem.clock_offset_bound_milliseconds`.
+        warn_milliseconds:
+          type: integer
+          format: int64
+          description: |
+            The warn limit this heartbeat was judged by, a vault node's
+            included; at least 2000 for a heartbeat without
+            `clock.sent_at_milliseconds`, judged by its header's second.
+        refuse_milliseconds:
+          type: integer
+          format: int64
+          description: |
+            The refuse limit this heartbeat was judged by, held to 2000 as the
+            warn limit is.
     ExchangeTimes:
       type: object
       required: [received_at_milliseconds, replied_at_milliseconds]

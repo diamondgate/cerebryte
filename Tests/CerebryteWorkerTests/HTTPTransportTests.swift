@@ -79,6 +79,10 @@ private func job() throws -> Data {
         "clock": [
           "received_at_milliseconds": 1_800_000_000_010, "replied_at_milliseconds": 1_800_000_000_013,
         ],
+        "clock_standing": [
+          "standing": "refused", "offset_milliseconds": -6_000, "bound_milliseconds": 18,
+          "warn_milliseconds": 1_000, "refuse_milliseconds": 5_000,
+        ],
       ]))
   ])
   let answer = await (try makeTransport(stub)).send(.heartbeat(Data("heartbeat".utf8)))
@@ -96,7 +100,10 @@ private func job() throws -> Data {
           maximumClaimWaitSeconds: 20,
           rosters: DeliveredRosters(rosters: [roster], rosterVersion: 2, checkpoint: checkpoint),
           clockReset: reset,
-          clock: CoordinatorTimes(receivedAt: 1_800_000_000_010, repliedAt: 1_800_000_000_013))))
+          clock: CoordinatorTimes(receivedAt: 1_800_000_000_010, repliedAt: 1_800_000_000_013),
+          clockStanding: ReportedClockStanding(
+            standing: .refused, offsetMilliseconds: -6_000, boundMilliseconds: 18, warnMilliseconds: 1_000,
+            refuseMilliseconds: 5_000))))
   #expect(stub.requests.map(\.path) == ["/nodes/heartbeat"])
 }
 

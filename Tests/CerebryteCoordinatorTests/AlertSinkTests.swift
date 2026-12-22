@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
@@ -31,6 +32,10 @@ private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
   case .sealingCheckFailed: .sealingCheckFailed(check: .dropPrekeys, reason: "store_unavailable")
   case .enrollmentWithoutToken: .enrollmentWithoutToken(tokenID: "ef", suppressed: 0)
   case .clockRefusalsRepeated: .clockRefusalsRepeated(node: Fleet.mac, jobID: "ab", refusals: 3)
+  case .clockOffsetWarning: .clockOffsetWarning(node: Fleet.mac, figures: figures)
+  case .clockOffsetRefused: .clockOffsetRefused(node: Fleet.mac, figures: figures)
+  case .clockOffsetRefusedShare:
+    .clockOffsetRefusedShare(refused: 3, measured: 4, medianOffsetMilliseconds: 7_200)
   case .coordinatorUnreachable, .attemptsFencedRepeatedly, .clockSkewSuspected, .identityKeyMismatch,
     .cancelRefused, .resultDeliveryUnconfirmed, .prekeyUnpublished, .prekeyChurn, .payloadUnsealFailed,
     .sessionFrameRejected, .sessionHandshakeRefusals, .sessionCapacityReached, .sessionSuiteBelowFloor,
@@ -38,6 +43,11 @@ private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
     nil
   }
 }
+
+/// A reading 6 s ahead, bounded from below only.
+private let figures = ClockOffsetFigures(
+  ClockOffsetReading(lowestMicroseconds: 6_000_000, highestMicroseconds: nil), estimate: nil,
+  limits: ClockOffsetLimitSettings.defaults.limits(vaultNode: false))
 
 /// One alert of each kind the queue raises, in the order of the tokens.
 private let everyQueueAlert: [QueueAlert] = AlertLabel.allCases.compactMap(queueAlert)
@@ -59,7 +69,25 @@ private func registry() -> MetricRegistry { MetricRegistry(role: .coordinator, n
   for token in AlertLabel.allCases {
     if let alert = queueAlert(token) { #expect(alert.token == token) }
   }
-  #expect(everyQueueAlert.count == 12)
+  #expect(everyQueueAlert.count == 15)
+}
+
+/// The share alert says the coordinator's own clock may be the one wrong, and where to look, with the counts and the
+/// nodes' median offset, `none` before any is read.
+@Test(.timeLimit(.minutes(1)), arguments: [(7_200, "7200"), (nil, "none")] as [(Int64?, String)])
+func theRefusedShareAlertPointsAtTheCoordinatorsOwnClock(median: Int64?, logged: String) {
+  let log = CapturedLog()
+  sink(log, registry()).queueAlerts(
+    .clockOffsetRefusedShare(refused: 3, measured: 4, medianOffsetMilliseconds: median))
+  let line = log.all.first
+  #expect(line?.1 == "clock_offset_refused_share")
+  #expect(
+    line?.2.mapValues { "\($0)" } == [
+      "alert": "true", "refused": "3", "measured": "4", "median_offset_milliseconds": "\(logged)",
+      "fix":
+        "most measured nodes are refused at once, so the coordinator's own clock may be the one wrong: check it "
+        + "against a trusted time source first (docs/operations.md, \"Clock offset limits\", step 3)",
+    ])
 }
 
 @Test(.timeLimit(.minutes(1))) func eachQueueAlertIsLoggedUnderItsTokenWithAlertTrue() {

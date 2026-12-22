@@ -46,7 +46,8 @@ struct Harness {
     nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true,
     clockOffsetWindow: Int64 = JobQueue.defaultClockOffsetWindow,
     clockOffsetRestartFloor: Int64 = JobQueue.defaultClockOffsetRestartFloor,
-    clockOffsetRestartDriftPPM: Int64 = JobQueue.defaultClockOffsetRestartDriftPPM
+    clockOffsetRestartDriftPPM: Int64 = JobQueue.defaultClockOffsetRestartDriftPPM,
+    clockOffsetLimits: ClockOffsetLimitSettings = .defaults
   ) throws {
     fleet = try Fleet(trust: trust)
     database = try inMemoryCoordinatorDatabase()
@@ -59,7 +60,8 @@ struct Harness {
       clockRefusals: clockRefusals, clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold,
       nodeMetricsStaleAfter: nodeMetricsStaleAfter, exportsNodeReports: exportsNodeReports,
       clockOffsetWindow: clockOffsetWindow, clockOffsetRestartFloor: clockOffsetRestartFloor,
-      clockOffsetRestartDriftPPM: clockOffsetRestartDriftPPM, latestClockReset: { latestReset.current })
+      clockOffsetRestartDriftPPM: clockOffsetRestartDriftPPM, clockOffsetLimits: clockOffsetLimits,
+      latestClockReset: { latestReset.current })
   }
 
   var clock: ManualClock { fleet.clock }

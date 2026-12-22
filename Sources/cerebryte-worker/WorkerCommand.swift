@@ -382,6 +382,14 @@ struct Run: AsyncParsableCommand {
       """)
   var clockOffsetRestartDriftPpm = WorkerLimits.standard.clockOffsetRestartDriftPpm
 
+  @Option(
+    help: """
+      Take no work after a start until the clock is within this many milliseconds of the coordinator's either \
+      way, by the worker's own estimate. From 1000 to 60000, and over the step the estimate can miss: the restart \
+      floor plus its drift over the window's heartbeats.
+      """)
+  var clockOffsetRefuseMilliseconds = WorkerLimits.standard.clockOffsetRefuseMilliseconds
+
   /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
   @Option(
     help: ArgumentHelp(
@@ -441,7 +449,8 @@ struct Run: AsyncParsableCommand {
         unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
         metricsReportIntervalSeconds: metricsReportIntervalSeconds, clockOffsetWindow: clockOffsetWindow,
         clockOffsetRestartFloorMilliseconds: clockOffsetRestartFloorMilliseconds,
-        clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm)
+        clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm,
+        clockOffsetRefuseMilliseconds: clockOffsetRefuseMilliseconds)
     }
   }
 

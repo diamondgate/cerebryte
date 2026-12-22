@@ -15,12 +15,17 @@ final class CoordinatorClock: Sendable {
   private let logger: Logger
   private let report: Mutex<ClockReport>
   private let resetRefusals: Mutex<EventWindow>
+  private let resetAgreementLimit: Duration
 
+  /// - Parameter resetAgreementMilliseconds: how far ahead of the system clock a reset of its own mark may be
+  ///   issued: the coordinator's refuse limit, `clock_offset_refuse_milliseconds`.
   init(
     clockGuard: ClockGuard, alerts: AlertSink, metrics: MetricRegistry, logger: Logger,
-    resetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow
+    resetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow,
+    resetAgreementMilliseconds: Int64 = ClockOffsetLimitSettings.defaults.refuseMilliseconds
   ) {
     self.clockGuard = clockGuard
+    resetAgreementLimit = .milliseconds(resetAgreementMilliseconds)
     self.alerts = alerts
     self.metrics = metrics
     self.logger = logger
@@ -45,10 +50,10 @@ final class CoordinatorClock: Sendable {
   func flush() { write { try clockGuard.flush() } }
 
   /// Applies `reset` to this coordinator's mark (docs/spec/time.md, "Reset"), as `nodeID`, its enrolled id, with
-  /// the clocks' agreement held to the backwards limit. What it writes is logged, counted and raised at once.
+  /// the clocks' agreement held to its refuse limit, and the guard holding that to the backwards limit. What it
+  /// writes is logged, counted and raised at once.
   func apply(_ reset: ClockReset, as nodeID: String) throws(ClockResetRefusal) {
-    let limit = Duration.seconds(clockGuard.settings.backwardsLimitSeconds)
-    let events = try clockGuard.applyReset(reset, nodeID: nodeID, agreementLimit: limit)
+    let events = try clockGuard.applyReset(reset, nodeID: nodeID, agreementLimit: resetAgreementLimit)
     metrics.increment(MetricCatalogue.clockResetAppliedTotal)
     record(events)
     metrics.exportClock(clockGuard.status)
