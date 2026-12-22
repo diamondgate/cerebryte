@@ -162,6 +162,33 @@ private func exchange(
     repliedAt: sentAt - behind + 6)
 }
 
+/// A node whose clock stepped ahead after its last answer shows it in its next heartbeat's one-way bound before any
+/// exchange can: a bound past the estimate's is certainly so, and the heartbeat is judged by it, not by the estimate
+/// the step left behind (docs/spec/time.md, "Readings").
+@Test(.timeLimit(.minutes(1))) func aHeartbeatShowingTheNodeFurtherAheadThanItsEstimateIsJudgedByThat() throws
+{
+  var settings = ClockOffsetLimitSettings()
+  settings.samples = 1
+  let offsets = NodeClockOffsets(window: 8, metrics: .forTests())
+  exchange(offsets, sentAt: start)
+  exchange(offsets, sentAt: start + 15_000, echoing: start)
+  #expect(offsets.standing(of: Fleet.mac) == .ok)
+  let estimate = try #require(offsets.estimate(of: Fleet.mac))
+  #expect(estimate.sample.highest < 1_000)
+
+  let sentAt = start + 30_000
+  let moved = offsets.exchanged(
+    by: Fleet.mac,
+    reporting: clock(
+      sentAt: sentAt,
+      echo: HeartbeatExchange(sentAtMilliseconds: start + 15_000, receivedAtMilliseconds: start + 15_020)),
+    receivedAt: sentAt - 3_000 + 5, repliedAt: sentAt - 3_000 + 6, limits: settings.limits(vaultNode: false))
+  #expect(moved?.to == .warning)
+  #expect(moved?.figures.offsetMilliseconds == 2_994)
+  #expect(moved?.figures.boundMilliseconds == nil)
+  #expect(offsets.estimate(of: Fleet.mac) != nil)
+}
+
 /// An exchange whose bounds share no offset with the estimate's shows the node's clock, or the coordinator's,
 /// stepped: the estimate starts again from it alone, counted as `reset`.
 @Test(.timeLimit(.minutes(1))) func anExchangeThatSharesNoOffsetWithTheEstimateStartsItAgain() throws {
