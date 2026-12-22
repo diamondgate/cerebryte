@@ -165,7 +165,7 @@ public actor Conversation {
         calls += 1
         let answer = await answer(
           requested, overLimit: calls > limits.toolCalls, asked: response.stop == .toolUse, into: events)
-        record(requested.call, answer, into: events)
+        await record(requested.call, answer, into: events)
         events.yield(.toolFinished(requested.call, summary: answer.summary))
         results.append(.toolResult(id: requested.call.id, content: answer.content, isError: answer.isError))
       }
@@ -299,7 +299,7 @@ public actor Conversation {
 
     if permission.effect == .signedChange {
       do {
-        try journal?.record(entry(call, permission, outcome: "started"))
+        try await journal?.record(entry(call, permission, outcome: "started"))
       } catch {
         auditFailed(.started, error)
         events.yield(.notice("The change was not made because the audit journal could not be written."))
@@ -322,7 +322,7 @@ public actor Conversation {
   /// Counts one call, and journals what became of it if it changed state or was refused or declined.
   private func record(
     _ call: ToolCall, _ answer: Answer, into events: AsyncStream<ConversationEvent>.Continuation
-  ) {
+  ) async {
     metrics?.toolCall(tool: call.name, outcome: answer.outcome, seconds: answer.seconds)
     guard let permission = answer.permission else { return }
     metrics?.approval(tool: call.name, decision: permission.decision)
@@ -331,7 +331,7 @@ public actor Conversation {
     let rejected = [.refused, .declined, .denied].contains(answer.outcome)
     guard changed || rejected, !answer.isJournalUnavailable else { return }
     do {
-      try journal?.record(
+      try await journal?.record(
         entry(call, permission, outcome: answer.outcome.rawValue, result: answer.result))
     } catch {
       auditFailed(.outcome, error)
