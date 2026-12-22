@@ -49,7 +49,7 @@ struct SessionFleet {
 
   func initiator(
     as id: String = SessionFleet.initiator, to responder: String = SessionFleet.responder,
-    monotonic: any Clock<Duration> = ContinuousClock()
+    monotonic: any Clock<Duration> = ManualSleepClock()
   ) throws -> SessionInitiator {
     try SessionInitiator(
       identity: identity(id), responder: responder, roster: roster, highestEpochSeen: 1, clock: clock,
@@ -66,7 +66,7 @@ struct SessionFleet {
     return SessionInitiator(
       hello: hello, responder: SessionFleet.responder, identity: identity(id),
       verifier: HandshakeVerifier(roster: roster, highestEpochSeen: 1, clock: clock),
-      signingClock: clock, start: HandshakeStart(clock: clock, monotonic: ContinuousClock()), ephemeral: key)
+      signingClock: clock, start: HandshakeStart(clock: clock, monotonic: ManualSleepClock()), ephemeral: key)
   }
 
   /// - Parameter clock: what the responder reads and signs by, the fleet's unless given.

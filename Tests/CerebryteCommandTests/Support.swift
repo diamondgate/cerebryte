@@ -112,8 +112,12 @@ final class CommandScene: @unchecked Sendable {
   let log = CapturedLog()
   /// The newest roster the coordinator holds.
   let current: Mutex<VerifiedRoster>
+  /// What a command times its session handshake on.
+  let monotonic: SteppingClock
 
-  init(coordinatorClockOffset: TimeInterval = 0) async throws {
+  /// - Parameter handshakeTakes: how long each session handshake takes, by the command's monotonic clock.
+  init(coordinatorClockOffset: TimeInterval = 0, handshakeTakes: Duration = .zero) async throws {
+    monotonic = SteppingClock(step: handshakeTakes)
     fleet = try Fleet()
     state = try TemporaryDirectory()
     home = try TemporaryDirectory()
@@ -225,13 +229,15 @@ final class CommandScene: @unchecked Sendable {
     _ terminal: TestTerminal, variables: [String: String] = [:],
     carrier: (@Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport)? = nil
   ) -> cerebryte.Environment {
-    cerebryte.Environment(
+    var environment = cerebryte.Environment(
       terminal: terminal, variables: variables, homeDirectory: home.path, wallClock: clock,
       sleeper: ContinuousClock(), pollInterval: .milliseconds(20),
       connect: carrier ?? { address, logger in APICarrier(address: address, logger: logger) },
       // Every open in this process waits behind one waiting for a lock: the 5 s a command waits would hold up the
       // tests running beside one that holds a lock on purpose.
       stateLockWaitMilliseconds: 100)
+    environment.monotonic = monotonic
+    return environment
   }
 
   /// Runs `arguments` against the coordinator at `coordinator`, with the client's state directory unless they name
@@ -279,6 +285,37 @@ enum SceneError: Error {
 /// `localhost`, which is either loopback address.
 func serving(_ scene: CommandScene, _ body: @Sendable (String) async throws -> Void) async throws {
   try await serving(try scene.application(), body)
+}
+
+/// A monotonic clock that moves on by `step` at each read after the first, so what it times from one read to the
+/// next takes `step`, however long it really took: a session handshake, read as it starts and as it checks the
+/// accept, takes `step`. A sleep moves it to the deadline.
+final class SteppingClock: Clock, Sendable {
+  struct Instant: InstantProtocol {
+    var offset: Duration
+
+    func advanced(by duration: Duration) -> Instant { Instant(offset: offset + duration) }
+    func duration(to other: Instant) -> Duration { other.offset - offset }
+    static func < (lhs: Instant, rhs: Instant) -> Bool { lhs.offset < rhs.offset }
+  }
+
+  let step: Duration
+  private let next = Mutex(Duration.zero)
+
+  init(step: Duration) { self.step = step }
+
+  var now: Instant {
+    next.withLock { next in
+      defer { next += step }
+      return Instant(offset: next)
+    }
+  }
+
+  var minimumResolution: Duration { .zero }
+
+  func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+    next.withLock { $0 = max($0, deadline.offset) }
+  }
 }
 
 /// Runs `body` with the address of `application`, listening on a loopback port.

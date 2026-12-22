@@ -72,6 +72,18 @@ func whoamiWarnsWhenTheClocksAreFurtherApartThanTheBound() async throws {
   }
 }
 
+/// The command times its handshake on the environment's monotonic clock: one slow in coming, by it, widens the bound
+/// whoami shows, and a coordinator 1 s ahead then shows as 0 within 3 s.
+@Test(.timeLimit(.minutes(1)))
+func whoamiShowsTheBoundASlowHandshakeWidens() async throws {
+  let scene = try await CommandScene(coordinatorClockOffset: 1, handshakeTakes: .seconds(3))
+  try await serving(scene) { coordinator in
+    let ran = await scene.run(["whoami"], at: coordinator)
+    #expect(ran.status == 0)
+    #expect(ran.output.hasSuffix("clock_offset_seconds: 0\nclock_offset_bound_seconds: 3\n"))
+  }
+}
+
 /// Every command that opens a session warns of the clock offset, as `whoami` does, at the default of 5 s; one off by
 /// less does not.
 @Test(.timeLimit(.minutes(1)), arguments: [(6, true), (4, false)] as [(TimeInterval, Bool)])

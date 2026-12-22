@@ -27,10 +27,11 @@ private struct Connected {
 
   /// - Parameters:
   ///   - coordinatorClockAhead: how far the coordinator's clock is ahead of the client's, in seconds.
+  ///   - acceptTakes: how long each accept takes to come back, by the client's monotonic clock.
   ///   - onSessionOpened: the hook the client hands each session it opens.
   init(
     scene: ClientFleet? = nil, coordinatorRoster: VerifiedRoster? = nil,
-    coordinatorClockAhead: TimeInterval = 0,
+    coordinatorClockAhead: TimeInterval = 0, acceptTakes: Duration = .zero,
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil
   ) throws {
     let scene = try scene ?? ClientFleet()
@@ -39,8 +40,10 @@ private struct Connected {
       rosters: try Self.chain(scene: scene, to: published),
       checkpoint: try scene.fleet.checkpoint(of: published))
     self.scene = scene
+    let monotonic = ManualSleepClock()
     coordinator = SessionCoordinator(
-      scene: scene, roster: published, directory: directory, clockAhead: coordinatorClockAhead)
+      scene: scene, roster: published, directory: directory, clockAhead: coordinatorClockAhead,
+      monotonic: monotonic, acceptTakes: acceptTakes)
     roster = try scene.clientRoster(log: log)
     if coordinatorRoster == nil {
       try roster.receive(
@@ -49,7 +52,7 @@ private struct Connected {
     }
     client = SessionClient(
       identity: try ClientIdentity.load(stateDirectory: scene.directory.path, database: scene.database),
-      roster: roster, carrier: coordinator, clock: scene.clock, logger: log.logger,
+      roster: roster, carrier: coordinator, clock: scene.clock, logger: log.logger, monotonic: monotonic,
       onSessionOpened: onSessionOpened)
   }
 
@@ -179,6 +182,21 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   connected.coordinator.restart()
   #expect(try await connected.client.send(listing).status == 200)
   #expect(heard.withLock { $0 } == [opened, opened])
+}
+
+/// The client times the handshake on the monotonic clock it is given: an accept 3 s in coming by it widens the bound
+/// the hook hears, and a coordinator 1 s ahead shows as 0 within 3 s.
+@Test(.timeLimit(.minutes(1))) func theHookHearsTheBoundASlowHandshakeWidens() async throws {
+  let heard = Mutex<[OpenedSession]>([])
+  let connected = try Connected(
+    coordinatorClockAhead: 1, acceptTakes: .seconds(3),
+    onSessionOpened: { opened in heard.withLock { $0.append(opened) } })
+  let opened = try await connected.client.openedSession()
+  #expect(opened.clockOffsetSeconds == 0)
+  #expect(opened.clockOffsetBoundSeconds == 3)
+  #expect(heard.withLock { $0 } == [opened])
+  let logged = try #require(connected.log.entries("session_opened").first)
+  #expect(logged.metadata["clock_offset_bound_seconds"] == "3")
 }
 
 /// A coordinator that has forgotten the session, as after a restart, answers `session_unknown`: the client opens a new
