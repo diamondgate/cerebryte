@@ -1,6 +1,6 @@
 # Time
 
-Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. The signed `clock-reset` object, a node's checks before it applies one, its delivery and the quarantine after it are implemented as [Reset](#reset) and [Quarantine](#quarantine) say. Each node's clock is measured against the coordinator's as [Measurement](#measurement) says, by the coordinator and by the worker, and judged by the operating limits [Limits](#limits) gives: the coordinator withholds work from a node beyond them, and a worker takes no work after it starts, and adopts no forward step, until its own measure agrees.
+Status: the backwards-clock guard on this page is implemented in `CerebryteStorage` (`ClockGuard`, `ClockMarkStore`), one of the targets that must build and test on Linux. The coordinator and the worker run on it and refuse new work as [In the coordinator and the worker](#in-the-coordinator-and-the-worker) says. The signed `clock-reset` object, a node's checks before it applies one, its delivery and the quarantine after it are implemented as [Reset](#reset) and [Quarantine](#quarantine) say. Each node's clock is measured against the coordinator's as [Measurement](#measurement) says, by the coordinator and by the worker, and judged by the operating limits [Limits](#limits) gives: the coordinator withholds work from a node beyond them, and a worker takes no work after it starts, and adopts no forward step, until its own measure agrees. A device measures its clock once as it enrolls, and stops before it sends anything when the two are certainly too far apart, and a client measures it at every session it opens, as [Enrollment](#enrollment) and [Sessions](#sessions) say.
 
 Every signed object is judged against the verifier's clock, within a 120 s tolerance either way ([signed-object.md](signed-object.md#verification)). A clock turned back far enough would make an expired object fresh again, revive an expired signer or prekey, and, once the object's replay record has been pruned, let the same object be accepted twice. The guard keeps a node's judgment of time from going backwards, whatever its system clock does.
 
@@ -353,6 +353,26 @@ Until a worker's traffic moves into sessions (#50), both estimates rest on the l
 - either estimate can be made to start again.
 
 It can do as much to the requests themselves, which also travel on that channel. The times are authenticated with the rest of the answer once a worker's traffic moves into sessions (#50).
+
+## Enrollment
+
+A device that enrolls, a worker, the coordinator through its own queue, or an operator device with `cerebryte enroll`, measures its clock against the coordinator's once, as it reads the authority (`GET /enrollment/authority`), before it makes a key or sends anything. The coordinator's answer carries `clock`, `received_at_milliseconds` and `replied_at_milliseconds`, read as for a heartbeat's answer, and the device times the read as a worker times a heartbeat ([Measurement](#measurement)): its raw clock as the read starts, after its monotonic clock, and its monotonic clock to the answer. The coordinator's clock less the device's is then strictly between the two bounds of that one sample, and the offset is their midpoint, to the millisecond, a half taken away from zero, within its bound of either.
+
+The device logs `enrollment_clock_offset` with `offset_milliseconds`, the coordinator's clock less its own, `bound_milliseconds` and `limit_milliseconds`: at info, or at warning when it stops. It stops only when the offset is certainly further than its limit either way, the whole sample past it, so a slow read, which widens the sample, never stops it. It then ends the enrollment, `enrollment_failed` with the reason `clock_offset_exceeded`, having sent nothing: the token is not used, and its bundle, if it is still at hand, enrolls once the clock is set right, until the token expires. The limit is:
+
+| Device | Limit |
+|---|---|
+| A worker | its `clock_offset_refuse_milliseconds` ([The worker](#the-worker)) |
+| The coordinator | its own `clock_offset_refuse_milliseconds` ([Limits](#limits)). It reads its own clock on both sides, so it measures about 0, and logs it all the same |
+| An operator device | `cerebryte enroll --clock-offset-limit-seconds`, 5 by default, 2 to 120 ([cli.md](../cli.md#enrollment)) |
+
+An answer without `clock`, or with times no offset fits, measures nothing and logs nothing, and the enrollment goes on. While the coordinator's clock refuses work it answers the read 503, as it answers every operation but `getHealth`, and the device waits within the token's window ([In the coordinator and the worker](#in-the-coordinator-and-the-worker)). The answer is not signed: on the loopback channel it is open to what [What the loopback channel can do](#what-the-loopback-channel-can-do) says of a heartbeat's answer, so a party on it can make a device stop, or go on, as it chooses. The request the device then signs carries its time, and is judged by the coordinator and the authority as ever.
+
+## Sessions
+
+A client's session handshake also shows the coordinator's clock against the client's ([session.md](session.md#the-client)). The client reads its clock, in whole milliseconds, before it signs the hello, after its monotonic clock, and times the handshake on its monotonic clock to its check of the accept, rounded up to the millisecond. The coordinator read its clock for the accept's `issued_at`, in whole seconds, somewhere in between, so its clock less the client's is strictly more than `issued_at` × 1000 − hello − 1 − elapsed and strictly less than `issued_at` × 1000 + 1000 − hello, in milliseconds. The offset is the midpoint of those bounds to the nearest second, a half taken up, and its bound the whole seconds, rounded up, from it to the further of the two: at least 1, since `issued_at` is a whole second, and more for a handshake that took longer. A step of the client's clock during the handshake moves neither.
+
+The client logs both in `session_opened`, `clock_offset_seconds` and `clock_offset_bound_seconds`, `whoami` prints them, and every command that opens a session warns on standard error when the offset is further than `--clock-offset-warning-seconds` ([cli.md](../cli.md#sessions)). The accept is signed, so the time is the coordinator's word. The vectors are in [`spec/vectors/clock-offset.json`](../../spec/vectors/clock-offset.json), under `sessions`.
 
 ## Event log
 

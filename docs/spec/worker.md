@@ -24,7 +24,7 @@ The worker takes these steps. Each writes its result before the next begins, so 
 
 | Step | What the worker does | What it keeps |
 |---|---|---|
-| Take up | Logs `enrollment_started` (`node_id`, `key_storage`, `confirmation`). Reads the authority's key and newest prekey (`GET /enrollment/authority`) and checks both against the bundle ([enrollment.md](enrollment.md#authority-key)). While the authority has published none, or the coordinator fails, it waits | `enrollment-taken-up.json`: when, the first time |
+| Take up | Logs `enrollment_started` (`node_id`, `key_storage`, `confirmation`). Reads the authority's key and newest prekey (`GET /enrollment/authority`) and checks both against the bundle ([enrollment.md](enrollment.md#authority-key)). It measures its clock against the coordinator's from the same read, logging `enrollment_clock_offset`, and ends the enrollment, having sent nothing, when the two are certainly further apart than its `clock_offset_refuse_milliseconds` ([time.md](time.md#enrollment)). While the authority has published none, or the coordinator fails, it waits | `enrollment-taken-up.json`: when, the first time |
 | Prepare | Makes the node key and a reply key, then signs the request and seals it to the authority | `node-key` or `node-hardware-key`, `enrollment-reply-key`, `enrollment-request.json`; the bundle is removed |
 | Send | `POST /enrollment/requests` until the coordinator holds it, then logs `enrollment_fingerprint_ready` (`request_id`) | `enrollment-sent.json` |
 | Wait | `GET /enrollment/requests/{requestId}/response` every 2 s | |
@@ -41,6 +41,7 @@ Any other refusal ends the enrollment. The worker removes every enrollment file,
 - the coordinator's refusals, such as `token_not_open` for a token never announced, or `token_used`;
 - `request_not_held`: the coordinator no longer holds the request, because it was denied, refused or has expired;
 - `enrollment_expired`, past the window above;
+- `clock_offset_exceeded`: the coordinator's clock is certainly further from the worker's than its refuse limit ([time.md](time.md#enrollment)). Nothing was sent, so the token is not used;
 - `adoption_too_large`: the rosters to adopt are larger than `enrollment-adopted.json` may be, 256 MiB, about 192 rosters at their largest;
 - `hardware_key_unavailable`: this Mac has no Secure Enclave, or one that cannot make the key;
 - `node_key_not_pinned`: a node key file is in the directory before the bundle is taken up, with no id pinned. The enrollment did not make it, so it neither uses nor removes it: the key stays for the operator;
