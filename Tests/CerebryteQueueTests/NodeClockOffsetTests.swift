@@ -109,7 +109,8 @@ private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
 }
 
 /// A heartbeat without the time it was signed at, from a node that does not measure, leaves the last answer held,
-/// and a heartbeat without a clock at all is no exchange.
+/// and a heartbeat without a clock at all is no exchange. Each is counted as `unmeasured`, so a node that does not
+/// measure is told from one not heard from.
 @Test(.timeLimit(.minutes(1))) func aHeartbeatThatDoesNotMeasureLeavesTheAnswerHeld() throws {
   let metrics = MetricRegistry.forTests()
   let offsets = NodeClockOffsets(window: 8, metrics: metrics)
@@ -123,6 +124,7 @@ private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
       sentAt: start + 3_000,
       echo: HeartbeatExchange(sentAtMilliseconds: start, receivedAtMilliseconds: start + 4)),
     receivedAt: start + 3_000, repliedAt: start + 3_000)
+  #expect(samples(metrics, "unmeasured") == 2)
   #expect(samples(metrics, "taken") == 1)
   #expect(offsets.estimate(of: Fleet.mac) != nil)
 }
