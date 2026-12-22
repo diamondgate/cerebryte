@@ -190,6 +190,9 @@ public struct Router: Sendable {
     return route
   }
 
+  /// Every route there is, by name.
+  public var routes: [Route] { config.routes.values.sorted { $0.name < $1.name } }
+
   /// Makes the route `name` the conversation's until it is switched again.
   public mutating func switchConversationRoute(to name: String) throws(RoutingConfigError) {
     guard config.routes[name] != nil else {
