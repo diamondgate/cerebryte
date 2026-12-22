@@ -82,7 +82,7 @@ struct ToolInvocations: Sendable {
     }
   }
 
-  private static var interrupted: Failure {
+  static var interrupted: Failure {
     .local("interrupted: the call was interrupted before anything was sent")
   }
 

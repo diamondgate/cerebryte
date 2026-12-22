@@ -48,6 +48,9 @@ struct Environment: Sendable {
   var monotonic: any Clock<Duration> = ContinuousClock()
   /// Given each session a command opens, in place of the command's warning of the clock offset on standard error.
   var sessionOpened: (@Sendable (OpenedSession) -> Void)?
+  /// Called once a change is signed, just before the client checks for an interrupt and sends it, so that a test can
+  /// interrupt at exactly that point.
+  var beforeSignedSend: (@Sendable () -> Void)?
 
   /// The process's.
   static var standard: Environment {

@@ -4,6 +4,7 @@ import HTTPTypes
 import Hummingbird
 import OpenAPIHummingbird
 import OpenAPIRuntime
+import Synchronization
 
 @testable import CerebryteCoordinator
 
@@ -29,6 +30,41 @@ enum Substitution: Sendable {
   case metricsText(Data)
   /// A node's report is answered with `bytes`.
   case nodeMetricsReport(Data)
+  /// A cancel is carried out, and its answer held back until the test releases it.
+  case holdsCancelAnswers(HeldAnswer)
+  /// The first cancels are answered 409 `roster_changed` and not carried out.
+  case refusesCancelsAsRosterChanged(RosterChanges)
+}
+
+/// Says when an answer is being held back, and holds it until released.
+final class HeldAnswer: Sendable {
+  private let arrival = AsyncStream<Void>.makeStream()
+  private let releasing = AsyncStream<Void>.makeStream()
+
+  func arrived() async { for await _ in arrival.stream { return } }
+  func release() { releasing.continuation.finish() }
+
+  fileprivate func hold() async {
+    arrival.continuation.yield()
+    for await _ in releasing.stream {}
+  }
+}
+
+/// Counts the cancels received, the first `refusing` of which are refused.
+final class RosterChanges: Sendable {
+  private let refusing: Int
+  private let count = Mutex(0)
+
+  init(refusing: Int) { self.refusing = refusing }
+
+  var received: Int { count.withLock { $0 } }
+
+  fileprivate func refuses() -> Bool {
+    count.withLock { count in
+      count += 1
+      return count <= refusing
+    }
+  }
 }
 
 extension CommandScene {
@@ -100,6 +136,20 @@ private struct SubstitutingTransport: ServerTransport {
       return { request, body, metadata in
         let (response, answer) = try await handler(request, body, metadata)
         return (response, try await relabeled(answer, as: named))
+      }
+    case (.holdsCancelAnswers(let held), .post, "/jobs/{jobId}/cancel"):
+      return { request, body, metadata in
+        let answer = try await handler(request, body, metadata)
+        await held.hold()
+        return answer
+      }
+    case (.refusesCancelsAsRosterChanged(let changes), .post, "/jobs/{jobId}/cancel"):
+      return { request, body, metadata in
+        guard changes.refuses() else { return try await handler(request, body, metadata) }
+        return (
+          HTTPResponse(status: .conflict, headerFields: [.contentType: "application/json"]),
+          HTTPBody(#"{"reason":"roster_changed"}"#)
+        )
       }
     case (.corruptsSubmissions, .post, "/jobs"):
       return { request, body, metadata in

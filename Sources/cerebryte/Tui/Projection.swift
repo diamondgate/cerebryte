@@ -120,6 +120,31 @@ enum Projection {
     return (.object(members), rejected + result(of: judged))
   }
 
+  /// A submission as the client knows it: its node ids are of the client's roster, its reasons the client's own.
+  static func submitted(_ job: SubmittedDiagnostic) -> JSONValue {
+    let leftOut = job.leftOut.map { node -> JSONValue in
+      .object(["node": .string(node.node), "reason": .string(node.reason)])
+    }
+    let refused = job.refused.map { prekey -> JSONValue in
+      .object(["node": prekey.node.map { .string($0) } ?? .null, "reason": .string(prekey.reason)])
+    }
+    return .object([
+      "job_id": .string(job.jobID), "state": .string(job.state.rawValue),
+      "sealed_to": .array(job.sealedTo.map { .string($0) }), "left_out": .array(leftOut),
+      "refused": .array(refused),
+    ])
+  }
+
+  /// `job` as a cancel left it; its id is the one signed.
+  static func cancelled(_ job: Components.Schemas.Job) -> (JSONValue, [UntrustedText]) {
+    var rejected: [UntrustedText] = []
+    let members: [String: JSONValue] = [
+      "job_id": checked(job.job_id, "job_id", isJobID, &rejected), "state": .string(job.state.rawValue),
+      "state_reason": checked(job.state_reason, "state_reason", isReason, &rejected),
+    ]
+    return (.object(members), rejected)
+  }
+
   /// The outcome of the job's result and the reason for it, or why it could not be verified.
   private static func result(of judged: JudgedJob) -> [UntrustedText] {
     guard let judgment = judged.judgment else { return [] }

@@ -4,6 +4,13 @@ import CerebryteMetrics
 
 /// The tools that read the fleet and change nothing.
 enum ReadTools {
+  /// The API operations each tool calls.
+  static let operations: [String: [String]] = [
+    "fleetHealth": ["getMetrics"], "listNodes": ["readDirectory", "getMetrics"],
+    "nodeReport": ["getNodeMetricsReport", "readDirectory"], "listJobs": ["listJobs"],
+    "getJob": ["getJob", "readDirectory"], "getPolicy": ["getSchedulingTuning"],
+  ]
+
   static func all(_ invocations: ToolInvocations) -> [Tool] {
     [
       fleetHealth(invocations), listNodes(invocations), nodeReport(invocations), listJobs(invocations),
@@ -135,7 +142,7 @@ enum ReadTools {
     Tool(
       definition: ToolDefinition(
         name: name, description: description, parameters: parameters, effect: .read, touchPossible: false),
-      handler: ReadHandler(call: run))
+      handler: ClosureHandler(call: run))
   }
 
   /// The plain values a call returns, so that nothing of its invocation outlives it.
@@ -159,19 +166,20 @@ enum ReadTools {
   }
 }
 
-private struct ReadHandler: ToolHandler {
+/// A tool that runs a closure.
+struct ClosureHandler: ToolHandler {
   let call: @Sendable (JSONValue) async -> ToolOutcome
 
   func run(_ input: JSONValue) async -> ToolOutcome { await call(input) }
 }
 
 extension JSONValue {
-  fileprivate func string(_ key: String) -> String? {
+  func string(_ key: String) -> String? {
     guard case .string(let text) = self[key] else { return nil }
     return text
   }
 
-  fileprivate func integer(_ key: String) -> Int64? {
+  func integer(_ key: String) -> Int64? {
     guard case .integer(let number) = self[key] else { return nil }
     return number
   }
