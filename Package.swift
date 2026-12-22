@@ -272,7 +272,7 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte",
       dependencies: [
-        "CerebryteAPI", "CerebryteClient", "CerebryteCore", "CerebryteDeviceEnrollment",
+        "CerebryteAgent", "CerebryteAPI", "CerebryteClient", "CerebryteCore", "CerebryteDeviceEnrollment",
         "CerebryteEnrollment",
         "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol", "CerebryteSession", "CerebryteStorage",
         "CerebryteTerminal",
@@ -329,8 +329,8 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteCommandTests",
       dependencies: [
-        "cerebryte", "CerebryteAPI", "CerebryteClient", "CerebryteCoordinator", "CerebryteDeviceEnrollment",
-        "CerebryteEnrollment",
+        "cerebryte", "CerebryteAgent", "CerebryteAPI", "CerebryteClient", "CerebryteCoordinator",
+        "CerebryteDeviceEnrollment", "CerebryteEnrollment",
         "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteStorage",
         "CerebryteTestSupport",
         .product(name: "HTTPTypes", package: "swift-http-types"),

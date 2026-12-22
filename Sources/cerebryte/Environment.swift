@@ -46,6 +46,8 @@ struct Environment: Sendable {
   /// What the command times each session handshake, and its read of the authority as it enrolls, on to measure the
   /// clock offset: a clock that never steps.
   var monotonic: any Clock<Duration> = ContinuousClock()
+  /// Given each session a command opens, in place of the command's warning of the clock offset on standard error.
+  var sessionOpened: (@Sendable (OpenedSession) -> Void)?
 
   /// The process's.
   static var standard: Environment {
