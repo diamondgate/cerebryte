@@ -44,7 +44,9 @@ struct Harness {
     clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused },
     clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold,
     nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true,
-    clockOffsetWindow: Int64 = JobQueue.defaultClockOffsetWindow
+    clockOffsetWindow: Int64 = JobQueue.defaultClockOffsetWindow,
+    clockOffsetRestartFloor: Int64 = JobQueue.defaultClockOffsetRestartFloor,
+    clockOffsetRestartDriftPPM: Int64 = JobQueue.defaultClockOffsetRestartDriftPPM
   ) throws {
     fleet = try Fleet(trust: trust)
     database = try inMemoryCoordinatorDatabase()
@@ -56,7 +58,8 @@ struct Harness {
       alerts: alerts.record, notices: notices.record, nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter,
       clockRefusals: clockRefusals, clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold,
       nodeMetricsStaleAfter: nodeMetricsStaleAfter, exportsNodeReports: exportsNodeReports,
-      clockOffsetWindow: clockOffsetWindow, latestClockReset: { latestReset.current })
+      clockOffsetWindow: clockOffsetWindow, clockOffsetRestartFloor: clockOffsetRestartFloor,
+      clockOffsetRestartDriftPPM: clockOffsetRestartDriftPPM, latestClockReset: { latestReset.current })
   }
 
   var clock: ManualClock { fleet.clock }

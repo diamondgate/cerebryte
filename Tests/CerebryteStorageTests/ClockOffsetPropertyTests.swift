@@ -108,7 +108,7 @@ func anExchangeBoundsTheTrueOffsetWhateverItsDelaysAndSteps(seed: UInt64) throws
       let truth = units(signed) - (units(received) - out)
       #expect(offset == nil || offset == truth)
       offset = truth
-      let added = estimator.add(exchange)
+      let added = estimator.add(exchange, at: node.node.clockGuard.elapsed)
       // A constant offset never starts the window again.
       #expect(added == .taken(try #require(added.sample)))
       let sample = try #require(added.sample)

@@ -16,6 +16,17 @@ private func clock(sentAt: Int64?, echo: HeartbeatExchange? = nil) -> HeartbeatC
   HeartbeatClock(state: .ok, highWater: Fleet.start, sentAtMilliseconds: sentAt, lastExchange: echo)
 }
 
+extension NodeClockOffsets {
+  /// A heartbeat received when the monotonic clock read as long since `start` as the raw clock did.
+  fileprivate func exchanged(
+    by node: String, reporting clock: HeartbeatClock?, receivedAt: Int64, repliedAt: Int64
+  ) {
+    exchanged(
+      by: node, reporting: clock, receivedAt: receivedAt, repliedAt: repliedAt,
+      at: .milliseconds(receivedAt - start))
+  }
+}
+
 private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
   metrics.value(MetricCatalogue.nodeClockSamplesTotal, ["node": Fleet.mac, "result": result])
 }
@@ -218,4 +229,42 @@ private func exchange(
   #expect(harness.queue.clockOffsets.window == 3)
   #expect(try Harness(clockOffsetWindow: 0).queue.clockOffsets.window == 1)
   #expect(try Harness(clockOffsetWindow: 33).queue.clockOffsets.window == 32)
+}
+
+/// An exchange 15 s after the estimate's, by the coordinator's monotonic clock when it received each, whose bounds
+/// are no further from the estimate's than the floor, 5 ms, and the drift since, 500 ppm of 15 s, is the same offset
+/// drifting; 1 ms further, it is a step. Both are settings.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: zip([33, 34, 1_000] as [Int64], [ClockOffsetTolerance.standard, .standard, nil]))
+func anExchangeWithinTheToleranceIsTheSameOffset(behind: Int64, tolerance: ClockOffsetTolerance?) throws {
+  let metrics = MetricRegistry.forTests()
+  let wide = ClockOffsetTolerance(floorMilliseconds: 1_000, driftPartsPerMillion: 100)
+  let offsets = NodeClockOffsets(window: 8, tolerance: tolerance ?? wide, metrics: metrics)
+  exchange(offsets, sentAt: start)
+  exchange(offsets, sentAt: start + 15_000, behind: behind, echoing: start)
+  exchange(offsets, sentAt: start + 30_000, echoing: start + 15_000)
+  let restarted = behind == 34
+  #expect(samples(metrics, "reset") == (restarted ? 1 : nil))
+  #expect(samples(metrics, "taken") == (restarted ? 1 : 2))
+}
+
+/// The queue measures with the tolerance it is given, each value taken within its setting's range.
+@Test(.timeLimit(.minutes(1))) func theQueueMeasuresWithItsRestartTolerance() throws {
+  #expect(JobQueue.clockOffsetRestartFloorRange == 1...1_000)
+  #expect(JobQueue.defaultClockOffsetRestartFloor == 5)
+  #expect(JobQueue.clockOffsetRestartDriftRange == 100...1_000)
+  #expect(JobQueue.defaultClockOffsetRestartDriftPPM == 500)
+  #expect(try Harness().queue.clockOffsets.tolerance == .standard)
+  let set = try Harness(clockOffsetRestartFloor: 20, clockOffsetRestartDriftPPM: 200).queue.clockOffsets
+    .tolerance
+  #expect(set == ClockOffsetTolerance(floorMilliseconds: 20, driftPartsPerMillion: 200))
+  let low = try Harness(clockOffsetRestartFloor: 0, clockOffsetRestartDriftPPM: 99).queue.clockOffsets
+    .tolerance
+  #expect(low.floorMilliseconds == 1)
+  #expect(low.driftPartsPerMillion == 100)
+  let high = try Harness(clockOffsetRestartFloor: 1_001, clockOffsetRestartDriftPPM: 1_001).queue.clockOffsets
+    .tolerance
+  #expect(high.floorMilliseconds == 1_000)
+  #expect(high.driftPartsPerMillion == 1_000)
 }

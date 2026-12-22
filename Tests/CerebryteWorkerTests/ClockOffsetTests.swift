@@ -221,6 +221,42 @@ private struct MeasuringWorker {
   #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == -5.0075)
 }
 
+/// An exchange 15 s after the estimate's whose bounds are no further from its bounds than the floor, 5 ms, and the
+/// drift since, 500 ppm of 15 s, is the same offset drifting; 1 ms further, it is a step. Both are settings.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: zip([2_049, 2_050, 3_000] as [Int64], [WorkerLimits.standard, WorkerLimits.standard, nil]))
+func anExchangeWithinTheToleranceIsTheSameOffset(behind: Int64, limits: WorkerLimits?) async throws {
+  let wide = try WorkerLimits(clockOffsetRestartFloorMilliseconds: 1_000, clockOffsetRestartDriftPpm: 100)
+  let worker = try MeasuringWorker(limits: limits ?? wide)
+  try await worker.round { clock in try worker.reply(to: clock) }
+  worker.pass(seconds: 15)
+  try await worker.round { clock in try worker.reply(to: clock, behind: behind) }
+  let restarted = behind == 2_050
+  #expect(
+    worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "reset"]) == (restarted ? 1 : nil))
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == (restarted ? 1 : 2))
+}
+
+/// The tolerance's floor is from 1 to 1000 ms and its drift from 100 to 1000 ppm.
+@Test(.timeLimit(.minutes(1))) func theWorkersRestartToleranceIsSetWithinItsRanges() throws {
+  #expect(WorkerLimits.clockOffsetRestartFloorRange == 1...1_000)
+  #expect(WorkerLimits.standard.clockOffsetRestartFloorMilliseconds == 5)
+  #expect(WorkerLimits.clockOffsetRestartDriftRange == 100...1_000)
+  #expect(WorkerLimits.standard.clockOffsetRestartDriftPpm == 500)
+  for value in [0, 1_001] as [Int64] {
+    #expect(
+      throws: WorkerLimitError(
+        name: "clock_offset_restart_floor_milliseconds", value: value, allowed: 1...1_000)
+    ) { try WorkerLimits(clockOffsetRestartFloorMilliseconds: value) }
+  }
+  for value in [99, 1_001] as [Int64] {
+    #expect(
+      throws: WorkerLimitError(name: "clock_offset_restart_drift_ppm", value: value, allowed: 100...1_000)
+    ) { try WorkerLimits(clockOffsetRestartDriftPpm: value) }
+  }
+}
+
 /// A step the clock guard sees starts the worker's estimate again: forward, or a fall of 2 s or more from `ok` or
 /// `holding` into a worse state. Its gauges go and it is counted as `reset`, but the next heartbeat still echoes the
 /// last exchange, whose answered time is its sent time plus the monotonic clock's span, so the coordinator's

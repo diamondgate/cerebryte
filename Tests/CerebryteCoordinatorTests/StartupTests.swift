@@ -138,6 +138,30 @@ private func changedSettings(
     ])
 }
 
+/// The restart tolerance reaches the queue, each value outside its range, which `serve` refuses, taken as the
+/// range's nearer end, and the values in effect are what is logged when not at their defaults.
+@Test(.timeLimit(.minutes(1))) func theClockOffsetRestartToleranceReachesTheQueueAndIsLogged() async throws {
+  let fleet = try Fleet()
+  let directory = try stateDirectory(fleet, storing: [fleet.roster])
+  let log = CapturedLog()
+  let queue = try await CoordinatorServer.openQueue(
+    stateDirectory: directory.path,
+    clocks: .coordinator(following: fleet.clock), sleeper: ManualSleepClock(), alerts: { _ in },
+    metrics: .forTests(), logger: Logger(label: "test") { _ in log }, clockOffsetRestartFloor: 0,
+    clockOffsetRestartDriftPPM: 200
+  ).queue
+  #expect(queue.clockOffsets.tolerance.floorMilliseconds == 1)
+  #expect(queue.clockOffsets.tolerance.driftPartsPerMillion == 200)
+  #expect(
+    log.all.filter { $0.1 == "coordinator_setting_changed" }.map { $0.2.mapValues { "\($0)" } } == [
+      ["setting": "clock_offset_restart_floor_milliseconds", "value": "1", "default": "5"],
+      ["setting": "clock_offset_restart_drift_ppm", "value": "200", "default": "500"],
+    ])
+  let standard = try await open(try stateDirectory(fleet, storing: [fleet.roster]), fleet)
+  #expect(standard.clockOffsets.tolerance.floorMilliseconds == 5)
+  #expect(standard.clockOffsets.tolerance.driftPartsPerMillion == 500)
+}
+
 @Test(.timeLimit(.minutes(1))) func theEnrollmentLogWindowReachesTheQueue() async throws {
   let fleet = try Fleet()
   let directory = try stateDirectory(fleet, storing: [fleet.roster])

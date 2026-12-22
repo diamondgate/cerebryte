@@ -136,6 +136,39 @@ func aClockOffsetWindowOutOfRangeIsRefused(window: Int64) {
   }
 }
 
+@Test(.timeLimit(.minutes(1)), arguments: [1, 5, 1_000] as [Int64])
+func aClockOffsetRestartFloorInRangeIsTaken(floor: Int64) throws {
+  #expect(try Serve.parse(stateDir).clockOffsetRestartFloorMilliseconds == 5)
+  let parsed = try Serve.parse(stateDir + ["--clock-offset-restart-floor-milliseconds", "\(floor)"])
+  #expect(parsed.clockOffsetRestartFloorMilliseconds == floor)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [0, 1_001] as [Int64])
+func aClockOffsetRestartFloorOutOfRangeIsRefused(floor: Int64) {
+  #expect {
+    try Serve.parse(stateDir + ["--clock-offset-restart-floor-milliseconds=\(floor)"])
+  } throws: { error in
+    Serve.message(for: error)
+      == "clock_offset_restart_floor_milliseconds is \(floor); it must be from 1 to 1000"
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [100, 500, 1_000] as [Int64])
+func aClockOffsetRestartDriftInRangeIsTaken(drift: Int64) throws {
+  #expect(try Serve.parse(stateDir).clockOffsetRestartDriftPpm == 500)
+  let parsed = try Serve.parse(stateDir + ["--clock-offset-restart-drift-ppm", "\(drift)"])
+  #expect(parsed.clockOffsetRestartDriftPpm == drift)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [99, 1_001] as [Int64])
+func aClockOffsetRestartDriftOutOfRangeIsRefused(drift: Int64) {
+  #expect {
+    try Serve.parse(stateDir + ["--clock-offset-restart-drift-ppm=\(drift)"])
+  } throws: { error in
+    Serve.message(for: error) == "clock_offset_restart_drift_ppm is \(drift); it must be from 100 to 1000"
+  }
+}
+
 /// The export is on or off, nothing else.
 @Test(.timeLimit(.minutes(1))) func theExportOfWorkerReportsIsOnOrOff() throws {
   #expect(

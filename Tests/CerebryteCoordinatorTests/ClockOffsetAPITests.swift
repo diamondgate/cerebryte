@@ -76,6 +76,38 @@ private func heartbeat(
   }
 }
 
+/// Each sample is made at the coordinator's monotonic clock when it received the heartbeat: a node drifting 12 ms in
+/// the 15 s between two is within the floor, 5 ms, and the drift since, 500 ppm of 15 s, so its estimate goes on.
+@Test(.timeLimit(.minutes(1))) func aNodeDriftingBetweenHeartbeatsIsTheSameOffset() async throws {
+  let coordinator = try Coordinator()
+  let fleet = coordinator.fleet
+  let metrics = coordinator.queue.metrics
+  try await coordinator.application().test(.router) { client in
+    let first = try heartbeat(fleet, ahead: 2_000)
+    let answered = try #require(
+      try await client.post("/nodes/heartbeat", first.object).json(Answered.self).clock)
+    fleet.clock.advance(by: 15)
+    // Bounds 1 999 and 2 011, then 2 023 and 2 035.
+    let second = try heartbeat(
+      fleet, ahead: 2_024,
+      echo: HeartbeatExchange(
+        sentAtMilliseconds: first.sentAt, receivedAtMilliseconds: answered.replied_at_milliseconds + 2_010))
+    let again = try #require(
+      try await client.post("/nodes/heartbeat", second.object).json(Answered.self).clock)
+    fleet.clock.advance(by: 15)
+    let third = try heartbeat(
+      fleet, ahead: 2_024,
+      echo: HeartbeatExchange(
+        sentAtMilliseconds: second.sentAt, receivedAtMilliseconds: again.replied_at_milliseconds + 2_034))
+    #expect(try await client.post("/nodes/heartbeat", third.object).status == .ok)
+  }
+  #expect(metrics.value(MetricCatalogue.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "taken"]) == 2)
+  #expect(
+    metrics.value(MetricCatalogue.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "reset"]) == nil)
+  let estimate = try #require(coordinator.queue.clockOffsets.estimate(of: Fleet.mac))
+  #expect(estimate.lowest == 2_023)
+}
+
 /// A coordinator that holds no answer the echo names, as after a restart, measures nothing from it.
 @Test(.timeLimit(.minutes(1))) func anEchoOfAnAnswerTheCoordinatorDoesNotHoldIsUnmatched() async throws {
   let coordinator = try Coordinator()
