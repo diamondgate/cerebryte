@@ -20,6 +20,10 @@ public struct HTTPStreamResponse: Sendable {
 /// A transport throws ``ProviderError/unreachable`` when no response arrived, which is tried again, and
 /// `CancellationError` when its task was cancelled. Anything else it throws is final, ``FinalProviderError``
 /// among them. Its errors never hold the request's headers.
+///
+/// A provider asks for another credential only after an HTTP 401: a response with that status, or a
+/// ``FinalProviderError`` whose `status` is 401, such as a refused 401 challenge. No other failure, a 403 or a
+/// thrown ``ProviderError/unauthorized`` included, replaces the credential.
 public protocol ModelTransport: Sendable {
   func send(_ request: HTTPRequestParts) async throws -> HTTPStreamResponse
 }
