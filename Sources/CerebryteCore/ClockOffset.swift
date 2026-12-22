@@ -55,12 +55,45 @@ package struct ClockOffsetSample: Equatable, Sendable {
   package var roundTripMilliseconds: Int64 { max(0, highest - lowest - 2) }
 }
 
+/// How far apart a sample's bounds may be from the estimate's and still be taken for the same offset: a floor, plus
+/// what two clocks may drift apart in the time between the two samples. A step within it goes unseen, so the
+/// estimate may be stale by up to the tolerance until the window moves past it.
+package struct ClockOffsetTolerance: Equatable, Sendable {
+  package static let defaultFloorMilliseconds: Int64 = 5
+  /// From the times' resolution to a whole second, well under the limit an offset is judged by.
+  package static let floorRange: ClosedRange<Int64> = 1...1_000
+  /// The kernel's limit on a time service's frequency correction.
+  package static let defaultDriftPartsPerMillion: Int64 = 500
+  /// From above a clock oscillator's own error, tens of parts per million, to twice the default, which two clocks
+  /// corrected the opposite ways may drift apart by. The same range as the clock guard's drain.
+  package static let driftRange: ClosedRange<Int64> = 100...1_000
+  package static let standard = ClockOffsetTolerance(
+    floorMilliseconds: defaultFloorMilliseconds, driftPartsPerMillion: defaultDriftPartsPerMillion)
+
+  package let floorMilliseconds: Int64
+  package let driftPartsPerMillion: Int64
+
+  /// Each value outside its range is taken as its nearer end.
+  package init(floorMilliseconds: Int64, driftPartsPerMillion: Int64) {
+    self.floorMilliseconds = min(
+      max(floorMilliseconds, Self.floorRange.lowerBound), Self.floorRange.upperBound)
+    self.driftPartsPerMillion = min(
+      max(driftPartsPerMillion, Self.driftRange.lowerBound), Self.driftRange.upperBound)
+  }
+
+  /// The gap allowed between the bounds of samples made `age` apart by the monotonic clock, in milliseconds.
+  package func allowedGapMilliseconds(after age: Duration) -> Double {
+    let seconds = max(0, Double(age.components.seconds) + Double(age.components.attoseconds) / 1e18)
+    return Double(floorMilliseconds) + seconds * Double(driftPartsPerMillion) / 1_000
+  }
+}
+
 /// What an exchange did to an estimate.
 package enum ClockOffsetAddition: Equatable, Sendable {
   /// Its sample joined the window.
   case taken(ClockOffsetSample)
-  /// Its sample shares no offset with the estimate, which a constant offset cannot give: a clock stepped, so the
-  /// window started again with this sample alone.
+  /// Its sample's bounds are further from the estimate's than the tolerance, which a steady offset cannot give: a
+  /// clock stepped, so the window started again with this sample alone.
   case restarted(ClockOffsetSample)
   /// No offset fits it; the estimate is as it was.
   case discarded
@@ -81,13 +114,15 @@ package struct ClockOffsetEstimator: Sendable {
 
   /// The samples the estimate is the narrowest of, within ``windowRange``.
   package let window: Int64
-  /// The latest samples, oldest first.
-  private var samples: [ClockOffsetSample] = []
+  package let tolerance: ClockOffsetTolerance
+  /// The latest samples, oldest first, each with the monotonic clock at its exchange.
+  private var samples: [(sample: ClockOffsetSample, at: Duration)] = []
 
   /// - Parameter window: within ``windowRange``, which a setting is checked against; a value outside it is taken
   ///   as its nearer end.
-  package init(window: Int64 = defaultWindow) {
+  package init(window: Int64 = defaultWindow, tolerance: ClockOffsetTolerance = .standard) {
     self.window = Self.clamped(window)
+    self.tolerance = tolerance
   }
 
   /// `window` within ``windowRange``: a value outside it is taken as its nearer end.
@@ -95,14 +130,17 @@ package struct ClockOffsetEstimator: Sendable {
     min(max(window, windowRange.lowerBound), windowRange.upperBound)
   }
 
-  /// Takes `exchange`'s sample, dropping the oldest held past the window, or every one held when the sample shares
-  /// no offset with the estimate.
-  package mutating func add(_ exchange: ClockExchange) -> ClockOffsetAddition {
+  /// Takes `exchange`'s sample, made when the monotonic clock read `at`, dropping the oldest held past the window,
+  /// or every one held when the sample's bounds are further from the estimate's than the tolerance allows.
+  package mutating func add(_ exchange: ClockExchange, at elapsed: Duration) -> ClockOffsetAddition {
     guard let sample = ClockOffsetSample(exchange) else { return .discarded }
-    // Both bounds are strict, so bounds that only meet share no offset either.
-    let restarts = estimate.map { max($0.lowest, sample.lowest) >= min($0.highest, sample.highest) } ?? false
+    let restarts =
+      narrowest.map { held in
+        let gap = max(held.sample.lowest, sample.lowest) - min(held.sample.highest, sample.highest)
+        return Double(gap) > tolerance.allowedGapMilliseconds(after: elapsed - held.at)
+      } ?? false
     if restarts { samples.removeAll() }
-    samples.append(sample)
+    samples.append((sample, elapsed))
     if samples.count > Int(window) { samples.removeFirst(samples.count - Int(window)) }
     return restarts ? .restarted(sample) : .taken(sample)
   }
@@ -114,7 +152,9 @@ package struct ClockOffsetEstimator: Sendable {
   }
 
   /// The narrowest sample held, the latest of equally narrow ones; nil before any.
-  package var estimate: ClockOffsetSample? {
-    samples.reversed().min { $0.highest - $0.lowest < $1.highest - $1.lowest }
+  package var estimate: ClockOffsetSample? { narrowest?.sample }
+
+  private var narrowest: (sample: ClockOffsetSample, at: Duration)? {
+    samples.reversed().min { $0.sample.highest - $0.sample.lowest < $1.sample.highest - $1.sample.lowest }
   }
 }

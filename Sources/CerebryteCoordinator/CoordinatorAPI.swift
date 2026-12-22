@@ -187,7 +187,8 @@ public struct CoordinatorAPI: APIProtocol {
       }
       let times = ExchangeTimes(received: received, repliedAt: clockGuard.elapsed)
       queue.clockOffsets.exchanged(
-        by: reply.node, reporting: reply.clock, receivedAt: times.receivedAt, repliedAt: times.repliedAt)
+        by: reply.node, reporting: reply.clock, receivedAt: times.receivedAt, repliedAt: times.repliedAt,
+        at: received.elapsed)
       return .ok(
         .init(
           body: .json(

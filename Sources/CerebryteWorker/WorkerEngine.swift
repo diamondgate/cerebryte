@@ -166,7 +166,8 @@ public actor WorkerEngine {
       identity: environment.identity, replayStore: SQLiteReplayStore(database: environment.database),
       clock: guarded, alerts: environment.alerts, logger: environment.logger)
     uptime = Uptime(environment.clock)
-    clockOffset = WorkerClockOffset(window: environment.limits.clockOffsetWindow)
+    clockOffset = WorkerClockOffset(
+      window: environment.limits.clockOffsetWindow, tolerance: environment.limits.clockOffsetTolerance)
     do {
       prekeys = Dictionary(
         uniqueKeysWithValues: try environment.prekeyFiles.load(nodeID: environment.identity.nodeID).map {

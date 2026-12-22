@@ -15,6 +15,8 @@ public struct WorkerLimits: Equatable, Sendable {
   public static let unknownPrekeyReplacementIntervalRange: ClosedRange<Int64> = 60...86_400
   public static let metricsReportIntervalRange: ClosedRange<Int64> = 15...600
   public static let clockOffsetWindowRange = ClockOffsetEstimator.windowRange
+  public static let clockOffsetRestartFloorRange = ClockOffsetTolerance.floorRange
+  public static let clockOffsetRestartDriftRange = ClockOffsetTolerance.driftRange
 
   /// How long a result is kept in the outbox once the coordinator has answered it.
   public let answeredResultRetentionSeconds: Int64
@@ -35,13 +37,19 @@ public struct WorkerLimits: Equatable, Sendable {
   public let metricsReportIntervalSeconds: Int64
   /// The heartbeat exchanges the clock offset estimate is the narrowest of.
   public let clockOffsetWindow: Int64
+  /// How far a sample's bounds may be from the estimate's, in milliseconds, plus parts per million of the time
+  /// since the estimate's sample, before the estimate starts again for a step.
+  public let clockOffsetRestartFloorMilliseconds: Int64
+  public let clockOffsetRestartDriftPpm: Int64
 
   public static let standard = WorkerLimits(
     unchecked: 86_400, retryAfterCeilingSeconds: 300, claimWaitMinimumSeconds: 1,
     claimWaitMaximumSeconds: 25,
     clockSkewBackoffFloorSeconds: 60, clockSkewBackoffCapSeconds: 900,
     unknownPrekeyReplacementIntervalSeconds: 900, metricsReportIntervalSeconds: 60,
-    clockOffsetWindow: ClockOffsetEstimator.defaultWindow)
+    clockOffsetWindow: ClockOffsetEstimator.defaultWindow,
+    clockOffsetRestartFloorMilliseconds: ClockOffsetTolerance.defaultFloorMilliseconds,
+    clockOffsetRestartDriftPpm: ClockOffsetTolerance.defaultDriftPartsPerMillion)
 
   public init(
     answeredResultRetentionSeconds: Int64 = standard.answeredResultRetentionSeconds,
@@ -52,7 +60,9 @@ public struct WorkerLimits: Equatable, Sendable {
     clockSkewBackoffCapSeconds: Int64 = standard.clockSkewBackoffCapSeconds,
     unknownPrekeyReplacementIntervalSeconds: Int64 = standard.unknownPrekeyReplacementIntervalSeconds,
     metricsReportIntervalSeconds: Int64 = standard.metricsReportIntervalSeconds,
-    clockOffsetWindow: Int64 = standard.clockOffsetWindow
+    clockOffsetWindow: Int64 = standard.clockOffsetWindow,
+    clockOffsetRestartFloorMilliseconds: Int64 = standard.clockOffsetRestartFloorMilliseconds,
+    clockOffsetRestartDriftPpm: Int64 = standard.clockOffsetRestartDriftPpm
   ) throws(WorkerLimitError) {
     try Self.check(
       "answered_result_retention_seconds", answeredResultRetentionSeconds, Self.answeredResultRetentionRange)
@@ -72,20 +82,27 @@ public struct WorkerLimits: Equatable, Sendable {
     try Self.check(
       "metrics_report_interval_seconds", metricsReportIntervalSeconds, Self.metricsReportIntervalRange)
     try Self.check("clock_offset_window", clockOffsetWindow, Self.clockOffsetWindowRange)
+    try Self.check(
+      "clock_offset_restart_floor_milliseconds", clockOffsetRestartFloorMilliseconds,
+      Self.clockOffsetRestartFloorRange)
+    try Self.check(
+      "clock_offset_restart_drift_ppm", clockOffsetRestartDriftPpm, Self.clockOffsetRestartDriftRange)
     self.init(
       unchecked: answeredResultRetentionSeconds, retryAfterCeilingSeconds: retryAfterCeilingSeconds,
       claimWaitMinimumSeconds: claimWaitMinimumSeconds, claimWaitMaximumSeconds: claimWaitMaximumSeconds,
       clockSkewBackoffFloorSeconds: clockSkewBackoffFloorSeconds,
       clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds,
       unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
-      metricsReportIntervalSeconds: metricsReportIntervalSeconds, clockOffsetWindow: clockOffsetWindow)
+      metricsReportIntervalSeconds: metricsReportIntervalSeconds, clockOffsetWindow: clockOffsetWindow,
+      clockOffsetRestartFloorMilliseconds: clockOffsetRestartFloorMilliseconds,
+      clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm)
   }
 
   private init(
     unchecked retention: Int64, retryAfterCeilingSeconds: Int64, claimWaitMinimumSeconds: Int64,
     claimWaitMaximumSeconds: Int64, clockSkewBackoffFloorSeconds: Int64, clockSkewBackoffCapSeconds: Int64,
     unknownPrekeyReplacementIntervalSeconds: Int64, metricsReportIntervalSeconds: Int64,
-    clockOffsetWindow: Int64
+    clockOffsetWindow: Int64, clockOffsetRestartFloorMilliseconds: Int64, clockOffsetRestartDriftPpm: Int64
   ) {
     answeredResultRetentionSeconds = retention
     self.retryAfterCeilingSeconds = retryAfterCeilingSeconds
@@ -96,6 +113,8 @@ public struct WorkerLimits: Equatable, Sendable {
     self.unknownPrekeyReplacementIntervalSeconds = unknownPrekeyReplacementIntervalSeconds
     self.metricsReportIntervalSeconds = metricsReportIntervalSeconds
     self.clockOffsetWindow = clockOffsetWindow
+    self.clockOffsetRestartFloorMilliseconds = clockOffsetRestartFloorMilliseconds
+    self.clockOffsetRestartDriftPpm = clockOffsetRestartDriftPpm
   }
 
   private static func check(
@@ -116,7 +135,15 @@ public struct WorkerLimits: Equatable, Sendable {
       ("unknown_prekey_replacement_interval_seconds", unknownPrekeyReplacementIntervalSeconds),
       ("metrics_report_interval_seconds", metricsReportIntervalSeconds),
       ("clock_offset_window", clockOffsetWindow),
+      ("clock_offset_restart_floor_milliseconds", clockOffsetRestartFloorMilliseconds),
+      ("clock_offset_restart_drift_ppm", clockOffsetRestartDriftPpm),
     ]
+  }
+
+  var clockOffsetTolerance: ClockOffsetTolerance {
+    ClockOffsetTolerance(
+      floorMilliseconds: clockOffsetRestartFloorMilliseconds, driftPartsPerMillion: clockOffsetRestartDriftPpm
+    )
   }
 
   var claimWaitBounds: ClosedRange<Int64> { claimWaitMinimumSeconds...claimWaitMaximumSeconds }

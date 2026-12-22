@@ -109,6 +109,9 @@ public actor JobQueue {
   ///   - exportsNodeReports: whether the text output carries the series of the nodes' reports.
   ///   - clockOffsetWindow: the heartbeat exchanges each node's clock offset estimate is the narrowest of; one
   ///     outside ``clockOffsetWindowRange`` is taken as its nearer end.
+  ///   - clockOffsetRestartFloor, clockOffsetRestartDriftPPM: how far, in milliseconds plus parts per million of the
+  ///     time since the estimate's sample, an exchange's bounds may be from the estimate's before it starts again;
+  ///     each one outside its range is taken as its nearer end.
   ///   - elapsed: time on the monotonic clock of the guard behind `clock`, which measures how long ago a report was
   ///     taken; with none, `clock` measures it, for a queue whose clock is not guarded.
   ///   - latestClockReset: the latest reset of the guard behind `clock`, nil before any. A heartbeat below its node's
@@ -124,7 +127,10 @@ public actor JobQueue {
     clockRefusals: @escaping @Sendable () -> ClockRefusals = { .neverRefused },
     clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold,
     nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true,
-    clockOffsetWindow: Int64 = JobQueue.defaultClockOffsetWindow, elapsed: (@Sendable () -> Duration)? = nil,
+    clockOffsetWindow: Int64 = JobQueue.defaultClockOffsetWindow,
+    clockOffsetRestartFloor: Int64 = JobQueue.defaultClockOffsetRestartFloor,
+    clockOffsetRestartDriftPPM: Int64 = JobQueue.defaultClockOffsetRestartDriftPPM,
+    elapsed: (@Sendable () -> Duration)? = nil,
     latestClockReset: @escaping @Sendable () -> LatestReset? = { nil }
   ) {
     self.database = database
@@ -141,7 +147,11 @@ public actor JobQueue {
     self.nodeWithoutPrekeyAfter = nodeWithoutPrekeyAfter
     self.nodeMetricsStaleAfter = nodeMetricsStaleAfter
     self.exportsNodeReports = exportsNodeReports
-    self.clockOffsets = NodeClockOffsets(window: clockOffsetWindow, metrics: metrics)
+    self.clockOffsets = NodeClockOffsets(
+      window: clockOffsetWindow,
+      tolerance: ClockOffsetTolerance(
+        floorMilliseconds: clockOffsetRestartFloor, driftPartsPerMillion: clockOffsetRestartDriftPPM),
+      metrics: metrics)
     self.startedAt = wholeSeconds(clock.now())
     self.clockRefusals = clockRefusals
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
@@ -158,6 +168,10 @@ public actor JobQueue {
   /// Eight exchanges, two minutes of heartbeats, as NTP's clock filter keeps eight.
   public static let defaultClockOffsetWindow = ClockOffsetEstimator.defaultWindow
   public static let clockOffsetWindowRange = ClockOffsetEstimator.windowRange
+  public static let defaultClockOffsetRestartFloor = ClockOffsetTolerance.defaultFloorMilliseconds
+  public static let clockOffsetRestartFloorRange = ClockOffsetTolerance.floorRange
+  public static let defaultClockOffsetRestartDriftPPM = ClockOffsetTolerance.defaultDriftPartsPerMillion
+  public static let clockOffsetRestartDriftRange = ClockOffsetTolerance.driftRange
 
   var now: Int64 { wholeSeconds(clock.now()) }
 

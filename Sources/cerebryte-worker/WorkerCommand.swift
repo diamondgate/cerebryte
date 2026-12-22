@@ -368,6 +368,20 @@ struct Run: AsyncParsableCommand {
       """)
   var clockOffsetWindow = WorkerLimits.standard.clockOffsetWindow
 
+  @Option(
+    help: """
+      Start the clock offset estimate again for a step once an exchange's bounds are this far from the \
+      estimate's, plus the drift allowed since. From 1 to 1000.
+      """)
+  var clockOffsetRestartFloorMilliseconds = WorkerLimits.standard.clockOffsetRestartFloorMilliseconds
+
+  @Option(
+    help: """
+      Parts per million of the time since the estimate's exchange that the clocks may drift apart before an \
+      exchange starts the clock offset estimate again. From 100 to 1000.
+      """)
+  var clockOffsetRestartDriftPpm = WorkerLimits.standard.clockOffsetRestartDriftPpm
+
   /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
   @Option(
     help: ArgumentHelp(
@@ -425,7 +439,9 @@ struct Run: AsyncParsableCommand {
         clockSkewBackoffFloorSeconds: clockSkewBackoffFloorSeconds,
         clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds,
         unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
-        metricsReportIntervalSeconds: metricsReportIntervalSeconds, clockOffsetWindow: clockOffsetWindow)
+        metricsReportIntervalSeconds: metricsReportIntervalSeconds, clockOffsetWindow: clockOffsetWindow,
+        clockOffsetRestartFloorMilliseconds: clockOffsetRestartFloorMilliseconds,
+        clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm)
     }
   }
 

@@ -159,6 +159,20 @@ struct Serve: AsyncParsableCommand {
       """)
   var clockOffsetWindow = JobQueue.defaultClockOffsetWindow
 
+  @Option(
+    help: """
+      Start a node's clock offset estimate again for a step once an exchange's bounds are this far from the \
+      estimate's, plus the drift allowed since. From 1 to 1000.
+      """)
+  var clockOffsetRestartFloorMilliseconds = JobQueue.defaultClockOffsetRestartFloor
+
+  @Option(
+    help: """
+      Parts per million of the time since the estimate's exchange that a node's clock and the coordinator's may \
+      drift apart before an exchange starts the estimate again. From 100 to 1000.
+      """)
+  var clockOffsetRestartDriftPpm = JobQueue.defaultClockOffsetRestartDriftPPM
+
   /// On or off.
   enum Switch: String, ExpressibleByArgument, CaseIterable {
     case on, off
@@ -280,6 +294,11 @@ struct Serve: AsyncParsableCommand {
       "node_metrics_stale_after_seconds", nodeMetricsStaleAfterSeconds, JobQueue.nodeMetricsStaleAfterRange)
     try Self.check("clock_offset_window", clockOffsetWindow, JobQueue.clockOffsetWindowRange)
     try Self.check(
+      "clock_offset_restart_floor_milliseconds", clockOffsetRestartFloorMilliseconds,
+      JobQueue.clockOffsetRestartFloorRange)
+    try Self.check(
+      "clock_offset_restart_drift_ppm", clockOffsetRestartDriftPpm, JobQueue.clockOffsetRestartDriftRange)
+    try Self.check(
       "clock_reset_refusal_log_window_seconds", clockResetRefusalLogWindowSeconds,
       CoordinatorServer.clockResetRefusalLogWindowRange)
     do {
@@ -332,7 +351,9 @@ struct Serve: AsyncParsableCommand {
       clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold,
       nodeMetricsStaleAfter: nodeMetricsStaleAfterSeconds,
       exportsNodeReports: metricsExportNodeReports == .on,
-      clockOffsetWindow: clockOffsetWindow
+      clockOffsetWindow: clockOffsetWindow,
+      clockOffsetRestartFloor: clockOffsetRestartFloorMilliseconds,
+      clockOffsetRestartDriftPPM: clockOffsetRestartDriftPpm
     )
     let queue = opened.queue
     await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)

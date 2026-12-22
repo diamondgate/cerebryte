@@ -13,7 +13,9 @@ struct WorkerClockOffset {
   /// The monotonic clock when the guard last saw a step: an answer to a heartbeat signed before it is discarded.
   private var restartedAt: Duration?
 
-  init(window: Int64) { estimator = ClockOffsetEstimator(window: window) }
+  init(window: Int64, tolerance: ClockOffsetTolerance) {
+    estimator = ClockOffsetEstimator(window: window, tolerance: tolerance)
+  }
 
   /// Takes the coordinator's `times` of the answer to a heartbeat signed at `signed`, which came when the monotonic
   /// clock read `answeredAt`. Only a heartbeat the coordinator `took` is echoed: it holds the times of no other, and
@@ -31,7 +33,7 @@ struct WorkerClockOffset {
       lastExchange = HeartbeatExchange(
         sentAtMilliseconds: exchange.nodeSentAt, receivedAtMilliseconds: exchange.nodeReceivedAt)
     }
-    return estimator.add(exchange)
+    return estimator.add(exchange, at: answeredAt)
   }
 
   var estimate: ClockOffsetSample? { estimator.estimate }

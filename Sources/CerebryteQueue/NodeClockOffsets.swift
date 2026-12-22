@@ -10,37 +10,44 @@ import Synchronization
 public final class NodeClockOffsets: Sendable {
   /// The samples each estimate is the narrowest of, within the setting's range.
   public let window: Int64
+  /// How far a sample may be from the estimate before the estimate starts again, within the settings' ranges.
+  package let tolerance: ClockOffsetTolerance
   private let metrics: MetricRegistry
   private let nodes = Mutex<[String: NodeClock]>([:])
 
   private struct NodeClock {
     var estimator: ClockOffsetEstimator
     /// The last answer: when the heartbeat was signed, by the node's clock, and when the coordinator received it
-    /// and replied, by its own.
-    var answered: (sentAt: Int64, receivedAt: Int64, repliedAt: Int64)?
+    /// and replied, by its own; and the monotonic clock when it was received, which its exchange's sample is made
+    /// at.
+    var answered: (sentAt: Int64, receivedAt: Int64, repliedAt: Int64, elapsed: Duration)?
   }
 
-  package init(window: Int64, metrics: MetricRegistry) {
+  package init(window: Int64, tolerance: ClockOffsetTolerance = .standard, metrics: MetricRegistry) {
     self.window = ClockOffsetEstimator.clamped(window)
+    self.tolerance = tolerance
     self.metrics = metrics
   }
 
   /// Takes the exchange of a heartbeat taken from `node`, which reported `clock`, received at `receivedAt` and
-  /// answered at `repliedAt`, Unix milliseconds by the coordinator's raw clock.
+  /// answered at `repliedAt`, Unix milliseconds by the coordinator's raw clock; the monotonic clock read `elapsed`
+  /// when it was received.
   public func exchanged(
-    by node: String, reporting clock: HeartbeatClock?, receivedAt: Int64, repliedAt: Int64
+    by node: String, reporting clock: HeartbeatClock?, receivedAt: Int64, repliedAt: Int64,
+    at elapsed: Duration
   ) {
     let id = MetricNodeID(node)
     // The gauges are set under the lock, so a heartbeat taken at the same time cannot leave an older estimate, nor
     // one of a node `retain` just forgot.
     nodes.withLock { nodes in
-      var held = nodes[node] ?? NodeClock(estimator: ClockOffsetEstimator(window: window))
+      var held =
+        nodes[node] ?? NodeClock(estimator: ClockOffsetEstimator(window: window, tolerance: tolerance))
       defer { nodes[node] = held }
       var result = clock?.lastExchange.map { echo in Self.complete(echo, in: &held) }
       if let sentAt = clock?.sentAtMilliseconds {
         // A node echoes nothing only in its first heartbeat since it started or its clock stepped.
         if clock?.lastExchange == nil, held.estimator.reset() { result = .reset }
-        held.answered = (sentAt, receivedAt, repliedAt)
+        held.answered = (sentAt, receivedAt, repliedAt, elapsed)
       }
       guard let id else { return }
       for result in [result, clock?.sentAtMilliseconds == nil ? .unmeasured : nil].compactMap(\.self) {
@@ -72,7 +79,7 @@ public final class NodeClockOffsets: Sendable {
     let exchange = ClockExchange(
       nodeSentAt: answered.sentAt, coordinatorReceivedAt: answered.receivedAt,
       coordinatorRepliedAt: answered.repliedAt, nodeReceivedAt: echo.receivedAtMilliseconds)
-    return ClockSampleResult(held.estimator.add(exchange))
+    return ClockSampleResult(held.estimator.add(exchange, at: answered.elapsed))
   }
 
   /// The estimate of `node`'s clock less the coordinator's; nil before an exchange is taken.
