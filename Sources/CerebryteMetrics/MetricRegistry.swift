@@ -114,6 +114,8 @@ public final class MetricRegistry: Sendable {
   }
 
   /// Removes one series of a gauge, for a value that has become unknown rather than zero. Its node keeps its slot.
+  /// A node past the family's 64 has no series of its own: what it wrote under `other` stays, since that series
+  /// holds whichever such node wrote last.
   public func clear(_ family: MetricFamily, labels: [LabelValue]) {
     guard family.kind == .gauge, !Self.registryOwned.contains(family.name),
       let values = Self.checked(labels, against: family)

@@ -45,7 +45,7 @@ public final class NodeClockOffsets: Sendable {
       defer { nodes[node] = held }
       var result = clock?.lastExchange.map { echo in Self.complete(echo, in: &held) }
       if let sentAt = clock?.sentAtMilliseconds {
-        // A node echoes nothing only in its first heartbeat since it started or its clock stepped.
+        // A node echoes nothing only in its first heartbeat since it started.
         if clock?.lastExchange == nil, held.estimator.reset() { result = .reset }
         held.answered = (sentAt, receivedAt, repliedAt, elapsed)
       }

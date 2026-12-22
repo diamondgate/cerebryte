@@ -183,8 +183,8 @@ private func exchange(
   #expect(offsets.estimate(of: Fleet.mac)?.roundTripMilliseconds == 39)
 }
 
-/// A heartbeat that says when it was signed but echoes nothing comes from a node that has just started, or whose
-/// clock stepped: its estimate starts again, counted as `reset` when there was one, and its gauges go.
+/// A heartbeat that says when it was signed but echoes nothing comes from a node that has just started: its estimate
+/// starts again, counted as `reset` when there was one, and its gauges go.
 @Test(.timeLimit(.minutes(1))) func aHeartbeatThatEchoesNothingStartsTheEstimateAgain() throws {
   let metrics = MetricRegistry.forTests()
   let offsets = NodeClockOffsets(window: 8, metrics: metrics)
