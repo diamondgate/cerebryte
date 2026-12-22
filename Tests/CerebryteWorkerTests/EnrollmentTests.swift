@@ -1,6 +1,5 @@
 import CerebryteEnrollment
 import CerebryteJobs
-import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Logging
@@ -9,6 +8,7 @@ import Testing
 
 @testable import CerebryteDeviceEnrollment
 @testable import CerebryteProtocol
+@_spi(Testing) @testable import CerebryteStorage
 @testable import CerebryteWorker
 
 // A worker enrolling from a bundle: what it waits for, what it sends, what it writes and when, and how it resumes
@@ -807,4 +807,96 @@ private func isNotTakenUp(_ outcome: HandoffOutcome) -> Bool {
     #expect(CapturedLog.found(words, in: entries) == expected)
   }
   #expect(CapturedLog.found(words, in: [(.info, "x", ["reason": "abandoned_ability"])]).isEmpty)
+}
+
+// MARK: - A clock stepped while enrolling
+
+/// No boot clock: a start cannot tell time that passed from a step.
+private struct NoBootClock: BootClock {
+  func now() -> BootReading? { nil }
+}
+
+/// The coordinator a starting worker reaches: enrollment as ``EnrollmentCoordinator`` serves it, and nothing else.
+private final class EnrollingCoordinator: CoordinatorTransport, EnrollmentTransport {
+  let enrollment = EnrollmentCoordinator()
+
+  func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await enrollment.send(call) }
+  func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer { .unreachable }
+}
+
+/// A worker that stops while it waits for its approval and starts again on a clock stepped ahead still enrolls: the
+/// step settles as the worker waits, before it has anything to measure its clock by, so the approval, signed on the
+/// new time, is judged on it. Only once enrolled does its clock guard await the worker's measure (docs/spec/time.md,
+/// "Limits").
+@Test(.timeLimit(.minutes(1))) func aWorkerStartedOnAClockSteppedAheadWhileItWaitsStillEnrolls() async throws
+{
+  let fleet = try Fleet(keys: .shared)
+  let scene = try EnrollmentScene(fleet: fleet)
+  let directory = try TemporaryDirectory()
+  let coordinator = EnrollingCoordinator()
+  coordinator.enrollment.state.withLock {
+    $0.authority = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
+    $0.rosters = [fleet.roster.encoded]
+  }
+  let files = EnrollmentFiles(stateDirectory: directory.path)
+  try files.handOff(
+    EnrollmentHandoff(
+      bundle: try scene.issue().bundle.line, nodeID: "mac-10", keyStorage: .software,
+      confirmedAtConsole: false))
+  do {
+    let database = try StateDatabase.open(
+      WorkerDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
+    let clockGuard = try NodeClocks.worker(following: fleet.clock).clockGuard(on: database)
+    var enrollment = WorkerEnrollment(
+      stateDirectory: directory.path, database: database, transport: coordinator.enrollment,
+      clockGuard: clockGuard, alerts: CapturedAlerts().sink, logger: CapturedLog().logger)
+    var progress = EnrollmentProgress.advanced
+    for _ in 0..<20 where progress == .advanced { progress = try await enrollment.advance() }
+    #expect(progress == .wait)
+    #expect(try files.sentAt() != nil)
+    try clockGuard.flush()
+  }
+
+  // It starts again 300 s ahead of its mark, which nothing tells from time passed: `unconfirmed`. The approval comes
+  // within the token's 600 s, still further ahead of the old timeline than the 120 s any signed object may be.
+  fleet.clock.advance(by: 300)
+  let monotonic = ManualSleepClock()
+  let clocks = NodeClocks(system: fleet.clock) { store in
+    try ClockGuard(
+      store: store, system: fleet.clock, monotonic: monotonic, boot: NoBootClock(),
+      markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  }
+  let log = CapturedLog()
+  let path = directory.path
+  let starting = Task {
+    try await WorkerStartup.open(
+      stateDirectory: path, coordinator: try CoordinatorAddress(CoordinatorAddress.standard),
+      transport: coordinator,
+      systemReserveBytes: nil, alertThresholds: .standard, limits: .standard,
+      detector: FixedCapacityDetector(physicalMemoryBytes: 64 << 30, processorCount: 12, hasGPU: true),
+      memory: FakeMemoryWatch(), clocks: clocks, clock: monotonic, logger: log.logger)
+  }
+  // It polls for the approval every 2 s while the step holds past `clock_step_settle_seconds`.
+  let polls = (ClockGuardSettings.defaults.stepSettleSeconds + 10) / 2
+  for _ in 0..<polls {
+    try await eventually { monotonic.sleeperCount == 1 }
+    fleet.clock.advance(by: 2)
+    monotonic.advance(by: .seconds(2))
+  }
+  let pending = try PendingEnrollment(restoring: try #require(try files.request()))
+  let approval = try scene.approve(pending)
+  coordinator.enrollment.state.withLock {
+    $0.rosters.append(approval.roster.encoded)
+    $0.responses[pending.requestID] = approval.response
+  }
+  try await eventually { monotonic.sleeperCount == 1 }
+  fleet.clock.advance(by: 2)
+  monotonic.advance(by: .seconds(2))
+
+  let engine = try await value(of: starting)
+  #expect(log.entries("enrollment_completed").count == 1)
+  #expect(log.entries("enrollment_failed").isEmpty)
+  let clockGuard = await engine.environment.clockGuard
+  #expect(clockGuard.status.state == .ok)
+  #expect(clockGuard.agreement == .unsure)
 }
