@@ -199,6 +199,22 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(logged.metadata["clock_offset_bound_seconds"] == "3")
 }
 
+/// The new session opened after a restart is timed as the first was: each accept 3 s in coming, the hook hears the
+/// bound of 3 s twice.
+@Test(.timeLimit(.minutes(1))) func theHookHearsTheBoundOfASlowReopenToo() async throws {
+  let heard = Mutex<[OpenedSession]>([])
+  let connected = try Connected(
+    coordinatorClockAhead: 1, acceptTakes: .seconds(3),
+    onSessionOpened: { opened in heard.withLock { $0.append(opened) } })
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.coordinator.restart()
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+  let opened = heard.withLock { $0 }
+  #expect(opened.map(\.clockOffsetSeconds) == [0, 0])
+  #expect(opened.map(\.clockOffsetBoundSeconds) == [3, 3])
+}
+
 /// A coordinator that has forgotten the session, as after a restart, answers `session_unknown`: the client opens a new
 /// session once and sends the request again.
 @Test(.timeLimit(.minutes(1))) func theClientOpensANewSessionOnceWhenTheCoordinatorForgetsIt() async throws {

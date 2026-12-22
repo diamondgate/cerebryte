@@ -139,6 +139,22 @@ private final class Enrolling: @unchecked Sendable {
     return Ran(status: status, output: terminal.output, error: terminal.error)
   }
 
+  /// Runs `arguments` while approving the request the command sends, if it sends one. The approval ends with the
+  /// command, so one that stops waits for nothing, and a failure of the approval ends the command and the test.
+  func runApproving(_ arguments: [String], input: [String]) async throws -> Ran {
+    try await withThrowingTaskGroup(of: Ran?.self) { group in
+      group.addTask { await self.run(arguments, input: input) }
+      group.addTask {
+        _ = try await self.approveWhenReceived()
+        return nil
+      }
+      var ran: Ran?
+      while ran == nil, let finished = try await group.next() { ran = finished }
+      group.cancelAll()
+      return try #require(ran)
+    }
+  }
+
   /// Approves the request once the coordinator holds it, with the words the device computed; answers them.
   func approveWhenReceived() async throws -> [String] {
     while true {
@@ -231,11 +247,9 @@ func enrollSaysTheClockOffsetAndStopsBeyondItsLimitHavingSentNothing() async thr
   #expect(stopped.output.isEmpty)
   #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
 
-  let approving = Task { try await enrolling.approveWhenReceived() }
-  let ran = await enrolling.run(
+  let ran = try await enrolling.runApproving(
     ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key", "--clock-offset-limit-seconds", "7"],
     input: [enrolling.bundle.line])
-  approving.cancel()
   #expect(ran.status == 0)
   #expect(
     ran.error
@@ -264,10 +278,7 @@ func enrollStopsOnlyWhenTheOffsetIsCertainlyBeyondItsLimit(
   let line =
     "cerebryte: clock_offset: the coordinator's clock is \(offset) ms from this one (bound \(bound) ms, limit "
     + "5000 ms)"
-  // Approves whatever the command sends, until the command ends, so one that stops waits for nothing.
-  let approving = Task { try await enrolling.approveWhenReceived() }
-  let ran = await enrolling.run(arguments, input: [enrolling.bundle.line])
-  approving.cancel()
+  let ran = try await enrolling.runApproving(arguments, input: [enrolling.bundle.line])
   #expect(ran.status == (sends ? 0 : 1))
   if sends {
     #expect(ran.error == line + "\n")
