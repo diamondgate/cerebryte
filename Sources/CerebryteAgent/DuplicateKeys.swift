@@ -8,7 +8,8 @@ enum JSONRefusal: String, Error {
 }
 
 /// Refuses JSON in which an object names a member twice. The decoder would silently keep one of the two, so a
-/// rule or a route could differ from what its file appears to say.
+/// rule or a route could differ from what its file appears to say. It keeps one, too, of two names that are
+/// only canonically equivalent, so those are refused with the rest.
 ///
 /// Only the structure is read, strictly; the values are left for the decoder to check.
 struct DuplicateKeyScan {
@@ -38,7 +39,8 @@ struct DuplicateKeyScan {
   private mutating func object(depth: Int) throws(JSONRefusal) {
     index += 1
     if consume("}") { return }
-    var keys: Set<[UInt8]> = []
+    // `String` equality is canonical equivalence, which is what the decoded object's keys go by.
+    var keys: Set<String> = []
     repeat {
       guard next() == UInt8(ascii: "\"") else { throw .invalid }
       guard keys.insert(try unescaped(try string())).inserted else { throw .duplicateKey }
@@ -89,12 +91,13 @@ struct DuplicateKeyScan {
     }
   }
 
-  /// The bytes of the string a literal stands for, unescaped as the decoder would, so that two keys are the same
-  /// exactly when their scalars are.
-  private func unescaped(_ literal: ArraySlice<UInt8>) throws(JSONRefusal) -> [UInt8] {
-    guard literal.contains(UInt8(ascii: "\\")) else { return Array(literal.dropFirst().dropLast()) }
+  /// The string a literal stands for, unescaped as the decoder would.
+  private func unescaped(_ literal: ArraySlice<UInt8>) throws(JSONRefusal) -> String {
+    guard literal.contains(UInt8(ascii: "\\")) else {
+      return String(decoding: literal.dropFirst().dropLast(), as: UTF8.self)
+    }
     guard let text = try? JSONDecoder().decode(String.self, from: Data(literal)) else { throw .invalid }
-    return Array(text.utf8)
+    return text
   }
 
   /// The next byte that is not whitespace, left unconsumed; nil at the end.

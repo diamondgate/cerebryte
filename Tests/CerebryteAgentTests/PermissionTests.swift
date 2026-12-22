@@ -64,6 +64,25 @@ import Testing
   #expect(decide([rule(.allow, "K")], tool(kelvin, .signedChange)) == .ask)
 }
 
+/// Whoever receives the call may treat canonically equivalent strings as one, so a deny or an ask does too.
+@Test(.timeLimit(.minutes(1)), arguments: [RuleEffect.deny, .ask])
+func restrictingRulesMatchCanonicallyEqualStrings(effect: RuleEffect) {
+  let kelvin = "\u{212A}"
+  let restricted: Decision = effect == .deny ? .deny(.file) : .ask
+  func decision(_ match: [String: JSONValue], _ input: [String: JSONValue]) -> Decision {
+    decide([rule(.allow, "listNodes"), rule(effect, "listNodes", match)], listNodes, input)
+  }
+
+  #expect(decision(["node": .string("Kestrel")], ["node": .string("\(kelvin)estrel")]) == restricted)
+  #expect(decision(["node": .string("\(kelvin)estrel")], ["node": .string("Kestrel")]) == restricted)
+  #expect(decision(["Kind": .string("x")], ["\(kelvin)ind": .string("x")]) == restricted)
+  #expect(
+    decision(
+      ["node": .array([.object(["K": .string("K")])])],
+      ["node": .array([.object([kelvin: .string(kelvin)])])]) == restricted)
+  #expect(decision(["node": .string("Kestrel")], ["node": .string("kestrel")]) == .allow(.file))
+}
+
 @Test(.timeLimit(.minutes(1))) func numbersMatchNumerically() {
   let whole = rule(.allow, "cancelJob", ["jobId": .integer(1)])
   let real = rule(.allow, "cancelJob", ["jobId": .number(2)])
@@ -245,10 +264,22 @@ func duplicateKeyRefusesRulesFile(text: String) {
   #expect(throws: RulesFileError.malformed("duplicate key")) { try loaded(text) }
 }
 
-/// Keys are the same only when their scalars are, and a repeated value or a key in another object is no repeat.
+/// The decoded object would keep only one of two canonically equivalent keys, such as "K" and the Kelvin sign.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    #"{"rules":[{"effect":"deny","tool":"a","match":{"K":"x","\u212A":"y"}}]}"#,
+    "{\"rules\":[{\"effect\":\"deny\",\"tool\":\"a\",\"match\":{\"K\":1,\"\u{212A}\":2}}]}",
+    #"{"rules":[{"effect":"deny","tool":"a","match":{"\u00e9":1,"e\u0301":2}}]}"#,
+  ])
+func canonicallyEqualKeysRefuseRulesFile(text: String) {
+  #expect(throws: RulesFileError.malformed("duplicate key")) { try loaded(text) }
+}
+
+/// A repeated value, a key in another object, or a key that merely looks alike is no repeat.
 @Test(.timeLimit(.minutes(1))) func keysThatOnlyLookAlikeAreNotDuplicates() throws {
   let text =
-    #"{"rules":[{"effect":"deny","tool":"a","match":{"K":"K","\u212A":"K"}},{"effect":"deny","tool":"a"}]}"#
+    #"{"rules":[{"effect":"deny","tool":"a","match":{"K":"K","\u041A":"K"}},{"effect":"deny","tool":"a"}]}"#
 
   let rules = try loaded(text)
   #expect(rules.count == 2)

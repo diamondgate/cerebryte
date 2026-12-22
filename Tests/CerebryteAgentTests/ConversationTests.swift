@@ -502,6 +502,28 @@ func events(of stream: AsyncStream<ConversationEvent>) async -> [ConversationEve
   return events
 }
 
+@Test(.timeLimit(.minutes(1))) func aLookalikeParameterNameCannotSlipPastADenyRule() async throws {
+  let handler = CountingHandler()
+  let submit = Tool(
+    definition: ToolDefinition(
+      name: "submitDiagnostic", description: "",
+      parameters: [Parameter(name: "Kind", kind: .string(maxLength: 8), required: true, description: "")],
+      effect: .signedChange, touchPossible: false),
+    handler: handler)
+  let call = ToolCall(id: "k", name: "submitDiagnostic", input: .object(["\u{212A}ind": .string("x")]))
+  let conversation = try conversation(
+    ScriptedProvider(turns: [calling(call), done]),
+    rules: [
+      PermissionRule(effect: .allow, tool: "submitDiagnostic", match: [:], source: .file),
+      PermissionRule(effect: .deny, tool: "submitDiagnostic", match: ["Kind": .string("x")], source: .file),
+    ], extraTools: [submit])
+
+  let events = await events(of: conversation.send("go"))
+
+  #expect(handler.inputs.isEmpty)
+  #expect(events.contains(.toolFinished(call, summary: "invalid input")))
+}
+
 func conversation(
   _ provider: any ModelProvider, read: any ToolHandler = CountingHandler(),
   cancel: CountingHandler = CountingHandler(), cancelHandler: (any ToolHandler)? = nil,

@@ -86,6 +86,27 @@ func validateRejectsNonObject(input: JSONValue) {
   #expect(problem(jobTool, input) == "input must be a JSON object")
 }
 
+@Test(.timeLimit(.minutes(1))) func validateComparesParameterNamesByExactScalars() {
+  let tool = ToolDefinition(
+    name: "t", description: "",
+    parameters: [Parameter(name: "Kind", kind: .string(maxLength: 8), required: false, description: "")],
+    effect: .read, touchPossible: false)
+
+  #expect(
+    problem(tool, .object(["\u{212A}ind": .string("x")])) == "unknown parameter: \u{212A}ind")
+  #expect(problem(tool, .object(["Kind": .string("x")])) == nil)
+}
+
+@Test(.timeLimit(.minutes(1))) func validateComparesEnumValuesByExactScalars() {
+  let tool = ToolDefinition(
+    name: "t", description: "",
+    parameters: [Parameter(name: "v", kind: .enumeration(["K", "x"]), required: true, description: "")],
+    effect: .read, touchPossible: false)
+
+  #expect(problem(tool, .object(["v": .string("\u{212A}")])) == "v must be one of: K, x")
+  #expect(problem(tool, .object(["v": .string("K")])) == nil)
+}
+
 private let jobTool = ToolDefinition(
   name: "job_show", description: "Show a job",
   parameters: [

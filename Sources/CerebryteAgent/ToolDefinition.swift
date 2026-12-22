@@ -65,17 +65,18 @@ extension ToolDefinition {
     ])
   }
 
-  /// Checks a model's input against `inputSchema`, reporting the first thing wrong with it.
+  /// Checks a model's input against `inputSchema`, reporting the first thing wrong with it. Names and listed
+  /// values are compared by exact scalars, as rules allow by them.
   public func validate(_ input: JSONValue) -> Result<Void, InputProblem> {
     guard case .object(let members) = input else {
       return .failure(InputProblem(message: "input must be a JSON object"))
     }
-    let names = Set(parameters.map(\.name))
-    if let unknown = members.keys.filter({ !names.contains($0) }).min() {
+    let unnamed = members.keys.filter { key in !parameters.contains { $0.name.isExactly(key) } }
+    if let unknown = unnamed.min() {
       return .failure(InputProblem(message: "unknown parameter: \(unknown)"))
     }
     for parameter in parameters {
-      guard let value = members[parameter.name] else {
+      guard let value = members.first(where: { $0.key.isExactly(parameter.name) })?.value else {
         if parameter.required {
           return .failure(InputProblem(message: "missing required parameter: \(parameter.name)"))
         }
@@ -126,7 +127,8 @@ extension Parameter.Kind {
       return nil
     case .enumeration(let values):
       guard case .string(let text) = value else { return "must be a string" }
-      return values.contains(text) ? nil : "must be one of: \(values.joined(separator: ", "))"
+      let listed = values.contains { $0.isExactly(text) }
+      return listed ? nil : "must be one of: \(values.joined(separator: ", "))"
     }
   }
 }

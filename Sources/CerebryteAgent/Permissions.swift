@@ -87,23 +87,32 @@ public struct PermissionEngine: Sendable {
 
 extension PermissionRule {
   /// An argument that cannot be compared with the rule's value counts as a match for a deny or an ask and not
-  /// for an allow, so that doubt never lets a call run.
+  /// for an allow, so that doubt never lets a call run. For the same reason names and strings that are only
+  /// canonically equivalent match a deny or an ask, while an allow needs their exact scalars.
   fileprivate func matches(_ call: ToolCall) -> Bool {
     guard call.name.isExactly(tool) else { return false }
     let restricts = effect != .allow
     guard case .object(let arguments) = call.input else { return match.isEmpty || restricts }
     if exactArguments && arguments.count != match.count { return false }
     return match.allSatisfy { name, expected in
-      guard let argument = arguments.first(where: { $0.key.isExactly(name) })?.value else { return false }
-      return argument.equals(expected) ?? restricts
+      guard let argument = arguments.value(named: name, canonically: restricts) else { return false }
+      return argument.equals(expected, canonically: restricts) ?? restricts
     }
   }
 }
 
+extension [String: JSONValue] {
+  /// The value under `name` exactly, or with `canonically` under a key canonically equivalent to it.
+  fileprivate func value(named name: String, canonically: Bool) -> JSONValue? {
+    canonically ? self[name] : first { $0.key.isExactly(name) }?.value
+  }
+}
+
 extension JSONValue {
-  /// Whether two values are the same, with numbers compared by value and strings by their exact scalars; nil
-  /// when they are of different kinds and so cannot be compared.
-  fileprivate func equals(_ other: JSONValue) -> Bool? {
+  /// Whether two values are the same, with numbers compared by value and strings by their exact scalars, or
+  /// with `canonically` by canonical equivalence; nil when they are of different kinds and so cannot be
+  /// compared.
+  fileprivate func equals(_ other: JSONValue, canonically: Bool) -> Bool? {
     switch (self, other) {
     case (.null, .null): true
     case (.bool(let left), .bool(let right)): left == right
@@ -111,15 +120,16 @@ extension JSONValue {
     case (.number(let left), .number(let right)): left == right
     case (.integer(let whole), .number(let real)), (.number(let real), .integer(let whole)):
       Int64(exactly: real) == whole
-    case (.string(let left), .string(let right)): left.isExactly(right)
+    case (.string(let left), .string(let right)): canonically ? left == right : left.isExactly(right)
     case (.array(let left), .array(let right)):
-      left.count == right.count ? Self.allEqual(zip(left, right).map { $0.equals($1) }) : false
+      left.count == right.count
+        ? Self.allEqual(zip(left, right).map { $0.equals($1, canonically: canonically) }) : false
     case (.object(let left), .object(let right)):
       left.count == right.count
         ? Self.allEqual(
           left.map { name, value in
-            guard let match = right.first(where: { $0.key.isExactly(name) }) else { return false }
-            return value.equals(match.value)
+            guard let match = right.value(named: name, canonically: canonically) else { return false }
+            return value.equals(match, canonically: canonically)
           }) : false
     default: nil
     }
