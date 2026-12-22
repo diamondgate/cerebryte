@@ -84,6 +84,34 @@ private func releaseBeforeDatabase(in directory: String) throws {
   #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
 }
 
+/// The seed takes each node's latest time from its last heartbeat, the only time of it the release before keeps, so it
+/// covers heartbeats only: a claim that release took, signed after the node's last heartbeat, is above the floor a
+/// reset then keeps, and a copy of it, its replay record pruned, is taken again. No seed margin closes that, since a
+/// heartbeat may arrive late; the upgrade steps keep a reset that release applied, or the first after the upgrade,
+/// clear of it instead (docs/operations.md, "Going back to an older engine").
+@Test(.timeLimit(.minutes(1))) func theSeedCoversTheLastHeartbeatButNotALaterClaim() async throws {
+  let directory = try TemporaryDirectory()
+  let fleet = try Fleet()
+  try releaseBeforeDatabase(in: directory.path)
+  let heard = Fleet.start
+  let heartbeat = try fleet.heartbeat(by: Fleet.mac, issuedAt: heard)
+  let claim = try fleet.claim(by: Fleet.mac, issuedAt: heard + 20)
+  let database = try StateDatabase.open(CoordinatorDatabase.kind, in: directory.path, at: Fleet.start + 10)
+  fleet.clock.advance(by: 20)
+  let reset = coordinatorReset(lowered: 3_600, appliedAt: fleet.clock.unixSeconds)
+  let queue = JobQueue(
+    database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
+    metrics: .forTests(), latestClockReset: { reset })
+  _ = try await queue.quarantineDatedAhead(after: reset)
+  _ = try await queue.submit(
+    try fleet.jobSpec(by: Fleet.laptop, schedule: Fleet.defaultSchedule, lifetime: 3600))
+  await expectRejection(.signedBeforeReset) { try await queue.heartbeat(heartbeat) }
+  guard case .offer = try await queue.claim(claim) else {
+    Issue.record("a copy of a claim signed after the node's last heartbeat draws an offer")
+    return
+  }
+}
+
 /// Each migration is one transaction: one that fails part way leaves nothing of itself, and the upgrade applies in
 /// full when retried.
 @Test(.timeLimit(.minutes(1))) func anInterruptedRequestFloorMigrationAppliesWhenRetried() async throws {

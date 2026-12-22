@@ -61,6 +61,7 @@ let everyQueueRejection: [QueueRejection] = [
   .rosterOutOfOrder(basedOn: 1, current: 2), .checkpoint(.rosterMismatch), .prekey(.invalidPublicKey),
   .sealedPayload(.notSealed), .signersNotAuthorized, .enrollmentPrekey(.invalidConsole),
   .enrollmentRequest(.invalidProof), .tokenNotOpen, .tokenUsed, .clockReset(.invalidBody),
+  .resetPredatesCoordinatorReset,
 ]
 
 /// A name for each case of each list's enum, from a switch with no default.
@@ -107,6 +108,7 @@ func caseName(_ value: QueueRejection) -> String {
   case .tokenNotOpen: "tokenNotOpen"
   case .tokenUsed: "tokenUsed"
   case .clockReset: "clockReset"
+  case .resetPredatesCoordinatorReset: "resetPredatesCoordinatorReset"
   }
 }
 

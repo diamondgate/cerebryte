@@ -48,6 +48,14 @@ private func heldReset(
   ).contentHash
 }
 
+/// `encoded`, a reset of the Mac's mark, held as publishing it would hold it but for the checks of the publication:
+/// as one held before the coordinator's reset was applied. Its content hash.
+private func heldUnguarded(_ harness: Harness, _ encoded: Data) throws -> Data {
+  let reset = HeldClockReset(try harness.queue.verifyClockReset(encoded, for: Fleet.mac))
+  try harness.database.withConnection { try $0.holdClockReset(reset, at: harness.clock.unixSeconds) }
+  return reset.contentHash
+}
+
 /// The node's claims and heartbeats signed while it ran ahead with the coordinator are after the reset's time, so
 /// the reset's time alone does not refuse their copies once true time comes within the tolerance of them, fresh
 /// again: the node's floor does.
@@ -105,7 +113,9 @@ func aHeartbeatBelowItsFloorIsLetThroughOnlyForItsResetSinceTheCoordinators(_ ca
   _ = try await ranAheadTogether(harness)
   let applied = harness.clock.unixSeconds
   harness.clock.advance(by: 10)
-  let earlier = try await heldReset(harness, replaces: Fleet.start + ahead - 1, issuedAt: applied - 1)
+  let earlier = try heldUnguarded(
+    harness,
+    try harness.fleet.clockReset(for: Fleet.mac, replaces: Fleet.start + ahead - 1, issuedAt: applied - 1))
   let since = try await heldReset(harness)
   let others = try await heldReset(harness, for: Fleet.otherMac)
   if `case` != .namesItsResetButSignedBeforeTheCoordinators {
@@ -139,6 +149,47 @@ func aHeartbeatBelowItsFloorIsLetThroughOnlyForItsResetSinceTheCoordinators(_ ca
     clock: HeartbeatClock(state: .behind, highWater: Fleet.start + ahead, appliedReset: nil))
   await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(behind) }
   #expect(await harness.queue.clockReset(forRefused: behind, .staleHeartbeat) == reset)
+}
+
+/// A reset of a node signed before the coordinator's latest was applied is refused while that node's floor is ahead of
+/// the coordinator's time: the node's heartbeats naming it would stay below the floor, and once the node applied it,
+/// it is no longer behind and takes no other. Nothing is held. One signed at that time is held.
+@Test(.timeLimit(.minutes(1))) func aResetSignedBeforeTheCoordinatorsIsRefusedWhileItsNodesFloorIsAhead()
+  async throws
+{
+  let harness = try Harness(trust: .production)
+  _ = try await ranAheadTogether(harness)
+  let applied = harness.clock.unixSeconds
+  harness.clock.advance(by: 10)
+  await expectRejection(.resetPredatesCoordinatorReset) {
+    try await heldReset(harness, issuedAt: applied - 1)
+  }
+  #expect(try harness.database.withConnection { try $0.clockResets(of: Fleet.mac) }.isEmpty)
+  let held = try await heldReset(harness, issuedAt: applied)
+  _ = try await harness.queue.heartbeat(try heartbeat(harness, naming: held))
+}
+
+/// A reset signed before the coordinator's latest was applied is held as any other for a node whose floor is not
+/// ahead of the coordinator's time, whose heartbeats are signed above it, and for a node it never heard from before
+/// that reset, which has no floor.
+@Test(.timeLimit(.minutes(1))) func aResetSignedBeforeTheCoordinatorsIsHeldForANodeWhoseFloorIsNotAhead()
+  async throws
+{
+  let harness = try Harness(trust: .production)
+  harness.clock.advance(by: 200)
+  _ = try await harness.heartbeat(Fleet.mac)
+  let floor = harness.clock.unixSeconds
+  harness.clock.advance(by: -199)
+  let applied = harness.clock.unixSeconds
+  try await harness.applyReset(lowered: 199)
+  harness.clock.advance(by: TimeInterval(floor - 1 - applied))
+  await expectRejection(.resetPredatesCoordinatorReset) {
+    try await heldReset(harness, issuedAt: applied - 1)
+  }
+  _ = try await heldReset(harness, for: Fleet.otherMac, issuedAt: applied - 1)
+  harness.clock.advance(by: 1)
+  _ = try await heldReset(harness, issuedAt: applied - 1)
+  #expect(try harness.database.withConnection { try $0.clockResets(of: Fleet.mac) }.count == 1)
 }
 
 /// A heartbeat is let through below its floor for a reset of its node signed since the latest of the coordinator's,
