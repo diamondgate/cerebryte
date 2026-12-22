@@ -256,18 +256,28 @@ func untrustedTextIsWrappedAndCloseTagNeutralized(text: String, wrapped: String)
   #expect(await conversation.history == [operatorSays("go")])
 }
 
-@Test(.timeLimit(.minutes(1))) func pausedResponseContinuesOnce() async throws {
-  let part: [ModelEvent] = [.textDelta("part"), .stop(.pauseTurn)]
-  let provider = ScriptedProvider(turns: [part, part, done])
+/// A paused response is not continued: a request that ends in the model's own message is rejected.
+@Test(.timeLimit(.minutes(1))) func pausedResponseEndsTheTurn() async throws {
+  let provider = ScriptedProvider(turns: [[.textDelta("part"), .stop(.pauseTurn)], done, done])
   let conversation = try conversation(provider)
 
-  let events = await events(of: conversation.send("go"))
+  let paused = await events(of: conversation.send("go"))
+
+  #expect(provider.requests.count == 1)
+  #expect(
+    paused.suffix(2) == [
+      .notice("The model paused its reply, so it may be incomplete; ask to continue if you need the rest."),
+      .turnEnded(.completed),
+    ])
+  #expect(
+    await conversation.history == [
+      operatorSays("go"), ModelMessage(role: .assistant, parts: [.text("part")]),
+    ])
+
+  _ = await events(of: conversation.send("continue"))
 
   #expect(provider.requests.count == 2)
-  #expect(provider.requests.last?.messages.count == 2)
-  #expect(await conversation.history.count == 3)
-  #expect(events.last == .turnEnded(.completed))
-  #expect(events.dropLast().last.map(isNotice) == true)
+  #expect(provider.requests.last?.messages.last == operatorSays("continue"))
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: [false, true])

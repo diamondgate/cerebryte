@@ -122,7 +122,6 @@ public actor Conversation {
   private func run(into events: AsyncStream<ConversationEvent>.Continuation) async -> TurnOutcome {
     var requests = 0
     var calls = 0
-    var continued = false
     var retried = false
     while true {
       if Task.isCancelled { return .interrupted }
@@ -175,12 +174,11 @@ public actor Conversation {
       switch response.stop {
       case .toolUse where !results.isEmpty:
         continue
+      // Not continued: the API continues a paused reply from a request that ends in it, which is rejected.
       case .pauseTurn:
-        guard continued else {
-          continued = true
-          continue
-        }
-        events.yield(.notice("The response was cut off again, so it may be incomplete."))
+        events.yield(
+          .notice(
+            "The model paused its reply, so it may be incomplete; ask to continue if you need the rest."))
         return .completed
       default:
         return .completed
