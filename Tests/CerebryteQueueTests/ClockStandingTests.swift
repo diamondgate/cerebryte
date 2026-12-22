@@ -142,6 +142,31 @@ private func refuse(_ harness: Harness, carried: Bool) async {
     harness.notices.all.filter { if case .clockStandingChanged = $0 { true } else { false } }.count == 6)
   #expect(
     harness.queue.metrics.value(MetricCatalogue.nodeClockOffsetWithheldTotal, ["node": Fleet.mac]) == 6)
+  #expect(harness.queue.metrics.value(MetricCatalogue.nodeExclusionsTotal, ["node": Fleet.mac]) == nil)
+}
+
+/// An offer ended `clock_offset` is no lapse in the exclusion count either: a node whose one lapse excludes it from
+/// a job is counted excluded at that lapse, whatever ended for its clock before it.
+@Test(.timeLimit(.minutes(1))) func anOfferEndedForTheClockLeavesTheExclusionToTheLapseThatMakesIt() async throws {
+  var settings = ClockOffsetLimitSettings()
+  settings.samples = 1
+  let limits = settings.limits(vaultNode: false)
+  var tuning = QueuePolicy.Tuning()
+  tuning.abandonedOffersBeforeExclusion = 1
+  let harness = try Harness(policy: try QueuePolicy(tuning), clockOffsetLimits: settings)
+  let job = try await harness.submit()
+  _ = try await harness.offer()
+  await harness.queue.clockStandingChanged(try #require(headerOnly(harness, ahead: 6, limits: limits)))
+  await harness.queue.clockStandingChanged(try #require(headerOnly(harness, ahead: 0, limits: limits)))
+  #expect(try await harness.job(job.jobID).attempts.last?.endReason == .clockOffset)
+  #expect(harness.queue.metrics.value(MetricCatalogue.nodeExclusionsTotal, ["node": Fleet.mac]) == nil)
+
+  #expect(try await harness.offer().attempt == 2)
+  harness.clock.advance(by: 61)
+  try await harness.heartbeat()
+  try await harness.queue.sweep()
+  #expect(try await harness.job(job.jobID).attempts.last?.endReason == .offerTimedOut)
+  #expect(harness.queue.metrics.value(MetricCatalogue.nodeExclusionsTotal, ["node": Fleet.mac]) == 1)
 }
 
 /// A vault node is judged by the lesser of the vault's limits and the fleet's, never looser.
