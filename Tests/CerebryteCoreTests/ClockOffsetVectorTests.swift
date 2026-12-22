@@ -596,7 +596,7 @@ struct ClockOffsetVectorFile: Codable {
   static let enrollmentDescription = """
     Enrollments: a device's read of the authority, its times as a heartbeat exchange's, the device as the node. The \
     coordinator's clock less the device's is the negative of the node's less the coordinator's, so strictly between \
-    coordinator_received - node_sent - 1 and coordinator_replied - node_received + 1 milliseconds. The offset is \
+    coordinator_replied - node_received - 1 and coordinator_received - node_sent + 1 milliseconds. The offset is \
     their midpoint to the millisecond, a half taken away from zero, and its bound the larger distance from it to \
     either. The device stops when the offset is certainly further than the limit, one bound at or past it, or the \
     other at or past its negative, and measures nothing from times no offset fits. See docs/spec/time.md, \
