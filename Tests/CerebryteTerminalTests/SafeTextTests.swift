@@ -21,3 +21,9 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func displayableNormalizesCRLF() {
   #expect(SafeText.displayable("a\r\nb\rc") == "a\nb?c")
 }
+
+@Test(.timeLimit(.minutes(1)), arguments: ["\u{7F}", "\u{9B}", "\u{2028}", "\u{2029}"])
+func deleteControlSequenceIntroducerAndSeparatorsAreReplaced(character: String) {
+  #expect(SafeText.printable("a\(character)b") == "a?b")
+  #expect(SafeText.displayable("a\(character)b") == "a?b")
+}
