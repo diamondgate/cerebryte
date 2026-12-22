@@ -113,6 +113,18 @@ public final class MetricRegistry: Sendable {
     }
   }
 
+  /// Removes one series of a gauge, for a value that has become unknown rather than zero. Its node keeps its slot.
+  public func clear(_ family: MetricFamily, labels: [LabelValue]) {
+    guard family.kind == .gauge, !Self.registryOwned.contains(family.name),
+      let values = Self.checked(labels, against: family)
+    else { return }
+    state.withLock { state in
+      if state.series.removeValue(forKey: Key(family: family.name, labels: values)) != nil {
+        state.cappedSeries -= 1
+      }
+    }
+  }
+
   /// A copy of every series, with the series count refreshed, in a fixed order: families by exported name and
   /// samples by their label values. `collectedAt` is Unix seconds.
   public func snapshot(collectedAt: Double) -> MetricsSnapshot {

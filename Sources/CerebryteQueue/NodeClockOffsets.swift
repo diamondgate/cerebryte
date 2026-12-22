@@ -33,8 +33,10 @@ public final class NodeClockOffsets: Sendable {
     let (result, estimate) = nodes.withLock { nodes in
       var held = nodes[node] ?? NodeClock(estimator: ClockOffsetEstimator(window: window))
       defer { nodes[node] = held }
-      let result = clock?.lastExchange.map { echo in Self.complete(echo, in: &held) }
+      var result = clock?.lastExchange.map { echo in Self.complete(echo, in: &held) }
       if let sentAt = clock?.sentAtMilliseconds {
+        // A node echoes nothing only in its first heartbeat since it started or its clock stepped.
+        if clock?.lastExchange == nil, held.estimator.reset() { result = .reset }
         held.answered = (sentAt, receivedAt, repliedAt)
       }
       return (result, held.estimator.estimate)
@@ -51,6 +53,9 @@ public final class NodeClockOffsets: Sendable {
       metrics.set(
         MetricCatalogue.nodeClockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000,
         labels: [LabelValue(node: id)])
+    } else {
+      metrics.clear(MetricCatalogue.nodeClockOffsetSeconds, labels: [LabelValue(node: id)])
+      metrics.clear(MetricCatalogue.nodeClockOffsetBoundSeconds, labels: [LabelValue(node: id)])
     }
   }
 
