@@ -20,7 +20,9 @@ public struct InputArea: Sendable {
     // One row is left for the status and one for the scrollback.
     var (rows, cursorRow) = window(allRows, cursorRow: input.cursorRow, limit: max(height - 2, 1))
     if let status {
-      rows.append("\u{1B}[2m" + truncated(SafeText.printable(status), width: width) + "\u{1B}[0m")
+      let shown = truncated(SafeText.printable(status), width: width - Self.indent.count)
+      // Indented like every other line: only an approval card starts at column 0.
+      rows.append(Self.indent + "\u{1B}[2m" + shown + "\u{1B}[0m")
     }
 
     rowsAboveCursor = cursorRow

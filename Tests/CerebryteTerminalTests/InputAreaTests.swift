@@ -42,7 +42,7 @@ private func rows(of output: String) -> [Substring] {
 }
 
 @Test(.timeLimit(.minutes(1))) func statusIsDimmedBeneathAndTheCursorReturnsAboveIt() {
-  #expect(drawn("abc", status: "ready") == "\r\u{1B}[J❯ abc\r\n\u{1B}[2mready\u{1B}[0m\u{1B}[1A\r\u{1B}[5C")
+  #expect(drawn("abc", status: "ready") == "\r\u{1B}[J❯ abc\r\n  \u{1B}[2mready\u{1B}[0m\u{1B}[1A\r\u{1B}[5C")
 }
 
 @Test(.timeLimit(.minutes(1))) func statusIsSanitized() {
@@ -53,7 +53,7 @@ private func rows(of output: String) -> [Substring] {
 }
 
 @Test(.timeLimit(.minutes(1))) func longStatusIsCutToOneRow() {
-  #expect(drawn("", status: "abcdefghij", width: 6).contains("\u{1B}[2mabcde…\u{1B}[0m"))
+  #expect(drawn("", status: "abcdefghij", width: 6).contains("\r\n  \u{1B}[2mabc…\u{1B}[0m"))
 }
 
 @Test(.timeLimit(.minutes(1))) func pastedEscapeBytesAreShownAsText() {
@@ -133,7 +133,7 @@ func narrowWidthsDrawEveryCharacter(width: Int) {
   var area = InputArea()
   let output = area.redraw(editor: editor(fortyLines), status: "ready", width: 80, height: 10)
 
-  #expect(output.contains("line 40\r\n\u{1B}[2mready\u{1B}[0m\u{1B}[1A"))
+  #expect(output.contains("line 40\r\n  \u{1B}[2mready\u{1B}[0m\u{1B}[1A"))
   #expect(area.clear() == "\r\u{1B}[7A\u{1B}[J")
 }
 
