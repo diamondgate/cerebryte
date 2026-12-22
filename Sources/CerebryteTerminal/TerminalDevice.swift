@@ -23,8 +23,9 @@ public protocol TerminalDevice: Sendable {
   var colorAllowed: Bool { get }
 }
 
-/// The process's own terminal, in raw mode from `open` until the device is released, the process exits, or
-/// `SIGINT`, `SIGTERM` or `SIGHUP` ends it. It takes over those signals, so only one can be open at a time.
+/// The process's own terminal, in raw mode from `open` until the device is released, the process exits, or a
+/// signal ends it: `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT` or a crash. It takes over those signals, so only one
+/// can be open at a time.
 public final class StandardTerminalDevice: TerminalDevice {
   private typealias Disposition = @convention(c) (Int32) -> Void
 
@@ -88,10 +89,12 @@ public final class StandardTerminalDevice: TerminalDevice {
       source.setEventHandler { [weak self] in self?.handleTerminatingSignal(number) }
     }
     signalSources.forEach { $0.activate() }
+    FatalSignals.takeOver(input: input, output: output, settings: rawMode.original)
   }
 
   deinit {
     rawMode.restore()
+    FatalSignals.handBack()
     signalSources.forEach { $0.cancel() }
     for (number, disposition) in previousDispositions {
       _ = signal(number, disposition)

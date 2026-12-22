@@ -91,6 +91,31 @@ private func disposition(of number: Int32) -> Int {
   #endif
 }
 
+private let fatalSignals = [SIGTRAP, SIGILL, SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGQUIT]
+
+/// The last signal the handler a test installed was given.
+private nonisolated(unsafe) var signalReceived: Int32 = 0
+
+/// Runs `body` with a handler of the test's own for each signal, and puts back what was there.
+private func withHandlers(for numbers: [Int32], _ body: () throws -> Void) rethrows {
+  let previous = numbers.map { signal($0) { signalReceived = $0 } }
+  defer {
+    for (number, handler) in zip(numbers, previous) { _ = signal(number, handler) }
+  }
+  try body()
+}
+
+/// Raises `number` on this thread, which as a dispatch worker may have it blocked.
+private func raiseUnblocked(_ number: Int32) -> Int32 {
+  var unblocked = sigset_t()
+  var mask = sigset_t()
+  sigemptyset(&unblocked)
+  sigaddset(&unblocked, number)
+  pthread_sigmask(SIG_UNBLOCK, &unblocked, &mask)
+  defer { pthread_sigmask(SIG_SETMASK, &mask, nil) }
+  return raise(number)
+}
+
 private let enterSequences = "\u{1B}[?2004h\u{1B}[?7l"
 private let restoreSequences = "\u{1B}[?7h\u{1B}[?2004l"
 
@@ -292,6 +317,59 @@ struct RawModeTests {
       }
     }
     #expect(numbers.map(disposition) == before)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func fatalSignalsAreTakenOverUntilTheDeviceIsReleased() throws {
+    let terminal = try PseudoTerminal()
+    try withHandlers(for: fatalSignals) {
+      let before = fatalSignals.map(disposition)
+      do {
+        let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+        withExtendedLifetime(device) {
+          #expect(zip(fatalSignals.map(disposition), before).allSatisfy { $0 != $1 })
+        }
+      }
+      #expect(fatalSignals.map(disposition) == before)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func fatalSignalRestoreRestoresTheTerminal() throws {
+    let terminal = try PseudoTerminal()
+    let original = try terminal.attributes()
+    let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+    _ = terminal.output()
+    let flags = fcntl(terminal.slave, F_GETFL)
+
+    try withExtendedLifetime(device) {
+      FatalSignals.restoreTerminal()
+      #expect(try terminal.attributes().c_lflag & tcflag_t(ICANON) != 0)
+      expectSameSettings(try terminal.attributes(), original)
+      #expect(terminal.output() == restoreSequences)
+      #expect(fcntl(terminal.slave, F_GETFL) == flags)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: fatalSignals)
+  func fatalSignalRestoresThenReachesThePreviousHandler(number: Int32) throws {
+    let terminal = try PseudoTerminal()
+    let original = try terminal.attributes()
+    try withHandlers(for: [number]) {
+      let previous = disposition(of: number)
+      let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+      _ = terminal.output()
+      signalReceived = 0
+
+      try withExtendedLifetime(device) {
+        #expect(raiseUnblocked(number) == 0)
+        // From a dispatch worker, macOS delivers it to another thread, a moment later.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while signalReceived != number && ContinuousClock.now < deadline { usleep(1000) }
+        #expect(signalReceived == number)
+        #expect(disposition(of: number) == previous)
+        expectSameSettings(try terminal.attributes(), original)
+        #expect(terminal.output() == restoreSequences)
+      }
+    }
   }
 
   @Test(.timeLimit(.minutes(1))) func droppingTheDeviceRestores() throws {

@@ -23,11 +23,11 @@ public enum TerminalError: Error, Equatable {
 public final class RawMode: Sendable {
   /// Bracketed paste on, auto-wrap off.
   private static let enterSequences = "\u{1B}[?2004h\u{1B}[?7l"
-  private static let leaveSequences = "\u{1B}[?7h\u{1B}[?2004l"
+  static let leaveSequences = "\u{1B}[?7h\u{1B}[?2004l"
 
   private let inputDescriptor: Int32
   private let outputDescriptor: Int32
-  private let original: termios
+  let original: termios
   private let restored = Mutex(false)
 
   public convenience init(fileDescriptor: Int32) throws(TerminalError) {
