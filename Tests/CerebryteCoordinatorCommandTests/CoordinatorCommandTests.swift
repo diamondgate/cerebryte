@@ -1,10 +1,12 @@
 import ArgumentParser
 import CerebryteCoordinator
 import CerebryteDeviceEnrollment
+import CerebryteProtocol
 import CerebryteQueue
 import CerebryteScrape
 import CerebryteStorage
 import CerebryteTestSupport
+import Foundation
 import Testing
 
 @testable import cerebryte_coordinator
@@ -333,6 +335,98 @@ func aScrapeSettingOutOfRangeIsRefused(name: String) throws {
   #expect(clockGuard.settings == expected)
   #expect(
     try Serve.parse(stateDir).clocks.clockGuard(on: try inMemoryCoordinatorDatabase()).settings == .defaults)
+}
+
+// MARK: - clock offset, development only
+
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionTheClockHasNoOffsetAndTheOptionIsHidden() throws {
+  #expect(try Serve.parse(stateDir).clockGuard.systemClockOffsetSeconds == 0)
+  #expect(!Serve.helpMessage(columns: 400).contains("clock-offset"))
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    NodeClocks.systemClockOffsetRange.lowerBound, -1, 3_600, NodeClocks.systemClockOffsetRange.upperBound,
+  ])
+func aClockOffsetInRangeMovesTheRawClock(offset: Int64) throws {
+  let directory = try TemporaryDirectory()
+  try Fleet(trust: .development).writeTrustFile(in: directory.path)
+  let parsed = try Serve.parse(["--state-dir", directory.path, "--clock-offset-seconds", "\(offset)"])
+  #expect(parsed.clockGuard.systemClockOffsetSeconds == offset)
+  let before = wholeSeconds(Date())
+  let raw = wholeSeconds(try parsed.clocks.system.now())
+  #expect(raw >= before + offset)
+  #expect(raw <= wholeSeconds(Date()) + offset)
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    NodeClocks.systemClockOffsetRange.lowerBound - 1, NodeClocks.systemClockOffsetRange.upperBound + 1,
+    Int64.max,
+  ])
+func aClockOffsetOutOfRangeIsRefused(offset: Int64) {
+  #expect {
+    try Serve.parse(stateDir + ["--clock-offset-seconds=\(offset)"])
+  } throws: { error in
+    Serve.message(for: error) == "clock_offset_seconds is \(offset); it must be from -315360000 to 315360000"
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aClockOffsetIsTakenUnderADevelopmentFleetAndLogged() throws {
+  let directory = try TemporaryDirectory()
+  try Fleet(trust: .development).writeTrustFile(in: directory.path)
+  let parsed = try Serve.parse(["--state-dir", directory.path, "--clock-offset-seconds", "3600"])
+  _ = try parsed.clocks
+  let log = CapturedLog()
+  parsed.clockGuard.warnOfSystemClockOffset(logger: log.logger)
+  let changed = log.entries("coordinator_setting_changed")
+  #expect(changed.count == 1)
+  #expect(changed.first?.level == .warning)
+  #expect(changed.first?.metadata == ["setting": "clock_offset_seconds", "value": "3600", "default": "0"])
+}
+
+/// The clocks cannot be built at an offset under any trust but a development fleet's, or with none, as a
+/// worker not yet enrolled holds.
+@Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.production, nil])
+func aClockOffsetIsRefusedUnlessTheTrustIsADevelopmentFleets(trust: Fleet.Trust?) throws {
+  let directory = try TemporaryDirectory()
+  if let trust { try Fleet(trust: trust).writeTrustFile(in: directory.path) }
+  let parsed = try Serve.parse(["--state-dir", directory.path, "--clock-offset-seconds", "-3600"])
+  #expect {
+    try parsed.clocks
+  } throws: { error in
+    Serve.message(for: error).contains("for development fleets only")
+  }
+}
+
+/// Refused before anything is opened: the state directory is left as it was, with no database or token made.
+@Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.production, nil])
+func aStartAtAClockOffsetUnderAnyOtherTrustCreatesNoState(trust: Fleet.Trust?) async throws {
+  let directory = try TemporaryDirectory()
+  if let trust { try Fleet(trust: trust).writeTrustFile(in: directory.path) }
+  let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+  let parsed = try Serve.parse(
+    [
+      "--state-dir", directory.path, "--clock-offset-seconds", "5", "--port", "0", "--metrics-listen",
+      "127.0.0.1:1",
+    ])
+  await #expect {
+    try await parsed.run()
+  } throws: { error in
+    Serve.message(for: error).contains("for development fleets only")
+  }
+  #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == before)
+}
+
+@Test(.timeLimit(.minutes(1))) func noClockOffsetIsNeitherCheckedNorLogged() throws {
+  let directory = try TemporaryDirectory()
+  let parsed = try Serve.parse(["--state-dir", directory.path])
+  _ = try parsed.clocks
+  let log = CapturedLog()
+  parsed.clockGuard.warnOfSystemClockOffset(logger: log.logger)
+  #expect(log.all.isEmpty)
 }
 
 // MARK: - enroll

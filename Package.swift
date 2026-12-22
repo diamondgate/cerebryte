@@ -307,6 +307,7 @@ var targets: [Target] = [
         "cerebryte-worker", "CerebryteDeviceEnrollment", "CerebryteScrape", "CerebryteStorage",
         "CerebryteTestSupport", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
+        .product(name: "Logging", package: "swift-log"),
       ],
       swiftSettings: strict
     ),
