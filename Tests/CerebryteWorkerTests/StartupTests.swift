@@ -61,6 +61,13 @@ private struct WorkerState {
     ])
 }
 
+/// A worker's clock guard is fed its measure from the start, before enrollment or anything else reads it: with
+/// none yet, a forward step is adopted only once the worker's estimate agrees (docs/spec/time.md, "Limits").
+@Test(.timeLimit(.minutes(1))) func aWorkersClockGuardAwaitsItsMeasureFromTheStart() async throws {
+  let engine = try await WorkerState().open()
+  #expect(await engine.environment.clockGuard.agreement == .unsure)
+}
+
 /// `--system-reserve-bytes` replaces the computed reserve.
 @Test(.timeLimit(.minutes(1))) func aReserveGivenReplacesTheComputedOne() async throws {
   let state = try WorkerState()
@@ -146,6 +153,13 @@ private struct WorkerState {
       ["count": "3", "window_seconds": "3600"]
     ),
     (.clockSkewSuspected(reason: "expired"), "clock_skew_suspected", ["reason": "expired"]),
+    (
+      .clockOffsetRefused(
+        ReportedClockStanding(
+          standing: .refused, offsetMilliseconds: -6_000, boundMilliseconds: nil, warnMilliseconds: 1_000,
+          refuseMilliseconds: 5_000)), "clock_offset_refused",
+      ["offset_milliseconds": "-6000", "bound_milliseconds": "none", "refuse_milliseconds": "5000"]
+    ),
   ]
   for (alert, _, _) in alerts { raise(alert) }
   #expect(log.all.map(\.level) == Array(repeating: .warning, count: alerts.count))

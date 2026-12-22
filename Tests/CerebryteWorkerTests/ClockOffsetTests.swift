@@ -513,3 +513,33 @@ func aStepTheGuardSeesStartsTheWorkersEstimateAgain(step: TimeInterval) async th
   #expect(worker.setup.transport.sent == 3)
   #expect(!worker.setup.transport.hasPending)
 }
+
+/// The worker feeds its clock guard its estimate against its refuse limit, bound included, at each answer and each
+/// watch: `agrees` certainly within, `disputes` certainly beyond, `unsure` neither, with none, after a step the
+/// guard saw, or once the estimate has aged past the limit. The guard adopts a forward step only while it agrees,
+/// and keeps the monotonic clock's pace while it disputes. This worker's clock is ahead on purpose.
+@Test(.timeLimit(.minutes(1))) func aWorkerFeedsItsClockGuardItsEstimateAgainstItsRefuseLimit() async throws {
+  let worker = try MeasuringWorker()
+  let clockGuard = await worker.engine.environment.clockGuard
+  #expect(clockGuard.agreement == .unsure)
+  for (behind, agreement): (Int64, ClockAgreement) in [
+    (2_000, .agrees), (6_000, .disputes), (4_990, .unsure),
+  ] {
+    try await worker.round { clock in try worker.reply(to: clock, behind: behind) }
+    #expect(clockGuard.agreement == agreement)
+  }
+  // [4 890, 4 925] ms: within, until 150 s of drift at 500 ppm reach past 5 s.
+  try await worker.round { clock in try worker.reply(to: clock, behind: 4_900) }
+  #expect(clockGuard.agreement == .agrees)
+  worker.pass(seconds: 140)
+  await worker.engine.watch()
+  #expect(clockGuard.agreement == .agrees)
+  worker.pass(seconds: 20)
+  await worker.engine.watch()
+  #expect(clockGuard.agreement == .unsure)
+  try await worker.round { clock in try worker.reply(to: clock) }
+  #expect(clockGuard.agreement == .agrees)
+  worker.setup.fleet.clock.advance(by: 10)
+  await worker.engine.watch()
+  #expect(clockGuard.agreement == .unsure)
+}

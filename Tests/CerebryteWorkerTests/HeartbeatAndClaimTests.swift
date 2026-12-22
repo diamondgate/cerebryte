@@ -385,16 +385,19 @@ struct EngineSetup {
     }
   }
 
-  /// A new engine, as a process starting on this state would make it: with a registry of its own.
+  /// A new engine, as a process starting on this state would make it: with a registry of its own, and a clock guard
+  /// awaiting the worker's measure from its start.
   func engine() throws -> WorkerEngine {
-    try WorkerEngine(
+    let clockGuard = try clocks.clockGuard(on: database)
+    clockGuard.observeAgreement(.unsure)
+    return try WorkerEngine(
       WorkerEnvironment(
         identity: fleet.nodeIdentity(), trust: fleet.fleetTrust, database: database, prekeyFiles: prekeyFiles,
         clockResetHandoff: ClockResetHandoff(stateDirectory: stateDirectory.path), capacity: capacity,
         metrics: MetricRegistry(
           role: .worker, nodeID: MetricNodeID(Fleet.mac), startedAt: Double(fleet.clock.unixSeconds)),
         transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), memory: memory,
-        clockGuard: try clocks.clockGuard(on: database),
+        clockGuard: clockGuard,
         clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,
         logger: log.logger,
         random: { 0.5 }))
