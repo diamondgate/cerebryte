@@ -69,7 +69,7 @@ public actor JobQueue {
   private let clockRefusals: @Sendable () -> ClockRefusals
   /// The coordinator's latest clock reset, if one was applied (docs/spec/time.md, "Claims and heartbeats signed
   /// before a reset").
-  private nonisolated let latestClockReset: @Sendable () -> LatestReset?
+  nonisolated let latestClockReset: @Sendable () -> LatestReset?
   /// Time on the monotonic clock since the queue's clock guard was made, which measures how long ago the reports
   /// held were taken.
   private nonisolated let elapsed: @Sendable () -> Duration
@@ -108,7 +108,8 @@ public actor JobQueue {
   ///   - elapsed: time on the monotonic clock of the guard behind `clock`, which measures how long ago a report was
   ///     taken; with none, `clock` measures it, for a queue whose clock is not guarded.
   ///   - latestClockReset: the latest reset of the guard behind `clock`, nil before any. A heartbeat below its node's
-  ///     floor is taken only for a reset of its node signed since this one was applied.
+  ///     floor is taken only for a reset of its node signed since this one was applied, and one signed before is not
+  ///     held while its node's floor is ahead.
   public init(
     database: Database, roster: RosterHolder, clock: any VerifyingClock, sleeper: any Clock<Duration>,
     metrics: MetricRegistry, policy: QueuePolicy = QueuePolicy(),

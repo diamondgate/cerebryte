@@ -430,8 +430,8 @@ paths:
         heartbeat signed no later than the latest claim or heartbeat it took
         from the node before the reset is refused 409 `signed_before_reset`,
         without rosters, since it may be a copy (docs/spec/time.md), unless its
-        `clock` names a reset of the node signed since the coordinator's was
-        applied, and it is signed since too.
+        `clock` names a reset of the node, held by the coordinator, signed
+        since the coordinator's was applied, and it is signed since too.
       x-cerebryte-authz:
         permission: node.heartbeat
         also_requires: [node.jobs.run]
@@ -1161,7 +1161,13 @@ paths:
         for the node it names, which must be an active `node` identity (404
         `not_found`), while it is valid by the coordinator's clock: it is
         relayed in that node's heartbeat answers while the node reports the
-        mark it replaces. The same bytes again change nothing. The
+        mark it replaces. One signed before the coordinator's latest reset
+        of its own mark was applied is refused 409
+        `reset_predates_coordinator_reset` while the latest claim or
+        heartbeat the coordinator took from the node before that reset is
+        ahead of the coordinator's time: the node's heartbeats naming it
+        would be refused `signed_before_reset` all the same
+        (`reportHeartbeat`). The same bytes again change nothing. The
         coordinator verifies a reset only to hold or apply it; the node it
         names verifies it again against its own roster.
       x-cerebryte-authz:

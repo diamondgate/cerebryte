@@ -69,8 +69,10 @@ extension JobQueue {
   }
 
   /// Holds a reset of another node's mark for that node's heartbeat answers, append-only: refused unless it is
-  /// valid by the coordinator's clock and names an active `node` identity of the current roster. A copy already held
-  /// changes nothing. It is verified off the queue.
+  /// valid by the coordinator's clock and names an active `node` identity of the current roster, and, while that
+  /// node's floor is ahead of the coordinator's time, unless it was signed since the coordinator's latest reset was
+  /// applied, as its heartbeats below the floor must name (docs/spec/time.md, "Claims and heartbeats signed before
+  /// a reset"). A copy already held changes nothing. It is verified off the queue.
   public nonisolated func holdClockReset(_ encoded: Data, for nodeID: String) async throws(QueueRejection)
     -> ClockResetHolding
   {
@@ -86,6 +88,11 @@ extension JobQueue {
       roster.document.identities.first(where: { $0.id == nodeID })?.kind == .node,
       Self.isActive(nodeID, in: roster, at: now)
     else { throw .notFound }
+    if let latest = latestClockReset(), verified.object.header.issuedAt < latest.appliedAt,
+      let floor = try read({ try RequestFloorStore.floor(of: nodeID, in: $0) }), floor > now
+    {
+      throw .resetPredatesCoordinatorReset
+    }
     let reset = HeldClockReset(verified)
     let isNew = try write { connection in
       guard try connection.clockReset(withHash: reset.contentHash) == nil else { return false }
