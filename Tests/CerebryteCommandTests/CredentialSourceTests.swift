@@ -85,21 +85,27 @@ func refusedAccessIsNilAndLogged(_ status: OSStatus) async throws {
 @Test(.timeLimit(.minutes(1))) func antMissingIsNil() async throws {
   let empty = try TemporaryDirectory()
 
-  #expect(try await AntSource(variables: ["PATH": empty.path]).credential(for: "anthropic") == nil)
-  #expect(try await AntSource(variables: [:]).credential(for: "anthropic") == nil)
+  #expect(
+    try await AntSource(variables: ["PATH": empty.path], logger: CapturedLog().logger).credential(
+      for: "anthropic") == nil)
+  #expect(
+    try await AntSource(variables: [:], logger: CapturedLog().logger).credential(for: "anthropic") == nil)
 }
 
 @Test(.timeLimit(.minutes(1))) func antSignedOutIsNil() async throws {
   let ant = try FakeAnt(prints: "", exitStatus: 1)
 
-  #expect(try await AntSource(variables: ["PATH": ant.directory.path]).credential(for: "anthropic") == nil)
+  #expect(
+    try await AntSource(variables: ["PATH": ant.directory.path], logger: CapturedLog().logger).credential(
+      for: "anthropic") == nil)
   #expect(ant.runs == 1)
 }
 
 @Test(.timeLimit(.minutes(1))) func antTokenIsBearer() async throws {
   let token = fakeToken()
   let ant = try FakeAnt(prints: token + "\n")
-  let source = AntSource(variables: ["PATH": "/nonexistent:\(ant.directory.path)"])
+  let source = AntSource(
+    variables: ["PATH": "/nonexistent:\(ant.directory.path)"], logger: CapturedLog().logger)
 
   let credential = try #require(try await source.credential(for: "anthropic"))
 
@@ -112,7 +118,7 @@ func refusedAccessIsNilAndLogged(_ status: OSStatus) async throws {
 
 @Test(.timeLimit(.minutes(1))) func antTokenIsKeptUntilInvalidated() async throws {
   let ant = try FakeAnt(prints: fakeToken() + "\n")
-  let source = AntSource(variables: ["PATH": ant.directory.path])
+  let source = AntSource(variables: ["PATH": ant.directory.path], logger: CapturedLog().logger)
 
   _ = try await source.credential(for: "anthropic")
   _ = try await source.credential(for: "anthropic")
@@ -144,7 +150,7 @@ enum AntGarbage: CaseIterable, Sendable {
 @Test(.timeLimit(.minutes(1)), arguments: AntGarbage.allCases)
 func antGarbageThrows(_ garbage: AntGarbage) async throws {
   let ant = try FakeAnt(prints: garbage.output, exitStatus: garbage.exitStatus)
-  let source = AntSource(variables: ["PATH": ant.directory.path])
+  let source = AntSource(variables: ["PATH": ant.directory.path], logger: CapturedLog().logger)
 
   let error = await #expect(throws: (any Error).self) { try await source.credential(for: "anthropic") }
   #expect(!(error is ProviderError))
@@ -158,23 +164,61 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
     "PATH": ant.directory.path, "HOME": "/fake/home", "XDG_CONFIG_HOME": "/fake/config",
     "ANTHROPIC_PROFILE": "work", "HTTPS_PROXY": "http://proxy.invalid:1",
     "HTTP_PROXY": "http://proxy.invalid:2",
-    "NO_PROXY": "localhost",
+    "NO_PROXY": "localhost", "https_proxy": "http://proxy.invalid:3", "http_proxy": "http://proxy.invalid:4",
+    "no_proxy": "127.0.0.1",
   ]
   let withheld = [
     "ANTHROPIC_API_KEY": fakeKey(), "ANTHROPIC_AUTH_TOKEN": fakeToken(),
     "ANTHROPIC_BASE_URL": "http://x.invalid",
-    "CEREBRYTE_STATE_DIRECTORY": "/fake/state", "TMPDIR": "/fake/tmp", "USER": "tester", "https_proxy": "x",
+    "CEREBRYTE_STATE_DIRECTORY": "/fake/state", "TMPDIR": "/fake/tmp", "USER": "tester", "ALL_PROXY": "x",
   ]
 
-  _ = try await AntSource(variables: passed.merging(withheld) { $1 }).credential(for: "anthropic")
+  _ = try await AntSource(variables: passed.merging(withheld) { $1 }, logger: CapturedLog().logger)
+    .credential(for: "anthropic")
 
   #expect(try ant.environment() == passed)
   let partial = try await {
     let ant = try FakeAnt(prints: fakeToken() + "\n")
-    _ = try await AntSource(variables: ["PATH": ant.directory.path]).credential(for: "anthropic")
+    _ = try await AntSource(variables: ["PATH": ant.directory.path], logger: CapturedLog().logger).credential(
+      for: "anthropic")
     return try ant.environment()
   }()
   #expect(partial.keys.sorted() == ["PATH"])
+}
+
+/// A hung `ant` answers nil, so the chain moves on to the environment; the log says so once.
+@Test(.timeLimit(.minutes(1))) func antTimedOutIsNilAndLogged() async throws {
+  let ant = try FakeAnt(prints: "", hangs: true)
+  let log = CapturedLog()
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: .milliseconds(200), logger: log.logger)
+  let chain = CredentialChain([
+    source, EnvironmentCredentialSource(variables: ["ANTHROPIC_API_KEY": fakeKey()]),
+  ])
+
+  #expect(try await chain.credential(for: "anthropic").source == "environment")
+  #expect(try await source.credential(for: "anthropic") == nil)
+
+  #expect(ant.runs == 2)
+  let lines = log.lines("tui_ant_timed_out")
+  #expect(lines.count == 1)
+  #expect(lines.first?["timeout_milliseconds"] == "200")
+}
+
+/// What a hung `ant` started is killed with it: the child runs in its own process group, which is killed whole.
+@Test(.timeLimit(.minutes(1))) func antTimeoutKillsWhatItStarted() async throws {
+  let ant = try FakeAnt(prints: "", hangs: true)
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: .milliseconds(500), logger: CapturedLog().logger)
+
+  #expect(try await source.credential(for: "anthropic") == nil)
+
+  let grandchild = try #require(ant.grandchild)
+  let deadline = ContinuousClock.now + .seconds(5)
+  while kill(grandchild, 0) == 0, ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(20))
+  }
+  #expect(kill(grandchild, 0) == -1 && errno == ESRCH)
 }
 
 // MARK: cerebryte tui credentials
@@ -195,6 +239,24 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
     #expect(store.passwords.writes == 0)
     #expect(store.prompts == 0)
   }
+}
+
+/// A mistyped subcommand repeats nothing of what followed it.
+@Test(.timeLimit(.minutes(1))) func mistypedSubcommandRepeatsNoKey() async throws {
+  for arguments in [
+    ["tui", "credentials", "sett", "anthropic", "sk-test-value"], ["tui", "credentails", "sk-test-value"],
+    ["tui", "credentials", "--key", "sk-test-value"],
+  ] {
+    let store = try CredentialStore()
+
+    let ran = await store.run(arguments)
+
+    #expect(ran.status == 2)
+    #expect(!ran.output.contains("sk-test-value"))
+    #expect(!ran.error.contains("sk-test-value"))
+    #expect(store.prompts == 0)
+  }
+  #expect(await (try CredentialStore()).run(["tui", "credentials"]).status == 2)
 }
 
 @Test(.timeLimit(.minutes(1))) func credentialsSetWritesThePromptedKey() async throws {
@@ -352,26 +414,36 @@ private final class CredentialStore {
 }
 
 /// An `ant` written into a temporary directory: it prints `prints` and exits with `exitStatus` when given
-/// `auth print-credentials --access-token`, and notes each run and the environment it got.
+/// `auth print-credentials --access-token`, and notes each run and the environment it got. One that `hangs` starts a
+/// process of its own that it notes, then never exits.
 private final class FakeAnt {
   let directory: TemporaryDirectory
 
-  init(prints output: String, exitStatus: Int32 = 0) throws {
+  init(prints output: String, exitStatus: Int32 = 0, hangs: Bool = false) throws {
     directory = try TemporaryDirectory()
     let runs = directory.file("runs")
     let environment = directory.file("environment")
+    let grandchild = directory.file("grandchild")
+    let ending =
+      hangs ? "/bin/sleep 30 &\n/bin/echo $! > '\(grandchild)'\nexec /bin/sleep 30" : "exit \(exitStatus)"
     let script = """
       #!/bin/sh
       [ "$*" = "auth print-credentials --access-token" ] || exit 64
       /bin/echo run >> '\(runs)'
       /usr/bin/env > '\(environment)'
       printf '\(output.replacingOccurrences(of: "%", with: "%%"))'
-      exit \(exitStatus)
+      \(ending)
 
       """
     let path = directory.file("ant")
     try Data(script.utf8).write(to: URL(fileURLWithPath: path))
     guard chmod(path, 0o700) == 0 else { throw POSIXError(.EPERM) }
+  }
+
+  /// The process a hung run started.
+  var grandchild: pid_t? {
+    (try? String(contentsOfFile: directory.file("grandchild"), encoding: .utf8))
+      .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
   }
 
   var runs: Int {

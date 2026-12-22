@@ -24,7 +24,8 @@ protocol GenericPasswords: Sendable {
 
 /// The login keychain, the file-based one. Its access list ties an item to the binary, so macOS asks the operator
 /// again after each rebuild of an unsigned build. Not the data-protection keychain, which needs a signed build with
-/// a keychain entitlement.
+/// a keychain entitlement. No keychain is named, so items go to the default one, the login keychain unless the
+/// operator changed it: the first version's choice.
 struct LoginKeychain: GenericPasswords {
   func read(service: String, account: String) throws(KeychainFailure) -> Data? {
     var query = Self.query(service: service, account: account)

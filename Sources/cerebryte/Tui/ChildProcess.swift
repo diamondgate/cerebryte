@@ -32,7 +32,7 @@ enum ChildProcess {
   /// until it exits or `timeout` passes. SIGINT, SIGTERM and SIGHUP are reset to their default action and no
   /// signal is blocked in the child, whatever this process ignores or blocks. The status is the exit code, or 128
   /// plus the signal that ended it. A child still running at the deadline, or printing more than ``outputLimit``,
-  /// is killed and reaped.
+  /// is killed with its process group, and reaped.
   static func run(
     _ path: String, _ arguments: [String], environment: [String: String], timeout: Duration
   ) async throws(ChildProcessFailure) -> (status: Int32, stdout: Data) {
@@ -57,7 +57,10 @@ enum ChildProcess {
     var ends: [Int32] = [-1, -1]
     guard pipe(&ends) == 0 else { throw .cannotStart(errno) }
     let (readEnd, writeEnd) = (ends[0], ends[1])
-    // So that no other child this process spawns meanwhile holds the pipe open.
+    // So that no other child this process spawns meanwhile holds the pipe open. Not set atomically with the pipe,
+    // as macOS has no `pipe2`, but a spawn of ours in that window passes nothing it did not name, by
+    // POSIX_SPAWN_CLOEXEC_DEFAULT. Only another kind of spawn could take the pipe, and then the deadline still
+    // ends the wait.
     _ = fcntl(readEnd, F_SETFD, FD_CLOEXEC)
     _ = fcntl(writeEnd, F_SETFD, FD_CLOEXEC)
     defer { close(readEnd) }
@@ -78,35 +81,51 @@ enum ChildProcess {
     _ path: String, _ arguments: [String], environment: [String: String], output: Int32
   ) -> Result<pid_t, ChildProcessFailure> {
     var actions: posix_spawn_file_actions_t?
-    var attributes: posix_spawnattr_t?
-    guard posix_spawn_file_actions_init(&actions) == 0 else { return .failure(.cannotStart(errno)) }
+    let initialized = posix_spawn_file_actions_init(&actions)
+    guard initialized == 0 else { return .failure(.cannotStart(initialized)) }
     defer { posix_spawn_file_actions_destroy(&actions) }
-    guard posix_spawnattr_init(&attributes) == 0 else { return .failure(.cannotStart(errno)) }
-    defer { posix_spawnattr_destroy(&attributes) }
-
-    var defaults = sigset_t()
-    sigemptyset(&defaults)
-    for number in [SIGINT, SIGTERM, SIGHUP] { sigaddset(&defaults, number) }
-    var unblocked = sigset_t()
-    sigemptyset(&unblocked)
-    // Every other descriptor is closed in the child: it gets only these three.
-    let flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
     let prepared = [
       posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0),
       posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO),
       posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0),
-      posix_spawnattr_setsigdefault(&attributes, &defaults),
-      posix_spawnattr_setsigmask(&attributes, &unblocked),
-      posix_spawnattr_setflags(&attributes, Int16(flags)),
     ]
     if let failed = prepared.first(where: { $0 != 0 }) { return .failure(.cannotStart(failed)) }
 
     let argv = ([path] + arguments).map { strdup($0) } + [nil]
     let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
     defer { (argv + envp).forEach { free($0) } }
-    var pid = pid_t()
-    let spawned = posix_spawn(&pid, path, &actions, &attributes, argv, envp)
-    return spawned == 0 ? .success(pid) : .failure(.cannotStart(spawned))
+    return withAttributes { attributes in
+      var pid = pid_t()
+      let spawned = posix_spawn(&pid, path, &actions, &attributes, argv, envp)
+      return spawned == 0 ? .success(pid) : .failure(.cannotStart(spawned))
+    }.flatMap { $0 }
+  }
+
+  /// Gives `body` the attributes every child is spawned with: its own process group, so that killing the group
+  /// ends whatever it started too; SIGINT, SIGTERM and SIGHUP at their default action and no signal blocked,
+  /// whatever this process ignores or blocks; and no descriptor but the three it is given.
+  static func withAttributes<Value>(
+    _ body: (inout posix_spawnattr_t?) -> Value
+  ) -> Result<Value, ChildProcessFailure> {
+    var attributes: posix_spawnattr_t?
+    let initialized = posix_spawnattr_init(&attributes)
+    guard initialized == 0 else { return .failure(.cannotStart(initialized)) }
+    defer { posix_spawnattr_destroy(&attributes) }
+    var defaults = sigset_t()
+    sigemptyset(&defaults)
+    for number in [SIGINT, SIGTERM, SIGHUP] { sigaddset(&defaults, number) }
+    var unblocked = sigset_t()
+    sigemptyset(&unblocked)
+    let flags =
+      POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP
+    let prepared = [
+      posix_spawnattr_setsigdefault(&attributes, &defaults),
+      posix_spawnattr_setsigmask(&attributes, &unblocked),
+      posix_spawnattr_setpgroup(&attributes, 0),
+      posix_spawnattr_setflags(&attributes, Int16(flags)),
+    ]
+    if let failed = prepared.first(where: { $0 != 0 }) { return .failure(.cannotStart(failed)) }
+    return .success(body(&attributes))
   }
 
   /// Everything the child writes until it closes its output, or throws at the deadline or past the limit.
@@ -156,8 +175,9 @@ enum ChildProcess {
     }
   }
 
+  /// Kills the child's process group, which holds whatever it started, then reaps the child.
   private static func killAndReap(_ pid: pid_t) {
-    _ = kill(pid, SIGKILL)
+    _ = kill(-pid, SIGKILL)
     var status: Int32 = 0
     while waitpid(pid, &status, 0) < 0, errno == EINTR {}
   }

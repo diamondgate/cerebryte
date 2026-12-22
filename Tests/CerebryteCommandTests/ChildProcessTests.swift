@@ -17,19 +17,41 @@ import Testing
   #expect(lines == ["KEPT=1", "PATH=/usr/bin:/bin"])
 }
 
-/// The parent ignores the signal, as the terminal app does while it runs, and spawns from a dispatch thread, which
-/// blocks signals. The child must inherit neither, so the signal it sends itself ends it. `trap -p` cannot show
-/// this: the system's `sh` lists no signal that was ignored when it started.
-@Test(.timeLimit(.minutes(1)), arguments: [SIGINT, SIGTERM, SIGHUP])
-func childHasDefaultSignals(_ number: Int32) async throws {
-  let previous = signal(number, SIG_IGN)
-  defer { _ = signal(number, previous) }
+/// What the child is spawned with, read back from the attributes: this process's own signal handling is shared by
+/// every test running in it, so no test changes it.
+@Test(.timeLimit(.minutes(1))) func childHasDefaultSignals() throws {
+  let read = try ChildProcess.withAttributes { attributes in
+    var flags: Int16 = 0
+    var defaults = sigset_t()
+    var mask = sigset_t()
+    var group = pid_t(-1)
+    let results = [
+      posix_spawnattr_getflags(&attributes, &flags), posix_spawnattr_getsigdefault(&attributes, &defaults),
+      posix_spawnattr_getsigmask(&attributes, &mask), posix_spawnattr_getpgroup(&attributes, &group),
+    ]
+    let defaulted = (1..<NSIG).filter { sigismember(&defaults, $0) == 1 }
+    let blocked = (1..<NSIG).filter { sigismember(&mask, $0) == 1 }
+    return (results: results, flags: Int32(flags), defaulted: defaulted, blocked: blocked, group: group)
+  }.get()
 
+  #expect(read.results == [0, 0, 0, 0])
+  for flag in [
+    POSIX_SPAWN_SETSIGDEF, POSIX_SPAWN_SETSIGMASK, POSIX_SPAWN_CLOEXEC_DEFAULT, POSIX_SPAWN_SETPGROUP,
+  ] {
+    #expect(read.flags & flag == flag)
+  }
+  #expect(read.defaulted == [SIGHUP, SIGINT, SIGTERM].sorted())
+  #expect(read.blocked.isEmpty)
+  #expect(read.group == 0)
+}
+
+/// Spawned from a dispatch thread, which blocks signals, the child blocks none: the signal it sends itself ends it.
+@Test(.timeLimit(.minutes(1))) func childBlocksNoSignal() async throws {
   let ran = try await ChildProcess.run(
-    "/bin/sh", ["-c", "kill -\(number) $$; echo survived"], environment: ["PATH": "/usr/bin:/bin"],
+    "/bin/sh", ["-c", "kill -INT $$; echo survived"], environment: ["PATH": "/usr/bin:/bin"],
     timeout: .seconds(10))
 
-  #expect(ran.status == 128 + number)
+  #expect(ran.status == 128 + SIGINT)
   #expect(ran.stdout.isEmpty)
 }
 

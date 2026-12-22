@@ -9,7 +9,7 @@ struct Tui: ParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "tui",
     abstract: "Ask a model about the fleet, and have it act for you after you approve each change.",
-    subcommands: [TuiCredentials.self])
+    subcommands: [TuiCredentials.self, UnknownSubcommand.self], defaultSubcommand: UnknownSubcommand.self)
 }
 
 struct TuiCredentials: ParsableCommand {
@@ -21,7 +21,35 @@ struct TuiCredentials: ParsableCommand {
       sign-in, then $ANTHROPIC_API_KEY. After each rebuild of an unsigned build, macOS asks again to allow access \
       to the keychain item; refusing moves on to the next.
       """,
-    subcommands: [SetCredential.self, UnsetCredential.self])
+    subcommands: [SetCredential.self, UnsetCredential.self, UnknownSubcommand.self],
+    defaultSubcommand: UnknownSubcommand.self)
+}
+
+/// What follows a command that names none of its subcommands, such as a mistyped one, refused without being
+/// repeated back.
+struct UnknownSubcommand: ParsableCommand {
+  static let configuration = CommandConfiguration(commandName: "unknown-subcommand", shouldDisplay: false)
+
+  @OptionGroup var unrecognized: Unrecognized
+
+  func validate() throws {
+    throw ValidationError("Name one of the subcommands; --help lists them.")
+  }
+}
+
+/// Whatever a command does not take, refused without being repeated back, since an operator may have typed a key
+/// there: after a mistyped subcommand, for one.
+struct Unrecognized: ParsableArguments {
+  @Argument(parsing: .allUnrecognized, help: .private)
+  var arguments: [String] = []
+
+  func validate() throws {
+    guard arguments.isEmpty else {
+      throw ValidationError(
+        "Unexpected arguments, not repeated here. A key is read from a prompt that does not echo, never from the "
+          + "command line.")
+    }
+  }
 }
 
 /// The provider a credentials command names. Nothing given on the command line is ever repeated back, since an
@@ -32,13 +60,9 @@ struct ProviderChoice: ParsableArguments {
   @Argument(help: "The model provider: anthropic.")
   var provider: String
 
-  @Argument(parsing: .allUnrecognized, help: .private)
-  var unexpected: [String] = []
+  @OptionGroup var unrecognized: Unrecognized
 
   func validate() throws {
-    guard unexpected.isEmpty else {
-      throw ValidationError("The key is read from a prompt that does not echo, never from the command line.")
-    }
     guard Self.providers.contains(provider) else {
       throw ValidationError("Unknown provider; the providers are: \(Self.providers.joined(separator: ", ")).")
     }
@@ -58,7 +82,24 @@ struct SetCredential: Command {
     let (passwords, account) = try TuiCredentials.keychain(in: environment)
     guard let readSecret = environment.readSecret else { throw TuiCredentials.noTerminal }
     let prompt = "\(choice.provider) API key (not shown): "
-    guard var typed = await Blocking.run({ readSecret(prompt) }) else { throw TuiCredentials.noTerminal }
+    // Read, checked and written in one call, so the key never leaves it.
+    try await Blocking.run { () throws(Failure) in
+      try Self.store(reading: { readSecret(prompt) }, in: passwords, account: account)
+    }
+    environment.terminal.write(
+      "\(choice.provider): key stored in the login keychain, service \(KeychainSource.service)\n", to: .output
+    )
+  }
+}
+
+extension SetCredential {
+  /// The key `read` gives is held only here, so that clearing it clears its one buffer. Clearing is best effort all
+  /// the same: the `String` it is checked as, the `Credential` that checks it and any copy the keychain makes
+  /// cannot be cleared from Swift.
+  private static func store(
+    reading read: () -> Data?, in passwords: any GenericPasswords, account: String
+  ) throws(Failure) {
+    guard var typed = read() else { throw TuiCredentials.noTerminal }
     defer { typed.resetBytes(in: 0..<typed.count) }
     do {
       // The same rule the credential is held to when it is read back.
@@ -67,16 +108,10 @@ struct SetCredential: Command {
       throw .local("invalid_key: a key is 1 to 4096 visible ASCII characters; nothing was stored")
     }
     do throws(KeychainFailure) {
-      let value = typed
-      try await Blocking.run { () throws(KeychainFailure) in
-        try passwords.write(value, service: KeychainSource.service, account: account)
-      }
+      try passwords.write(typed, service: KeychainSource.service, account: account)
     } catch {
       throw .local("\(error); nothing was stored")
     }
-    environment.terminal.write(
-      "\(choice.provider): key stored in the login keychain, service \(KeychainSource.service)\n", to: .output
-    )
   }
 }
 

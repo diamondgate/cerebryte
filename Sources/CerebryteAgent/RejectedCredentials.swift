@@ -7,9 +7,10 @@ import Synchronization
 /// source gives it again: a Keychain item or an environment variable still holds a refused key until the operator
 /// replaces it, and without this every request would be sent under it first.
 ///
-/// A source learns that its last value was refused when the chain invalidates it. Each value is remembered as its
-/// SHA-256, and only in memory: a hash is never logged, shown or written, since even a key's hash would tie records
-/// together.
+/// A source learns that its last value was refused when the chain invalidates it. The value is remembered only if
+/// the source, asked again, still gives it: one that gives another has had its key changed meanwhile, and the
+/// refusal may have been of the old one. Each value is remembered as its SHA-256, and only in memory: a hash is
+/// never logged, shown or written, since even a key's hash would tie records together.
 public struct RejectedCredentials: Sendable {
   /// The sources, in order, each passing over refused values.
   public let chain: CredentialChain
@@ -47,15 +48,24 @@ private final class PassingOverRefused: CredentialSource, CustomReflectable {
 
   func credential(for provider: String) async throws -> Credential? {
     guard let credential = try await source.credential(for: provider) else { return nil }
-    let digest = SHA256.hash(data: Data(credential.kind.value.utf8))
+    let digest = Self.digest(of: credential)
     guard !refused.contains(digest) else { return nil }
     lastGiven.withLock { $0[provider] = digest }
     return credential
   }
 
   func invalidate(for provider: String) async {
-    if let digest = lastGiven.withLock({ $0.removeValue(forKey: provider) }) { refused.insert(digest) }
+    let given = lastGiven.withLock { $0.removeValue(forKey: provider) }
     await source.invalidate(for: provider)
+    // A source that now fails or gives nothing is asked again by the chain, which reports it.
+    guard let given, let current = try? await source.credential(for: provider),
+      Self.digest(of: current) == given
+    else { return }
+    refused.insert(given)
+  }
+
+  private static func digest(of credential: Credential) -> SHA256.Digest {
+    SHA256.hash(data: Data(credential.kind.value.utf8))
   }
 
   var customMirror: Mirror { Mirror(self, children: ["name": name]) }

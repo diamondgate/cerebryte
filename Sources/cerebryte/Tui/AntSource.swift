@@ -1,6 +1,7 @@
 import CerebryteAgent
 import Darwin
 import Foundation
+import Logging
 import Synchronization
 
 /// The access token of the operator's `ant` sign-in, for the `anthropic` provider: what
@@ -12,26 +13,40 @@ final class AntSource: CredentialSource {
   /// is: given `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, `ant` would answer with that instead of its sign-in.
   static let passedVariables = [
     "PATH", "HOME", "XDG_CONFIG_HOME", "ANTHROPIC_PROFILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+    "https_proxy", "http_proxy", "no_proxy",
   ]
   private static let arguments = ["auth", "print-credentials", "--access-token"]
 
   private let variables: [String: String]
   private let timeout: Duration
+  private let logger: Logger
   private let token = Mutex<Credential?>(nil)
+  private let timeoutLogged = Atomic(false)
 
-  init(variables: [String: String], timeout: Duration = .seconds(10)) {
+  init(variables: [String: String], timeout: Duration = .seconds(10), logger: Logger) {
     self.variables = variables.filter { Self.passedVariables.contains($0.key) }
     self.timeout = timeout
+    self.logger = logger
   }
 
-  /// The token, from memory once `ant` has given one. `nil` when `ant` is not on `PATH`, or exits non-zero
-  /// printing nothing, as it does signed out. Anything else that is not one token on one line is a throw, which
-  /// names no part of what was printed.
+  /// The token, from memory once `ant` has given one. `nil` when `ant` is not on `PATH`, exits non-zero printing
+  /// nothing, as it does signed out, or has not answered within the timeout, so the chain moves on. Anything else
+  /// that is not one token on one line is a throw, which names no part of what was printed.
   func credential(for provider: String) async throws -> Credential? {
     guard provider == "anthropic" else { return nil }
     if let kept = token.withLock({ $0 }) { return kept }
     guard let ant = Self.ant(onPath: variables["PATH"]) else { return nil }
-    let ran = try await ChildProcess.run(ant, Self.arguments, environment: variables, timeout: timeout)
+    let ran: (status: Int32, stdout: Data)
+    do throws(ChildProcessFailure) {
+      ran = try await ChildProcess.run(ant, Self.arguments, environment: variables, timeout: timeout)
+    } catch {
+      guard error == .timedOut else { throw error }
+      if !timeoutLogged.exchange(true, ordering: .relaxed) {
+        logger.warning(
+          "tui_ant_timed_out", metadata: ["timeout_milliseconds": "\(Int(timeout / .milliseconds(1)))"])
+      }
+      return nil
+    }
     if ran.status != 0, ran.stdout.isEmpty { return nil }
     guard ran.status == 0 else { throw AntFailure.exited(ran.status) }
     var printed = ran.stdout
