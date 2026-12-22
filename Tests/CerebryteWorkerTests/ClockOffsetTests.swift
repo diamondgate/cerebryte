@@ -221,12 +221,15 @@ private struct MeasuringWorker {
   #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) == -5.0075)
 }
 
-/// A step the clock guard sees, forward or back, starts the estimate again: its gauges go, it is counted as
-/// `reset`, and the next heartbeat echoes nothing, so the coordinator starts its estimate of this node again too.
-@Test(.timeLimit(.minutes(1)), arguments: [10, -10] as [TimeInterval])
-func aStepTheGuardSeesStartsTheEstimateAgain(step: TimeInterval) async throws {
+/// A step the clock guard sees starts the worker's estimate again: forward, or a fall of 2 s or more from `ok` or
+/// `holding` into a worse state. Its gauges go and it is counted as `reset`, but the next heartbeat still echoes the
+/// last exchange, whose answered time is its sent time plus the monotonic clock's span, so the coordinator's
+/// estimate is not dropped.
+@Test(.timeLimit(.minutes(1)), arguments: [10, -10, -3] as [TimeInterval])
+func aStepTheGuardSeesStartsTheWorkersEstimateAgain(step: TimeInterval) async throws {
   let worker = try MeasuringWorker()
-  try await worker.round { clock in try worker.reply(to: clock) }
+  let first = try await worker.round { clock in try worker.reply(to: clock) }
+  let sentAt = try #require(first.clock.sentAtMilliseconds)
   #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) != nil)
   worker.setup.fleet.clock.advance(by: step)
   await worker.engine.watch()
@@ -235,8 +238,35 @@ func aStepTheGuardSeesStartsTheEstimateAgain(step: TimeInterval) async throws {
   #expect(worker.metrics.value(MetricCatalogue.clockOffsetBoundSeconds) == nil)
   #expect(worker.metrics.value(MetricCatalogue.clockRoundTripSeconds) == nil)
   let next = try await worker.round { clock in try worker.reply(to: clock) }
-  #expect(next.clock.lastExchange == nil)
+  #expect(
+    next.clock.lastExchange
+      == HeartbeatExchange(sentAtMilliseconds: sentAt, receivedAtMilliseconds: sentAt + 40))
   #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "taken"]) == 2)
+}
+
+/// A step back under a second that only crosses a whole second, which the guard's whole seconds show as `holding`
+/// by 1 s, is no fall, and neither is a clock coming back from `behind` to `holding`: neither starts the estimate
+/// again.
+@Test(.timeLimit(.minutes(1))) func neitherASubSecondStepBackNorARecoveryStartsTheEstimateAgain() async throws
+{
+  let worker = try MeasuringWorker()
+  try await worker.round { clock in try worker.reply(to: clock) }
+  // At 0.25 s into its second: 0.5 s back is the second before the mark.
+  worker.setup.fleet.clock.advance(by: -0.5)
+  await worker.engine.watch()
+  #expect(await worker.engine.environment.clockGuard.status.state == .holding)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "reset"]) == nil)
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) != nil)
+  worker.setup.fleet.clock.advance(by: -9.5)
+  await worker.engine.watch()
+  #expect(await worker.engine.environment.clockGuard.status.state == .behind)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "reset"]) == 1)
+  try await worker.round { clock in try worker.reply(to: clock) }
+  worker.setup.fleet.clock.advance(by: 7)
+  await worker.engine.watch()
+  #expect(await worker.engine.environment.clockGuard.status.state == .holding)
+  #expect(worker.metrics.value(MetricCatalogue.clockSamplesTotal, ["result": "reset"]) == 1)
+  #expect(worker.metrics.value(MetricCatalogue.clockOffsetSeconds) != nil)
 }
 
 /// The estimate is the narrowest of as many exchanges as the window, a setting from 1 to 32.
