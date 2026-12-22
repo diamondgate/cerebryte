@@ -124,6 +124,8 @@ A running attempt is overdue once it has run longer than its job's `max_runtime_
 
 A node must have sent a heartbeat and be alive to claim (`heartbeat_required`). After a reset of the coordinator's clock mark, a claim or heartbeat signed no later than the latest the coordinator took from its node before the reset is refused `signed_before_reset` (HTTP 409), since it may be a copy whose replay record the clock that ran ahead pruned ([time.md](time.md#claims-and-heartbeats-signed-before-a-reset)).
 
+A node whose clock the coordinator stands `refused`, beyond its refuse limit, has its claims and starts refused `clock_offset_exceeded` (HTTP 403), with the reading; one it has not yet measured since it started, `unmeasured`, is offered nothing, and its claim waits ([time.md](time.md#limits)). The move into `refused` ends the node's waiting claims with no work and its unstarted offers, `clock_offset`; what it runs goes on.
+
 ### Limits on what a node holds
 
 | Limit | Default | Effect |
@@ -158,6 +160,7 @@ Every change is one row in the job's history, with the time, the states, the att
 | `assigned` | node suspect | `queued` | `node_suspect` |
 | `assigned` | start, or a heartbeat listing the offer, that the node's grants or only its roster caps do not allow | `queued` (not a retry) | `start_not_permitted` |
 | `assigned` | `refused` with the reason `clock_refused` | `queued` (not a retry) | `clock_refused` |
+| `assigned` | its node's clock standing moved to `refused`, or a start, or a heartbeat listing the offer, while it is | `queued` (not a retry) | `clock_offset` |
 | `assigned` | start, or a heartbeat listing the offer, beyond the capacity the node itself reports | `queued` (not a retry) | `over_capacity` |
 | `assigned` | refused | `queued` | `refused_by_worker` |
 | `running` | cancel | `cancel_requested` | `cancel_requested` |
@@ -191,6 +194,7 @@ The coordinator considers every `queued` job whose back-off has ended and whose 
 - the node is one of the job's [recipients](#recipients): the job's payload is sealed to it,
 - the node's grants allow it to run the job: `node.jobs.run` covering the job's class and at least one of the node's roster labels ([grants.md](grants.md)),
 - the node has not refused it, nor let its offers lapse too often ([limits](#limits-on-what-a-node-holds)),
+- the coordinator has heard from the node since it started, and stands its clock neither `unmeasured` nor `refused` ([time.md](time.md#limits)),
 - every label it asks for is one of the node's labels **in the roster** (never the node's own claim),
 - its memory, GPUs and macOS VM slots fit in the node's capacity, less what the node's live attempts hold, and
 - its submitter is below the live-attempt limit, if limited.
