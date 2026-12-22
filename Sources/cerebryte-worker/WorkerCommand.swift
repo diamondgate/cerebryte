@@ -361,6 +361,13 @@ struct Run: AsyncParsableCommand {
   @Option(help: "Send the coordinator the worker's metrics this often.")
   var metricsReportIntervalSeconds = WorkerLimits.standard.metricsReportIntervalSeconds
 
+  @Option(
+    help: """
+      Estimate the clock's offset from the coordinator's from the narrowest of the latest this many heartbeat \
+      exchanges. From 1 to 32.
+      """)
+  var clockOffsetWindow = WorkerLimits.standard.clockOffsetWindow
+
   /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
   @Option(
     help: ArgumentHelp(
@@ -418,7 +425,7 @@ struct Run: AsyncParsableCommand {
         clockSkewBackoffFloorSeconds: clockSkewBackoffFloorSeconds,
         clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds,
         unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
-        metricsReportIntervalSeconds: metricsReportIntervalSeconds)
+        metricsReportIntervalSeconds: metricsReportIntervalSeconds, clockOffsetWindow: clockOffsetWindow)
     }
   }
 

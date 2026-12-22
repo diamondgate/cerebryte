@@ -18,8 +18,9 @@ enum ClockResetSource: String, Sendable {
 }
 
 extension HeartbeatClock {
-  /// The guard's state and mark, and the latest reset it applied, as a heartbeat reports them.
-  init(_ status: ClockStatus, appliedReset: Data?) {
+  /// The guard's state and mark, and the latest reset it applied, as a heartbeat reports them, with the time it is
+  /// signed at and the last exchange.
+  init(_ status: ClockStatus, appliedReset: Data?, sentAt: Int64, lastExchange: HeartbeatExchange?) {
     let state: HeartbeatClockState =
       switch status.state {
       case .ok: .ok
@@ -28,7 +29,9 @@ extension HeartbeatClock {
       case .unconfirmed: .unconfirmed
       case .quarantined: .quarantined
       }
-    self.init(state: state, highWater: status.highWater, appliedReset: appliedReset)
+    self.init(
+      state: state, highWater: status.highWater, appliedReset: appliedReset, sentAtMilliseconds: sentAt,
+      lastExchange: lastExchange)
   }
 }
 

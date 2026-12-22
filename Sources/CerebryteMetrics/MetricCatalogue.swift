@@ -205,6 +205,19 @@ public enum MetricCatalogue {
     labels: [.enumeration("reason", Reason.self)])
   public static let clockResetAppliedTotal = MetricFamily(
     "clock_reset_applied_total", .counter, "Clock resets the node applied to its own mark.")
+  public static let clockOffsetSeconds = MetricFamily(
+    "clock_offset_seconds", .gauge, unit: .seconds,
+    "The coordinator's clock less this node's, as this node estimates it from its heartbeat exchanges.")
+  public static let clockOffsetBoundSeconds = MetricFamily(
+    "clock_offset_bound_seconds", .gauge, unit: .seconds,
+    "How far the coordinator's clock less this node's can be from the estimate.")
+  public static let clockRoundTripSeconds = MetricFamily(
+    "clock_round_trip_seconds", .gauge, unit: .seconds,
+    "The latest heartbeat exchange's time between this node and the coordinator: its wait less the coordinator's hold."
+  )
+  public static let clockSamplesTotal = MetricFamily(
+    "clock_samples_total", .counter, "Heartbeat exchanges this node measured, by result: taken or discarded.",
+    labels: [.enumeration("result", ClockSampleResult.self)])
 
   // MARK: Alerts
 
@@ -309,7 +322,8 @@ public enum MetricCatalogue {
     handshakesTotal, handshakeSeconds, sessionsActive, envelopeRejectsTotal, replayRejectsTotal,
     enrollmentAttemptsTotal, enrollmentPending,
     clockState, clockHighWaterTimestampSeconds, clockBehindSeconds, clockEventsTotal, clockWorkRefusedTotal,
-    clockResetPublishedTotal, clockResetRefusedTotal, clockResetAppliedTotal,
+    clockResetPublishedTotal, clockResetRefusedTotal, clockResetAppliedTotal, clockOffsetSeconds,
+    clockOffsetBoundSeconds, clockRoundTripSeconds, clockSamplesTotal,
     alertsTotal, alertLastRaisedTimestampSeconds,
     workerSystemReserveBytes, workerMemoryPressureEventsTotal, workerSwapUsedBytes, workerRequestsResentTotal,
     workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,
