@@ -825,6 +825,10 @@ public actor JobQueue {
     let wasSuspect = known.map { $0.liveness != .alive } ?? false
     let now = self.now
     let replies = try accept(request) { connection, _ in
+      // Signed after every claim and heartbeat taken from the node before, the claim that drew each of its held
+      // offers among them, which raised the latest: only such a heartbeat speaks for what the node holds now.
+      let latest = try RequestFloorStore.latest(of: node, in: connection)
+      let signedAfterAllTaken = latest.map { issuedAt > $0 } ?? true
       try connection.saveNode(
         NodeRow(
           nodeID: node, lastHeartbeatIssuedAt: issuedAt, lastHeartbeatReceivedAt: now,
@@ -837,8 +841,9 @@ public actor JobQueue {
           to: reference, from: node, wasSuspect: wasSuspect, refusal: refusal, at: now, in: connection)
       }
       // A held offer the node does not list never ran: what was pending applies, a cancel first, and
-      // otherwise it can go to another node now.
-      for var attempt in try connection.heldOffers(on: node, at: now) {
+      // otherwise it can go to another node now. A heartbeat signed no later than the claim that drew it may
+      // have been signed before the node had it, so it leaves the offer held (docs/spec/job-queue.md).
+      for var attempt in try signedAfterAllTaken ? connection.heldOffers(on: node, at: now) : [] {
         guard var job = try connection.job(attempt.jobID) else { throw CorruptRow() }
         let (state, reason, event): (AttemptState, TransitionReason, QueueEvent) =
           if job.state == .cancelRequested {
