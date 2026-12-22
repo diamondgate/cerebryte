@@ -86,7 +86,8 @@ public struct RoutingConfig: Codable, Equatable, Sendable {
   }
 
   /// The config in the file at `path`; ``defaults`` when there is no file. `providers` are the names of the
-  /// providers the client has: a config whose routes use any other is refused.
+  /// providers the client has: a config whose routes use any other is refused. So is a file that another user
+  /// owns or can write, who could otherwise choose where conversations are sent.
   public static func load(
     at path: String, providers: Set<String>
   ) throws(RoutingConfigError) -> RoutingConfig {
@@ -97,6 +98,8 @@ public struct RoutingConfig: Codable, Equatable, Sendable {
       throw .malformed(error.rawValue)
     }
     let config = try file.map { file throws(RoutingConfigError) in
+      guard file.info.st_uid == getuid() else { throw .malformed("not owned by this user") }
+      guard file.info.st_mode & 0o022 == 0 else { throw .malformed("writable by others") }
       guard let data = file.contents else { throw .malformed(ConfigFile.tooLong) }
       return try parse(data)
     }
@@ -139,6 +142,9 @@ public struct RoutingConfig: Codable, Equatable, Sendable {
       + use.values + routes.values.compactMap(\.fallback)
     guard names.allSatisfy(Self.isPlainName) else {
       throw .malformed("names must be 1 to 128 printable ASCII characters")
+    }
+    guard use.keys.allSatisfy({ ["conversation", "summary"].contains($0) }) else {
+      throw .malformed(#"a use other than "conversation" or "summary""#)
     }
     guard use["conversation"] != nil else { throw .malformed(#"no route for "conversation""#) }
     if let missing = (use.values + routes.values.compactMap(\.fallback)).filter({ routes[$0] == nil }).min() {

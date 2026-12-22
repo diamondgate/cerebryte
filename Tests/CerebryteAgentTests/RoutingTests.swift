@@ -217,6 +217,39 @@ func routingFileRefusesUnknownMembers(text: String) {
   }
 }
 
+@Test(.timeLimit(.minutes(1)), arguments: [0o620, 0o602, 0o666])
+func routingFileWritableByOthersIsRefused(mode: Int) throws {
+  #expect(throws: RoutingConfigError.malformed("writable by others")) { try loaded(minimal, mode: mode) }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [0o600, 0o644, 0o400])
+func routingFileOnlyItsOwnerCanWriteIsRead(mode: Int) throws {
+  #expect(try loaded(minimal, mode: mode).use == ["conversation": "a"])
+}
+
+@Test(.timeLimit(.minutes(1)), .enabled(if: getuid() != 0)) func routingFileRefusesAnotherOwner() {
+  // A file every system has and root owns.
+  #expect(throws: RoutingConfigError.malformed("not owned by this user")) {
+    try RoutingConfig.load(at: "/etc/hosts", providers: providerNames)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func unknownUseIsRefused() throws {
+  let text =
+    #"{"routes":{"a":{"provider":"p","model":"m","effort":"e"}},"use":{"conversation":"a","sumary":"a"}}"#
+  let refusal = RoutingConfigError.malformed(#"a use other than "conversation" or "summary""#)
+  let provider = ScriptedProvider(turns: [])
+  let misspelled = RoutingConfig(routes: config.routes, use: ["conversation": "first", "sumary": "first"])
+
+  #expect(throws: refusal) { try loaded(text) }
+  #expect(throws: refusal) {
+    _ = try Router(config: misspelled, providers: ["primary": provider, "backup": provider])
+  }
+}
+
+private let minimal =
+  #"{"routes":{"a":{"provider":"p","model":"m","effort":"e"}},"use":{"conversation":"a"}}"#
+
 @Test(.timeLimit(.minutes(1))) func answeringRouteIsReported() async throws {
   let primary = ScriptedProvider(
     id: "primary", turns: [answer, []], failAfter: [1: (0, .overloaded)])
@@ -279,10 +312,11 @@ private func events(of stream: AsyncThrowingStream<ModelEvent, any Error>) async
   return events
 }
 
-private func loaded(_ text: String) throws -> RoutingConfig {
+private func loaded(_ text: String, mode: Int = 0o600) throws -> RoutingConfig {
   try withTemporaryDirectory { directory in
     let path = "\(directory)/tui-models.json"
     try Data(text.utf8).write(to: URL(fileURLWithPath: path))
+    try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path)
     return try RoutingConfig.load(at: path, providers: providerNames)
   }
 }
