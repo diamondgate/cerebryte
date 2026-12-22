@@ -276,7 +276,7 @@ So no node passes for a slow network. A network slow enough to widen a node's bo
 
 The coordinator judges every heartbeat it takes, as it takes it:
 
-- by its estimate of the node, when it holds one;
+- by its estimate of the node, when it holds one, unless the heartbeat's own lower bound, below, shows the node further ahead than the estimate's upper bound: the estimate is then certainly stale, as after a step since the exchanges it holds, and the heartbeat is judged by that bound;
 - otherwise by the heartbeat's own sent time: the heartbeat arrived after it was sent, so the node's clock less the coordinator's is at least sent − received − 1 ms. That is a lower bound only: it can show the node ahead, beyond a limit, but never within one, nor behind;
 - for a heartbeat without `sent_at_milliseconds`, as an older worker's, by its header's `issued_at` second the same way, against limits of at least 2 s, since a whole second loses up to one. Such a node can never show within a limit, so it is judged within one whenever it is not shown beyond it, and cannot be shown behind.
 
@@ -322,7 +322,7 @@ flowchart TD
 
 The standings are in memory only: a coordinator that restarts judges every node again from its next heartbeats, and a node it has not heard from since it started is offered nothing. While a node is `unmeasured` or `refused` it is offered no new work. While it is `refused`, its claims and starts are refused 403 `clock_offset_exceeded`, with the reading as `clock_offset_milliseconds` and `clock_offset_bound_milliseconds`, and an offer its heartbeat lists is answered `withdrawn`. Its move into `refused` ends its waiting claims with no work and every offer it holds and has not started, but a lapsed `side_effects` offer, which waits for the node's next heartbeat signed after the claim as ever ([job-queue.md](job-queue.md#offers-that-lapse)): each attempt is abandoned with the reason `clock_offset`, and the job queued again at once, with no retry counted and nothing toward excluding the node, so a job only that node can take still runs there once its clock is back. What it runs goes on, its heartbeats are taken, and its results delivered. The heartbeat whose reading makes a move answers the offers it lists by the standing before it.
 
-Each heartbeat answer carries the node's standing as `clock_standing`, with the reading and the limits applied. Like the times beside it, it is unsigned: the node reports it, and acts only on its own measure.
+Each heartbeat answer carries the node's standing as `clock_standing`, with the reading and the limits that heartbeat was judged by, held to 2 s for one without its own time. Like the times beside it, it is unsigned: the node reports it, and acts only on its own measure.
 
 ### The worker
 

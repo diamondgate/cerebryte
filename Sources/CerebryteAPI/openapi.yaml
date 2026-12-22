@@ -1804,11 +1804,16 @@ components:
         warn_milliseconds:
           type: integer
           format: int64
-          description: The warn limit applied to this node, a vault node's included.
+          description: |
+            The warn limit this heartbeat was judged by, a vault node's
+            included; at least 2000 for a heartbeat without
+            `clock.sent_at_milliseconds`, judged by its header's second.
         refuse_milliseconds:
           type: integer
           format: int64
-          description: The refuse limit applied to this node.
+          description: |
+            The refuse limit this heartbeat was judged by, held to 2000 as the
+            warn limit is.
     ExchangeTimes:
       type: object
       required: [received_at_milliseconds, replied_at_milliseconds]

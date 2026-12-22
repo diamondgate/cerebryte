@@ -79,20 +79,11 @@ public final class NodeClockOffsets: Sendable {
         held.answered = (sentAt, receivedAt, repliedAt, elapsed)
       }
       let estimate = held.estimator.estimate(at: elapsed)
-      let (reading, judgedBy) =
-        if let sentAt = clock?.sentAtMilliseconds {
-          (
-            estimate.map(ClockOffsetReading.init)
-              ?? ClockOffsetReading(sentAt: sentAt, receivedAt: receivedAt), limits
-          )
-        } else {
-          (
-            ClockOffsetReading(issuedAt: issuedAt, receivedAt: receivedAt),
-            limits.forWholeSeconds
-          )
-        }
+      let judgedBy = limits.judging(clock)
+      let (reading, judgedEstimate) = Self.reading(
+        of: clock, issuedAt: issuedAt, receivedAt: receivedAt, estimate: estimate)
       let before = held.judge.standing
-      let figures = ClockOffsetFigures(reading, estimate: estimate, limits: judgedBy)
+      let figures = ClockOffsetFigures(reading, estimate: judgedEstimate, limits: judgedBy)
       held.figures = figures
       let moved = held.judge.judge(reading, by: judgedBy).map { standing in
         ClockStandingChange(node: node, from: before, to: standing, figures: figures)
@@ -137,6 +128,25 @@ public final class NodeClockOffsets: Sendable {
       metrics.clear(MetricCatalogue.nodeClockOffsetSeconds, labels: [LabelValue(node: node)])
       metrics.clear(MetricCatalogue.nodeClockOffsetBoundSeconds, labels: [LabelValue(node: node)])
     }
+  }
+
+  /// What a heartbeat reporting `clock` is judged by, and the estimate when that is it: the estimate, unless the
+  /// heartbeat's own one-way bound shows the node further ahead than the estimate's upper bound, which is then
+  /// certainly stale, as after a step since the exchanges it holds; with none, that bound; for a heartbeat with no
+  /// time of its own, its header's second.
+  private static func reading(
+    of clock: HeartbeatClock?, issuedAt: Int64, receivedAt: Int64, estimate: ClockOffsetEstimate?
+  ) -> (ClockOffsetReading, ClockOffsetEstimate?) {
+    guard let sentAt = clock?.sentAtMilliseconds else {
+      return (ClockOffsetReading(issuedAt: issuedAt, receivedAt: receivedAt), nil)
+    }
+    let oneWay = ClockOffsetReading(sentAt: sentAt, receivedAt: receivedAt)
+    guard let estimate else { return (oneWay, nil) }
+    let estimated = ClockOffsetReading(estimate)
+    if let highest = estimated.highestMicroseconds, oneWay.lowestMicroseconds > highest {
+      return (oneWay, nil)
+    }
+    return (estimated, estimate)
   }
 
   private static func complete(_ echo: HeartbeatExchange, in held: inout NodeClock) -> ClockSampleResult {
@@ -208,5 +218,13 @@ public struct ClockOffsetFigures: Equatable, Sendable {
       boundMilliseconds = nil
     }
     refuseMilliseconds = limits.refuseMilliseconds
+  }
+}
+
+extension ClockOffsetLimits {
+  /// The limits a heartbeat reporting `clock` is judged by: these, or, for one carrying only its header's whole
+  /// second, ``forWholeSeconds``.
+  package func judging(_ clock: HeartbeatClock?) -> ClockOffsetLimits {
+    clock?.sentAtMilliseconds == nil ? forWholeSeconds : self
   }
 }

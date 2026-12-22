@@ -895,7 +895,7 @@ public actor JobQueue {
     }
     return HeartbeatReply(
       node: node, issuedAt: issuedAt, clock: clock,
-      clockLimits: clockOffsetLimits(for: node, under: request.trust.roster),
+      clockLimits: clockOffsetLimits(for: node, under: request.trust.roster).judging(clock),
       attempts: replies, maximumClaimWait: policy.maximumClaimWait,
       roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID,
       clockReset: reset)

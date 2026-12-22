@@ -279,7 +279,8 @@ public struct HeartbeatReply: Equatable, Sendable {
   public let node: String
   public let issuedAt: Int64
   public let clock: HeartbeatClock?
-  /// The limits the node's clock offset is judged by under the roster the heartbeat was taken under.
+  /// The limits this heartbeat judges the node's clock offset by, under the roster it was taken under: held to
+  /// 2 s for one carrying only its header's second.
   package let clockLimits: ClockOffsetLimits
   /// One per attempt the heartbeat listed, in its order.
   public let attempts: [AttemptReply]
