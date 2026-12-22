@@ -14,6 +14,20 @@ It installs [gitleaks](https://github.com/gitleaks/gitleaks) and enables the rep
 
 When bumping gitleaks, keep the local version and `GITLEAKS_VERSION` in `.github/workflows/gitleaks.yml` in step.
 
+## Matching CI's toolchains
+
+This is optional: the Xcode toolchain from [Getting started](docs/getting-started.md) is fine day to day. CI builds with particular Swift versions, though. It runs the macOS tests with one Swift, in a single test bundle that a busy runner's CPU is shared across, and builds the Linux-portable targets with another. So a test that waits on background work, or code that only one compiler accepts, can pass locally and fail in CI. `scripts/ci-toolchains.sh` builds and tests with CI's versions, read from `.github/workflows/swift.yml`:
+
+```sh
+scripts/ci-toolchains.sh check                   # what is installed, and how to install what is not
+scripts/ci-toolchains.sh macos-test --shard 2/4  # CI's test shard 2 of 4; without --shard, every test
+scripts/ci-toolchains.sh linux-build             # each target Package.swift has on Linux, one at a time
+```
+
+It needs [swiftly](https://www.swift.org/install/macos/) and the two toolchains, and installs neither: `check` prints the commands for you to run. Both toolchains build against the newest SDK of the macOS version CI runs (a Command Line Tools or Xcode SDK, found by `xcrun` or in their SDK directories), since a newer SDK passes options these compilers do not know. The script passes the SDK as `SDKROOT` and selects each toolchain with `swiftly run`, so your default `swift` and shell profile are untouched. Each toolchain builds in a scratch path of its own under `.build-ci/`, which git ignores; delete it to start again.
+
+`linux-build` compiles with the Linux job's Swift on macOS. It shows what that compiler accepts, not that the code builds or passes on Linux, whose Foundation differs; CI's Linux job does that. The macOS-only targets are left out: that compiler crashes on some of them.
+
 ## Sign your commits off (DCO)
 
 Every commit must carry a [Developer Certificate of Origin](https://developercertificate.org/) sign-off, certifying that you have the right to submit the change under the project's license:
