@@ -408,15 +408,16 @@ struct EngineSetup {
 
   /// - Parameter prekeyID: the prekey the coordinator holds for the node; the one the worker started with unless
   ///   given.
+  /// - Parameter clock: the coordinator's times of the exchange; none, as a reply without them.
   func reply(
     attempts: [AttemptAnswer] = [], maximumClaimWaitSeconds: Int64 = 25, rosters: DeliveredRosters? = nil,
-    prekeyID: UUID?? = nil
+    prekeyID: UUID?? = nil, clock: CoordinatorTimes? = nil
   ) throws -> HeartbeatReply {
     HeartbeatReply(
       attempts: attempts, maximumClaimWaitSeconds: maximumClaimWaitSeconds,
       rosters: try rosters
         ?? DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: fleet.checkpoint(of: fleet.roster)),
-      prekeyID: prekeyID ?? self.prekeyID)
+      prekeyID: prekeyID ?? self.prekeyID, clock: clock)
   }
 
   /// Runs one heartbeat round answered with `reply`.

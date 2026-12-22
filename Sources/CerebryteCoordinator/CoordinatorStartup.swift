@@ -39,9 +39,9 @@ extension CoordinatorServer {
   /// the stored roster chain, re-verified from version 1. The queue judges time by the guard, and a clock behind
   /// its mark still opens. An empty store starts with no roster, answering `roster_unavailable` until the first
   /// roster is published. `enrollmentLogWindow`, `nodeWithoutPrekeyAfter`, `clockRefusalsExclusionThreshold`,
-  /// `nodeMetricsStaleAfter` and `exportsNodeReports` are passed to `JobQueue.init`, and each one not at its
-  /// default, or of the clock guard's settings, is logged as
-  /// `coordinator_setting_changed`.
+  /// `nodeMetricsStaleAfter`, `exportsNodeReports`, `clockOffsetWindow`, `clockOffsetRestartFloor` and
+  /// `clockOffsetRestartDriftPPM` are passed to `JobQueue.init`, and each one not at its default, as the queue takes
+  /// it, or of the clock guard's settings, is logged as `coordinator_setting_changed`.
   public static func openQueue(
     stateDirectory: String, clocks: NodeClocks, sleeper: any Clock<Duration>,
     alerts: @escaping @Sendable (QueueAlert) -> Void,
@@ -49,7 +49,10 @@ extension CoordinatorServer {
     enrollmentLogWindow: Int64 = JobQueue.defaultEnrollmentLogWindow,
     nodeWithoutPrekeyAfter: Int64 = JobQueue.defaultNodeWithoutPrekeyAfter,
     clockRefusalsExclusionThreshold: Int64 = JobQueue.defaultClockRefusalsExclusionThreshold,
-    nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true
+    nodeMetricsStaleAfter: Int64 = JobQueue.defaultNodeMetricsStaleAfter, exportsNodeReports: Bool = true,
+    clockOffsetWindow: Int64 = JobQueue.defaultClockOffsetWindow,
+    clockOffsetRestartFloor: Int64 = JobQueue.defaultClockOffsetRestartFloor,
+    clockOffsetRestartDriftPPM: Int64 = JobQueue.defaultClockOffsetRestartDriftPPM
   ) async throws(CoordinatorStartupError) -> OpenedQueue {
     let trust: FleetTrust
     let database: Database
@@ -78,7 +81,10 @@ extension CoordinatorServer {
       nodeWithoutPrekeyAfter: nodeWithoutPrekeyAfter, clockRefusals: { clockGuard.refusals },
       clockRefusalsExclusionThreshold: clockRefusalsExclusionThreshold,
       nodeMetricsStaleAfter: nodeMetricsStaleAfter,
-      exportsNodeReports: exportsNodeReports, elapsed: { clockGuard.elapsed },
+      exportsNodeReports: exportsNodeReports, clockOffsetWindow: clockOffsetWindow,
+      clockOffsetRestartFloor: clockOffsetRestartFloor,
+      clockOffsetRestartDriftPPM: clockOffsetRestartDriftPPM,
+      elapsed: { clockGuard.elapsed },
       latestClockReset: { clockGuard.latestReset })
     warnOfChangedSettings(
       [
@@ -89,6 +95,15 @@ extension CoordinatorServer {
           JobQueue.defaultClockRefusalsExclusionThreshold
         ),
         ("node_metrics_stale_after_seconds", nodeMetricsStaleAfter, JobQueue.defaultNodeMetricsStaleAfter),
+        ("clock_offset_window", queue.clockOffsets.window, JobQueue.defaultClockOffsetWindow),
+        (
+          "clock_offset_restart_floor_milliseconds", queue.clockOffsets.tolerance.floorMilliseconds,
+          JobQueue.defaultClockOffsetRestartFloor
+        ),
+        (
+          "clock_offset_restart_drift_ppm", queue.clockOffsets.tolerance.driftPartsPerMillion,
+          JobQueue.defaultClockOffsetRestartDriftPPM
+        ),
       ] + clockGuard.settings.values, logger: logger)
     warnOfChangedSettings(
       [("metrics_export_node_reports", exportsNodeReports ? "on" : "off", "on")], logger: logger)

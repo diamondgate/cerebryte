@@ -12,7 +12,7 @@ enum APIProblem: Error {
   case queue(QueueRejection)
   /// A heartbeat or directory request refused after its signatures verified, with the rosters its reply would
   /// have carried, and for a heartbeat refused `stale_heartbeat` the reset it would have relayed.
-  case refusedWithRosters(QueueRejection, RosterDelivery, clockReset: Data?)
+  case refusedWithRosters(QueueRejection, RosterDelivery, clockReset: Data?, clock: ExchangeTimes? = nil)
   /// A `clock-reset` naming the coordinator that its own clock guard refused to apply.
   case clockResetRefused(ClockResetRefusal)
   /// A read with no session-authenticated peer.
@@ -45,7 +45,7 @@ enum APIProblem: Error {
 
   var reason: String {
     switch self {
-    case .queue(let rejection), .refusedWithRosters(let rejection, _, _): rejection.reason
+    case .queue(let rejection), .refusedWithRosters(let rejection, _, _, _): rejection.reason
     case .clockResetRefused(let refusal): refusal.rawValue
     case .sessionRequired: "session_required"
     case .sessionUnavailable: "session_unavailable"
@@ -66,7 +66,7 @@ enum APIProblem: Error {
   /// The status codes of the spec's description.
   var status: Int {
     switch self {
-    case .refusedWithRosters(let rejection, _, _): APIProblem.queue(rejection).status
+    case .refusedWithRosters(let rejection, _, _, _): APIProblem.queue(rejection).status
     case .queue(.clockReset(let rejection)): Self.status(of: rejection)
     case .clockResetRefused(.storeUnavailable): 503
     case .clockResetRefused: 409
@@ -201,12 +201,13 @@ enum APIProblem: Error {
     switch self {
     case .queue(let rejection):
       body.detail = rejection.detail
-    case .refusedWithRosters(let rejection, let delivery, let clockReset):
+    case .refusedWithRosters(let rejection, let delivery, let clockReset, let clock):
       body.detail = rejection.detail
       body.rosters = delivery.rosters.map(Base64EncodedData.init)
       body.roster_version = Int64(clamping: delivery.rosterVersion)
       body.roster_checkpoint = delivery.checkpoint.map(Base64EncodedData.init)
       body.clock_reset = clockReset.map(Base64EncodedData.init)
+      body.clock = clock.map(Components.Schemas.ExchangeTimes.init)
     default:
       break
     }

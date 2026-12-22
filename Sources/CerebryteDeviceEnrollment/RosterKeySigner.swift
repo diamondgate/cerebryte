@@ -21,7 +21,19 @@ package struct RosterKeySigner: Sendable {
     _ type: ObjectType, body: some Encodable, rosterVersion: UInt64, epoch: UInt64, lifetime: Int64,
     audience: String, uniqueID: UUID = SignedObjectHeader.newUniqueID()
   ) throws -> SignedObject {
-    let issuedAt = wholeSeconds(clock.now())
+    try sign(
+      type, at: SigningInstant(clock), body: body, rosterVersion: rosterVersion, epoch: epoch,
+      lifetime: lifetime,
+      audience: audience, uniqueID: uniqueID)
+  }
+
+  /// Signs at `instant`, a reading of a signing clock its body was made from, so the two agree.
+  package func sign(
+    _ type: ObjectType, at instant: SigningInstant, body: some Encodable, rosterVersion: UInt64,
+    epoch: UInt64,
+    lifetime: Int64, audience: String, uniqueID: UUID = SignedObjectHeader.newUniqueID()
+  ) throws -> SignedObject {
+    let issuedAt = wholeSeconds(instant.date)
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: fleetID,
       uniqueID: uniqueID, issuedAt: issuedAt, expiresAt: issuedAt + lifetime,

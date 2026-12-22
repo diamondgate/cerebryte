@@ -46,16 +46,19 @@ public struct CoordinatorProblem: Equatable, Sendable {
   public let rosters: DeliveredRosters?
   /// A signed `clock-reset` held for the node, exact bytes, on a heartbeat refused `stale_heartbeat`: unverified.
   public let clockReset: Data?
+  /// The coordinator's times of the exchange, with `rosters` on a heartbeat's refusal: unverified.
+  public let clock: CoordinatorTimes?
 
   public init(
     status: Int, reason: String, retryAfterSeconds: Int64? = nil, rosters: DeliveredRosters? = nil,
-    clockReset: Data? = nil
+    clockReset: Data? = nil, clock: CoordinatorTimes? = nil
   ) {
     self.status = status
     self.reason = ProblemReason.checked(reason)
     self.retryAfterSeconds = retryAfterSeconds
     self.rosters = rosters
     self.clockReset = clockReset
+    self.clock = clock
   }
 
   /// A request checked under a roster replaced before it was applied: send the same bytes again.
@@ -91,6 +94,18 @@ public enum ProblemReason {
 
   private static func isDigit(_ byte: UInt8) -> Bool {
     (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+  }
+}
+
+/// When the coordinator received a heartbeat and when it replied, by its raw clock, in Unix milliseconds, as its
+/// answer says: unverified, so trusted no more than the channel it came by (docs/spec/time.md, "Measurement").
+public struct CoordinatorTimes: Equatable, Sendable {
+  public let receivedAt: Int64
+  public let repliedAt: Int64
+
+  public init(receivedAt: Int64, repliedAt: Int64) {
+    self.receivedAt = receivedAt
+    self.repliedAt = repliedAt
   }
 }
 

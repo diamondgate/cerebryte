@@ -33,7 +33,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
 {
   let round = Task { try await engine.heartbeat() }
   let request = try await setup.transport.nextHeartbeat()
-  let reported = try request.body(HeartbeatBody.self).clock
+  let reported = try request.body(HeartbeatBody.self).clock?.guardReport
   request.answer(
     .heartbeat(
       HeartbeatReply(
@@ -50,7 +50,8 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   let round = Task { try await engine.heartbeat() }
   let request = try await setup.transport.nextHeartbeat()
   #expect(
-    try request.body(HeartbeatBody.self).clock == HeartbeatClock(state: .ok, highWater: Fleet.start))
+    try request.body(HeartbeatBody.self).clock?.guardReport
+      == HeartbeatClock(state: .ok, highWater: Fleet.start))
   request.answer(.heartbeat(try setup.reply(rosters: try setup.chain())))
   try await value(of: round)
 }
@@ -102,7 +103,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
         rosters: DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil), clockReset: reset)))
   let again = try await setup.transport.nextHeartbeat()
   #expect(
-    try again.body(HeartbeatBody.self).clock
+    try again.body(HeartbeatBody.self).clock?.guardReport
       == HeartbeatClock(
         state: .ok, highWater: Fleet.start, appliedReset: try SignedObject(parsing: reset).contentHash))
   again.answer(.heartbeat(try setup.reply()))

@@ -1,3 +1,5 @@
+import CerebryteCore
+
 /// The values of one label, from a compiled enum. A label value is never built from a string a request carries:
 /// a value that is not a case of its enum cannot be made.
 public protocol MetricLabelEnum: RawRepresentable, CaseIterable, Sendable where RawValue == String {}
@@ -348,6 +350,27 @@ public enum HandshakeResult: String, MetricLabelEnum {
 /// The outcome of an enrollment request; a refusal's reason is logged, not labeled.
 public enum EnrollmentResult: String, MetricLabelEnum {
   case received, repeated, refused
+}
+
+/// What became of a heartbeat exchange measured for clock offset (docs/spec/time.md, "Measurement"): its sample
+/// taken, discarded as no offset fits it, or, on the coordinator, unmatched, the echo naming no answer it holds.
+public enum ClockSampleResult: String, MetricLabelEnum {
+  case taken, discarded, unmatched
+  /// Taken, after the estimate started again (docs/spec/time.md, "Measurement").
+  case reset
+  /// A heartbeat without the time it was signed at, which measures nothing.
+  case unmeasured
+  /// On the worker, an answer to a heartbeat signed before a step its clock guard saw, which measures nothing.
+  case stale
+
+  /// What an exchange did to the estimate.
+  package init(_ added: ClockOffsetAddition) {
+    switch added {
+    case .taken: self = .taken
+    case .restarted: self = .reset
+    case .discarded: self = .discarded
+    }
+  }
 }
 
 /// The outcome of an offer a worker was given.

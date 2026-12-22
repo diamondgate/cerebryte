@@ -151,7 +151,10 @@ func aClockSettingOutOfRangeIsRefused(setting: ClockGuardSettings.Setting) {
 
 @Test(.timeLimit(.minutes(1))) func withoutTheOptionTheClockHasNoOffsetAndTheOptionIsHidden() throws {
   #expect(try Run.parse(stateDir).clockGuard.systemClockOffsetSeconds == 0)
-  #expect(!Run.helpMessage(columns: 400).contains("clock-offset"))
+  // The clock offset's other settings are not hidden; this one, and its help, are.
+  let help = Run.helpMessage(columns: 400)
+  #expect(!help.contains("clock-offset-seconds"))
+  #expect(!help.contains("Development only"))
 }
 
 @Test(

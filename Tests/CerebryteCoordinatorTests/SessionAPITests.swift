@@ -21,7 +21,7 @@ let sessionFrameMediaType = "application/vnd.cerebryte.session-frame"
 
 /// A coordinator enrolled as ``SessionScene/coordinatorID``: the genesis roster and the one binding it to the
 /// coordinator role published, and its id pinned.
-private struct ServedScene {
+struct ServedScene {
   let coordinator: Coordinator
   var fleet: Fleet { coordinator.fleet }
 
@@ -74,7 +74,7 @@ private struct ServedScene {
 
 extension TestClientProtocol {
   /// A whole handshake through the API.
-  fileprivate func openSession(_ handshake: SessionInitiator) async throws -> InitiatorSession {
+  func openSession(_ handshake: SessionInitiator) async throws -> InitiatorSession {
     let accepted = try await post("/sessions", handshake.hello)
     guard accepted.status == .ok else { throw SessionSceneError.unexpected("hello: \(accepted.status)") }
     let (session, finish) = try handshake.accept(Data(buffer: accepted.body))
@@ -86,7 +86,7 @@ extension TestClientProtocol {
   }
 
   /// One request through `session`: the response, or nil when the coordinator closed the session instead.
-  fileprivate func send(_ request: SessionRequest, in session: InitiatorSession) async throws
+  func send(_ request: SessionRequest, in session: InitiatorSession) async throws
     -> SessionResponse?
   {
     let answer = try await post(

@@ -213,3 +213,10 @@ extension Fleet {
       offerExpiresAt: clock.unixSeconds + 60)
   }
 }
+
+extension HeartbeatClock {
+  /// What the clock guard reports, without the times of an exchange.
+  var guardReport: HeartbeatClock {
+    HeartbeatClock(state: state, highWater: highWater, appliedReset: appliedReset)
+  }
+}

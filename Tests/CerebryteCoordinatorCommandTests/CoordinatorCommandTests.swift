@@ -121,6 +121,54 @@ func aStaleBoundOutOfRangeIsRefused(seconds: Int64) {
   }
 }
 
+@Test(.timeLimit(.minutes(1)), arguments: [1, 8, 32] as [Int64])
+func aClockOffsetWindowInRangeIsTaken(window: Int64) throws {
+  #expect(try Serve.parse(stateDir).clockOffsetWindow == JobQueue.defaultClockOffsetWindow)
+  #expect(try Serve.parse(stateDir + ["--clock-offset-window", "\(window)"]).clockOffsetWindow == window)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [0, 33, -1] as [Int64])
+func aClockOffsetWindowOutOfRangeIsRefused(window: Int64) {
+  #expect {
+    try Serve.parse(stateDir + ["--clock-offset-window=\(window)"])
+  } throws: { error in
+    Serve.message(for: error) == "clock_offset_window is \(window); it must be from 1 to 32"
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [1, 5, 1_000] as [Int64])
+func aClockOffsetRestartFloorInRangeIsTaken(floor: Int64) throws {
+  #expect(try Serve.parse(stateDir).clockOffsetRestartFloorMilliseconds == 5)
+  let parsed = try Serve.parse(stateDir + ["--clock-offset-restart-floor-milliseconds", "\(floor)"])
+  #expect(parsed.clockOffsetRestartFloorMilliseconds == floor)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [0, 1_001] as [Int64])
+func aClockOffsetRestartFloorOutOfRangeIsRefused(floor: Int64) {
+  #expect {
+    try Serve.parse(stateDir + ["--clock-offset-restart-floor-milliseconds=\(floor)"])
+  } throws: { error in
+    Serve.message(for: error)
+      == "clock_offset_restart_floor_milliseconds is \(floor); it must be from 1 to 1000"
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [100, 500, 1_000] as [Int64])
+func aClockOffsetRestartDriftInRangeIsTaken(drift: Int64) throws {
+  #expect(try Serve.parse(stateDir).clockOffsetRestartDriftPpm == 500)
+  let parsed = try Serve.parse(stateDir + ["--clock-offset-restart-drift-ppm", "\(drift)"])
+  #expect(parsed.clockOffsetRestartDriftPpm == drift)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [99, 1_001] as [Int64])
+func aClockOffsetRestartDriftOutOfRangeIsRefused(drift: Int64) {
+  #expect {
+    try Serve.parse(stateDir + ["--clock-offset-restart-drift-ppm=\(drift)"])
+  } throws: { error in
+    Serve.message(for: error) == "clock_offset_restart_drift_ppm is \(drift); it must be from 100 to 1000"
+  }
+}
+
 /// The export is on or off, nothing else.
 @Test(.timeLimit(.minutes(1))) func theExportOfWorkerReportsIsOnOrOff() throws {
   #expect(
@@ -341,7 +389,10 @@ func aScrapeSettingOutOfRangeIsRefused(name: String) throws {
 
 @Test(.timeLimit(.minutes(1))) func withoutTheOptionTheClockHasNoOffsetAndTheOptionIsHidden() throws {
   #expect(try Serve.parse(stateDir).clockGuard.systemClockOffsetSeconds == 0)
-  #expect(!Serve.helpMessage(columns: 400).contains("clock-offset"))
+  // The clock offset's other settings are not hidden; this one, and its help, are.
+  let help = Serve.helpMessage(columns: 400)
+  #expect(!help.contains("clock-offset-seconds"))
+  #expect(!help.contains("Development only"))
 }
 
 @Test(

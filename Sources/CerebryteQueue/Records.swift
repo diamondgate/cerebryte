@@ -267,6 +267,9 @@ public struct SchedulingState: Equatable, Sendable {
 
 /// The answer to a heartbeat.
 public struct HeartbeatReply: Equatable, Sendable {
+  /// The node the heartbeat was signed by, and the clock it reported, which the answer's times measure.
+  public let node: String
+  public let clock: HeartbeatClock?
   /// One per attempt the heartbeat listed, in its order.
   public let attempts: [AttemptReply]
   /// The longest `wait_seconds` a claim may ask for now; it can change with the tuning.

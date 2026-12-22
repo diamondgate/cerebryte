@@ -76,6 +76,9 @@ private func job() throws -> Data {
         ],
         "maximum_claim_wait_seconds": 20, "rosters": [roster.base64EncodedString()], "roster_version": 2,
         "roster_checkpoint": checkpoint.base64EncodedString(), "clock_reset": reset.base64EncodedString(),
+        "clock": [
+          "received_at_milliseconds": 1_800_000_000_010, "replied_at_milliseconds": 1_800_000_000_013,
+        ],
       ]))
   ])
   let answer = await (try makeTransport(stub)).send(.heartbeat(Data("heartbeat".utf8)))
@@ -92,7 +95,8 @@ private func job() throws -> Data {
           ],
           maximumClaimWaitSeconds: 20,
           rosters: DeliveredRosters(rosters: [roster], rosterVersion: 2, checkpoint: checkpoint),
-          clockReset: reset)))
+          clockReset: reset,
+          clock: CoordinatorTimes(receivedAt: 1_800_000_000_010, repliedAt: 1_800_000_000_013))))
   #expect(stub.requests.map(\.path) == ["/nodes/heartbeat"])
 }
 
@@ -112,7 +116,7 @@ private func job() throws -> Data {
 }
 
 /// A refusal keeps its status, reason and `Retry-After`; one for a heartbeat refused after its signatures
-/// verified keeps the rosters and the clock reset it carries.
+/// verified keeps the rosters, the clock reset and the coordinator's times it carries.
 @Test(.timeLimit(.minutes(1))) func aRefusalIsReadAsAProblem() async throws {
   let roster = Data("roster".utf8)
   let reset = Data("reset".utf8)
@@ -126,6 +130,7 @@ private func job() throws -> Data {
         "reason": "roster_changed", "detail": "checked under 1, current 2",
         "rosters": [roster.base64EncodedString()], "roster_version": 2,
         "clock_reset": reset.base64EncodedString(),
+        "clock": ["received_at_milliseconds": 5, "replied_at_milliseconds": 6],
       ])),
     "/jobs/\(jobID)/attempts/1/start": .init(status: 403, body: try json(["reason": "out_of_scope"])),
   ])
@@ -138,7 +143,8 @@ private func job() throws -> Data {
       == .refused(
         CoordinatorProblem(
           status: 409, reason: "roster_changed",
-          rosters: DeliveredRosters(rosters: [roster], rosterVersion: 2, checkpoint: nil), clockReset: reset))
+          rosters: DeliveredRosters(rosters: [roster], rosterVersion: 2, checkpoint: nil), clockReset: reset,
+          clock: CoordinatorTimes(receivedAt: 5, repliedAt: 6)))
   )
   #expect(
     await transport.send(.start(Data(), AttemptReference(jobID: jobID, attempt: 1)))

@@ -433,6 +433,13 @@ paths:
         without rosters, since it may be a copy (docs/spec/time.md), unless its
         `clock` names a reset of the node, held by the coordinator, signed
         since the coordinator's was applied, and it is signed since too.
+
+        The response, and a refusal that carries rosters, has `clock`: when
+        the coordinator received the heartbeat and when it replied, by its
+        raw clock, so the node can measure its clock's offset. A heartbeat
+        whose `clock` echoes the times of the node's last answered heartbeat
+        gives the coordinator its own measure of the node's clock
+        (docs/spec/time.md, "Measurement").
       x-cerebryte-authz:
         permission: node.heartbeat
         also_requires: [node.jobs.run]
@@ -1472,6 +1479,8 @@ components:
           description: |
             With `rosters`, on a `stale_heartbeat` refusal only, the signed
             `clock-reset` the heartbeat's answer would have carried.
+        clock:
+          $ref: "#/components/schemas/ExchangeTimes"
     Band:
       type: string
       enum: [urgent, interactive, ci, batch, background]
@@ -1733,6 +1742,25 @@ components:
             A signed `clock-reset` held for the node that replaces exactly the
             mark the heartbeat's `clock` reports, while it reports `behind`.
             The node verifies it against its own roster before applying it.
+        clock:
+          $ref: "#/components/schemas/ExchangeTimes"
+    ExchangeTimes:
+      type: object
+      required: [received_at_milliseconds, replied_at_milliseconds]
+      description: |
+        When the coordinator received a heartbeat and when it replied, by its
+        raw clock, in Unix milliseconds: the second is the first plus the time
+        its monotonic clock measured between them. In a heartbeat's answer,
+        and in a `Problem` with `rosters` refusing a heartbeat. Unsigned, so a
+        node trusts them no more than the channel they came by
+        (docs/spec/time.md, "Measurement").
+      properties:
+        received_at_milliseconds:
+          type: integer
+          format: int64
+        replied_at_milliseconds:
+          type: integer
+          format: int64
     ClockResetPublication:
       type: object
       required: [node_id, replaces_high_water, outcome]

@@ -125,7 +125,8 @@ extension HeartbeatReply {
         rosterVersion: try DeliveredRosters.version(response.roster_version),
         checkpoint: response.roster_checkpoint.map { Data($0.data) }),
       prekeyID: try response.prekey_id.map(HTTPCoordinatorTransport.prekeyID),
-      clockReset: response.clock_reset.map { Data($0.data) })
+      clockReset: response.clock_reset.map { Data($0.data) }, clock: response.clock.map(CoordinatorTimes.init)
+    )
   }
 }
 

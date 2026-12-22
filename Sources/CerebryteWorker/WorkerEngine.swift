@@ -137,6 +137,8 @@ public actor WorkerEngine {
   var unpublishedRaised = false
   /// What the clock events written so far have logged and raised.
   private var clockReport: ClockReport
+  /// The clock's offset from the coordinator's, measured from heartbeat exchanges, in memory only.
+  var clockOffset: WorkerClockOffset
   /// The resets refused lately, by content hash, or exact bytes for one that does not parse.
   var refusedResets = RecentContentHashes(capacity: WorkerEngine.refusedResetsRemembered)
   /// Whether a reset handed over could not be read, logged once until one is taken up.
@@ -164,6 +166,8 @@ public actor WorkerEngine {
       identity: environment.identity, replayStore: SQLiteReplayStore(database: environment.database),
       clock: guarded, alerts: environment.alerts, logger: environment.logger)
     uptime = Uptime(environment.clock)
+    clockOffset = WorkerClockOffset(
+      window: environment.limits.clockOffsetWindow, tolerance: environment.limits.clockOffsetTolerance)
     do {
       prekeys = Dictionary(
         uniqueKeysWithValues: try environment.prekeyFiles.load(nodeID: environment.identity.nodeID).map {
@@ -353,6 +357,7 @@ public actor WorkerEngine {
 
   /// Logs, counts and raises the clock events just written, and gauges the guard.
   func recordClockEvents(_ events: [ClockEvent]) {
+    restartClockMeasure(after: events)
     Self.record(events, in: &clockReport, environment)
     metrics.countClockEvents(events)
     metrics.exportClock(environment.clockGuard.status)
@@ -658,25 +663,31 @@ public actor WorkerEngine {
 
   private func exchangeHeartbeats() async throws {
     var backoff = Backoff()
-    var again: (request: SignedRequest, listed: [AttemptReference])?
+    var again: (request: SignedRequest, listed: [AttemptReference], signed: RawReading)?
     while true {
       try Task.checkCancellation()
       let request: SignedRequest
       let listed: [AttemptReference]
+      let signed: RawReading
       if let again, again.request.expiresAt > now {
-        (request, listed) = again
+        (request, listed, signed) = again
       } else {
         readSwap()
         listed = try listedAttempts()
+        signed = environment.clockGuard.rawReading()
         let body = HeartbeatBody(
           capacity: environment.capacity, running: listed,
           clock: HeartbeatClock(
-            environment.clockGuard.status, appliedReset: environment.clockGuard.appliedReset))
-        request = try requestSigner.sign(.heartbeat, body: body, under: roster.held)
+            environment.clockGuard.status, appliedReset: environment.clockGuard.appliedReset,
+            sentAt: signed.milliseconds, lastExchange: clockOffset.lastExchange))
+        request = try requestSigner.sign(.heartbeat, at: signed.instant, body: body, under: roster.held)
       }
       again = nil
-      switch await environment.transport.send(.heartbeat(request.encoded)) {
+      let answer = await environment.transport.send(.heartbeat(request.encoded))
+      let answeredAt = environment.clockGuard.elapsed
+      switch answer {
       case .heartbeat(let reply):
+        measureClock(signed, answeredAt: answeredAt, times: reply.clock, took: true)
         heartbeatAnswered()
         clocksAgree()
         coordinatorHolds(reply.prekeyID)
@@ -691,6 +702,7 @@ public actor WorkerEngine {
         guard moved, (roster.held?.head.rosterVersion ?? 0) < reply.rosters.rosterVersion else { return }
         backoff = Backoff()
       case .refused(let problem):
+        measureClock(signed, answeredAt: answeredAt, times: problem.clock, took: false)
         _ = suspectClockSkew(problem)
         // A worker with no roster yet signs under epoch 0, which is always stale: expected, not a warning.
         let bootstrapping = roster.held == nil && problem.reason == "stale_epoch"
@@ -699,7 +711,7 @@ public actor WorkerEngine {
         let reset = problem.clockReset.map { applyClockReset($0, from: .heartbeat) } ?? false
         if problem.isRosterChanged {
           countResend(of: .heartbeat)
-          again = (request, listed)
+          again = (request, listed, signed)
         }
         if problem.isRetryable {
           try await environment.clock.sleep(

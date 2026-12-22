@@ -67,7 +67,14 @@ extension CoordinatorProblem {
     }
     self.init(
       status: status, reason: problem.reason, retryAfterSeconds: response.headers.Retry_hyphen_After,
-      rosters: rosters, clockReset: problem.clock_reset.map { Data($0.data) })
+      rosters: rosters, clockReset: problem.clock_reset.map { Data($0.data) },
+      clock: problem.clock.map(CoordinatorTimes.init))
+  }
+}
+
+extension CoordinatorTimes {
+  package init(_ times: Components.Schemas.ExchangeTimes) {
+    self.init(receivedAt: times.received_at_milliseconds, repliedAt: times.replied_at_milliseconds)
   }
 }
 
