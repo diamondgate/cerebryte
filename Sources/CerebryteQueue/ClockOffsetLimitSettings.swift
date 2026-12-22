@@ -2,8 +2,8 @@ import CerebryteCore
 import CerebryteJobs
 
 /// The limits the coordinator judges each node's clock offset by (docs/spec/time.md, "Limits"), each with a range
-/// under the compiled 120 s clock tolerance. A vault node is judged by the lesser of each vault limit and the
-/// fleet's, so the vault's can never loosen them.
+/// under the compiled 120 s clock tolerance, and when it suspects its own clock instead. A vault node is judged by the
+/// lesser of each vault limit and the fleet's, so the vault's can never loosen them.
 public struct ClockOffsetLimitSettings: Equatable, Sendable {
   /// A setting's name, as `serve` and the log write it, and its range.
   public struct Setting: Sendable {
@@ -20,6 +20,11 @@ public struct ClockOffsetLimitSettings: Equatable, Sendable {
   public var samples: Int64 = 3
   public var vaultWarnMilliseconds: Int64 = 1_000
   public var vaultRefuseMilliseconds: Int64 = 2_000
+  /// The share of the nodes measured, in percent, standing `refused` at once that raises
+  /// `clock_offset_refused_share`: more likely the coordinator's clock is wrong than theirs.
+  public var refusedSharePercent: Int64 = 50
+  /// The fewest nodes measured for that share to count: one node alone tells nothing of the coordinator's clock.
+  public var refusedShareMinimumNodes: Int64 = 2
 
   public init() {}
 
@@ -35,6 +40,9 @@ public struct ClockOffsetLimitSettings: Equatable, Sendable {
     Setting(name: "clock_offset_vault_warn_milliseconds", range: warnRange, keyPath: \.vaultWarnMilliseconds),
     Setting(
       name: "clock_offset_vault_refuse_milliseconds", range: refuseRange, keyPath: \.vaultRefuseMilliseconds),
+    Setting(name: "clock_offset_refused_share_percent", range: 10...100, keyPath: \.refusedSharePercent),
+    Setting(
+      name: "clock_offset_refused_share_min_nodes", range: 1...1_000, keyPath: \.refusedShareMinimumNodes),
   ]
 
   /// Each setting's name, its value here and its default, in the order of ``settings``.

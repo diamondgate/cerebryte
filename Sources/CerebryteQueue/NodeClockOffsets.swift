@@ -43,6 +43,7 @@ public final class NodeClockOffsets: Sendable {
     nodes.withLock { nodes in
       guard nodes[node] == nil else { return }
       nodes[node] = newClock(of: node, reporting: clock, at: .zero)
+      exportStandings(of: nodes)
     }
   }
 
@@ -69,9 +70,9 @@ public final class NodeClockOffsets: Sendable {
     // The gauges are set under the lock, so a heartbeat taken at the same time cannot leave an older estimate, nor
     // one of a node `retain` just forgot.
     return nodes.withLock { nodes in
+      let heard = nodes[node] != nil
       var held = nodes[node] ?? newClock(of: node, reporting: clock, at: elapsed)
       held.seen = elapsed
-      defer { nodes[node] = held }
       var result = clock?.lastExchange.map { echo in Self.complete(echo, in: &held) }
       if let sentAt = clock?.sentAtMilliseconds {
         // A node echoes nothing only in its first heartbeat since it started.
@@ -88,6 +89,8 @@ public final class NodeClockOffsets: Sendable {
       let moved = held.judge.judge(reading, by: judgedBy).map { standing in
         ClockStandingChange(node: node, from: before, to: standing, figures: figures)
       }
+      nodes[node] = held
+      if !heard || moved != nil { exportStandings(of: nodes) }
       guard let id else { return moved }
       for result in [result, clock?.sentAtMilliseconds == nil ? .unmeasured : nil].compactMap(\.self) {
         metrics.increment(
@@ -188,8 +191,46 @@ public final class NodeClockOffsets: Sendable {
         }
       }
       nodes = nodes.filter { kept.contains($0.key) }
+      exportStandings(of: nodes)
     }
   }
+
+  /// How many nodes heard since the coordinator started stand in each standing, and the median of the latest
+  /// readings of those measured, nil with none.
+  package func tally() -> ClockStandingTally {
+    nodes.withLock { nodes in
+      let measured = nodes.values.filter { $0.judge.standing != .unmeasured }
+      let offsets = measured.compactMap(\.figures?.offsetMilliseconds).sorted()
+      return ClockStandingTally(
+        counts: Self.counts(of: nodes),
+        medianOffsetMilliseconds: offsets.isEmpty
+          ? nil : (offsets[(offsets.count - 1) / 2] + offsets[offsets.count / 2]) / 2)
+    }
+  }
+
+  private static func counts(of nodes: [String: NodeClock]) -> [ClockStanding: Int64] {
+    nodes.values.reduce(into: [:]) { counts, held in counts[held.judge.standing, default: 0] += 1 }
+  }
+
+  /// Sets the count of nodes in each standing.
+  private func exportStandings(of nodes: [String: NodeClock]) {
+    let counts = Self.counts(of: nodes)
+    for each in ClockStanding.allCases {
+      metrics.set(
+        MetricCatalogue.nodeClockStandings, to: Double(counts[each] ?? 0), labels: [LabelValue(each)])
+    }
+  }
+}
+
+/// The standings of the nodes heard since the coordinator started.
+package struct ClockStandingTally: Equatable, Sendable {
+  package let counts: [ClockStanding: Int64]
+  /// The median of the latest readings of the nodes measured, in milliseconds; nil with none.
+  package let medianOffsetMilliseconds: Int64?
+
+  /// The nodes in a standing other than `unmeasured`.
+  package var measured: Int64 { counts.filter { $0.key != .unmeasured }.values.reduce(0, +) }
+  package var refused: Int64 { counts[.refused] ?? 0 }
 }
 
 /// A node's standing moved by a heartbeat's reading, judged by `limits`, with the estimate held then, if any.

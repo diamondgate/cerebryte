@@ -64,6 +64,8 @@ public actor JobQueue {
   public nonisolated let clockOffsets: NodeClockOffsets
   /// The limits each node's clock offset is judged by, each within its range.
   public nonisolated let clockOffsetLimits: ClockOffsetLimitSettings
+  /// Whether `clock_offset_refused_share` stands raised: from its crossing until the share falls below it.
+  private var refusedShareRaised = false
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
@@ -975,8 +977,28 @@ public actor JobQueue {
         notices(.clockOffsetOffersKept(node: change.node, reason: error.reason))
       }
     }
+    checkRefusedShare()
     // The node's own claims look again out of a standing that withholds work, and others for the jobs requeued.
     wakeWaiters()
+  }
+
+  /// Raises `clock_offset_refused_share` once the nodes standing `refused` reach their share of those measured, with
+  /// enough measured, and notes when they fall back below it. Only an alert: it changes no standing.
+  func checkRefusedShare() {
+    let tally = clockOffsets.tally()
+    let reached =
+      tally.measured >= clockOffsetLimits.refusedShareMinimumNodes
+      && tally.refused * 100 >= clockOffsetLimits.refusedSharePercent * tally.measured
+    guard reached != refusedShareRaised else { return }
+    refusedShareRaised = reached
+    if reached {
+      alerts(
+        .clockOffsetRefusedShare(
+          refused: tally.refused, measured: tally.measured,
+          medianOffsetMilliseconds: tally.medianOffsetMilliseconds))
+    } else {
+      notices(.clockOffsetRefusedShareCleared(refused: tally.refused, measured: tally.measured))
+    }
   }
 
   /// The most raw roster bytes one heartbeat reply carries; at least one roster goes whatever its size.

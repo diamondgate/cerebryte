@@ -204,6 +204,19 @@ struct Serve: AsyncParsableCommand {
       """)
   var clockOffsetVaultRefuseMilliseconds = ClockOffsetLimitSettings.defaults.vaultRefuseMilliseconds
 
+  @Option(
+    help: """
+      Raise clock_offset_refused_share once this percentage of the nodes measured stand refused at once, which \
+      points at the coordinator's own clock. From 10 to 100.
+      """)
+  var clockOffsetRefusedSharePercent = ClockOffsetLimitSettings.defaults.refusedSharePercent
+
+  @Option(
+    help: """
+      The fewest nodes measured for clock_offset_refused_share_percent to count. From 1 to 1000.
+      """)
+  var clockOffsetRefusedShareMinNodes = ClockOffsetLimitSettings.defaults.refusedShareMinimumNodes
+
   var clockOffsetLimits: ClockOffsetLimitSettings {
     var limits = ClockOffsetLimitSettings()
     limits.warnMilliseconds = clockOffsetWarnMilliseconds
@@ -211,6 +224,8 @@ struct Serve: AsyncParsableCommand {
     limits.samples = clockOffsetSamples
     limits.vaultWarnMilliseconds = clockOffsetVaultWarnMilliseconds
     limits.vaultRefuseMilliseconds = clockOffsetVaultRefuseMilliseconds
+    limits.refusedSharePercent = clockOffsetRefusedSharePercent
+    limits.refusedShareMinimumNodes = clockOffsetRefusedShareMinNodes
     return limits
   }
 

@@ -108,6 +108,9 @@ public enum MetricCatalogue {
     "node_clock_standing", .gauge,
     "1 for the node's clock standing against the offset limits, 0 for every other.",
     labels: [.node, .enumeration("standing", ClockStanding.self)])
+  public static let nodeClockStandings = MetricFamily(
+    "node_clock_standings", .gauge, "Nodes heard since the coordinator started, by clock standing.",
+    labels: [.enumeration("standing", ClockStanding.self)])
   public static let nodeClockOffsetWithheldTotal = MetricFamily(
     "node_clock_offset_withheld_total", .counter,
     "Claims and starts refused, and offers and waiting claims ended, for the node's clock standing.",
@@ -331,7 +334,7 @@ public enum MetricCatalogue {
     nodeProtocolViolationsTotal, nodeCapacityMemoryBytes, nodeCapacityCpuMillis, nodeMetricsReportsTotal,
     nodeMetricsReportAgeSeconds, nodeMetricsSamplesDroppedTotal, nodeMetricsRunChangesTotal,
     nodeClockOffsetSeconds, nodeClockOffsetBoundSeconds, nodeClockSamplesTotal, nodeClockStanding,
-    nodeClockOffsetWithheldTotal,
+    nodeClockStandings, nodeClockOffsetWithheldTotal,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
     rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,
     rosterDeliveredTotal, rosterDeliveryBytes,

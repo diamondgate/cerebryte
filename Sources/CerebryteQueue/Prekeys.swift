@@ -64,6 +64,8 @@ public enum QueueNotice: Equatable, Sendable {
   case clockStandingChanged(node: String, from: ClockStanding, to: ClockStanding, figures: ClockOffsetFigures)
   /// The offers a node held as its standing turned `refused` could not be ended, for the queue's `reason`.
   case clockOffsetOffersKept(node: String, reason: String)
+  /// The share of measured nodes standing `refused` fell back below its threshold after it was raised.
+  case clockOffsetRefusedShareCleared(refused: Int64, measured: Int64)
 }
 
 /// One of the queue's sealing checks, which run after the work they follow and never hold it up.

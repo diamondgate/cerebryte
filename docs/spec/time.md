@@ -291,6 +291,8 @@ A heartbeat the coordinator refuses is not judged: a node set back is first refu
 | `clock_offset_samples` | 3 | 1 to 20 |
 | `clock_offset_vault_warn_milliseconds` | 1 000 | 250 to 30 000 |
 | `clock_offset_vault_refuse_milliseconds` | 2 000 | 1 000 to 60 000, and no less than the vault warn limit |
+| `clock_offset_refused_share_percent` | 50 | 10 to 100 |
+| `clock_offset_refused_share_min_nodes` | 2 | 1 to 1 000 |
 
 A node the roster names in `vault_nodes` is judged by the lesser of each vault limit and the fleet's, so the vault's can never loosen them. Every limit is under the 120 s freshness tolerance. `serve` refuses to start with a warn limit at or under what a step can go unseen by in an estimate: `clock_offset_restart_floor_milliseconds` plus `clock_offset_restart_drift_ppm` over the window's span of heartbeats ([Measurement](#measurement)), 65 ms at the defaults. A step under that tolerance leaves an estimate stale by up to it until the window moves past the step, so a smaller limit could be passed by a clock that stepped past it. A limit too close to the tolerance is refused rather than widened, because a limit the operator did not set is a limit nobody checks.
 
@@ -321,6 +323,8 @@ flowchart TD
 ```
 
 The standings are in memory only: a coordinator that restarts judges every node again from its next heartbeats, and a node it has not heard from since it started is offered nothing. While a node is `unmeasured` or `refused` it is offered no new work. While it is `refused`, its claims and starts are refused 403 `clock_offset_exceeded`, with the reading as `clock_offset_milliseconds` and `clock_offset_bound_milliseconds`, and an offer its heartbeat lists is answered `withdrawn`. Its move into `refused` ends its waiting claims with no work and every offer it holds and has not started, but a lapsed `side_effects` offer, which waits for the node's next heartbeat signed after the claim as ever ([job-queue.md](job-queue.md#offers-that-lapse)): each attempt is abandoned with the reason `clock_offset`, and the job queued again at once, with no retry counted and nothing toward excluding the node, so a job only that node can take still runs there once its clock is back. What it runs goes on, its heartbeats are taken, and its results delivered. The heartbeat whose reading makes a move answers the offers it lists by the standing before it.
+
+When at least `clock_offset_refused_share_percent` of the nodes measured, 50 % by default, stand `refused` at once, and at least `clock_offset_refused_share_min_nodes` of them, 2, are measured, the coordinator raises `clock_offset_refused_share`: so many clocks out of step together point at its own. A node `unmeasured` counts neither way. It is raised once per crossing, with the counts and the nodes' median offset, and noted when the share falls back below the threshold. It is an alert only: no node is judged otherwise, nor offered other work, for it.
 
 Each heartbeat answer carries the node's standing as `clock_standing`, with the reading and the limits that heartbeat was judged by, held to 2 s for one without its own time. Like the times beside it, it is unsigned: the node reports it, and acts only on its own measure.
 

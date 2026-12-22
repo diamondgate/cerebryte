@@ -290,6 +290,7 @@ extension JobQueue {
     let listed = Set(roster.document.identities.filter { $0.kind == .node }.map(\.id))
     metrics.retainNodes(Set(listed.compactMap(MetricNodeID.init)))
     clockOffsets.retain(listed)
+    checkRefusedShare()
     let active = Set(listed.filter { Self.isActive($0, in: roster, at: now) })
     let reports = nodeMetrics.withLock { reports in
       reports.retain(active)

@@ -432,6 +432,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   case clockResetApplied = "clock_reset_applied"
   case clockOffsetWarning = "clock_offset_warning"
   case clockOffsetRefused = "clock_offset_refused"
+  case clockOffsetRefusedShare = "clock_offset_refused_share"
   case tuiAuditWriteFailed = "tui_audit_write_failed"
 }
 
