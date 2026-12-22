@@ -134,7 +134,9 @@ var targets: [Target] = [
   ),
   .testTarget(
     name: "CerebryteStorageTests",
-    dependencies: ["CerebryteStorage", "CerebryteProtocol", "CerebryteTestSupport", "CSQLite"],
+    dependencies: [
+      "CerebryteCore", "CerebryteStorage", "CerebryteProtocol", "CerebryteTestSupport", "CSQLite",
+    ],
     swiftSettings: strict
   ),
   .testTarget(
@@ -163,7 +165,8 @@ var targets: [Target] = [
   .testTarget(
     name: "CerebryteQueueTests",
     dependencies: [
-      "CerebryteEnrollment", "CerebryteJobs", "CerebryteMetrics", "CerebryteQueue", "CerebryteStorage",
+      "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs", "CerebryteMetrics", "CerebryteQueue",
+      "CerebryteStorage",
       "CerebryteProtocol", "CerebryteTestSupport",
     ],
     swiftSettings: strict
