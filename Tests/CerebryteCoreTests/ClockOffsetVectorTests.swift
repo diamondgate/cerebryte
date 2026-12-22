@@ -42,6 +42,20 @@ import Testing
     })
 }
 
+/// Standings that trip, that recover by each path, that a broken run holds, and judged at each bound's edge, with
+/// one-way readings and wide bounds, for a node that measures and one that does not.
+@Test(.timeLimit(.minutes(1))) func clockStandingVectorsCoverEachRule() throws {
+  let standings = try ClockOffsetVectorFile.load().standings
+  for standing in ClockStanding.allCases {
+    #expect(standings.contains { $0.standings.contains(standing.rawValue) })
+  }
+  #expect(standings.contains { $0.measuring } && standings.contains { !$0.measuring })
+  #expect(standings.contains { $0.readings.contains { $0.highestMicroseconds == nil } })
+  #expect(standings.contains { $0.samples != 3 } && standings.contains { $0.refuseMilliseconds != 5_000 })
+  #expect(standings.contains { $0.standings.contains("refused") && $0.standings.last == "ok" })
+  #expect(standings.contains { $0.standings.contains("refused") && $0.standings.last == "warning" })
+}
+
 /// A reset empties the window, and says whether it held anything.
 @Test(.timeLimit(.minutes(1))) func aResetEmptiesTheWindow() throws {
   let base: Int64 = 1_800_000_000_000
@@ -106,6 +120,7 @@ struct ClockOffsetVectorFile: Codable {
   var description: String
   var samples: [SampleCase]
   var estimates: [EstimateCase]
+  var standings: [StandingCase]
 
   /// One exchange, and the bounds it gives, or none when it is discarded.
   struct SampleCase: Codable {
@@ -269,7 +284,8 @@ struct ClockOffsetVectorFile: Codable {
       return estimate.map(Estimate.init) != vectorCase.estimate || discarded != vectorCase.discarded
         || restarted != vectorCase.restarted
     }
-    return (samples.map(\.name) + estimates.map(\.name))
+    let standings = standings.filter { $0.judged != $0.standings }
+    return samples.map(\.name) + estimates.map(\.name) + standings.map(\.name)
   }
 
   static let base: Int64 = 1_800_000_000_000
@@ -290,7 +306,7 @@ struct ClockOffsetVectorFile: Codable {
         are further from the estimate's than the floor plus the drift over the time between the two, that time \
         at most the window's span of heartbeats at the interval, starts the window again with that sample \
         alone. See docs/spec/time.md, "Measurement".
-        """,
+        """ + " " + standingDescription,
       samples: [
         .init(
           name: "clocks that agree, equal delays", exchange: .init(base, 0, 20, 25, 45),
@@ -413,6 +429,163 @@ struct ClockOffsetVectorFile: Codable {
           exchanges: [.init(base, 0, 20, 20, 40), .init(base, 0, -980, -980, 40)], at: [0, 28_800_000],
           estimate: .init(lowest: 979, highest: 1_021, roundTrip: 40, dispersion: 21), discarded: 0,
           restarted: 1),
-      ])
+      ],
+      standings: standingCases)
+  }
+
+  static let standingDescription = """
+    Standings: readings of the node's clock less the coordinator's, in microseconds, the offset strictly more than \
+    lowest and strictly less than highest, or with no highest for a heartbeat whose answer is not yet echoed, each \
+    judged against the warn and refuse limits, in milliseconds either way. A reading is beyond a limit when its \
+    lowest is at or past it, its highest at or past its negative, or its bounds further apart than twice it; within \
+    it when it has both bounds and both are within it. The standing moves to warning after samples readings in a \
+    row beyond the warn limit, to refused after as many beyond the refuse limit, and back after as many within the \
+    limit crossed: from refused to ok when the run within the warn limit is as long, else to warning. A node that \
+    measures starts unmeasured, and leaves it at its first reading within the refuse limit; one that does not \
+    starts ok. See docs/spec/time.md, "Limits".
+    """
+
+  static let standingCases: [StandingCase] = [
+    .init(
+      name: "clocks that agree, measured: ok at the first reading within", measuring: true, [.around(0, 20)],
+      [.ok]),
+    .init(
+      name:
+        "unmeasured until a reading is within the refuse limit, then warning in its run beyond the warn limit",
+      measuring: true, [.ahead(-100), .around(4_990, 20), .around(4_970, 20), .around(4_970, 20)],
+      [.unmeasured, .unmeasured, .ok, .warning]),
+    .init(
+      name: "warning after the run beyond the warn limit, ok after as many back inside",
+      Array(repeating: .around(1_500, 50), count: 3) + Array(repeating: .around(0, 20), count: 3),
+      [.ok, .ok, .warning, .warning, .warning, .ok]),
+    .init(
+      name: "a run broken short does not trip",
+      [.around(1_500, 50), .around(1_500, 50), .around(0, 20), .around(1_500, 50), .around(1_500, 50)],
+      [.ok, .ok, .ok, .ok, .ok]),
+    .init(
+      name: "refused, then warning back inside the refuse limit only, then ok inside the warn limit",
+      Array(repeating: .around(6_000, 50), count: 3) + Array(repeating: .around(2_000, 50), count: 3)
+        + Array(repeating: .around(0, 20), count: 3),
+      [.ok, .ok, .refused, .refused, .refused, .warning, .warning, .warning, .ok]),
+    .init(
+      name: "refused, then warning while beyond the warn limit",
+      Array(repeating: .around(6_000, 50), count: 3) + Array(repeating: .around(2_000, 50), count: 3),
+      [.ok, .ok, .refused, .refused, .refused, .warning]),
+    .init(
+      name: "refused straight to ok when back inside both limits",
+      Array(repeating: .around(6_000, 50), count: 3) + Array(repeating: .around(0, 20), count: 3),
+      [.ok, .ok, .refused, .refused, .refused, .ok]),
+    .init(
+      name: "a reading neither beyond nor within breaks the run back inside",
+      Array(repeating: .around(6_000, 50), count: 3) + [.around(5_000, 100)]
+        + Array(repeating: .around(0, 20), count: 3),
+      [.ok, .ok, .refused, .refused, .refused, .refused, .ok]),
+    .init(
+      name: "behind by more than the refuse limit", Array(repeating: .around(-30_000, 50), count: 3),
+      [.ok, .ok, .refused]),
+    .init(
+      name: "bounds wider than the refuse limit count as beyond it",
+      Array(repeating: .around(0, 6_000), count: 3), [.ok, .ok, .refused]),
+    .init(
+      name: "bounds wider than the warn limit only warn", Array(repeating: .around(0, 1_500), count: 3),
+      [.ok, .ok, .warning]),
+    .init(
+      name: "one-way readings certainly ahead count toward refusal",
+      Array(repeating: .ahead(6_000), count: 3), [.ok, .ok, .refused]),
+    .init(
+      name: "one-way readings behind show nothing", Array(repeating: .ahead(-30_000), count: 3),
+      [.ok, .ok, .ok]),
+    .init(
+      name: "one-way readings never end a refusal",
+      Array(repeating: .around(6_000, 50), count: 3) + Array(repeating: .ahead(0), count: 3),
+      [.ok, .ok, .refused, .refused, .refused, .refused]),
+    .init(
+      name: "a run of one", samples: 1, [.around(6_000, 50), .around(0, 20)], [.refused, .ok]),
+    .init(
+      name: "an unmeasured node refused after the run beyond the refuse limit", measuring: true,
+      Array(repeating: .around(6_000, 50), count: 3), [.unmeasured, .unmeasured, .refused]),
+    .init(
+      name: "a tighter refuse limit", refuse: 2_000, Array(repeating: .around(2_500, 50), count: 3),
+      [.ok, .ok, .refused]),
+    .init(
+      name: "a lowest bound at the limit is beyond it",
+      Array(repeating: .init(lowest: 5_000_000, highest: 5_040_000), count: 3), [.ok, .ok, .refused]),
+    .init(
+      name: "a lowest bound a microsecond short of the limit is not",
+      Array(repeating: .init(lowest: 4_999_999, highest: 5_040_000), count: 3), [.ok, .ok, .warning]),
+    .init(
+      name: "bounds at the limit are within it", measuring: true,
+      [.init(lowest: -5_000_000, highest: 5_000_000)], [.ok]),
+    .init(
+      name: "bounds a microsecond past the limit are not", measuring: true,
+      [.init(lowest: -5_000_000, highest: 5_000_001)], [.unmeasured]),
+  ]
+}
+
+/// A run of readings judged from a fresh standing under the limits, and the standing after each.
+struct StandingCase: Codable {
+  var name: String
+  var warnMilliseconds: Int64
+  var refuseMilliseconds: Int64
+  var samples: Int64
+  var measuring: Bool
+  var readings: [Reading]
+  var standings: [String]
+
+  enum CodingKeys: String, CodingKey {
+    case name, samples, measuring, readings, standings
+    case warnMilliseconds = "warn_milliseconds"
+    case refuseMilliseconds = "refuse_milliseconds"
+  }
+
+  init(
+    name: String, warn: Int64 = 1_000, refuse: Int64 = 5_000, samples: Int64 = 3, measuring: Bool = false,
+    _ readings: [Reading], _ standings: [ClockStanding]
+  ) {
+    self.name = name
+    warnMilliseconds = warn
+    refuseMilliseconds = refuse
+    self.samples = samples
+    self.measuring = measuring
+    self.readings = readings
+    self.standings = standings.map(\.rawValue)
+  }
+
+  struct Reading: Codable {
+    var lowestMicroseconds: Int64
+    var highestMicroseconds: Int64?
+
+    enum CodingKeys: String, CodingKey {
+      case lowestMicroseconds = "lowest_microseconds"
+      case highestMicroseconds = "highest_microseconds"
+    }
+
+    init(lowest: Int64, highest: Int64?) {
+      lowestMicroseconds = lowest
+      highestMicroseconds = highest
+    }
+
+    /// Within `bound` milliseconds of `offset`.
+    static func around(_ offset: Int64, _ bound: Int64) -> Reading {
+      Reading(lowest: (offset - bound) * 1_000, highest: (offset + bound) * 1_000)
+    }
+
+    /// More than `offset` milliseconds, and no upper bound.
+    static func ahead(_ offset: Int64) -> Reading { Reading(lowest: offset * 1_000, highest: nil) }
+
+    var reading: ClockOffsetReading {
+      ClockOffsetReading(lowestMicroseconds: lowestMicroseconds, highestMicroseconds: highestMicroseconds)
+    }
+  }
+
+  /// The standings the readings leave, judged by the code under test.
+  var judged: [String] {
+    var judge = ClockStandingJudge(measuring: measuring)
+    let limits = ClockOffsetLimits(
+      warnMilliseconds: warnMilliseconds, refuseMilliseconds: refuseMilliseconds, samples: samples)
+    return readings.map { reading in
+      _ = judge.judge(reading.reading, by: limits)
+      return judge.standing.rawValue
+    }
   }
 }
