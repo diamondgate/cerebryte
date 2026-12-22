@@ -9,6 +9,8 @@ import Synchronization
 /// Why the terminal could not be taken over.
 public enum TerminalError: Error, Equatable {
   case notATerminal
+  /// A `StandardTerminalDevice` is already open in this process.
+  case alreadyOpen
   /// The `errno` of the terminal call that failed.
   case termios(Int32)
   /// The `errno` of the write to the terminal that failed.
@@ -20,8 +22,8 @@ public enum TerminalError: Error, Equatable {
 /// first column by running past the last.
 public final class RawMode: Sendable {
   /// Bracketed paste on, auto-wrap off.
-  private static let enter = "\u{1B}[?2004h\u{1B}[?7l"
-  private static let leave = "\u{1B}[?7h\u{1B}[?2004l"
+  private static let enterSequences = "\u{1B}[?2004h\u{1B}[?7l"
+  private static let leaveSequences = "\u{1B}[?7h\u{1B}[?2004l"
 
   private let inputDescriptor: Int32
   private let outputDescriptor: Int32
@@ -30,14 +32,23 @@ public final class RawMode: Sendable {
 
   public convenience init(fileDescriptor: Int32) throws(TerminalError) {
     try self.init(input: fileDescriptor, output: fileDescriptor)
+    try enter()
   }
 
-  /// For a terminal read through one descriptor and written through another.
+  /// For a terminal read through one descriptor and written through another. Only reads the settings: `enter`
+  /// changes them, so that whoever must restore them can be ready first.
   init(input: Int32, output: Int32) throws(TerminalError) {
     guard isatty(input) == 1 else { throw .notATerminal }
     var original = termios()
     guard tcgetattr(input, &original) == 0 else { throw .termios(errno) }
 
+    inputDescriptor = input
+    outputDescriptor = output
+    self.original = original
+  }
+
+  /// Puts the terminal into raw mode, unless it has been restored already.
+  func enter() throws(TerminalError) {
     var raw = original
     raw.c_lflag &= ~tcflag_t(ICANON | ECHO | ISIG | IEXTEN)
     raw.c_iflag &= ~tcflag_t(ICRNL | IXON)
@@ -45,18 +56,24 @@ public final class RawMode: Sendable {
       characters[Int(VMIN)] = 1
       characters[Int(VTIME)] = 0
     }
-    // Now, not after draining: a terminal that has stopped reading must not hang the program.
-    guard tcsetattr(input, TCSANOW, &raw) == 0 else { throw .termios(errno) }
+    // Under the lock, so that a restore on another thread cannot come first and then be undone. The result is
+    // the `errno` of a failure, or nil with whether the settings changed.
+    let (failure, entered): (Int32?, Bool) = restored.withLock { restored in
+      guard !restored else { return (nil, false) }
+      // Now, not after draining: a terminal that has stopped reading must not hang the program.
+      return tcsetattr(inputDescriptor, TCSANOW, &raw) == 0 ? (nil, true) : (errno, false)
+    }
+    if let failure { throw .termios(failure) }
+    guard entered else { return }
 
-    inputDescriptor = input
-    outputDescriptor = output
-    self.original = original
     do {
-      try writeAll(Self.enter, to: output)
+      try writeAll(Self.enterSequences, to: outputDescriptor)
     } catch {
       restore()
       throw error
     }
+    // A restore during the write may have left these on.
+    if restored.withLock({ $0 }) { writeBriefly(Self.leaveSequences, to: outputDescriptor) }
   }
 
   /// Puts the terminal back as it was found, without waiting on a terminal that has stopped reading: a signal that
@@ -67,7 +84,7 @@ public final class RawMode: Sendable {
       // The settings first, which need nothing to be read. Left unmarked on failure, so a later call tries again.
       var original = original
       restored = tcsetattr(inputDescriptor, TCSANOW, &original) == 0
-      writeBriefly(Self.leave, to: outputDescriptor)
+      writeBriefly(Self.leaveSequences, to: outputDescriptor)
     }
   }
 }

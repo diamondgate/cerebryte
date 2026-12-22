@@ -24,16 +24,16 @@ public protocol TerminalDevice: Sendable {
 }
 
 /// The process's own terminal, in raw mode from `open` until the device is released, the process exits, or
-/// `SIGINT`, `SIGTERM` or `SIGHUP` ends it. It takes over those signals, so a process opens one at a time.
+/// `SIGINT`, `SIGTERM` or `SIGHUP` ends it. It takes over those signals, so only one can be open at a time.
 public final class StandardTerminalDevice: TerminalDevice {
   private typealias Disposition = @convention(c) (Int32) -> Void
 
   private static let terminatingSignals = [SIGINT, SIGTERM, SIGHUP]
-  /// The modes still to be restored if the process exits with a device open.
-  private static let openModes = Mutex<[ObjectIdentifier: RawMode]>([:])
+  /// The mode of the open device, to be restored if the process exits.
+  private static let openMode = Mutex<RawMode?>(nil)
   private static let restoresAtExit: Void = {
     _ = atexit {
-      StandardTerminalDevice.openModes.withLock { modes in modes.values.forEach { $0.restore() } }
+      StandardTerminalDevice.openMode.withLock { $0?.restore() }
     }
   }()
 
@@ -52,8 +52,17 @@ public final class StandardTerminalDevice: TerminalDevice {
   public static func open(input: Int32 = 0, output: Int32 = 1) throws(TerminalError) -> StandardTerminalDevice
   {
     guard isatty(input) == 1, isatty(output) == 1 else { throw .notATerminal }
-    return StandardTerminalDevice(
-      input: input, output: output, rawMode: try RawMode(input: input, output: output))
+    // Read under the lock, so that the settings cannot be those of a device that is about to be released.
+    let rawMode = try openMode.withLock { (open) throws(TerminalError) -> RawMode in
+      guard open == nil else { throw .alreadyOpen }
+      let rawMode = try RawMode(input: input, output: output)
+      open = rawMode
+      return rawMode
+    }
+    // The signals are taken over first, so that one that arrives while entering raw mode still restores.
+    let device = StandardTerminalDevice(input: input, output: output, rawMode: rawMode)
+    try rawMode.enter()
+    return device
   }
 
   private init(input: Int32, output: Int32, rawMode: RawMode) {
@@ -62,7 +71,6 @@ public final class StandardTerminalDevice: TerminalDevice {
     self.rawMode = rawMode
     colorAllowed = Self.colorAllowed(environment: ProcessInfo.processInfo.environment)
     _ = Self.restoresAtExit
-    Self.openModes.withLock { $0[ObjectIdentifier(rawMode)] = rawMode }
 
     let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
     resizeStream = stream
@@ -84,12 +92,13 @@ public final class StandardTerminalDevice: TerminalDevice {
 
   deinit {
     rawMode.restore()
-    Self.openModes.withLock { $0[ObjectIdentifier(rawMode)] = nil }
     signalSources.forEach { $0.cancel() }
     for (number, disposition) in previousDispositions {
       _ = signal(number, disposition)
     }
     resizeContinuation.finish()
+    // Last, so that another device cannot take the signals over before they are put back.
+    Self.openMode.withLock { $0 = nil }
   }
 
   /// Restores the terminal, then lets the signal do what it does by default. Tests pass `restoringOnly`, which

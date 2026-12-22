@@ -198,6 +198,45 @@ struct RawModeTests {
     #expect(throws: TerminalError.write(EBADF)) { try writeAll("x", to: descriptor) }
   }
 
+  @Test(.timeLimit(.minutes(1))) func enteringAfterARestoreLeavesTheTerminalAsItWas() throws {
+    let terminal = try PseudoTerminal()
+    let original = try terminal.attributes()
+    let rawMode = try RawMode(input: terminal.slave, output: terminal.slave)
+
+    // What a signal that arrives while the terminal is being taken over does.
+    rawMode.restore()
+    try rawMode.enter()
+
+    expectSameSettings(try terminal.attributes(), original)
+    #expect(terminal.output() == restoreSequences)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aSecondDeviceIsRefusedWhileOneIsOpen() throws {
+    let terminal = try PseudoTerminal()
+    let other = try PseudoTerminal()
+    let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+
+    try withExtendedLifetime(device) {
+      let raw = try terminal.attributes()
+      #expect(throws: TerminalError.alreadyOpen) {
+        try StandardTerminalDevice.open(input: other.slave, output: other.slave)
+      }
+      #expect(other.output() == "")
+      expectSameSettings(try terminal.attributes(), raw)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aDeviceCanBeOpenedAgainAfterRelease() throws {
+    let terminal = try PseudoTerminal()
+    do {
+      _ = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+    }
+    _ = terminal.output()
+
+    let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
+    withExtendedLifetime(device) { #expect(terminal.output() == enterSequences) }
+  }
+
   @Test(.timeLimit(.minutes(1))) func rawModeRefusesAPipe() throws {
     var ends: [Int32] = [-1, -1]
     try #require(pipe(&ends) == 0)
