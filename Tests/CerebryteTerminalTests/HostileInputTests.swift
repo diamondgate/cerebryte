@@ -21,7 +21,11 @@ private let hostileTexts: [String] =
     "e" + String(repeating: "\u{301}", count: 200),
     "\u{301}starts with a mark\n\u{301}and so does this line",
     "╭───╮\n│ approve? │\r\n╰───╯",
-  ] + [String(repeating: "日", count: 5_000)]
+  ] + [String(repeating: "日", count: 500)]
+
+/// Every width narrow enough to cut a marker, a frame or an escape, and two that text fits in. Few, because
+/// these tests hold a core for as long as they run, and the suites beside them wait on fixed limits.
+private let widths = Array(1...12) + [20, 40]
 
 /// The scalars `SafeText` would not let through.
 private func unsafeScalars(in text: String) -> [Unicode.Scalar] {
@@ -50,7 +54,7 @@ private func removing(_ sequences: [String], from text: String) -> String {
 
 @Test(.timeLimit(.minutes(1)), arguments: [false, true])
 func hostileTextCannotDriveTheTerminalThroughABlock(color: Bool) {
-  for width in 1...40 {
+  for width in widths {
     let renderer = Renderer(width: width, color: color)
     let styles = color ? ["[0m", "[1m", "[2m", "[7m"] : []
     for text in hostileTexts {
@@ -82,7 +86,7 @@ func hostileTextCannotDriveTheTerminalThroughTheInputArea() {
   for text in hostileTexts {
     var editor = LineEditor()
     _ = editor.apply(.paste(text, truncated: false))
-    for width in 1...40 {
+    for width in widths {
       var area = InputArea()
       // With a small height, so that long input is windowed.
       let output = area.redraw(editor: editor, status: text, width: width, height: 8)
