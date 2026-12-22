@@ -203,6 +203,9 @@ private func exchange(
     receivedAt: start + 15_000, repliedAt: start + 15_000)
   offsets.retain([Fleet.otherMac])
   #expect(offsets.estimate(of: Fleet.mac) == nil)
+  // Its gauges go with it, under the same lock, whatever the registry's own pruning does meanwhile.
+  #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == nil)
+  #expect(metrics.value(MetricCatalogue.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]) == nil)
 }
 
 /// The queue measures with the window it is given, within the setting's range.
