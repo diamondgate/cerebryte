@@ -4,10 +4,16 @@ import Foundation
 public enum JSONValue: Codable, Equatable, Sendable {
   case null
   case bool(Bool)
+  /// A whole number that `Int64` holds, kept exactly. A schema's "integer" accepts only this case.
+  case integer(Int64)
+  /// Any other number. A schema's "number" accepts both this case and `integer`.
   case number(Double)
   case string(String)
   case array([JSONValue])
   case object([String: JSONValue])
+
+  /// Above this magnitude not every integer has a `Double`, so one too large for `Int64` could not be kept.
+  private static let firstInexactInteger = 0x1p53
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.singleValueContainer()
@@ -15,14 +21,24 @@ public enum JSONValue: Codable, Equatable, Sendable {
       self = .null
     } else if let value = try? container.decode(Bool.self) {
       self = .bool(value)
+    } else if let value = try? container.decode(Int64.self) {
+      // `Int64` has no negative zero, so that one stays a double.
+      let isNegativeZero = try value == 0 && container.decode(Double.self).sign == .minus
+      self = isNegativeZero ? .number(-0.0) : .integer(value)
     } else if let value = try? container.decode(Double.self) {
+      guard abs(value) < Self.firstInexactInteger || value != value.rounded() else {
+        throw DecodingError.dataCorruptedError(in: container, debugDescription: "integer out of range")
+      }
       self = .number(value)
     } else if let value = try? container.decode(String.self) {
       self = .string(value)
-    } else if let value = try? container.decode([JSONValue].self) {
-      self = .array(value)
     } else {
-      self = .object(try container.decode([String: JSONValue].self))
+      // Only a type mismatch means "not an array"; an element's own error has to reach the caller.
+      do {
+        self = .array(try container.decode([JSONValue].self))
+      } catch DecodingError.typeMismatch {
+        self = .object(try container.decode([String: JSONValue].self))
+      }
     }
   }
 
@@ -31,6 +47,7 @@ public enum JSONValue: Codable, Equatable, Sendable {
     switch self {
     case .null: try container.encodeNil()
     case .bool(let value): try container.encode(value)
+    case .integer(let value): try container.encode(value)
     case .number(let value): try container.encode(value)
     case .string(let value): try container.encode(value)
     case .array(let value): try container.encode(value)
