@@ -166,6 +166,23 @@ func historyWithAnUnansweredToolCallIsRefused(history: [ModelMessage]) {
   }
 }
 
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    [reply],
+    [answered, reply],
+    [asked, reply, answered],
+    [asked, calls, ModelMessage(role: .operator_, parts: [result("r"), result("other")])],
+    [asked, calls, answered, reply, answered],
+    [ModelMessage(role: .operator_, parts: [.toolCall(readCall)]), reply],
+    [asked, ModelMessage(role: .assistant, parts: [.toolCall(readCall), .toolCall(readCall)]), answered],
+  ])
+func historyNoProviderWouldAcceptIsRefused(history: [ModelMessage]) {
+  #expect(throws: ConversationError.unfinishedHistory) {
+    try routed(ScriptedProvider(turns: []), history: history)
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func onAppendSeesEveryMessageInOrder() async throws {
   let provider = ScriptedProvider(turns: [calling(readCall), done])
   let appended = Mutex<[ModelMessage]>([])
@@ -179,6 +196,7 @@ func historyWithAnUnansweredToolCallIsRefused(history: [ModelMessage]) {
 }
 
 private let asked = ModelMessage(role: .operator_, parts: [.text("status")])
+private let reply = ModelMessage(role: .assistant, parts: [.text("done")])
 private let calls = ModelMessage(role: .assistant, parts: [.toolCall(readCall)])
 private let answered = ModelMessage(role: .operator_, parts: [result("r")])
 

@@ -46,8 +46,8 @@ public enum ConversationError: Error, Equatable {
   case journalRequired
   /// Two tools have this name, so that a call could not say which it means.
   case duplicateTool(String)
-  /// The history to resume has a tool call without its result, or a message of the operator's without its
-  /// answer.
+  /// The history to resume is not one a provider would accept, or ends in a message of the operator's that has
+  /// no answer.
   case unfinishedHistory
 }
 
@@ -85,7 +85,7 @@ public actor Conversation {
   public private(set) var history: [ModelMessage]
 
   /// Refuses two tools of one name, and a tool that changes state without a `journal`: no change is run
-  /// unrecorded. So is a `history` that no provider would accept.
+  /// unrecorded. So is a `history` that cannot be resumed: see `isAnswered`.
   ///
   /// A resumed conversation is given its earlier `history` and `id`. `onAppend` is called with each message
   /// added after that, in order, on the conversation's actor, so it must not block.
@@ -165,15 +165,34 @@ public actor Conversation {
     }
   }
 
-  /// Whether every tool call has its result in the next message, and the operator is not waiting for an answer.
-  /// Results alone do not wait: an interrupted turn and one at its limit both end in them.
+  /// Whether a history can be resumed. It has to start with a message of the operator's. Tool calls are only in
+  /// the model's messages, with a different id for each call of one message, and each has its result in the next
+  /// message, which is the operator's. Every result answers a call of the message just before it. The last
+  /// message is not text of the operator's, which would be waiting for an answer; results alone do not wait, as
+  /// an interrupted turn and one at its limit both end in them.
   private static func isAnswered(_ history: [ModelMessage]) -> Bool {
-    let calls = history.enumerated().allSatisfy { index, message in
-      let next = history.dropFirst(index + 1).first
-      return message.parts.allSatisfy { part in
-        guard message.role == .assistant, case .toolCall(let call) = part else { return true }
-        return next?.role == .operator_ && next?.parts.contains { $0.isResult(of: call) } == true
+    guard history.first?.role != .assistant else { return false }
+    // The ids of the calls in the message before, by their exact scalars.
+    var unanswered: Set<[Unicode.Scalar]> = []
+    for message in history {
+      var calls: Set<[Unicode.Scalar]> = []
+      var results: Set<[Unicode.Scalar]> = []
+      for part in message.parts {
+        switch part {
+        case .text:
+          break
+        case .toolCall(let call):
+          guard message.role == .assistant, calls.insert(Array(call.id.unicodeScalars)).inserted else {
+            return false
+          }
+        case .toolResult(let id, _, _):
+          let answered = Array(id.unicodeScalars)
+          guard message.role == .operator_, unanswered.contains(answered) else { return false }
+          results.insert(answered)
+        }
       }
+      guard unanswered.isSubset(of: results) else { return false }
+      unanswered = calls
     }
     let isWaiting =
       history.last.map { last in
@@ -182,7 +201,7 @@ public actor Conversation {
             if case .text = part { true } else { false }
           }
       } ?? false
-    return calls && !isWaiting
+    return unanswered.isEmpty && !isWaiting
   }
 
   private func append(_ message: ModelMessage) {
@@ -481,12 +500,6 @@ public actor Conversation {
     case .streamEnded: "the stream ended early."
     case nil: "the model request failed."
     }
-  }
-}
-
-extension ContentPart {
-  fileprivate func isResult(of call: ToolCall) -> Bool {
-    if case .toolResult(let id, _, _) = self { id.isExactly(call.id) } else { false }
   }
 }
 
