@@ -167,6 +167,7 @@ struct Invocation {
     let warningSeconds = options.clockOffsetWarningSeconds
     let session = SessionClient(
       identity: identity, roster: roster, carrier: carrier, clock: environment.wallClock, logger: logger,
+      monotonic: environment.monotonic,
       onSessionOpened: { opened in warnOfClockOffset(opened, beyond: warningSeconds, on: terminal) })
     let lastAnswer = LastAnswer()
     let api = Client(

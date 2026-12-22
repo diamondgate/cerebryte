@@ -61,6 +61,7 @@ public actor SessionClient {
   private let carrier: any SessionCarrier
   private let clock: any VerifyingClock & SigningClock
   private let logger: Logger
+  private let monotonic: any Clock<Duration>
   private let onSessionOpened: (@Sendable (OpenedSession) -> Void)?
   private var current: OpenSession?
   private var isClosed = false
@@ -68,18 +69,22 @@ public actor SessionClient {
   private var isBusy = false
   private var waiting: [CheckedContinuation<Void, Never>] = []
 
-  /// - Parameter onSessionOpened: handed each session as it opens, a new one after the coordinator lost the last
-  ///   included, so its caller can warn of the clock offset as it chooses.
+  /// - Parameters:
+  ///   - monotonic: what each handshake is timed on, for the clock offset: a clock that never steps.
+  ///   - onSessionOpened: handed each session as it opens, a new one after the coordinator lost the last included, so
+  ///     its caller can warn of the clock offset as it chooses.
   public init(
     identity: SessionIdentity, roster: ClientRoster, carrier: any SessionCarrier,
     clock: any VerifyingClock & SigningClock,
-    logger: Logger, onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil
+    logger: Logger, monotonic: any Clock<Duration> = ContinuousClock(),
+    onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil
   ) {
     self.identity = identity
     self.roster = roster
     self.carrier = carrier
     self.clock = clock
     self.logger = logger
+    self.monotonic = monotonic
     self.onSessionOpened = onSessionOpened
   }
 
@@ -265,7 +270,7 @@ public actor SessionClient {
     do {
       return try SessionInitiator(
         identity: identity, responder: responder, roster: held.head, highestEpochSeen: held.highestEpochSeen,
-        clock: clock)
+        clock: clock, monotonic: monotonic)
     } catch {
       throw .handshake(error)
     }

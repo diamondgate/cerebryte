@@ -43,7 +43,8 @@ struct Environment: Sendable {
   var connect: @Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport
   /// How long opening the client database waits for another process's lock on it.
   var stateLockWaitMilliseconds = StateDatabase.defaultBusyTimeoutMilliseconds
-  /// What the command times an exchange on to measure the clock offset: a clock that never steps.
+  /// What the command times each session handshake, and its read of the authority as it enrolls, on to measure the
+  /// clock offset: a clock that never steps.
   var monotonic: any Clock<Duration> = ContinuousClock()
 
   /// The process's.
