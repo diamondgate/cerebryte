@@ -1,5 +1,5 @@
 {
-  "description" : "Heartbeat exchanges: when the node signed the heartbeat and received the answer, by its clock, and when the coordinator received it and replied, by its clock, each later time measured on its side's monotonic clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width, and the round trip their width less 2, never less than 0. An exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest of equally narrow ones, each sample's bounds widened by its dispersion: the drift, in parts per million, of its age by the monotonic clock plus its width, rounded up to the microsecond. A sample whose bounds are further from the estimate's than the floor plus the drift over the time between the two, that time at most the window's span of heartbeats at the interval, starts the window again with that sample alone. See docs/spec/time.md, \"Measurement\". Standings: readings of the node's clock less the coordinator's, in microseconds, the offset strictly more than lowest and strictly less than highest, or with no highest for a heartbeat whose answer is not yet echoed, each judged against the warn and refuse limits, in milliseconds either way. A reading is beyond a limit when its lowest is at or past it, its highest at or past its negative, or its bounds further apart than twice it; within it when it has both bounds and both are within it. The standing moves to warning after samples readings in a row beyond the warn limit, to refused after as many beyond the refuse limit, and back after as many within the limit crossed: from refused to ok when the run within the warn limit is as long, else to warning. A node that measures starts unmeasured, and leaves it at its first reading within the refuse limit; one that does not starts ok. See docs/spec/time.md, \"Limits\".",
+  "description" : "Heartbeat exchanges: when the node signed the heartbeat and received the answer, by its clock, and when the coordinator received it and replied, by its clock, each later time measured on its side's monotonic clock, all in Unix milliseconds. Each gives bounds on the node's clock less the coordinator's: strictly more than node_sent - coordinator_received - 1 and strictly less than node_received - coordinator_replied + 1, the 1 for the times' resolution. The estimate is the bounds' midpoint, within half their width, and the round trip their width less 2, never less than 0. An exchange is discarded when no offset is strictly between them, or when a time is outside I-JSON's integer range. Of the latest samples, as many as the window, the estimate is the narrowest, the latest of equally narrow ones, each sample's bounds widened by its dispersion: the drift, in parts per million, of its age by the monotonic clock plus its width, rounded up to the microsecond. A sample whose bounds are further from the estimate's than the floor plus the drift over the time between the two, that time at most the window's span of heartbeats at the interval, starts the window again with that sample alone. See docs/spec/time.md, \"Measurement\". Standings: readings of the node's clock less the coordinator's, in microseconds, the offset strictly more than lowest and strictly less than highest, or with no highest for a heartbeat whose answer is not yet echoed, each judged against the warn and refuse limits, in milliseconds either way. A reading is beyond a limit when its lowest is at or past it, its highest at or past its negative, or its bounds further apart than twice it; within it when it has both bounds and both are within it, or, for a reading from a heartbeat that carries only its header's whole second, when it is not beyond it. The standing moves to warning after samples readings in a row beyond the warn limit, to refused after as many beyond the refuse limit, and back after as many within the limit crossed: from refused to ok when the run within the warn limit is as long, else to warning. A node that measures starts unmeasured, and leaves it at its first reading within the refuse limit; one that does not starts ok. See docs/spec/time.md, \"Limits\".",
   "estimates" : [
     {
       "at_milliseconds" : [
@@ -741,6 +741,7 @@
       "name" : "clocks that agree, measured: ok at the first reading within",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         }
@@ -757,17 +758,21 @@
       "name" : "unmeasured until a reading is within the refuse limit, then warning in its run beyond the warn limit",
       "readings" : [
         {
+          "header_only" : false,
           "lowest_microseconds" : -100000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 5010000,
           "lowest_microseconds" : 4970000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 4990000,
           "lowest_microseconds" : 4950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 4990000,
           "lowest_microseconds" : 4950000
         }
@@ -787,26 +792,32 @@
       "name" : "warning after the run beyond the warn limit, ok after as many back inside",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 1550000,
           "lowest_microseconds" : 1450000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 1550000,
           "lowest_microseconds" : 1450000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 1550000,
           "lowest_microseconds" : 1450000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         }
@@ -828,22 +839,27 @@
       "name" : "a run broken short does not trip",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 1550000,
           "lowest_microseconds" : 1450000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 1550000,
           "lowest_microseconds" : 1450000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 1550000,
           "lowest_microseconds" : 1450000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 1550000,
           "lowest_microseconds" : 1450000
         }
@@ -864,38 +880,47 @@
       "name" : "refused, then warning back inside the refuse limit only, then ok inside the warn limit",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 2050000,
           "lowest_microseconds" : 1950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 2050000,
           "lowest_microseconds" : 1950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 2050000,
           "lowest_microseconds" : 1950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         }
@@ -920,26 +945,32 @@
       "name" : "refused, then warning while beyond the warn limit",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 2050000,
           "lowest_microseconds" : 1950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 2050000,
           "lowest_microseconds" : 1950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 2050000,
           "lowest_microseconds" : 1950000
         }
@@ -961,26 +992,32 @@
       "name" : "refused straight to ok when back inside both limits",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         }
@@ -1002,30 +1039,37 @@
       "name" : "a reading neither beyond nor within breaks the run back inside",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 5100000,
           "lowest_microseconds" : 4900000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         }
@@ -1048,14 +1092,17 @@
       "name" : "behind by more than the refuse limit",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : -29950000,
           "lowest_microseconds" : -30050000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : -29950000,
           "lowest_microseconds" : -30050000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : -29950000,
           "lowest_microseconds" : -30050000
         }
@@ -1074,14 +1121,17 @@
       "name" : "bounds wider than the refuse limit count as beyond it",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 6000000,
           "lowest_microseconds" : -6000000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6000000,
           "lowest_microseconds" : -6000000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6000000,
           "lowest_microseconds" : -6000000
         }
@@ -1100,14 +1150,17 @@
       "name" : "bounds wider than the warn limit only warn",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 1500000,
           "lowest_microseconds" : -1500000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 1500000,
           "lowest_microseconds" : -1500000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 1500000,
           "lowest_microseconds" : -1500000
         }
@@ -1126,12 +1179,15 @@
       "name" : "one-way readings certainly ahead count toward refusal",
       "readings" : [
         {
+          "header_only" : false,
           "lowest_microseconds" : 6000000
         },
         {
+          "header_only" : false,
           "lowest_microseconds" : 6000000
         },
         {
+          "header_only" : false,
           "lowest_microseconds" : 6000000
         }
       ],
@@ -1149,12 +1205,15 @@
       "name" : "one-way readings behind show nothing",
       "readings" : [
         {
+          "header_only" : false,
           "lowest_microseconds" : -30000000
         },
         {
+          "header_only" : false,
           "lowest_microseconds" : -30000000
         },
         {
+          "header_only" : false,
           "lowest_microseconds" : -30000000
         }
       ],
@@ -1172,24 +1231,30 @@
       "name" : "one-way readings never end a refusal",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "lowest_microseconds" : 0
         },
         {
+          "header_only" : false,
           "lowest_microseconds" : 0
         },
         {
+          "header_only" : false,
           "lowest_microseconds" : 0
         }
       ],
@@ -1207,13 +1272,87 @@
     },
     {
       "measuring" : false,
+      "name" : "header-only readings refuse when certainly ahead, and recover once no longer shown ahead",
+      "readings" : [
+        {
+          "header_only" : true,
+          "lowest_microseconds" : 6000000
+        },
+        {
+          "header_only" : true,
+          "lowest_microseconds" : 6000000
+        },
+        {
+          "header_only" : true,
+          "lowest_microseconds" : 6000000
+        },
+        {
+          "header_only" : true,
+          "lowest_microseconds" : 4000000
+        },
+        {
+          "header_only" : true,
+          "lowest_microseconds" : 0
+        },
+        {
+          "header_only" : true,
+          "lowest_microseconds" : 0
+        },
+        {
+          "header_only" : true,
+          "lowest_microseconds" : 0
+        }
+      ],
+      "refuse_milliseconds" : 5000,
+      "samples" : 3,
+      "standings" : [
+        "ok",
+        "ok",
+        "refused",
+        "refused",
+        "refused",
+        "warning",
+        "ok"
+      ],
+      "warn_milliseconds" : 1000
+    },
+    {
+      "measuring" : false,
+      "name" : "header-only readings cannot show a node behind",
+      "readings" : [
+        {
+          "header_only" : true,
+          "lowest_microseconds" : -30000000
+        },
+        {
+          "header_only" : true,
+          "lowest_microseconds" : -30000000
+        },
+        {
+          "header_only" : true,
+          "lowest_microseconds" : -30000000
+        }
+      ],
+      "refuse_milliseconds" : 5000,
+      "samples" : 3,
+      "standings" : [
+        "ok",
+        "ok",
+        "ok"
+      ],
+      "warn_milliseconds" : 1000
+    },
+    {
+      "measuring" : false,
       "name" : "a run of one",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 20000,
           "lowest_microseconds" : -20000
         }
@@ -1231,14 +1370,17 @@
       "name" : "an unmeasured node refused after the run beyond the refuse limit",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 6050000,
           "lowest_microseconds" : 5950000
         }
@@ -1257,14 +1399,17 @@
       "name" : "a tighter refuse limit",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 2550000,
           "lowest_microseconds" : 2450000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 2550000,
           "lowest_microseconds" : 2450000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 2550000,
           "lowest_microseconds" : 2450000
         }
@@ -1283,14 +1428,17 @@
       "name" : "a lowest bound at the limit is beyond it",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 5040000,
           "lowest_microseconds" : 5000000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 5040000,
           "lowest_microseconds" : 5000000
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 5040000,
           "lowest_microseconds" : 5000000
         }
@@ -1309,14 +1457,17 @@
       "name" : "a lowest bound a microsecond short of the limit is not",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 5040000,
           "lowest_microseconds" : 4999999
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 5040000,
           "lowest_microseconds" : 4999999
         },
         {
+          "header_only" : false,
           "highest_microseconds" : 5040000,
           "lowest_microseconds" : 4999999
         }
@@ -1335,6 +1486,7 @@
       "name" : "bounds at the limit are within it",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 5000000,
           "lowest_microseconds" : -5000000
         }
@@ -1351,6 +1503,7 @@
       "name" : "bounds a microsecond past the limit are not",
       "readings" : [
         {
+          "header_only" : false,
           "highest_microseconds" : 5000001,
           "lowest_microseconds" : -5000000
         }

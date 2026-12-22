@@ -28,6 +28,14 @@ import Testing
   #expect(extreme.lowestMicroseconds == .max)
 }
 
+/// A heartbeat with only its header's whole second was signed at its start or later.
+@Test(.timeLimit(.minutes(1))) func aWholeSecondReadingStartsAtItsSecond() {
+  let reading = ClockOffsetReading(issuedAt: 1_800_000_006, receivedAt: 1_800_000_000_000)
+  #expect(
+    reading == ClockOffsetReading(lowestMicroseconds: 5_999_000, highestMicroseconds: nil, headerOnly: true))
+  #expect(ClockOffsetReading(issuedAt: .max, receivedAt: 0).lowestMicroseconds == .max - 1_000)
+}
+
 /// Bounds too far apart to subtract are beyond every limit.
 @Test(.timeLimit(.minutes(1))) func boundsTooFarApartToSubtractAreBeyondEveryLimit() {
   let reading = ClockOffsetReading(lowestMicroseconds: .min, highestMicroseconds: .max)

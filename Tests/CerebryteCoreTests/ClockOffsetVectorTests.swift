@@ -438,7 +438,8 @@ struct ClockOffsetVectorFile: Codable {
     lowest and strictly less than highest, or with no highest for a heartbeat whose answer is not yet echoed, each \
     judged against the warn and refuse limits, in milliseconds either way. A reading is beyond a limit when its \
     lowest is at or past it, its highest at or past its negative, or its bounds further apart than twice it; within \
-    it when it has both bounds and both are within it. The standing moves to warning after samples readings in a \
+    it when it has both bounds and both are within it, or, for a reading from a heartbeat that carries only its \
+    header's whole second, when it is not beyond it. The standing moves to warning after samples readings in a \
     row beyond the warn limit, to refused after as many beyond the refuse limit, and back after as many within the \
     limit crossed: from refused to ok when the run within the warn limit is as long, else to warning. A node that \
     measures starts unmeasured, and leaves it at its first reading within the refuse limit; one that does not \
@@ -500,6 +501,13 @@ struct ClockOffsetVectorFile: Codable {
       Array(repeating: .around(6_000, 50), count: 3) + Array(repeating: .ahead(0), count: 3),
       [.ok, .ok, .refused, .refused, .refused, .refused]),
     .init(
+      name: "header-only readings refuse when certainly ahead, and recover once no longer shown ahead",
+      Array(repeating: .header(6_000), count: 3) + [.header(4_000)] + Array(repeating: .header(0), count: 3),
+      [.ok, .ok, .refused, .refused, .refused, .warning, .ok]),
+    .init(
+      name: "header-only readings cannot show a node behind",
+      Array(repeating: .header(-30_000), count: 3), [.ok, .ok, .ok]),
+    .init(
       name: "a run of one", samples: 1, [.around(6_000, 50), .around(0, 20)], [.refused, .ok]),
     .init(
       name: "an unmeasured node refused after the run beyond the refuse limit", measuring: true,
@@ -554,15 +562,23 @@ struct StandingCase: Codable {
   struct Reading: Codable {
     var lowestMicroseconds: Int64
     var highestMicroseconds: Int64?
+    var headerOnly: Bool
 
     enum CodingKeys: String, CodingKey {
       case lowestMicroseconds = "lowest_microseconds"
       case highestMicroseconds = "highest_microseconds"
+      case headerOnly = "header_only"
     }
 
-    init(lowest: Int64, highest: Int64?) {
+    init(lowest: Int64, highest: Int64?, headerOnly: Bool = false) {
       lowestMicroseconds = lowest
       highestMicroseconds = highest
+      self.headerOnly = headerOnly
+    }
+
+    /// More than `offset` milliseconds, from a header's whole second.
+    static func header(_ offset: Int64) -> Reading {
+      Reading(lowest: offset * 1_000, highest: nil, headerOnly: true)
     }
 
     /// Within `bound` milliseconds of `offset`.
@@ -574,7 +590,9 @@ struct StandingCase: Codable {
     static func ahead(_ offset: Int64) -> Reading { Reading(lowest: offset * 1_000, highest: nil) }
 
     var reading: ClockOffsetReading {
-      ClockOffsetReading(lowestMicroseconds: lowestMicroseconds, highestMicroseconds: highestMicroseconds)
+      ClockOffsetReading(
+        lowestMicroseconds: lowestMicroseconds, highestMicroseconds: highestMicroseconds,
+        headerOnly: headerOnly)
     }
   }
 
