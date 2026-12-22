@@ -11,6 +11,8 @@ public enum TerminalError: Error, Equatable {
   case notATerminal
   /// The `errno` of the terminal call that failed.
   case termios(Int32)
+  /// The `errno` of the write to the terminal that failed.
+  case write(Int32)
 }
 
 /// A terminal that hands over each key as it is typed, without echo or signal keys, until restored. Output
@@ -49,7 +51,12 @@ public final class RawMode: Sendable {
     inputDescriptor = input
     outputDescriptor = output
     self.original = original
-    writeAll(Self.enter, to: output)
+    do {
+      try writeAll(Self.enter, to: output)
+    } catch {
+      restore()
+      throw error
+    }
   }
 
   /// Puts the terminal back as it was found, without waiting on a terminal that has stopped reading: a signal that
@@ -86,15 +93,18 @@ private func writeBriefly(_ text: String, to descriptor: Int32) {
   }
 }
 
-/// Writes all of `text`, giving up only when the descriptor fails.
-func writeAll(_ text: String, to descriptor: Int32) {
+/// Writes all of `text`, waiting for room on a descriptor that does not block.
+func writeAll(_ text: String, to descriptor: Int32) throws(TerminalError) {
   var rest = Array(text.utf8)[...]
   while !rest.isEmpty {
     let count = rest.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
     if count > 0 {
       rest = rest.dropFirst(count)
+    } else if count == 0 || errno == EAGAIN || errno == EWOULDBLOCK {
+      var writable = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+      guard poll(&writable, 1, -1) != -1 || errno == EINTR else { throw .write(errno) }
     } else if errno != EINTR {
-      return
+      throw .write(errno)
     }
   }
 }

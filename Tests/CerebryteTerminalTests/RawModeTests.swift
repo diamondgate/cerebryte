@@ -171,6 +171,33 @@ struct RawModeTests {
     }
   }
 
+  @Test(.timeLimit(.minutes(1))) func writeAllDeliversEverythingToAFullNonBlockingTerminal() throws {
+    let terminal = try PseudoTerminal()
+    try terminal.stallOutput()
+    try #require(fcntl(terminal.slave, F_SETFL, fcntl(terminal.slave, F_GETFL) | O_NONBLOCK) != -1)
+    let text = String(repeating: "y", count: 100_000)
+
+    let slave = terminal.slave
+    let returned = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+      #expect(throws: Never.self) { try writeAll(text, to: slave) }
+      returned.signal()
+    }
+    var received = ""
+    while returned.wait(timeout: .now() + 0.01) != .success { received += terminal.output() }
+    received += terminal.output()
+
+    #expect(received.count { $0 == "y" } == text.count)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func writeAllReportsADescriptorThatCannotBeWritten() throws {
+    let descriptor = open("/dev/null", O_RDONLY)
+    try #require(descriptor != -1)
+    defer { _ = close(descriptor) }
+
+    #expect(throws: TerminalError.write(EBADF)) { try writeAll("x", to: descriptor) }
+  }
+
   @Test(.timeLimit(.minutes(1))) func rawModeRefusesAPipe() throws {
     var ends: [Int32] = [-1, -1]
     try #require(pipe(&ends) == 0)
@@ -233,7 +260,7 @@ struct RawModeTests {
     let original = try terminal.attributes()
     do {
       let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
-      device.write("hello")
+      try device.write("hello")
     }
 
     #expect(terminal.output() == enterSequences + "hello" + restoreSequences)

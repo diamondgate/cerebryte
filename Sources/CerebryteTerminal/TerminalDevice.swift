@@ -11,7 +11,8 @@ import Synchronization
 
 /// The terminal a conversational client talks through.
 public protocol TerminalDevice: Sendable {
-  func write(_ text: String)
+  /// Writes all of `text`, or throws when the terminal can no longer be written to.
+  func write(_ text: String) throws(TerminalError)
   func size() -> (columns: Int, rows: Int)
   /// What the person types, as it arrives. The stream ends when the terminal does. Take it once: two streams
   /// would share the input between them.
@@ -101,8 +102,8 @@ public final class StandardTerminalDevice: TerminalDevice {
     _ = kill(getpid(), number)
   }
 
-  public func write(_ text: String) {
-    writeAll(text, to: output)
+  public func write(_ text: String) throws(TerminalError) {
+    try writeAll(text, to: output)
   }
 
   /// 80 by 24 when the terminal does not say.
