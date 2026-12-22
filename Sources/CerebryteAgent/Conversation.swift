@@ -37,6 +37,12 @@ public struct TurnLimits: Sendable {
   }
 }
 
+/// Why a conversation cannot be made.
+public enum ConversationError: Error, Equatable {
+  /// A tool changes state, and there is no journal to record its calls in.
+  case journalRequired
+}
+
 /// A conversation between the operator and a model that can use tools, one turn at a time.
 ///
 /// The history only grows: a response is added once it is complete, and every tool call in it is then answered.
@@ -59,11 +65,15 @@ public actor Conversation {
 
   public private(set) var history: [ModelMessage] = []
 
+  /// Refuses a tool that changes state without a `journal`: no change is run unrecorded.
   public init(
     system: String, tools: [Tool], router: Router, permissions: PermissionEngine, approver: any Approver,
     limits: TurnLimits = .init(), journal: AuditJournal? = nil, metrics: AgentMetrics? = nil,
     logger: Logger = Logger(label: "cerebryte.agent")
-  ) {
+  ) throws(ConversationError) {
+    guard journal != nil || tools.allSatisfy({ $0.definition.effect != .signedChange }) else {
+      throw .journalRequired
+    }
     self.system = system
     self.tools = tools
     self.router = router

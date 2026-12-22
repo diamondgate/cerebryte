@@ -122,9 +122,17 @@ func aFailedRequestCountsItsError(error: ProviderError, reason: String) async th
 
   metrics.turn(.limitReached)
   metrics.toolCall(tool: "getJob", outcome: .outcomeUnknown, seconds: 0.5)
+  metrics.alert(.tuiAuditWriteFailed)
 
+  let lines = metrics.summary()
+
+  let raised = "alert_last_raised_timestamp_seconds{alert=tui_audit_write_failed} "
+  #expect(lines.first?.hasPrefix(raised) == true)
+  // The time itself, in Unix seconds, not a count.
+  #expect(lines.first.flatMap { Double($0.dropFirst(raised.count)) }.map { $0 > 1e9 && $0 < 1e11 } == true)
   #expect(
-    metrics.summary() == [
+    Array(lines.dropFirst()) == [
+      "alerts_total{alert=tui_audit_write_failed} 1",
       "tui_tool_call_seconds{tool=get_job} count=1 sum=0.5",
       "tui_tool_calls_total{outcome=outcome_unknown,tool=get_job} 1",
       "tui_turns_total{outcome=limit_reached} 1",
@@ -146,7 +154,7 @@ private func routed(_ providers: [String: ScriptedProvider], metrics: AgentMetri
   let config = RoutingConfig(
     routes: Dictionary(uniqueKeysWithValues: routes.map { ($0.name, $0) }),
     use: ["conversation": names[0]])
-  return Conversation(
+  return try Conversation(
     system: "system", tools: [], router: try Router(config: config, providers: providers),
     permissions: PermissionEngine(rules: []), approver: RecordingApprover(.decline), metrics: metrics)
 }

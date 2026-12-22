@@ -1,9 +1,10 @@
-import CerebryteAgent
 import CerebryteMetrics
 import Foundation
 import Logging
 import Synchronization
 import Testing
+
+@testable import CerebryteAgent
 
 @Test(.timeLimit(.minutes(1))) func journalCreatesFile0600AndAppendsSortedLines() throws {
   try withTemporaryDirectory { directory in
@@ -272,6 +273,80 @@ private final class LogRecord: Sendable {
       let line = (["\(event.level)", "\(event.message)"] + details).joined(separator: " ")
       record.lines.withLock { $0.append(line) }
     }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func failedAppendLeavesNoFragment() throws {
+  try withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    try AuditJournal(path: path).record(entry(tool: "cancelJob", jobID: "before"))
+    let before = try String(contentsOfFile: path, encoding: .utf8)
+    // As a disk that fills: part of the line is written, then the write fails.
+    let failing = try AuditJournal(path: path, sync: { _ in true }) { file, line in
+      try file.write(contentsOf: line.prefix(line.count / 2))
+      throw CocoaError(.fileWriteOutOfSpace)
+    }
+
+    #expect(throws: AuditJournalError.cannotWrite) {
+      try failing.record(entry(tool: "cancelJob", jobID: "lost"))
+    }
+    #expect(try String(contentsOfFile: path, encoding: .utf8) == before)
+
+    try AuditJournal(path: path).record(entry(tool: "cancelJob", jobID: "after"))
+    #expect(try jobIDs(in: path) == ["before", "after"])
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aLineThatCannotBeFlushedIsNotKept() throws {
+  try withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    let journal = try AuditJournal(path: path, sync: { _ in false })
+
+    #expect(throws: AuditJournalError.cannotWrite) {
+      try journal.record(entry(tool: "cancelJob", jobID: "lost"))
+    }
+    #expect(try String(contentsOfFile: path, encoding: .utf8).isEmpty)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func anUnendedLineIsEndedBeforeTheNext() throws {
+  try withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    let journal = try AuditJournal(path: path)
+    let file = try #require(FileHandle(forWritingAtPath: path))
+    try file.write(contentsOf: Data(#"{"arg"#.utf8))
+    try file.close()
+
+    try journal.record(entry(tool: "cancelJob", jobID: "after"))
+
+    let lines = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n")
+    #expect(lines.first == #"{"arg"#)
+    let next = try JSONDecoder().decode(AuditEntry.self, from: Data(try #require(lines.last).utf8))
+    #expect(next.jobID == "after")
+    #expect(lines.count == 2)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func signedToolsRequireAJournal() throws {
+  let route = Route(name: "only", provider: "p", model: "m", effort: "low")
+  let router = try Router(
+    config: RoutingConfig(routes: ["only": route], use: ["conversation": "only"]),
+    providers: ["p": ScriptedProvider(turns: [])])
+  func made(with tools: [Tool]) throws -> Conversation {
+    try Conversation(
+      system: "system", tools: tools, router: router, permissions: PermissionEngine(rules: []),
+      approver: RecordingApprover(.decline))
+  }
+
+  #expect(throws: ConversationError.journalRequired) {
+    try made(with: [tool("cancelJob", .signedChange, CountingHandler())])
+  }
+  #expect(throws: Never.self) { try made(with: [tool("getJob", .read, CountingHandler())]) }
+}
+
+private func jobIDs(in path: String) throws -> [String?] {
+  try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").map {
+    try JSONDecoder().decode(AuditEntry.self, from: Data($0.utf8)).jobID
   }
 }
 

@@ -47,27 +47,65 @@ public enum AuditJournalError: String, Error, Equatable {
 
 /// An append-only file of JSON lines, one per entry, that only its owner can read or write.
 public final class AuditJournal: Sendable {
+  /// Writes a line to the file, and flushes the file to disk. Tests stand in for them to fail part way.
+  typealias Write = @Sendable (FileHandle, Data) throws -> Void
+  typealias Sync = @Sendable (Int32) -> Bool
+
   private let path: String
+  private let write: Write
+  private let sync: Sync
   private let writing = Mutex(())
 
   /// Creates the file at `path` if there is none. Refuses anything there but a regular file of this user's with
   /// mode 0600, and a symbolic link.
-  public init(path: String) throws(AuditJournalError) {
+  public convenience init(path: String) throws(AuditJournalError) {
+    try self.init(path: path, sync: { fsync($0) == 0 })
+  }
+
+  init(
+    path: String, sync: @escaping Sync,
+    write: @escaping Write = { file, line in try file.write(contentsOf: line) }
+  ) throws(AuditJournalError) {
     self.path = path
+    self.write = write
+    self.sync = sync
     _ = try Self.openChecked(path)
   }
 
-  /// Appends `entry` as one line. The file is opened and checked anew, so that one moved away or opened up to
-  /// others since gets nothing.
+  /// Appends `entry` as one line and flushes it to disk, or throws and leaves no part of it. The file is opened
+  /// and checked anew, so that one moved away or opened up to others since gets nothing.
   public func record(_ entry: AuditEntry) throws(AuditJournalError) {
     try writing.withLock { _ throws(AuditJournalError) in
       let file = try Self.openChecked(path)
       defer { try? file.close() }
       do {
-        try file.write(contentsOf: Self.line(entry))
+        try append(Self.line(entry), to: file)
+        try file.close()
       } catch {
         throw .cannotWrite
       }
+    }
+  }
+
+  private func append(_ line: Data, to file: FileHandle) throws {
+    let descriptor = file.fileDescriptor
+    // Held until the file is closed, so that cutting a failed line off cannot cut off another process's.
+    guard flock(descriptor, LOCK_EX) == 0 else { throw AuditJournalError.cannotWrite }
+    var info = stat()
+    guard fstat(descriptor, &info) == 0 else { throw AuditJournalError.cannotWrite }
+    var line = line
+    // A line cut short, as by a process that died writing it, is ended so that this one stands alone.
+    if info.st_size > 0 {
+      var last: UInt8 = 0
+      guard pread(descriptor, &last, 1, info.st_size - 1) == 1 else { throw AuditJournalError.cannotWrite }
+      if last != UInt8(ascii: "\n") { line = Data("\n".utf8) + line }
+    }
+    do {
+      try write(file, line)
+      guard sync(descriptor) else { throw AuditJournalError.cannotWrite }
+    } catch {
+      _ = ftruncate(descriptor, info.st_size)
+      throw error
     }
   }
 
@@ -90,8 +128,8 @@ public final class AuditJournal: Sendable {
   }
 
   private static func openChecked(_ path: String) throws(AuditJournalError) -> FileHandle {
-    // O_NONBLOCK: opening a pipe that nothing reads from would otherwise wait for a reader.
-    let flags = O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+    // O_RDWR: the last byte is read before a line is appended. O_NONBLOCK: a pipe must not be waited for.
+    let flags = O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
     let descriptor = open(path, flags, mode_t(0o600))
     guard descriptor >= 0 else { throw errno == ELOOP ? .notRegular : .cannotOpen }
     let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)

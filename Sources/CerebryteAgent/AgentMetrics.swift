@@ -67,10 +67,14 @@ public final class AgentMetrics: Sendable {
       labels: [LabelValue(alert)])
   }
 
-  /// One line for each of the client's series, for the operator to read.
+  /// One line for each of the client's series and of its alerts', for the operator to read.
   public func summary() -> [String] {
-    let prefix = MetricFamily.namespace + "tui_"
-    return registry.snapshot(collectedAt: 0).families.filter { $0.name.hasPrefix(prefix) }.flatMap { family in
+    let alerts = [MetricCatalogue.alertsTotal, MetricCatalogue.alertLastRaisedTimestampSeconds].map(
+      \.exportedName)
+    let families = registry.snapshot(collectedAt: 0).families.filter {
+      $0.name.hasPrefix(MetricFamily.namespace + "tui_") || alerts.contains($0.name)
+    }
+    return families.flatMap { family in
       family.samples.map { sample in
         let name = family.name.dropFirst(MetricFamily.namespace.count)
         let labels = sample.labels.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
@@ -78,11 +82,16 @@ public final class AgentMetrics: Sendable {
           if let count = sample.count, let sum = sample.sum {
             "count=\(count) sum=\(sum)"
           } else {
-            "\(Int(exactly: sample.value ?? 0) ?? .max)"
+            Self.number(sample.value ?? 0)
           }
         return "\(name){\(labels.joined(separator: ","))} \(value)"
       }
     }
+  }
+
+  /// A counter without a fraction, and a time with its own.
+  private static func number(_ value: Double) -> String {
+    Int(exactly: value).map(String.init) ?? String(value)
   }
 }
 

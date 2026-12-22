@@ -1,4 +1,5 @@
 import CerebryteAgent
+import Foundation
 import Logging
 import Synchronization
 import Testing
@@ -511,13 +512,21 @@ func conversation(
   let route = Route(name: "only", provider: "p", model: "m", effort: "low")
   let router = try Router(
     config: RoutingConfig(routes: ["only": route], use: ["conversation": "only"]), providers: ["p": provider])
-  return Conversation(
+  return try Conversation(
     system: "system",
     tools: [tool("getJob", .read, read), tool("cancelJob", .signedChange, cancelHandler ?? cancel)]
       + extraTools,
-    router: router, permissions: PermissionEngine(rules: rules), approver: approver, journal: journal,
-    metrics: metrics, logger: logger)
+    router: router, permissions: PermissionEngine(rules: rules), approver: approver,
+    journal: journal ?? unreadJournal, metrics: metrics, logger: logger)
 }
+
+/// For the tests that do not read the journal that a signed tool needs: one for the run, removed at its end.
+private let unreadJournal: AuditJournal? = {
+  atexit { try? FileManager.default.removeItem(atPath: unreadJournalPath) }
+  return try? AuditJournal(path: unreadJournalPath)
+}()
+
+private let unreadJournalPath = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).path
 
 func tool(_ name: String, _ effect: ToolDefinition.Effect, _ handler: any ToolHandler) -> Tool {
   let jobId = Parameter(name: "jobId", kind: .string(maxLength: 64), required: true, description: "The job")
