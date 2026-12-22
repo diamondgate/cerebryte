@@ -203,6 +203,23 @@ private struct CoordinatorEnrolling {
 
 /// Every step on a fresh coordinator start, the queue opened again each time: the enrollment resumes where it was,
 /// makes one request and pins once.
+/// The coordinator measures its clock as every device does, against its own refuse limit; answered by its own
+/// handlers, it always finds about none.
+@Test(.timeLimit(.minutes(1))) func theCoordinatorMeasuresItsClockAgainstItselfAtEnrollment() async throws {
+  let enrolling = try await CoordinatorEnrolling()
+  let opened = try await enrolling.openQueue()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment(opened)
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  let measured = enrolling.log.entries("enrollment_clock_offset").map { entry in
+    ["offset_milliseconds", "bound_milliseconds", "limit_milliseconds"].map {
+      entry.metadata[$0].map { "\($0)" } ?? "none"
+    }
+  }
+  #expect(measured == [["0", "1", "\(ClockOffsetLimitSettings.defaults.refuseMilliseconds)"]])
+  #expect(enrolling.log.entries("enrollment_fingerprint_ready").count == 1)
+}
+
 @Test(.timeLimit(.minutes(1))) func aRestartAtEachStepResumesTheCoordinatorsEnrollment() async throws {
   let enrolling = try await CoordinatorEnrolling(trust: .production)
   try enrolling.handOff()
@@ -605,6 +622,7 @@ private final class FailingPin: EnrollmentPin, Sendable {
     transport: InProcessEnrollmentTransport(
       api: CoordinatorAPI(queue: queue, clockGuard: opened.clockGuard, logger: logger), logger: logger),
     wallClock: opened.clockGuard.clock, signingClock: opened.clockGuard.rawClock,
+    clockCheck: EnrollmentClockCheck(limitMilliseconds: 5_000, elapsed: { opened.clockGuard.elapsed }),
     alertResponseRefused: { _, _ in }, logger: logger)
   let sleeper = ManualSleepClock()
   let service = EnrollmentService(enrollment: enrollment, sleeper: sleeper, logger: logger)
