@@ -142,9 +142,9 @@ private actor SkewedNode {
     try await eventually { await coordinator.queue.waitingClaims == 1 }
 
     await node.skew(6_000)
-    // The first heartbeat 6 s ahead echoes an exchange from before; each after it reads 6 s ahead.
-    #expect(
-      try await node.beat(client, until: "refused") == ["ok", "ok", "ok", "refused"])
+    // The first heartbeat 6 s ahead echoes an exchange from before, but its own time shows it past the estimate's
+    // bound, which it is judged by; each after it reads 6 s ahead.
+    #expect(try await node.beat(client, until: "refused") == ["ok", "ok", "refused"])
     #expect(try await waiting.value.status == .noContent)
     let requeued = try await coordinator.queue.job(held.job_id, for: Fleet.laptop)
     #expect(requeued.state == .queued)
