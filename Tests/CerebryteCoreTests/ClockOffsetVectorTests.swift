@@ -5,8 +5,10 @@ import Testing
 // Clock offset vectors (spec/vectors/clock-offset.json, docs/spec/time.md, "Measurement"): the four times of a
 // heartbeat exchange, in Unix milliseconds, and the bounds they give the node's clock less the coordinator's, or
 // none for an exchange discarded; then runs of exchanges, the estimate each run leaves, and how often it started
-// again. The expected values
-// are written by hand in the generator below, not computed by the code under test. Regenerate with:
+// again; the standings readings leave against the limits ("Limits"); the offset and bound a device measures from
+// its read of the authority, and whether it stops there ("Enrollment"); and the offset and bound a session
+// handshake shows ("Sessions"). The expected values are written by hand in the generator below, not computed by the
+// code under test. Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 
 @Test(.timeLimit(.minutes(1))) func clockOffsetVectorsCheckAsSpecified() throws {
@@ -40,6 +42,22 @@ import Testing
       vectorCase.restarted > 0
         && (vectorCase.atMilliseconds.last ?? 0) > vectorCase.window * vectorCase.intervalMilliseconds
     })
+}
+
+/// Reads of the authority with the coordinator ahead and behind, of odd widths either way (an odd round trip), so a
+/// midpoint at a half is taken away from zero, held by the coordinator, slow in coming, at each edge of the limit, and with no offset
+/// that fits.
+@Test(.timeLimit(.minutes(1))) func enrollmentClockOffsetVectorsCoverEachRule() throws {
+  let enrollments = try ClockOffsetVectorFile.load().enrollments
+  let measured = enrollments.compactMap { vectorCase in vectorCase.measure.map { (vectorCase, $0) } }
+  #expect(measured.contains { $0.1.offsetMilliseconds > 0 && $0.0.exchange.roundTrip % 2 != 0 })
+  #expect(measured.contains { $0.1.offsetMilliseconds < 0 && $0.0.exchange.roundTrip % 2 != 0 })
+  #expect(measured.contains { $0.1.stops && $0.1.offsetMilliseconds > 0 })
+  #expect(measured.contains { $0.1.stops && $0.1.offsetMilliseconds < 0 })
+  #expect(
+    measured.contains { !$0.1.stops && $0.1.offsetMilliseconds.magnitude > $0.0.limitMilliseconds.magnitude })
+  #expect(measured.contains { $0.0.exchange.coordinatorRepliedAt > $0.0.exchange.coordinatorReceivedAt })
+  #expect(enrollments.contains { $0.measure == nil })
 }
 
 /// Handshakes in step, with the responder ahead and behind, an accept slow in coming, and a midpoint at a half.
@@ -129,7 +147,51 @@ struct ClockOffsetVectorFile: Codable {
   var samples: [SampleCase]
   var estimates: [EstimateCase]
   var standings: [StandingCase]
+  var enrollments: [EnrollmentCase]
   var sessions: [SessionCase]
+
+  /// A device's read of the authority, its four times as a heartbeat exchange's, against its limit in milliseconds;
+  /// what it measures of the coordinator's clock less its own, or nothing for times no offset fits.
+  struct EnrollmentCase: Codable {
+    var name: String
+    var exchange: Exchange
+    var limitMilliseconds: Int64
+    var measure: Measure?
+
+    enum CodingKeys: String, CodingKey {
+      case name, exchange, measure
+      case limitMilliseconds = "limit_milliseconds"
+    }
+
+    /// Within `boundMilliseconds` of `offsetMilliseconds`, strictly; `stops` when certainly beyond the limit.
+    struct Measure: Codable, Equatable {
+      var offsetMilliseconds: Int64
+      var boundMilliseconds: Int64
+      var stops: Bool
+
+      enum CodingKeys: String, CodingKey {
+        case stops
+        case offsetMilliseconds = "offset_milliseconds"
+        case boundMilliseconds = "bound_milliseconds"
+      }
+    }
+
+    init(name: String, exchange: Exchange, limit: Int64 = 5_000, measure: (Int64, Int64, Bool)?) {
+      self.name = name
+      self.exchange = exchange
+      limitMilliseconds = limit
+      self.measure = measure.map { Measure(offsetMilliseconds: $0.0, boundMilliseconds: $0.1, stops: $0.2) }
+    }
+
+    var mismatches: Bool {
+      let measured = EnrollmentClockOffset(exchange.exchange).map {
+        Measure(
+          offsetMilliseconds: $0.offsetMilliseconds, boundMilliseconds: $0.boundMilliseconds,
+          stops: $0.isBeyond(limitMilliseconds))
+      }
+      return measured != measure
+    }
+  }
 
   /// A session handshake: when the initiator read its clock before signing the hello, in Unix milliseconds, how long
   /// its monotonic clock measured until it checked the accept, rounded up, and the accept's `issued_at`, Unix
@@ -334,8 +396,10 @@ struct ClockOffsetVectorFile: Codable {
         || restarted != vectorCase.restarted
     }
     let standings = standings.filter { $0.judged != $0.standings }
+    let enrollments = enrollments.filter(\.mismatches)
     let sessions = sessions.filter(\.mismatches)
-    return samples.map(\.name) + estimates.map(\.name) + standings.map(\.name) + sessions.map(\.name)
+    return samples.map(\.name) + estimates.map(\.name) + standings.map(\.name) + enrollments.map(\.name)
+      + sessions.map(\.name)
   }
 
   static let base: Int64 = 1_800_000_000_000
@@ -356,7 +420,7 @@ struct ClockOffsetVectorFile: Codable {
         are further from the estimate's than the floor plus the drift over the time between the two, that time \
         at most the window's span of heartbeats at the interval, starts the window again with that sample \
         alone. See docs/spec/time.md, "Measurement".
-        """ + " " + standingDescription + " " + sessionDescription,
+        """ + " " + standingDescription + " " + enrollmentDescription + " " + sessionDescription,
       samples: [
         .init(
           name: "clocks that agree, equal delays", exchange: .init(base, 0, 20, 25, 45),
@@ -481,6 +545,40 @@ struct ClockOffsetVectorFile: Codable {
           restarted: 1),
       ],
       standings: standingCases,
+      enrollments: [
+        .init(
+          name: "a coordinator 4 s ahead, at once", exchange: .init(base, 0, 4_000, 4_000, 0),
+          measure: (4_000, 1, false)),
+        .init(
+          name: "a coordinator ahead, an odd width, a half taken up",
+          exchange: .init(base, 0, 1_000, 1_000, 3),
+          measure: (999, 3, false)),
+        .init(
+          name: "a coordinator behind, an odd width, a half taken down",
+          exchange: .init(base, 0, -1_000, -1_000, 3), measure: (-1_002, 3, false)),
+        .init(
+          name: "a coordinator that held the read", exchange: .init(base, 0, 2_000, 2_002, 10),
+          measure: (1_996, 5, false)),
+        .init(
+          name: "a midpoint past the limit, slow in coming, not certainly beyond",
+          exchange: .init(base, 0, 8_000, 8_000, 4_000), measure: (6_000, 2_001, false)),
+        .init(
+          name: "a coordinator 5001 ms ahead, its highest bound at the limit",
+          exchange: .init(base, 0, 5_001, 5_001, 0), measure: (5_001, 1, true)),
+        .init(
+          name: "a coordinator 5001 ms behind, its lowest bound at the limit",
+          exchange: .init(base, 0, -5_001, -5_001, 0), measure: (-5_001, 1, true)),
+        .init(
+          name: "a coordinator 5000 ms ahead, within the limit", exchange: .init(base, 0, 5_000, 5_000, 0),
+          measure: (5_000, 1, false)),
+        .init(
+          name: "a coordinator hours behind, under another limit, an odd width",
+          exchange: .init(base, 0, -10_800_000, -10_800_000, 7), limit: 2_000, measure: (-10_800_004, 5, true)
+        ),
+        .init(
+          name: "a hold longer than the wait, no offset fits", exchange: .init(base, 0, 0, 5, 3), measure: nil
+        ),
+      ],
       sessions: [
         .init(name: "in step, the accept at once", hello: 0, elapsed: 0, issued: 0, offset: 0, bound: 1),
         .init(
@@ -494,6 +592,16 @@ struct ClockOffsetVectorFile: Codable {
           bound: 2),
       ])
   }
+
+  static let enrollmentDescription = """
+    Enrollments: a device's read of the authority, its times as a heartbeat exchange's, the device as the node. The \
+    coordinator's clock less the device's is the negative of the node's less the coordinator's, so strictly between \
+    coordinator_received - node_sent - 1 and coordinator_replied - node_received + 1 milliseconds. The offset is \
+    their midpoint to the millisecond, a half taken away from zero, and its bound the larger distance from it to \
+    either. The device stops when the offset is certainly further than the limit, one bound at or past it, or the \
+    other at or past its negative, and measures nothing from times no offset fits. See docs/spec/time.md, \
+    "Enrollment".
+    """
 
   static let sessionDescription = """
     Sessions: the initiator reads its clock, in Unix milliseconds, before it signs the hello, and its monotonic \

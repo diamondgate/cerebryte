@@ -34,6 +34,8 @@ private final class EnrollmentCoordinator: EnrollmentTransport {
     var clock: ManualClock?
     var clockAheadMilliseconds: Int64 = 0
     var answerTakes: TimeInterval = 0
+    /// How long the coordinator says it held the read, in milliseconds.
+    var holdsMilliseconds: Int64 = 0
   }
 
   let state = Mutex(State())
@@ -78,7 +80,7 @@ extension EnrollmentCoordinator.State {
     guard let clock else { return nil }
     let received = wholeMilliseconds(clock.now()) + clockAheadMilliseconds
     clock.advance(by: answerTakes)
-    return CoordinatorTimes(receivedAt: received, repliedAt: received)
+    return CoordinatorTimes(receivedAt: received, repliedAt: received + holdsMilliseconds)
   }
 }
 
@@ -104,13 +106,17 @@ private struct Enrolling {
 
   /// With `fixedKeys`, the fleet's keys and the node's are the same in every run, so the words of the fingerprint
   /// are too. The node key is left as a step cut short by a restart leaves it, which the enrollment takes up again.
+  /// With `deviceClockAhead`, the worker's clock is that many seconds from the fleet's, which the authority and the
+  /// coordinator keep.
   init(
     trust: Fleet.Trust = .development, grant: EnrollmentGrant = EnrollmentScene.nodeGrant(),
-    fixedKeys: String? = nil
+    fixedKeys: String? = nil, deviceClockAhead: TimeInterval = 0
   ) throws {
     self.grant = grant
     fleet = try Fleet(trust: trust, keys: fixedKeys.map { .fixed($0) } ?? .shared)
     scene = try EnrollmentScene(fleet: fleet)
+    bundle = try scene.issue(grant).bundle
+    fleet.clock.advance(by: deviceClockAhead)
     directory = try TemporaryDirectory()
     if let fixedKeys {
       try SoftwareCompositeSigningKey.fixed("\(fixedKeys)/node").writeAsNodeKey(in: directory.path)
@@ -118,7 +124,6 @@ private struct Enrolling {
     }
     database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
     clockGuard = try NodeClocks.worker(following: fleet.clock).clockGuard(on: database)
-    bundle = try scene.issue(grant).bundle
     let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
     let genesis = fleet.roster.encoded
     let clock = fleet.clock
@@ -126,6 +131,7 @@ private struct Enrolling {
       $0.authority = served
       $0.rosters = [genesis]
       $0.clock = clock
+      $0.clockAheadMilliseconds = -Int64(deviceClockAhead * 1_000)
     }
   }
 
@@ -461,7 +467,9 @@ private func clockOffsets(_ enrolling: Enrolling) -> [[String]] {
 /// A worker whose clock is certainly further from the coordinator's than its refuse limit, either way, ends the
 /// enrollment when it reads the authority, before it makes a key or sends anything, so the token's slot stays open
 /// for the same bundle once the clock is set right. It logs the offset, the coordinator's clock less its own.
-@Test(.timeLimit(.minutes(1)), arguments: [6_000, -6_000] as [Int64])
+/// At the edges: the coordinator 5001 ms ahead leaves the offset's highest bound, the worker's clock less the
+/// coordinator's, at -5000; 5001 ms behind leaves its lowest at 5000.
+@Test(.timeLimit(.minutes(1)), arguments: [6_000, -6_000, 5_001, -5_001] as [Int64])
 func aWorkerWhoseClockIsBeyondItsLimitEndsTheEnrollmentBeforeSendingAnything(ahead: Int64) async throws {
   let enrolling = try Enrolling()
   enrolling.coordinator.state.withLock { $0.clockAheadMilliseconds = ahead }
@@ -474,10 +482,15 @@ func aWorkerWhoseClockIsBeyondItsLimitEndsTheEnrollmentBeforeSendingAnything(ahe
 }
 
 /// Within the limit, or not certainly beyond it for a slow answer, the worker sends its request, with the offset
-/// logged: the midpoint of what the exchange allows, and how far from it the offset may be.
+/// logged: the midpoint of what the exchange allows, and how far from it the offset may be. A midpoint past the
+/// limit stops nothing while the offset may still be within it, and an offset 1 ms short of either edge sends.
 @Test(
   .timeLimit(.minutes(1)),
-  arguments: [(4_000, 0, "4000", "1"), (6_000, 4, "4000", "2001")] as [(Int64, TimeInterval, String, String)])
+  arguments: [
+    (4_000, 0, "4000", "1"), (6_000, 4, "4000", "2001"), (8_000, 4, "6000", "2001"),
+    (7_000, 2, "6000", "1001"),
+    (5_000, 0, "5000", "1"), (-5_000, 0, "-5000", "1"),
+  ] as [(Int64, TimeInterval, String, String)])
 func aWorkerNotCertainlyBeyondItsLimitSendsItsRequest(
   ahead: Int64, takes: TimeInterval, offset: String, bound: String
 ) async throws {
@@ -506,16 +519,36 @@ func aWorkerNotCertainlyBeyondItsLimitSendsItsRequest(
   #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
 }
 
-/// An authority's answer without the coordinator's times, as an older coordinator's, measures nothing and stops
-/// nothing.
-@Test(.timeLimit(.minutes(1))) func anAuthorityAnswerWithoutTimesMeasuresNothing() async throws {
+/// An authority's answer without the coordinator's times, as an older coordinator's, or with times no offset fits,
+/// a hold longer than the wait, measures nothing and stops nothing: `enrollment_clock_unmeasured` says why.
+@Test(.timeLimit(.minutes(1)), arguments: [("absent", 0), ("impossible", 5)] as [(String, Int64)])
+func anAuthorityAnswerWithoutUsableTimesMeasuresNothing(reason: String, holds: Int64) async throws {
   let enrolling = try Enrolling()
-  enrolling.coordinator.state.withLock { $0.clock = nil }
+  enrolling.coordinator.state.withLock {
+    if reason == "absent" { $0.clock = nil }
+    $0.holdsMilliseconds = holds
+  }
   try enrolling.handOff()
   var enrollment = enrolling.enrollment()
   #expect(try await enrolling.settle(&enrollment) == .wait)
   #expect(clockOffsets(enrolling).isEmpty)
+  let unmeasured = enrolling.log.entries("enrollment_clock_unmeasured")
+  #expect(unmeasured.map { $0.metadata["reason"].map { "\($0)" } } == [reason])
+  #expect(unmeasured.map(\.level) == [.info])
   #expect(enrolling.coordinator.state.withLock { $0.envelopes.count } == 1)
+}
+
+/// A worker whose own clock is hours off stops on the clock offset, before it checks the authority's prekey, which
+/// by that clock is not yet valid, or has expired.
+@Test(.timeLimit(.minutes(1)), arguments: [-3 * 3_600, 49 * 3_600] as [TimeInterval])
+func aWorkerHoursOffStopsOnTheClockOffsetBeforeThePrekey(deviceClockAhead: TimeInterval) async throws {
+  let enrolling = try Enrolling(deviceClockAhead: deviceClockAhead)
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  #expect(clockOffsets(enrolling) == [["\(-Int64(deviceClockAhead * 1_000))", "1", "5000", "warning"]])
+  try expectNothingWritten(enrolling, reason: "clock_offset_exceeded")
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
 }
 
 @Test(.timeLimit(.minutes(1))) func aRequestTheCoordinatorRefusesEndsTheEnrollment() async throws {

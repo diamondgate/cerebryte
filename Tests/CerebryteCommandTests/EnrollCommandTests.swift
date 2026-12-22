@@ -34,9 +34,12 @@ private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
     var rosters: [Data] = []
     /// Refuses every request with this reason.
     var refusesRequests: String?
-    /// The clock the authority's answer is timed by, this far ahead of it, in milliseconds.
+    /// The clock the authority's answer is timed by, this far ahead of it, in milliseconds, and the client's
+    /// monotonic clock, moved on by how long the answer takes to come back.
     var clock: ManualClock?
     var clockAheadMilliseconds: Int64 = 0
+    var monotonic: ManualSleepClock?
+    var answerTakes: Duration = .zero
   }
 
   let state = Mutex(State())
@@ -49,6 +52,7 @@ private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
           return .refused(CoordinatorProblem(status: 404, reason: "not_found"))
         }
         let received = state.clock.map { wholeMilliseconds($0.now()) + state.clockAheadMilliseconds }
+        state.monotonic?.advance(by: state.answerTakes)
         return .authority(
           identityKey: authority.key, prekey: authority.prekey,
           clock: received.map { CoordinatorTimes(receivedAt: $0, repliedAt: $0) })
@@ -90,6 +94,8 @@ private final class Enrolling: @unchecked Sendable {
   let coordinator = EnrollmentCoordinator()
   let grant: EnrollmentGrant
   let bundle: EnrollmentBundle
+  /// The client's monotonic clock, which the read of the authority is timed on.
+  let monotonic = ManualSleepClock()
 
   /// - Parameter scoped: whether the grant is held to the `routine` tier, below the ceiling.
   init(scoped: Bool = true) throws {
@@ -106,10 +112,12 @@ private final class Enrolling: @unchecked Sendable {
     let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
     let genesis = fleet.roster.encoded
     let clock = fleet.clock
+    let monotonic = monotonic
     coordinator.state.withLock {
       $0.authority = served
       $0.rosters = [genesis]
       $0.clock = clock
+      $0.monotonic = monotonic
     }
   }
 
@@ -120,7 +128,7 @@ private final class Enrolling: @unchecked Sendable {
     var environment = cerebryte.Environment(
       terminal: terminal, variables: [:], homeDirectory: parent.path, wallClock: fleet.clock,
       sleeper: ContinuousClock(), pollInterval: .milliseconds(10), connect: { _, _ in coordinator })
-    environment.monotonic = ManualSleepClock()
+    environment.monotonic = monotonic
     return environment
   }
 
@@ -234,6 +242,40 @@ func enrollSaysTheClockOffsetAndStopsBeyondItsLimitHavingSentNothing() async thr
       == "cerebryte: clock_offset: the coordinator's clock is 6000 ms from this one (bound 1 ms, limit "
       + "7000 ms)\n")
   #expect(ran.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
+}
+
+/// `enroll` stops only when the offset is certainly further than its limit: a midpoint past it, from an answer slow
+/// in coming, stops nothing, and of the coordinator 5001 ms or 5000 ms ahead or behind, only the first stops.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (8_000, 4, "6000", "2001", true), (5_001, 0, "5001", "1", false), (-5_001, 0, "-5001", "1", false),
+    (5_000, 0, "5000", "1", true), (-5_000, 0, "-5000", "1", true),
+  ] as [(Int64, Int64, String, String, Bool)])
+func enrollStopsOnlyWhenTheOffsetIsCertainlyBeyondItsLimit(
+  ahead: Int64, takes: Int64, offset: String, bound: String, sends: Bool
+) async throws {
+  let enrolling = try Enrolling()
+  enrolling.coordinator.state.withLock {
+    $0.clockAheadMilliseconds = ahead
+    $0.answerTakes = .seconds(takes)
+  }
+  let arguments = ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key"]
+  let line =
+    "cerebryte: clock_offset: the coordinator's clock is \(offset) ms from this one (bound \(bound) ms, limit "
+    + "5000 ms)"
+  if sends {
+    async let approved = enrolling.approveWhenReceived()
+    let ran = await enrolling.run(arguments, input: [enrolling.bundle.line])
+    _ = try await approved
+    #expect(ran.status == 0)
+    #expect(ran.error == line + "\n")
+  } else {
+    let ran = await enrolling.run(arguments, input: [enrolling.bundle.line])
+    #expect(ran.status == 1)
+    #expect(ran.error.split(separator: "\n").map(String.init).suffix(2).first == line)
+    #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
+  }
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: ["1", "121"])
