@@ -20,11 +20,13 @@ public struct ClockOffsetLimitSettings: Equatable, Sendable {
   public var samples: Int64 = 3
   public var vaultWarnMilliseconds: Int64 = 1_000
   public var vaultRefuseMilliseconds: Int64 = 2_000
-  /// The share of the nodes measured, in percent, standing `refused` at once that raises
-  /// `clock_offset_refused_share`: more likely the coordinator's clock is wrong than theirs.
+  /// The share of the alive nodes measured, in percent, past which those standing `refused` at once raise
+  /// `clock_offset_refused_share`: more likely the coordinator's clock is wrong than theirs. Below 100, which no
+  /// share could pass.
   public var refusedSharePercent: Int64 = 50
-  /// The fewest nodes measured for that share to count: one node alone tells nothing of the coordinator's clock.
-  public var refusedShareMinimumNodes: Int64 = 2
+  /// The fewest alive nodes measured for that share to count: one node alone tells nothing of the coordinator's
+  /// clock, and one of two refused is the other agreeing with the coordinator.
+  public var refusedShareMinimumNodes: Int64 = 3
 
   public init() {}
 
@@ -40,9 +42,9 @@ public struct ClockOffsetLimitSettings: Equatable, Sendable {
     Setting(name: "clock_offset_vault_warn_milliseconds", range: warnRange, keyPath: \.vaultWarnMilliseconds),
     Setting(
       name: "clock_offset_vault_refuse_milliseconds", range: refuseRange, keyPath: \.vaultRefuseMilliseconds),
-    Setting(name: "clock_offset_refused_share_percent", range: 10...100, keyPath: \.refusedSharePercent),
+    Setting(name: "clock_offset_refused_share_percent", range: 10...99, keyPath: \.refusedSharePercent),
     Setting(
-      name: "clock_offset_refused_share_min_nodes", range: 1...1_000, keyPath: \.refusedShareMinimumNodes),
+      name: "clock_offset_refused_share_min_nodes", range: 2...1_000, keyPath: \.refusedShareMinimumNodes),
   ]
 
   /// Each setting's name, its value here and its default, in the order of ``settings``.

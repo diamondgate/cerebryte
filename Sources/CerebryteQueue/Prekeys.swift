@@ -56,7 +56,8 @@ public enum PrekeyDropReason: String, Equatable, Sendable {
 /// Something the queue did on its own that the operator's log should show, but that is no alert.
 public enum QueueNotice: Equatable, Sendable {
   case prekeyDropped(node: String, prekeyID: UUID, reason: PrekeyDropReason)
-  /// The sweep could not read the database to refresh the metrics' gauges, which keep their last values.
+  /// The sweep could not read the database to refresh the metrics' gauges, or a standing moved but the nodes'
+  /// liveness could not be read to check the refused share; the gauges and the share keep their last values.
   case metricsRefreshFailed(reason: String)
   /// A node's metrics report was refused once its signature verified, so the node is known.
   case metricsReportRefused(node: String, reason: String)
@@ -64,7 +65,7 @@ public enum QueueNotice: Equatable, Sendable {
   case clockStandingChanged(node: String, from: ClockStanding, to: ClockStanding, figures: ClockOffsetFigures)
   /// The offers a node held as its standing turned `refused` could not be ended, for the queue's `reason`.
   case clockOffsetOffersKept(node: String, reason: String)
-  /// The share of measured nodes standing `refused` fell back below its threshold after it was raised.
+  /// The share of measured nodes standing `refused` is no longer past its threshold after it was raised.
   case clockOffsetRefusedShareCleared(refused: Int64, measured: Int64)
 }
 

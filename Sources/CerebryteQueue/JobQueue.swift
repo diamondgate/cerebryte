@@ -160,6 +160,7 @@ public actor JobQueue {
         floorMilliseconds: clockOffsetRestartFloor, driftPartsPerMillion: clockOffsetRestartDriftPPM),
       metrics: metrics)
     self.clockOffsetLimits = clockOffsetLimits.clamped
+    metrics.set(MetricCatalogue.nodeClockRefusedShareFiring, to: 0)
     self.startedAt = wholeSeconds(clock.now())
     self.clockRefusals = clockRefusals
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
@@ -977,20 +978,32 @@ public actor JobQueue {
         notices(.clockOffsetOffersKept(node: change.node, reason: error.reason))
       }
     }
-    checkRefusedShare()
+    do {
+      checkRefusedShare(alive: Self.alive(try read { try $0.nodes() }))
+    } catch {
+      // Left as it was rather than counting nodes that may not be alive; the sweep checks it again.
+      notices(.metricsRefreshFailed(reason: error.reason))
+    }
     // The node's own claims look again out of a standing that withholds work, and others for the jobs requeued.
     wakeWaiters()
   }
 
-  /// Raises `clock_offset_refused_share` once the nodes standing `refused` reach their share of those measured, with
-  /// enough measured, and notes when they fall back below it. Only an alert: it changes no standing.
-  func checkRefusedShare() {
-    let tally = clockOffsets.tally()
+  /// The nodes alive among `rows`: neither suspect nor lost.
+  static func alive(_ rows: [NodeRow]) -> Set<String> {
+    Set(rows.filter { $0.liveness == .alive }.map(\.nodeID))
+  }
+
+  /// Raises `clock_offset_refused_share` once more than its share of the `alive` nodes measured stand `refused`, with
+  /// enough measured, and notes when they fall back to it; `node_clock_refused_share_firing` follows. Only an alert:
+  /// it changes no standing.
+  func checkRefusedShare(alive: Set<String>) {
+    let tally = clockOffsets.tally(among: alive)
     let reached =
       tally.measured >= clockOffsetLimits.refusedShareMinimumNodes
-      && tally.refused * 100 >= clockOffsetLimits.refusedSharePercent * tally.measured
+      && tally.refused * 100 > clockOffsetLimits.refusedSharePercent * tally.measured
     guard reached != refusedShareRaised else { return }
     refusedShareRaised = reached
+    metrics.set(MetricCatalogue.nodeClockRefusedShareFiring, to: reached ? 1 : 0)
     if reached {
       alerts(
         .clockOffsetRefusedShare(

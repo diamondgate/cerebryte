@@ -252,6 +252,8 @@ extension JobQueue {
       notices(.metricsRefreshFailed(reason: error.reason))
       return
     }
+    // Last, once the nodes the roster no longer lists are forgotten; with no roster, of every node heard.
+    defer { checkRefusedShare(alive: Self.alive(reading.nodes)) }
     for state in OpenJobState.allCases {
       metrics.set(
         MetricCatalogue.queueJobs, to: Double(reading.jobs[state.rawValue] ?? 0), labels: [LabelValue(state)])
@@ -290,7 +292,6 @@ extension JobQueue {
     let listed = Set(roster.document.identities.filter { $0.kind == .node }.map(\.id))
     metrics.retainNodes(Set(listed.compactMap(MetricNodeID.init)))
     clockOffsets.retain(listed)
-    checkRefusedShare()
     let active = Set(listed.filter { Self.isActive($0, in: roster, at: now) })
     let reports = nodeMetrics.withLock { reports in
       reports.retain(active)

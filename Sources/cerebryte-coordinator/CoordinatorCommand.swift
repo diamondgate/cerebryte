@@ -206,14 +206,14 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
-      Raise clock_offset_refused_share once this percentage of the nodes measured stand refused at once, which \
-      points at the coordinator's own clock. From 10 to 100.
+      Raise clock_offset_refused_share once more than this percentage of the alive nodes measured stand refused at \
+      once, which points at the coordinator's own clock. From 10 to 99.
       """)
   var clockOffsetRefusedSharePercent = ClockOffsetLimitSettings.defaults.refusedSharePercent
 
   @Option(
     help: """
-      The fewest nodes measured for clock_offset_refused_share_percent to count. From 1 to 1000.
+      The fewest alive nodes measured for clock_offset_refused_share_percent to count. From 2 to 1000.
       """)
   var clockOffsetRefusedShareMinNodes = ClockOffsetLimitSettings.defaults.refusedShareMinimumNodes
 

@@ -155,9 +155,10 @@ public enum QueueAlert: Equatable, Sendable {
   /// The node's clock standing moved to `refused`, as for `warning` against the refuse limit: it gets no new work.
   /// Raised once per move.
   case clockOffsetRefused(node: String, figures: ClockOffsetFigures)
-  /// At least `clock_offset_refused_share_percent` of the nodes measured since the coordinator started, and at least
-  /// `clock_offset_refused_share_min_nodes` of them, stand `refused` at once: the coordinator's own clock is the
-  /// likelier one wrong. `medianOffsetMilliseconds` is the median of their latest readings, nil with none. Raised
+  /// More than `clock_offset_refused_share_percent` of the alive nodes measured since the coordinator started, none
+  /// judged by its header's second alone, and at least `clock_offset_refused_share_min_nodes` of them, stand `refused`
+  /// at once: the coordinator's own clock is the likelier one wrong. `medianOffsetMilliseconds` is the median of
+  /// their latest readings, nil with none. Raised
   /// once per crossing; nothing of it changes how a node is judged (docs/spec/time.md, "Limits").
   case clockOffsetRefusedShare(refused: Int64, measured: Int64, medianOffsetMilliseconds: Int64?)
 }
