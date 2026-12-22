@@ -123,6 +123,17 @@ logged() {
   return 1
 }
 
+# The number of the first line of log $1 for event $2 with every field=value after it, or nothing.
+line_of() {
+  local file=$1 event=$2 field number line
+  shift 2
+  while IFS=: read -r number line; do
+    for field in "$@"; do [[ " $line " == *" $field "* ]] || continue 2; done
+    echo "$number"
+    return 0
+  done < <(grep -nE " $event\$" "$file" 2>/dev/null)
+}
+
 # The value of field $3 in the last line of log $1 for event $2.
 field_of() {
   grep -E " $2\$" "$1" | tail -1 | tr ' ' '\n' | sed -n "s/^$3=//p" | tail -1
@@ -194,18 +205,42 @@ publish_checkpoint() {
     fail "the coordinator refused a new checkpoint"
 }
 
+# Submits a short job and waits for it in the background, keeping its PID in $job_pid.
+submit_job() {
+  launch "$work/job-$1.txt" "$bin/cerebryte" submit "${device[@]}" --run-seconds 1 --exit-code 0 --wait --verbose \
+    </dev/null
+  job_pid=$launched
+}
+
+# Waits at most 180 s for the job submitted as $1 to succeed.
+job_succeeded() {
+  await "$job_pid" 180 || fail "the job ($1) did not end in time, or was refused; see job-$1.txt"
+  grep -q 'succeeded' "$work/job-$1.txt" || fail "the job ($1) did not succeed; see job-$1.txt"
+}
+
 # Submits a short job and waits at most 180 s for it to succeed.
 job_succeeds() {
-  local output="$work/job-$1.txt"
-  bounded 180 "$output" "$bin/cerebryte" submit "${device[@]}" --run-seconds 1 --exit-code 0 --wait --verbose \
-    </dev/null ||
-    fail "the job ($1) did not end in time, or was refused; see job-$1.txt"
-  grep -q 'succeeded' "$output" || fail "the job ($1) did not succeed; see job-$1.txt"
+  submit_job "$1"
+  job_succeeded "$1"
+}
+
+# Whether the worker's offer of the job submitted as $1 came after line $2 of its log.
+offered_after() {
+  local job offered
+  job="$(sed -n 's/^job_id: //p' "$work/job-$1.txt" | head -1)"
+  offered="$(line_of "$worker_log" offer_admitted "job_id=$job")"
+  [[ -n $job && -n $offered ]] && ((offered > $2))
 }
 
 # The scrape token is read here only to pass it to curl through a file descriptor, never on the command line.
 scrape() {
   curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$1/metrics-scrape-token")") "http://$2/metrics"
+}
+
+# Whether the worker, once it has run until $SECONDS reaches $1, is still behind its mark.
+still_behind() {
+  ((SECONDS >= $1)) || return 1
+  scrape "$worker_state" "$worker_scrape" | grep -qE '^cerebryte_clock_state\{.*state="behind".*\} 1'
 }
 
 say "making a development fleet in $work"
@@ -243,6 +278,56 @@ wait_until 60 grep -q '^Request ' "$work/enroll-device.txt" || fail "the device 
 approve "$work/enroll-device.txt"
 await "$device_enroll" 60 || fail "the device's enrollment failed; see enroll-device.txt"
 job_succeeds before
+
+say "the worker's clock steps 8 s ahead: it settles before it claims work"
+stop "$worker_pid"
+start_worker 8
+wait_until 30 logged "$worker_log" clock_gap_at_start state=unconfirmed ||
+  fail "the worker did not start unconfirmed"
+logged "$worker_log" clock_stepped_forward cause=step || fail "the worker logged no clock_stepped_forward"
+submit_job step-ahead
+wait_until $((settle + 60)) logged "$worker_log" clock_state_changed from=unconfirmed to=ok ||
+  fail "the worker's step did not settle"
+job_succeeded step-ahead
+offered_after step-ahead "$(line_of "$worker_log" clock_state_changed from=unconfirmed to=ok)" ||
+  fail "the worker took the job before its step settled"
+
+# A clock set back has its heartbeats refused as older than the last one taken, stale_heartbeat, until it passes
+# that one, about when it passes its own mark.
+say "the worker's clock is corrected: it catches up its mark by itself and works again"
+stop "$worker_pid"
+start_worker 0
+wait_until 30 logged "$worker_log" clock_gap_at_start || fail "the worker did not start"
+if ! logged "$worker_log" clock_gap_at_start state=ok; then
+  wait_until 60 logged "$worker_log" clock_state_changed to=ok || fail "the worker did not catch up its mark"
+fi
+job_succeeds step-corrected
+logged "$worker_log" heartbeat_refused reason=stale_heartbeat ||
+  fail "the coordinator did not refuse the worker's heartbeats signed before its last"
+
+say "the worker's clock is set 30 s behind: it claims nothing, and its heartbeats are refused, until it catches up"
+stop "$worker_pid"
+start_worker -30
+wait_until 30 logged "$worker_log" clock_gap_at_start state=behind || fail "the worker did not start behind"
+behind_since=$SECONDS
+submit_job behind
+wait_until 40 still_behind $((behind_since + 20)) || fail "the worker was not still behind 20 s on"
+wait_until 90 logged "$worker_log" clock_state_changed from=behind || fail "the worker did not catch up its mark"
+wait_until 30 logged "$worker_log" clock_state_changed to=ok || fail "the worker did not return to ok"
+job_succeeded behind
+offered_after behind "$(line_of "$worker_log" clock_state_changed from=behind)" ||
+  fail "the worker took the job while behind"
+logged "$worker_log" heartbeat_refused reason=stale_heartbeat ||
+  fail "the coordinator did not refuse the worker's heartbeats signed before its last"
+
+say "the worker's clock is corrected: 30 s ahead of its mark, it settles once more"
+stop "$worker_pid"
+start_worker 0
+wait_until 30 logged "$worker_log" clock_gap_at_start state=unconfirmed ||
+  fail "the worker did not start unconfirmed"
+wait_until $((settle + 60)) logged "$worker_log" clock_state_changed from=unconfirmed to=ok ||
+  fail "the worker's correction did not settle"
+job_succeeds corrected
 
 say "the coordinator's clock runs $ahead s ahead until its mark follows"
 stop "$coordinator_pid"
