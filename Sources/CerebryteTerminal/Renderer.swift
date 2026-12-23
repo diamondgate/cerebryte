@@ -2,7 +2,8 @@
 public enum Block: Sendable {
   case operatorMessage(String)
   case assistantText(String)
-  case toolCall(String)
+  /// A tool call, and once it has one, what became of it, which is never cut: only the call is, to fit.
+  case toolCall(String, outcome: String? = nil)
   case notice(String)
   case approval(ApprovalCard)
 }
@@ -70,13 +71,28 @@ public struct Renderer: Sendable {
       case .operatorMessage(let text): marked(text, marker: "> ")
       case .notice(let text): marked(text, marker: "! ")
       case .assistantText(let text): assistant(text)
-      case .toolCall(let text): ["● " + truncated(SafeText.printable(text), width: contentWidth)]
+      case .toolCall(let call, let outcome): toolLines(call, outcome: outcome)
       case .approval(let card): box(card)
       }
     return lines.map { $0 + "\n" }.joined()
   }
 
   private var contentWidth: Int { width - 2 }
+
+  /// `● call → outcome` on one line, the call cut to make room; or, when the outcome leaves no room for even the
+  /// start of the call, the call cut on its line and the outcome wrapped on the lines after.
+  private func toolLines(_ call: String, outcome: String?) -> [String] {
+    let call = SafeText.printable(call)
+    guard let outcome else { return ["● " + truncated(call, width: contentWidth)] }
+    let ending = "→ " + SafeText.printable(outcome)
+    let room = contentWidth - 1 - displayWidth(ending)
+    // A character of the call and the mark of its cut.
+    guard room >= 2 else {
+      return ["● " + truncated(call, width: contentWidth)]
+        + wrap(ending, width: contentWidth).map { "  " + $0 }
+    }
+    return ["● " + truncated(call, width: room) + " " + ending]
+  }
 
   private func marked(_ text: String, marker: String) -> [String] {
     wrap(SafeText.displayable(text), width: contentWidth).map { marker + $0 }

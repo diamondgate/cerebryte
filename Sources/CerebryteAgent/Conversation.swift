@@ -7,9 +7,9 @@ import Synchronization
 public enum ConversationEvent: Equatable, Sendable {
   /// A piece of the model's text, untrusted like all of it.
   case text(String)
-  /// A tool is about to run.
+  /// A tool is about to run. The call is the model's, without the defaults its tool fills in.
   case toolStarted(ToolCall)
-  /// A call has its result, whether or not the tool ran.
+  /// A call has its result, whether or not the tool ran. The call is the model's, as in `toolStarted`.
   case toolFinished(ToolCall, summary: String)
   case notice(String)
   /// The request's route could not answer, so another is answering. Once per model request, before anything
@@ -305,7 +305,7 @@ public actor Conversation {
           requested, as: call, overLimit: calls > limits.toolCalls, asked: response.stop == .toolUse,
           into: events)
         await record(call, answer, into: events)
-        events.yield(.toolFinished(call, summary: answer.summary))
+        events.yield(.toolFinished(requested.call, summary: answer.summary))
         results.append(.toolResult(id: call.id, content: answer.content, isError: answer.isError))
       }
       if !results.isEmpty { append(ModelMessage(role: .operator_, parts: results)) }
@@ -467,7 +467,7 @@ public actor Conversation {
       }
     }
 
-    events.yield(.toolStarted(call))
+    events.yield(.toolStarted(requested.call))
     let started = ContinuousClock.now
     var answer = Answer(await tool.handler.run(call.input))
     answer.seconds = started.duration(to: .now).inSeconds

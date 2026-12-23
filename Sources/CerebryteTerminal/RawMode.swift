@@ -77,10 +77,12 @@ public final class RawMode: Sendable {
   }
 
   /// Puts the terminal back as it was found, without waiting on a terminal that has stopped reading: a signal that
-  /// ends the program comes through here. Once the settings are back, later calls do nothing.
+  /// ends the program comes through here. Input typed and not read is discarded, so that it does not reach the
+  /// shell as a command. Once the settings are back, later calls do nothing.
   public func restore() {
     restored.withLock { restored in
       guard !restored else { return }
+      _ = tcflush(inputDescriptor, TCIFLUSH)
       // The settings first, which need nothing to be read. Left unmarked on failure, so a later call tries again.
       var original = original
       restored = tcsetattr(inputDescriptor, TCSANOW, &original) == 0

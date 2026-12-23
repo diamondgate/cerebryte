@@ -47,7 +47,8 @@ private let resolvedBandless = ToolCall(
     #expect(
       approver.requests.first?.summary == [#"band: "batch" (default)"#, #"job_id: "\#(submittedJob)""#])
     #expect(handler.inputs == [resolvedBandless.input])
-    #expect(events.contains(.toolStarted(resolvedBandless)))
+    // The events carry the model's call, as its tool line shows it.
+    #expect(events.contains(.toolStarted(bandless)))
     let lines = try String(contentsOfFile: directory + "/audit.jsonl", encoding: .utf8).split(separator: "\n")
     let entries = try lines.map { try JSONDecoder().decode(AuditEntry.self, from: Data($0.utf8)) }
     #expect(entries.map(\.arguments) == [resolvedBandless.input, resolvedBandless.input])
@@ -72,7 +73,7 @@ private let resolvedBandless = ToolCall(
 
   #expect(handler.inputs.isEmpty)
   #expect(approver.requests.isEmpty)
-  #expect(events.contains(.toolFinished(resolvedBandless, summary: "denied by a rule")))
+  #expect(events.contains(.toolFinished(bandless, summary: "denied by a rule")))
 }
 
 @Test(.timeLimit(.minutes(1))) func aChangeSummaryNamesItsJob() async throws {
@@ -86,7 +87,7 @@ private let resolvedBandless = ToolCall(
       ScriptedProvider(turns: [calling(bandless), done]), approver: RecordingApprover(.once),
       extraTools: [defaultingTool(handler)])
     let events = await events(of: conversation.send("submit"))
-    #expect(events.contains(.toolFinished(resolvedBandless, summary: summary)))
+    #expect(events.contains(.toolFinished(bandless, summary: summary)))
   }
   // A read names no job.
   let conversation = try conversation(ScriptedProvider(turns: [calling(readCall), done]), read: read)

@@ -102,7 +102,10 @@ extension SetCredential {
     do throws(KeychainFailure) {
       try passwords.write(typed, service: KeychainSource.service, account: account)
     } catch {
-      throw .local("\(error); nothing was stored")
+      let lost =
+        error.removedPrevious
+        ? "the previous key was removed and nothing new was stored" : "nothing was stored"
+      throw .local("\(error); \(lost)")
     }
   }
 }

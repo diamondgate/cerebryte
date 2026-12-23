@@ -8,6 +8,8 @@ import Synchronization
 /// Why a keychain call failed: its status, and never the value it held or was given.
 struct KeychainFailure: Error, Equatable, CustomStringConvertible {
   let status: OSStatus
+  /// For a write: the item there was had been deleted when the new one could not be added.
+  var removedPrevious = false
 
   var description: String { "keychain_failed: OSStatus \(status)" }
 }
@@ -16,7 +18,7 @@ struct KeychainFailure: Error, Equatable, CustomStringConvertible {
 protocol GenericPasswords: Sendable {
   /// The item's value; `nil` when there is none.
   func read(service: String, account: String) throws(KeychainFailure) -> Data?
-  /// Stores `value`, in place of any value there.
+  /// Stores `value`, in place of any value there. A failure says whether that value was removed all the same.
   func write(_ value: Data, service: String, account: String) throws(KeychainFailure)
   /// Removes the item; there being none is not a failure.
   func delete(service: String, account: String) throws(KeychainFailure)
@@ -56,7 +58,9 @@ struct LoginKeychain: GenericPasswords {
       throw KeychainFailure(status: deleted)
     }
     let added = adding()
-    guard added == errSecSuccess else { throw KeychainFailure(status: added) }
+    guard added == errSecSuccess else {
+      throw KeychainFailure(status: added, removedPrevious: deleted == errSecSuccess)
+    }
   }
 
   func delete(service: String, account: String) throws(KeychainFailure) {

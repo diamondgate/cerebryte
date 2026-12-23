@@ -162,6 +162,20 @@ struct RawModeTests {
     expectSameSettings(try terminal.attributes(), original)
   }
 
+  /// Keys typed and not read when the terminal is given back are discarded, so the shell never runs them.
+  @Test(.timeLimit(.minutes(1))) func restoreDiscardsUnreadInput() throws {
+    let terminal = try PseudoTerminal()
+    let rawMode = try RawMode(fileDescriptor: terminal.slave)
+    try terminal.type(Array("rm -rf x\n".utf8))
+    var pending = pollfd(fd: terminal.slave, events: Int16(POLLIN), revents: 0)
+    try #require(poll(&pending, 1, 10_000) == 1)
+
+    rawMode.restore()
+
+    var unread = pollfd(fd: terminal.slave, events: Int16(POLLIN), revents: 0)
+    #expect(poll(&unread, 1, 0) == 0)
+  }
+
   @Test(.timeLimit(.minutes(1))) func restoreIsIdempotent() throws {
     let terminal = try PseudoTerminal()
     let original = try terminal.attributes()

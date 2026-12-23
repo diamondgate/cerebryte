@@ -68,9 +68,10 @@ final class TuiApp: Sendable {
         guard await loop.handle(input) else { break }
       }
     }
+    // Read until the turn ends, so that keys typed while it does are discarded here, not left for the shell.
+    await loop.endTurn(reading: &inputs)
     reading.cancel()
     resizing.cancel()
-    await loop.endTurn(reading: &inputs)
     inbox.close()
     await loop.finish()
     return .done

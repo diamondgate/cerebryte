@@ -690,7 +690,7 @@ final class StuckHandler: ToolHandler {
 
   device.type("\u{04}")
   try #require(await eventually { clock.deadlines.contains(.seconds(15)) })
-  #expect(await device.waitForOutput(containing: "interrupting the turn…"))
+  #expect(await device.waitForOutput(containing: "waiting for the last change to finish…"))
   clock.advance(by: .seconds(15))
 
   #expect(await running.value == .done)
@@ -701,4 +701,94 @@ final class StuckHandler: ToolHandler {
   #expect(journaled.split(separator: "\n").count == 1)
   #expect(journaled.contains("\"outcome\":\"started\""))
   handler.release()
+}
+
+/// Approves every call it is asked about.
+struct ApprovesEverything: Approver {
+  func approve(_ request: ApprovalRequest) async -> ApprovalDecision { .once }
+}
+
+/// A change's tool line shows the arguments the model gave, cut if it must be, and always the whole outcome with
+/// the job it names: an unknown outcome must never look like a done one.
+@Test(.timeLimit(.minutes(1)), arguments: [80, 40])
+func changeToolLinesKeepTheirOutcomeWhole(width: Int) async throws {
+  let id = String(repeating: "a", count: 64)
+  let submit = ToolCall(id: "s", name: "submitDiagnostic", input: .object(["run_seconds": .integer(3)]))
+  let cancel = ToolCall(id: "c", name: "cancelJob", input: .object(["job_id": .string(id)]))
+  let cases: [(ToolCall, ToolOutcome, String)] = [
+    (submit, .result(.object(["job_id": .string(id)]), untrusted: []), "done (job \(id))"),
+    (submit, .outcomeUnknown(jobID: id), "outcome unknown (job \(id))"),
+    (cancel, .result(.object(["state": .string("cancelled")]), untrusted: []), "done (job \(id))"),
+  ]
+  for (call, outcome, summary) in cases {
+    let directory = try JournalDirectory()
+    let journal = try AuditJournal(path: directory.journalPath)
+    let submitTool = Tool(
+      definition: ToolDefinition(
+        name: "submitDiagnostic", description: "",
+        parameters: [
+          Parameter(name: "run_seconds", kind: .integer(min: 0, max: 60), required: false, description: ""),
+          Parameter(name: "band", kind: .enumeration(["batch"]), required: false, description: ""),
+        ],
+        effect: .signedChange, touchPossible: false),
+      handler: ClosureHandler { _ in outcome },
+      resolve: { input in
+        guard case .object(var members) = input else { return input }
+        members["band"] = members["band"] ?? .string("batch")
+        return .object(members)
+      })
+    let tools = [submitTool, jobTool("cancelJob", .signedChange, ClosureHandler { _ in outcome })]
+    let provider = ScriptedProvider(turns: [[.toolCall(call), .stop(.toolUse)], [.stop(.endTurn)]])
+    var harness = try LoopHarness(device: ScriptedTerminal(columns: width)) { _ in
+      try testConversation(["p": provider], tools: tools, approver: ApprovesEverything(), journal: journal)
+    }
+    #expect(await harness.loop.start())
+    #expect(await harness.read("go\r"))
+    #expect(await harness.finishTurn())
+
+    let output = harness.device.output
+    let line = call.name == "cancelJob" ? "cancelJob(job_id:" : "submitDiagnostic(run_seconds:3)"
+    let flat = output.filter { $0 != " " && $0 != "\n" }
+    #expect(flat.contains("●" + line), "\(width) \(summary)")
+    #expect(flat.contains("→" + summary.filter { $0 != " " }), "\(width) \(summary)")
+    #expect(!output.contains("band"))
+  }
+}
+
+/// While the app waits at quit, the status line says so, and no longer offers a second Ctrl-C.
+@Test(.timeLimit(.minutes(1))) func quitWithTwoControlCsSaysItIsWaiting() async throws {
+  let directory = try JournalDirectory()
+  let journal = try AuditJournal(path: directory.journalPath)
+  let handler = StuckHandler()
+  let call = ToolCall(id: "1", name: "cancelJob", input: .object(["job_id": .string("j")]))
+  let provider = ScriptedProvider(turns: [[.toolCall(call), .stop(.toolUse)]])
+  let inbox = TuiInbox()
+  let clock = HandClock()
+  let device = ScriptedTerminal(columns: 200)
+  let conversation = try testConversation(
+    ["p": provider], tools: [jobTool("cancelJob", .signedChange, handler)], approver: ApprovesEverything(),
+    journal: journal)
+  let app = TuiApp(
+    device: device, inbox: inbox, conversation: conversation, commands: TestCommands(), clock: clock,
+    clockOffsetWarningSeconds: 5)
+  let running = Task { await app.run() }
+  try #require(await device.waitForOutput(containing: "❯ "))
+  device.type("cancel it\r")
+  try #require(await eventually { handler.isRunning })
+
+  device.type("\u{03}")
+  try #require(await device.waitForOutput(containing: "press Ctrl-C again to quit"))
+  device.type("\u{03}")
+  try #require(await eventually { clock.deadlines.contains(.seconds(15)) })
+  #expect(await device.waitForOutput(containing: "waiting for the last change to finish…"))
+  let lastWrite = try #require(device.writes.last)
+  #expect(!lastWrite.contains("press Ctrl-C again to quit"))
+  // Typed while it waits: read, and discarded.
+  let asked = device.readsAsked
+  device.type("ls\r")
+  #expect(await eventually { device.readsAsked > asked })
+  #expect(!device.output.contains("❯ ls"))
+
+  handler.release()
+  #expect(await running.value == .done)
 }

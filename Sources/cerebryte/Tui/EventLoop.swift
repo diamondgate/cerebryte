@@ -105,6 +105,8 @@ struct EventLoop {
   private var turn: Task<Void, Never>?
   private var interrupting = false
   private var quitAsked = false
+  /// The app is quitting, and waits for the running turn to end.
+  private var waitingAtQuit = false
   private var fallback: String?
   private var clockWarning: String?
   private var reply = Reply()
@@ -180,13 +182,16 @@ struct EventLoop {
 
   /// At quit: declines every call still waiting, interrupts the running turn and shows what it posts until it
   /// ends, so that a change in flight has its outcome on the screen and in the journal before the app stops. Gives
-  /// up after `outcomeWait`, and says so. Keys are no longer read.
+  /// up after `outcomeWait`, and says so. Keys read meanwhile are discarded.
   mutating func endTurn(reading inputs: inout AsyncStream<TuiInput>.AsyncIterator) async {
     approvals.forEach { $0.answer.give(.decline) }
     approvals = []
     cardShownAt = nil
     cardBeingDrawn = false
     guard turn != nil else { return }
+    quitAsked = false
+    cancel(.controlC)
+    waitingAtQuit = true
     if !interrupting {
       interrupting = true
       await conversation.interrupt()
@@ -434,7 +439,7 @@ struct EventLoop {
       say(.toolCall(Self.line(call)))
     case .toolFinished(let call, let summary):
       lastTool = ToolLine(call: call, summary: summary)
-      say(.toolCall(Self.line(call) + " → " + summary))
+      say(.toolCall(Self.line(call), outcome: summary))
     case .notice(let text): say(.notice(text))
     case .routeFellBack(let from, let to):
       fallback = "route: \(to) (fell back from \(from))"
@@ -515,6 +520,7 @@ struct EventLoop {
   }
 
   private var status: String? {
+    if waitingAtQuit { return "waiting for the last change to finish…" }
     if quitAsked { return "press Ctrl-C again to quit" }
     let parts = [interrupting ? "interrupting the turn…" : nil, fallback, clockWarning].compactMap { $0 }
     return parts.isEmpty ? nil : parts.joined(separator: "  ")

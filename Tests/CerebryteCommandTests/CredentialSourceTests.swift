@@ -62,8 +62,11 @@ func refusedAccessIsNilAndLogged(_ status: OSStatus) async throws {
     })
   #expect(calls == ["delete", "add"])
 
-  #expect(throws: KeychainFailure(status: errSecAuthFailed)) {
+  #expect(throws: KeychainFailure(status: errSecAuthFailed, removedPrevious: true)) {
     try LoginKeychain.replace(deleting: { errSecSuccess }, adding: { errSecAuthFailed })
+  }
+  #expect(throws: KeychainFailure(status: errSecAuthFailed)) {
+    try LoginKeychain.replace(deleting: { errSecItemNotFound }, adding: { errSecAuthFailed })
   }
 
   calls = []
@@ -361,7 +364,26 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   let ran = await store.run(["tui", "credentials", "set", "anthropic"])
 
   #expect(ran.status == 4)
-  #expect(ran.error.contains("\(errSecInteractionNotAllowed)"))
+  #expect(
+    ran.error.contains("keychain_failed: OSStatus \(errSecInteractionNotAllowed); nothing was stored\n"))
+  #expect(!ran.error.contains(key))
+}
+
+/// A write that fails once the key there was deleted says that key is gone.
+@Test(.timeLimit(.minutes(1))) func credentialsFailedReplaceSaysThePreviousKeyWasRemoved() async throws {
+  let key = fakeKey()
+  let store = try CredentialStore(typed: key)
+  let account = try #require(KeychainSource.currentAccount())
+  try store.passwords.write(Data(fakeKey().utf8), service: KeychainSource.service, account: account)
+  store.passwords.failWrites(with: errSecInteractionNotAllowed)
+
+  let ran = await store.run(["tui", "credentials", "set", "anthropic"])
+
+  #expect(ran.status == 4)
+  #expect(
+    ran.error.contains(
+      "keychain_failed: OSStatus \(errSecInteractionNotAllowed); the previous key was removed and nothing new "
+        + "was stored\n"))
   #expect(!ran.error.contains(key))
 }
 
@@ -392,9 +414,13 @@ final class FakePasswords: GenericPasswords {
     return item
   }
 
+  /// As the login keychain writes: the item there is deleted first, so a failed write has removed it.
   func write(_ value: Data, service: String, account: String) throws(KeychainFailure) {
-    let failure = state.withLock { $0.writeFailure }
-    if let failure { throw KeychainFailure(status: failure) }
+    let (failure, removed) = state.withLock { state in
+      guard let failure = state.writeFailure else { return (OSStatus?.none, false) }
+      return (failure, state.items.removeValue(forKey: "\(service)/\(account)") != nil)
+    }
+    if let failure { throw KeychainFailure(status: failure, removedPrevious: removed) }
     state.withLock { state in
       state.items["\(service)/\(account)"] = value
       state.writes += 1
