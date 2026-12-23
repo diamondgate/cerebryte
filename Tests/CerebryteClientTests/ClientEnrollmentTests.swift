@@ -244,12 +244,24 @@ private func enroll(
   try enrolling.handOff(.software, atConsole: false)
   try OwnerOnlyPath.writeNew(
     enrolling.directory.file(EnrollmentFiles.coordinatorName),
-    contents: Data(#"{"coordinator":"http://192.0.2.99:1"}"#.utf8))
+    contents: Data(#"{"coordinator":"http://192.0.2.99:1","request_id":"\#(UUID().uuidString)"}"#.utf8))
   var enrollment = try enrolling.enrollment(coordinatorAddress: "http://192.0.2.10:23732")
   #expect(try await enrolling.settle(&enrollment) == .wait)
   #expect(enrolling.coordinator.state.withLock { $0.envelopes.count } == 1)
   let files = EnrollmentFiles(stateDirectory: enrolling.directory.path)
   #expect(try files.coordinatorAddress() == "http://192.0.2.10:23732")
+}
+
+/// The address is kept before the request: a step that cannot keep the address keeps no request, and sends
+/// nothing.
+@Test(.timeLimit(.minutes(1))) func theAddressIsKeptBeforeTheRequest() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff(.software, atConsole: false)
+  #expect(mkdir(enrolling.directory.file(EnrollmentFiles.coordinatorName), 0o700) == 0)
+  var enrollment = try enrolling.enrollment(coordinatorAddress: "http://192.0.2.10:23732")
+  await #expect(throws: DeviceEnrollmentError.self) { try await enrolling.settle(&enrollment) }
+  #expect(try EnrollmentFiles(stateDirectory: enrolling.directory.path).request() == nil)
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
 }
 
 /// One read of the authority as a test sets it: the coordinator `ahead` milliseconds ahead, its answer `takes`

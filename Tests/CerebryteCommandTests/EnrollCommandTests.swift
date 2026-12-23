@@ -28,7 +28,7 @@ private let hardwareTestsEnabled =
 /// The coordinator's enrollment operations and directory, in memory; it carries no session.
 private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
   /// A call the device makes once its request is kept.
-  enum Call { case request, response, directory }
+  enum Call { case authority, request, response, directory }
 
   struct State {
     var authority: (key: Data, prekey: Data)?
@@ -54,6 +54,7 @@ private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
   func send(_ call: EnrollmentCall) async -> EnrollmentAnswer {
     state.withLock { state in
       switch call {
+      case .authority where state.unreachable.contains(.authority): return .unreachable
       case .authority:
         guard let authority = state.authority else {
           return .refused(CoordinatorProblem(status: 404, reason: "not_found"))
@@ -99,6 +100,11 @@ private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
 /// authority's prekey and the genesis roster.
 private final class Enrolling: @unchecked Sendable {
   static let id = "laptop-5"
+  /// What `enroll` says on standard error before it sends to `address`, for `reason`.
+  static func sendingTo(_ address: String, _ reason: String) -> String {
+    "cerebryte: coordinator: sending to \(address), \(reason)\n"
+  }
+
   /// What `enroll` says on standard error before it sends to the address a bundle names by default.
   static let sendingToTheBundlesAddress =
     "cerebryte: coordinator: sending to http://127.0.0.1:23732, the address the bundle names\n"
@@ -186,11 +192,13 @@ private final class Enrolling: @unchecked Sendable {
     }
   }
 
-  /// Puts `contents`, with `REQUEST_ID` standing for the id of the request kept, in place of the address kept
-  /// with the request.
+  /// Puts `contents`, with `REQUEST_ID`, if there, standing for the id of the request kept, in place of the
+  /// address kept with the request.
   func keep(_ contents: String) throws {
     #expect(unlink(keptAddress) == 0 || errno == ENOENT)
-    let bound = contents.replacingOccurrences(of: "REQUEST_ID", with: try requestID)
+    let bound =
+      contents.contains("REQUEST_ID")
+      ? contents.replacingOccurrences(of: "REQUEST_ID", with: try requestID) : contents
     try OwnerOnlyPath.writeNew(keptAddress, contents: Data(bound.utf8))
   }
 
@@ -691,7 +699,11 @@ func aGivenCoordinatorThatHoldsTheRequestReplacesTheAddressKept(answer: RequestH
   _ = await enrolling.startAndStop()
   #expect(enrolling.coordinator.state.withLock { $0.envelopes.count } == (answer == .received ? 0 : 1))
   #expect(try enrolling.kept == "http://192.0.2.10:23732")
-  enrolling.coordinator.state.withLock { $0.unreachable = answer == .response ? [.directory] : [] }
+  // Each answer alone replaces it: after the request is taken, the response is not read.
+  let unreachable: [RequestHeld: Set<EnrollmentCoordinator.Call>] = [
+    .received: [.response], .waiting: [], .response: [.directory],
+  ]
+  enrolling.coordinator.state.withLock { $0.unreachable = unreachable[answer] ?? [] }
   if answer == .response { _ = try await enrolling.approveWhenReceived() }
 
   let given = await enrolling.run(
@@ -747,6 +759,79 @@ func aGivenCoordinatorThatDoesNotHoldTheRequestEndsTheEnrollment() async throws 
   #expect(given.status == 1)
   #expect(given.error.hasSuffix("cerebryte: refused: request_not_held\n"))
   #expect(!FileManager.default.fileExists(atPath: enrolling.keptAddress))
+}
+
+/// Stopped before its request was saved, as while the coordinator the bundle names cannot be reached, the
+/// enrollment resumed without `--coordinator` sends to the address the handed-over bundle names, not the default.
+@Test(.timeLimit(.minutes(1)))
+func aResumeStoppedBeforeTheRequestIsSavedSendsToTheBundlesAddress() async throws {
+  let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
+  enrolling.coordinator.state.withLock { $0.unreachable = [.authority] }
+  let stopped = await enrolling.startAndStop()
+  #expect(stopped.status == 4)
+  #expect(try EnrollmentFiles(stateDirectory: enrolling.state).request() == nil)
+  #expect(!FileManager.default.fileExists(atPath: enrolling.keptAddress))
+
+  enrolling.coordinator.state.withLock { $0.unreachable = [] }
+  enrolling.connections.withLock { $0.removeAll() }
+  let resumed = try await enrolling.runApproving(["enroll"], input: [])
+  #expect(resumed.status == 0)
+  let said = Enrolling.sendingTo("http://192.0.2.10:23732", "the address the bundle names")
+  #expect(resumed.error.hasPrefix(said))
+  #expect(enrolling.connections.withLock { $0.map(\.address) } == ["http://192.0.2.10:23732"])
+}
+
+/// A file in place of the kept address while no request is saved is no address of any request: the resumed
+/// enrollment does not read it, and sends to the address the handed-over bundle names.
+@Test(.timeLimit(.minutes(1)))
+func aKeptAddressFileWithNoRequestSavedIsNotRead() async throws {
+  let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
+  enrolling.coordinator.state.withLock { $0.unreachable = [.authority] }
+  _ = await enrolling.startAndStop()
+  try enrolling.keep("not json")
+  enrolling.coordinator.state.withLock { $0.unreachable = [] }
+  enrolling.connections.withLock { $0.removeAll() }
+  let resumed = try await enrolling.runApproving(["enroll"], input: [])
+  #expect(resumed.status == 0)
+  let said = Enrolling.sendingTo("http://192.0.2.10:23732", "the address the bundle names")
+  #expect(resumed.error.hasPrefix(said))
+}
+
+/// The kept address is read only once the state directory is held: an enrollment that cannot hold it stops there,
+/// before reading the file, here damaged, that another `enroll` could be replacing.
+@Test(.timeLimit(.minutes(1)))
+func theKeptAddressIsReadOnlyOnceTheStateDirectoryIsHeld() async throws {
+  let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
+  _ = await enrolling.startAndStop()
+  try enrolling.keep("not json")
+  let held = try StateDatabase.open(
+    ClientDatabase.kind, in: enrolling.state, at: enrolling.fleet.clock.unixSeconds)
+  enrolling.connections.withLock { $0.removeAll() }
+  let resumed = await enrolling.run(["enroll"])
+  #expect(resumed.status == 4)
+  #expect(resumed.error.hasPrefix("cerebryte: state_directory_unusable: "))
+  #expect(enrolling.connections.withLock { $0.isEmpty })
+  _ = held
+}
+
+/// A symbolic link in place of the kept address is not replaced by a given coordinator that holds the request:
+/// the enrollment stops as the state directory being unusable, and what the link points to is left.
+@Test(.timeLimit(.minutes(1)))
+func aKeptAddressThatIsASymbolicLinkIsNotReplaced() async throws {
+  let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
+  _ = await enrolling.startAndStop()
+  let elsewhere = enrolling.parent.file("elsewhere.json")
+  let contents = try #require(FileManager.default.contents(atPath: enrolling.keptAddress))
+  try OwnerOnlyPath.writeNew(elsewhere, contents: contents)
+  #expect(unlink(enrolling.keptAddress) == 0)
+  #expect(symlink(elsewhere, enrolling.keptAddress) == 0)
+  let given = await enrolling.run(
+    ["enroll", "--coordinator", "http://127.0.0.1:4000"], sleeper: StoppedClock())
+  #expect(given.status == 4)
+  let said = given.error.split(separator: "\n").last.map(String.init)
+  let refusal = StorageError.symbolicLinkInPath(path: enrolling.keptAddress)
+  #expect(said == "cerebryte: state_directory_unusable: \(refusal)")
+  #expect(FileManager.default.contents(atPath: elsewhere) == contents)
 }
 
 /// An enrollment under way from before addresses were kept with the request has none: resumed without

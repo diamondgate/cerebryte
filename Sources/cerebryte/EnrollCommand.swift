@@ -80,13 +80,21 @@ struct Enroll: Command {
     let parsed = try parsedBundle(in: environment)
     let line = parsed?.line
     if line == nil { try await Self.requireUnderWay(in: directory, files: files) }
-    let (address, source) = try coordinator(bundleAddress: parsed?.addressHint, files: files)
+    let chosen = try coordinator(bundleAddress: parsed?.addressHint)
     do {
       try OwnerOnlyPath.ensureDirectory(directory)
     } catch {
       throw .local("state_directory_unusable: \(directory): \(error)")
     }
     let database = try Invocation.openDatabase(in: directory, environment)
+    // Read only once the database holds the state directory's lock, so no other enroll replaces it meanwhile.
+    let address: CoordinatorAddress
+    let source: CoordinatorSource
+    if let chosen {
+      (address, source) = chosen
+    } else {
+      (address, source) = try resumedCoordinator(files: files)
+    }
     if let line { try handOff(line, in: directory) }
     try show(address, from: source, in: environment)
     let ending = EnrollmentEnding()
@@ -160,31 +168,56 @@ struct Enroll: Command {
     }
   }
 
-  /// --coordinator, else the address the bundle names, as `http` when it has no scheme, else the address saved
-  /// with the request of an enrollment resumed, else the default. Each address but the option's is checked as
-  /// --coordinator is: it carries no authority, but a name could resolve anywhere, and a file can be changed.
-  private func coordinator(bundleAddress hint: String?, files: EnrollmentFiles) throws(Failure) -> (
+  /// --coordinator, else the address the bundle given names; nil for an enrollment resumed without
+  /// --coordinator. The bundle's address is checked as --coordinator is: it carries no authority, but a name
+  /// could resolve anywhere.
+  private func coordinator(bundleAddress hint: String?) throws(Failure) -> (
+    CoordinatorAddress, CoordinatorSource
+  )? {
+    guard global.givenCoordinator == nil else { return (try Invocation.address(global), .option) }
+    return try hint.map { hint throws(Failure) in try Self.bundleAddress(hint) }
+  }
+
+  /// For an enrollment resumed without --coordinator: the address saved with the request, else, before the
+  /// request is saved, the address the bundle handed over names, else the default. Each is checked as
+  /// --coordinator is, since a file can be changed.
+  private func resumedCoordinator(files: EnrollmentFiles) throws(Failure) -> (
     CoordinatorAddress, CoordinatorSource
   ) {
-    guard global.givenCoordinator == nil else { return (try Invocation.address(global), .option) }
-    if let hint {
+    if let saved = try Self.savedAddress(in: files) {
       do {
-        return (try CoordinatorAddress(hint.contains("://") ? hint : "http://" + hint), .bundle)
+        return (try CoordinatorAddress(saved), .saved)
       } catch {
         throw .usage(
-          "the bundle's coordinator address, \(hint), is refused: \(error); nothing was sent: give the "
-            + "coordinator's address with --coordinator")
+          "the coordinator address saved with the request, \(saved), is refused: \(error); nothing was sent: "
+            + "give the coordinator's address with --coordinator")
       }
     }
-    guard let saved = try Self.savedAddress(in: files) else {
-      return (try Invocation.address(global), .standard)
-    }
+    if let hint = try Self.handedOffAddress(in: files) { return try Self.bundleAddress(hint) }
+    return (try Invocation.address(global), .standard)
+  }
+
+  /// The bundle's address, as `http` when it has no scheme.
+  private static func bundleAddress(_ hint: String) throws(Failure) -> (
+    CoordinatorAddress, CoordinatorSource
+  ) {
     do {
-      return (try CoordinatorAddress(saved), .saved)
+      return (try CoordinatorAddress(hint.contains("://") ? hint : "http://" + hint), .bundle)
     } catch {
       throw .usage(
-        "the coordinator address saved with the request, \(saved), is refused: \(error); nothing was sent: "
-          + "give the coordinator's address with --coordinator")
+        "the bundle's coordinator address, \(hint), is refused: \(error); nothing was sent: give the "
+          + "coordinator's address with --coordinator")
+    }
+  }
+
+  /// The address the bundle handed over names, while its request is not yet saved; nil when none is handed over,
+  /// or the handoff is not one `enroll` wrote, which ends the enrollment before anything is sent.
+  private static func handedOffAddress(in files: EnrollmentFiles) throws(Failure) -> String? {
+    do {
+      return try files.handedOffAddressHint()
+    } catch {
+      guard case .malformed = error else { throw .local("state_directory_unusable: \(error)") }
+      return nil
     }
   }
 
@@ -256,6 +289,8 @@ struct Enroll: Command {
   {
     do {
       return try await enrollment.advance()
+    } catch .enrollment(.storage(let error)) where error.isUntrustedPath {
+      throw .local("state_directory_unusable: \(error)")
     } catch {
       throw .local("enrollment_stopped (\(error)): run `cerebryte enroll` again to resume it")
     }
@@ -357,4 +392,14 @@ extension Enroll {
 
 extension String {
   fileprivate var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+extension StorageError {
+  /// A file the state directory holds that is not this user's owner-only file: running again finds it the same.
+  fileprivate var isUntrustedPath: Bool {
+    switch self {
+    case .symbolicLinkInPath, .wrongOwner, .insecurePermissions, .notARegularFile: true
+    default: false
+    }
+  }
 }

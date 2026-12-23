@@ -336,8 +336,8 @@ package struct DeviceEnrollment {
       let takenUpAt = try takenUp(at: now)
       switch await transport.send(.request(pending.envelope.encoded)) {
       case .received:
-        try fileStep(files.markSent(at: now))
         try replaceKeptAddress(for: pending)
+        try fileStep(files.markSent(at: now))
         logger.info(
           "enrollment_fingerprint_ready", metadata: ["request_id": "\(pending.requestID.lowercased)"])
         return .advanced
