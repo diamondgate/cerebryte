@@ -230,8 +230,8 @@ public actor Conversation {
   }
 
   /// Starts a turn with the operator's message. A message sent while a turn is running is refused, and so is one
-  /// with nothing but whitespace, which would stay in the history for every later request. Canceling the task
-  /// that reads the events interrupts the turn.
+  /// with no visible character, which would stay in the history for every later request. Canceling the task that
+  /// reads the events interrupts the turn.
   public func send(_ text: String) -> AsyncStream<ConversationEvent> {
     let (stream, events) = AsyncStream<ConversationEvent>.makeStream()
     guard turn == nil else {
@@ -239,7 +239,7 @@ public actor Conversation {
       events.finish()
       return stream
     }
-    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    guard text.unicodeScalars.contains(where: { !$0.properties.isWhitespace && !$0.isHidden }) else {
       events.yield(.notice("An empty message is not sent."))
       events.yield(.turnEnded(.failed("The message is empty.")))
       events.finish()

@@ -48,16 +48,22 @@ extension ApprovalRequest {
   /// `text` with every character that does not show as itself written as its code point.
   private static func visible(_ text: String) -> String {
     text.unicodeScalars.reduce(into: "") { shown, scalar in
-      let hidden =
-        switch scalar.properties.generalCategory {
-        case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned: true
-        default: scalar.properties.isDefaultIgnorableCodePoint
-        }
-      if hidden {
+      if scalar.isHidden {
         shown += "\\u{\(String(scalar.value, radix: 16))}"
       } else {
         shown.unicodeScalars.append(scalar)
       }
+    }
+  }
+}
+
+extension Unicode.Scalar {
+  /// Whether it does not show as itself: a control or format character, a line or paragraph separator, one for
+  /// private use or not yet assigned, or one that a display may ignore.
+  var isHidden: Bool {
+    switch properties.generalCategory {
+    case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned: true
+    default: properties.isDefaultIgnorableCodePoint
     }
   }
 }

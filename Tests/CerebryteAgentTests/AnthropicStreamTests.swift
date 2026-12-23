@@ -124,6 +124,73 @@ func stopReasonsMap(wire: String, reason: StopReason) throws {
     ])
 }
 
+/// The client asks for no stop sequence and cannot know what a new stop reason means, so neither is taken as a
+/// sign that the stream lost part of the reply.
+@Test(.timeLimit(.minutes(1)), arguments: ["stop_sequence", "something_new"])
+func openToolCallAtAnotherStopIsNeitherRunNorKept(reason: String) throws {
+  // The input reads as whole JSON, but the block was never closed.
+  let events = try assemble(
+    stream(
+      textStart(0), textDelta(0, "Looking."), blockStop(0), toolStart(index: 1),
+      jsonDelta("{}", index: 1), ending(reason)))
+
+  #expect(
+    events == [
+      .textDelta("Looking."),
+      .assistantContent(provider: "anthropic", .array([textBlock("Looking.")])),
+      .stop(.endTurn),
+    ])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["stop_sequence", "something_new"])
+func openTextAtAnotherStopIsKeptAsReceived(reason: String) throws {
+  let events = try assemble(
+    stream(toolStart(), blockStop(0), textStart(1), textDelta(1, "Half a "), ending(reason)))
+
+  #expect(
+    events == [
+      .textDelta("Half a "),
+      .toolCall(ToolCall(id: "toolu_1", name: "list_jobs", input: .object([:]))),
+      .assistantContent(
+        provider: "anthropic", .array([toolBlock(input: .object([:])), textBlock("Half a ")])),
+      .stop(.endTurn),
+    ])
+}
+
+/// The API refuses an empty text block, and thinking is only whole once its block is closed.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    textStart(0),
+    // Text of nothing but whitespace, which the API may refuse.
+    textStart(0) + textDelta(0, "\n\n"),
+    thinkingStart(0) + delta(0, "thinking_delta", "thinking", "Hmm"),
+    thinkingStart(0) + delta(0, "signature_delta", "signature", "sig"),
+    blockStart(0, #"{"type":"server_tool_use","id":"s1","name":"web_search","input":{}}"#),
+  ])
+func openBlockWithNothingToKeepIsLeftOutAtAnotherStop(block: String) throws {
+  let events = try assemble(stream(block, ending("something_new")))
+
+  #expect(events.filter { if case .textDelta = $0 { false } else { true } } == [.stop(.endTurn)])
+}
+
+/// A `fallback` block arrives whole, so it marks its boundary whether or not it was closed.
+@Test(.timeLimit(.minutes(1)), arguments: ["something_new", "max_tokens"])
+func openFallbackBlockStillLeavesOutWhatCameBeforeIt(reason: String) throws {
+  let events = try assemble(
+    stream(
+      signedThinking(0), textStart(1), textDelta(1, "One"), blockStop(1), toolStart(index: 2), blockStop(2),
+      blockStart(3, #"{"type":"fallback"}"#), ending(reason)))
+
+  #expect(
+    events.dropLast()
+      == [
+        .textDelta("One"),
+        .assistantContent(
+          provider: "anthropic", .array([textBlock("One"), .object(["type": .string("fallback")])])),
+      ])
+}
+
 @Test(.timeLimit(.minutes(1))) func overloadedErrorThrows() {
   #expect(throws: ProviderError.overloaded) {
     try assemble(stream(errorEvent("overloaded_error", "Overloaded")))
@@ -162,8 +229,8 @@ func stopReasonsMap(wire: String, reason: StopReason) throws {
     ])
 }
 
-/// The API refuses a thinking block sent back without its signature, so such a block fails its turn and is never
-/// kept.
+/// The API refuses a thinking block sent back without its signature, so a reply that keeps such a block fails
+/// its turn.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
@@ -174,6 +241,40 @@ func stopReasonsMap(wire: String, reason: StopReason) throws {
 func thinkingWithoutASignatureIsMalformed(block: String) {
   #expect(throws: ProviderError.badRequest("malformed stream: thinking without a signature")) {
     try assemble(stream(block, ending("end_turn")))
+  }
+}
+
+/// Only a block that is kept is sent back, so only its signature is needed.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("refusal", StopReason.refusal(category: nil)), ("schema_enforcement_failed", .schemaFailure),
+  ])
+func unsignedThinkingInADiscardedReplyIsNoError(wire: String, reason: StopReason) throws {
+  let events = try assemble(stream(thinkingStart(0), blockStop(0), ending(wire)))
+
+  #expect(events == [.stop(reason)])
+}
+
+@Test(.timeLimit(.minutes(1))) func unsignedThinkingBeforeAFallbackIsNoError() throws {
+  let events = try assemble(
+    stream(
+      thinkingStart(0), blockStop(0), blockStart(1, #"{"type":"fallback"}"#), blockStop(1),
+      ending("end_turn")))
+
+  #expect(
+    events == [
+      .assistantContent(provider: "anthropic", .array([.object(["type": .string("fallback")])])),
+      .stop(.endTurn),
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func unsignedThinkingAfterAFallbackIsMalformed() {
+  #expect(throws: ProviderError.badRequest("malformed stream: thinking without a signature")) {
+    try assemble(
+      stream(
+        blockStart(0, #"{"type":"fallback"}"#), blockStop(0), thinkingStart(1), blockStop(1),
+        ending("end_turn")))
   }
 }
 

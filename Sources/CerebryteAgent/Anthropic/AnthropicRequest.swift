@@ -197,6 +197,8 @@ public enum AnthropicRequest {
     return .array(
       try message.parts.compactMap { part in
         switch part {
+        // Only truly empty text is skipped. Whitespace alone is the model's own, and a request that changes an
+        // earlier message fails the prefix check on the thinking after it (build-with-claude/preserved-thinking).
         case .text(let text): return text.isEmpty ? nil : textBlock(text)
         case .toolCall(let call):
           return .object([
