@@ -136,9 +136,11 @@ final class TranscriptStore: Sendable {
       var removed = 0
       for name in try directory.names() where Self.conversationID(inFileName: name) != nil {
         guard let info = directory.info(of: name, in: opened), info.st_mode & S_IFMT == S_IFREG,
-          info.st_uid == directory.userID, Self.lastWritten(info) < cutoff
+          info.st_uid == directory.userID, Self.isExpired(info, before: cutoff)
         else { continue }
-        if directory.removeUnlessHeld(name, in: opened, identifiedBy: info) { removed += 1 }
+        if directory.removeUnlessHeld(name, in: opened, identifiedBy: info, expiredBefore: cutoff) {
+          removed += 1
+        }
       }
       return removed
     } catch {
@@ -151,8 +153,28 @@ final class TranscriptStore: Sendable {
     do {
       return try body()
     } catch {
-      throw error.inUse ? .inUse : .unsafeFile(error.reason)
+      throw error.error ?? .unsafeFile(error.reason)
     }
+  }
+
+  /// Whether `opened`, what `fstat` says of an open transcript, is still the file its name names, as `named`, what
+  /// `fstatat` says of that name, describes: nil when there is none.
+  static func isNamed(_ opened: stat, by named: stat?) -> Bool {
+    guard let named else { return false }
+    return opened.st_nlink > 0 && named.st_dev == opened.st_dev && named.st_ino == opened.st_ino
+  }
+
+  /// Whether what `info` describes was last written to before `cutoff`.
+  static func isExpired(_ info: stat, before cutoff: Date) -> Bool {
+    lastWritten(info) < cutoff
+  }
+
+  /// Whether `message` is text of the operator's alone, which waits for an answer when nothing follows it.
+  static func isOperatorText(_ message: ModelMessage) -> Bool {
+    message.role == .operator_ && !message.parts.isEmpty
+      && message.parts.allSatisfy { part in
+        if case .text = part { true } else { false }
+      }
   }
 
   /// Why what `info` describes cannot be the transcripts directory or a transcript, named `subject`; nil when it
@@ -205,6 +227,12 @@ final class TranscriptStore: Sendable {
         messageLines.append(index + 1)
       case .route(let name): loaded.routes.append(name)
       case .title(let title): loaded.title = title
+      case .withdrawn(let count):
+        guard count > 0, count <= loaded.history.count,
+          loaded.history.suffix(count).allSatisfy(Self.isOperatorText)
+        else { throw .damaged(line: index + 1) }
+        loaded.history.removeLast(count)
+        messageLines.removeLast(count)
       case .toolCall, .approval: break
       }
     }
@@ -335,10 +363,29 @@ final class TranscriptWriter: Sendable {
 
   func title(_ title: String) { write(.title(title)) }
 
+  /// The last `count` messages, text of the operator's that nothing answered, are no longer the conversation's: it
+  /// was resumed without them.
+  func withdraw(_ count: Int) { write(.withdrawn(count)) }
+
   /// Returns once every line given before is on disk or refused.
   func flush() async {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       writing.async { continuation.resume() }
+    }
+  }
+
+  /// Returns once every line given before is on disk or refused, and releases the transcript then: nothing given
+  /// after is kept.
+  func release() async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      writing.async {
+        self.state.withLock { state in
+          if let held = state.held { close(held.descriptor) }
+          state.held = nil
+          state.stopped = true
+        }
+        continuation.resume()
+      }
     }
   }
 
@@ -386,12 +433,12 @@ final class TranscriptWriter: Sendable {
 /// Why the transcripts directory, or a file in it, cannot be used.
 private struct Refusal: Error {
   let reason: String
-  /// Whether another writer holds the transcript.
-  var inUse = false
+  /// What the store throws for it; `unsafeFile` with the reason when nil.
+  let error: TranscriptError?
 
-  init(_ reason: String, inUse: Bool = false) {
+  init(_ reason: String, as error: TranscriptError? = nil) {
     self.reason = reason
-    self.inUse = inUse
+    self.error = error
   }
 }
 
@@ -469,9 +516,13 @@ private struct TranscriptDirectory: Sendable {
     guard let file = try openTranscript(name, in: directory, flags: O_WRONLY | O_APPEND) else { return nil }
     do throws(Refusal) {
       try lock(file.descriptor, name)
-      // Read once the lock is held: until then another writer could still have been adding to it.
+      // Read once the lock is held: until then another writer could still have been adding to it, and a prune
+      // removing it.
       var info = stat()
       guard fstat(file.descriptor, &info) == 0 else { throw Refusal("transcripts/\(name) cannot be opened") }
+      guard TranscriptStore.isNamed(info, by: self.info(of: name, in: directory)) else {
+        throw Refusal("transcripts/\(name) is gone", as: .notFound)
+      }
       return TranscriptWriter.Held(descriptor: file.descriptor, made: false, answeredEnd: info.st_size)
     } catch {
       close(file.descriptor)
@@ -512,9 +563,9 @@ private struct TranscriptDirectory: Sendable {
     defer { close(directory) }
     var info = stat()
     guard fstat(descriptor, &info) == 0 else { throw Refusal("\(subject) cannot be written") }
-    guard let named = self.info(of: name, in: directory), named.st_dev == info.st_dev,
-      named.st_ino == info.st_ino
-    else { throw Refusal("\(subject) is gone") }
+    guard TranscriptStore.isNamed(info, by: self.info(of: name, in: directory)) else {
+      throw Refusal("\(subject) is gone")
+    }
     try check(info, subject, kind: S_IFREG, mode: 0o600)
     var written: Int
     repeat {
@@ -534,9 +585,7 @@ private struct TranscriptDirectory: Sendable {
       guard let directory = try? openDirectory(creating: false) else { return }
       defer { close(directory) }
       // Only while the name is still this file's.
-      if let named = self.info(of: name, in: directory), named.st_dev == info.st_dev,
-        named.st_ino == info.st_ino
-      {
+      if TranscriptStore.isNamed(info, by: self.info(of: name, in: directory)) {
         unlinkat(directory, name, 0)
       }
     } else if info.st_size > held.answeredEnd, ftruncate(held.descriptor, held.answeredEnd) == 0 {
@@ -578,8 +627,11 @@ private struct TranscriptDirectory: Sendable {
   }
 
   /// Removes the transcript `name` in the open directory `directory`, still the file `info` describes, unless a
-  /// writer holds it. The lock a writer would take is held while it goes, so none can take the file up meanwhile.
-  func removeUnlessHeld(_ name: String, in directory: Int32, identifiedBy info: stat) -> Bool {
+  /// writer holds it or it was written to since `cutoff`. The lock a writer would take is held while it goes, so
+  /// none can take the file up meanwhile.
+  func removeUnlessHeld(
+    _ name: String, in directory: Int32, identifiedBy info: stat, expiredBefore cutoff: Date
+  ) -> Bool {
     let descriptor = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
     guard descriptor >= 0 else { return false }
     defer { close(descriptor) }
@@ -587,6 +639,11 @@ private struct TranscriptDirectory: Sendable {
     guard fstat(descriptor, &opened) == 0, opened.st_dev == info.st_dev, opened.st_ino == info.st_ino,
       flock(descriptor, LOCK_EX | LOCK_NB) == 0
     else { return false }
+    // Read again under the lock: a writer may have added a line, and let go, since `info` was read.
+    var locked = stat()
+    guard fstat(descriptor, &locked) == 0, TranscriptStore.isExpired(locked, before: cutoff) else {
+      return false
+    }
     return unlinkat(directory, name, 0) == 0
   }
 
@@ -594,7 +651,7 @@ private struct TranscriptDirectory: Sendable {
   private func lock(_ descriptor: Int32, _ name: String) throws(Refusal) {
     guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
       let held = errno == EWOULDBLOCK
-      throw Refusal("transcripts/\(name) \(held ? "is in use" : "cannot be locked")", inUse: held)
+      throw Refusal("transcripts/\(name) \(held ? "is in use" : "cannot be locked")", as: held ? .inUse : nil)
     }
   }
 
@@ -615,6 +672,8 @@ private struct TranscriptLine: Codable, Equatable {
     case approval(ApprovalDecision, callID: String, tool: String)
     case route(String)
     case title(String)
+    /// The operator's messages that nothing answered, this many of the last, were withdrawn.
+    case withdrawn(Int)
   }
 
   /// Unix seconds.
@@ -622,7 +681,7 @@ private struct TranscriptLine: Codable, Equatable {
   var event: Event
 
   private enum CodingKeys: String, CodingKey {
-    case kind, time, message, id, name, input, decision, route, title
+    case kind, time, message, id, name, input, decision, route, title, count
   }
 
   private static let decisions: [(name: String, decision: ApprovalDecision)] = [
@@ -662,6 +721,7 @@ private struct TranscriptLine: Codable, Equatable {
       event = .approval(decision, callID: try string(.id), tool: try string(.name))
     case "route": event = .route(try string(.route))
     case "title": event = .title(try string(.title))
+    case "withdrawn": event = .withdrawn(try container.decode(Int.self, forKey: .count))
     default: throw corrupted(.kind)
     }
   }
@@ -689,6 +749,9 @@ private struct TranscriptLine: Codable, Equatable {
     case .title(let title):
       try container.encode("title", forKey: .kind)
       try container.encode(title, forKey: .title)
+    case .withdrawn(let count):
+      try container.encode("withdrawn", forKey: .kind)
+      try container.encode(count, forKey: .count)
     }
   }
 

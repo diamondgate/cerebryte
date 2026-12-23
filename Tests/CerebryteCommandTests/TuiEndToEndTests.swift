@@ -46,15 +46,31 @@ struct RunningTui {
   }
 }
 
+/// Answers the requests for a conversation's title with `titles`, and every other with `conversation`, so that a
+/// test scripts the conversation's turns alone.
+struct TitlesApart: ModelProvider {
+  let conversation: any ModelProvider
+  let titles: any ModelProvider
+
+  var id: String { conversation.id }
+
+  func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, any Error> {
+    (request.system == ConversationTitle.system ? titles : conversation).stream(request)
+  }
+}
+
 extension CommandScene {
-  /// `cerebryte tui` itself on the scene's state directory and the coordinator at `coordinator`, through the
-  /// command's provider seam: `provider` answers in place of the model provider, and the `ANTHROPIC_API_KEY`
-  /// `apiKey` is the credential its chain gives. Everything else is the command's own wiring.
+  /// `cerebryte tui` itself, with `arguments`, on the scene's state directory and the coordinator at
+  /// `coordinator`, through the command's provider seam: `provider` answers in place of the model provider, except
+  /// for titles, which `titles` answers, and the `ANTHROPIC_API_KEY` `apiKey` is the credential its chain gives.
+  /// Everything else is the command's own wiring.
   func tuiApp(
     provider: any ModelProvider, device: ScriptedTerminal, at coordinator: String,
-    apiKey: String = "sk-test-\(UUID().uuidString)"
+    apiKey: String = "sk-test-\(UUID().uuidString)", arguments: [String] = [],
+    titles: any ModelProvider = ScriptedProvider(id: "anthropic", turns: [])
   ) async throws -> RunningTui {
-    let command = try TuiConversation.parse(["--state-directory", state.path, "--coordinator", coordinator])
+    let command = try TuiConversation.parse(
+      ["--state-directory", state.path, "--coordinator", coordinator] + arguments)
     var environment = environment(TestTerminal(), variables: ["ANTHROPIC_API_KEY": apiKey])
     environment.openTerminal = { () throws(TerminalError) in device }
     let given = Mutex<CredentialChain?>(nil)
@@ -62,7 +78,7 @@ extension CommandScene {
       do throws(Failure) {
         try await command.converse(in: environment) { (credentials) throws(Failure) -> any ModelProvider in
           given.withLock { $0 = credentials }
-          return provider
+          return TitlesApart(conversation: provider, titles: titles)
         }
         return .done
       } catch {
@@ -471,17 +487,13 @@ struct TuiEndToEndTests {
   }
 
   /// Over a session of reads, a submission, a cancel and a cancel the coordinator refuses, nothing the model is
-  /// sent and nothing journaled holds the identity's keys, a signature or a sealed payload the client sent, the
-  /// state directory's path or the provider credential.
+  /// sent, its title request among them, and nothing journaled holds the identity's keys, a signature or a sealed
+  /// payload the client sent, the state directory's path or the provider credential.
   @Test(.timeLimit(.minutes(1))) func nothingSecretLeavesTheMac() async throws {
     let session = try await LeakySession.run()
 
-    // As the provider would send each request: the system prompt, the tools, every message and tool result.
-    let sent = try session.requests.map { try AnthropicRequest.make($0, credential: session.credential) }
-    #expect(sent.allSatisfy { $0.headers["authorization"] == "Bearer \(session.apiKey)" })
-    session.expectNothingSecret(
-      in: sent.enumerated().map { ("request \($0.offset)", String(decoding: $0.element.body, as: UTF8.self)) }
-        + [("journal", session.journal)])
+    #expect(session.requests.count == 7)
+    session.expectNothingSecret(in: try session.sent() + [("journal", session.journal)])
   }
 
   @Test(.timeLimit(.minutes(1))) func clockWarningShowsInTheStatusLine() async throws {
@@ -533,7 +545,7 @@ struct TuiEndToEndTests {
 /// what must not leak from it. The scene, and so its state directory, lives as long as the session.
 struct LeakySession {
   let scene: CommandScene
-  /// Every request the model was sent, oldest first.
+  /// Every request the model was sent, oldest first, and then the one for the conversation's title.
   let requests: [ModelRequest]
   /// What the provider took from the credential chain, which holds `apiKey`.
   let credential: Credential
@@ -546,17 +558,20 @@ struct LeakySession {
     let device = ScriptedTerminal(columns: 200)
     let recorded = RecordedRequests()
     let apiKey = "sk-test-\(UUID().uuidString)"
+    let titles = scripted([[.textDelta("Looking around"), .stop(.endTurn)]])
     let ran = Mutex<(requests: [ModelRequest], credential: Credential, journal: String)?>(nil)
     try await serving(scene, making: .nothing, recording: recorded) { coordinator in
       let earlier = try await submitted(scene, at: coordinator)
       let provider = scripted(turns(cancelling: earlier))
-      let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator, apiKey: apiKey)
+      let tui = try await scene.tuiApp(
+        provider: provider, device: device, at: coordinator, apiKey: apiKey, titles: titles)
       device.type("look around, run a diagnostic and cancel my jobs\r")
       for (tool, count) in [("submitDiagnostic", 1), ("cancelJob", 1), ("cancelJob", 2)] {
         try #require(await tui.waitForCard(tool, count: count))
         device.type("y")
       }
       #expect(await device.waitForOutput(containing: "⏺ Done.\n"))
+      #expect(await eventually { titles.requests.count == 1 })
       // Taken from the chain as the provider takes it, which `/stats` then names.
       let credential = try await tui.credentials.credential(for: "anthropic")
       device.type("/stats\r")
@@ -569,12 +584,32 @@ struct LeakySession {
       #expect(try #require(results(in: requests.last).first).content.contains("not_found"))
       #expect(try tui.journal.map(\.outcome) == ["started", "ok", "started", "ok", "started", "refused"])
       #expect(recorded.all.filter { $0.path == "/jobs/{jobId}/cancel" }.count == 2)
-      ran.withLock { $0 = (requests, credential, tui.journalText) }
+      ran.withLock { $0 = (requests + titles.requests, credential, tui.journalText) }
     }
     let session = try #require(ran.withLock { $0 })
     return LeakySession(
       scene: scene, requests: session.requests, credential: session.credential, apiKey: apiKey,
       journal: session.journal, needles: try LeakNeedles(scene: scene, recorded: recorded))
+  }
+
+  /// Each request as the provider would send it, named: the system prompt, the tools, every message and tool
+  /// result, and the credential, which only its header may hold.
+  func sent() throws -> [(String, String)] {
+    let sent = try requests.map { try AnthropicRequest.make($0, credential: credential) }
+    #expect(sent.allSatisfy { $0.headers["authorization"] == "Bearer \(apiKey)" })
+    return sent.enumerated().map {
+      ("request \($0.offset)", String(decoding: $0.element.body, as: UTF8.self))
+    }
+  }
+
+  /// Every transcript in the scene's state directory, by name, with what it holds.
+  var transcripts: [(String, String)] {
+    get throws {
+      let directory = scene.state.file(TranscriptStore.directoryName)
+      return try FileManager.default.contentsOfDirectory(atPath: directory).sorted().map { name in
+        (name, try String(contentsOfFile: "\(directory)/\(name)", encoding: .utf8))
+      }
+    }
   }
 
   /// The model's side of the session: reads, a submission, a cancel of `earlier`, a cancel of a job there is not,
@@ -598,50 +633,6 @@ struct LeakySession {
       #expect(!haystack.contains(apiKey), "the credential is in the \(place)")
     }
   }
-}
-
-/// The session of ``LeakySession``, run by a conversation with the tools the tui gives it, its changes approved by a
-/// stand-in for the operator, so that a test sees each message through `onAppend`.
-struct LeakyConversation {
-  /// The conversation's whole history, its last reply included.
-  let history: [ModelMessage]
-  let needles: LeakNeedles
-
-  /// The session on `scene`, by the conversation `id`, which calls `onAppend` with each message.
-  static func run(
-    in scene: CommandScene, id: String, onAppend: @escaping @Sendable (ModelMessage) -> Void
-  ) async throws -> LeakyConversation {
-    let recorded = RecordedRequests()
-    let kept = Mutex<[ModelMessage]>([])
-    try await serving(scene, making: .nothing, recording: recorded) { coordinator in
-      let earlier = try await submitted(scene, at: coordinator)
-      let invocations = ToolInvocations(
-        global: try GlobalOptions.parse(["--state-directory", scene.state.path, "--coordinator", coordinator]
-        ),
-        environment: scene.environment(TestTerminal()), logger: scene.log.logger,
-        stateLockWaitMilliseconds: 100)
-      let provider = scripted(LeakySession.turns(cancelling: earlier))
-      let conversation = try Conversation(
-        system: "system", tools: ReadTools.all(invocations) + ChangeTools.all(invocations),
-        router: Router(config: .defaults, providers: [provider.id: provider]),
-        permissions: PermissionEngine(rules: []), approver: ApprovingEveryCall(),
-        journal: AuditJournal(path: scene.state.file(TuiConversation.journalFileName)), onAppend: onAppend,
-        id: id)
-      for await _ in await conversation.send("look around, run a diagnostic and cancel my jobs") {}
-
-      #expect(provider.requests.count == 6)
-      #expect(try await state(of: earlier, in: scene) == .canceled)
-      let history = await conversation.history
-      kept.withLock { $0 = history }
-    }
-    return LeakyConversation(
-      history: kept.withLock { $0 }, needles: try LeakNeedles(scene: scene, recorded: recorded))
-  }
-}
-
-/// Approves every call once, as an operator answering `y` to each card would.
-private struct ApprovingEveryCall: Approver {
-  func approve(_ request: ApprovalRequest) async -> ApprovalDecision { .once }
 }
 
 /// What must never reach the model, the journal or a transcript, each in every text form it could take there.

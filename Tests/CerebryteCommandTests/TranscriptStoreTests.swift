@@ -531,6 +531,89 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
       == "transcripts/x.jsonl belongs to another user")
 }
 
+/// What tells whether a held transcript is still the file its name names, and whether a transcript is past its
+/// retention, on what `fstat` and `fstatat` could say: each runs again once the transcript is locked, which only a
+/// race between two processes could make give another answer.
+@Test(.timeLimit(.minutes(1))) func lockedTranscriptIsCheckedAgain() {
+  func info(device: dev_t = 1, inode: ino_t = 2, links: nlink_t = 1, modified seconds: Int = 0) -> stat {
+    var info = stat()
+    info.st_dev = device
+    info.st_ino = inode
+    info.st_nlink = links
+    info.st_mtimespec.tv_sec = seconds
+    return info
+  }
+
+  #expect(TranscriptStore.isNamed(info(), by: info()))
+  #expect(!TranscriptStore.isNamed(info(), by: nil))
+  #expect(!TranscriptStore.isNamed(info(), by: info(inode: 3)))
+  #expect(!TranscriptStore.isNamed(info(), by: info(device: 4)))
+  #expect(!TranscriptStore.isNamed(info(links: 0), by: info()))
+  let cutoff = Date(timeIntervalSince1970: 100)
+  #expect(TranscriptStore.isExpired(info(modified: 99), before: cutoff))
+  #expect(!TranscriptStore.isExpired(info(modified: 100), before: cutoff))
+}
+
+// MARK: withdrawn messages
+
+/// A conversation resumed without the operator's messages that nothing answered keeps them out of its history
+/// from then on, though they stay in the file.
+@Test(.timeLimit(.minutes(1))) func withdrawnMessagesAreLeftOut() async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let second = ModelMessage(role: .operator_, parts: [.text("and the other?")])
+  let id = try await kept([asked, reply, asked, second], in: store)
+  #expect(try store.load(id).endsUnanswered)
+
+  let writer = try store.writer(for: id)
+  writer.withdraw(2)
+  writer.append(second)
+  writer.append(reply)
+  await writer.flush()
+
+  let loaded = try store.load(id)
+  #expect(loaded.history == [asked, reply, second, reply])
+  #expect(!loaded.endsUnanswered)
+  #expect(
+    try kinds(in: transcriptPath(id, in: state)) == [
+      "operator", "assistant", "operator", "operator", "withdrawn", "operator", "assistant",
+    ])
+}
+
+/// A withdrawn line that does not follow as many of the operator's unanswered messages as it names was not written
+/// by a writer.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ([asked, reply, asked], 0), ([asked, reply, asked], 2), ([asked, calls, answered], 1),
+    ([asked, reply], 1),
+  ])
+func withdrawnLineThatFitsNothingIsDamaged(history: [ModelMessage], count: Int) async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = try await kept(history, in: store)
+  let writer = try store.writer(for: id)
+  writer.withdraw(count)
+  await writer.flush()
+
+  #expect(throws: TranscriptError.damaged(line: history.count + 1)) { try store.load(id) }
+}
+
+/// A released writer keeps nothing given after it, and lets the transcript go.
+@Test(.timeLimit(.minutes(1))) func releasedWriterKeepsNothingMore() async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = UUID().uuidString
+  let writer = try store.writer(for: id)
+  writer.append(asked)
+  await writer.release()
+  writer.append(reply)
+  await writer.flush()
+
+  #expect(try store.load(id).history == [asked])
+  _ = try store.writer(for: id)
+}
+
 // MARK: listing and retention
 
 @Test(.timeLimit(.minutes(1))) func listIsNewestFirstWithTitles() async throws {
@@ -607,30 +690,26 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
 
 // MARK: secrets
 
-/// The leak check of `nothingSecretLeavesTheMac`, over the transcript of its session: the whole conversation, its
-/// last reply included, as `onAppend` gives it, with every call and decision, the route and a title.
+/// The leak check of `nothingSecretLeavesTheMac`, the provider credential included, over the transcript the tui
+/// kept of its session: the whole conversation, its last reply included, with every call and decision, the route
+/// and the title.
 @Test(.timeLimit(.minutes(1))) func noSecretsInTranscripts() async throws {
-  let scene = try await CommandScene()
+  let session = try await LeakySession.run()
+  let transcripts = try session.transcripts
+  try #require(transcripts.count == 1)
+  let (name, transcript) = transcripts[0]
   let store = TranscriptStore(
-    stateDirectory: scene.state.path, settings: TuiSettings(), clock: ManualClock(1_000))
-  let id = UUID().uuidString
-  let writer = try store.writer(for: id)
-  let session = try await LeakyConversation.run(in: scene, id: id) { message in
-    writer.append(message)
-    for case .toolCall(let call) in message.parts {
-      writer.toolCall(call)
-      writer.approval(.once, for: call)
-    }
-  }
-  writer.route("default")
-  writer.title("look around, run a diagnostic and cancel my jobs")
-  await writer.flush()
+    stateDirectory: session.scene.state.path, settings: TuiSettings(), clock: ManualClock(1_000))
+  let loaded = try store.load(String(name.dropLast(".jsonl".count)))
 
-  #expect(session.history.last == ModelMessage(role: .assistant, parts: [.text("Done.")]))
-  #expect(try store.load(id).history == session.history)
-  let transcript = try String(contentsOfFile: transcriptPath(id, in: scene.state), encoding: .utf8)
-  #expect(transcript.components(separatedBy: "\n").count > session.history.count)
-  session.needles.expectNone(in: [("transcript", transcript)])
+  let last = try #require(session.requests.dropLast().last)
+  #expect(loaded.history == last.messages + [ModelMessage(role: .assistant, parts: [.text("Done.")])])
+  #expect(loaded.title == "Looking around")
+  let kinds = try kinds(in: session.scene.state.file("transcripts/\(name)"))
+  #expect(kinds.filter { $0 == "tool_call" }.count == 8)
+  #expect(kinds.filter { $0 == "approval" }.count == 3)
+  #expect(kinds.first == "route")
+  session.expectNothingSecret(in: [("transcript", transcript)])
 }
 
 // MARK: settings
