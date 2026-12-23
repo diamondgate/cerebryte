@@ -133,7 +133,8 @@ jobs:
       # What `swift test --skip-build` needs: the debug products (the test bundle, the executables the real-process
       # tests start, their resource bundles) and the build description. Left out, because no test run reads them:
       # the compiler's per-target intermediates (*.build), its module cache, the index store, the debug symbols,
-      # the module interfaces, and the dependency checkouts and clones. Tarred, so the executables keep their
+      # the module interfaces, and the dependency clones. The checkouts stay: without them SwiftPM fetches every
+      # dependency again, in each shard. Tarred, so the executables keep their
       # exec bit, which an artifact upload does not promise.
       - name: Pack the products
         run: |
@@ -145,7 +146,6 @@ jobs:
             --exclude='.build/arm64-apple-macosx/debug/Modules-tool' \
             --exclude='.build/arm64-apple-macosx/debug/*.dSYM' \
             --exclude='.build/arm64-apple-macosx/debug/*.product' \
-            --exclude='.build/checkouts' \
             --exclude='.build/repositories' \
             .build
           ls -l "$RUNNER_TEMP/products.tgz"
