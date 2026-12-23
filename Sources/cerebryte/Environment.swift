@@ -2,6 +2,7 @@ import CerebryteAgent
 import CerebryteClient
 import CerebryteDeviceEnrollment
 import CerebryteProtocol
+import CerebryteSessionClient
 import CerebryteStorage
 import CerebryteTerminal
 import Foundation

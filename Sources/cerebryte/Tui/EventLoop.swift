@@ -1,5 +1,6 @@
 import CerebryteAgent
 import CerebryteClient
+import CerebryteSessionClient
 import CerebryteTerminal
 
 /// One thing the terminal app reacts to.

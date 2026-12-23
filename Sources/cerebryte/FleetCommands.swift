@@ -3,6 +3,7 @@ import CerebryteAPI
 import CerebryteClient
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteSessionClient
 import Foundation
 import Logging
 

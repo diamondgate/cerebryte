@@ -237,16 +237,27 @@ var targets: [Target] = [
       ],
       swiftSettings: strict
     ),
-    // A client of the control API, such as the command-line client: its roster, its sessions with the coordinator,
-    // the API's generated client carried inside them, and its enrollment as an operator device.
+    // The initiator's side of a session with the coordinator, shared by every process that opens one: the session it
+    // holds, the carriers that reach the coordinator, the roster it checks the coordinator against, and the API's
+    // generated client carried inside the session.
     .target(
-      name: "CerebryteClient",
+      name: "CerebryteSessionClient",
       dependencies: [
-        "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteSession",
+        "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteProtocol", "CerebryteSession",
         "CerebryteStorage",
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
+      ],
+      swiftSettings: strict
+    ),
+    // A client of the control API, such as the command-line client: its roster, its enrollment as an operator device,
+    // and the jobs it submits and checks.
+    .target(
+      name: "CerebryteClient",
+      dependencies: [
+        "CerebryteDeviceEnrollment", "CerebryteJobs", "CerebryteProtocol", "CerebryteSession",
+        "CerebryteSessionClient", "CerebryteStorage", .product(name: "Logging", package: "swift-log"),
       ],
       swiftSettings: strict
     ),
@@ -255,7 +266,8 @@ var targets: [Target] = [
       dependencies: [
         "CerebryteClient", "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
         "CerebryteJobs",
-        "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteStorage", "CerebryteTestSupport",
+        "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteSessionClient",
+        "CerebryteStorage", "CerebryteTestSupport",
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
@@ -289,8 +301,8 @@ var targets: [Target] = [
       dependencies: [
         "CerebryteAgent", "CerebryteAPI", "CerebryteClient", "CerebryteCommandLine", "CerebryteCore",
         "CerebryteDeviceEnrollment", "CerebryteEnrollment",
-        "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol", "CerebryteSession", "CerebryteStorage",
-        "CerebryteTerminal",
+        "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol", "CerebryteSession",
+        "CerebryteSessionClient", "CerebryteStorage", "CerebryteTerminal",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),
@@ -347,8 +359,8 @@ var targets: [Target] = [
       dependencies: [
         "cerebryte", "CerebryteAgent", "CerebryteAPI", "CerebryteClient", "CerebryteCoordinator",
         "CerebryteDeviceEnrollment", "CerebryteEnrollment",
-        "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteStorage",
-        "CerebryteTerminal", "CerebryteTestSupport",
+        "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteSessionClient",
+        "CerebryteStorage", "CerebryteTerminal", "CerebryteTestSupport",
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "HummingbirdTesting", package: "hummingbird"),
         .product(name: "Logging", package: "swift-log"),

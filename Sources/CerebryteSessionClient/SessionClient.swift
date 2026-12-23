@@ -57,7 +57,7 @@ public actor SessionClient {
   }
 
   private let identity: SessionIdentity
-  private let roster: ClientRoster
+  private let roster: any SessionRoster
   private let carrier: any SessionCarrier
   private let clock: any VerifyingClock & SigningClock
   private let logger: Logger
@@ -74,7 +74,7 @@ public actor SessionClient {
   ///   - onSessionOpened: handed each session as it opens, a new one after the coordinator lost the last included, so
   ///     its caller can warn of the clock offset as it chooses.
   public init(
-    identity: SessionIdentity, roster: ClientRoster, carrier: any SessionCarrier,
+    identity: SessionIdentity, roster: any SessionRoster, carrier: any SessionCarrier,
     clock: any VerifyingClock & SigningClock,
     logger: Logger, monotonic: any Clock<Duration> = ContinuousClock(),
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil

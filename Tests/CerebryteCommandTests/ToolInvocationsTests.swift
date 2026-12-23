@@ -1,5 +1,6 @@
 import CerebryteAgent
 import CerebryteProtocol
+import CerebryteSessionClient
 import CerebryteTestSupport
 import Foundation
 import Synchronization
