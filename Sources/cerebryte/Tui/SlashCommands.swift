@@ -243,14 +243,16 @@ final class SlashCommands: SlashCommandTable {
     }
     let removing = touchAllows.contains(index) ? touchAllows : [index]
     let rule = fileRules[index]
+    let others = removing.filter { $0 != index }.map {
+      "\($0 + firstNumber) (\(RuleText.shown(fileRules[$0])))"
+    }
     for dropped in removing.reversed() { fileRules.remove(at: dropped) }
     if let refusal = await save(fileRules, repairing: offending) { return [refusal] }
-    let others = removing.filter { $0 != index }.map { "\($0 + firstNumber)" }
     var lines = [
       others.isEmpty
         ? "removed from \(Self.rulesFileName): \(RuleText.shown(rule))"
-        : "removed rule \(number), and also rule\(others.count > 1 ? "s" : "") \(others.joined(separator: ", ")): "
-          + "no rule may allow a tool that needs your presence"
+        : "removed rule \(number) (\(RuleText.shown(rule))), and also rule\(others.count > 1 ? "s" : "") "
+          + "\(others.joined(separator: ", ")): no rule may allow a tool that needs your presence"
     ]
     if let problem = file.withLock({ $0.problem }) {
       lines.append("\(Self.rulesFileName) is still not in force: \(problem)")
