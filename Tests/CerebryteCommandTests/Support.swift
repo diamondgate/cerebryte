@@ -4,6 +4,7 @@ import CerebryteJobs
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteSession
+import CerebryteSessionClient
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation

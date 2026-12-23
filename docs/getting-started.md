@@ -273,7 +273,8 @@ With an `ant` sign-in or `ANTHROPIC_API_KEY` set, skip the first command ([order
 | `Sources/CerebryteTestSupport` | Throwaway test fleets, clocks and fixtures, for tests only. |
 | `Sources/CerebryteDeviceEnrollment` | The device's side of enrollment, shared by the worker and the coordinator: the steps from bundle to adoption, and the node key. macOS only. |
 | `Sources/CerebryteWorker`, `Sources/cerebryte-worker` | Worker agent library and executable. macOS only. |
-| `Sources/CerebryteClient` | The client's side: its state, roster and sessions, enrollment as an operator device, sealing and signing job requests, and checking results. macOS only. |
+| `Sources/CerebryteSessionClient` | The initiator's side of a session with the coordinator, shared by every process that opens one: the session, the carriers that reach the coordinator, the roster it is checked against, and the API's generated client carried inside it. macOS only. |
+| `Sources/CerebryteClient` | The client's side: its state and roster, enrollment as an operator device, sealing and signing job requests, and checking results. macOS only. |
 | `Sources/cerebryte` | The `cerebryte` CLI ([cli.md](cli.md)). macOS only. |
 | `Sources/cerebryte-dev` | Insecure development tooling that plays a development fleet's authority: create the fleet, issue enrollment tokens and approve enrollments, set identities' status, and sign rosters and checkpoints with its development key, sending them on request to a coordinator on its own Mac, at a loopback address or an address of one of its interfaces. macOS only; never a release product. |
 | `Tests/` | Swift Testing suites, one per target. |

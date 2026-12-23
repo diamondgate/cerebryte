@@ -11,6 +11,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteClient
+@testable import CerebryteSessionClient
 
 // The session client against a responder made from the session library: it catches up its roster, checks the
 // responder hint against it, shakes hands, carries the generated client's calls one at a time, opens one new session

@@ -1,6 +1,7 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteProtocol
+import CerebryteSessionClient
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation

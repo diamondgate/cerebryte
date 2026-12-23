@@ -2,6 +2,7 @@ import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteSession
+import CerebryteSessionClient
 import CerebryteStorage
 import Foundation
 import Logging
@@ -11,7 +12,7 @@ import Synchronization
 /// from version 1 and the newest checkpoint, in `client.sqlite`, verified from `fleet-trust.json` and kept current
 /// through the signed directory. It is fresh while a checkpoint for the roster held is within the compiled bound workers
 /// apply to work without secrets, measured as they measure it, and the client opens no session past it.
-public final class ClientRoster: Sendable {
+public final class ClientRoster: SessionRoster {
   /// The work whose staleness bound the client holds itself to.
   static let boundingWork = WorkKind.other
   /// How long each directory request stays valid, as for every request answered at once.

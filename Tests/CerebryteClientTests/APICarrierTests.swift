@@ -9,6 +9,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteClient
+@testable import CerebryteSessionClient
 
 // The carrier over the generated client (docs/spec/session.md, "Over the API"): every answer the coordinator gives a
 // session call, mapped as the session client expects it, and every refusal's reason checked before it is used.
