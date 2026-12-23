@@ -92,7 +92,7 @@ jobs:
       # most once a week and unused entries expire after 7 days. A branch saves only when it found no entry of the
       # current format, which is once, before main has one. Only the last shard saves, from a green run, so a
       # half-built directory is never kept. Any restored directory is only a starting point: `swift build` below
-      # always runs, so a miss, an old entry or a damaged one costs time, never correctness.
+      # always runs, so a miss, an old entry or a damaged one costs only time, never correctness.
       - name: Week of the build cache
         id: build-cache-week
         run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
