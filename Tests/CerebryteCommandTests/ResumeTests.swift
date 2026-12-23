@@ -316,6 +316,13 @@ struct ResumeTests {
     #expect(request.route.name == "quick")
     #expect(request.tools.isEmpty)
     #expect(request.system == ConversationTitle.system)
+    let sent = try JSONDecoder().decode(
+      JSONValue.self,
+      from: AnthropicRequest.make(
+        request, credential: Credential(kind: .apiKey("fake-\(UUID().uuidString)"), source: "test")
+      ).body)
+    #expect(sent["tools"] == nil)
+    #expect(sent["tool_choice"] == nil)
     #expect(
       request.messages == [
         said("<operator_message>\nhow many nodes?\n</operator_message>\n<reply>\nLooking.\n</reply>")

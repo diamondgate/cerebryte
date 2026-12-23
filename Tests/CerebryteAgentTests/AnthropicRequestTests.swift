@@ -72,6 +72,15 @@ import Testing
   #expect(body["stream"] == .bool(true))
 }
 
+/// A request with no tools sends neither `tools` nor `tool_choice`, which the API takes only together with tools.
+@Test(.timeLimit(.minutes(1))) func noToolsSendsNoToolKeys() throws {
+  let body = try body(of: request(tools: []))
+
+  #expect(body["tools"] == nil)
+  #expect(body["tool_choice"] == nil)
+  #expect(body["messages"] != nil)
+}
+
 @Test(.timeLimit(.minutes(1))) func serverSideFallbackForOpus() throws {
   let parts = try AnthropicRequest.make(
     request(model: "claude-opus-5-6"), credential: fakeCredential(.apiKey))
