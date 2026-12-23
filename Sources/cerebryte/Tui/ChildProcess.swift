@@ -46,7 +46,7 @@ enum ChildProcess {
   /// it, and reading the terminal would stop it until the deadline. Its group is held in `groups` while it
   /// runs, for the client to kill as it ends (``ChildGroups/killAll()``); with every slot taken, or once the
   /// client is ending, no child is started. Killing it kills what it started too: its group, and what left
-  /// the group, found by following the process tree down from it (``killTree(from:maximumPasses:)``).
+  /// the group, found by following the process tree down from it (``killTree(from:maximumPasses:signals:)``).
   /// A process that has left both, such as one in a group of its own whose parent had exited already, is not
   /// found, nor, rarely, one started while the tree is being stopped. Such a process may hold the child's
   /// output open, so the output is not read past a kill.
@@ -241,23 +241,25 @@ enum ChildProcess {
   }
 
   /// Stops the process group `root` leads, then `root` and the processes descended from it, then kills them
-  /// all: those found, children first, then the group, which reaches its members that have left the tree.
-  /// `root` must not yet be reaped, so that no other group can have its id. Each is stopped before its
-  /// children are listed. That narrows two windows without closing them: a fork under way when its parent is
-  /// stopped still completes, and a stopped parent blocked in `waitpid` still reaps, which frees the pid it
-  /// reaped. The walk ends after two passes in a row, a few milliseconds apart, find no new process, or after
-  /// `maximumPasses`, as when one refuses to stop and keeps forking; then what was found is killed.
+  /// all: those found below `root`, children first, then the group, which reaches its members that have left
+  /// the tree, then `root`. `root` must not yet be reaped, so that no other group can have its id. Each is
+  /// stopped before its children are listed. That narrows two windows without closing them: a fork under way
+  /// when its parent is stopped still completes, and a stopped parent blocked in `waitpid` still reaps, which
+  /// frees the pid it reaped. The walk ends after two passes in a row, a few milliseconds apart, find no new
+  /// process, or after `maximumPasses`, as when one refuses to stop and keeps forking; then what was found is
+  /// killed.
   ///
   /// No process in this process's own group is stopped, as one that has joined it may have: it is only
-  /// killed. The system hangs up every process in a group that is orphaned while one of its members is
-  /// stopped.
-  static func killTree(from root: pid_t, maximumPasses: Int = 32) {
+  /// killed. The system hangs up and continues every process in a group that is orphaned while one of its
+  /// members is stopped. While `root` lives, its parent, this process, keeps its group from being orphaned,
+  /// so `root` is killed last, once the rest of its group has been.
+  static func killTree(from root: pid_t, maximumPasses: Int = 32, signals: ProcessSignals = .system) {
     guard isKillable(root) else { return }
     let group = group(ledBy: root)
-    if let group { _ = killpg(group, SIGSTOP) }
+    if let group { signals.group(group, SIGSTOP) }
     var tree: [pid_t] = []
     func take(_ pid: pid_t) {
-      if getpgid(pid) != getpgrp() { _ = kill(pid, SIGSTOP) }
+      if getpgid(pid) != getpgrp() { signals.process(pid, SIGSTOP) }
       tree.append(pid)
     }
     take(root)
@@ -275,8 +277,9 @@ enum ChildProcess {
       }
       quietPasses = grew ? 0 : quietPasses + 1
     }
-    for pid in tree.reversed() { _ = kill(pid, SIGKILL) }
-    if let group { _ = killpg(group, SIGKILL) }
+    for pid in tree.dropFirst().reversed() { signals.process(pid, SIGKILL) }
+    if let group { signals.group(group, SIGKILL) }
+    signals.process(root, SIGKILL)
   }
 
   /// Whether `pid` may be stopped and killed as part of a tree: never launchd, this process, or a pid that `kill`

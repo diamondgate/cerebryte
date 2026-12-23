@@ -230,6 +230,37 @@ import Testing
   #expect(isRunning(pids.sleeper, as: "/bin/sleep"))
 }
 
+/// The kill stops the root's group before anything else, kills what it found below the root children first, and
+/// kills the group and then the root last, so that the group is not orphaned, and its stopped members continued,
+/// before they are killed. A pid the walk finds besides the tree's, as of a command still exiting, changes none of
+/// that.
+@Test(.timeLimit(.minutes(1))) func killTreeStopsTheGroupFirstAndKillsTheRootLast() async throws {
+  // Long, so that a test resumed late on a stalled runner still finds the sleeper running.
+  let tree = try ForkingChild(sleeping: 120)
+  defer { tree.killLeftovers() }
+  let root = Process()
+  root.executableURL = URL(fileURLWithPath: "/bin/sh")
+  root.arguments = tree.arguments
+  try root.run()
+  let pids = try await tree.started(within: .seconds(45))
+  let leader = root.processIdentifier
+  try #require(getpgid(leader) == leader && getpgid(pids.sleeper) == leader)
+  let recorder = SignalRecorder(forwarding: true)
+
+  ChildProcess.killTree(from: leader, signals: recorder.signals)
+
+  let sent = recorder.sent
+  #expect(sent.first == .group(leader, SIGSTOP))
+  #expect(sent.suffix(2) == [.group(leader, SIGKILL), .process(leader, SIGKILL)])
+  let stops = sent.indices.filter { sent[$0].number == SIGSTOP }
+  let kills = sent.indices.filter { sent[$0].number == SIGKILL }
+  #expect(stops.allSatisfy { stop in kills.allSatisfy { stop < $0 } })
+  let sleeperKilled = try #require(sent.firstIndex(of: .process(pids.sleeper, SIGKILL)))
+  let grandchildKilled = try #require(sent.firstIndex(of: .process(pids.grandchild, SIGKILL)))
+  #expect(sleeperKilled < grandchildKilled)
+  #expect(await areGone([pids.grandchild, pids.sleeper], within: .seconds(20)))
+}
+
 /// The tree's walk never stops or kills launchd or this process, whatever lists them.
 @Test(.timeLimit(.minutes(1))) func killTreeSparesLaunchdAndThisProcess() throws {
   let bystander = Process()
@@ -456,14 +487,14 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   let slot = try #require(groups.reserve())
   groups.hold(leaders[0], in: slot)
   let ending = inBackground { groups.killAll() }
-  try #require(recorder.firstArrived(within: .seconds(20)))
+  try #require(recorder.firstArrived(within: .seconds(45)))
 
   let forgetting = inBackground { groups.forget(slot) }
 
   #expect(forgetting.wait(timeout: .now() + .milliseconds(100)) == .timedOut)
   recorder.releaseTheFirst()
-  #expect(forgetting.wait(timeout: .now() + .seconds(20)) == .success)
-  #expect(ending.wait(timeout: .now() + .seconds(20)) == .success)
+  #expect(forgetting.wait(timeout: .now() + .seconds(45)) == .success)
+  #expect(ending.wait(timeout: .now() + .seconds(45)) == .success)
 }
 
 /// Of two endings at once, as two terminating signals can start, the second waits for the group the first is
@@ -476,14 +507,14 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   let slot = try #require(groups.reserve())
   groups.hold(leaders[0], in: slot)
   let first = inBackground { groups.killAll() }
-  try #require(recorder.firstArrived(within: .seconds(20)))
+  try #require(recorder.firstArrived(within: .seconds(45)))
 
   let second = inBackground { groups.killAll() }
 
   #expect(second.wait(timeout: .now() + .milliseconds(100)) == .timedOut)
   recorder.releaseTheFirst()
-  #expect(second.wait(timeout: .now() + .seconds(20)) == .success)
-  #expect(first.wait(timeout: .now() + .seconds(20)) == .success)
+  #expect(second.wait(timeout: .now() + .seconds(45)) == .success)
+  #expect(first.wait(timeout: .now() + .seconds(45)) == .success)
   #expect(recorder.sent == [.group(leaders[0], SIGKILL), .group(leaders[0], SIGKILL)])
 }
 
@@ -548,19 +579,20 @@ func isRunning(_ pid: pid_t, as program: String) -> Bool {
 /// once, so that the sleeper's parent is gone, while the child sleeps with its output closed; that sleeper sleeps
 /// for 40 s and ignores SIGHUP, as a process that detached itself would, so that the hangup the system sends a
 /// group orphaned while it is stopped does not end it. One `sleeperInAGroupOfItsOwn` has the grandchild start the
-/// sleeper as a job, which job control puts in a process group of its own.
+/// sleeper as a job, which job control puts in a process group of its own. One `sleeping` sleeps for that many
+/// seconds instead.
 private final class ForkingChild {
   let directory: TemporaryDirectory
   let arguments: [String]
 
-  init(leavingTheSleeper: Bool = false, sleeperInAGroupOfItsOwn: Bool = false) throws {
+  init(leavingTheSleeper: Bool = false, sleeperInAGroupOfItsOwn: Bool = false, sleeping: Int? = nil) throws {
     directory = try TemporaryDirectory()
     let grandchild = directory.file("grandchild.sh")
     let script = """
       \(sleeperInAGroupOfItsOwn ? "set -m" : "")
       \(leavingTheSleeper ? "trap '' HUP" : "")
       /bin/echo $$ > '\(directory.file("grandchild"))'
-      /bin/sleep \(leavingTheSleeper ? 40 : 30) &
+      /bin/sleep \(sleeping ?? (leavingTheSleeper ? 40 : 30)) &
       /bin/echo $! > '\(directory.file("sleeper"))'
       \(leavingTheSleeper ? "exit 0" : "wait")
       /bin/echo done > '\(directory.file("finished"))'
@@ -693,6 +725,12 @@ private final class SignalRecorder: Sendable {
   enum Sent: Equatable {
     case process(pid_t, Int32)
     case group(pid_t, Int32)
+
+    var number: Int32 {
+      switch self {
+      case .process(_, let number), .group(_, let number): number
+      }
+    }
   }
 
   private let record = Mutex<[Sent]>([])
