@@ -1010,13 +1010,15 @@ private final class EnrollingCoordinator: CoordinatorTransport, EnrollmentTransp
     fleet.clock.advance(by: 2)
     monotonic.advance(by: .seconds(2))
   }
+  // The approval comes while the worker sleeps. Stored during the poll the last step woke, it could be taken by that
+  // poll, and the worker, enrolled, would never sleep again.
+  try await eventually { monotonic.sleeperCount == 1 }
   let pending = try PendingEnrollment(restoring: try #require(try files.request()))
   let approval = try scene.approve(pending)
   coordinator.enrollment.state.withLock {
     $0.rosters.append(approval.roster.encoded)
     $0.responses[pending.requestID] = approval.response
   }
-  try await eventually { monotonic.sleeperCount == 1 }
   fleet.clock.advance(by: 2)
   monotonic.advance(by: .seconds(2))
 

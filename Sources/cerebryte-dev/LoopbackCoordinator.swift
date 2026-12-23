@@ -4,7 +4,7 @@ import Synchronization
 
 /// **Development only.** A coordinator on this machine that `--send` hands a signed object to. Nothing reaches any
 /// other host: the tool signs with keys that only a development fleet trusts, and talks to its own coordinator.
-/// The address is checked as the worker checks its own, a loopback address literal, and the session is as the
+/// The address is checked as the worker checks its own, and must be a loopback address literal; the session is as the
 /// worker's: it keeps nothing between requests, goes through no proxy, never follows a redirect and reads no
 /// answer larger than any a coordinator sends, a piece at a time as it arrives.
 struct LoopbackCoordinator {
@@ -18,11 +18,10 @@ struct LoopbackCoordinator {
 
   /// - Parameter configuration: the base configuration, hardened before use.
   init(_ address: String, configuration: URLSessionConfiguration = .ephemeral) throws {
-    do {
-      url = try CoordinatorAddress(address).url
-    } catch {
+    guard let parsed = try? CoordinatorAddress(address), parsed.isLoopback else {
       throw DevelopmentFleetError.coordinatorNotLoopback(address)
     }
+    url = parsed.url
     self.configuration = Self.hardened(configuration)
   }
 

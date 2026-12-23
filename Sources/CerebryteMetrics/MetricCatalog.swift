@@ -60,6 +60,10 @@ public enum MetricCatalog {
     "queue_roster_changed_total", .counter,
     "Requests refused because a roster was adopted while they were checked.",
     labels: [.enumeration("object_type", ObjectTypeLabel.self)])
+  public static let storeErrorsTotal = MetricFamily(
+    "store_errors_total", .counter,
+    "Storage errors answered as store_unavailable, by kind, whether or not each was logged.",
+    labels: [.enumeration("kind", StoreErrorKind.self)])
 
   // MARK: Nodes
 
@@ -359,7 +363,7 @@ public enum MetricCatalog {
     nodeClockOffsetSeconds, nodeClockOffsetBoundSeconds, nodeClockSamplesTotal, nodeClockStanding,
     nodeClockStandings, nodeClockRefusedShareFiring, nodeClockOffsetWithheldTotal,
     nodeHeartbeatsCreditedTotal,
-    nodeHeartbeatCreditFailuresTotal,
+    nodeHeartbeatCreditFailuresTotal, storeErrorsTotal,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
     rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,
     rosterDeliveredTotal, rosterDeliveryBytes,

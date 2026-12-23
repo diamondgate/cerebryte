@@ -12,7 +12,11 @@ struct GlobalOptions: ParsableArguments {
       """)
   var stateDirectory: String?
 
-  @Option(help: "The coordinator's address: plain HTTP to a loopback address of this host.")
+  @Option(
+    help: """
+      The coordinator's address: plain HTTP to an IP address and port, such as http://192.0.2.10:23732 or \
+      http://[2001:db8::10]:23732. Names, localhost among them, are refused.
+      """)
   var coordinator = CoordinatorAddress.standard
 
   @Flag(help: "Print the API's JSON, unchanged, instead of text.")

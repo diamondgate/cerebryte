@@ -3,7 +3,7 @@ import CSQLite
 /// A failed SQLite call. ``message`` is SQLite's own text, which may quote statement text but never bound
 /// values, since every value is bound.
 public struct SQLiteError: Error, Equatable, Sendable, CustomStringConvertible {
-  public enum Kind: String, Sendable {
+  public enum Kind: String, CaseIterable, Sendable {
     case busy
     case constraint
     case corrupt
