@@ -100,7 +100,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
     try store(scene, log: log).open(handshake.hello, as: other)
   }
   #expect(log.lines("session_refused").first?["reason"]?.description == "responder_mismatch")
-  #expect(log.lines("session_refused").first?["peer"] == nil)
+  #expect(log.lines("session_refused").first?["peer"]?.description == Fleet.laptop)
 }
 
 @Test(.timeLimit(.minutes(1))) func withoutARosterNoSessionOpens() throws {
@@ -554,6 +554,20 @@ extension CapturedLog {
   #expect(alarms.suiteBelowFloor(at: 161) == nil)
 }
 
+/// The hello refusals windowed are capped at a number of (signer, reason) pairs, however many signers send: one more
+/// ends the pair let through longest ago, which is then logged again.
+@Test(.timeLimit(.minutes(1))) func helloRefusalWindowsAreCapped() {
+  var alarms = SessionAlarms(SessionSettings())
+  let keys = SessionAlarms.helloRefusalKeys
+  #expect(keys == 1_024)
+  for index in 0..<keys { _ = alarms.helloRefusalLogged("replayed", peer: "id-\(index)", at: 100) }
+  #expect(alarms.helloRefusalLogged("replayed", peer: "id-0", at: 101) == nil)
+  #expect(alarms.helloRefusalLogged("replayed", peer: "id-\(keys)", at: 101) == 0)
+  #expect(alarms.helloRefusalLogged("replayed", peer: "id-0", at: 102) == 0)
+  #expect(alarms.helloRefusalLogged("expired", peer: "id-0", at: 102) == 0)
+  #expect(alarms.helloRefusalLogged("expired", peer: nil, at: 102) == 0)
+}
+
 /// Refusals counted, and an alert raised, at a time a clock that ran ahead read count for nothing once a reset took
 /// it back: the alert is raised again for refusals after the reset, not held off until true time reaches the old.
 @Test(.timeLimit(.minutes(1))) func handshakeRefusalsDatedAheadOfTheClockAreForgotten() {
@@ -710,7 +724,7 @@ private final class ForgetfulReplayStore: ReplayStore {
 }
 
 /// Refusals anyone can cause, before a signature verifies, are logged once per reason per refusal window, with the
-/// number not logged since; each is still counted. Refusals after a signature verified are logged each time.
+/// number not logged since; each is still counted.
 @Test(.timeLimit(.minutes(1))) func refusalsBeforeASignatureVerifiesAreLoggedOncePerWindow() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
@@ -724,15 +738,15 @@ private final class ForgetfulReplayStore: ReplayStore {
   #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0", "4"])
   #expect(sessions.metrics.value(MetricCatalog.envelopeRejectsTotal, ["reason": "malformed"]) == 6)
 
-  // A replayed hello verified its signature first: each is logged, with its signer.
+  // A replayed hello verified its signature first, and its session is held: logged once, with its signer.
   let handshake = try scene.initiator()
   _ = try sessions.open(handshake.hello, as: scene.identity)
   for _ in 0..<3 {
     #expect(throws: SessionRefusal.self) { try sessions.open(handshake.hello, as: scene.identity) }
   }
   let replayed = log.lines("session_refused").filter { $0["reason"]?.description == "replayed" }
-  #expect(replayed.count == 3)
-  #expect(replayed.allSatisfy { $0["peer"] == nil && $0["suppressed"] == nil })
+  #expect(replayed.map { $0["peer"]?.description } == [Fleet.laptop])
+  #expect(replayed.first?["suppressed"] == nil)
 }
 
 /// Sends `hello` to `sessions` `count` times, each refused.
