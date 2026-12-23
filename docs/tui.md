@@ -187,9 +187,11 @@ macOS ties an item's access list to the program that stored it. **After each reb
 
 ### `ant`
 
-`ant` is the first executable of that name in an absolute directory of `PATH`. It runs with no standard input, its standard error discarded, in the client's terminal session, with only these variables, when set: `PATH`, `HOME`, `XDG_CONFIG_HOME`, `ANTHROPIC_PROFILE`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `https_proxy`, `http_proxy` and `no_proxy`. It has 10 s to answer. One that is signed out or does not answer in time is passed over; one that fails after printing something, or prints anything but a single token, ends the search. The token is kept in memory until the client discards it after a rejection.
+`ant` is the first executable of that name in an absolute directory of `PATH`. It runs with no standard input and its standard error discarded, in a process group of its own, with only these variables, when set: `PATH`, `HOME`, `XDG_CONFIG_HOME`, `ANTHROPIC_PROFILE`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `https_proxy`, `http_proxy` and `no_proxy`. It has 10 s to answer. One that is signed out or does not answer in time is passed over; one that fails after printing something, or prints anything but a single token, ends the search. The token is kept in memory until the client discards it after a rejection.
 
-When `ant` is stopped for taking too long, or because you interrupted, the processes it started are stopped with it, and the client stops reading its output at once. A process that is no longer below `ant` in the process tree, such as one whose parent had already exited, is not found and is left running, and so, rarely, is one started while they are being stopped ([issue #162](https://github.com/diamondgate/cerebryte/issues/162)).
+`ant` does not get the terminal: if it tried to read it, change its settings, or write to it while the terminal's `TOSTOP` setting is on, it would be stopped until its 10 s were up. A closed terminal does not reach it directly: when a hangup, `SIGTERM` or `SIGINT` ends the client, as when you close the terminal window, the client kills `ant`'s process group first.
+
+When `ant` is stopped for taking too long, or because you interrupted, its process group and the processes below it in the process tree are stopped (`SIGSTOP`) and killed (`SIGKILL`) with it, and the client stops reading its output at once. A process among them in the client's own process group, which one of them could have joined, is only killed, never stopped. The group's kill reaches a process that is no longer below `ant`, such as one whose parent had already exited. A process that has also left the group, for a group or session of its own, is not found and is left running, and so, rarely, is one started while they are being stopped. When a hangup, `SIGTERM` or `SIGINT` ends the client, only `ant`'s group is killed, not what left it. If `ant` exits with a token but leaves a process holding its output open, the client still waits out the 10 s and drops the token ([issue #162](https://github.com/diamondgate/cerebryte/issues/162)).
 
 ## What leaves the Mac
 
@@ -270,5 +272,5 @@ The client counts its model requests, tokens, tool calls, approvals, turns, prov
 ## Terminal limits
 
 - A paste of more than 65,536 bytes is refused whole (`paste too large`), as is input that would grow past that (`input too long`). Without bracketed paste in your terminal, a long multi-line paste can arrive in pieces and be sent early.
-- `SIGTERM`, `SIGHUP` or `SIGINT` restores the terminal and ends the client without waiting. If the terminal had stopped taking output, bracketed paste can be left on and line wrap off; `printf '\e[?7h\e[?2004l'` puts them back.
+- `SIGTERM`, `SIGHUP` or `SIGINT` restores the terminal, kills the process group of an [`ant`](#ant) that is running, and ends the client without waiting. If the terminal had stopped taking output, bracketed paste can be left on and line wrap off; `printf '\e[?7h\e[?2004l'` puts them back.
 - Color is off when `NO_COLOR` is set or `TERM` is `dumb`.

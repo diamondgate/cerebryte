@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CerebryteTerminal
@@ -318,6 +319,22 @@ struct RawModeTests {
       expectSameSettings(try terminal.attributes(), original)
       #expect(terminal.output() == restoreSequences)
     }
+  }
+
+  /// What the device is opened to run before a signal ends the process runs on that path, and only there.
+  @Test(.timeLimit(.minutes(1))) func signalPathRunsWhatComesBeforeTheEnd() throws {
+    let terminal = try PseudoTerminal()
+    let runs = Mutex(0)
+    do {
+      let device = try StandardTerminalDevice.open(
+        input: terminal.slave, output: terminal.slave, beforeEnding: { runs.withLock { $0 += 1 } })
+      withExtendedLifetime(device) {
+        #expect(runs.withLock { $0 } == 0)
+        device.handleTerminatingSignal(restoringOnly: true)
+        #expect(runs.withLock { $0 } == 1)
+      }
+    }
+    #expect(runs.withLock { $0 } == 1)
   }
 
   @Test(.timeLimit(.minutes(1))) func terminatingSignalsAreTakenOverUntilTheDeviceIsReleased() throws {
