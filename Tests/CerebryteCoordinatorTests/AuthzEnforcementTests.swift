@@ -78,6 +78,7 @@ private struct Scene {
     return try await coordinator.application().test(.router) { client in
       let running = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self).job_id
       _ = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
+      await coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
       _ = try await client.post("/attempts/claim", try fleet.claim())
       _ = try await client.post("/jobs/\(running)/attempts/1/start", try fleet.start(running, attempt: 1))
       let offered = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self).job_id

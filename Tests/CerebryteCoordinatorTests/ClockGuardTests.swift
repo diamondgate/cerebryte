@@ -335,6 +335,7 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
     }
     job = created
     _ = try await queue.heartbeat(try fleet.heartbeat())
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     guard case .offer = try await queue.claim(try fleet.claim()) else {
       throw CoordinatorTestError.unexpected
     }
@@ -467,6 +468,7 @@ private func offeredJob(
     throw CoordinatorTestError.notCreated
   }
   _ = try await queue.heartbeat(try fleet.heartbeat(by: node))
+  await queue.completeClockExchange(of: node, agreeingWith: fleet.clock)
   guard case .offer(let offer) = try await queue.claim(try fleet.claim(by: node)) else {
     throw CoordinatorTestError.unexpected
   }
@@ -584,6 +586,7 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   let coordinator = try await SteppedCoordinator(directory, fleet)
   let queue = coordinator.queue
   _ = try await queue.heartbeat(try fleet.heartbeat())
+  await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
   let submit = { () async throws -> Void in
     guard case .created = try await queue.submit(try fleet.jobSpec()) else {
       throw CoordinatorTestError.notCreated
@@ -903,7 +906,7 @@ private func restore(_ snapshot: String, in directory: TemporaryDirectory, _ fle
   let now = fleet.clock.unixSeconds
   _ = try await opened.queue.heartbeat(
     try fleet.heartbeat(
-      by: Fleet.mac, clock: HeartbeatClock(state: .ok, highWater: now, appliedReset: held.contentHash)))
+      by: Fleet.mac, clock: fleet.heartbeatClock(.ok, highWater: now, appliedReset: held.contentHash)))
   await #expect(throws: QueueRejection.signedBeforeReset) {
     try await opened.queue.claim(try fleet.claim(by: Fleet.mac))
   }

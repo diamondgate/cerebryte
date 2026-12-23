@@ -259,15 +259,29 @@ public struct Fleet: Sendable {
 
   /// - Parameters:
   ///   - rosterVersion: the roster the node holds; a reply carries every roster after it.
-  ///   - clock: the node's clock guard as the heartbeat reports it; none by default.
+  ///   - clock: the node's clock guard as the heartbeat reports it; by default `ok`, its mark the time the
+  ///     heartbeat is signed at, which it says it was signed at the start of, and no exchange echoed.
   public func heartbeat(
     by node: String = Fleet.mac, capacity: Capacity = Fleet.defaultCapacity, running: [AttemptReference] = [],
     issuedAt: Int64? = nil, rosterVersion: UInt64 = 1, signingKey: SoftwareCompositeSigningKey? = nil,
     clock: HeartbeatClock? = nil
   ) throws -> Data {
-    try sign(
-      .heartbeat, body: encode(HeartbeatBody(capacity: capacity, running: running, clock: clock)), by: node,
-      issuedAt: issuedAt, rosterVersion: rosterVersion, signingKey: signingKey)
+    let issued = issuedAt ?? self.clock.unixSeconds
+    let reported = clock ?? heartbeatClock(.ok, highWater: issued, at: issued)
+    return try sign(
+      .heartbeat, body: encode(HeartbeatBody(capacity: capacity, running: running, clock: reported)),
+      by: node,
+      issuedAt: issued, rosterVersion: rosterVersion, signingKey: signingKey)
+  }
+
+  /// A heartbeat's `clock`: the node's guard `state` and its mark, `highWater`, and the reset it applied, if any,
+  /// for a heartbeat it signs at the start of the second `issuedAt`, now by the fleet's clock unless told otherwise.
+  public func heartbeatClock(
+    _ state: HeartbeatClockState, highWater: Int64, appliedReset: Data? = nil, at issuedAt: Int64? = nil
+  ) -> HeartbeatClock {
+    HeartbeatClock(
+      state: state, highWater: highWater, appliedReset: appliedReset,
+      sentAtMilliseconds: (issuedAt ?? clock.unixSeconds) * 1_000)
   }
 
   /// The run id of every report a test signs unless it names another: one run of the worker.
