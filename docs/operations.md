@@ -731,10 +731,11 @@ The provider contacts only `https://api.anthropic.com`, with the credential in t
 | `tui_keychain_access_refused` | warning | `status` | access to the keychain item was refused at macOS's prompt; once per run |
 | `tui_ant_timed_out` | warning | `timeout_milliseconds` | `ant` did not answer in time; once per run |
 | `tui_transcript_write_failed` | warning | `conversation`, `reason` | a transcript line could not be written; the conversation goes on unkept |
+| `tui_transcript_cut` | notice | `messages`, `changes_state` | a resumed transcript ended in calls with no results, and was cut back to before them |
 | `tui_transcripts_not_pruned` | warning | `reason` | old transcripts could not be deleted |
 | `tui_transcripts_pruned` | info | `count` | old transcripts were deleted at start |
 
-One token is an exception: `tui_audit_close_failed`, a warning that the journal file could not be closed after its line was written, is not shown in the conversation. It goes to standard error in swift-log's own format, over the screen ([issue #156](https://github.com/diamondgate/cerebryte/issues/156)).
+`tui_audit_close_failed`, a warning that the journal file could not be closed after its line was written, is shown as a notice like the others.
 
 The `tui_..._unusable` reasons it stops with are listed in [tui.md](tui.md#files-in-the-state-directory).
 

@@ -363,32 +363,18 @@ public actor Conversation {
           if let route = attempts.all.last?.route { metrics?.tokens(route: route.name, usage: usage) }
         case .stop(let reason):
           response.stop = reason
-          count(attempts.all, as: ModelOutcomeLabel(reason))
+          attempts.count(as: ModelOutcomeLabel(reason), in: metrics)
           return response
         }
       }
       throw ProviderError.streamEnded
     } catch {
       // An interrupted request is not a failure of its provider.
-      count(attempts.all, as: Task.isCancelled ? nil : .failed)
+      attempts.count(as: Task.isCancelled ? nil : .failed, in: metrics)
       if !Task.isCancelled, let route = attempts.all.last?.route {
         metrics?.providerError(provider: route.provider, reason: ProviderErrorLabel(error))
       }
       throw error
-    }
-  }
-
-  /// Counts one response's requests: every route given up for the next, and then the last one as `outcome`
-  /// says, or not at all when that is nil.
-  private func count(_ attempts: [AttemptLog.Attempt], as outcome: ModelOutcomeLabel?) {
-    let now = ContinuousClock.now
-    for (index, attempt) in attempts.enumerated() {
-      let isLast = index == attempts.count - 1
-      guard let outcome = isLast ? outcome : .fallback else { continue }
-      let end = isLast ? now : attempts[index + 1].start
-      metrics?.modelRequest(
-        route: attempt.route.name, provider: attempt.route.provider, outcome: outcome,
-        seconds: attempt.start.duration(to: end).inSeconds)
     }
   }
 
@@ -576,18 +562,35 @@ private struct Response {
 }
 
 /// The routes tried for one response, in order, with when each was tried.
-private final class AttemptLog: Sendable {
-  struct Attempt {
-    var route: Route
+package final class AttemptLog: Sendable {
+  package struct Attempt: Sendable {
+    package var route: Route
     var start: ContinuousClock.Instant
   }
 
   private let attempts = Mutex<[Attempt]>([])
 
-  var all: [Attempt] { attempts.withLock { $0 } }
+  package init() {}
 
-  @Sendable func add(_ route: Route) {
+  package var all: [Attempt] { attempts.withLock { $0 } }
+
+  @Sendable package func add(_ route: Route) {
     attempts.withLock { $0.append(Attempt(route: route, start: .now)) }
+  }
+
+  /// Counts one response's requests: every route given up for the next as a fallback, and then the last one as
+  /// `outcome` says, or not at all when that is nil.
+  package func count(as outcome: ModelOutcomeLabel?, in metrics: AgentMetrics?) {
+    let attempts = all
+    let now = ContinuousClock.now
+    for (index, attempt) in attempts.enumerated() {
+      let isLast = index == attempts.count - 1
+      guard let outcome = isLast ? outcome : .fallback else { continue }
+      let end = isLast ? now : attempts[index + 1].start
+      metrics?.modelRequest(
+        route: attempt.route.name, provider: attempt.route.provider, outcome: outcome,
+        seconds: attempt.start.duration(to: end).inSeconds)
+    }
   }
 }
 

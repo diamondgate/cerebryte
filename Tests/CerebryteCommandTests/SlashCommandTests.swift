@@ -35,7 +35,8 @@ private struct Slash {
 
   init(
     provider: any ModelProvider = ScriptedProvider(turns: []),
-    credentials: CredentialChain = CredentialChain([])
+    credentials: CredentialChain = CredentialChain([]),
+    saveRules: @escaping SlashCommands.SaveRules = SlashCommands.writeRules
   )
     throws
   {
@@ -60,7 +61,7 @@ private struct Slash {
         let commands = SlashCommands(
           conversation: conversation, maker: maker, rulesPath: rulesPath, loadedRules: [],
           loadedContents: nil,
-          credentials: credentials)
+          credentials: credentials, saveRules: saveRules)
         made = commands
         return (conversation, commands)
       })
@@ -214,6 +215,26 @@ private struct Slash {
   #expect(await slash.enter("/permissions remove \(builtInRuleCount + 1)"))
   #expect(slash.output.contains("! removed from this conversation: deny cancelJob\n"))
   #expect(await slash.rules.count == builtInRuleCount)
+}
+
+/// What this run knows the rules file to hold is what it wrote, whatever the file holds by the time the write
+/// returns: a change something else made then is not written over.
+@Test(.timeLimit(.minutes(1))) func changeMadeAsTheRulesAreSavedIsNotWrittenOver() async throws {
+  let another = #"{"rules":[{"effect":"deny","tool":"getJob"}]}"#
+  var slash = try Slash(saveRules: { rules, path, definitions throws(RulesFileError) in
+    let written = try SlashCommands.writeRules(rules, path, definitions)
+    // Something else replaces the file before the save returns.
+    #expect(FileManager.default.createFile(atPath: path, contents: Data(another.utf8)))
+    return written
+  })
+  #expect(await slash.harness.loop.start())
+
+  #expect(await slash.enter("/permissions deny cancelJob"))
+  #expect(await slash.enter("/permissions ask getJob"))
+
+  #expect(slash.output.contains("! added to tui-permissions.json: deny cancelJob\n"))
+  #expect(slash.output.contains("! tui-permissions.json changed since it was loaded;"))
+  #expect(FileManager.default.contents(atPath: slash.rulesPath) == Data(another.utf8))
 }
 
 /// Rules change while a turn runs, for its next call; only the route waits for the turn to end.

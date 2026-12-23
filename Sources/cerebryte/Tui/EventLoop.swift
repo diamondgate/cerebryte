@@ -144,8 +144,10 @@ struct EventLoop {
     return { start.duration(to: clock.now) }
   }
 
-  /// Draws the input area, with `input` in the editor; false if the terminal cannot be written to.
+  /// Shows what the conversation holds already and draws the input area, with `input` in the editor; false if the
+  /// terminal cannot be written to.
   mutating func start(input: String = "") async -> Bool {
+    await showHistory()
     restore(input)
     screen.setNeedsRedraw()
     return await flush()
@@ -351,6 +353,7 @@ struct EventLoop {
         conversation = fresh
         lastTool = nil
         fallback = nil
+        await showHistory()
         lines.forEach { say(.notice($0)) }
         restore(input)
       case .quit: return false
@@ -378,6 +381,26 @@ struct EventLoop {
     guard !text.isEmpty else { return }
     if editor.apply(.paste(text, truncated: false)) == .refused {
       say(.notice("that text is too long to put back in the input"))
+    }
+  }
+
+  /// Prints what a resumed conversation holds, as it was shown when it happened. How each call ended is not kept
+  /// beyond whether its result was an error.
+  private mutating func showHistory() async {
+    var calls: [String: ToolCall] = [:]
+    for message in await conversation.history {
+      for part in message.parts {
+        switch part {
+        case .text(let text):
+          // As when it was said: empty text prints no line.
+          guard !text.isEmpty else { continue }
+          say(message.role == .assistant ? .assistantText(text) : .operatorMessage(text))
+        case .toolCall(let call): calls[call.id] = call
+        case .toolResult(let id, _, let isError):
+          guard let call = calls[id] else { continue }
+          say(.toolCall(Self.line(call), outcome: isError ? "error" : "done"))
+        }
+      }
     }
   }
 

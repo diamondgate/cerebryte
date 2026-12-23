@@ -37,10 +37,11 @@ public enum RulesFile {
   }
 
   /// Replaces the file at `path` with the file rules among `rules`; built-in and session rules are not kept.
-  /// Refuses a rule that allows a tool in `definitions` that can require the operator's presence.
-  public static func save(
+  /// Refuses a rule that allows a tool in `definitions` that can require the operator's presence. Returns the
+  /// bytes written: reading the file again could give what something else has since put there.
+  @discardableResult public static func save(
     _ rules: [PermissionRule], to path: String, definitions: [ToolDefinition]
-  ) throws(RulesFileError) {
+  ) throws(RulesFileError) -> Data {
     let kept = rules.filter { $0.source == .file }
     let touchTools = definitions.filter(\.touchPossible).map(\.name)
     if let refused = kept.first(where: { rule in
@@ -59,6 +60,7 @@ public enum RulesFile {
     guard let data = try? document.encoded() else { throw .malformed("cannot be written as JSON") }
     guard data.count <= ConfigFile.sizeLimit else { throw .malformed(ConfigFile.tooLong) }
     try replace(path, with: data)
+    return data
   }
 
   /// Unknown members are refused: a misspelled "match" would otherwise widen a rule to every call.

@@ -244,8 +244,9 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
 }
 
 /// Canceling the task that asks ends the run, and the child is killed and reaped without finishing. The timeout is
-/// set past the test's own time limit, so only the cancel can end the run: one that left the child running would
-/// leave it alive and finishing. Nothing here is bounded by elapsed time, which a loaded machine stretches.
+/// too long to end the run first: after a cancel that did nothing, the run would end only when the child's 30 s
+/// sleep does, with the child then finishing. Nothing here is bounded by elapsed time, which a loaded machine
+/// stretches.
 @Test(.timeLimit(.minutes(1))) func antCanceledKillsTheChild() async throws {
   let ant = try FakeAnt(prints: "", hangs: true)
   defer { ant.killLeftovers() }

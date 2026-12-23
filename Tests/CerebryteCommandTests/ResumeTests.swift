@@ -300,6 +300,29 @@ struct ResumeTests {
       try store(of: scene).load(id).title == "which of my jobs failed overnight, and on which nodes did th")
   }
 
+  /// A title request that fails, or whose stream ends before its stop reason, counts as a conversation's does.
+  @Test(.timeLimit(.minutes(1)), arguments: [[], [[ModelEvent.textDelta("Jobs")]]])
+  func failedTitleRequestIsCounted(turns: [[ModelEvent]]) async throws {
+    let scene = try await CommandScene()
+    let provider = model([[.textDelta("Two failed."), .stop(.endTurn)]])
+    let device = ScriptedTerminal(columns: 200)
+    try await serving(scene) { coordinator in
+      let tui = try await scene.tuiApp(
+        provider: provider, device: device, at: coordinator, titles: model(turns))
+      device.type("what failed?\r")
+      #expect(await device.waitForOutput(containing: "⏺ Two failed.\n"))
+      #expect(await eventually { (try? store(of: scene).list(limit: 1).first?.title) != nil })
+      device.type("/stats\r")
+      #expect(
+        await device.waitForOutput(
+          containing: "! tui_provider_errors_total{provider=anthropic,reason=stream_ended} 1\n"))
+      #expect(
+        await device.waitForOutput(
+          containing: "! tui_model_requests_total{outcome=failed,provider=anthropic,route=quick} 1\n"))
+      #expect(await tui.quit() == .done)
+    }
+  }
+
   /// The title request on the summary route holds the operator's first message and the model's first text, and
   /// nothing else: no tools, no tool result. What it answers is kept on one line, made safe, at most 60 characters.
   @Test(.timeLimit(.minutes(1))) func titleIsAskedOfTheSummaryRouteWithTheFirstExchangeOnly() async throws {
@@ -420,6 +443,142 @@ struct ResumeTests {
     #expect(try store(of: scene).load(id).history == history)
   }
 
+  /// A transcript a signal left with calls that have no results resumes without them, and is cut back to match, so
+  /// that what is said next can be resumed in turn.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func callsWithoutResultsAreLeftOutOfAResume(afterResults: Bool) async throws {
+    let scene = try await CommandScene()
+    let asking = { (id: String) in
+      ModelMessage(
+        role: .assistant, parts: [.toolCall(ToolCall(id: id, name: "listNodes", input: .object([:])))])
+    }
+    let result = { (id: String) in
+      ModelMessage(role: .operator_, parts: [.toolResult(id: id, content: "{}", isError: false)])
+    }
+    let answeredCalls = afterResults ? [asking("1"), result("1")] : []
+    let id = try await kept(
+      [said("what runs?")] + answeredCalls + [asking("2"), result("2")], route: "default", in: scene)
+    // The last line, the results of the second call, never written.
+    let path = transcriptPath(id, in: scene)
+    let written = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").dropLast()
+    let file = try #require(FileHandle(forWritingAtPath: path))
+    try file.truncate(atOffset: 0)
+    try file.write(contentsOf: Data(written.map { $0 + "\n" }.joined().utf8))
+    try file.close()
+
+    let provider = model([[.textDelta("Five nodes."), .stop(.endTurn)]])
+    let device = ScriptedTerminal(columns: 200)
+    try await serving(scene) { coordinator in
+      let tui = try await scene.tuiApp(
+        provider: provider, device: device, at: coordinator, arguments: ["--continue"])
+      #expect(
+        await device.waitForOutput(
+          containing:
+            "! its last tool calls had no results kept, so they are left out; "
+            + "tui-audit.jsonl records any change they made\n"))
+      #expect(
+        await device.waitForOutput(
+          containing: "! notice tui_transcript_cut changes_state=false messages=1\n"))
+      #expect(!device.output.contains("no result is known"))
+      // The unanswered message is back in the input.
+      device.type(afterResults ? "and now?\r" : "\r")
+      #expect(await device.waitForOutput(containing: "⏺ Five nodes.\n"))
+      #expect(await tui.quit() == .done)
+    }
+
+    let sent = [said("what runs?")] + answeredCalls + (afterResults ? [said("and now?")] : [])
+    #expect(provider.requests.first?.messages == sent)
+    #expect(try store(of: scene).load(id).history == sent + [answered("Five nodes.")])
+  }
+
+  /// A resumed conversation is shown again above the input as it was shown before, made safe for the terminal:
+  /// what each side said, and a line for each call, which says only whether its result was an error.
+  @Test(.timeLimit(.minutes(1)), arguments: ["--continue", "--resume"])
+  func resumedConversationIsShownAgain(flag: String) async throws {
+    let scene = try await CommandScene()
+    let calls = ModelMessage(
+      role: .assistant,
+      parts: [
+        .text(""), .text("Looking\u{1B}[2J."),
+        .toolCall(ToolCall(id: "1", name: "listNodes", input: .object([:]))),
+        .toolCall(ToolCall(id: "2", name: "getJob", input: .object(["job_id": .string("j\u{9B}1")]))),
+      ])
+    let results = ModelMessage(
+      role: .operator_,
+      parts: [
+        .toolResult(id: "1", content: "nodes-content", isError: false),
+        .toolResult(id: "2", content: "job-content", isError: true),
+      ])
+    _ = try await kept(
+      [said("how many\u{202E} nodes?"), calls, results, answered("Five nodes.")], in: scene)
+    let device = ScriptedTerminal(columns: 200)
+    try await serving(scene) { coordinator in
+      let tui = try await scene.tuiApp(
+        provider: model([]), device: device, at: coordinator, arguments: [flag])
+      if flag == "--resume" {
+        #expect(await device.waitForOutput(containing: "! /resume <n> goes on with conversation n\n"))
+        device.type("/resume 1\r")
+      }
+      #expect(await device.waitForOutput(containing: "! resumed a conversation with no title;"))
+      #expect(await tui.quit() == .done)
+    }
+
+    let output = device.output
+    let shown = [
+      "> how many? nodes?\n", "⏺ Looking?[2J.\n", "● listNodes() → done\n", "● getJob(job_id: j?1) → error\n",
+      "⏺ Five nodes.\n",
+    ]
+    let positions = try shown.map { try #require(output.range(of: $0), "\($0)").lowerBound }
+    #expect(positions == positions.sorted())
+    // As when it was said: empty text prints no line.
+    #expect(!output.contains("⏺ \n"))
+    #expect(!output.contains("nodes-content") && !output.contains("job-content"))
+    #expect(!output.contains("\u{1B}[2J") && !output.contains("\u{9B}") && !output.contains("\u{202E}"))
+    // At startup it is above the first input area drawn.
+    if flag == "--continue" {
+      #expect(try #require(positions.last) < #require(output.range(of: "❯ ")).lowerBound)
+    }
+  }
+
+  /// A call that may have changed something is named when it is left out, so that the operator looks before asking
+  /// for it again; each such tool once.
+  @Test(.timeLimit(.minutes(1))) func changeWithoutAResultIsSaidToBeUnknown() async throws {
+    let scene = try await CommandScene()
+    let calls = ModelMessage(
+      role: .assistant,
+      parts: ["listNodes", "submitDiagnostic", "submitDiagnostic"].enumerated().map { index, name in
+        .toolCall(ToolCall(id: "\(index)", name: name, input: .object([:])))
+      })
+    // A release cuts such a call off, so it is written after one, as a signal would have left it.
+    let id = try await kept([said("submit one")], route: "default", in: scene)
+    let asked = try String(contentsOfFile: transcriptPath(id, in: scene), encoding: .utf8)
+    let writer = try store(of: scene).writer(for: id)
+    writer.append(calls)
+    await writer.flush()
+    let unfinished = try String(contentsOfFile: transcriptPath(id, in: scene), encoding: .utf8)
+    await writer.release()
+    #expect(try String(contentsOfFile: transcriptPath(id, in: scene), encoding: .utf8) == asked)
+    try Data(unfinished.utf8).write(to: URL(fileURLWithPath: transcriptPath(id, in: scene)))
+    try #require(chmod(transcriptPath(id, in: scene), 0o600) == 0)
+
+    let device = ScriptedTerminal(columns: 200)
+    try await serving(scene) { coordinator in
+      let tui = try await scene.tuiApp(
+        provider: model([]), device: device, at: coordinator, arguments: ["--continue"])
+      #expect(
+        await device.waitForOutput(
+          containing:
+            "! no result is known for submitDiagnostic: check with cerebryte jobs or cerebryte status <job id> "
+            + "before asking again\n"))
+      #expect(
+        await device.waitForOutput(
+          containing: "! notice tui_transcript_cut changes_state=true messages=1\n"))
+      // Ctrl-C clears the input, so that `/quit` is typed into an empty one.
+      device.type("\u{03}")
+      #expect(await tui.quit() == .done)
+    }
+  }
+
   /// `/clear` and `/resume <n>` let go of the transcript of the conversation they leave before the next goes on, so
   /// that another tui can take it up at once, and each conversation's messages go to its own transcript.
   @Test(.timeLimit(.minutes(1)), arguments: ["/clear", "/resume 1"])
@@ -495,7 +654,41 @@ struct ResumeTests {
           ""
         }
       }
-    #expect(kinds == ["route", "operator"] + (canceled ? [] : ["approval"]))
+    #expect(kinds == ["route", "operator"] + (canceled ? [] : ["tool_call", "approval"]))
+  }
+
+  /// A call's line comes before the answer at its card, once, with the arguments the model gave rather than those
+  /// the call runs with, and whether or not the call then runs.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func callIsKeptBeforeItsApproval(starts: Bool) async throws {
+    let state = try TemporaryDirectory()
+    let store = TranscriptStore(
+      stateDirectory: state.path, settings: TuiSettings(), clock: ManualClock(1_000))
+    let id = UUID().uuidString
+    let transcript = ConversationTranscript(
+      writer: try store.writer(for: id), route: "default", resumed: false, titled: true, withdrawing: 0)
+    let given = ToolCall(id: "1", name: "cancelJob", input: .object([:]))
+    let resolved = ToolCall(id: "1", name: "cancelJob", input: .object(["job_id": .string("j")]))
+    transcript.append(said("cancel it"))
+    transcript.append(ModelMessage(role: .assistant, parts: [.toolCall(given)]))
+    let approver = TranscribingApprover(approver: ApprovesOnce(), transcript: transcript)
+    _ = await approver.approve(
+      ApprovalRequest(
+        call: resolved, definition: jobTool("cancelJob", .signedChange, RecordingHandler()).definition,
+        summary: []))
+    if starts { transcript.toolStarted(given) }
+    // A result, so that the release keeps the call's lines.
+    transcript.append(
+      ModelMessage(role: .operator_, parts: [.toolResult(id: "1", content: "done", isError: false)]))
+    await transcript.release()
+
+    let lines = try String(contentsOfFile: state.file("transcripts/\(id).jsonl"), encoding: .utf8)
+      .split(separator: "\n").map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+    #expect(
+      lines.map { $0["kind"] }
+        == ["route", "operator", "assistant", "tool_call", "approval", "tool_result"]
+        .map { .string($0) })
+    #expect(lines.first { $0["kind"] == .string("tool_call") }?["input"] == .object([:]))
   }
 
   /// A resumed conversation answers on the route it was last on, or on the default route, with a notice, when that
@@ -716,9 +909,14 @@ struct ResumeTests {
     }
 
     let added = try lines(of: id, in: scene).dropFirst(2)
-    let calls = added.filter { $0["kind"] == .string("tool_call") }
+    // The call that asks for no approval is kept as the app reads that it started, which can be after the other's.
+    let calls = added.filter { $0["kind"] == .string("tool_call") }.sorted {
+      $0["id"] == .string("1") && $1["id"] != .string("1")
+    }
     #expect(calls.map { $0["name"] } == [.string("listJobs"), .string("cancelJob")])
     #expect(calls.map { $0["id"] } == [.string("1"), .string("2")])
+    let order = added.filter { $0["id"] == .string("2") }.map { $0["kind"] }
+    #expect(order == [.string("tool_call"), .string("approval")])
     let approvals = added.filter { $0["kind"] == .string("approval") }
     #expect(approvals.map { $0["id"] } == [.string("2")])
     #expect(approvals.map { $0["name"] } == [.string("cancelJob")])

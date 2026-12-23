@@ -188,14 +188,17 @@ func refusalAsTheRequestIsCanceledIsRemembered(onResend: Bool) async throws {
   let transport = RecordingTransport(
     replies: (onResend ? [.answer(status: 401, text: "")] : [])
       + [.canceling(status: 401), .answer(status: 200, text: textStream)])
+  let last = ScriptedSource(name: "environment", value: environment)
   let chain = RejectedCredentials(
     [ScriptedSource(name: "keychain", value: keychain)]
       + (onResend ? [ScriptedSource(name: "ant", value: signIn)] : [])
-      + [ScriptedSource(name: "environment", value: environment)]
+      + [last]
   ).chain
   let anthropic = AnthropicProvider(credentials: chain, transport: transport)
 
   let canceled = await read(anthropic.stream(quickRequest))
+  // The canceled request asked for no replacement of the credential refused last.
+  #expect(last.asks == 0)
   let next = await read(anthropic.stream(quickRequest))
 
   #expect(canceled.error is CancellationError)
@@ -609,6 +612,7 @@ private final class ScriptedSource: CredentialSource {
   private let after: String?
   private let breaks: Bool
   private let forgotten = Mutex(0)
+  private let asked = Mutex(0)
 
   init(name: String, before: String, after: String?, breaks: Bool = false) {
     self.name = name
@@ -623,8 +627,10 @@ private final class ScriptedSource: CredentialSource {
   }
 
   var invalidations: Int { forgotten.withLock { $0 } }
+  var asks: Int { asked.withLock { $0 } }
 
   func credential(for provider: String) async throws -> Credential? {
+    asked.withLock { $0 += 1 }
     if breaks, invalidations > 0 { throw CocoaError(.fileReadNoPermission) }
     guard let value = invalidations == 0 ? before : after else { return nil }
     return try Credential(kind: .apiKey(value), source: name)
