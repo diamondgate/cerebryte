@@ -797,6 +797,32 @@ private func resend(
   #expect(log.lines("session_refused").last?["suppressed"]?.description == "2")
 }
 
+/// Copies of a hello whose session is held are logged once while it is held, pending or open, however many windows
+/// pass; each is counted. Once the session ends, its hello's copies are windowed like any other's.
+@Test(.timeLimit(.minutes(1))) func copiesOfAHeldSessionsHelloAreLoggedOncePerSession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let handshake = try scene.initiator()
+  let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  resend(handshake.hello, to: sessions, as: scene.identity, times: 3)
+  guard case .opened = try sessions.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  scene.clock.advance(by: 60)
+  resend(handshake.hello, to: sessions, as: scene.identity, times: 3)
+  let lines = {
+    log.lines("session_refused").map { [$0["peer"]?.description, $0["suppressed"]?.description] }
+  }
+  #expect(lines() == [[Fleet.laptop, nil]])
+  #expect(sessions.metrics.value(MetricCatalog.replayRejectsTotal) == 6)
+
+  guard case .closed = try sessions.receive(try #require(session.close())) else {
+    throw SessionSceneError.unexpected("not closed")
+  }
+  resend(handshake.hello, to: sessions, as: scene.identity, times: 3)
+  #expect(lines() == [[Fleet.laptop, nil], [Fleet.laptop, "0"]])
+  #expect(sessions.metrics.value(MetricCatalog.replayRejectsTotal) == 9)
+}
+
 /// A finish that does not open is a frame anyone holding the session id can send: logged once per window.
 @Test(.timeLimit(.minutes(1))) func refusedFinishesAreLoggedOncePerWindow() throws {
   let scene = try SessionScene()
