@@ -560,6 +560,24 @@ private struct Routing {
     ])
 }
 
+/// A request id still in the store but no longer held, before the sweep drops it, is refused as a conflicting
+/// resubmission under another slot still open, as a held one is, and leaves that slot for its own device.
+@Test(.timeLimit(.minutes(1))) func aRequestIDNoLongerHeldIsAConflictingResubmission() async throws {
+  let routing = try await Routing()
+  let (_, first, _) = try await routing.announcedRequest()
+  _ = try await routing.queue.submitEnrollmentRequest(first.envelope.encoded)
+  routing.fleet.clock.advance(by: 700)
+  let (_, second, _) = try await routing.announcedRequest()
+  routing.fleet.clock.advance(by: 21)
+  await expectRejection(.notFound) { try await routing.queue.enrollmentResponse(first.requestID) }
+  #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_requests") == 1)
+  await expectRejection(.conflictingResubmission) {
+    try await routing.queue.submitEnrollmentRequest(
+      enrollmentEnvelope(second.envelope.encoded, request: first.requestID))
+  }
+  #expect(try await routing.queue.submitEnrollmentRequest(second.envelope.encoded).received)
+}
+
 /// A caller with no key cannot take, replace or answer another device's request, whatever it sends while the
 /// request waits and after it is answered, and reading the response, as anyone holding the request id may, leaves
 /// it for the device.
