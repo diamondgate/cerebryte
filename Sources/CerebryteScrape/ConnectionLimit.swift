@@ -215,8 +215,9 @@ public enum DescriptorBudget {
     return open
   }
 
-  /// The most descriptors this process may have open: its soft RLIMIT_NOFILE. 0 when it cannot be read, so nothing
-  /// starts on a limit that is not known.
+  /// The most descriptors this process may have open: its soft RLIMIT_NOFILE, and on macOS no more than the
+  /// kernel's per-process ceiling, `kern.maxfilesperproc`, which holds whatever the limit says. 0 when either cannot
+  /// be read, so nothing starts on a limit that is not known.
   public static func processLimit() -> Int64 {
     var limits = rlimit()
     #if canImport(Glibc)
@@ -225,8 +226,20 @@ public enum DescriptorBudget {
       let read = getrlimit(RLIMIT_NOFILE, &limits)
     #endif
     guard read == 0 else { return 0 }
-    // RLIM_INFINITY is past any Int64.
-    let soft = UInt64(limits.rlim_cur)
-    return soft >= UInt64(Int64.max) ? .max : Int64(soft)
+    #if canImport(Darwin)
+      var ceiling: Int32 = 0
+      var size = MemoryLayout<Int32>.size
+      guard sysctlbyname("kern.maxfilesperproc", &ceiling, &size, nil, 0) == 0 else { return 0 }
+      return limit(soft: UInt64(limits.rlim_cur), ceiling: Int64(ceiling))
+    #else
+      return limit(soft: UInt64(limits.rlim_cur), ceiling: nil)
+    #endif
+  }
+
+  /// A soft limit of `soft` descriptors, under the kernel's `ceiling` if it has one. RLIM_INFINITY is `Int64.max` on
+  /// macOS and `UInt64.max` on Linux: either, as any value from `Int64.max` up, is no limit of the process's own.
+  static func limit(soft: UInt64, ceiling: Int64?) -> Int64 {
+    let own = soft >= UInt64(Int64.max) ? Int64.max : Int64(soft)
+    return min(own, ceiling ?? .max)
   }
 }

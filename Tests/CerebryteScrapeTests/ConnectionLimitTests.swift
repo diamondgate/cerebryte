@@ -46,6 +46,27 @@ private let apiAndScrape = [
   #expect(refusal.description.contains("the descriptors reserved (64 held back) need 85 open descriptors"))
 }
 
+/// A soft limit past the kernel's ceiling reads as the ceiling: on macOS a process opens no more than
+/// `kern.maxfilesperproc`, whatever its limit says. Unlimited, as RLIM_INFINITY is on macOS (`Int64.max`) or on Linux
+/// (`UInt64.max`), and with no ceiling, it reads as no limit.
+@Test(.timeLimit(.minutes(1))) func aLimitPastTheKernelsCeilingReadsAsTheCeiling() {
+  #expect(DescriptorBudget.limit(soft: UInt64(Int64.max), ceiling: 245_760) == 245_760)
+  #expect(DescriptorBudget.limit(soft: 1_048_576, ceiling: 245_760) == 245_760)
+  #expect(DescriptorBudget.limit(soft: 256, ceiling: 245_760) == 256)
+  #expect(DescriptorBudget.limit(soft: UInt64.max, ceiling: nil) == .max)
+  #expect(DescriptorBudget.limit(soft: 1_024, ceiling: nil) == 1_024)
+}
+
+#if canImport(Darwin)
+  /// The limit this process reads is no more than the kernel lets it open.
+  @Test(.timeLimit(.minutes(1))) func thisProcessReadsNoMoreThanTheKernelsCeiling() throws {
+    var ceiling: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    try #require(sysctlbyname("kern.maxfilesperproc", &ceiling, &size, nil, 0) == 0)
+    #expect(DescriptorBudget.processLimit() <= Int64(ceiling))
+  }
+#endif
+
 /// The count of this process's descriptors takes in those it holds. Other tests open and close their own as it
 /// counts, so only a floor holds: the ones this test keeps open, beside standard input, output and error.
 @Test(.timeLimit(.minutes(1))) func theDescriptorsOpenAreCountedWithThoseHeld() throws {
