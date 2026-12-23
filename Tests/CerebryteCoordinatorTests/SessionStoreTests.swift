@@ -837,6 +837,29 @@ private func resend(
   #expect(sessions.metrics.value(MetricCatalog.replayRejectsTotal) == 9)
 }
 
+/// A copy refused while its session's finish is checked marks the pending session, and the open session it becomes
+/// keeps the mark: the copies after it are not logged again.
+@Test(.timeLimit(.minutes(1))) func aCopyRefusedWhileItsFinishIsCheckedIsLoggedOnce() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let copying = Mutex<(SessionStore, Data)?>(nil)
+  let sessions = store(
+    scene, log: log,
+    interleaving: SessionStore.Interleaving(afterFinishOpened: {
+      guard let (sessions, hello) = copying.withLock({ $0 }) else { return }
+      _ = try? sessions.open(hello, as: scene.identity)
+    }))
+  let handshake = try scene.initiator()
+  let (_, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  copying.withLock { $0 = (sessions, handshake.hello) }
+  guard case .opened = try sessions.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  copying.withLock { $0 = nil }
+  scene.clock.advance(by: 60)
+  resend(handshake.hello, to: sessions, as: scene.identity, times: 2)
+  #expect(log.lines("session_refused").count == 1)
+  #expect(sessions.metrics.value(MetricCatalog.replayRejectsTotal) == 3)
+}
+
 /// A finish that does not open is a frame anyone holding the session id can send: logged once per window.
 @Test(.timeLimit(.minutes(1))) func refusedFinishesAreLoggedOncePerWindow() throws {
   let scene = try SessionScene()
