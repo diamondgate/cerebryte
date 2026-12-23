@@ -21,7 +21,7 @@ private let events: [(String, QueueEvent)] = [
   ("cancel_while_held", .cancelWhileHeld), ("stopped_after_expiry", .stoppedAfterExpiry),
   ("never_ran_canceled", .neverRanCanceled), ("never_ran_expired", .neverRanExpired),
   ("late_refusal", .lateRefusal), ("late_refusal_canceled", .lateRefusalCanceled),
-  ("late_refusal_expired", .lateRefusalExpired),
+  ("late_refusal_expired", .lateRefusalExpired), ("refused_after_expiry", .refusedAfterExpiry),
 ]
 
 /// "state event" -> "to reason" for an idempotent job whose retry is allowed; absent pairs do not apply.
@@ -46,6 +46,8 @@ private let table: [String: String] = [
   "running result_infrastructure_failure": "queued infrastructure_failure",
   "running node_lost": "queued node_lost",
   "running runtime_exceeded": "queued runtime_exceeded",
+  "running refused_after_expiry": "expired refused_by_worker",
+  "cancel_requested refused_after_expiry": "canceled canceled_by_submitter",
   "cancel_requested cancel": "cancel_requested cancel_requested",
   "cancel_requested result_succeeded": "succeeded succeeded",
   "cancel_requested result_failed": "failed job_failed",
@@ -157,6 +159,20 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
     for safety in [RetrySafety.idempotent, .checkpointed] {
       #expect(transition(from: state, on: event, retrySafety: safety, retry: .allowed) == nil)
     }
+  }
+}
+
+/// A node told to start an attempt it never began refuses it once the spec has expired: it never ran, so the job
+/// expires, or is canceled with a cancel pending, whatever its retry safety (docs/spec/job-queue.md, "Late
+/// refusal").
+@Test(.timeLimit(.minutes(1))) func aRefusalAfterTheSpecExpiredEndsARunningJob() {
+  for safety in RetrySafety.allCases {
+    #expect(
+      transition(from: .running, on: .refusedAfterExpiry, retrySafety: safety, retry: .allowed)
+        == Transition(to: .expired, reason: .refusedByWorker))
+    #expect(
+      transition(from: .cancelRequested, on: .refusedAfterExpiry, retrySafety: safety, retry: .allowed)
+        == Transition(to: .canceled, reason: .canceledBySubmitter))
   }
 }
 

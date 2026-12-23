@@ -227,8 +227,8 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
     case .noRoster(let directory): "no signed roster (roster-<version>.cbo) in \(directory)"
     case .misnamedRoster(let path): "\(path) holds another roster version than its name says"
     case .coordinatorNotLoopback(let address):
-      "\(address) is not a loopback coordinator: --send reaches only a loopback address literal, such as "
-        + "http://127.0.0.1 or http://[::1], with a port"
+      "\(address) is not a coordinator on this Mac: --send reaches only a loopback address literal, such as "
+        + "http://127.0.0.1 or http://[::1], or an address of one of this Mac's own interfaces, with a port"
     case .answerTooLarge(let source):
       "the answer from \(source) is larger than any a coordinator sends (\(LoopbackCoordinator.answerLimit) bytes)"
     case .malformedLedger(let path):

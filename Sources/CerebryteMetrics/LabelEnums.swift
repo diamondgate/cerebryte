@@ -102,6 +102,8 @@ public enum Reason: String, MetricLabelEnum {
   case signersNotAuthorized = "signers_not_authorized"
   case tokenNotOpen = "token_not_open"
   case tokenUsed = "token_used"
+  case rateLimited = "rate_limited"
+  case verificationBusy = "verification_busy"
   case invalidScope = "invalid_scope"
   case issuedBeforePredecessor = "issued_before_predecessor"
   case duplicateKey = "duplicate_key"
@@ -344,9 +346,27 @@ public enum ScrapeResult: String, MetricLabelEnum {
   case failed
 }
 
+/// The kind of a storage error, as SQLite's own kinds are named (`SQLiteError.Kind`), or `other` for an error that is
+/// not SQLite's.
+public enum StoreErrorKind: String, MetricLabelEnum {
+  case busy, constraint, corrupt, full
+  case readOnly = "read_only"
+  case notADatabase = "not_a_database"
+  case cannotOpen = "cannot_open"
+  case typeMismatch = "type_mismatch"
+  case unsupportedVersion = "unsupported_version"
+  case rolledBack = "rolled_back"
+  case misuse, other
+}
+
 /// A listener of the process: the control API's, or the scrape listener.
 public enum ListenerLabel: String, MetricLabelEnum {
   case api, scrape
+}
+
+/// The budget a request or hello was refused for: an identity's requests or its hellos.
+public enum RateLimitScope: String, MetricLabelEnum {
+  case request, handshake
 }
 
 /// The outcome of a session handshake.
@@ -394,7 +414,7 @@ public enum RecoveryKind: String, MetricLabelEnum {
   case droppedAttempt = "dropped_attempt"
   /// A result the previous run left unanswered, delivered since.
   case deliveredResult = "delivered_result"
-  /// An attempt told started that never began, run once a heartbeat reply confirmed it.
+  /// An attempt told started that never began, confirmed by a heartbeat reply: run, unless its spec has expired.
   case confirmedStart = "confirmed_start"
   /// A run the previous process left executing, which may have run in part: reported `infrastructure_failure`.
   case interruptedRun = "interrupted_run"
@@ -424,6 +444,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   case sessionHandshakeRefusals = "session_handshake_refusals"
   case sessionCapacityReached = "session_capacity_reached"
   case sessionSuiteBelowFloor = "session_suite_below_floor"
+  case identityRateLimited = "identity_rate_limited"
   case enrollmentResponseRefused = "enrollment_response_refused"
   case enrollmentWithoutToken = "enrollment_without_token"
   case startedWithoutAcknowledgment = "started_without_acknowledgment"

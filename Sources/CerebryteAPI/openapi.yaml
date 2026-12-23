@@ -57,12 +57,15 @@ info:
     of another submitter; 409 replays, conflicts and stale attempts; 413
     bodies over the size limit (1 MiB for a job spec or a roster, 4 MiB for an
     enrollment response, a session frame's largest size for a frame, 64 KiB
-    otherwise); 415 other media types; 429
-    per-identity limits; 503 with
+    otherwise); 415 other media types; 429 per-identity limits, with
+    `Retry-After` for `rate_limited`, an identity over its request or
+    handshake budget (docs/operations.md, "Rate limits"); 503 with
     `Retry-After` when the coordinator has no roster, a stale roster or an
     unavailable store, has no identity to answer sessions as
-    (`session_unavailable`), or holds as many sessions as it allows
-    (`session_capacity`). While its clock guard refuses new work, every
+    (`session_unavailable`), holds as many sessions as it allows
+    (`session_capacity`), or runs as many checks of signatures nothing has
+    authenticated yet as it allows (`verification_busy`, with `Retry-After`
+    1, and nothing recorded). While its clock guard refuses new work, every
     operation but `getHealth` is 503 `clock_behind`, `clock_unconfirmed` or
     `clock_quarantined` with `Retry-After`, before the request is checked
     (docs/spec/time.md); `publishClockReset` still takes a reset naming the
@@ -365,8 +368,13 @@ paths:
         Takes an `attempt-result` signed by the node running the attempt. Results
         for an attempt that is no longer live are refused with 409 `stale_attempt`,
         except a late result for an `outcome_unknown` job from its node, which
-        resolves the job. A result checked under a roster replaced before it was
-        applied is refused unrecorded with 409 `roster_changed`; send it again.
+        resolves the job. A `refused` from a node told `started` is taken only
+        with the reason `job_expired` and once the spec has expired, and ends
+        the job: `canceled` with a cancel pending, otherwise `expired`. Before
+        then, or with any other reason, it is refused with 409
+        `outcome_not_allowed`. A result checked under a roster
+        replaced before it was applied is refused unrecorded with 409
+        `roster_changed`; send it again.
       x-cerebryte-authz:
         permission: node.results.report
         scopes: []
@@ -402,8 +410,10 @@ paths:
         (`also_requires`). The response answers every listed attempt, in order:
         `started` (run it), `withdrawn` (never started and no longer offered: do
         not run it) or `stop` (with a reason). A worker runs an attempt only once
-        told `started`, here or by `startAttempt`. The attempt of an
-        `outcome_unknown` job is never stopped.
+        told `started`, here or by `startAttempt`, and never begins one once
+        its spec has expired, beyond the clock tolerance: it reports `refused`
+        instead. The coordinator never stops the attempt of an
+        `outcome_unknown` job.
 
         The response also carries every roster newer than the version the
         heartbeat's header names, exact signed bytes, oldest first, within a
@@ -600,7 +610,15 @@ paths:
         `roster.read`, so an identity with no roster yet signs under version 0,
         catches up and asks again. A
         request checked under a roster replaced before it was answered is
-        refused unrecorded with 409 `roster_changed`; send it again.
+        refused unrecorded with 409 `roster_changed`; send it again. Outside
+        a session, a read is charged to its signer's request budget once it
+        verified and is authorized, as it is recorded against replay, so a
+        copy, even one sent at the same moment, charges nothing; one over the
+        budget is refused 429 `rate_limited` with `Retry-After`, unrecorded,
+        so the same bytes may be sent again once it passes. Outside a session its check also takes one of the
+        coordinator's verifications: with none free it is refused 503
+        `verification_busy`, with `Retry-After` 1, unchecked and unrecorded
+        (docs/operations.md, "Rate limits").
       x-cerebryte-authz:
         permission: roster.read
         scopes: []
@@ -1039,6 +1057,14 @@ paths:
         `session_capacity` when the coordinator holds as many sessions as it
         allows, or as many pending; at an identity's own limit its longest-idle
         session is ended instead (docs/operations.md, "Coordinator settings").
+        429 `rate_limited`, with `Retry-After`, once its signer is over its
+        handshake budget: charged only once the hello verified, was recorded
+        and would be held, so a hello refused `session_capacity` spends
+        nothing, and nothing is held or ended for one over it
+        (docs/operations.md, "Rate limits"). 503 `verification_busy`, with
+        `Retry-After` 1, when the coordinator runs as many checks of
+        signatures nothing has authenticated yet as it allows: the hello is
+        refused unchecked and unrecorded, so the same bytes may be sent again.
         503 `session_unavailable` as for `getSessionResponder`.
       x-cerebryte-authz:
         permission: handshake-signers
@@ -1325,7 +1351,7 @@ components:
       description: The request was refused; see `reason`.
       headers:
         Retry-After:
-          description: Seconds to wait before retrying (503 only).
+          description: Seconds to wait before retrying (503, and 429 `rate_limited`); 1 for `verification_busy`.
           schema:
             type: integer
             format: int64

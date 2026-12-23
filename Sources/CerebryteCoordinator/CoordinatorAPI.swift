@@ -31,6 +31,9 @@ public struct CoordinatorAPI: APIProtocol {
   /// Nil when nothing serves sessions: the session operations answer `session_unavailable`. Weak, as the session
   /// service holds the handlers made of this API; the application holds it (``SessionShutdown``).
   weak var sessions: SessionService?
+  /// Each identity's budgets and the cap on verifications, held here rather than through ``sessions``, so a signed
+  /// request outside a session is bounded whether or not anything serves sessions.
+  let limits: SignedRequestLimits
   let logger: Logger
 
   public init(
@@ -42,13 +45,22 @@ public struct CoordinatorAPI: APIProtocol {
       clock: CoordinatorClock(
         clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger,
         resetAgreementMilliseconds: queue.clockOffsetLimits.refuseMilliseconds),
-      sessions: nil, logger: logger)
+      sessions: nil,
+      limits: SignedRequestLimits(
+        settings: RateLimitSettings(), elapsed: { clockGuard.elapsed }, metrics: queue.metrics,
+        alerts: alerts,
+        logger: logger),
+      logger: logger)
   }
 
-  init(queue: JobQueue, clock: CoordinatorClock, sessions: SessionService?, logger: Logger) {
+  init(
+    queue: JobQueue, clock: CoordinatorClock, sessions: SessionService?, limits: SignedRequestLimits,
+    logger: Logger
+  ) {
     self.queue = queue
     self.clock = clock
     self.sessions = sessions
+    self.limits = limits
     self.logger = logger
   }
 
@@ -401,10 +413,12 @@ extension CoordinatorAPI {
       () async throws(APIProblem) in
       let directory = try await logged("directory_request_refused") { () async throws(APIProblem) in
         let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+        // Inside a session, the session's request was charged, and its peer authenticated.
+        let admission = RequestPrincipal.current == nil ? limits : nil
         return try await loggingRosterChange(of: Operations.readDirectory.id, objectType: .directoryRequest) {
           () async throws(APIProblem) in
           try await carryingRosters(object) { () async throws(QueueRejection) in
-            try await queue.readDirectory(object)
+            try await queue.readDirectory(object, outsideASession: admission)
           }
         }
       }
@@ -655,10 +669,18 @@ extension CoordinatorAPI {
     do {
       return try await body()
     } catch {
-      logger.info(message, metadata: ["reason": "\(error.reason)"])
+      if !Self.loggedWhereRefused.contains(error.reason) {
+        logger.info(message, metadata: ["reason": "\(error.reason)"])
+      }
       throw error
     }
   }
+
+  /// Refusals logged once a minute where they are made (docs/operations.md, "Rate limits"): a line for each here
+  /// would be one for every request of the flood they refuse.
+  private static let loggedWhereRefused: Set<String> = [
+    QueueRejection.rateLimited(retryAfterSeconds: 0).reason, QueueRejection.verificationBusy.reason,
+  ]
 }
 
 extension CoordinatorAPI {

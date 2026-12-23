@@ -144,7 +144,7 @@ private func directoryHarness(rosters count: Int = 1) async throws -> (Harness, 
   let before = try harness.requestRows()
   try harness.landNextRoster()
   await expectRejection(.rosterChanged(checked: 1, current: 2)) {
-    try await harness.queue.readDirectory(request)
+    try await harness.queue.readDirectory(request, admission: nil)
   }
   #expect(try harness.requestRows() == before)
   #expect(try await harness.queue.readDirectory(object).roster.rosterVersion == 2)
