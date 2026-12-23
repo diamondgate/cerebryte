@@ -18,17 +18,28 @@ import Testing
 /// first request.
 private let unanswered = "http://127.0.0.1:1"
 
-/// `run` in a fresh state directory holding what enrollment leaves, a development fleet's trust file and a pinned
-/// node key, with `arguments`.
-private func launchRun(_ arguments: [String]) throws -> LaunchedExecutable {
+/// A fresh state directory holding what enrollment leaves, a development fleet's trust file and a pinned node key,
+/// in a directory that also takes `run`'s output.
+private func runStateDirectory() throws -> (directory: TemporaryDirectory, state: String) {
   let directory = try TemporaryDirectory()
   let state = directory.file("state")
   guard mkdir(state, 0o700) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
   try Fleet().writeTrustFile(in: state)
   try pinNode(in: state, at: Int64(Date().timeIntervalSince1970))
+  return (directory, state)
+}
+
+/// `run` on `worker`'s state directory, by default a fresh one, with `arguments`, under `descriptorLimit` if one is
+/// given.
+private func launchRun(
+  _ arguments: [String], in worker: (directory: TemporaryDirectory, state: String)? = nil,
+  descriptorLimit: Int64? = nil
+) throws -> LaunchedExecutable {
+  let worker = try worker ?? runStateDirectory()
   return try LaunchedExecutable(
-    "cerebryte-worker", arguments: ["run", "--state-dir", state, "--coordinator", unanswered] + arguments,
-    outputIn: directory, keeping: directory)
+    "cerebryte-worker",
+    arguments: ["run", "--state-dir", worker.state, "--coordinator", unanswered] + arguments,
+    outputIn: worker.directory, keeping: worker.directory, descriptorLimit: descriptorLimit)
 }
 
 /// Each option as `--name value`, and the setting it is logged as: its name, with `_` for `-`.
@@ -77,6 +88,25 @@ private func expectRunHandsOver(_ settings: [(name: String, value: String)]) asy
     ("clock-offset-window", "9"), ("clock-offset-restart-floor-milliseconds", "6"),
     ("clock-offset-restart-drift-ppm", "501"), ("clock-offset-refuse-milliseconds", "5001"),
   ])
+}
+
+/// `run` with a scrape listener that could outgrow its descriptor limit does not start, and changes nothing in its
+/// state directory: the check comes before the token file is made and the databases are opened. The listener's
+/// address is never bound.
+@Test(.timeLimit(.minutes(1))) func aRunRefusedForItsDescriptorLimitLeavesItsStateDirectoryAsItWas()
+  async throws
+{
+  let worker = try runStateDirectory()
+  let before = try contents(ofDirectory: worker.state)
+  let process = try launchRun(
+    ["--metrics-listen", "127.0.0.1:2", "--metrics-scrape-connections-max", "64"], in: worker,
+    descriptorLimit: 130)
+  let ended = try await #require(throws: LaunchedExecutable.Ended.self) {
+    try await process.lines { _ in false }
+  }
+  #expect(ended.status != 0)
+  #expect(ended.output.contains("this process may open 130 (RLIMIT_NOFILE)"))
+  #expect(try contents(ofDirectory: worker.state) == before)
 }
 
 @Test(.timeLimit(.minutes(1))) func runHandsItsMetricsListenerAndItsSettingsToTheScrapeListener() async throws

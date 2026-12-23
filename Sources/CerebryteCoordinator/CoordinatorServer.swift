@@ -62,9 +62,8 @@ public enum CoordinatorServer {
   ///   - sessionSettings: refused when one is outside its range; each one not at its default is logged as
   ///     `coordinator_setting_changed`.
   ///   - connectionSettings: the API listener's connection limit and the descriptors held back, refused and logged
-  ///     as the session settings are.
-  ///   - descriptorLimit: the descriptors the process may open. The application is not made when its listeners'
-  ///     limits, each with its burst, and the reserve could need more.
+  ///     as the session settings are. `serve` checks them against the process's descriptors before it opens
+  ///     anything (``ConnectionSettings/checkDescriptors(scrape:limit:)``).
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
@@ -76,7 +75,6 @@ public enum CoordinatorServer {
     configuration: Configuration = Configuration(),
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
-    descriptorLimit: Int64 = DescriptorBudget.processLimit(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     scrape: ScrapeListener.Configuration? = nil,
     clockResetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow,
@@ -97,15 +95,12 @@ public enum CoordinatorServer {
         )
       ], logger: logger)
     var listener: (any Service)?
-    var limits = [connectionSettings.connectionLimit]
     if let scrape {
       listener = try ScrapeListener.makeApplication(
         configuration: scrape, metrics: queue.metrics, snapshot: { queue.scrapeSnapshot(collectedAt: $0) },
         clock: clockGuard.rawClock, logger: logger, onServerRunning: onScrapeListening)
       warnOfChangedSettings(scrape.settings.values, logger: logger)
-      limits.append(scrape.settings.connectionLimit)
     }
-    try connectionSettings.checkDescriptors(limits, limit: descriptorLimit)
     let handlers = RecordedHandlers()
     let clock = clockGuard.clock
     let store = SessionStore(

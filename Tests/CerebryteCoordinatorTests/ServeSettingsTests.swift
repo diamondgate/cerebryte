@@ -12,18 +12,33 @@ import Testing
   // Not covered: the development-only `--clock-offset-seconds`, whose line the command logs itself, before it hands
   // the offset over, so it would prove nothing.
 
+  /// A fresh state directory holding a development fleet's trust file, in a directory that also takes `serve`'s
+  /// output.
+  func serveStateDirectory() throws -> (directory: TemporaryDirectory, state: String) {
+    let directory = try TemporaryDirectory()
+    let state = directory.file("state")
+    guard mkdir(state, 0o700) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    try Fleet().writeTrustFile(in: state)
+    return (directory, state)
+  }
+
   /// `serve` in a fresh state directory holding a development fleet's trust file, with `arguments` and its control
   /// API on `port`, by default one of the system's choosing, under `descriptorLimit` if one is given.
   func launchServe(_ arguments: [String], port: Int = 0, descriptorLimit: Int64? = nil) throws
     -> LaunchedExecutable
   {
-    let directory = try TemporaryDirectory()
-    let state = directory.file("state")
-    guard mkdir(state, 0o700) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-    try Fleet().writeTrustFile(in: state)
-    return try LaunchedExecutable(
-      "cerebryte-coordinator", arguments: ["serve", "--state-dir", state, "--port", "\(port)"] + arguments,
-      outputIn: directory, keeping: directory, descriptorLimit: descriptorLimit)
+    try launchServe(arguments, in: try serveStateDirectory(), port: port, descriptorLimit: descriptorLimit)
+  }
+
+  /// `serve` on `serve`'s state directory, as ``launchServe(_:port:descriptorLimit:)`` runs it.
+  func launchServe(
+    _ arguments: [String], in serve: (directory: TemporaryDirectory, state: String), port: Int = 0,
+    descriptorLimit: Int64? = nil
+  ) throws -> LaunchedExecutable {
+    try LaunchedExecutable(
+      "cerebryte-coordinator",
+      arguments: ["serve", "--state-dir", serve.state, "--port", "\(port)"] + arguments,
+      outputIn: serve.directory, keeping: serve.directory, descriptorLimit: descriptorLimit)
   }
 
   /// Each option as `--name value`, and the setting it is logged as: its name, with `_` for `-`.

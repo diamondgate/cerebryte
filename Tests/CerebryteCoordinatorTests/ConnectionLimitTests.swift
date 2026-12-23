@@ -17,36 +17,21 @@ import Testing
 // The control API listener's connection limit, and the descriptors the coordinator holds back beside its listeners
 // (docs/operations.md, "Connection limits").
 
-/// The application is not made when its listeners' limits, each with its burst of 3, and the reserve could need
-/// more descriptors than the process may open; each listener counts.
-@Test(.timeLimit(.minutes(1))) func theApplicationIsNotMadeWhenItsListenersCouldOutgrowTheDescriptorLimit()
-  throws
-{
-  let coordinator = try Coordinator()
-  #expect {
-    _ = try coordinator.application(descriptorLimit: 194)
-  } throws: { error in
-    (error as? DescriptorBudget.Exceeded)?.needed == 128 + 3 + 64
+/// `serve` refuses its listeners' limits, each with its burst of 3, and the reserve when they could need more
+/// descriptors than the process may open; the scrape listener counts when there is one.
+@Test(.timeLimit(.minutes(1))) func serveChecksEachListenerAndTheReserveAgainstTheDescriptorLimit() throws {
+  let settings = ConnectionSettings()
+  let alone = try #require(throws: DescriptorBudget.Exceeded.self) {
+    try settings.checkDescriptors(scrape: nil, limit: 194)
   }
-  _ = try coordinator.application(descriptorLimit: 195)
+  #expect(alone.needed == 128 + 3 + 64)
+  try settings.checkDescriptors(scrape: nil, limit: 195)
 
-  let state = try TemporaryDirectory()
-  let scrape = ScrapeListener.Configuration(
-    address: try ScrapeAddress(host: "127.0.0.1", port: 0),
-    token: try ScrapeToken.loadOrCreate(inStateDirectory: state.path))
-  func withScrape(descriptorLimit: Int64) throws {
-    _ = try CoordinatorServer.makeApplication(
-      queue: coordinator.queue, clockGuard: coordinator.clockGuard,
-      alerts: alertSink(Logger(label: "test"), metrics: coordinator.queue.metrics),
-      descriptorLimit: descriptorLimit,
-      scrape: scrape)
+  let withScrape = try #require(throws: DescriptorBudget.Exceeded.self) {
+    try settings.checkDescriptors(scrape: ScrapeSettings(), limit: 205)
   }
-  #expect {
-    try withScrape(descriptorLimit: 205)
-  } throws: { error in
-    (error as? DescriptorBudget.Exceeded)?.needed == 128 + 3 + 8 + 3 + 64
-  }
-  try withScrape(descriptorLimit: 206)
+  #expect(withScrape.needed == 128 + 3 + 8 + 3 + 64)
+  try settings.checkDescriptors(scrape: ScrapeSettings(), limit: 206)
 }
 
 /// A connection to the listener on `port` that has had one request answered: the listener holds it.
@@ -169,6 +154,22 @@ private func serving(
     }
     #expect(ended.status != 0)
     #expect(ended.output.contains("need 195 open descriptors; this process may open 194 (RLIMIT_NOFILE)"))
+  }
+
+  /// `serve` refused for its descriptor limit changes nothing in its state directory: the check comes before the
+  /// scrape token is made and the database is opened. The scrape listener's address is never bound.
+  @Test(.timeLimit(.minutes(1))) func aServeRefusedForItsDescriptorLimitLeavesItsStateDirectoryAsItWas()
+    async throws
+  {
+    let serve = try serveStateDirectory()
+    let before = try contents(ofDirectory: serve.state)
+    let process = try launchServe(["--metrics-listen", "127.0.0.1:1"], in: serve, descriptorLimit: 194)
+    let ended = try await #require(throws: LaunchedExecutable.Ended.self) {
+      try await process.lines { _ in false }
+    }
+    #expect(ended.status != 0)
+    #expect(ended.output.contains("this process may open 194 (RLIMIT_NOFILE)"))
+    #expect(try contents(ofDirectory: serve.state) == before)
   }
 
   /// The descriptors `pid` has open.

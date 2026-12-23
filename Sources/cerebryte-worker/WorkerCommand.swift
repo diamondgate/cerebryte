@@ -501,6 +501,10 @@ struct Run: AsyncParsableCommand {
     let limits = try limits
     let stateDirectory = state.stateDir
     let systemReserveBytes = systemReserveBytes
+    // Before anything in the state directory is made or opened, so a refused start changes none of it.
+    if metricsListen != nil {
+      try WorkerEngine.checkDescriptors(scrape: scrapeSettings, limit: DescriptorBudget.processLimit())
+    }
     // Made before anything starts, so a token that cannot be read or written stops the command.
     let scrape = try metricsListen.map { address in
       ScrapeListener.Configuration(

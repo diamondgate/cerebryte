@@ -49,7 +49,7 @@ struct Coordinator {
   func application(
     _ configuration: CoordinatorServer.Configuration = .init(), log: CapturedLog? = nil,
     sessionSettings: SessionSettings = SessionSettings(),
-    connectionSettings: ConnectionSettings = ConnectionSettings(), descriptorLimit: Int64 = .max,
+    connectionSettings: ConnectionSettings = ConnectionSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil
   ) throws -> some ApplicationProtocol {
     let logger =
@@ -57,7 +57,7 @@ struct Coordinator {
     return try CoordinatorServer.makeApplication(
       queue: queue, clockGuard: clockGuard, alerts: alertSink(logger, metrics: queue.metrics),
       configuration: configuration, sessionSettings: sessionSettings, connectionSettings: connectionSettings,
-      descriptorLimit: descriptorLimit, responderKey: responderKey, logger: logger)
+      responderKey: responderKey, logger: logger)
   }
 }
 
