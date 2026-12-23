@@ -408,13 +408,13 @@ struct RawModeTests {
   @Test(.timeLimit(.minutes(1))) func bytesArriveAsTyped() async throws {
     let terminal = try PseudoTerminal()
     let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
-    var chunks = device.bytes().makeAsyncIterator()
+    var chunks = device.bytes(stampedBy: { .zero }).makeAsyncIterator()
     // Control-C and a carriage return, which a cooked terminal would act on or translate.
     try terminal.type([0x03, 0x0D])
 
     var received: [UInt8] = []
     while received.count < 2, let chunk = await chunks.next() {
-      received += chunk
+      received += chunk.bytes
     }
     #expect(received == [0x03, 0x0D])
   }

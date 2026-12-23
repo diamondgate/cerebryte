@@ -35,9 +35,14 @@ struct RunningTui {
     return await app.value
   }
 
-  /// Waits, a bounded time, for the `count`th approval card for `tool`.
+  /// Waits, a bounded time, for the `count`th approval card for `tool`, and then past the 400 ms after it is
+  /// written that the card takes no answer, with time to spare for the app to note when it wrote it.
   func waitForCard(_ tool: String, count: Int = 1) async -> Bool {
-    await eventually { device.output.components(separatedBy: "Approve \(tool)?").count > count }
+    guard await eventually({ device.output.components(separatedBy: "Approve \(tool)?").count > count }) else {
+      return false
+    }
+    let seen = ContinuousClock.now
+    return await eventually { seen.duration(to: .now) >= .milliseconds(600) }
   }
 }
 

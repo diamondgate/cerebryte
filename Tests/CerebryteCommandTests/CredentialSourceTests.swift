@@ -47,6 +47,40 @@ func refusedAccessIsNilAndLogged(_ status: OSStatus) async throws {
   #expect(lines.first?["status"] == "\(status)")
 }
 
+/// A write deletes the item and then adds the new one, so the item always gets a new access list. A failed add
+/// after the delete is reported, and a failed delete adds nothing.
+@Test(.timeLimit(.minutes(1))) func keychainWriteDeletesThenAdds() throws {
+  var calls: [String] = []
+  try LoginKeychain.replace(
+    deleting: {
+      calls.append("delete")
+      return errSecItemNotFound
+    },
+    adding: {
+      calls.append("add")
+      return errSecSuccess
+    })
+  #expect(calls == ["delete", "add"])
+
+  #expect(throws: KeychainFailure(status: errSecAuthFailed)) {
+    try LoginKeychain.replace(deleting: { errSecSuccess }, adding: { errSecAuthFailed })
+  }
+
+  calls = []
+  #expect(throws: KeychainFailure(status: errSecInteractionNotAllowed)) {
+    try LoginKeychain.replace(
+      deleting: {
+        calls.append("delete")
+        return errSecInteractionNotAllowed
+      },
+      adding: {
+        calls.append("add")
+        return errSecSuccess
+      })
+  }
+  #expect(calls == ["delete"])
+}
+
 @Test(.timeLimit(.minutes(1))) func brokenKeychainThrowsWithoutTheValue() async throws {
   let key = fakeKey()
   let passwords = FakePasswords()

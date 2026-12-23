@@ -54,8 +54,9 @@ final class TuiApp: Sendable {
       clockOffsetWarningSeconds: clockOffsetWarningSeconds)
     let device = device
     let inbox = inbox
+    let now = loop.now
     let reading = Task {
-      for await bytes in device.bytes() { inbox.read(bytes) }
+      for await read in device.bytes(stampedBy: now) { inbox.post(.bytes(read.bytes, readAt: read.time)) }
       inbox.post(.inputEnded)
     }
     let resizing = Task {

@@ -10,7 +10,8 @@ enum ChildProcessFailure: Error, Equatable, CustomStringConvertible {
   case timedOut
   /// The child printed more than ``ChildProcess/outputLimit`` bytes, and was killed.
   case outputTooLong
-  /// Reading its output, or waiting for it, failed with this error number; it was killed.
+  /// Reading its output failed with this error number, and it was killed; or waiting for it failed, and it was left
+  /// alone, as its pid may name another process by then.
   case cannotRead(Int32)
   /// The task running it was cancelled, and it was killed.
   case cancelled

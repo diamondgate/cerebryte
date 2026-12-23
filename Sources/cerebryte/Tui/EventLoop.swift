@@ -1,13 +1,12 @@
 import CerebryteAgent
 import CerebryteClient
 import CerebryteTerminal
-import Synchronization
 
 /// One thing the terminal app reacts to.
 enum TuiInput: Sendable {
-  /// A read from the terminal, with the number of approval cards drawn when it was read: keys read before a card
-  /// was drawn were typed before the operator could see it.
-  case bytes([UInt8], cardsDrawn: Int)
+  /// A read from the terminal, with when the device read it on the loop's clock (``EventLoop/now``): keys read
+  /// before a card was drawn, or just after, were typed before the operator could read it.
+  case bytes([UInt8], readAt: Duration)
   case inputEnded
   case resized
   case conversation(ConversationEvent)
@@ -36,7 +35,6 @@ enum TuiTimer: Sendable {
 final class TuiInbox: Sendable {
   let inputs: AsyncStream<TuiInput>
   private let continuation: AsyncStream<TuiInput>.Continuation
-  private let cards = Atomic(0)
 
   init() {
     (inputs, continuation) = AsyncStream.makeStream()
@@ -46,17 +44,6 @@ final class TuiInbox: Sendable {
   @discardableResult func post(_ input: TuiInput) -> Bool {
     if case .terminated = continuation.yield(input) { return false }
     return true
-  }
-
-  var cardsDrawn: Int { cards.load(ordering: .sequentiallyConsistent) }
-
-  /// Counts a card drawn, and returns the count.
-  func noteCardDrawn() -> Int {
-    cards.wrappingAdd(1, ordering: .sequentiallyConsistent).newValue
-  }
-
-  func read(_ bytes: [UInt8]) {
-    post(.bytes(bytes, cardsDrawn: cardsDrawn))
   }
 
   /// For the lines a tool call writes to standard error, which are made safe for the terminal already.
@@ -93,6 +80,9 @@ struct EventLoop {
   private static let pasteWait = Duration.seconds(1)
   private static let quitWait = Duration.seconds(2)
   private static let outcomeWait = Duration.seconds(15)
+  /// How long after a card is written keys are not taken as its answer: one already typed, or on its way, would
+  /// answer a card the operator has not read.
+  private static let cardGuard = Duration.milliseconds(400)
   private static let outcomeNotKnownAtQuit =
     "quit before the last change's outcome was known; check it with cerebryte status"
   private static let tooNarrow = "terminal too narrow to approve; widen it and ask again"
@@ -103,6 +93,8 @@ struct EventLoop {
   private let commands: any SlashCommandTable
   private let clock: any Clock<Duration>
   private let clockOffsetWarningSeconds: Int64
+  /// The time on `clock` since the loop was made, which every read and every card is stamped with.
+  let now: @Sendable () -> Duration
 
   private(set) var screen: Screen
   private var editor = LineEditor()
@@ -117,15 +109,15 @@ struct EventLoop {
   private var clockWarning: String?
   private var reply = Reply()
   private var lastTool: ToolLine?
-  /// Calls waiting for an answer, the first of them on the screen when `shownCard` is set.
+  /// Calls waiting for an answer, the first of them on the screen when `cardShownAt` is set.
   private var approvals: [PendingApproval] = []
-  /// The count of cards drawn once the first approval's card was written to the terminal.
-  private var shownCard: Int?
+  /// When the first approval's card was written to the terminal.
+  private var cardShownAt: Duration?
   /// The first approval's card is in the output not yet written. It counts as drawn once the write returns, so
   /// that a key read while the write is pending is typeahead.
   private var cardBeingDrawn = false
-  /// The count of cards drawn when the last read was read: an Escape it leaves pending is that read's.
-  private var lastReadCardsDrawn = 0
+  /// When the last read was read: an Escape it leaves pending is that read's.
+  private var lastReadAt = Duration.zero
 
   init(
     device: any TerminalDevice, inbox: TuiInbox, conversation: Conversation, commands: any SlashCommandTable,
@@ -137,7 +129,13 @@ struct EventLoop {
     self.commands = commands
     self.clock = clock
     self.clockOffsetWarningSeconds = clockOffsetWarningSeconds
+    now = Self.elapsed(on: clock)
     screen = Screen(device: device)
+  }
+
+  private static func elapsed<C: Clock<Duration>>(on clock: C) -> @Sendable () -> Duration {
+    let start = clock.now
+    return { start.duration(to: clock.now) }
   }
 
   /// Draws the input area; false if the terminal cannot be written to.
@@ -150,11 +148,11 @@ struct EventLoop {
   mutating func handle(_ input: TuiInput) async -> Bool {
     var going = true
     switch input {
-    case .bytes(let bytes, let cardsDrawn): going = await read(bytes, cardsDrawn: cardsDrawn)
+    case .bytes(let bytes, let readAt): going = await read(bytes, readAt: readAt)
     case .inputEnded: going = false
     case .resized:
       screen.noteResize()
-      if shownCard != nil, screen.width < ApprovalPrompt.minimumWidth {
+      if cardShownAt != nil, screen.width < ApprovalPrompt.minimumWidth {
         decide(.decline, saying: Self.tooNarrow)
       }
       if let end = reply.printedEnd {
@@ -175,7 +173,7 @@ struct EventLoop {
     let wrote = await flush()
     if wrote, cardBeingDrawn {
       cardBeingDrawn = false
-      shownCard = inbox.noteCardDrawn()
+      cardShownAt = now()
     }
     return wrote && going
   }
@@ -186,7 +184,7 @@ struct EventLoop {
   mutating func endTurn(reading inputs: inout AsyncStream<TuiInput>.AsyncIterator) async {
     approvals.forEach { $0.answer.give(.decline) }
     approvals = []
-    shownCard = nil
+    cardShownAt = nil
     cardBeingDrawn = false
     guard turn != nil else { return }
     if !interrupting {
@@ -226,7 +224,7 @@ struct EventLoop {
 
   // MARK: Keys
 
-  private mutating func read(_ bytes: [UInt8], cardsDrawn: Int) async -> Bool {
+  private mutating func read(_ bytes: [UInt8], readAt: Duration) async -> Bool {
     let keys = decoder.feed(bytes)
     schedule(.escape, after: Self.escapeWait)
     if decoder.isPasting {
@@ -234,9 +232,9 @@ struct EventLoop {
     } else {
       cancel(.paste)
     }
-    lastReadCardsDrawn = cardsDrawn
-    guard let shownCard else { return await type(keys) }
-    guard cardsDrawn >= shownCard else {
+    lastReadAt = readAt
+    guard let cardShownAt else { return await type(keys) }
+    guard Self.answers(readAt: readAt, cardShownAt: cardShownAt) else {
       if !keys.isEmpty { say(.notice("typed ahead text discarded before the approval")) }
       return true
     }
@@ -247,13 +245,13 @@ struct EventLoop {
     switch timer {
     case .escape:
       guard decoder.flushPendingEscape().contains(.escape) else { return true }
-      // Typed before the card was drawn, so not an answer to it.
-      if let shownCard, lastReadCardsDrawn < shownCard { return true }
+      // Typed before the card could be read, so not an answer to it.
+      if let cardShownAt, !Self.answers(readAt: lastReadAt, cardShownAt: cardShownAt) { return true }
       return await pressEscape()
     case .paste:
       let keys = decoder.endUnterminatedPaste()
       // A card takes no paste.
-      return shownCard == nil ? await type(keys) : true
+      return cardShownAt == nil ? await type(keys) : true
     case .controlC:
       quitAsked = false
       screen.setNeedsRedraw()
@@ -325,7 +323,7 @@ struct EventLoop {
       quitAsked = false
       cancel(.controlC)
     }
-    if shownCard != nil { decide(.decline) }
+    if cardShownAt != nil { decide(.decline) }
     guard turn != nil, !interrupting else { return true }
     interrupting = true
     screen.setNeedsRedraw()
@@ -364,7 +362,7 @@ struct EventLoop {
   // MARK: Approvals
 
   private mutating func showNextCard() {
-    guard shownCard == nil, !cardBeingDrawn else { return }
+    guard cardShownAt == nil, !cardBeingDrawn else { return }
     while let next = approvals.first {
       guard next.answer.given == nil else {
         approvals.removeFirst()
@@ -380,6 +378,12 @@ struct EventLoop {
       cardBeingDrawn = true
       return
     }
+  }
+
+  /// Whether a read can answer the card on the screen: one read before the card was written, or within
+  /// `cardGuard` after, was typed before the operator could read it.
+  private static func answers(readAt: Duration, cardShownAt: Duration) -> Bool {
+    readAt >= cardShownAt + cardGuard
   }
 
   /// Answers the card on the screen with a read of one key, one of its choices. A read of more is ignored, since
@@ -405,7 +409,7 @@ struct EventLoop {
 
   private mutating func decide(_ decision: ApprovalDecision, saying notice: String? = nil) {
     let pending = approvals.removeFirst()
-    shownCard = nil
+    cardShownAt = nil
     if pending.answer.give(decision) { say(.notice(notice ?? ApprovalPrompt.describe(decision))) }
     showNextCard()
   }
@@ -413,8 +417,8 @@ struct EventLoop {
   private mutating func withdraw(_ answer: ApprovalAnswer) {
     guard let index = approvals.firstIndex(where: { $0.answer === answer }) else { return }
     approvals.remove(at: index)
-    if index == 0, shownCard != nil {
-      shownCard = nil
+    if index == 0, cardShownAt != nil {
+      cardShownAt = nil
       say(.notice("the call is no longer waiting for approval"))
     }
     showNextCard()

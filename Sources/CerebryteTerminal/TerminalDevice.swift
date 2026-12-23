@@ -9,14 +9,27 @@ import Synchronization
   import Glibc
 #endif
 
+/// One read of what the person typed.
+public struct TerminalRead: Equatable, Sendable {
+  public var bytes: [UInt8]
+  /// What the reader's clock said as the bytes were read.
+  public var time: Duration
+
+  public init(bytes: [UInt8], time: Duration) {
+    self.bytes = bytes
+    self.time = time
+  }
+}
+
 /// The terminal a conversational client talks through.
 public protocol TerminalDevice: Sendable {
   /// Writes all of `text`, or throws when the terminal can no longer be written to.
   func write(_ text: String) throws(TerminalError)
   func size() -> (columns: Int, rows: Int)
-  /// What the person types, as it arrives. The stream ends when the terminal does. Take it once: two streams
-  /// would share the input between them.
-  func bytes() -> AsyncStream<[UInt8]>
+  /// What the person types, as it arrives, each read stamped with `now` as the device reads it, so that however
+  /// long a read waits to be taken, its time is when it was typed. The stream ends when the terminal does. Take it
+  /// once: two streams would share the input between them.
+  func bytes(stampedBy now: @escaping @Sendable () -> Duration) -> AsyncStream<TerminalRead>
   /// One element after the terminal changes size, however many changes there were since the last was taken. Take
   /// it once.
   func resizes() -> AsyncStream<Void>
@@ -127,15 +140,21 @@ public final class StandardTerminalDevice: TerminalDevice {
     return (Int(size.ws_col), Int(size.ws_row))
   }
 
-  public func bytes() -> AsyncStream<[UInt8]> {
-    let descriptor = input
-    return AsyncStream { continuation in
+  public func bytes(stampedBy now: @escaping @Sendable () -> Duration) -> AsyncStream<TerminalRead> {
+    Self.reads(from: input, stampedBy: now)
+  }
+
+  /// What `descriptor` gives, read as it becomes readable, each read stamped with `now` as it is read.
+  static func reads(
+    from descriptor: Int32, stampedBy now: @escaping @Sendable () -> Duration
+  ) -> AsyncStream<TerminalRead> {
+    AsyncStream { continuation in
       let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: .global())
       source.setEventHandler {
         var buffer = [UInt8](repeating: 0, count: 4096)
         let count = read(descriptor, &buffer, buffer.count)
         if count > 0 {
-          continuation.yield(Array(buffer[..<count]))
+          continuation.yield(TerminalRead(bytes: Array(buffer[..<count]), time: now()))
         } else if count == 0 || (errno != EINTR && errno != EAGAIN) {
           continuation.finish()
           source.cancel()

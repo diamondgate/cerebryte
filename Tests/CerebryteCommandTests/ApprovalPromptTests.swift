@@ -19,9 +19,11 @@ private let choices = [
   "t  approve for this session, with any arguments", "n  decline", "s  show the exact request",
 ]
 
-/// A loop with nothing to say, showing one approval.
+/// A loop with nothing to say, showing one approval, written at 0 on its clock, and the clock `waiting` on, by
+/// default past the time a card takes no answer.
 private func showing(
-  _ request: ApprovalRequest, device: ScriptedTerminal = ScriptedTerminal()
+  _ request: ApprovalRequest, device: ScriptedTerminal = ScriptedTerminal(),
+  waiting: Duration = .milliseconds(400)
 ) async throws -> (harness: LoopHarness, answer: ApprovalAnswer) {
   var harness = try LoopHarness(provider: ScriptedProvider(turns: []), device: device)
   #expect(await harness.loop.start())
@@ -29,6 +31,7 @@ private func showing(
   #expect(
     await harness.loop.handle(
       .approval(PendingApproval(request: request, signer: testSigner, answer: answer))))
+  harness.clock.advance(by: waiting)
   return (harness, answer)
 }
 
@@ -102,12 +105,25 @@ private func showing(
   var (harness, answer) = try await showing(request(summary: ["job_id: \"j\""]))
 
   // Read before the card was drawn: typeahead.
-  #expect(await harness.read(Array("y".utf8), beforeTheLastCard: true))
+  #expect(await harness.read(Array("y".utf8), at: .zero))
   #expect(harness.device.output.contains("! typed ahead text discarded before the approval\n"))
   #expect(await harness.read("\u{1B}[200~y\u{1B}[201~"))
   #expect(await harness.read("\r"))
   #expect(answer.given == nil)
 
+  #expect(await harness.read("y"))
+  #expect(answer.given == .once)
+}
+
+/// A key read in the first 400 ms after the card is written is typeahead: the operator cannot have read it yet.
+@Test(.timeLimit(.minutes(1))) func keysJustAfterTheCardAreTypeahead() async throws {
+  var (harness, answer) = try await showing(request(summary: ["job_id: \"j\""]), waiting: .milliseconds(100))
+
+  #expect(await harness.read("y"))
+  #expect(answer.given == nil)
+  #expect(harness.device.output.contains("! typed ahead text discarded before the approval\n"))
+
+  harness.clock.advance(by: .milliseconds(350))
   #expect(await harness.read("y"))
   #expect(answer.given == .once)
 }
@@ -159,6 +175,7 @@ private struct ChangeApp {
   let handler = RecordingHandler()
   let provider: ScriptedProvider
   let device = ScriptedTerminal()
+  let clock = HandClock()
   let running: Task<cerebryte.ExitStatus, Never>
 
   init() throws {
@@ -175,8 +192,25 @@ private struct ChangeApp {
       approver: TerminalApprover(inbox: inbox, signer: testSigner), journal: journal)
     let app = TuiApp(
       device: device, inbox: inbox, conversation: conversation, commands: TestCommands(),
-      clock: HandClock(), clockOffsetWarningSeconds: 5)
+      clock: clock, clockOffsetWarningSeconds: 5)
     running = Task { await app.run() }
+  }
+
+  /// Types `key` at the card on the screen until it answers it, which `notice` then says, moving the clock on past
+  /// the card's guard before each try: the test cannot tell when the app stamped the card, so a try can come early.
+  func answer(_ key: String, saying notice: String) async -> Bool {
+    let typeahead = "typed ahead text discarded"
+    for _ in 0..<20 {
+      clock.advance(by: .milliseconds(400))
+      let discarded = device.output.components(separatedBy: typeahead).count
+      device.type(key)
+      let answered = await eventually {
+        device.output.contains("! \(notice)\n")
+          || device.output.components(separatedBy: typeahead).count > discarded
+      }
+      if answered, device.output.contains("! \(notice)\n") { return true }
+    }
+    return false
   }
 }
 
@@ -187,7 +221,7 @@ private struct ChangeApp {
   try #require(await device.waitForOutput(containing: "❯ "))
   device.type("cancel it\r")
   try #require(await device.waitForOutput(containing: "╭"))
-  device.type("n")
+  try #require(await app.answer("n", saying: "declined"))
   try #require(await device.waitForOutput(containing: "⏺ left alone"))
   device.type("\u{04}")
 
@@ -216,7 +250,7 @@ private struct ChangeApp {
 
   try #require(await device.waitForOutput(containing: "typed ahead text discarded before the approval"))
   #expect(app.handler.inputs.isEmpty)
-  device.type("n")
+  try #require(await app.answer("n", saying: "declined"))
   try #require(await device.waitForOutput(containing: "⏺ left alone"))
   device.type("\u{04}")
   #expect(await app.running.value == .done)
@@ -253,7 +287,7 @@ private struct ChangeApp {
 @Test(.timeLimit(.minutes(1))) func escapeTypedBeforeTheCardIsIgnored() async throws {
   var (harness, answer) = try await showing(request(summary: ["job_id: \"j\""]))
 
-  #expect(await harness.read(Array("\u{1B}".utf8), beforeTheLastCard: true))
+  #expect(await harness.read(Array("\u{1B}".utf8), at: .zero))
   #expect(await harness.fire(.escape, after: .milliseconds(50)))
   #expect(answer.given == nil)
 

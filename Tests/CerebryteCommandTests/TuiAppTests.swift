@@ -8,12 +8,15 @@ import Testing
 @testable import CerebryteTerminal
 @testable import cerebryte
 
-/// A terminal a test types into and reads back, with no TTY behind it. It counts the reads its reader asks for, and
-/// can hold a write open, so that a test can type while the app is writing.
+/// A terminal a test types into and reads back, with no TTY behind it. It stamps each read as it is typed, as a
+/// device stamps one as it reads it. It counts the reads its reader asks for, and can hold a write open, so that a
+/// test can type while the app is writing.
 final class ScriptedTerminal: TerminalDevice {
   private struct Input {
-    var queued: [[UInt8]] = []
-    var waiting: CheckedContinuation<[UInt8]?, Never>?
+    /// Each read typed and not yet taken, with its stamp; nil when typed before the reader gave its clock.
+    var queued: [(bytes: [UInt8], time: Duration?)] = []
+    var waiting: CheckedContinuation<TerminalRead?, Never>?
+    var now: (@Sendable () -> Duration)?
     var asked = 0
     var cancelled = false
     var ended = false
@@ -70,8 +73,9 @@ final class ScriptedTerminal: TerminalDevice {
     state.withLock { ($0.columns, $0.rows) }
   }
 
-  func bytes() -> AsyncStream<[UInt8]> {
-    AsyncStream(unfolding: { [self] in await nextRead() })
+  func bytes(stampedBy now: @escaping @Sendable () -> Duration) -> AsyncStream<TerminalRead> {
+    input.withLock { $0.now = now }
+    return AsyncStream(unfolding: { [self] in await nextRead() })
   }
 
   func resizes() -> AsyncStream<Void> { resize.stream }
@@ -84,14 +88,15 @@ final class ScriptedTerminal: TerminalDevice {
   func type(_ text: String) {
     let bytes = Array(text.utf8)
     let waiting = input.withLock { input in
-      guard let waiting = input.waiting else {
-        input.queued.append(bytes)
-        return CheckedContinuation<[UInt8]?, Never>?.none
+      let time = input.now?()
+      guard let waiting = input.waiting, let time else {
+        input.queued.append((bytes, time))
+        return (CheckedContinuation<TerminalRead?, Never>, TerminalRead)?.none
       }
       input.waiting = nil
-      return waiting
+      return (waiting, TerminalRead(bytes: bytes, time: time))
     }
-    waiting?.resume(returning: bytes)
+    if let (continuation, read) = waiting { continuation.resume(returning: read) }
   }
 
   /// Ends the input, as a terminal that closes does, once what was typed is read.
@@ -104,13 +109,16 @@ final class ScriptedTerminal: TerminalDevice {
     waiting?.resume(returning: nil)
   }
 
-  private func nextRead() async -> [UInt8]? {
+  private func nextRead() async -> TerminalRead? {
     await withTaskCancellationHandler {
-      await withCheckedContinuation { (continuation: CheckedContinuation<[UInt8]?, Never>) in
-        let ready = input.withLock { input -> [UInt8]?? in
+      await withCheckedContinuation { (continuation: CheckedContinuation<TerminalRead?, Never>) in
+        let ready = input.withLock { input -> TerminalRead?? in
           input.asked += 1
           if input.cancelled { return .some(nil) }
-          if !input.queued.isEmpty { return .some(input.queued.removeFirst()) }
+          if !input.queued.isEmpty {
+            let typed = input.queued.removeFirst()
+            return .some(TerminalRead(bytes: typed.bytes, time: typed.time ?? input.now?() ?? .zero))
+          }
           if input.ended { return .some(nil) }
           input.waiting = continuation
           return .none
@@ -335,8 +343,9 @@ struct LoopHarness {
     await read(Array(text.utf8))
   }
 
-  mutating func read(_ bytes: [UInt8], beforeTheLastCard: Bool = false) async -> Bool {
-    await loop.handle(.bytes(bytes, cardsDrawn: inbox.cardsDrawn - (beforeTheLastCard ? 1 : 0)))
+  /// Hands the loop `bytes` as one read, read now, or at `time` on the loop's clock.
+  mutating func read(_ bytes: [UInt8], at time: Duration? = nil) async -> Bool {
+    await loop.handle(.bytes(bytes, readAt: time ?? loop.now()))
   }
 
   /// Hands the loop what is posted to it, until it has handled one that `stop` matches; false once it quits.

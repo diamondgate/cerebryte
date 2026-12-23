@@ -43,13 +43,20 @@ struct LoginKeychain: GenericPasswords {
     let query = Self.query(service: service, account: account)
     var item = query
     item[kSecValueData] = value
-    let added = SecItemAdd(item as CFDictionary, nil)
-    guard added == errSecDuplicateItem else {
-      guard added == errSecSuccess else { throw KeychainFailure(status: added) }
-      return
+    try Self.replace(
+      deleting: { SecItemDelete(query as CFDictionary) }, adding: { SecItemAdd(item as CFDictionary, nil) })
+  }
+
+  /// Deletes the item there is, if any, and then adds the new one, so that the item stored always has a new access
+  /// list, made for this binary: an update would keep the old item's, which can trust an earlier build. Between the
+  /// two there is no item; an add that fails then leaves none, and throws its status.
+  static func replace(deleting: () -> OSStatus, adding: () -> OSStatus) throws(KeychainFailure) {
+    let deleted = deleting()
+    guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
+      throw KeychainFailure(status: deleted)
     }
-    let updated = SecItemUpdate(query as CFDictionary, [kSecValueData: value] as CFDictionary)
-    guard updated == errSecSuccess else { throw KeychainFailure(status: updated) }
+    let added = adding()
+    guard added == errSecSuccess else { throw KeychainFailure(status: added) }
   }
 
   func delete(service: String, account: String) throws(KeychainFailure) {
