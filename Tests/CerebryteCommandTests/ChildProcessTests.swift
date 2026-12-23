@@ -1,3 +1,4 @@
+import CerebryteTerminal
 import CerebryteTestSupport
 import Foundation
 import Synchronization
@@ -495,6 +496,46 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   recorder.releaseTheFirst()
   #expect(forgetting.wait(timeout: .now() + .seconds(45)) == .success)
   #expect(ending.wait(timeout: .now() + .seconds(45)) == .success)
+}
+
+/// A child is forgotten as it exits, before it is reaped, so that the client's ending never signals its group once
+/// the group's id may be another's. One still running is held.
+@Test(.timeLimit(.minutes(1))) func childIsForgottenBeforeItIsReaped() throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals)
+  let exited = try #require(RunningChild(groups: groups))
+  let running = try #require(RunningChild(groups: groups))
+  exited.started(leaders[0])
+  running.started(leaders[1])
+
+  exited.exited()
+  groups.killAll()
+
+  #expect(recorder.sent == [.group(leaders[1], SIGKILL)])
+  for child in [exited, running] { child.finished() }
+}
+
+/// The tui's terminal is taken over so that a terminating signal kills the helpers' groups before it ends the
+/// client. Only the opening is stood in for: one terminal device at most may be open in a process, and the
+/// terminal's own tests open theirs meanwhile. They test that the device runs this on that signal's path.
+@Test(.timeLimit(.minutes(1))) func tuiTerminalKillsTheHelpersGroupsAsTheClientEnds() throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals)
+  let slot = try #require(groups.reserve())
+  groups.hold(leaders[0], in: slot)
+  let opened = Mutex<(input: Int32, output: Int32, beforeEnding: @Sendable () -> Void)?>(nil)
+  let open = Environment.tuiTerminal(killing: groups) { input, output, beforeEnding in
+    opened.withLock { $0 = (input, output, beforeEnding) }
+    return ScriptedTerminal()
+  }
+
+  _ = try open()
+
+  let taken = try #require(opened.withLock { $0 })
+  #expect(taken.input == 0 && taken.output == 1)
+  #expect(recorder.sent.isEmpty)
+  taken.beforeEnding()
+  #expect(recorder.sent == [.group(leaders[0], SIGKILL)])
 }
 
 /// Of two endings at once, as two terminating signals can start, the second waits for the group the first is

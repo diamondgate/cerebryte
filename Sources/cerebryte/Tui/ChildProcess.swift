@@ -306,7 +306,7 @@ enum ChildProcess {
 /// The child a run started, so that canceling the run kills it at once. Its pid, and its group in a slot of
 /// `groups`, are held only until it is about to be reaped, or a wait for it fails, and it is killed, with what it
 /// started, at most once.
-private final class RunningChild: Sendable {
+final class RunningChild: Sendable {
   private struct State {
     var pid: pid_t?
     var canceled = false
