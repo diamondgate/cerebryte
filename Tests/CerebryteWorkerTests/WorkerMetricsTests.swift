@@ -67,7 +67,7 @@ import Testing
     try await setup.heartbeatRound(
       engine,
       reply: try setup.reply(attempts: [
-        AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: Data([byte])))
+        AttemptAnswer(reference: offer.reference, status: .stop(.canceled, cancel: Data([byte])))
       ]))
   }
   #expect(

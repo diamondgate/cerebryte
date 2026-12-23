@@ -296,14 +296,14 @@ public actor JobQueue {
     if request.isRepeat { return try repeatedCancel(request, of: job) }
     // A job stopped for its spec's expiry holds no cancel yet; this one is kept, and wins. A held cancel gives
     // way only to a newer one, so one that expired before its node heard of it cannot block a later one.
-    if job.state == .cancelled
+    if job.state == .canceled
       || (job.state == .cancelRequested && !Self.isNewer(request.object, than: job.cancelObject))
     {
       return try read { try record(job, in: $0) }
     }
     guard !job.state.isTerminal, job.state != .outcomeUnknown else { throw .alreadyTerminal }
     let now = self.now
-    let cancelled = try accept(request) { connection, _ in
+    let canceled = try accept(request) { connection, _ in
       var job = job
       // Only a `cancel_requested` job holds a cancel by now: its node is relayed the newer one instead.
       let replacing = job.cancelObject != nil
@@ -320,16 +320,16 @@ public actor JobQueue {
           // Its node may have it in hand: the cancel waits for the node.
           event = .cancelWhileHeld
         } else if live.state == .offered {
-          try end(&live, as: .cancelled, reason: .cancelledBySubmitter, at: now, in: connection)
+          try end(&live, as: .canceled, reason: .cancelledBySubmitter, at: now, in: connection)
         }
       }
       try applyExpected(event, to: &job, attempt: attemptNumber, node: node, at: now, in: connection)
       return try record(job, in: connection)
     }
-    guard let cancelled else { return try repeatedCancel(request, of: job) }
+    guard let canceled else { return try repeatedCancel(request, of: job) }
     // A cancelled offer frees its node's capacity and its submitter's live-attempt slot.
     wakeWaiters()
-    return cancelled
+    return canceled
   }
 
   /// Whether `cancel` was issued later than `held`; any cancel is newer than none.
@@ -344,7 +344,7 @@ public actor JobQueue {
   ) throws(QueueRejection) -> JobRecord {
     let sameObject =
       job.cancelObject.flatMap { try? SignedObject(parsing: $0).contentHash } == request.contentHash
-    guard sameObject || job.state == .cancelled || job.state == .cancelRequested else {
+    guard sameObject || job.state == .canceled || job.state == .cancelRequested else {
       throw .object(.replayed)
     }
     return try read { try record(job, in: $0) }
@@ -565,12 +565,12 @@ public actor JobQueue {
       try write { connection in
         var job = job
         var attempt = attempt
-        let cancelled = job.cancelObject != nil
+        let canceled = job.cancelObject != nil
         try end(
-          &attempt, as: cancelled ? .cancelled : .abandoned,
-          reason: cancelled ? .cancelledBySubmitter : .specExpired, at: now, in: connection)
+          &attempt, as: canceled ? .canceled : .abandoned,
+          reason: canceled ? .cancelledBySubmitter : .specExpired, at: now, in: connection)
         try applyExpected(
-          cancelled ? .neverRanCancelled : .neverRanExpired, to: &job, attempt: attempt.number,
+          canceled ? .neverRanCancelled : .neverRanExpired, to: &job, attempt: attempt.number,
           node: attempt.nodeID, at: now, in: connection)
       }
       wakeWaiters()
@@ -730,7 +730,7 @@ public actor JobQueue {
           switch outcome {
           case .succeeded: (.succeeded, .succeeded)
           case .failed: (.failed, .jobFailed)
-          case .cancelled: (.cancelled, job.stateReason)
+          case .canceled: (.canceled, job.stateReason)
           case .infrastructureFailure, .refused: (.failed, .infrastructureFailure)
           }
         try end(&attempt, as: state, reason: reason, at: now, result: request.encoded, in: connection)
@@ -755,7 +755,7 @@ public actor JobQueue {
       // Whether a side-effects job ran is exactly what its node can still tell; nothing else would resolve it.
       // A late result moves the job on, so it is taken once; the schema refuses a second as well. `refused`
       // says it never ran, which only a node never told to start it can say.
-      [.succeeded, .failed, .cancelled].contains(outcome) || (outcome == .refused && !toldStarted)
+      [.succeeded, .failed, .canceled].contains(outcome) || (outcome == .refused && !toldStarted)
         ? nil : .outcomeNotAllowed
     default: .staleAttempt
     }
@@ -953,7 +953,7 @@ public actor JobQueue {
     guard var job = try connection.job(attempt.jobID) else { throw CorruptRow() }
     let (state, reason, event): (AttemptState, TransitionReason, QueueEvent) =
       if job.state == .cancelRequested {
-        (.cancelled, .cancelledBySubmitter, .neverRanCancelled)
+        (.canceled, .cancelledBySubmitter, .neverRanCancelled)
       } else if now > job.expiresAt {
         (.abandoned, .specExpired, .specExpired)
       } else {
@@ -1247,7 +1247,7 @@ public actor JobQueue {
     if attempt.startedAt == nil { return reply(.withdrawn) }
     if attempt.state == .running, job.state == .cancelRequested {
       return reply(
-        job.cancelObject.map { .stop(.cancelled, cancelObject: $0) } ?? .stop(.jobExpired, cancelObject: nil))
+        job.cancelObject.map { .stop(.canceled, cancelObject: $0) } ?? .stop(.jobExpired, cancelObject: nil))
     }
     return reply(.started)
   }

@@ -101,10 +101,10 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   let running = Task { try? await restarted.run() }
   let result = try await setup.transport.next { if case .result = $0 { return true } else { return false } }
   let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
-  #expect(body.outcome == .cancelled)
+  #expect(body.outcome == .canceled)
   #expect(executor.runs == 0)
   #expect(
-    restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal) == [["kind": "cancelled_run"]: 1])
+    restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal) == [["kind": "canceled_run"]: 1])
   running.cancel()
   result.answer(.unreachable)
   _ = await running.value

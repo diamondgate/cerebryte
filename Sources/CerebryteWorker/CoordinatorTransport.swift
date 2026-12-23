@@ -137,14 +137,14 @@ public enum StopReason: String, Equatable, Sendable {
   case superseded
   case notAssignedToNode = "not_assigned_to_node"
   case unknownAttempt = "unknown_attempt"
-  case cancelled
+  case canceled
   case jobExpired = "job_expired"
 
   /// The coordinator took the attempt back: it records no result for it.
   var fences: Bool {
     switch self {
     case .superseded, .notAssignedToNode, .unknownAttempt: true
-    case .cancelled, .jobExpired: false
+    case .canceled, .jobExpired: false
     }
   }
 }

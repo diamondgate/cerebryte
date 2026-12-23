@@ -108,14 +108,14 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   try harness.landNextRoster()
   await expectRejection(.rosterChanged(checked: 1, current: 2)) { try await harness.queue.cancel(request) }
   #expect(try harness.requestRows() == before)
-  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .cancelled)
+  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .canceled)
   let repeated = try checked()
   #expect(repeated.isRepeat)
   let rows = try harness.requestRows()
   try harness.landNextRoster()
   await expectRejection(.rosterChanged(checked: 2, current: 3)) { try await harness.queue.cancel(repeated) }
   #expect(try harness.requestRows() == rows)
-  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .cancelled)
+  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .canceled)
   #expect(
     harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [
       ["object_type": "job-cancel"]: 2

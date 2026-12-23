@@ -63,7 +63,7 @@ public enum CoordinatorDatabase {
           roster_version         INTEGER NOT NULL CHECK (roster_version >= 0),
           not_before             INTEGER NOT NULL,
           state                  TEXT    NOT NULL CHECK (state IN ('queued', 'assigned', 'running',
-                                   'cancel_requested', 'succeeded', 'failed', 'cancelled', 'expired',
+                                   'cancel_requested', 'succeeded', 'failed', 'canceled', 'expired',
                                    'outcome_unknown')),
           state_reason           TEXT    NOT NULL,
           infrastructure_retries INTEGER NOT NULL CHECK (infrastructure_retries >= 0),
@@ -80,7 +80,7 @@ public enum CoordinatorDatabase {
           node_id          TEXT    NOT NULL,
           claim_unique_id  BLOB    NOT NULL CHECK (length(claim_unique_id) = 16),
           state            TEXT    NOT NULL CHECK (state IN ('offered', 'running', 'succeeded', 'failed',
-                                     'cancelled', 'abandoned', 'refused', 'lost')),
+                                     'canceled', 'abandoned', 'refused', 'lost')),
           offered_at       INTEGER NOT NULL,
           offer_expires_at INTEGER NOT NULL,
           started_at       INTEGER,
@@ -124,7 +124,7 @@ public enum CoordinatorDatabase {
         ) STRICT, WITHOUT ROWID;
 
         CREATE TRIGGER jobs_terminal_states_are_final BEFORE UPDATE ON jobs
-        WHEN OLD.state IN ('succeeded', 'failed', 'cancelled', 'expired')
+        WHEN OLD.state IN ('succeeded', 'failed', 'canceled', 'expired')
         BEGIN SELECT RAISE(ABORT, 'a job in a terminal state never changes'); END;
 
         CREATE TRIGGER attempts_ended_are_final BEFORE UPDATE ON attempts

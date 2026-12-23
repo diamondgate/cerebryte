@@ -79,7 +79,7 @@ public enum StopReason: String, Sendable, CaseIterable {
   case notAssignedToNode = "not_assigned_to_node"
   case unknownAttempt = "unknown_attempt"
   /// The submitter cancelled the job; the signed cancel is attached for the worker to verify.
-  case cancelled
+  case canceled
   /// The job's spec expired while its offer was held; the worker checks the spec's own expiry.
   case jobExpired = "job_expired"
 }

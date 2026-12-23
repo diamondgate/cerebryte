@@ -78,7 +78,7 @@ private let sideEffects: Schedule = {
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    (Outcome.succeeded, JobState.succeeded), (.failed, .failed), (.cancelled, .cancelled),
+    (Outcome.succeeded, JobState.succeeded), (.failed, .failed), (.canceled, .canceled),
   ])
 func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome, state: JobState)
   async throws

@@ -562,8 +562,8 @@ func theFirstRequestAfterARefusalFindsTheOfferStanding(first: FirstAfterRefusal)
       try fleet.heartbeat(running: [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)]))
     #expect(reply.attempts.map(\.status) == [.started])
   case .cancel:
-    let cancelled = try await queue.cancel(try fleet.cancel(offer.jobID), jobID: offer.jobID)
-    #expect(cancelled.state == .cancelled)
+    let canceled = try await queue.cancel(try fleet.cancel(offer.jobID), jobID: offer.jobID)
+    #expect(canceled.state == .canceled)
   }
 }
 

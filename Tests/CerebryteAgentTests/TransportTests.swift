@@ -516,7 +516,7 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
     let transport = URLSessionModelTransport(protocolClasses: [StubProtocol.self])
 
     await #expect(throws: ProviderError.unreachable) {
-      try await transport.send(try stubRequest(to: "cancelled.invalid"))
+      try await transport.send(try stubRequest(to: "canceled.invalid"))
     }
   }
 
@@ -594,7 +594,7 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
             host: host, port: 443, protocol: NSURLProtectionSpaceHTTPS, realm: nil,
             authenticationMethod: NSURLAuthenticationMethodClientCertificate),
           status: nil, header: nil)
-      case "cancelled.invalid":
+      case "canceled.invalid":
         client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
       case "hang.invalid":
         respond(

@@ -476,7 +476,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
     try await harness.queue.cancel(cancel, jobID: job.jobID)
   }
   try harness.restoreRoster()
-  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .cancelled)
+  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .canceled)
 }
 
 @Test(.timeLimit(.minutes(1))) func anotherSubmittersJobIsNotFoundBeforeAnyGrantIsChecked() async throws {
@@ -498,7 +498,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
     try await harness.queue.cancel(try harness.fleet.cancel(job.jobID), jobID: job.jobID)
   }
   let touched = try harness.fleet.cancel(job.jobID, presenceKey: harness.fleet.laptopPresenceKey)
-  #expect(try await harness.queue.cancel(touched, jobID: job.jobID).state == .cancelled)
+  #expect(try await harness.queue.cancel(touched, jobID: job.jobID).state == .canceled)
 }
 
 @Test(.timeLimit(.minutes(1))) func aPresenceKeyHeldInSoftwareDoesNotMeetTheDeviceCondition() async throws {
@@ -555,8 +555,8 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   let touched = try harness.fleet.sign(
     .jobCancel, body: body, by: Fleet.laptop, lifetime: 300, uniqueID: uniqueID,
     presenceKey: harness.fleet.laptopPresenceKey)
-  #expect(try await harness.queue.cancel(touched, jobID: job.jobID).state == .cancelled)
-  #expect(try await harness.queue.cancel(touched, jobID: job.jobID).state == .cancelled)
+  #expect(try await harness.queue.cancel(touched, jobID: job.jobID).state == .canceled)
+  #expect(try await harness.queue.cancel(touched, jobID: job.jobID).state == .canceled)
   // The same object with one byte of its presence signature, the last slot, changed.
   var forged = touched
   forged[forged.endIndex - 100] ^= 0x01
@@ -585,7 +585,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
     $0.bind(Fleet.laptop, toRoleWith: [grant("jobs.cancel", GrantScope(own: true), .device)])
   }
   let touched = try harness.fleet.cancel(job.jobID, presenceKey: harness.fleet.laptopPresenceKey)
-  #expect(try await harness.queue.cancel(touched, jobID: job.jobID).state == .cancelled)
+  #expect(try await harness.queue.cancel(touched, jobID: job.jobID).state == .canceled)
   let rotated = try SoftwareCompositeSigningKey()
   try harness.changeRoster { document in
     document.bind(Fleet.laptop, toRoleWith: [grant("jobs.cancel", GrantScope(own: true), .device)])

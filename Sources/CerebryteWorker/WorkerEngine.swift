@@ -413,7 +413,7 @@ public actor WorkerEngine {
           countRecovery(.droppedAttempt)
         }
       case (.toldStarted, .some), (.executing, .some):
-        try finish(attempt.reference, from: attempt.phase, .cancelled, exitCode: nil, reason: nil)
+        try finish(attempt.reference, from: attempt.phase, .canceled, exitCode: nil, reason: nil)
         countRecovery(.cancelledRun)
       case (.toldStarted, .none):
         awaitingConfirmation.insert(attempt.reference)

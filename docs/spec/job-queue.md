@@ -61,7 +61,7 @@ Reads (`getJob`, `listJobs`, `getSchedulingTuning`) are not signed individually;
 | `cancel_requested` | The submitter cancelled it while running or while its offer was [held](#offers-that-lapse), or its spec expired while held; its node is told to stop. | |
 | `succeeded` | | yes |
 | `failed` | Failed on its own, or ran out of retries. | yes |
-| `cancelled` | | yes |
+| `canceled` | | yes |
 | `expired` | The spec expired before the job started. | yes |
 | `outcome_unknown` | A `side_effects` job whose run was interrupted. Waits for the operator. | no |
 
@@ -75,7 +75,7 @@ Every offer of a job to a node is an attempt, numbered from 1 per job. A job has
 |---|---|
 | `offered` | Offered to the node in answer to a claim. |
 | `running` | The node acknowledged the offer and started the job. |
-| `succeeded`, `failed`, `cancelled` | Ended as the node reported. An `infrastructure_failure` report ends the attempt as `failed`. |
+| `succeeded`, `failed`, `canceled` | Ended as the node reported. An `infrastructure_failure` report ends the attempt as `failed`. |
 | `abandoned` | Offered, never started: the offer timed out, the node went suspect, the spec expired, the node's grants or caps no longer let it start the job, or the job exceeded the capacity the node reported. |
 | `refused` | The node refused the job before starting it. |
 | `lost` | The coordinator stopped tracking it: the node was lost while it ran (or while holding a side-effects offer), or it ran past its [runtime deadline](#runtime-deadline). |
@@ -100,11 +100,11 @@ A node whose request to start was in flight as its offer lapsed, or that ran a j
 
 | What happens first | Then |
 |---|---|
-| The node's next heartbeat signed after the claim does not list it | It never ran. With a cancel pending, the job is `cancelled` (also when the spec has expired too); with only the expiry pending, `expired`; otherwise, if the offer has lapsed, it is abandoned (`offer_timed_out`) and requeued, the lapse counting toward [exclusion](#limits-on-what-a-node-holds). |
+| The node's next heartbeat signed after the claim does not list it | It never ran. With a cancel pending, the job is `canceled` (also when the spec has expired too); with only the expiry pending, `expired`; otherwise, if the offer has lapsed, it is abandoned (`offer_timed_out`) and requeued, the lapse counting toward [exclusion](#limits-on-what-a-node-holds). |
 | The node's next heartbeat lists it, nothing pending | A late start: the reply is `started`, and the job runs and is tracked as normal (`started_by_heartbeat`). No violation is recorded. |
-| The node's next heartbeat lists it, a cancel or the expiry pending | The reply is `stop` (`cancelled` with the signed cancel, which wins if both are pending, or `job_expired`). The job is `cancel_requested` (reason `spec_expired` for the expiry) and the attempt is tracked as `running` from then, so the [runtime deadline](#runtime-deadline) bounds the wait; the node was never told `started`. A `refused` result from the node means it never ran: the job ends `cancelled` or `expired`, whichever was pending. A cancel that arrives after a `job_expired` stop is kept and wins: the next heartbeat carries it as `stop` (`cancelled`), and a refusal then ends the job `cancelled`. A start request is never acknowledged now: it is refused as `stale_attempt`, and since it shows the node never ran the attempt, the job ends `cancelled` or `expired`. Any other result, or the deadline, follows the [transitions](#transitions) for `cancel_requested`, and any result but `refused` is a violation (below). |
-| A start, with a cancel pending | Refused as `stale_attempt`; it never ran, so the job is `cancelled`. |
-| A refusal, with a cancel pending | The job is `cancelled`, not requeued. |
+| The node's next heartbeat lists it, a cancel or the expiry pending | The reply is `stop` (`canceled` with the signed cancel, which wins if both are pending, or `job_expired`). The job is `cancel_requested` (reason `spec_expired` for the expiry) and the attempt is tracked as `running` from then, so the [runtime deadline](#runtime-deadline) bounds the wait; the node was never told `started`. A `refused` result from the node means it never ran: the job ends `canceled` or `expired`, whichever was pending. A cancel that arrives after a `job_expired` stop is kept and wins: the next heartbeat carries it as `stop` (`canceled`), and a refusal then ends the job `canceled`. A start request is never acknowledged now: it is refused as `stale_attempt`, and since it shows the node never ran the attempt, the job ends `canceled` or `expired`. Any other result, or the deadline, follows the [transitions](#transitions) for `cancel_requested`, and any result but `refused` is a violation (below). |
+| A start, with a cancel pending | Refused as `stale_attempt`; it never ran, so the job is `canceled`. |
+| A refusal, with a cancel pending | The job is `canceled`, not requeued. |
 | A start or a refusal otherwise | As for any offer: a start after the spec expired is refused with `job_expired` and the job expires. |
 | The node is lost | Nobody can say whether it ran: the attempt is `lost` and the job `outcome_unknown` (`node_lost`), open to a late result. Since the node was never told `started`, that may be `refused` ([late refusal](#late-refusal)). |
 
@@ -114,13 +114,13 @@ A cancel for a `side_effects` offer that still stands, with its node alive, canc
 
 #### Late refusal
 
-An `outcome_unknown` job whose lost attempt was never told `started` (a held or standing offer lost with its node, or an attempt stopped before it was ever started that then passed its runtime deadline) may still be resolved by its node's `refused`. The coordinator takes it on the node's signed word that the attempt never ran, and stores the signed `refused` on the attempt. With a cancel pending the job is `cancelled`; if the spec has expired (including an expiry stop), `expired`; otherwise it is requeued, which is safe because the job never ran. It is not counted as a retry, and the node is never offered the job again, as for a refusal before start, unless its reason is `clock_refused`. All three carry the reason `late_refusal`. A `refused` from a node that was told `started` is `outcome_not_allowed`; any other late result from a node never told `started` is still recorded as `started_without_acknowledgement`.
+An `outcome_unknown` job whose lost attempt was never told `started` (a held or standing offer lost with its node, or an attempt stopped before it was ever started that then passed its runtime deadline) may still be resolved by its node's `refused`. The coordinator takes it on the node's signed word that the attempt never ran, and stores the signed `refused` on the attempt. With a cancel pending the job is `canceled`; if the spec has expired (including an expiry stop), `expired`; otherwise it is requeued, which is safe because the job never ran. It is not counted as a retry, and the node is never offered the job again, as for a refusal before start, unless its reason is `clock_refused`. All three carry the reason `late_refusal`. A `refused` from a node that was told `started` is `outcome_not_allowed`; any other late result from a node never told `started` is still recorded as `started_without_acknowledgement`.
 
 A result other than `refused` for an attempt its node was never told `started` (a live or lapsed offer, or one withdrawn, cancelled or lost before it started) is a protocol violation, whether or not the result can be taken: logged on the node as `started_without_acknowledgement`, once per attempt, and raised as an alert for the operator. Listing an attempt in a heartbeat is never a violation in itself.
 
 ### Runtime deadline
 
-A running attempt is overdue once it has run longer than its job's `max_runtime_seconds` plus the runtime grace (300 s), plus the time the coordinator's clock refused new work while it ran ([time.md](time.md#in-the-coordinator-and-the-worker)). After a coordinator start that could not tell time that passed from a step, that time includes how long the coordinator was stopped, so this backstop is pushed out by the downtime as well; the worker still holds the attempt to `max_runtime_seconds` itself, on its own monotonic clock ([worker.md](worker.md#running-an-attempt)). The sweep then treats it as an infrastructure failure of that attempt (`runtime_exceeded`): the attempt is `lost`, and the job is retried with back-off if `idempotent` or `checkpointed`, `outcome_unknown` if `side_effects` (never re-run), or `cancelled` if a cancel was pending. A node that keeps heartbeating attempts it never finishes therefore cannot hold them, or its share of the live-attempt limit, beyond the deadline. Its attempt is fenced only once a newer attempt exists or the job is terminal; for `outcome_unknown`, its late result still resolves the job.
+A running attempt is overdue once it has run longer than its job's `max_runtime_seconds` plus the runtime grace (300 s), plus the time the coordinator's clock refused new work while it ran ([time.md](time.md#in-the-coordinator-and-the-worker)). After a coordinator start that could not tell time that passed from a step, that time includes how long the coordinator was stopped, so this backstop is pushed out by the downtime as well; the worker still holds the attempt to `max_runtime_seconds` itself, on its own monotonic clock ([worker.md](worker.md#running-an-attempt)). The sweep then treats it as an infrastructure failure of that attempt (`runtime_exceeded`): the attempt is `lost`, and the job is retried with back-off if `idempotent` or `checkpointed`, `outcome_unknown` if `side_effects` (never re-run), or `canceled` if a cancel was pending. A node that keeps heartbeating attempts it never finishes therefore cannot hold them, or its share of the live-attempt limit, beyond the deadline. Its attempt is fenced only once a newer attempt exists or the job is terminal; for `outcome_unknown`, its late result still resolves the job.
 
 A node must have sent a heartbeat and be alive to claim (`heartbeat_required`). After a reset of the coordinator's clock mark, a claim or heartbeat signed no later than the latest the coordinator took from its node before the reset is refused `signed_before_reset` (HTTP 409), since it may be a copy whose replay record the clock that ran ahead pruned ([time.md](time.md#claims-and-heartbeats-signed-before-a-reset)).
 
@@ -144,9 +144,9 @@ Every change is one row in the job's history, with the time, the states, the att
 |---|---|---|---|
 | (new) | accepted | `queued` | `submitted`, or `submitted_under_development_key` under a development roster |
 | `queued` | offered to a node | `assigned` | `offered` |
-| `queued` | submitter no longer active in the roster, found when placing | `cancelled` | `submitter_not_active` |
+| `queued` | submitter no longer active in the roster, found when placing | `canceled` | `submitter_not_active` |
 | `queued`, `assigned` | spec expired | `expired` | `spec_expired` |
-| `queued`, `assigned` | cancel | `cancelled` | `cancelled_by_submitter` |
+| `queued`, `assigned` | cancel | `canceled` | `canceled_by_submitter` |
 | `assigned` | started | `running` | `started` |
 | `assigned` | listed by its node in a heartbeat while the offer stands | `running` | `started_by_heartbeat` |
 | `assigned` (`side_effects`, offer held) | listed by its node in a heartbeat after the offer lapsed | `running` | `started_by_heartbeat` |
@@ -154,7 +154,7 @@ Every change is one row in the job's history, with the time, the states, the att
 | `assigned` (`side_effects`, offer held) | cancel | `cancel_requested` | `cancel_requested` |
 | `cancel_requested` (`side_effects`, stopped after the spec expired) | cancel | `cancel_requested`, now holding the cancel | `cancel_requested` |
 | `assigned` (`side_effects`, offer held) | listed by its node in a heartbeat after the spec expired | `cancel_requested` | `spec_expired` |
-| `cancel_requested` (`side_effects`, offer held or stopped) | its node never ran it: not listed in its next heartbeat signed after the claim, a start, or a refusal, with a cancel pending | `cancelled` | `cancelled_by_submitter` |
+| `cancel_requested` (`side_effects`, offer held or stopped) | its node never ran it: not listed in its next heartbeat signed after the claim, a start, or a refusal, with a cancel pending | `canceled` | `canceled_by_submitter` |
 | `cancel_requested` (`side_effects`, stopped after the spec expired) | a start or a refusal from its node | `expired` | `spec_expired` |
 | `assigned` | offer timed out | `queued` | `offer_timed_out` |
 | `assigned` | node suspect | `queued` | `node_suspect` |
@@ -167,12 +167,12 @@ Every change is one row in the job's history, with the time, the states, the att
 | `cancel_requested`, holding a cancel | a cancel issued later than the one held | `cancel_requested`, now holding the newer cancel | `cancel_requested` |
 | `running`, `cancel_requested` | result `succeeded` | `succeeded` | `succeeded` |
 | `running`, `cancel_requested` | result `failed` | `failed` | `job_failed` |
-| `running` | result `cancelled` | `cancelled`; `outcome_unknown` if `side_effects` | `cancelled_by_worker` |
-| `cancel_requested` | result `cancelled` | `cancelled`; `outcome_unknown` if `side_effects` | `cancelled_by_submitter` |
+| `running` | result `canceled` | `canceled`; `outcome_unknown` if `side_effects` | `canceled_by_worker` |
+| `cancel_requested` | result `canceled` | `canceled`; `outcome_unknown` if `side_effects` | `canceled_by_submitter` |
 | `running` | result `infrastructure_failure`, node lost, or runtime deadline passed | see below | `infrastructure_failure`, `node_lost` or `runtime_exceeded` |
-| `cancel_requested` | result `infrastructure_failure`, node lost, or runtime deadline passed | `cancelled`; `outcome_unknown` if `side_effects` | `infrastructure_failure`, `node_lost` or `runtime_exceeded` |
-| `outcome_unknown` | late result `succeeded`, `failed` or `cancelled` from the node of its lost attempt | that outcome | `late_result` |
-| `outcome_unknown` | late `refused` from the node of its lost attempt, never told `started` | `cancelled` if a cancel was pending; `expired` if the spec has expired; otherwise `queued` (not a retry) | `late_refusal` |
+| `cancel_requested` | result `infrastructure_failure`, node lost, or runtime deadline passed | `canceled`; `outcome_unknown` if `side_effects` | `infrastructure_failure`, `node_lost` or `runtime_exceeded` |
+| `outcome_unknown` | late result `succeeded`, `failed` or `canceled` from the node of its lost attempt | that outcome | `late_result` |
+| `outcome_unknown` | late `refused` from the node of its lost attempt, never told `started` | `canceled` if a cancel was pending; `expired` if the spec has expired; otherwise `queued` (not a retry) | `late_refusal` |
 
 An infrastructure failure of a running job:
 
@@ -226,12 +226,12 @@ The coordinator stops work on its own word only where a newer attempt exists, th
 | `unknown_attempt` | No such job or attempt. | no |
 | `not_assigned_to_node` | The attempt belongs to another node. | on the reporting node, once per attempt (`fenced_not_assigned_to_node`); never in the other job's history |
 | `superseded` | A newer attempt of the job exists, or the job is terminal. (For an attempt never started, the reply is `withdrawn`, logged the same way.) | in the job's history, once per attempt (`fenced_superseded`), state unchanged |
-| `cancelled` | The job is `cancel_requested`. Carries the newest signed cancel the submitter sent, which the worker verifies before stopping. | |
+| `canceled` | The job is `cancel_requested`. Carries the newest signed cancel the submitter sent, which the worker verifies before stopping. | |
 | `job_expired` | The job is `cancel_requested` because its spec expired while its offer was held. The worker checks the spec's own expiry before stopping. | |
 
 A worker told to stop an attempt it never ran answers with a `refused` result.
 
-Anything else started is left running (`started`). In particular, the latest attempt of an `outcome_unknown` job is never stopped, and a lost attempt of a requeued job is stopped only once a newer attempt exists. The node of a lost attempt of an `outcome_unknown` job may still report its result: `succeeded`, `failed` or `cancelled` moves the job to that outcome (`late_result`) and stores the signed result on the attempt; `infrastructure_failure` is `outcome_not_allowed`, and so is `refused` unless the node was never told `started` ([late refusal](#late-refusal)).
+Anything else started is left running (`started`). In particular, the latest attempt of an `outcome_unknown` job is never stopped, and a lost attempt of a requeued job is stopped only once a newer attempt exists. The node of a lost attempt of an `outcome_unknown` job may still report its result: `succeeded`, `failed` or `canceled` moves the job to that outcome (`late_result`) and stores the signed result on the attempt; `infrastructure_failure` is `outcome_not_allowed`, and so is `refused` unless the node was never told `started` ([late refusal](#late-refusal)).
 
 Attempts a heartbeat does not list are left alone: their results may still be on the way.
 

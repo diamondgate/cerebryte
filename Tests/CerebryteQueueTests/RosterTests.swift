@@ -717,7 +717,7 @@ private func signedByDevelopmentKey(
       "SELECT state || ' ' || state_reason FROM jobs WHERE lower(hex(job_id)) = ?1", [.text(theirs.jobID)]
     ) { try $0.text(0) }
   }
-  #expect(job == "cancelled submitter_not_active")
+  #expect(job == "canceled submitter_not_active")
   #expect(try await harness.job(mine.jobID).state == .queued)
 }
 

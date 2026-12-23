@@ -59,7 +59,7 @@ func aResultTheCoordinatorMovedOnFromIsUnconfirmed(reason: String) async throws 
     engine,
     reply: try setup.reply(attempts: [
       AttemptAnswer(
-        reference: offer.reference, status: .stop(.cancelled, cancel: try setup.fleet.cancel(offer.jobID)))
+        reference: offer.reference, status: .stop(.canceled, cancel: try setup.fleet.cancel(offer.jobID)))
     ]))
   try await setup.nextResult().answer(.refused(CoordinatorProblem(status: 409, reason: reason)))
   try await eventually { try setup.attempt(offer.reference)?.phase == .reported }

@@ -298,7 +298,7 @@ extension JobQueue {
         "jobs.submitted_at",
         """
         UPDATE jobs SET submitted_at = ?1
-        WHERE state NOT IN ('succeeded', 'failed', 'cancelled', 'expired') AND submitted_at > ?1
+        WHERE state NOT IN ('succeeded', 'failed', 'canceled', 'expired') AND submitted_at > ?1
         """, [at]
       ),
       // A back-off moved back by as far as the reset lowered the mark could still end after the new time, and the
@@ -307,7 +307,7 @@ extension JobQueue {
         "jobs.not_before",
         """
         UPDATE jobs SET not_before = ?1
-        WHERE state NOT IN ('succeeded', 'failed', 'cancelled', 'expired') AND not_before > ?1
+        WHERE state NOT IN ('succeeded', 'failed', 'canceled', 'expired') AND not_before > ?1
         """, [at]
       ),
     ]

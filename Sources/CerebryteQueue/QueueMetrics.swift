@@ -17,7 +17,7 @@ extension JobStateLabel {
     case .cancelRequested: self = .cancelRequested
     case .succeeded: self = .succeeded
     case .failed: self = .failed
-    case .cancelled: self = .cancelled
+    case .canceled: self = .canceled
     case .expired: self = .expired
     case .outcomeUnknown: self = .outcomeUnknown
     }

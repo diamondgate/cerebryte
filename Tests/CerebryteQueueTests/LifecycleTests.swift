@@ -54,9 +54,9 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func cancellingAQueuedJobIsImmediate() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
-  let cancelled = try await harness.queue.cancel(try harness.fleet.cancel(job.jobID), jobID: job.jobID)
-  #expect(cancelled.state == .cancelled)
-  #expect(cancelled.stateReason == .cancelledBySubmitter)
+  let canceled = try await harness.queue.cancel(try harness.fleet.cancel(job.jobID), jobID: job.jobID)
+  #expect(canceled.state == .canceled)
+  #expect(canceled.stateReason == .cancelledBySubmitter)
   try await harness.heartbeat()
   #expect(try await harness.claim() == nil)
 }
@@ -65,9 +65,9 @@ import Testing
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
-  let cancelled = try await harness.queue.cancel(try harness.fleet.cancel(offer.jobID), jobID: offer.jobID)
-  #expect(cancelled.state == .cancelled)
-  #expect(cancelled.attempts.first?.state == .cancelled)
+  let canceled = try await harness.queue.cancel(try harness.fleet.cancel(offer.jobID), jobID: offer.jobID)
+  #expect(canceled.state == .canceled)
+  #expect(canceled.attempts.first?.state == .canceled)
   await expectRejection(.staleAttempt) { try await harness.start(offer) }
 }
 
@@ -85,12 +85,12 @@ import Testing
   #expect(
     replies == [
       AttemptReply(
-        jobID: offer.jobID, attempt: offer.attempt, status: .stop(.cancelled, cancelObject: cancel))
+        jobID: offer.jobID, attempt: offer.attempt, status: .stop(.canceled, cancelObject: cancel))
     ])
 
-  let cancelled = try await harness.report(offer, .cancelled)
-  #expect(cancelled.state == .cancelled)
-  #expect(cancelled.stateReason == .cancelledBySubmitter)
+  let canceled = try await harness.report(offer, .canceled)
+  #expect(canceled.state == .canceled)
+  #expect(canceled.stateReason == .cancelledBySubmitter)
 }
 
 @Test(.timeLimit(.minutes(1))) func cancellingARunningSideEffectsJobLeavesItsOutcomeUnknown() async throws {
@@ -99,7 +99,7 @@ import Testing
   schedule.retrySafety = .sideEffects
   let offer = try await harness.running(schedule: schedule)
   _ = try await harness.queue.cancel(try harness.fleet.cancel(offer.jobID), jobID: offer.jobID)
-  #expect(try await harness.report(offer, .cancelled).state == .outcomeUnknown)
+  #expect(try await harness.report(offer, .canceled).state == .outcomeUnknown)
 }
 
 @Test(.timeLimit(.minutes(1))) func aJobThatFinishesDespiteACancelKeepsItsResult() async throws {
@@ -123,9 +123,9 @@ import Testing
   let job = try await harness.submit()
   let cancel = try harness.fleet.cancel(job.jobID)
   _ = try await harness.queue.cancel(cancel, jobID: job.jobID)
-  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .cancelled)
+  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .canceled)
   #expect(
-    try await harness.queue.cancel(try harness.fleet.cancel(job.jobID), jobID: job.jobID).state == .cancelled)
+    try await harness.queue.cancel(try harness.fleet.cancel(job.jobID), jobID: job.jobID).state == .canceled)
 }
 
 /// A cancel by the job's submitter, issued `secondsAgo` before now.
@@ -142,7 +142,7 @@ private func relayedCancel(of offer: Offer, in harness: Harness) async throws ->
   let replies = try await harness.heartbeat(running: [
     AttemptReference(jobID: offer.jobID, attempt: offer.attempt)
   ])
-  guard case .stop(.cancelled, let cancel) = replies.first?.status else { return nil }
+  guard case .stop(.canceled, let cancel) = replies.first?.status else { return nil }
   return cancel
 }
 
@@ -160,7 +160,7 @@ private func relayedCancel(of offer: Offer, in harness: Harness) async throws ->
   #expect(replaced.state == .cancelRequested)
   #expect(replaced.reasons.suffix(2) == [.cancelRequested, .cancelRequested])
   #expect(try await relayedCancel(of: offer, in: harness) == newer)
-  #expect(try await harness.report(offer, .cancelled).state == .cancelled)
+  #expect(try await harness.report(offer, .canceled).state == .canceled)
 }
 
 /// Only a cancel issued later than the held one replaces it; an older one, or one issued in the same second, is
@@ -393,9 +393,9 @@ func aLostNodesRetryableJobIsRetriedAfterBackOff(safety: RetrySafety) async thro
     }
   }
   harness.roster.replace(with: RosterHolder.Trust(roster: reinstated, highestEpochSeen: 1))
-  let cancelled = try await harness.job(job.jobID, for: Fleet.agent)
-  #expect(cancelled.state == .cancelled)
-  #expect(cancelled.stateReason == .submitterNotActive)
+  let canceled = try await harness.job(job.jobID, for: Fleet.agent)
+  #expect(canceled.state == .canceled)
+  #expect(canceled.stateReason == .submitterNotActive)
 }
 
 @Test(.timeLimit(.minutes(1))) func readsAreOwnOnlyAndPaged() async throws {
@@ -420,9 +420,9 @@ func aLostNodesRetryableJobIsRetriedAfterBackOff(safety: RetrySafety) async thro
   #expect(last.nextCursor == nil)
 
   _ = try await harness.queue.cancel(try harness.fleet.cancel(mine[0]), jobID: mine[0])
-  let cancelled = try await harness.queue.jobs(
-    for: Fleet.laptop, state: .cancelled, band: nil, limit: 10, cursor: nil)
-  #expect(cancelled.jobs.map(\.jobID) == [mine[0]])
+  let canceled = try await harness.queue.jobs(
+    for: Fleet.laptop, state: .canceled, band: nil, limit: 10, cursor: nil)
+  #expect(canceled.jobs.map(\.jobID) == [mine[0]])
   #expect(
     try await harness.queue.jobs(for: Fleet.laptop, state: nil, band: .ci, limit: 10, cursor: nil).jobs
       .isEmpty)
