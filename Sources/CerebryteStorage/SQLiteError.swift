@@ -15,9 +15,10 @@ public struct SQLiteError: Error, Equatable, Sendable, CustomStringConvertible {
     case typeMismatch = "type_mismatch"
     /// The SQLite library is older than ``Connection/minimumVersionNumber``.
     case unsupportedVersion = "unsupported_version"
-    /// SQLite had already rolled a transaction back by itself, after an error its body went on past: a statement the
-    /// body ran afterwards, or the commit, was refused, and nothing of the transaction is stored. Not retryable: the
-    /// body swallowed an error it should have thrown.
+    /// A transaction body went on past the end of its transaction: SQLite had rolled it back by itself after an error
+    /// the body swallowed, or the body tried to commit it itself. A statement the body ran afterwards, or the
+    /// transaction once the body returned, was refused, and nothing of the transaction is stored. Not retryable: the
+    /// body has a defect.
     case rolledBack = "rolled_back"
     case misuse
     case other
@@ -46,22 +47,23 @@ public struct SQLiteError: Error, Equatable, Sendable, CustomStringConvertible {
     self.init(kind: kind, code: code, message: kind == .rolledBack ? Self.refusedStatementMessage : message)
   }
 
-  /// A transaction body returned after SQLite had rolled the transaction back.
+  /// A transaction body returned after its transaction was rolled back, even if it has opened another since.
   static let transactionRolledBack = SQLiteError(
     kind: .rolledBack, code: cerebryte_sqlite_abort_rollback,
-    message: "SQLite had already rolled the transaction back; its body returned instead of throwing the error"
+    message: "the transaction was rolled back while its body ran; the body returned instead of failing"
   )
 
   private static let refusedStatementMessage =
-    "SQLite had already rolled the transaction back; refusing a statement its body ran afterwards"
+    "a commit was refused while a transaction body was running: SQLite had rolled the transaction back, or the body"
+    + " tried to commit it itself"
 
   static func misuse(_ message: String) -> SQLiteError {
     SQLiteError(kind: .misuse, code: SQLITE_MISUSE, message: message)
   }
 
   private static func kind(of code: Int32) -> Kind {
-    // Only a commit hook produces this code, and only the connection installs one: to refuse a statement its
-    // transaction body ran after SQLite had rolled the transaction back.
+    // Only a commit hook produces this code, and only the connection installs one: to refuse every commit but its own
+    // while a transaction body runs.
     if code == cerebryte_sqlite_constraint_commithook { return .rolledBack }
     return switch code & 0xFF {
     case SQLITE_BUSY, SQLITE_LOCKED: .busy
