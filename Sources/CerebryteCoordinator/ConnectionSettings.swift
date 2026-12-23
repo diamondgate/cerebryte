@@ -21,8 +21,9 @@ public struct ConnectionSettings: Equatable, Sendable {
   public var requestReadSeconds: Int64 = 10
   /// Seconds the control API's listener keeps a connection on which it reads no part of a request and writes no
   /// answer: from when it opens, and between requests. A request waiting for its answer, such as a claim's long poll,
-  /// is not idle.
-  public var idleSeconds: Int64 = 15
+  /// is not idle. Well above the workers' 15 s heartbeat interval, so a worker's connection is not closed just as
+  /// the worker sends its next heartbeat on it.
+  public var idleSeconds: Int64 = 30
 
   public init() {}
 

@@ -314,7 +314,7 @@ func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
   let defaults = ConnectionSettings()
   #expect(
     [defaults.maximum, defaults.descriptorsReserved, defaults.requestReadSeconds, defaults.idleSeconds] == [
-      128, 64, 10, 15,
+      128, 64, 10, 30,
     ])
   #expect(ScrapeSettings().connectionsMaximum == 8)
 }
