@@ -561,7 +561,8 @@ private struct Routing {
 }
 
 /// A request id still in the store but no longer held, before the sweep drops it, is refused as a conflicting
-/// resubmission under another slot still open, as a held one is, and leaves that slot for its own device.
+/// resubmission under another slot still open and not yet used, as a held one is, and leaves that slot for its own
+/// device. Once that slot is used, the same envelope is `token_used`: the slot is checked first.
 @Test(.timeLimit(.minutes(1))) func aRequestIDNoLongerHeldIsAConflictingResubmission() async throws {
   let routing = try await Routing()
   let (_, first, _) = try await routing.announcedRequest()
@@ -576,6 +577,10 @@ private struct Routing {
       enrollmentEnvelope(second.envelope.encoded, request: first.requestID))
   }
   #expect(try await routing.queue.submitEnrollmentRequest(second.envelope.encoded).received)
+  await expectRejection(.tokenUsed) {
+    try await routing.queue.submitEnrollmentRequest(
+      enrollmentEnvelope(second.envelope.encoded, request: first.requestID))
+  }
 }
 
 /// A caller with no key cannot take, replace or answer another device's request, whatever it sends while the
