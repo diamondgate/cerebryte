@@ -214,12 +214,14 @@ extension Connection {
   // MARK: Outbox
 
   /// Queues a result for delivery. False, changing nothing, when one is already queued for the attempt: the
-  /// first result stands.
+  /// first result stands. Inserted only when none is, rather than with `ON CONFLICT DO NOTHING`: the outbox's
+  /// replace guard refuses an insert that conflicts with a row, whatever the conflict clause.
   func enqueue(_ entry: OutboxEntry) throws -> Bool {
     try run(
       """
       INSERT INTO outbox (job_id, attempt, outcome, exit_code, reason, object, queued_at)
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (job_id, attempt) DO NOTHING
+      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+      WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE job_id = ?1 AND attempt = ?2)
       """, .text(entry.reference.jobID), .integer(entry.reference.attempt), .text(entry.outcome.rawValue),
       entry.exitCode.map(SQLiteValue.integer) ?? .null, entry.reason.map(SQLiteValue.text) ?? .null,
       .blob(entry.object), .integer(entry.queuedAt))

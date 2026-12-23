@@ -66,7 +66,11 @@ private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async thr
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    #expect(after.filter { !before.contains($0) && !addedByRequestFloors.contains($0) } == addedByClockResets)
+    #expect(
+      after.filter {
+        !before.contains($0) && !addedByRequestFloors.contains($0)
+          && !addedByPartialReplaceGuards.contains($0)
+      } == addedByClockResets)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
       sleeper: ManualSleepClock(), metrics: .forTests())

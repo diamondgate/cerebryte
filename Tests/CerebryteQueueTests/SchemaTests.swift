@@ -30,7 +30,9 @@ import Testing
       "table node_request_high_water", "table nodes", "table replay_entries", "table roster_checkpoint",
       "table rosters", "table scheduling_policy_events", "table scheduling_tunings",
       "table schema_migrations",
-      "trigger attempts_ended_are_final", "trigger clock_events_no_delete", "trigger clock_events_no_replace",
+      "trigger attempts_ended_are_final", "trigger attempts_no_replace",
+      "trigger attempts_no_replacing_update",
+      "trigger clock_events_no_delete", "trigger clock_events_no_replace",
       "trigger clock_events_no_update", "trigger clock_mark_lowered_only_by_a_reset",
       "trigger clock_mark_no_delete", "trigger clock_mark_no_replace",
       "trigger clock_mark_quarantined_only_by_its_events", "trigger clock_reset_reports_no_delete",
@@ -41,9 +43,10 @@ import Testing
       "trigger development_key_acceptances_kept_14_days",
       "trigger development_key_acceptances_no_replace",
       "trigger development_key_acceptances_no_update", "trigger enrollment_requests_keep_their_envelope",
+      "trigger enrollment_requests_no_replace", "trigger enrollment_requests_no_replacing_update",
       "trigger job_events_no_delete", "trigger job_events_no_replace",
-      "trigger job_events_no_update", "trigger job_recipients_no_update",
-      "trigger jobs_terminal_states_are_final",
+      "trigger job_events_no_update", "trigger job_recipients_no_replace", "trigger job_recipients_no_update",
+      "trigger jobs_no_replace", "trigger jobs_no_replacing_update", "trigger jobs_terminal_states_are_final",
       "trigger node_events_no_delete", "trigger node_events_no_replace",
       "trigger node_events_no_update", "trigger node_request_floors_no_delete",
       "trigger node_request_floors_no_replace", "trigger node_request_floors_no_update",
@@ -78,6 +81,7 @@ import Testing
       "8 4d8536c62650db3df9e10654eebe4cc4327c6b614b55f1e1c91e5501e554c35b",
       "9 ae29fcc3de3e512e5d167d1e00e3057421fb5732c6501760a235ee253e4ff3d7",
       "10 4d6b18a6b3a1dba480be3e17c170894ac7af47211c06271b4673e7d067fcfdad",
+      "11 ab580c0f8cf41ea43e0c5950c43442b01262ab27edaea04e9e51f27ff083ba23",
     ])
 }
 
@@ -200,7 +204,9 @@ private let fourteenDays: Int64 = 14 * 86_400
         DROP TABLE coordinator_identity; DROP TRIGGER job_events_no_replace; DROP TRIGGER node_events_no_replace;
         DROP TRIGGER development_key_acceptances_no_replace; DROP TABLE clock_events; DROP TABLE clock_mark;
         ALTER TABLE attempts DROP COLUMN refused_seconds; DROP TABLE clock_reset_reports; DROP TABLE clock_resets;
-        DROP TABLE node_request_floors; DROP TABLE node_request_high_water
+        DROP TABLE node_request_floors; DROP TABLE node_request_high_water; DROP TRIGGER jobs_no_replace;
+        DROP TRIGGER jobs_no_replacing_update; DROP TRIGGER attempts_no_replace;
+        DROP TRIGGER attempts_no_replacing_update
         """)
       try connection.run(
         """
@@ -295,7 +301,8 @@ private func schema(of database: Database) throws -> [String] {
         "table enrollment_prekey",
         "table enrollment_requests", "table enrollment_tokens", "table job_recipients", "table node_prekeys",
         "table node_request_floors", "table node_request_high_water",
-        "table roster_checkpoint", "table rosters", "trigger clock_events_no_delete",
+        "table roster_checkpoint", "table rosters", "trigger attempts_no_replace",
+        "trigger attempts_no_replacing_update", "trigger clock_events_no_delete",
         "trigger clock_events_no_replace", "trigger clock_events_no_update",
         "trigger clock_mark_lowered_only_by_a_reset", "trigger clock_mark_no_delete",
         "trigger clock_mark_no_replace", "trigger clock_mark_quarantined_only_by_its_events",
@@ -305,15 +312,17 @@ private func schema(of database: Database) throws -> [String] {
         "trigger coordinator_identity_no_delete",
         "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update",
         "trigger development_key_acceptances_no_replace",
-        "trigger enrollment_requests_keep_their_envelope", "trigger job_events_no_replace",
-        "trigger job_recipients_no_update", "trigger node_events_no_replace",
+        "trigger enrollment_requests_keep_their_envelope", "trigger enrollment_requests_no_replace",
+        "trigger enrollment_requests_no_replacing_update", "trigger job_events_no_replace",
+        "trigger job_recipients_no_replace", "trigger job_recipients_no_update", "trigger jobs_no_replace",
+        "trigger jobs_no_replacing_update", "trigger node_events_no_replace",
         "trigger node_request_floors_no_delete", "trigger node_request_floors_no_replace",
         "trigger node_request_floors_no_update", "trigger node_request_high_water_never_lowered",
         "trigger node_request_high_water_no_delete", "trigger node_request_high_water_no_replace",
         "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_replace",
         "trigger rosters_no_update", "trigger scheduling_policy_events_no_replace",
         "trigger scheduling_tunings_no_replace", "clock 1", "queue 4",
-        "queue 5", "queue 6", "queue 7", "queue 8", "queue 9", "queue 10", "request_floor 1",
+        "queue 5", "queue 6", "queue 7", "queue 8", "queue 9", "queue 10", "queue 11", "request_floor 1",
         "roster 1", "roster 2",
       ])
   let queue = JobQueue(

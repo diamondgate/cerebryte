@@ -20,11 +20,19 @@ let addedByReplaceRefusal = [
   "trigger scheduling_tunings_no_replace", "queue 7", "roster 2",
 ]
 
-/// Every append-only table refuses a replace on every key, read from the schema and tried on a row of each: the
-/// queue's logs as the queue writes them, and a pinned identity and a stored roster seeded as rows.
-@Test(.timeLimit(.minutes(1))) func everyAppendOnlyCoordinatorTableRefusesAReplace() async throws {
+/// Every guarded table refuses a replace on every key, and one that allows some updates an update onto another row's
+/// key, read from the schema and tried on rows of each: the queue's tables as the queue writes them, with a second
+/// job running so an update can be tried, and a pinned identity, a stored roster and enrollment requests seeded as
+/// rows.
+@Test(.timeLimit(.minutes(1))) func everyGuardedCoordinatorTableRefusesAReplace() async throws {
   let harness = try await filledHarness()
+  _ = try await harness.running(on: Fleet.mac)
   try harness.database.withConnection { connection throws in
+    try connection.execute(
+      """
+      INSERT INTO enrollment_requests (request_id, token_id, envelope, received_at, expires_at)
+      VALUES (zeroblob(16), zeroblob(16), x'00', 0, 300), (randomblob(16), randomblob(16), x'00', 0, 300)
+      """)
     try connection.execute(
       """
       INSERT INTO coordinator_identity (slot, node_id, public_key, request_id, pinned_at)
@@ -46,7 +54,21 @@ let addedByReplaceRefusal = [
         "node_events", "node_request_floors", "node_request_high_water", "rosters",
         "scheduling_policy_events", "scheduling_tunings",
       ])
-    #expect(try checkReplaceGuards(in: connection) == .passed)
+    #expect(
+      try guardedTables(in: connection) == [
+        "attempts", "clock_events", "clock_mark", "clock_reset_reports", "clock_resets",
+        "coordinator_identity",
+        "development_key_acceptances", "enrollment_requests", "job_events", "job_recipients", "jobs",
+        "node_events", "node_request_floors", "node_request_high_water", "rosters",
+        "scheduling_policy_events", "scheduling_tunings",
+      ])
+    let check = try checkReplaceGuards(in: connection)
+    #expect(check.openKeys == [])
+    #expect(check.replacedKeys == [])
+    #expect(
+      check.unchecked == [
+        "attempts: unique index attempts_one_live_per_job is partial; check by hand that a replace on it is refused"
+      ])
   }
 }
 
@@ -327,11 +349,19 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
     try StateDatabase.open(seventhRelease, in: directory.path, at: Fleet.start + 5)
   }
   #expect(before.rows.allSatisfy { !$0.isEmpty })
+  let open = try StateDatabase.open(seventhRelease, in: directory.path, at: Fleet.start + 6).withConnection {
+    try keysOpenToReplace(in: $0)
+  }
   #expect(
-    try StateDatabase.open(seventhRelease, in: directory.path, at: Fleet.start + 6).withConnection {
-      try keysOpenToReplace(in: $0)
-    } == [
-      "development_key_acceptances (signer, unique_id)", "job_events (job_id, sequence)",
+    open == [
+      "attempts (job_id, number)", "attempts (node_id, claim_unique_id)", "attempts (rowid)",
+      "attempts (job_id, number) on update", "attempts (node_id, claim_unique_id) on update",
+      "attempts (rowid) on update", "development_key_acceptances (signer, unique_id)",
+      "enrollment_requests (request_id)", "enrollment_requests (token_id)", "enrollment_requests (rowid)",
+      "enrollment_requests (rowid) on update", "job_events (job_id, sequence)",
+      "job_recipients (job_id, node_id)",
+      "jobs (job_id)", "jobs (submitter, unique_id)", "jobs (rowid)", "jobs (job_id) on update",
+      "jobs (submitter, unique_id) on update", "jobs (rowid) on update",
       "node_events (node_id, job_id, attempt, reason)", "rosters (content_hash)", "rosters (version)",
       "scheduling_policy_events (sequence)", "scheduling_tunings (content_hash)",
       "scheduling_tunings (sequence)",
@@ -347,7 +377,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
       after.filter {
         !before.objects.contains($0) && !addedByRefusedSeconds.contains($0)
           && !addedByClockMigration.contains($0) && !addedByClockResets.contains($0)
-          && !addedByRequestFloors.contains($0)
+          && !addedByRequestFloors.contains($0) && !addedByPartialReplaceGuards.contains($0)
       }
         == addedByReplaceRefusal)
     #expect(migrated.rows == before.rows)
