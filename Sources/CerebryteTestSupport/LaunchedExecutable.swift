@@ -19,8 +19,8 @@ public final class LaunchedExecutable {
 
   /// Starts `name`, from the products directory the tests were built into, with `arguments`; its output goes to a
   /// file in `outputDirectory`. `keeping` is held until the process has stopped. With a `descriptorLimit`, the
-  /// process may open no more descriptors than that: a shell sets the limit and becomes the process, so its PID is
-  /// the process's own.
+  /// process may open no more descriptors than that: a shell sets its soft limit, leaving the hard one as it is, and
+  /// becomes the process, so its PID is the process's own.
   public init(
     _ name: String, arguments: [String], outputIn outputDirectory: TemporaryDirectory,
     keeping: AnyObject? = nil, descriptorLimit: Int64? = nil
@@ -36,7 +36,7 @@ public final class LaunchedExecutable {
     if let descriptorLimit {
       process.executableURL = URL(fileURLWithPath: "/bin/sh")
       process.arguments =
-        ["-c", "ulimit -n \(descriptorLimit) && exec \"$0\" \"$@\"", executable] + arguments
+        ["-c", "ulimit -S -n \(descriptorLimit) && exec \"$0\" \"$@\"", executable] + arguments
     } else {
       process.executableURL = URL(fileURLWithPath: executable)
       process.arguments = arguments
