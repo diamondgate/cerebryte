@@ -474,62 +474,14 @@ struct TuiEndToEndTests {
   /// sent and nothing journaled holds the identity's keys, a signature or a sealed payload the client sent, the
   /// state directory's path or the provider credential.
   @Test(.timeLimit(.minutes(1))) func nothingSecretLeavesTheMac() async throws {
-    let scene = try await CommandScene()
-    let device = ScriptedTerminal(columns: 200)
-    let recorded = RecordedRequests()
-    let apiKey = "sk-test-\(UUID().uuidString)"
-    let missing = String(repeating: "b", count: 64)
-    try await serving(scene, making: .nothing, recording: recorded) { coordinator in
-      let earlier = try await submitted(scene, at: coordinator)
-      let provider = scripted([
-        [call("1", "listNodes"), call("2", "fleetHealth"), call("3", "listJobs"), .stop(.toolUse)],
-        [call("4", "getJob", ["job_id": .string(earlier)]), call("5", "getPolicy"), .stop(.toolUse)],
-        [call("6", "submitDiagnostic", ["run_seconds": .integer(0)]), .stop(.toolUse)],
-        [call("7", "cancelJob", ["job_id": .string(earlier)]), .stop(.toolUse)],
-        [call("8", "cancelJob", ["job_id": .string(missing)]), .stop(.toolUse)],
-        [.textDelta("Done."), .stop(.endTurn)],
-      ])
-      let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator, apiKey: apiKey)
-      device.type("look around, run a diagnostic and cancel my jobs\r")
-      for (tool, count) in [("submitDiagnostic", 1), ("cancelJob", 1), ("cancelJob", 2)] {
-        try #require(await tui.waitForCard(tool, count: count))
-        device.type("y")
-      }
-      #expect(await device.waitForOutput(containing: "⏺ Done.\n"))
-      // Taken from the chain as the provider takes it, which `/stats` then names.
-      let credential = try await tui.credentials.credential(for: "anthropic")
-      device.type("/stats\r")
-      #expect(await device.waitForOutput(containing: "! credential: environment\n"))
-      #expect(await tui.quit() == .done)
-      #expect(try await state(of: earlier, in: scene) == .canceled)
+    let session = try await LeakySession.run()
 
-      let requests = provider.requests
-      #expect(requests.count == 6)
-      #expect(try #require(results(in: requests.last).first).content.contains("not_found"))
-      let journal = tui.journalText
-      #expect(try tui.journal.map(\.outcome) == ["started", "ok", "started", "ok", "started", "refused"])
-
-      // As the provider would send each request: the system prompt, the tools, every message and tool result.
-      let sent = try requests.map { try AnthropicRequest.make($0, credential: credential) }
-      #expect(sent.allSatisfy { $0.headers["authorization"] == "Bearer \(apiKey)" })
-      let haystacks =
-        sent.enumerated().map { ("request \($0.offset)", String(decoding: $0.element.body, as: UTF8.self)) }
-        + [("journal", journal)]
-
-      #expect(recorded.all.filter { $0.path == "/jobs/{jobId}/cancel" }.count == 2)
-      let needles = try LeakNeedles(scene: scene, recorded: recorded)
-      for (name, set) in needles.sets {
-        #expect(!set.isEmpty, "no \(name) to look for")
-        for needle in set {
-          for (place, haystack) in haystacks {
-            #expect(!haystack.contains(needle), "a \(name) is in the \(place)")
-          }
-        }
-      }
-      for (place, haystack) in haystacks {
-        #expect(!haystack.contains(apiKey), "the credential is in the \(place)")
-      }
-    }
+    // As the provider would send each request: the system prompt, the tools, every message and tool result.
+    let sent = try session.requests.map { try AnthropicRequest.make($0, credential: session.credential) }
+    #expect(sent.allSatisfy { $0.headers["authorization"] == "Bearer \(session.apiKey)" })
+    session.expectNothingSecret(
+      in: sent.enumerated().map { ("request \($0.offset)", String(decoding: $0.element.body, as: UTF8.self)) }
+        + [("journal", session.journal)])
   }
 
   @Test(.timeLimit(.minutes(1))) func clockWarningShowsInTheStatusLine() async throws {
@@ -577,8 +529,80 @@ struct TuiEndToEndTests {
   }
 }
 
+/// A session of reads, a submission, a cancel and a cancel the coordinator refuses, as `cerebryte tui` runs it, and
+/// what must not leak from it. The scene, and so its state directory, lives as long as the session.
+struct LeakySession {
+  let scene: CommandScene
+  /// Every request the model was sent, oldest first.
+  let requests: [ModelRequest]
+  /// What the provider took from the credential chain, which holds `apiKey`.
+  let credential: Credential
+  let apiKey: String
+  let journal: String
+  let needles: LeakNeedles
+
+  static func run() async throws -> LeakySession {
+    let scene = try await CommandScene()
+    let device = ScriptedTerminal(columns: 200)
+    let recorded = RecordedRequests()
+    let apiKey = "sk-test-\(UUID().uuidString)"
+    let missing = String(repeating: "b", count: 64)
+    let ran = Mutex<(requests: [ModelRequest], credential: Credential, journal: String)?>(nil)
+    try await serving(scene, making: .nothing, recording: recorded) { coordinator in
+      let earlier = try await submitted(scene, at: coordinator)
+      let provider = scripted([
+        [call("1", "listNodes"), call("2", "fleetHealth"), call("3", "listJobs"), .stop(.toolUse)],
+        [call("4", "getJob", ["job_id": .string(earlier)]), call("5", "getPolicy"), .stop(.toolUse)],
+        [call("6", "submitDiagnostic", ["run_seconds": .integer(0)]), .stop(.toolUse)],
+        [call("7", "cancelJob", ["job_id": .string(earlier)]), .stop(.toolUse)],
+        [call("8", "cancelJob", ["job_id": .string(missing)]), .stop(.toolUse)],
+        [.textDelta("Done."), .stop(.endTurn)],
+      ])
+      let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator, apiKey: apiKey)
+      device.type("look around, run a diagnostic and cancel my jobs\r")
+      for (tool, count) in [("submitDiagnostic", 1), ("cancelJob", 1), ("cancelJob", 2)] {
+        try #require(await tui.waitForCard(tool, count: count))
+        device.type("y")
+      }
+      #expect(await device.waitForOutput(containing: "⏺ Done.\n"))
+      // Taken from the chain as the provider takes it, which `/stats` then names.
+      let credential = try await tui.credentials.credential(for: "anthropic")
+      device.type("/stats\r")
+      #expect(await device.waitForOutput(containing: "! credential: environment\n"))
+      #expect(await tui.quit() == .done)
+      #expect(try await state(of: earlier, in: scene) == .canceled)
+
+      let requests = provider.requests
+      #expect(requests.count == 6)
+      #expect(try #require(results(in: requests.last).first).content.contains("not_found"))
+      #expect(try tui.journal.map(\.outcome) == ["started", "ok", "started", "ok", "started", "refused"])
+      #expect(recorded.all.filter { $0.path == "/jobs/{jobId}/cancel" }.count == 2)
+      ran.withLock { $0 = (requests, credential, tui.journalText) }
+    }
+    let session = try #require(ran.withLock { $0 })
+    return LeakySession(
+      scene: scene, requests: session.requests, credential: session.credential, apiKey: apiKey,
+      journal: session.journal, needles: try LeakNeedles(scene: scene, recorded: recorded))
+  }
+
+  /// Expects that no needle, and not the API key, is in any of `haystacks`, each named by where it is.
+  func expectNothingSecret(in haystacks: [(String, String)]) {
+    for (name, set) in needles.sets {
+      #expect(!set.isEmpty, "no \(name) to look for")
+      for needle in set {
+        for (place, haystack) in haystacks {
+          #expect(!haystack.contains(needle), "a \(name) is in the \(place)")
+        }
+      }
+    }
+    for (place, haystack) in haystacks {
+      #expect(!haystack.contains(apiKey), "the credential is in the \(place)")
+    }
+  }
+}
+
 /// What must never reach the model or the journal, each in every text form it could take there.
-private struct LeakNeedles {
+struct LeakNeedles {
   let sets: [(String, [String])]
 
   init(scene: CommandScene, recorded: RecordedRequests) throws {

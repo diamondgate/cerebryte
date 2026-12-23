@@ -1,7 +1,7 @@
 import Foundation
 
 /// Why a settings file's JSON was refused before decoding.
-enum JSONRefusal: String, Error {
+package enum JSONRefusal: String, Error {
   case duplicateKey = "duplicate key"
   case tooDeep = "nested too deeply"
   case invalid = "not valid JSON"
@@ -12,13 +12,13 @@ enum JSONRefusal: String, Error {
 /// only canonically equivalent, so those are refused with the rest.
 ///
 /// Only the structure is read, strictly; the values are left for the decoder to check.
-struct DuplicateKeyScan {
+package struct DuplicateKeyScan {
   private static let maxDepth = 64
 
   private let bytes: [UInt8]
   private var index = 0
 
-  static func check(_ data: Data) throws(JSONRefusal) {
+  package static func check(_ data: Data) throws(JSONRefusal) {
     // The decoder also reads UTF-16 and UTF-32, whose bytes this scan would not follow.
     guard String(validating: data, as: UTF8.self) != nil else { throw .invalid }
     var scan = DuplicateKeyScan(bytes: [UInt8](data))

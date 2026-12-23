@@ -1,0 +1,621 @@
+import CerebryteAgent
+import CerebryteProtocol
+import CerebryteTestSupport
+import Foundation
+import Logging
+import Synchronization
+import Testing
+
+@testable import cerebryte
+
+// MARK: keeping and loading
+
+/// A conversation kept as it happens, through its `onAppend`, loads as the same history, with the provider's own
+/// content byte for byte, and every kind of line is written.
+@Test(.timeLimit(.minutes(1))) func writeAndLoadRoundTrip() async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = UUID().uuidString
+  let writer = try store.writer(for: id)
+  let provider = ScriptedProvider(
+    id: "p",
+    turns: [
+      [
+        .textDelta("Looking."), .toolCall(lookUp), .assistantContent(provider: "p", thinkingThenCall),
+        .stop(.toolUse),
+      ],
+      [.textDelta("Two jobs run."), .assistantContent(provider: "p", textBlocks), .stop(.endTurn)],
+    ])
+  let conversation = try converse(with: provider, id: id) { writer.append($0) }
+  for await _ in await conversation.send("what is running? é/\u{9B}\u{202E}") {}
+  writer.toolCall(lookUp)
+  writer.approval(.session(exactArguments: true), for: lookUp)
+  writer.route("quick")
+  writer.title("What is running")
+  await writer.flush()
+
+  let loaded = try store.load(id)
+  let history = await conversation.history
+  #expect(history.count == 4)
+  #expect(loaded.history == history)
+  for (kept, original) in zip(loaded.history, history) {
+    #expect(
+      try JSONValue.object(kept.providerContent).encoded()
+        == JSONValue.object(original.providerContent).encoded())
+  }
+  #expect(loaded.id == id)
+  #expect(loaded.routes == ["quick"])
+  #expect(loaded.title == "What is running")
+  #expect(!loaded.endsUnanswered)
+  #expect(
+    try kinds(in: transcriptPath(id, in: state)) == [
+      "operator", "assistant", "tool_result", "assistant", "tool_call", "approval", "route", "title",
+    ])
+}
+
+/// What a terminal could take for a command is escaped in the file, and loads back as it was.
+@Test(.timeLimit(.minutes(1))) func terminalControlsAreEscapedOnDisk() async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = UUID().uuidString
+  let writer = try store.writer(for: id)
+  let hostile = "\u{1B}[2J\u{9B}31m\u{202E}\u{2066}done"
+  writer.append(ModelMessage(role: .operator_, parts: [.text(hostile)]))
+  await writer.flush()
+
+  let bytes = try #require(FileManager.default.contents(atPath: transcriptPath(id, in: state)))
+  #expect(!bytes.contains(0x1B))
+  for scalar in ["\u{9B}", "\u{202E}", "\u{2066}"] {
+    #expect(!String(decoding: bytes, as: UTF8.self).contains(scalar))
+  }
+  #expect(try store.load(id).history == [ModelMessage(role: .operator_, parts: [.text(hostile)])])
+}
+
+@Test(.timeLimit(.minutes(1))) func directoryIs0700AndFiles0600() async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = UUID().uuidString
+  let writer = try store.writer(for: id)
+  // Nothing is made for a conversation with nothing in it.
+  #expect(!FileManager.default.fileExists(atPath: transcriptPath(id, in: state)))
+
+  writer.append(asked)
+  await writer.flush()
+
+  #expect(try state.mode(of: state.file("transcripts")) == 0o700)
+  #expect(try state.mode(of: transcriptPath(id, in: state)) == 0o600)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [0o755, 0o750, 0o701, 0o500])
+func directoryOpenToOthersIsRefused(mode: Int) throws {
+  let state = try TemporaryDirectory()
+  try #require(mkdir(state.file("transcripts"), 0o700) == 0)
+  try #require(chmod(state.file("transcripts"), mode_t(mode)) == 0)
+  let store = keeping(in: state)
+  let refusal = TranscriptError.unsafeFile("transcripts has mode 0\(String(mode, radix: 8)), not 0700")
+
+  #expect(throws: refusal) { try store.writer(for: UUID().uuidString) }
+  #expect(throws: refusal) { try store.load(UUID().uuidString) }
+  #expect(throws: refusal) { try store.list(limit: 20) }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [0o640, 0o604, 0o644, 0o660])
+func groupReadableFileIsRefused(mode: Int) async throws {
+  let state = try TemporaryDirectory()
+  let log = CapturedLog()
+  let store = keeping(in: state, logger: log.logger)
+  let id = UUID().uuidString
+  let writer = try store.writer(for: id)
+  writer.append(asked)
+  await writer.flush()
+  let path = transcriptPath(id, in: state)
+  try #require(chmod(path, mode_t(mode)) == 0)
+  let refusal = TranscriptError.unsafeFile(
+    "transcripts/\(id).jsonl has mode 0\(String(mode, radix: 8)), not 0600")
+
+  #expect(throws: refusal) { try store.load(id) }
+  #expect(throws: refusal) { try store.writer(for: id) }
+
+  // A writer already made writes nothing to it, says so once, and keeps nothing more of the conversation.
+  writer.append(reply)
+  await writer.flush()
+  try #require(chmod(path, 0o600) == 0)
+  writer.append(asked)
+  await writer.flush()
+  #expect(
+    log.lines("tui_transcript_write_failed") == [
+      [
+        "conversation": "\(id)",
+        "reason": "transcripts/\(id).jsonl has mode 0\(String(mode, radix: 8)), not 0600",
+      ]
+    ])
+  #expect(try store.load(id).history == [asked])
+}
+
+@Test(.timeLimit(.minutes(1))) func symlinkIsRefused() async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let kept = UUID().uuidString
+  let writer = try store.writer(for: kept)
+  writer.append(asked)
+  await writer.flush()
+
+  // A link in place of a transcript.
+  let linked = UUID().uuidString
+  try FileManager.default.createSymbolicLink(
+    atPath: transcriptPath(linked, in: state), withDestinationPath: transcriptPath(kept, in: state))
+  let linkRefusal = TranscriptError.unsafeFile("transcripts/\(linked).jsonl is a symbolic link")
+  #expect(throws: linkRefusal) { try store.load(linked) }
+  #expect(throws: linkRefusal) { try store.writer(for: linked) }
+
+  // A link in place of the directory.
+  let other = try TemporaryDirectory()
+  try FileManager.default.createSymbolicLink(
+    atPath: other.file("transcripts"), withDestinationPath: state.file("transcripts"))
+  let log = CapturedLog()
+  let linkedStore = keeping(in: other, logger: log.logger)
+  let directoryRefusal = TranscriptError.unsafeFile("transcripts is a symbolic link")
+  #expect(throws: directoryRefusal) { try linkedStore.load(kept) }
+  #expect(throws: directoryRefusal) { try linkedStore.writer(for: kept) }
+  #expect(throws: directoryRefusal) { try linkedStore.list(limit: 20) }
+  #expect(linkedStore.prune(now: Date.distantFuture) == 0)
+  #expect(log.lines("tui_transcripts_not_pruned") == [["reason": "transcripts is a symbolic link"]])
+  #expect(try store.load(kept).history == [asked])
+}
+
+/// Checked against a user id the test gives, since no test can make a file another user owns.
+@Test(.timeLimit(.minutes(1))) func otherOwnerIsRefused() async throws {
+  let state = try TemporaryDirectory()
+  let id = UUID().uuidString
+  let writer = try keeping(in: state).writer(for: id)
+  writer.append(asked)
+  await writer.flush()
+  let log = CapturedLog()
+  let store = TranscriptStore(
+    stateDirectory: state.path, settings: TuiSettings(), clock: ManualClock(1_000), logger: log.logger,
+    userID: geteuid() + 1)
+  let refusal = TranscriptError.unsafeFile("transcripts belongs to another user")
+
+  #expect(throws: refusal) { try store.load(id) }
+  #expect(throws: refusal) { try store.writer(for: id) }
+  #expect(throws: refusal) { try store.list(limit: 20) }
+  #expect(store.prune(now: Date.distantFuture) == 0)
+  #expect(log.lines("tui_transcripts_not_pruned") == [["reason": "transcripts belongs to another user"]])
+  #expect(FileManager.default.fileExists(atPath: transcriptPath(id, in: state)))
+}
+
+/// A transcript holds only what its writer wrote: a name that no conversation has finds nothing, and writes nowhere.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: ["", "../tui-settings", "x.jsonl", UUID().uuidString.lowercased(), UUID().uuidString])
+func unknownTranscriptIsNotFound(id: String) throws {
+  let state = try TemporaryDirectory()
+  try #require(mkdir(state.file("transcripts"), 0o700) == 0)
+  let store = keeping(in: state)
+
+  #expect(throws: TranscriptError.notFound) { try store.load(id) }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["", "../tui-settings", "a/b", UUID().uuidString.lowercased()])
+func writerRefusesWhatIsNotAConversationID(id: String) throws {
+  let state = try TemporaryDirectory()
+
+  #expect(throws: TranscriptError.unsafeFile("not a conversation id")) {
+    try keeping(in: state).writer(for: id)
+  }
+  #expect(!FileManager.default.fileExists(atPath: state.file("transcripts")))
+}
+
+// MARK: damaged and unfinished
+
+@Test(.timeLimit(.minutes(1)), arguments: [1, 9])
+func truncatedLastLineIsDamaged(cut: Int) async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = try await kept([asked, calls, answered], in: store)
+  let path = transcriptPath(id, in: state)
+  let file = try #require(FileHandle(forUpdatingAtPath: path))
+  try file.truncate(atOffset: try file.seekToEnd() - UInt64(cut))
+  try file.close()
+
+  #expect(throws: TranscriptError.damaged(line: 3)) { try store.load(id) }
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    "not json", "", "{}", #"{"kind":"title","time":1}"#, #"{"kind":"summary","time":1,"title":"x"}"#,
+    #"{"kind":"assistant","time":1,"message":{"v":1,"role":"operator","parts":[],"providerContent":{}}}"#,
+    #"{"kind":"operator","time":1,"message":{"v":2,"role":"operator","parts":[],"providerContent":{}}}"#,
+  ])
+func unreadableLineIsDamaged(line: String) async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = try await kept([asked, reply, asked], in: store)
+  let path = transcriptPath(id, in: state)
+  var lines = try String(contentsOfFile: path, encoding: .utf8).split(
+    separator: "\n", omittingEmptySubsequences: false)
+  lines[1] = Substring(line)
+  try replaceContents(of: path, with: lines.joined(separator: "\n"))
+
+  #expect(throws: TranscriptError.damaged(line: 2)) { try store.load(id) }
+}
+
+/// Only a history a conversation could have had loads: each result answers a call of the message before it, once.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (
+      [asked, calls, ModelMessage(role: .operator_, parts: [result("1"), result("1")])],
+      TranscriptError.damaged(line: 3)
+    ),
+    ([calls, answered], .damaged(line: 1)),
+    ([asked, calls, asked], .damaged(line: 3)),
+    ([asked, answered], .damaged(line: 2)),
+    (
+      [asked, ModelMessage(role: .assistant, parts: [.toolCall(lookUp), .toolCall(lookUp)])],
+      .damaged(line: 2)
+    ),
+    ([asked, ModelMessage(role: .operator_, parts: [])], .damaged(line: 2)),
+    ([asked, calls], .unfinished),
+    ([asked, reply, asked, calls], .unfinished),
+  ])
+func historyThatCannotResumeIsRefused(history: [ModelMessage], refusal: TranscriptError) async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = try await kept(history, in: store)
+
+  #expect(throws: refusal) { try store.load(id) }
+}
+
+/// A history that ends in the operator's text, which nothing answered, loads and says so; one that ends in results
+/// alone, as an interrupted turn does, waits for nothing.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ([asked], true), ([asked, reply], false), ([asked, calls, answered], false), ([asked, asked], true),
+  ])
+func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = try await kept(history, in: store)
+
+  let loaded = try store.load(id)
+  #expect(loaded.history == history)
+  #expect(loaded.endsUnanswered == endsUnanswered)
+}
+
+/// A tool input as deeply nested as the provider path takes is either kept exactly or refused as it is written,
+/// and then nothing after it is kept: the transcript always loads. A line adds levels above the input, so one up to
+/// 59 deep is kept, and from 60 to the provider's 64 it is refused.
+@Test(.timeLimit(.minutes(1))) func deepestToolInputLoadsOrIsRefusedWhenWritten() async throws {
+  var accepted = 0
+  while case .some = try deepMessage(levels: accepted + 1) { accepted += 1 }
+  #expect(accepted == 64)
+
+  for (levels, isKept) in [(40, true), (59, true), (60, false), (accepted, false)] {
+    let state = try TemporaryDirectory()
+    let log = CapturedLog()
+    let store = keeping(in: state, logger: log.logger)
+    let deep = try #require(try deepMessage(levels: levels))
+    let id = try await kept([asked, deep, answered, reply], in: store)
+
+    let loaded = try store.load(id)
+    if isKept {
+      #expect(loaded.history == [asked, deep, answered, reply], "\(levels) levels")
+      #expect(log.lines("tui_transcript_write_failed").isEmpty, "\(levels) levels")
+    } else {
+      #expect(loaded.history == [asked], "\(levels) levels")
+      #expect(loaded.endsUnanswered)
+      #expect(
+        log.lines("tui_transcript_write_failed") == [
+          [
+            "conversation": "\(id)",
+            "reason": "a line would not load back: it is nested too deeply or not JSON",
+          ]
+        ], "\(levels) levels")
+    }
+  }
+}
+
+// MARK: listing and retention
+
+@Test(.timeLimit(.minutes(1))) func listIsNewestFirstWithTitles() async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let now = Date(timeIntervalSince1970: 2_000_000_000)
+  var ids: [String] = []
+  for title in ["oldest", "middle", "newest"] {
+    let id = UUID().uuidString
+    let writer = try store.writer(for: id)
+    writer.append(asked)
+    writer.title(title)
+    await writer.flush()
+    ids.append(id)
+  }
+  try replaceContents(of: transcriptPath(ids[1], in: state), with: "damaged\n")
+  for (index, id) in ids.enumerated() {
+    try setModified(transcriptPath(id, in: state), to: now.addingTimeInterval(Double(index) * 60))
+  }
+
+  #expect(
+    try store.list(limit: 2) == [
+      TranscriptSummary(id: ids[2], title: "newest", lastWritten: now.addingTimeInterval(120)),
+      TranscriptSummary(id: ids[1], title: nil, lastWritten: now.addingTimeInterval(60)),
+    ])
+  #expect(try store.list(limit: 20).map(\.id) == ids.reversed())
+  #expect(try keeping(in: try TemporaryDirectory()).list(limit: 20) == [])
+}
+
+@Test(.timeLimit(.minutes(1))) func pruneDeletesOnlyOlderThanRetention() async throws {
+  let state = try TemporaryDirectory()
+  let store = TranscriptStore(
+    stateDirectory: state.path, settings: TuiSettings(transcripts: .keep, retentionDays: 30),
+    clock: ManualClock(1_000))
+  let now = Date(timeIntervalSince1970: 2_000_000_000)
+  let day: TimeInterval = 86_400
+  var ages: [String: TimeInterval] = [:]
+  for age in [31 * day, 30 * day, 29 * day, 0] {
+    let id = try await kept([asked], in: store)
+    try setModified(transcriptPath(id, in: state), to: now.addingTimeInterval(-age))
+    ages[id] = age
+  }
+  let notes = state.file("transcripts/notes.txt")
+  try replaceContents(of: notes, with: "mine")
+  try setModified(notes, to: now.addingTimeInterval(-365 * day))
+
+  #expect(store.prune(now: now) == 1)
+
+  for (id, age) in ages {
+    #expect(FileManager.default.fileExists(atPath: transcriptPath(id, in: state)) == (age <= 30 * day))
+  }
+  #expect(FileManager.default.fileExists(atPath: notes))
+  #expect(store.prune(now: now) == 0)
+}
+
+@Test(.timeLimit(.minutes(1))) func offWritesNothing() async throws {
+  let state = try TemporaryDirectory()
+  let off = TranscriptStore(
+    stateDirectory: state.path, settings: TuiSettings(transcripts: .off, retentionDays: 30),
+    clock: ManualClock(1_000))
+  let writer = try off.writer(for: UUID().uuidString)
+  writer.append(asked)
+  writer.route("quick")
+  writer.title("nothing")
+  await writer.flush()
+  #expect(!FileManager.default.fileExists(atPath: state.file("transcripts")))
+
+  // What was kept before is still pruned.
+  let earlier = try await kept([asked], in: keeping(in: state))
+  try setModified(transcriptPath(earlier, in: state), to: Date().addingTimeInterval(-31 * 86_400))
+  #expect(off.prune(now: Date()) == 1)
+  #expect(!FileManager.default.fileExists(atPath: transcriptPath(earlier, in: state)))
+}
+
+// MARK: secrets
+
+/// The leak check of `nothingSecretLeavesTheMac`, over a transcript of its session: what the model was sent, every
+/// call and decision, the route and a title.
+@Test(.timeLimit(.minutes(1))) func noSecretsInTranscripts() async throws {
+  let session = try await LeakySession.run()
+  let store = TranscriptStore(
+    stateDirectory: session.scene.state.path, settings: TuiSettings(), clock: ManualClock(1_000))
+  let id = UUID().uuidString
+  let writer = try store.writer(for: id)
+  let history = try #require(session.requests.last).messages
+  for message in history {
+    writer.append(message)
+    for case .toolCall(let call) in message.parts {
+      writer.toolCall(call)
+      writer.approval(.once, for: call)
+    }
+  }
+  writer.route("default")
+  writer.title("look around, run a diagnostic and cancel my jobs")
+  await writer.flush()
+
+  #expect(try store.load(id).history == history)
+  let transcript = try String(
+    contentsOfFile: "\(session.scene.state.path)/transcripts/\(id).jsonl", encoding: .utf8)
+  #expect(transcript.components(separatedBy: "\n").count > history.count)
+  session.expectNothingSecret(in: [("transcript", transcript)])
+}
+
+// MARK: settings
+
+@Test(.timeLimit(.minutes(1))) func settingsDefaultWithoutAFile() throws {
+  let state = try TemporaryDirectory()
+
+  #expect(
+    try TuiSettings.load(at: state.file("tui-settings.json"))
+      == TuiSettings(transcripts: .keep, retentionDays: 30))
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (#"{"transcripts": "off"}"#, TuiSettings(transcripts: .off, retentionDays: 30)),
+    (#"{"retentionDays": 7}"#, TuiSettings(transcripts: .keep, retentionDays: 7)),
+    (
+      #"{"transcripts": "keep", "retentionDays": 3650}"#, TuiSettings(transcripts: .keep, retentionDays: 3650)
+    ),
+    (#"{"retentionDays": 1}"#, TuiSettings(transcripts: .keep, retentionDays: 1)),
+    ("{}", TuiSettings(transcripts: .keep, retentionDays: 30)),
+  ])
+func settingsReadTheDocumentedFormat(text: String, settings: TuiSettings) throws {
+  let state = try TemporaryDirectory()
+  try write(text, to: state.file("tui-settings.json"), mode: 0o600)
+
+  #expect(try TuiSettings.load(at: state.file("tui-settings.json")) == settings)
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (#"{"retentionDays": 0}"#, "retentionDays must be a whole number of days from 1 to 3650"),
+    (#"{"retentionDays": 3651}"#, "retentionDays must be a whole number of days from 1 to 3650"),
+    (#"{"retentionDays": 1.5}"#, "retentionDays must be a whole number of days from 1 to 3650"),
+    (#"{"retentionDays": "30"}"#, "retentionDays must be a whole number of days from 1 to 3650"),
+    (#"{"transcripts": "Off"}"#, #"transcripts must be "keep" or "off""#),
+    (#"{"transcripts": null}"#, #"transcripts must be "keep" or "off""#),
+    (#"{"transcript": "off"}"#, #"expected an object with only "transcripts" and "retentionDays""#),
+    ("[]", #"expected an object with only "transcripts" and "retentionDays""#),
+    (#"{"transcripts": "off", "transcripts": "keep"}"#, "duplicate key"),
+    ("not json", "not valid JSON"),
+  ])
+func settingsRefuseWhatTheyCannotMean(text: String, reason: String) throws {
+  let state = try TemporaryDirectory()
+  try write(text, to: state.file("tui-settings.json"), mode: 0o600)
+
+  #expect(throws: TuiSettingsError.malformed(reason)) {
+    try TuiSettings.load(at: state.file("tui-settings.json"))
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func settingsFileFollowsTheOwnerRule() throws {
+  let state = try TemporaryDirectory()
+  let path = state.file("tui-settings.json")
+  try write(#"{"transcripts": "off"}"#, to: path, mode: 0o644)
+  #expect(throws: TuiSettingsError.unsafeFile("has mode 0644, not 0600")) { try TuiSettings.load(at: path) }
+
+  try #require(chmod(path, 0o600) == 0)
+  #expect(throws: TuiSettingsError.unsafeFile("belongs to another user")) {
+    try TuiSettings.load(at: path, userID: geteuid() + 1)
+  }
+
+  let link = state.file("linked.json")
+  try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
+  #expect(throws: TuiSettingsError.unsafeFile("not a regular file")) { try TuiSettings.load(at: link) }
+  #expect(try TuiSettings.load(at: path).transcripts == .off)
+}
+
+// MARK: helpers
+
+private let lookUp = ToolCall(
+  id: "1", name: "getJob",
+  input: .object(["job_id": .string("j/1"), "limit": .integer(9_007_199_254_740_993), "ratio": .number(-0.0)])
+)
+
+/// A thinking block, with the signature a provider needs to have it back unchanged, then the call.
+private let thinkingThenCall = JSONValue.array([
+  .object([
+    "type": .string("thinking"), "thinking": .string("Look it up. é \u{9B}"),
+    "signature": .string("EqQBCkgIARABGAIiQL0+/v8AAQID+fake=="),
+  ]),
+  .object(["type": .string("text"), "text": .string("Looking.")]),
+  .object([
+    "type": .string("tool_use"), "id": .string("1"), "name": .string("getJob"), "input": lookUp.input,
+  ]),
+])
+
+private let textBlocks = JSONValue.array([
+  .object(["type": .string("text"), "text": .string("Two jobs run.")])
+])
+
+private let asked = ModelMessage(role: .operator_, parts: [.text("what is running?")])
+private let reply = ModelMessage(role: .assistant, parts: [.text("Nothing.")])
+private let calls = ModelMessage(role: .assistant, parts: [.toolCall(lookUp)])
+private let answered = ModelMessage(role: .operator_, parts: [result("1")])
+
+private func result(_ id: String) -> ContentPart {
+  .toolResult(id: id, content: #"{"state":"running"}"#, isError: false)
+}
+
+/// A store that keeps transcripts in `state`, as by default.
+private func keeping(in state: TemporaryDirectory, logger: Logger = Logger(label: "test")) -> TranscriptStore
+{
+  TranscriptStore(
+    stateDirectory: state.path, settings: TuiSettings(), clock: ManualClock(1_000), logger: logger)
+}
+
+/// Writes `history` to a new transcript, as a conversation's `onAppend` would, and returns its id.
+private func kept(_ history: [ModelMessage], in store: TranscriptStore) async throws -> String {
+  let id = UUID().uuidString
+  let writer = try store.writer(for: id)
+  for message in history { writer.append(message) }
+  await writer.flush()
+  return id
+}
+
+private func transcriptPath(_ id: String, in state: TemporaryDirectory) -> String {
+  state.file("transcripts/\(id).jsonl")
+}
+
+/// The kind of each line of the transcript at `path`.
+private func kinds(in path: String) throws -> [String] {
+  try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").map { line in
+    guard case .string(let kind) = try JSONDecoder().decode(JSONValue.self, from: Data(line.utf8))["kind"]
+    else {
+      return ""
+    }
+    return kind
+  }
+}
+
+/// A conversation with no tools on one route of `provider`.
+private func converse(
+  with provider: ScriptedProvider, id: String, onAppend: @escaping @Sendable (ModelMessage) -> Void
+) throws -> Conversation {
+  let config = RoutingConfig(
+    routes: ["default": Route(name: "default", provider: "p", model: "m", effort: "low")],
+    use: ["conversation": "default"])
+  return try Conversation(
+    system: "system", tools: [], router: Router(config: config, providers: ["p": provider]),
+    permissions: PermissionEngine(rules: []), approver: Declining(), onAppend: onAppend, id: id)
+}
+
+private struct Declining: Approver {
+  func approve(_ request: ApprovalRequest) async -> ApprovalDecision { .decline }
+}
+
+/// The assistant message for a call whose input nests `levels` objects, as the provider's stream assembler puts it
+/// together; nil when the assembler refuses an input that deep.
+private func deepMessage(levels: Int) throws -> ModelMessage? {
+  var input = JSONValue.object([:])
+  for _ in 1..<levels { input = .object(["a": input]) }
+  let json = String(decoding: try input.encoded(), as: UTF8.self)
+  let quoted = String(decoding: try JSONValue.string(json).encoded(), as: UTF8.self)
+  var assembler = AnthropicStreamAssembler()
+  var events: [ModelEvent] = []
+  for (event, data) in [
+    ("message_start", #"{"type":"message_start","message":{"usage":{}}}"#),
+    (
+      "content_block_start",
+      #"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"1","name":"getJob","input":{}}}"#
+    ),
+    (
+      "content_block_delta",
+      #"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"#
+        + quoted + "}}"
+    ),
+    ("content_block_stop", #"{"type":"content_block_stop","index":0}"#),
+    ("message_delta", #"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{}}"#),
+    ("message_stop", #"{"type":"message_stop"}"#),
+  ] {
+    events += try assembler.take(ServerSentEvent(event: event, data: data))
+  }
+  guard case .toolCall(let call) = events.first, case .assistantContent(let provider, let content) = events[1]
+  else { return nil }
+  return ModelMessage(role: .assistant, parts: [.toolCall(call)], providerContent: [provider: content])
+}
+
+private func setModified(_ path: String, to date: Date) throws {
+  try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: path)
+}
+
+/// Replaces what the file at `path` holds, leaving its mode, or makes it with mode 0600.
+private func replaceContents(of path: String, with text: String) throws {
+  if !FileManager.default.fileExists(atPath: path) {
+    try write(text, to: path, mode: 0o600)
+    return
+  }
+  let file = try #require(FileHandle(forUpdatingAtPath: path))
+  try file.truncate(atOffset: 0)
+  try file.write(contentsOf: Data(text.utf8))
+  try file.close()
+}
+
+private func write(_ text: String, to path: String, mode: Int) throws {
+  try #require(FileManager.default.createFile(atPath: path, contents: Data(text.utf8)))
+  try #require(chmod(path, mode_t(mode)) == 0)
+}
