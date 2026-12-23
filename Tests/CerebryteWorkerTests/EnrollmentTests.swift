@@ -239,6 +239,8 @@ private let fingerprintKeys = "words-0"
     #expect(try !enrolling.names.contains(EnrollmentFiles.handoffName))
     #expect(try enrolling.directory.mode(of: enrolling.directory.file(EnrollmentFiles.requestName)) == 0o600)
     #expect(try enrolling.directory.mode(of: enrolling.directory.file(EnrollmentFiles.replyKeyName)) == 0o600)
+    // Only an operator device keeps its coordinator's address: a worker is given it each time it starts.
+    #expect(try !enrolling.names.contains(EnrollmentFiles.coordinatorName))
     #expect(pending.claim.id == "mac-10")
     #expect(pending.claim.identityKey.protection == KeyProtection(mldsa: .software, ecdsa: .software))
     #expect(pending.claim.confirmation == .remote)

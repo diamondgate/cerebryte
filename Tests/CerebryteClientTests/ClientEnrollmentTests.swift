@@ -119,12 +119,13 @@ private struct Enrolling {
   }
 
   func enrollment(
+    coordinatorAddress: String = CoordinatorAddress.standard,
     clockOffsetLimitMilliseconds: Int64 = ClientEnrollment.defaultClockOffsetLimitMilliseconds
-  ) -> ClientEnrollment {
+  ) throws -> ClientEnrollment {
     ClientEnrollment(
-      stateDirectory: directory.path, database: database, transport: coordinator, wallClock: fleet.clock,
-      monotonic: monotonic, clockOffsetLimitMilliseconds: clockOffsetLimitMilliseconds,
-      logger: log.logger)
+      stateDirectory: directory.path, database: database, transport: coordinator,
+      coordinatorAddress: try CoordinatorAddress(coordinatorAddress), wallClock: fleet.clock,
+      monotonic: monotonic, clockOffsetLimitMilliseconds: clockOffsetLimitMilliseconds, logger: log.logger)
   }
 
   func handOff(_ keyStorage: KeyStorage, atConsole: Bool) throws {
@@ -181,7 +182,7 @@ private func enroll(
   _ enrolling: Enrolling, keyStorage: KeyStorage, atConsole: Bool
 ) async throws -> PendingApproval {
   try enrolling.handOff(keyStorage, atConsole: atConsole)
-  var enrollment = enrolling.enrollment()
+  var enrollment = try enrolling.enrollment()
   #expect(try await enrolling.settle(&enrollment) == .wait)
   let received = try enrolling.received()
   try enrolling.approve(received)
@@ -222,6 +223,47 @@ private func enroll(
     ]) == [FleetTrustFile.name, NodeKeyFile.name])
 }
 
+/// The client keeps the coordinator address it reaches, owner-only, with its request, which `enroll` resumed sends
+/// to again; the files the enrollment leaves once enrolled hold no address (above).
+@Test(.timeLimit(.minutes(1))) func aClientKeepsTheCoordinatorAddressWithItsRequest() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff(.software, atConsole: false)
+  var enrollment = try enrolling.enrollment(coordinatorAddress: "http://[2001:db8::10]:7600")
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.count } == 1)
+  let files = EnrollmentFiles(stateDirectory: enrolling.directory.path)
+  #expect(try files.coordinatorAddress() == "http://[2001:db8::10]:7600")
+  let kept = enrolling.directory.file(EnrollmentFiles.coordinatorName)
+  #expect(try enrolling.directory.mode(of: kept) == 0o600)
+}
+
+/// An address kept before a restart that came before the request was kept is replaced by the one the request
+/// is then sent to.
+@Test(.timeLimit(.minutes(1))) func anAddressKeptBeforeTheRequestIsReplacedByTheOneItIsSentTo() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff(.software, atConsole: false)
+  try OwnerOnlyPath.writeNew(
+    enrolling.directory.file(EnrollmentFiles.coordinatorName),
+    contents: Data(#"{"coordinator":"http://192.0.2.99:1","request_id":"\#(UUID().uuidString)"}"#.utf8))
+  var enrollment = try enrolling.enrollment(coordinatorAddress: "http://192.0.2.10:23732")
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.count } == 1)
+  let files = EnrollmentFiles(stateDirectory: enrolling.directory.path)
+  #expect(try files.coordinatorAddress() == "http://192.0.2.10:23732")
+}
+
+/// The address is kept before the request: a step that cannot keep the address keeps no request, and sends
+/// nothing.
+@Test(.timeLimit(.minutes(1))) func theAddressIsKeptBeforeTheRequest() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff(.software, atConsole: false)
+  #expect(mkdir(enrolling.directory.file(EnrollmentFiles.coordinatorName), 0o700) == 0)
+  var enrollment = try enrolling.enrollment(coordinatorAddress: "http://192.0.2.10:23732")
+  await #expect(throws: DeviceEnrollmentError.self) { try await enrolling.settle(&enrollment) }
+  #expect(try EnrollmentFiles(stateDirectory: enrolling.directory.path).request() == nil)
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
+}
+
 /// One read of the authority as a test sets it: the coordinator `ahead` milliseconds ahead, its answer `takes`
 /// seconds in coming, and what the client measures of it, against its limit of `limit` milliseconds.
 struct ClientClockCase: Sendable, CustomTestStringConvertible {
@@ -258,7 +300,7 @@ func aClientEnrollsOnlyWithinItsClockOffsetLimit(_ read: ClientClockCase) async 
   }
   let sends = read.sends
   try enrolling.handOff(.software, atConsole: false)
-  var enrollment = enrolling.enrollment(clockOffsetLimitMilliseconds: read.limit)
+  var enrollment = try enrolling.enrollment(clockOffsetLimitMilliseconds: read.limit)
   #expect(try await enrolling.settle(&enrollment) == .wait)
   let measured = enrolling.log.entries("enrollment_clock_offset").map { entry in
     ["offset_milliseconds", "bound_milliseconds", "limit_milliseconds"].map {
@@ -277,7 +319,7 @@ func aClientEnrollsOnlyWithinItsClockOffsetLimit(_ read: ClientClockCase) async 
 @Test(.timeLimit(.minutes(1))) func aSoftwareKeyHoldsAnOperatorDeviceToTheCeiling() async throws {
   let enrolling = try Enrolling(grant: operatorDeviceGrant(scoped: false))
   try enrolling.handOff(.software, atConsole: true)
-  var enrollment = enrolling.enrollment()
+  var enrollment = try enrolling.enrollment()
   #expect(try await enrolling.settle(&enrollment) == .wait)
   let received = try enrolling.received()
   #expect(received.claim.confirmation == .localConsole)
@@ -290,7 +332,7 @@ func aClientEnrollsOnlyWithinItsClockOffsetLimit(_ read: ClientClockCase) async 
 @Test(.timeLimit(.minutes(1))) func aClientDoesNotEnrollUnderANodesToken() async throws {
   let enrolling = try Enrolling(grant: EnrollmentScene.nodeGrant(id: "laptop-5"))
   try enrolling.handOff(.software, atConsole: false)
-  var enrollment = enrolling.enrollment()
+  var enrollment = try enrolling.enrollment()
   #expect(try await enrolling.settle(&enrollment) == .wait)
   let refusal = #expect(throws: EnrollmentAuthorityError.self) { try enrolling.received() }
   #expect(refusal?.reason == "grant_mismatch")
@@ -311,7 +353,7 @@ func anOperatorDeviceWithAHardwareKeyEnrollsAtItsConsoleAboveTheCeiling() async 
   let enrolling = try Enrolling(grant: operatorDeviceGrant(scoped: false))
   try ClientEnrollment.handOff(
     bundle: enrolling.bundle.line, id: "laptop-5", confirmedAtConsole: true, in: enrolling.directory.path)
-  var enrollment = enrolling.enrollment()
+  var enrollment = try enrolling.enrollment()
   #expect(try await enrolling.settle(&enrollment) == .wait)
   let received = try enrolling.received()
   #expect(received.claim.identityKey.protection == KeyProtection(mldsa: .hardware, ecdsa: .hardware))

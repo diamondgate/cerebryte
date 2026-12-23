@@ -28,7 +28,7 @@ Every command takes `--help`. `cerebryte help <command>` shows the same.
 | Option | Default | Meaning |
 |---|---|---|
 | `--state-directory <path>` | `$CEREBRYTE_STATE_DIRECTORY`, else `~/Library/Application Support/cerebryte` | The client's state directory ([below](#state-directory)). An absolute path. |
-| `--coordinator <url>` | `http://127.0.0.1:23732`; for `enroll` with `--bundle`, the address the bundle names | The coordinator: plain HTTP to an IP address and its port, such as `http://127.0.0.1:<port>` on this Mac, or `http://192.0.2.10:<port>` or `http://[2001:db8::10]:<port>` on another. An IPv4 address is written out in full, in plain decimal. Names, including `localhost`, are refused, and so are `https`, credentials, a path, a query, a zone id, and an unspecified, multicast, broadcast or IPv4-mapped address, all before anything is sent. `enroll` sends to it too, given; otherwise to the address its bundle names, checked by the same rules ([Enrollment](#enrollment)). The address carries no authority: every other command travels in an encrypted session, and enrollment is checked against the bundle ([Sessions](#sessions), [Enrollment](#enrollment)). |
+| `--coordinator <url>` | `http://127.0.0.1:23732`; for `enroll` with `--bundle`, the address the bundle names, and resumed, the address saved with its request | The coordinator: plain HTTP to an IP address and its port, such as `http://127.0.0.1:<port>` on this Mac, or `http://192.0.2.10:<port>` or `http://[2001:db8::10]:<port>` on another. An IPv4 address is written out in full, in plain decimal. Names, including `localhost`, are refused, and so are `https`, credentials, a path, a query, a zone id, and an unspecified, multicast, broadcast or IPv4-mapped address, all before anything is sent. `enroll` sends to it too, given; otherwise to the address its bundle names, or resumed, to the address it saved with its request, each checked by the same rules; a saved-address file that is not owner-only, or is a symbolic link, is `state_directory_unusable`, exit code 4 ([Enrollment](#enrollment)). The address carries no authority: every other command travels in an encrypted session, and enrollment is checked against the bundle ([Sessions](#sessions), [Enrollment](#enrollment)). |
 | `--json` | off | Print the API's JSON answer, unchanged, instead of text ([Output](#output)). |
 | `--verbose` | off | Log the client's session and roster events to standard error ([Logging](#logging)). |
 | `--clock-offset-warning-seconds <n>` | 5 | Warn on standard error when a session shows the coordinator's clock further than this from this one ([Sessions](#sessions)). 2 to 120. `enroll`, which opens no session, checks it but has its own limit, `--clock-offset-limit-seconds` ([Enrollment](#enrollment)). |
@@ -77,15 +77,24 @@ Without `--coordinator`, `enroll` sends to the address the bundle names, which t
 cerebryte: the bundle's coordinator address, <address>, is refused: <why>; nothing was sent: give the coordinator's address with --coordinator
 ```
 
-`--coordinator` wins over the bundle's address, which is then not checked. A resumed enrollment, run without `--bundle`, has no bundle to name an address, so give it the same `--coordinator` as before, or it sends to the default, `http://127.0.0.1:23732`. Before it sends anything, `enroll` says on standard error where it sends, and why there:
+`--coordinator` wins over the bundle's address, which is then not checked. Just before it saves its request, `enroll` saves the coordinator address it sends the request to, with the request's id, beside it in the state directory (`enrollment-coordinator.json`, mode 0600). A resumed enrollment, run without `--bundle`, sends there again, so it needs no `--coordinator`. One stopped before its request was saved, as while the coordinator cannot be reached, sends to the address the bundle it was handed names, and says so as the bundle's. An address saved for another request is not used: the resumed enrollment sends to the default, as below. The saved address is read only once `enroll` holds the state directory, and is checked again by the same rules. One they refuse, or a file that is not the one `enroll` wrote, stops `enroll` with exit code 2 before anything is sent, and the enrollment stays under way, to resume with `--coordinator`:
+
+```text
+cerebryte: the coordinator address saved with the request, <address>, is refused: <why>; nothing was sent: give the coordinator's address with --coordinator
+```
+
+A file there that is not this user's owner-only file, such as one open to others or a symbolic link, stops `enroll` with exit code 4 as `state_directory_unusable`, with nothing sent. A symbolic link there is never replaced: a resume with `--coordinator` that would replace it stops the same way.
+
+`--coordinator` wins over the saved address too, which is then not read. Once the coordinator at a given `--coordinator` holds the request or answers it, its address replaces the saved one, in one rename of a new owner-only file over the old, so the next resume sends there without `--coordinator`. A coordinator there that cannot be reached, fails (a 5xx answer) or answers `roster_changed` (409), all of which `enroll` waits out, replaces nothing; one that does not hold the request ends the enrollment (`request_not_held`, below), and the saved address with it. An enrollment saved by an earlier `enroll`, which saved no address, sends to the default, `http://127.0.0.1:23732`, unless given `--coordinator`. Before it sends anything, `enroll` says on standard error where it sends, and why there:
 
 ```text
 cerebryte: coordinator: sending to <url>, the address the bundle names
 cerebryte: coordinator: sending to <url>, as --coordinator gives
+cerebryte: coordinator: sending to <url>, the address saved with the request
 cerebryte: coordinator: sending to <url>, the default
 ```
 
-With `--json` that line is `{"coordinator":"<url>","coordinator_source":"bundle"}`, still on standard error, with `option` or `default` in place of `bundle`.
+With `--json` that line is `{"coordinator":"<url>","coordinator_source":"bundle"}`, still on standard error, with `option`, `saved` or `default` in place of `bundle`.
 
 `--id` is the id the token grants. `enroll` makes the identity key in this Mac's Secure Enclave, with no access condition, unless given `--software-key`. It reports the words as compared remotely unless given `--confirmed-at-console`. Either a software key or a remote confirmation keeps the approval under the [ceiling](spec/enrollment.md#ceiling), so in a development fleet issue the token with `--tier routine`. Once the coordinator holds the request, `enroll` prints:
 
@@ -97,7 +106,7 @@ Request <request id> is waiting for approval. Compare these words with the autho
 If the first six match, type the last six at the authority to approve.
 ```
 
-It then waits. Once the request is approved it checks the answer, adopts the fleet's rosters and exits with `Enrolled as <id>, an operator device, at roster version <n>.` A denied, expired or refused request ends with exit code 1 and the reason. If `enroll` is stopped while it waits, run `cerebryte enroll` again with no `--bundle` to resume it. A directory that is enrolled refuses another bundle (`already_enrolled`).
+It then waits. Once the request is approved it checks the answer, adopts the fleet's rosters and exits with `Enrolled as <id>, an operator device, at roster version <n>.` A denied, expired or refused request ends with exit code 1 and the reason. If `enroll` is stopped while it waits, run `cerebryte enroll` again with no `--bundle` to resume it: it sends to the coordinator its request was sent to. Resuming at another coordinator can end the enrollment: one that answers that it does not hold the request ends it as `request_not_held`. A directory that is enrolled refuses another bundle (`already_enrolled`).
 
 With `--json`, `enroll` prints `{"request_id": ..., "words": [[...], ...]}` once the request is held and `{"identity_id": ..., "roster_version": ...}` once enrolled, one line each.
 
