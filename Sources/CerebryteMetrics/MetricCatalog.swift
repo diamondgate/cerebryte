@@ -211,6 +211,14 @@ public enum MetricCatalog {
     labels: [.enumeration("reason", Reason.self)])
   public static let replayRejectsTotal = MetricFamily(
     "replay_rejects_total", .counter, "Session objects refused as replays.")
+  public static let rateLimitRefusalsTotal = MetricFamily(
+    "rate_limit_refusals_total", .counter,
+    "Requests and hellos refused as over their identity's budget, by scope.",
+    labels: [.enumeration("scope", RateLimitScope.self)])
+  public static let verificationBusyTotal = MetricFamily(
+    "verification_busy_total", .counter,
+    "Hellos and requests refused as more checks of unauthenticated signatures ran than allowed, by operation.",
+    labels: [.enumeration("operation", OperationLabel.self)])
   public static let enrollmentAttemptsTotal = MetricFamily(
     "enrollment_attempts_total", .counter, "Enrollment requests, by result.",
     labels: [.enumeration("result", EnrollmentResult.self)])
@@ -370,6 +378,7 @@ public enum MetricCatalog {
     prekeyAgeSeconds, prekeyPublicationsTotal, prekeysHeld, sealedPayloadRejectsTotal, sealRecipients,
     directoryRequestsTotal, sealingChecksFailedTotal,
     handshakesTotal, handshakeSeconds, sessionsActive, envelopeRejectsTotal, replayRejectsTotal,
+    rateLimitRefusalsTotal, verificationBusyTotal,
     enrollmentAttemptsTotal, enrollmentPending,
     clockState, clockHighWaterTimestampSeconds, clockBehindSeconds, clockEventsTotal, clockWorkRefusedTotal,
     clockResetPublishedTotal, clockResetRefusedTotal, clockResetAppliedTotal, clockOffsetSeconds,

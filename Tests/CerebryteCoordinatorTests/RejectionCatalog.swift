@@ -62,7 +62,7 @@ let everyQueueRejection: [QueueRejection] = [
   .rosterOutOfOrder(basedOn: 1, current: 2), .checkpoint(.rosterMismatch), .prekey(.invalidPublicKey),
   .sealedPayload(.notSealed), .signersNotAuthorized, .enrollmentPrekey(.invalidConsole),
   .enrollmentRequest(.invalidProof), .tokenNotOpen, .tokenUsed, .clockReset(.invalidBody),
-  .resetPredatesCoordinatorReset,
+  .resetPredatesCoordinatorReset, .rateLimited(retryAfterSeconds: 1), .verificationBusy,
   .clockOffsetExceeded(
     ClockOffsetFigures(
       ClockOffsetReading(lowestMicroseconds: 6_000_000, highestMicroseconds: nil), estimate: nil,
@@ -115,6 +115,8 @@ func caseName(_ value: QueueRejection) -> String {
   case .tokenUsed: "tokenUsed"
   case .clockReset: "clockReset"
   case .resetPredatesCoordinatorReset: "resetPredatesCoordinatorReset"
+  case .rateLimited: "rateLimited"
+  case .verificationBusy: "verificationBusy"
   }
 }
 

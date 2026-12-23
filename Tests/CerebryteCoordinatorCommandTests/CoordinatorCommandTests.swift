@@ -355,6 +355,32 @@ func aConnectionSettingOutOfRangeIsRefused(setting: ConnectionSettings.Setting) 
   #expect(ScrapeSettings.connectionsLimit.range == 2...64)
 }
 
+// MARK: - rate limits
+
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionsTheRateLimitSettingsAreTheDefaults() throws {
+  #expect(try Serve.parse(stateDir).rateLimitSettings == RateLimitSettings())
+}
+
+/// Each rate limit setting is an option of its name in dashes, taken at each end of its range and refused, naming it
+/// and its range, just outside it.
+@Test(.timeLimit(.minutes(1)), arguments: RateLimitSettings.settings)
+func aRateLimitSettingIsTakenInItsRangeAndRefusedOutsideIt(setting: RateLimitSettings.Setting) throws {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  #expect(Serve.helpMessage(columns: 400).contains(option))
+  for value in [setting.range.lowerBound, setting.range.upperBound] {
+    let serve = try Serve.parse(stateDir + [option, "\(value)"])
+    #expect(serve.rateLimitSettings[keyPath: setting.keyPath] == value)
+  }
+  for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
+    #expect {
+      try Serve.parse(stateDir + ["\(option)=\(value)"])
+    } throws: { error in
+      Serve.message(for: error)
+        == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
+    }
+  }
+}
+
 /// Without the options the clock guard runs on its defaults; each of its settings is an option of its name in
 /// dashes, taken at each end of its range and refused, naming it and its range, just outside it.
 @Test(.timeLimit(.minutes(1))) func withoutTheOptionsTheClockSettingsAreTheDefaults() throws {
