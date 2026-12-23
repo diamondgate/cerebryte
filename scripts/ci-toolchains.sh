@@ -4,7 +4,8 @@
 # from .github/workflows/swift.yml (see scripts/ci_toolchains.py). See CONTRIBUTING.md, "Matching CI's
 # toolchains".
 #
-# macos_test mirrors the steps of the macos-shard job in .github/workflows/swift.yml: change them together.
+# macos_test mirrors the steps of the macos-build and macos-shard jobs in .github/workflows/swift.yml: change them
+# together.
 # scripts/ci_toolchains_test.py fails when the commands this relies on leave that job.
 #
 # Usage:
@@ -143,7 +144,7 @@ macos_test() {
   done
   resolve macos
   scratch="$scratch_root/swift-$version"
-  # The last shard also does the format check and runs the partitioner's tests, as in CI.
+  # The last shard also does the format check (CI does it in the build job) and runs the partitioner's tests.
   if [[ -z $shard || $index == "$total" ]]; then
     say "format check"
     ci_swift format lint --strict --recursive Sources Tests Package.swift Plugins
