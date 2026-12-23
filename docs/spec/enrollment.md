@@ -372,6 +372,22 @@ What the coordinator keeps, and for how long:
 
 The sweep deletes each once its time has passed.
 
+### What a caller with no key costs
+
+Three operations take no signature: reading the authority, sending a request and reading a response. Anyone who reaches the listener may call them, as often as they like, so each has a bound, and none lets such a caller change what the coordinator holds for another device. The coordinator opens nothing it is sent: an envelope is parsed, never unsealed, so no request costs it a signature check or a decryption.
+
+| Operation | What one call costs | Bound |
+|---|---|---|
+| `GET /enrollment/authority` | One read of the prekey held and the current roster | Logs nothing and writes nothing |
+| `POST /enrollment/requests` | The body, refused as `body_too_large` once it passes 64 KiB; a parse; one read of the request held under its request id and of its token id's slot | A write only for the one request a slot takes, so the coordinator holds at most one request for each slot the authority opened. Each refusal reason is logged once per window, `enrollment_without_token` is raised once per window, and every attempt is counted |
+| `GET /enrollment/requests/{requestId}/response` | One read; the response, exact bytes | At most the response the authority stored, which is at most 4 MiB: the coordinator refuses a larger one as it reads the body, before any check. Logs nothing and writes nothing |
+
+Nothing a caller with no key sends takes, replaces or answers another device's request. Another envelope under the device's token id is `token_used`. Another under its request id is `conflicting_resubmission`, whichever slot it names, since the held request is looked for first. Only the authority's signed response answers it. Reading the response, as anyone holding the request id may, leaves it held for the device: it is sealed to the device's reply key, so the reader learns its size and when it was stored, and nothing in it.
+
+The listener answers only over TCP, on the connection that asked, and answers no datagram. A caller cannot have a response sent to an address it names: what it draws, it receives itself. Each read holds the response in memory until it is written, so these reads hold at most the listener's connection limit times the response's size ([operations.md](../operations.md#connection-limits)). How long one caller can hold a connection, sending or not, is bounded by the listener's request read deadline and idle timeout, as for every operation.
+
+On a listener beyond loopback, a party on the local network reads the ids in the clear: the token id in the announcement's path and in every envelope, and the request id in the receipt and in each response read. With the token id it can use up a slot before the device sends, as [Routing](#routing) says. With the request id it can read the sealed response. Neither lets it enroll, read a request, or forge or replace an answer. The authority read's clock times are not signed, which [time.md](time.md#enrollment) covers.
+
 ## The coordinator
 
 The coordinator enrolls as a node, through the same ceremony as a worker, under an id of its own: never a worker's, even on the same Mac. Its token binds the built-in `coordinator` role, which holds `node.route` and `roster.read` ([permissions.md](../permissions.md#roles)). `node.route` carries ciphertext and authorizes nothing: no operation is allowed because of it, and it satisfies no other permission. Sessions check for it by name, so that only an identity holding it can answer as the coordinator: a client sends a hello only to a responder its own roster lists, active, holding it ([session.md](session.md#the-client)). Once its identity is pinned, the coordinator answers sessions as it, with the key it pinned, while its current roster lists it as current ([session.md](session.md#over-the-api)). The roster requires capacity caps on every node, so the coordinator's identity has them too, and they mean nothing: without `node.jobs.run` it never claims work, is never a job's recipient and is never raised as `node_without_prekey` ([job-queue.md](job-queue.md#prekeys)).
