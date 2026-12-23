@@ -90,11 +90,13 @@ private func runTui(
   let scene = try await CommandScene()
   let refusal = "cerebryte: cerebryte tui needs a terminal; use the other cerebryte commands in scripts\n"
 
-  // No terminal at all, and one that is not a TTY, as when standard input or output is a pipe.
+  // No terminal, as when standard input or output is a pipe.
   let none = await scene.run(["tui"], at: nil)
   let terminal = TestTerminal()
   var environment = scene.environment(terminal)
+  // A terminal that is gone by the time it is taken over, after startup.
   environment.openTerminal = { () throws(TerminalError) in throw .notATerminal }
+  environment.modelTransport = CannedTransport()
   let status = await Cerebryte.run(["tui", "--state-directory", scene.state.path], in: environment)
 
   for ran in [none, Ran(status: status, output: terminal.output, error: terminal.error)] {
@@ -130,13 +132,15 @@ private func runTui(
   }
 }
 
-/// Startup reads the identity as whoami does, and fails as it would when there is none, drawing nothing.
+/// Startup reads the identity as whoami does, and fails as it would when there is none, before it takes the
+/// terminal over.
 @Test(.timeLimit(.minutes(1))) func noEnrollmentExitsAsTheCLIDoes() async throws {
   let scene = try await CommandScene()
   let empty = try TemporaryDirectory()
   let device = ScriptedTerminal()
+  let opens = Opens()
 
-  let ran = await runTui(scene, ["--state-directory", empty.path], device: device)
+  let ran = await runTui(scene, ["--state-directory", empty.path], device: device, opens: opens)
   let whoami = await scene.run(["whoami", "--state-directory", empty.path], at: nil)
 
   #expect(ran.status == 4)
@@ -144,6 +148,7 @@ private func runTui(
   #expect(ran.error == whoami.error)
   #expect(ran.error.hasPrefix("cerebryte: not_enrolled: "))
   #expect(device.writes.isEmpty)
+  #expect(opens.taken == 0)
 }
 
 /// The whole command: the identity in the system prompt, the credential chain, a reply on the screen, a slash
@@ -186,12 +191,36 @@ private func runTui(
           "! tui-permissions.json is not in force, so no rule of it is: it allows submitDiagnostic, which "
           + "can require your presence and so always asks; /permissions changes it\n"))
     device.type("/permissions\r")
-    #expect(await device.waitForOutput(containing: "! 8  ask cancelJob  (built-in)\n"))
+    let notInForce =
+      "(tui-permissions.json, not in force: it allows submitDiagnostic, which can require your "
+      + "presence and so always asks)\n"
+    #expect(await device.waitForOutput(containing: "! 9  deny cancelJob  \(notInForce)"))
+    #expect(await device.waitForOutput(containing: "! 10  allow submitDiagnostic  \(notInForce)"))
+
+    // An edit that leaves the refused rule is refused, and the file is left as it was.
+    device.type("/permissions deny getJob\r")
+    #expect(
+      await device.waitForOutput(
+        containing:
+          "! tui-permissions.json was not changed: it allows submitDiagnostic, which can require your "
+          + "presence and so always asks; remove that rule first\n"))
+    #expect(FileManager.default.contents(atPath: path) == Data(rules.utf8))
+
+    // Removing it saves the rest, the deny among them, and puts them in force.
+    device.type("/permissions remove 10\r")
+    #expect(
+      await device.waitForOutput(containing: "! removed from tui-permissions.json: allow submitDiagnostic\n"))
+    device.type("/permissions\r")
+    #expect(await device.waitForOutput(containing: "! 9  deny cancelJob  (tui-permissions.json)\n"))
     device.type("/quit\r")
   }
 
   #expect(ran.status == 0, "\(ran.error)")
   #expect(!ran.error.contains("tui-permissions.json"))
+  #expect(
+    try RulesFile.load(at: path) == [
+      PermissionRule(effect: .deny, tool: "cancelJob", match: [:], source: .file)
+    ])
 }
 
 /// A rules file that is not the operator's own is refused, as the other state files are.
@@ -202,13 +231,13 @@ private func runTui(
   #expect(
     FileManager.default.createFile(
       atPath: path, contents: Data(rules.utf8), attributes: [.posixPermissions: 0o644]))
-  let device = ScriptedTerminal()
+  let opens = Opens()
 
-  let ran = await runTui(scene, device: device)
+  let ran = await runTui(scene, opens: opens)
 
   #expect(ran.status == 4)
   #expect(ran.error == "cerebryte: tui_permissions_unusable: \(path): its mode is not 0600\n")
-  #expect(device.writes.isEmpty)
+  #expect(opens.taken == 0)
 }
 
 @Test(

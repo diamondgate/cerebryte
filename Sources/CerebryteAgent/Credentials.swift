@@ -80,7 +80,8 @@ public struct CredentialChain: Sendable {
   private let logger: Logger
   private let answered = LastAnswer()
 
-  /// The name of the source of the last credential given, by this chain or any copy of it; nil before the first.
+  /// The name of the source of the last credential given, by this chain or any copy of it; nil before the first,
+  /// and once a refresh finds none to give.
   public var lastSource: String? { answered.source }
 
   public init(_ sources: [any CredentialSource], logger: Logger = Logger(label: "cerebryte.agent")) {
@@ -102,8 +103,13 @@ public struct CredentialChain: Sendable {
     for source in sources where source.name == rejected.source {
       await source.invalidate(for: provider)
     }
-    guard let fresh = try await firstAnswer(for: provider) else { return nil }
-    return fresh.source == rejected.source && fresh.kind.value == rejected.kind.value ? nil : fresh
+    guard let fresh = try await firstAnswer(for: provider),
+      fresh.source != rejected.source || fresh.kind.value != rejected.kind.value
+    else {
+      answered.note(nil)
+      return nil
+    }
+    return fresh
   }
 
   /// A source that throws ends the search, so a broken source is never passed over for a less preferred
@@ -135,7 +141,7 @@ private final class LastAnswer: Sendable {
 
   var source: String? { name.withLock { $0 } }
 
-  func note(_ source: String) { name.withLock { $0 = source } }
+  func note(_ source: String?) { name.withLock { $0 = source } }
 }
 
 /// `ANTHROPIC_API_KEY` from the environment it is given, as an API key for the `anthropic` provider.

@@ -58,7 +58,8 @@ struct Environment: Sendable {
   /// Reads a secret from the terminal after showing the prompt it is given, without echoing it; nil when it cannot.
   /// Nil where there is no terminal to read from, as in a test that gives none.
   var readSecret: (@Sendable (String) -> Data?)?
-  /// Takes over the terminal for `tui`: nil where there is none, as in a test that gives none.
+  /// Takes over the terminal for `tui`: nil where there is none, when standard input or output is not a terminal or
+  /// in a test that gives none. Whether there is one is known before it is taken over.
   var openTerminal: (@Sendable () throws(TerminalError) -> any TerminalDevice)?
   /// What `tui` sends a model provider's requests through: nil where there is none, as in a test that gives none.
   var modelTransport: (any ModelTransport)?
@@ -72,7 +73,9 @@ struct Environment: Sendable {
       connect: { address, logger in APICarrier(address: address, logger: logger) })
     environment.genericPasswords = LoginKeychain()
     environment.readSecret = TuiCredentials.readSecret(prompt:)
-    environment.openTerminal = { () throws(TerminalError) in try StandardTerminalDevice.open() }
+    if isatty(0) == 1, isatty(1) == 1 {
+      environment.openTerminal = { () throws(TerminalError) in try StandardTerminalDevice.open() }
+    }
     environment.modelTransport = URLSessionModelTransport()
     return environment
   }

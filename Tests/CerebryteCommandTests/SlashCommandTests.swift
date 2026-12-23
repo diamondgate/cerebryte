@@ -48,7 +48,9 @@ private struct Slash {
           metrics: metrics, logger: Logger(label: "test"))
         let conversation = try maker.make()
         let commands = SlashCommands(
-          conversation: conversation, maker: maker, rulesPath: rulesPath, credentials: credentials)
+          conversation: conversation, maker: maker, rulesPath: rulesPath, loadedRules: [],
+          loadedContents: nil,
+          credentials: credentials)
         made = commands
         return (conversation, commands)
       })
@@ -243,7 +245,7 @@ private struct Slash {
   #expect(await slash.harness.loop.start())
 
   #expect(await slash.enter("/stats"))
-  #expect(slash.output.contains("! credential: none given yet\n"))
+  #expect(slash.output.contains("! credential: none\n"))
   #expect(slash.output.contains("! nothing counted yet\n"))
 
   _ = try await chain.credential(for: "anthropic")
@@ -311,4 +313,44 @@ private struct Slash {
   #expect(slash.commands.conversation.id == conversation)
   // Still running.
   #expect(await slash.enter("/help"))
+}
+
+/// A value keeps the spaces typed inside it.
+@Test(.timeLimit(.minutes(1))) func ruleValuesKeepTheirSpaces() async throws {
+  var slash = try Slash()
+  #expect(await slash.harness.loop.start())
+
+  #expect(await slash.enter("/permissions deny getJob(reason=tidy  up)  --session"))
+
+  let added = PermissionRule(
+    effect: .deny, tool: "getJob", match: ["reason": .string("tidy  up")], source: .session)
+  #expect(await slash.rules.last == added)
+}
+
+/// An edit never writes over a rules file that something else changed since it was loaded or last saved.
+@Test(.timeLimit(.minutes(1))) func editRefusesAFileChangedElsewhere() async throws {
+  let refusal =
+    "! tui-permissions.json changed since it was loaded; restart cerebryte tui to pick up the change\n"
+
+  // Made where there was none at load.
+  var slash = try Slash()
+  #expect(await slash.harness.loop.start())
+  let other = Data(#"{"rules":[{"effect":"deny","tool":"cancelJob"}]}"#.utf8)
+  #expect(FileManager.default.createFile(atPath: slash.rulesPath, contents: other))
+  #expect(await slash.enter("/permissions deny getJob"))
+  #expect(slash.output.contains(refusal))
+  #expect(FileManager.default.contents(atPath: slash.rulesPath) == other)
+  #expect(await slash.rules.count == builtInRuleCount)
+
+  // Changed after this run's own save.
+  var saving = try Slash()
+  #expect(await saving.harness.loop.start())
+  #expect(await saving.enter("/permissions deny getJob"))
+  let edited = Data(#"{"rules":[]}"#.utf8)
+  #expect(FileManager.default.contents(atPath: saving.rulesPath) != edited)
+  try edited.write(to: URL(fileURLWithPath: saving.rulesPath))
+  #expect(await saving.enter("/permissions deny cancelJob"))
+  #expect(saving.output.contains(refusal))
+  #expect(FileManager.default.contents(atPath: saving.rulesPath) == edited)
+  #expect(await saving.rules.filter { $0.source == .file }.map(\.tool) == ["getJob"])
 }

@@ -153,14 +153,15 @@ enum ApprovalPrompt {
     return [tool, ApprovalField(label: "signs as", value: signs)]
   }
 
-  /// `field`, its value cut short and ended in "…" if it takes more than one row: the signer's id is as long as
+  /// `field`, its value cut short and ended in "..." if it takes more than one row: the signer's id is as long as
   /// the roster lets it be, and must not push the arguments out of the card. `s` shows it whole.
   private static func oneRow(_ field: ApprovalField, width: Int) -> ApprovalField {
     var value = field.value
     var shown = field
     while rowCount(of: shown, width: width) > 1, !value.isEmpty {
       value.removeLast()
-      shown.value = value + "…"
+      // ASCII, which the card shows as itself rather than as an escape.
+      shown.value = value + "..."
     }
     return shown
   }

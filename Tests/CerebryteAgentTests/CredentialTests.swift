@@ -161,8 +161,11 @@ func throwingSourceStopsTheChain(failure: SourceFailure) async {
 
   let first = try await chain.credential(for: "anthropic")
   #expect(chain.lastSource == "sign-in")
-  _ = try await chain.refresh(after: first, for: "anthropic")
+  let second = try #require(try await chain.refresh(after: first, for: "anthropic"))
   #expect(chain.lastSource == "later")
+  // A refresh that finds none to give names none.
+  #expect(try await chain.refresh(after: second, for: "anthropic") == nil)
+  #expect(chain.lastSource == nil)
 
   // A chain that never gave a credential names no source.
   let none = CredentialChain([silent])

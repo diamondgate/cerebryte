@@ -281,7 +281,7 @@ private struct ChangeApp {
 
 /// The signer's id can be as long as the roster allows: it takes one row, cut short, and the arguments stay on the
 /// card. The exact request shows it whole.
-@Test(.timeLimit(.minutes(1))) func longSignerTakesOneRowAndLeavesTheArgumentsVisible() {
+@Test(.timeLimit(.minutes(1))) func longSignerTakesOneRowAndLeavesTheArgumentsVisible() throws {
   let deviceID = String(repeating: "d", count: 255)
   let signer = OperatorIdentity(kind: "operator", deviceID: deviceID)
   let arguments = ["job_id: \"j\"", "reason: \"tidy up\""]
@@ -290,9 +290,12 @@ private struct ChangeApp {
 
   #expect(card.fields.map(\.label) == ["tool", "signs as", "argument", "argument"])
   let signs = card.fields[1].value
-  #expect(signs.hasPrefix("operator ddd") && signs.hasSuffix("d…"))
+  #expect(signs.hasPrefix("operator ddd") && signs.hasSuffix("d..."))
   let rows = Renderer(width: 40, color: false).render(.approval(card)).split(separator: "\n")
+  let signsRow = try #require(rows.first { $0.contains("signs as") })
   #expect(rows.filter { $0.contains("signs as") }.count == 1)
+  // The marker shows as itself, not as an escape.
+  #expect(signsRow.contains("d...\""))
   #expect(!rows.contains { $0.contains("↪") })
   #expect(!card.choices.contains { $0.contains("more") })
 

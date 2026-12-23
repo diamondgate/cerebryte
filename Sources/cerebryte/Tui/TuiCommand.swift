@@ -11,15 +11,15 @@ struct Tui: ParsableCommand {
     commandName: "tui",
     abstract: "Ask a model about the fleet, and have it act for you after you approve each change.",
     usage: """
-      cerebryte tui [<options>]
+      cerebryte tui [--state-directory <state-directory>] [--coordinator <coordinator>] [--verbose] \
+      [--clock-offset-warning-seconds <seconds>]
       cerebryte tui credentials <subcommand>
       """,
     discussion: """
       Needs a terminal. Each tool call opens the state directory and closes it after, as one command does, so \
       other cerebryte commands keep working beside it. Reads tui-models.json (the routes; built-in ones without \
       it), tui-permissions.json (your rules) and writes tui-audit.jsonl, all in the state directory. Type /help \
-      in it for its commands. It takes the options every command takes but --json; `cerebryte help tui \
-      conversation` lists them.
+      in it for its commands. It takes the options every command takes, but not --json.
       """,
     subcommands: [TuiConversation.self, TuiCredentials.self], defaultSubcommand: TuiConversation.self)
 }
@@ -27,7 +27,9 @@ struct Tui: ParsableCommand {
 /// The conversation itself, what `cerebryte tui` runs when it names no subcommand. Whatever else follows `tui` is
 /// refused without being repeated back, as after a mistyped subcommand.
 struct TuiConversation: Command {
-  static let configuration = CommandConfiguration(commandName: "conversation", shouldDisplay: false)
+  static let configuration = CommandConfiguration(
+    commandName: "conversation", abstract: "The conversation; see cerebryte tui --help.",
+    usage: "cerebryte tui [<options>]", shouldDisplay: false)
 
   static let modelsFileName = "tui-models.json"
   static let journalFileName = "tui-audit.jsonl"
@@ -42,7 +44,8 @@ struct TuiConversation: Command {
   }
 
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
-    let device = try Self.terminal(in: environment)
+    // Checked first, and taken over last: until then Ctrl-C ends the process as it does any command's.
+    guard let openTerminal = environment.openTerminal else { throw Self.notATerminal }
     let directory = try StateDirectory.path(option: global.stateDirectory, in: environment)
     let inbox = TuiInbox()
     let level: Logger.Level = global.verbose ? .info : .notice
@@ -78,16 +81,11 @@ struct TuiConversation: Command {
     } catch {
       throw .local("tui_unusable: \(error)")
     }
-    do throws(ConversationControlError) {
-      try await conversation.replaceFileRules(files.rules)
-    } catch {
-      inbox.notice(
-        "\(SlashCommands.rulesFileName) is not in force, so no rule of it is: \(Self.problem(error)); "
-          + "/permissions changes it")
-    }
     let commands = SlashCommands(
-      conversation: conversation, maker: maker,
-      rulesPath: "\(directory)/\(SlashCommands.rulesFileName)", credentials: credentials)
+      conversation: conversation, maker: maker, rulesPath: "\(directory)/\(SlashCommands.rulesFileName)",
+      loadedRules: files.rules, loadedContents: files.rulesContents, credentials: credentials)
+    if let notice = await commands.applyLoadedFile() { inbox.notice(notice) }
+    let device = try Self.terminal(openTerminal)
     let app = TuiApp(
       device: device, inbox: inbox, conversation: conversation, commands: commands, clock: ContinuousClock(),
       clockOffsetWarningSeconds: global.clockOffsetWarningSeconds)
@@ -97,8 +95,9 @@ struct TuiConversation: Command {
   private static let notATerminal = Failure.usage(
     "cerebryte tui needs a terminal; use the other cerebryte commands in scripts")
 
-  private static func terminal(in environment: Environment) throws(Failure) -> any TerminalDevice {
-    guard let open = environment.openTerminal else { throw notATerminal }
+  private static func terminal(
+    _ open: @Sendable () throws(TerminalError) -> any TerminalDevice
+  ) throws(Failure) -> any TerminalDevice {
     do throws(TerminalError) {
       return try open()
     } catch .notATerminal {
@@ -121,6 +120,8 @@ struct TuiConversation: Command {
   private struct Files: Sendable {
     let routes: RoutingConfig
     let rules: [PermissionRule]
+    /// The rules file's bytes as it was loaded; nil when there is none.
+    let rulesContents: Data?
     let journal: AuditJournal
   }
 
@@ -134,8 +135,10 @@ struct TuiConversation: Command {
         throw .local("tui_models_unusable: \(directory)/\(modelsFileName): \(problem(error))")
       }
       let rules: [PermissionRule]
+      let rulesPath = "\(directory)/\(SlashCommands.rulesFileName)"
+      let rulesContents = SlashCommands.contents(at: rulesPath)
       do throws(RulesFileError) {
-        rules = try RulesFile.load(at: "\(directory)/\(SlashCommands.rulesFileName)")
+        rules = try RulesFile.load(at: rulesPath)
       } catch {
         throw .local(
           "tui_permissions_unusable: \(directory)/\(SlashCommands.rulesFileName): \(RuleText.describe(error))"
@@ -147,7 +150,7 @@ struct TuiConversation: Command {
       } catch {
         throw .local("tui_audit_unusable: \(directory)/\(journalFileName): \(error.rawValue)")
       }
-      return Files(routes: routes, rules: rules, journal: journal)
+      return Files(routes: routes, rules: rules, rulesContents: rulesContents, journal: journal)
     }
   }
 
@@ -171,12 +174,4 @@ struct TuiConversation: Command {
     }
   }
 
-  private static func problem(_ error: ConversationControlError) -> String {
-    switch error {
-    case .unknownTool(let tool): "it names \(RuleText.bounded(tool)), which is no tool"
-    case .touchToolCannotBeAllowed(let tool):
-      "it allows \(RuleText.bounded(tool)), which can require your presence and so always asks"
-    case .turnRunning, .routing: "\(error)"
-    }
-  }
 }

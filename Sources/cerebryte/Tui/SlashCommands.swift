@@ -43,17 +43,40 @@ final class SlashCommands: SlashCommandTable {
   private static let permissionsUsage =
     "usage: /permissions allow|ask|deny <tool>[(name=value,…)] [--session], or /permissions remove <n>"
 
+  /// The operator's rules file as this run knows it.
+  private struct RulesFileState {
+    /// The rules it held when it was loaded or last saved, in force or not.
+    var rules: [PermissionRule]
+    /// Why the conversation refused them, so that none of them is in force; nil while they are.
+    var problem: String?
+    /// Its bytes then; nil when there was no file.
+    var contents: Data?
+  }
+
+  private enum Saved: Sendable {
+    case saved(Data?)
+    /// The file is not as this run last read or wrote it.
+    case changedElsewhere
+  }
+
   private let current: Mutex<Conversation>
+  private let file: Mutex<RulesFileState>
   private let maker: ConversationMaker
   private let rulesPath: String
   private let credentials: CredentialChain
 
+  /// Call ``applyLoadedFile()`` before any command, to put the loaded rules in force.
+  ///
   /// - Parameters:
   ///   - rulesPath: the operator's rules file, which file rules are saved to.
+  ///   - loadedRules: the rules the file held when it was loaded, and `loadedContents` its bytes then.
   ///   - credentials: the chain the providers take credentials from, to name the source that answered.
-  init(conversation: Conversation, maker: ConversationMaker, rulesPath: String, credentials: CredentialChain)
-  {
+  init(
+    conversation: Conversation, maker: ConversationMaker, rulesPath: String, loadedRules: [PermissionRule],
+    loadedContents: Data?, credentials: CredentialChain
+  ) {
     current = Mutex(conversation)
+    file = Mutex(RulesFileState(rules: loadedRules, contents: loadedContents))
     self.maker = maker
     self.rulesPath = rulesPath
     self.credentials = credentials
@@ -64,13 +87,34 @@ final class SlashCommands: SlashCommandTable {
 
   private var definitions: [ToolDefinition] { maker.tools.map(\.definition) }
 
+  /// The bytes of the file at `path`, to tell whether something else changed it; nil when there is none.
+  static func contents(at path: String) -> Data? {
+    FileManager.default.contents(atPath: path)
+  }
+
+  /// Puts the loaded rules in force, unless the conversation refuses them as a whole: then none of them is, and
+  /// the notice returned says why.
+  func applyLoadedFile() async -> String? {
+    let rules = file.withLock { $0.rules }
+    do throws(ConversationControlError) {
+      try await conversation.replaceFileRules(rules)
+      return nil
+    } catch {
+      let problem = Self.problem(error)
+      file.withLock { $0.problem = problem }
+      return "\(Self.rulesFileName) is not in force, so no rule of it is: \(problem); /permissions changes it"
+    }
+  }
+
   func run(_ line: String, turnRunning: Bool) async -> SlashCommandOutcome? {
-    let words = line.split(whereSeparator: \.isWhitespace).map(String.init)
-    guard let name = words.first else { return nil }
-    let arguments = Array(words.dropFirst())
+    let line = line.drop(while: \.isWhitespace)
+    let name = String(line.prefix { !$0.isWhitespace })
+    guard !name.isEmpty else { return nil }
+    let rest = line.dropFirst(name.count)
+    let arguments = rest.split(whereSeparator: \.isWhitespace).map(String.init)
     switch name {
     case "help": return arguments.isEmpty ? .notices(Self.help) : .notices(["usage: /help"])
-    case "permissions": return .notices(await permissions(arguments))
+    case "permissions": return .notices(await permissions(rest))
     case "model": return .notices(await model(arguments))
     case "stats": return .notices(arguments.isEmpty ? await stats() : ["usage: /stats"])
     case "clear":
@@ -82,48 +126,60 @@ final class SlashCommands: SlashCommandTable {
 
   // MARK: /permissions
 
-  private func permissions(_ arguments: [String]) async -> [String] {
+  /// - Parameter rest: what follows `/permissions`, as typed: a rule's values keep their spaces.
+  private func permissions(_ rest: Substring) async -> [String] {
+    let arguments = rest.split(whereSeparator: \.isWhitespace).map(String.init)
     guard let verb = arguments.first else { return await listing() }
     if verb == "remove" {
       guard arguments.count == 2, let number = Int(arguments[1]) else { return [Self.permissionsUsage] }
       return await remove(number)
     }
     guard let effect = RuleEffect(rawValue: verb), arguments.count > 1 else { return [Self.permissionsUsage] }
-    var words = arguments.dropFirst()
-    let session = words.last == "--session"
-    if session { words = words.dropLast() }
-    switch RuleText.rule(words.joined(separator: " "), effect: effect, source: session ? .session : .file) {
+    var spec = rest.drop(while: \.isWhitespace).dropFirst(verb.count)
+    while spec.last?.isWhitespace == true { spec = spec.dropLast() }
+    let session = arguments.last == "--session"
+    if session { spec = spec.dropLast("--session".count) }
+    switch RuleText.rule(String(spec), effect: effect, source: session ? .session : .file) {
     case .failure(let refusal): return [refusal.message]
     case .success(let rule):
-      if let refusal = refusal(of: rule) { return [refusal] }
+      if let refused = check([rule]) { return [describe(refused)] }
       return session ? await addSessionRule(rule) : await addFileRule(rule)
     }
   }
 
-  private func listing() async -> [String] {
+  /// Every rule, numbered as `/permissions` lists them: built-in ones, the file's, in force or not, then the
+  /// session's.
+  private func listed() async -> [PermissionRule] {
     let rules = await conversation.rules
-    return rules.enumerated().map { index, rule in
-      "\(index + 1)  \(RuleText.shown(rule))  (\(Self.origin(rule)))"
+    let fileRules = file.withLock { $0.rules }
+    return rules.filter { $0.source == .builtin } + fileRules + rules.filter { $0.source == .session }
+  }
+
+  private func listing() async -> [String] {
+    let problem = file.withLock { $0.problem }
+    return await listed().enumerated().map { index, rule in
+      "\(index + 1)  \(RuleText.shown(rule))  (\(Self.origin(rule, problem: problem)))"
     }
   }
 
-  private static func origin(_ rule: PermissionRule) -> String {
+  private static func origin(_ rule: PermissionRule, problem: String?) -> String {
     switch rule.source {
     case .builtin: "built-in"
-    case .file: rulesFileName
+    case .file: problem.map { "\(rulesFileName), not in force: \($0)" } ?? rulesFileName
     case .session: rule.exactArguments ? "session, these arguments only" : "session"
     }
   }
 
-  /// Why the conversation would refuse `rule`, so that the file is not written with a rule it would refuse.
-  private func refusal(of rule: PermissionRule) -> String? {
-    guard
-      let definition = definitions.first(where: {
-        $0.name.unicodeScalars.elementsEqual(rule.tool.unicodeScalars)
-      })
-    else { return describe(.unknownTool(rule.tool)) }
-    guard rule.effect != .allow || !definition.touchPossible else {
-      return describe(.touchToolCannotBeAllowed(rule.tool))
+  /// What the conversation would refuse `rules` for, checked here so that the file is never written with a list
+  /// it would refuse.
+  private func check(_ rules: [PermissionRule]) -> ConversationControlError? {
+    for rule in rules {
+      guard
+        let definition = definitions.first(where: {
+          $0.name.unicodeScalars.elementsEqual(rule.tool.unicodeScalars)
+        })
+      else { return .unknownTool(rule.tool) }
+      if rule.effect == .allow, definition.touchPossible { return .touchToolCannotBeAllowed(rule.tool) }
     }
     return nil
   }
@@ -138,14 +194,13 @@ final class SlashCommands: SlashCommandTable {
   }
 
   private func addFileRule(_ rule: PermissionRule) async -> [String] {
-    let fileRules = await conversation.rules.filter { $0.source == .file }
-    if let refusal = await replaceFileRules(with: fileRules + [rule]) { return [refusal] }
+    let fileRules = file.withLock { $0.rules }
+    if let refusal = await save(fileRules + [rule]) { return [refusal] }
     return ["added to \(Self.rulesFileName): \(RuleText.shown(rule))"]
   }
 
   private func remove(_ number: Int) async -> [String] {
-    let conversation = conversation
-    let rules = await conversation.rules
+    let rules = await listed()
     guard rules.indices.contains(number - 1) else {
       return ["no rule is numbered \(number); /permissions lists them"]
     }
@@ -157,31 +212,53 @@ final class SlashCommands: SlashCommandTable {
       _ = await conversation.removeSessionRule(rule)
       return ["removed from this conversation: \(RuleText.shown(rule))"]
     case .file:
-      let builtIn = rules.prefix { $0.source == .builtin }.count
-      var fileRules = rules.filter { $0.source == .file }
-      fileRules.remove(at: number - 1 - builtIn)
-      if let refusal = await replaceFileRules(with: fileRules) { return [refusal] }
+      var fileRules = file.withLock { $0.rules }
+      fileRules.remove(at: number - 1 - rules.prefix { $0.source == .builtin }.count)
+      if let refusal = await save(fileRules) { return [refusal] }
       return ["removed from \(Self.rulesFileName): \(RuleText.shown(rule))"]
     }
   }
 
-  /// Saves `rules` as the file, then puts them in force; the refusal, if either step refused. The file is written
-  /// first, so that no rule is in force that the file does not hold.
-  private func replaceFileRules(with rules: [PermissionRule]) async -> String? {
+  /// Saves `rules` as the file, then puts them in force; the refusal, if any step refused. Nothing is written for
+  /// a list the conversation would refuse, or over a file that something else changed since this run last read or
+  /// wrote it: its rules would be lost. The file is written first, so that no rule is in force that it does not
+  /// hold.
+  private func save(_ rules: [PermissionRule]) async -> String? {
+    if let refused = check(rules) {
+      return "\(Self.rulesFileName) was not changed: \(Self.problem(refused)); remove that rule first"
+    }
     let (path, definitions) = (rulesPath, definitions)
+    let expected = file.withLock { $0.contents }
+    let saved: Saved
     do throws(RulesFileError) {
-      try await Blocking.run { () throws(RulesFileError) in
+      saved = try await Blocking.run { () throws(RulesFileError) -> Saved in
+        guard SlashCommands.contents(at: path) == expected else { return .changedElsewhere }
         try RulesFile.save(rules, to: path, definitions: definitions)
+        return .saved(SlashCommands.contents(at: path))
       }
     } catch {
       return "\(Self.rulesFileName) was not changed: \(RuleText.describe(error))"
     }
+    guard case .saved(let contents) = saved else {
+      return "\(Self.rulesFileName) changed since it was loaded; restart cerebryte tui to pick up the change"
+    }
+    file.withLock { $0 = RulesFileState(rules: rules, contents: contents) }
     do throws(ConversationControlError) {
       try await conversation.replaceFileRules(rules)
     } catch {
       return describe(error)
     }
     return nil
+  }
+
+  /// Why a list of file rules cannot be in force.
+  private static func problem(_ error: ConversationControlError) -> String {
+    switch error {
+    case .unknownTool(let tool): "it names \(RuleText.bounded(tool)), which is no tool"
+    case .touchToolCannotBeAllowed(let tool):
+      "it allows \(RuleText.bounded(tool)), which can require your presence and so always asks"
+    case .turnRunning, .routing: "\(error)"
+    }
   }
 
   // MARK: /model, /stats, /clear
@@ -209,7 +286,7 @@ final class SlashCommands: SlashCommandTable {
     let counted = maker.metrics.summary()
     return [
       "route: \(route.name) (\(Self.described(route)))",
-      "credential: " + (credentials.lastSource ?? "none given yet"),
+      "credential: " + (credentials.lastSource ?? "none"),
     ] + (counted.isEmpty ? ["nothing counted yet"] : counted)
   }
 
@@ -217,7 +294,7 @@ final class SlashCommands: SlashCommandTable {
     guard !turnRunning else {
       return .notices(["a turn is running; wait for its answer, or press Esc to interrupt it, then /clear"])
     }
-    let fileRules = await conversation.rules.filter { $0.source == .file }
+    let fileRules = file.withLock { $0.problem == nil ? $0.rules : [] }
     let fresh: Conversation
     do throws(ConversationError) {
       fresh = try maker.make()
@@ -242,7 +319,8 @@ final class SlashCommands: SlashCommandTable {
     switch error {
     case .turnRunning: "a turn is running; switch the route once it ends, or press Esc to interrupt it"
     case .routing(.unknownRoute(let name)):
-      "no route is named \(name); the routes are: \(maker.router.routes.map(\.name).joined(separator: ", "))"
+      "no route is named \(RuleText.bounded(name)); the routes are: "
+        + maker.router.routes.map(\.name).joined(separator: ", ")
     case .routing(let error): "the route was not switched: \(error)"
     case .touchToolCannotBeAllowed(let tool):
       "\(RuleText.bounded(tool)) can require your presence, so no rule may allow it; it always asks"
