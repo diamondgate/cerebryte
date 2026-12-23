@@ -294,13 +294,13 @@ public actor WorkerEngine {
   static let descriptorsReserved: Int64 = 64
 
   /// Refuses a scrape listener with `settings` when its connection limit, with its burst, and the
-  /// ``descriptorsReserved`` could need more than `limit` descriptors. `run` checks before it makes or opens
-  /// anything in its state directory, so a refused start changes nothing there.
+  /// ``descriptorsReserved``, together with the descriptors `usage` has open, could need more than its limit. `run`
+  /// checks before it makes or opens anything in its state directory, so a refused start changes nothing there.
   public static func checkDescriptors(
-    scrape settings: ScrapeSettings, limit: Int64
+    scrape settings: ScrapeSettings, in usage: DescriptorBudget.Usage
   ) throws(DescriptorBudget.Exceeded) {
     try DescriptorBudget.check(
-      [settings.connectionLimit], reserved: descriptorsReserved, reserveSetting: nil, limit: limit)
+      [settings.connectionLimit], reserved: descriptorsReserved, reserveSetting: nil, in: usage)
   }
 
   /// The scrape listener over the worker's metrics, labeled with its node id, ready to run.

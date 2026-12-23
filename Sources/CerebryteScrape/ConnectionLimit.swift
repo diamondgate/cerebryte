@@ -1,6 +1,7 @@
 import CerebryteCore
 import CerebryteMetrics
 import CerebryteProtocol
+import Hummingbird
 import HummingbirdCore
 import Logging
 import Synchronization
@@ -125,41 +126,93 @@ public enum DescriptorBudget {
     }
   }
 
-  /// Limits and a reserve that could need more descriptors than the process may open.
+  /// The descriptors a process has open, and the most it may.
+  public struct Usage: Equatable, Sendable {
+    public let open: Int64
+    public let limit: Int64
+
+    public init(open: Int64, limit: Int64) {
+      self.open = open
+      self.limit = limit
+    }
+  }
+
+  /// Limits and a reserve that could need more descriptors, beside those already open, than the process may open.
   public struct Exceeded: Error, Equatable, CustomStringConvertible {
     public let listeners: [Listener]
     public let reserved: Int64
     /// The setting of the reserve; none for a fixed one.
     public let reserveSetting: String?
-    /// The descriptors the process may open.
-    public let limit: Int64
+    public let usage: Usage
 
-    public var needed: Int64 { DescriptorBudget.needed(listeners, reserved: reserved) }
+    public var needed: Int64 { DescriptorBudget.needed(listeners, reserved: reserved, open: usage.open) }
 
     public var description: String {
       let limits = listeners.map { "\($0.setting) \($0.maximum)" }.joined(separator: ", ")
       let reserve = reserveSetting.map { "\($0) \(reserved)" } ?? "\(reserved) held back"
       return """
-        the listeners' connection limits (\(limits)), with up to \(ConnectionLimit.burstOvershoot) more \
-        connections each in a burst, and the descriptors reserved (\(reserve)) need \(needed) open descriptors; \
-        this process may open \(limit) (RLIMIT_NOFILE). Lower them, or raise the process's limit: under launchd, \
-        with SoftResourceLimits NumberOfFiles in its property list
+        the \(usage.open) descriptors already open, the server's event loops among them, the listeners' connection \
+        limits (\(limits)), with up to \(ConnectionLimit.burstOvershoot) more connections each in a burst, and the \
+        descriptors reserved (\(reserve)) need \(needed) open descriptors; this process may open \(usage.limit) \
+        (RLIMIT_NOFILE). Lower them, or raise the process's limit: under launchd, with SoftResourceLimits \
+        NumberOfFiles in its property list
         """
     }
   }
 
-  static func needed(_ listeners: [Listener], reserved: Int64) -> Int64 {
-    listeners.reduce(reserved) { $0 + $1.maximum + Int64(ConnectionLimit.burstOvershoot) }
+  /// The descriptors this process has open could not be counted.
+  public struct Uncounted: Error, Equatable, CustomStringConvertible {
+    public let path: String
+    public let code: Int32
+
+    public var description: String {
+      "the descriptors this process has open could not be counted from \(path): \(String(cString: strerror(code)))"
+    }
   }
 
-  /// Refuses `listeners`' limits, each with its burst, and the `reserved` descriptors, when together they could
-  /// need more than `limit`.
+  static func needed(_ listeners: [Listener], reserved: Int64, open: Int64) -> Int64 {
+    listeners.reduce(open + reserved) { $0 + $1.maximum + Int64(ConnectionLimit.burstOvershoot) }
+  }
+
+  /// Refuses `listeners`' limits, each with its burst, and the `reserved` descriptors, when together with the
+  /// descriptors `usage` has open they could need more than its limit.
   public static func check(
-    _ listeners: [Listener], reserved: Int64, reserveSetting: String?, limit: Int64
+    _ listeners: [Listener], reserved: Int64, reserveSetting: String?, in usage: Usage
   ) throws(Exceeded) {
-    guard needed(listeners, reserved: reserved) <= limit else {
-      throw Exceeded(listeners: listeners, reserved: reserved, reserveSetting: reserveSetting, limit: limit)
+    guard needed(listeners, reserved: reserved, open: usage.open) <= usage.limit else {
+      throw Exceeded(listeners: listeners, reserved: reserved, reserveSetting: reserveSetting, usage: usage)
     }
+  }
+
+  /// This process's descriptors, counted once the servers' event loops exist: each loop holds descriptors of its
+  /// own, one on macOS and three on Linux, made with the loop, and the listeners run on them.
+  public static func current() throws(Uncounted) -> Usage {
+    _ = EventLoopGroupProvider.singleton.eventLoopGroup
+    return Usage(open: try openDescriptors(), limit: processLimit())
+  }
+
+  /// The descriptors this process has open: the entries of its descriptor directory, but the one the listing opens.
+  static func openDescriptors() throws(Uncounted) -> Int64 {
+    #if canImport(Darwin)
+      let path = "/dev/fd"
+    #else
+      let path = "/proc/self/fd"
+    #endif
+    guard let directory = opendir(path) else { throw Uncounted(path: path, code: errno) }
+    defer { closedir(directory) }
+    let listing = dirfd(directory)
+    var open: Int64 = 0
+    errno = 0
+    while let entry = readdir(directory) {
+      let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
+        String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+      }
+      // `.` and `..` are not numbers.
+      guard let descriptor = Int32(name), descriptor != listing else { continue }
+      open += 1
+    }
+    guard errno == 0 else { throw Uncounted(path: path, code: errno) }
+    return open
   }
 
   /// The most descriptors this process may have open: its soft RLIMIT_NOFILE. 0 when it cannot be read, so nothing

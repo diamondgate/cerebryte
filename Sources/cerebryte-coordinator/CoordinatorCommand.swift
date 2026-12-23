@@ -428,7 +428,7 @@ struct Serve: AsyncParsableCommand {
     #endif
     // Before anything in the state directory is made or opened, so a refused start changes none of it.
     try connectionSettings.checkDescriptors(
-      scrape: metricsListen.map { _ in scrapeSettings }, limit: DescriptorBudget.processLimit())
+      scrape: metricsListen.map { _ in scrapeSettings }, in: DescriptorBudget.current())
     // The token file is checked, or made, before anything else is opened.
     let scrape = try metricsListen.map { address in
       ScrapeListener.Configuration(

@@ -17,30 +17,41 @@ private let apiAndScrape = [
   DescriptorBudget.Listener(setting: "metrics_scrape_connections_max", maximum: 8),
 ]
 
-/// Each listener's limit with its burst, and the reserve, add up: at the process's limit they fit, past it they do
-/// not, and the refusal names every figure.
-@Test(.timeLimit(.minutes(1))) func theListenersAndTheReserveMustFitTheDescriptorLimit() throws {
-  try DescriptorBudget.check(apiAndScrape, reserved: 64, reserveSetting: "descriptors_reserved", limit: 206)
+/// The descriptors already open, each listener's limit with its burst, and the reserve add up: at the process's
+/// limit they fit, past it they do not, and the refusal names every figure.
+@Test(.timeLimit(.minutes(1))) func theListenersAndTheReserveMustFitBesideTheDescriptorsAlreadyOpen() throws {
+  try DescriptorBudget.check(
+    apiAndScrape, reserved: 64, reserveSetting: "descriptors_reserved", in: .init(open: 37, limit: 243))
   let refusal = try #require(throws: DescriptorBudget.Exceeded.self) {
-    try DescriptorBudget.check(apiAndScrape, reserved: 64, reserveSetting: "descriptors_reserved", limit: 205)
+    try DescriptorBudget.check(
+      apiAndScrape, reserved: 64, reserveSetting: "descriptors_reserved", in: .init(open: 37, limit: 242))
   }
-  #expect(refusal.needed == 128 + 3 + 8 + 3 + 64)
+  #expect(refusal.needed == 37 + 128 + 3 + 8 + 3 + 64)
   #expect(
     refusal.description
-      == "the listeners' connection limits (connections_max 128, metrics_scrape_connections_max 8), with up to 3 "
-      + "more connections each in a burst, and the descriptors reserved (descriptors_reserved 64) need 206 open "
-      + "descriptors; this process may open 205 (RLIMIT_NOFILE). Lower them, or raise the process's limit: under "
-      + "launchd, with SoftResourceLimits NumberOfFiles in its property list")
+      == "the 37 descriptors already open, the server's event loops among them, the listeners' connection limits "
+      + "(connections_max 128, metrics_scrape_connections_max 8), with up to 3 more connections each in a burst, "
+      + "and the descriptors reserved (descriptors_reserved 64) need 243 open descriptors; this process may open "
+      + "242 (RLIMIT_NOFILE). Lower them, or raise the process's limit: under launchd, with SoftResourceLimits "
+      + "NumberOfFiles in its property list")
 }
 
 /// A fixed reserve, as the worker's, has no setting to name.
 @Test(.timeLimit(.minutes(1))) func aFixedReserveIsNamedByItsCount() throws {
   let scrape = [DescriptorBudget.Listener(setting: "metrics_scrape_connections_max", maximum: 8)]
-  try DescriptorBudget.check(scrape, reserved: 64, reserveSetting: nil, limit: 75)
+  try DescriptorBudget.check(scrape, reserved: 64, reserveSetting: nil, in: .init(open: 10, limit: 85))
   let refusal = try #require(throws: DescriptorBudget.Exceeded.self) {
-    try DescriptorBudget.check(scrape, reserved: 64, reserveSetting: nil, limit: 74)
+    try DescriptorBudget.check(scrape, reserved: 64, reserveSetting: nil, in: .init(open: 10, limit: 84))
   }
-  #expect(refusal.description.contains("the descriptors reserved (64 held back) need 75 open descriptors"))
+  #expect(refusal.description.contains("the descriptors reserved (64 held back) need 85 open descriptors"))
+}
+
+/// The count of this process's descriptors takes in those it holds. Other tests open and close their own as it
+/// counts, so only a floor holds: the ones this test keeps open, beside standard input, output and error.
+@Test(.timeLimit(.minutes(1))) func theDescriptorsOpenAreCountedWithThoseHeld() throws {
+  let held = try (1...64).map { _ in try FileHandle(forReadingFrom: URL(fileURLWithPath: "/dev/null")) }
+  defer { for handle in held { try? handle.close() } }
+  #expect(try DescriptorBudget.current().open >= 64 + 3)
 }
 
 /// The burst the check allows for is what a listening socket accepts in one read: NIO's default, which Hummingbird

@@ -49,12 +49,14 @@ public struct ConnectionSettings: Equatable, Sendable {
   }
 
   /// Refuses the control API listener's limit, the scrape listener's when there is one, each with its burst, and the
-  /// reserve, when together they could need more than `limit` descriptors. `serve` checks before it makes or opens
-  /// anything in its state directory, so a refused start changes nothing there.
-  public func checkDescriptors(scrape: ScrapeSettings?, limit: Int64) throws(DescriptorBudget.Exceeded) {
+  /// reserve, when together with the descriptors `usage` has open they could need more than its limit. `serve`
+  /// checks before it makes or opens anything in its state directory, so a refused start changes nothing there.
+  public func checkDescriptors(
+    scrape: ScrapeSettings?, in usage: DescriptorBudget.Usage
+  ) throws(DescriptorBudget.Exceeded) {
     let api = DescriptorBudget.Listener(setting: Self.connectionsLimit.name, maximum: maximum)
     try DescriptorBudget.check(
       [api] + [scrape?.connectionLimit].compactMap { $0 }, reserved: descriptorsReserved,
-      reserveSetting: Self.reserve.name, limit: limit)
+      reserveSetting: Self.reserve.name, in: usage)
   }
 }

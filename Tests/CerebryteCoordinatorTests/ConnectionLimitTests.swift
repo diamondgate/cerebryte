@@ -17,21 +17,21 @@ import Testing
 // The control API listener's connection limit, and the descriptors the coordinator holds back beside its listeners
 // (docs/operations.md, "Connection limits").
 
-/// `serve` refuses its listeners' limits, each with its burst of 3, and the reserve when they could need more
-/// descriptors than the process may open; the scrape listener counts when there is one.
+/// `serve` refuses the descriptors already open, its listeners' limits, each with its burst of 3, and the reserve
+/// when they could need more descriptors than the process may open; the scrape listener counts when there is one.
 @Test(.timeLimit(.minutes(1))) func serveChecksEachListenerAndTheReserveAgainstTheDescriptorLimit() throws {
   let settings = ConnectionSettings()
   let alone = try #require(throws: DescriptorBudget.Exceeded.self) {
-    try settings.checkDescriptors(scrape: nil, limit: 194)
+    try settings.checkDescriptors(scrape: nil, in: .init(open: 37, limit: 231))
   }
-  #expect(alone.needed == 128 + 3 + 64)
-  try settings.checkDescriptors(scrape: nil, limit: 195)
+  #expect(alone.needed == 37 + 128 + 3 + 64)
+  try settings.checkDescriptors(scrape: nil, in: .init(open: 37, limit: 232))
 
   let withScrape = try #require(throws: DescriptorBudget.Exceeded.self) {
-    try settings.checkDescriptors(scrape: ScrapeSettings(), limit: 205)
+    try settings.checkDescriptors(scrape: ScrapeSettings(), in: .init(open: 37, limit: 242))
   }
-  #expect(withScrape.needed == 128 + 3 + 8 + 3 + 64)
-  try settings.checkDescriptors(scrape: ScrapeSettings(), limit: 206)
+  #expect(withScrape.needed == 37 + 128 + 3 + 8 + 3 + 64)
+  try settings.checkDescriptors(scrape: ScrapeSettings(), in: .init(open: 37, limit: 243))
 }
 
 /// A connection to the listener on `port` that has had one request answered: the listener holds it.
@@ -143,17 +143,32 @@ private func serving(
 }
 
 #if os(macOS)
-  /// `serve` under a descriptor limit that its default listener and reserve could outgrow does not start, and says
-  /// why.
-  @Test(.timeLimit(.minutes(1))) func serveDoesNotStartWhenItsListenerCouldOutgrowItsDescriptorLimit()
-    async throws
-  {
-    let process = try launchServe([], descriptorLimit: 194)
+  /// The descriptors `serve` with `arguments` counted as already open when it refused to start under
+  /// `descriptorLimit`, and those it said it needed.
+  private func refusedServe(
+    _ arguments: [String], descriptorLimit: Int64
+  ) async throws -> (open: Int64, needed: Int64) {
+    let process = try launchServe(arguments, descriptorLimit: descriptorLimit)
     let ended = try await #require(throws: LaunchedExecutable.Ended.self) {
       try await process.lines { _ in false }
     }
     #expect(ended.status != 0)
-    #expect(ended.output.contains("need 195 open descriptors; this process may open 194 (RLIMIT_NOFILE)"))
+    let refusal =
+      #/the (\d+) descriptors already open, .* need (\d+) open descriptors; this process may open (\d+) /#
+    let match = try #require(ended.output.firstMatch(of: refusal), "\(ended.output)")
+    #expect(Int64(match.3) == descriptorLimit)
+    return (try #require(Int64(match.1)), try #require(Int64(match.2)))
+  }
+
+  /// `serve` under a descriptor limit that its default listener and reserve could outgrow does not start, and says
+  /// why. It counts the descriptors already open once its event loops exist: one each on macOS, a loop for each
+  /// core.
+  @Test(.timeLimit(.minutes(1))) func serveDoesNotStartWhenItsListenerCouldOutgrowItsDescriptorLimit()
+    async throws
+  {
+    let refused = try await refusedServe([], descriptorLimit: 194)
+    #expect(refused.open >= Int64(ProcessInfo.processInfo.activeProcessorCount))
+    #expect(refused.needed == refused.open + 128 + 3 + 64)
   }
 
   /// `serve` refused for its descriptor limit changes nothing in its state directory: the check comes before the
@@ -186,15 +201,17 @@ private func serving(
     return Int(read) / stride
   }
 
-  /// A real `serve` whose listener is full, under a descriptor limit of no more than its limit, its burst and its
-  /// reserve: the connections take no more than the limit and its burst, so the reserve stays free for the database
-  /// and the logs. The held connections are still served, a read of the database among them, and those waiting are
-  /// served as held ones close.
+  /// A real `serve` whose listener is full, under a descriptor limit of exactly what it counted as open, its limit,
+  /// its burst and its reserve: it starts, and the connections take no more than the limit and its burst, so the
+  /// reserve stays free for the database and the logs. The held connections are still served, a read of the
+  /// database among them, and those waiting are served as held ones close.
   @Test(.timeLimit(.minutes(1))) func aFullListenerLeavesTheReserveFreeAndKeepsServing() async throws {
     let maximum: Int64 = 16
-    // The documented sizing on macOS: the event loops take one descriptor per core.
-    let reserved = max(32, Int64(ProcessInfo.processInfo.activeProcessorCount) + 32)
-    let limit = maximum + Int64(ConnectionLimit.burstOvershoot) + reserved
+    let reserved: Int64 = 32
+    // Refused under a reserve no limit below it could hold, `serve` says what it counts as open.
+    let probe = try await refusedServe(
+      ["--connections-max", "\(maximum)", "--descriptors-reserved", "1024"], descriptorLimit: 1_024)
+    let limit = probe.open + maximum + Int64(ConnectionLimit.burstOvershoot) + reserved
     let (process, port) = try await launchListening(on: "127.0.0.1") { port in
       try launchServe(
         ["--connections-max", "\(maximum)", "--descriptors-reserved", "\(reserved)"], port: port,
