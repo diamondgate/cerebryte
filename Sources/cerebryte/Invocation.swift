@@ -124,6 +124,9 @@ struct Invocation: Sendable {
   let roster: ClientRoster
   /// The job specs this client submitted, which its results are judged against.
   let submittedJobs: SubmittedJobs
+  /// How many days after it was recorded a spec is kept at least; it is pruned only once its job can no longer run
+  /// too (``JobSpecRetention``).
+  let jobSpecRetentionDays: Int64
   let session: SessionClient
   let carrier: any SessionCarrier & EnrollmentTransport
   /// The generated API client, carried inside the session.
@@ -133,6 +136,7 @@ struct Invocation: Sendable {
   /// Whether the command prints the API's JSON rather than text.
   let printsJSON: Bool
   let environment: Environment
+  let logger: Logger
 
   /// Runs `body` with the client the state directory holds, then closes its session, whatever `body` did.
   static func run<T>(
@@ -162,6 +166,7 @@ struct Invocation: Sendable {
   ) throws(Failure) -> Invocation {
     let directory = try StateDirectory.path(option: options.stateDirectory, in: environment)
     let address = try address(options)
+    let retentionDays = try JobSpecRetention.days(option: options.jobSpecRetentionDays, in: environment)
     let database = try openEnrolledDatabase(in: directory, environment)
     let identity = try loadIdentity(directory: directory, database: database)
     let roster = try loadRoster(
@@ -179,8 +184,9 @@ struct Invocation: Sendable {
       serverURL: address.url, transport: SessionClientTransport(client: session), middlewares: [lastAnswer])
     return Invocation(
       stateDirectory: directory, identity: identity, roster: roster,
-      submittedJobs: SubmittedJobs(database: database), session: session, carrier: carrier, api: api,
-      lastAnswer: lastAnswer, printsJSON: options.json, environment: environment)
+      submittedJobs: SubmittedJobs(database: database), jobSpecRetentionDays: retentionDays, session: session,
+      carrier: carrier, api: api, lastAnswer: lastAnswer, printsJSON: options.json, environment: environment,
+      logger: logger)
   }
 
   /// The warning of a clock further off than `seconds` that a session opened showed, on standard error: signed
