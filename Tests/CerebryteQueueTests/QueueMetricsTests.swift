@@ -224,8 +224,10 @@ func aLapseAfterALoweredThresholdAlreadyExcludedTheNodeIsNotCounted() async thro
   }
   try await harness.sweep(after: 1)
   #expect(harness.counted(MetricCatalog.queueJobs)[["state": "queued"]] == 1)
-  #expect(harness.notices.all.count == 1)
-  guard case .metricsRefreshFailed(let reason)? = harness.notices.all.first else {
+  // The read that failed is noticed under its own error, then the refresh under the queue's reason.
+  #expect(storeErrors(harness).map(\.kind) == ["other"])
+  #expect(harness.notices.all.count == 2)
+  guard case .metricsRefreshFailed(let reason)? = harness.notices.all.last else {
     Issue.record("no notice of the failed refresh")
     return
   }
