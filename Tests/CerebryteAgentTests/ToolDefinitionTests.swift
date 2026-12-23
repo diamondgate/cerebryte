@@ -7,8 +7,8 @@ import Testing
   #expect(
     schema == #"{"additionalProperties":false,"properties":{"#
       + #""band":{"description":"Priority band","enum":["interactive","ci","batch","background"],"type":"string"},"#
-      + #""jobId":{"description":"The job","maxLength":64,"type":"string"}},"#
-      + #""required":["jobId"],"type":"object"}"#)
+      + #""job_id":{"description":"The job","maxLength":64,"type":"string"}},"#
+      + #""required":["job_id"],"type":"object"}"#)
 }
 
 @Test(.timeLimit(.minutes(1))) func schemaDescribesIntegersAndBooleans() throws {
@@ -22,13 +22,13 @@ import Testing
 }
 
 @Test(.timeLimit(.minutes(1))) func validateRejectsUnknownKey() {
-  let input = JSONValue.object(["jobId": .string("j1"), "force": .bool(true)])
+  let input = JSONValue.object(["job_id": .string("j1"), "force": .bool(true)])
 
   #expect(problem(jobTool, input) == "unknown parameter: force")
 }
 
 @Test(.timeLimit(.minutes(1))) func validateRejectsMissingRequired() {
-  #expect(problem(jobTool, .object(["band": .string("ci")])) == "missing required parameter: jobId")
+  #expect(problem(jobTool, .object(["band": .string("ci")])) == "missing required parameter: job_id")
 }
 
 @Test(
@@ -39,8 +39,8 @@ func validateRejectsWrongType(value: JSONValue) {
 }
 
 @Test(.timeLimit(.minutes(1))) func validateRejectsWrongTypeForStringsAndBooleans() {
-  #expect(problem(jobTool, .object(["jobId": .integer(1)])) == "jobId must be a string")
-  #expect(problem(jobTool, .object(["jobId": .string("j1"), "band": .null])) == "band must be a string")
+  #expect(problem(jobTool, .object(["job_id": .integer(1)])) == "job_id must be a string")
+  #expect(problem(jobTool, .object(["job_id": .string("j1"), "band": .null])) == "band must be a string")
   #expect(
     problem(tuneTool, .object(["limit": .integer(1), "dryRun": .string("true")]))
       == "dryRun must be a boolean")
@@ -52,36 +52,36 @@ func validateRejectsOutOfRange(value: Int64) {
 }
 
 @Test(.timeLimit(.minutes(1))) func validateRejectsEnumOutsideSet() {
-  let input = JSONValue.object(["jobId": .string("j1"), "band": .string("urgent")])
+  let input = JSONValue.object(["job_id": .string("j1"), "band": .string("urgent")])
 
   #expect(problem(jobTool, input) == "band must be one of: interactive, ci, batch, background")
 }
 
 @Test(.timeLimit(.minutes(1))) func validateRejectsOverlongString() {
-  let input = JSONValue.object(["jobId": .string(String(repeating: "j", count: 65))])
+  let input = JSONValue.object(["job_id": .string(String(repeating: "j", count: 65))])
 
-  #expect(problem(jobTool, input) == "jobId must be at most 64 characters")
+  #expect(problem(jobTool, input) == "job_id must be at most 64 characters")
 }
 
 /// JSON Schema counts code points, so combining marks cannot stretch one character past the limit.
 @Test(.timeLimit(.minutes(1))) func validateCountsStringLengthInCodePoints() {
-  let input = JSONValue.object(["jobId": .string("j" + String(repeating: "\u{301}", count: 64))])
+  let input = JSONValue.object(["job_id": .string("j" + String(repeating: "\u{301}", count: 64))])
 
-  #expect(problem(jobTool, input) == "jobId must be at most 64 characters")
+  #expect(problem(jobTool, input) == "job_id must be at most 64 characters")
 }
 
 @Test(.timeLimit(.minutes(1))) func validateAcceptsGoodInput() {
   let longest = JSONValue.string(String(repeating: "j", count: 64))
 
-  #expect(problem(jobTool, .object(["jobId": longest])) == nil)
-  #expect(problem(jobTool, .object(["jobId": .string("j1"), "band": .string("batch")])) == nil)
+  #expect(problem(jobTool, .object(["job_id": longest])) == nil)
+  #expect(problem(jobTool, .object(["job_id": .string("j1"), "band": .string("batch")])) == nil)
   #expect(problem(tuneTool, .object(["limit": .integer(1), "dryRun": .bool(false)])) == nil)
   #expect(problem(tuneTool, .object(["limit": .integer(50)])) == nil)
 }
 
 @Test(
   .timeLimit(.minutes(1)),
-  arguments: [JSONValue.null, .string(#"{"jobId":"j"#), .array([])])
+  arguments: [JSONValue.null, .string(#"{"job_id":"j"#), .array([])])
 func validateRejectsNonObject(input: JSONValue) {
   #expect(problem(jobTool, input) == "input must be a JSON object")
 }
@@ -110,7 +110,7 @@ func validateRejectsNonObject(input: JSONValue) {
 private let jobTool = ToolDefinition(
   name: "job_show", description: "Show a job",
   parameters: [
-    Parameter(name: "jobId", kind: .string(maxLength: 64), required: true, description: "The job"),
+    Parameter(name: "job_id", kind: .string(maxLength: 64), required: true, description: "The job"),
     Parameter(
       name: "band", kind: .enumeration(["interactive", "ci", "batch", "background"]), required: false,
       description: "Priority band"),

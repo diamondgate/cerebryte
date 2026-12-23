@@ -162,6 +162,20 @@ struct RawModeTests {
     expectSameSettings(try terminal.attributes(), original)
   }
 
+  /// Keys typed and not read when the terminal is given back are discarded, so the shell never runs them.
+  @Test(.timeLimit(.minutes(1))) func restoreDiscardsUnreadInput() throws {
+    let terminal = try PseudoTerminal()
+    let rawMode = try RawMode(fileDescriptor: terminal.slave)
+    try terminal.type(Array("rm -rf x\n".utf8))
+    var pending = pollfd(fd: terminal.slave, events: Int16(POLLIN), revents: 0)
+    try #require(poll(&pending, 1, 10_000) == 1)
+
+    rawMode.restore()
+
+    var unread = pollfd(fd: terminal.slave, events: Int16(POLLIN), revents: 0)
+    #expect(poll(&unread, 1, 0) == 0)
+  }
+
   @Test(.timeLimit(.minutes(1))) func restoreIsIdempotent() throws {
     let terminal = try PseudoTerminal()
     let original = try terminal.attributes()
@@ -408,13 +422,13 @@ struct RawModeTests {
   @Test(.timeLimit(.minutes(1))) func bytesArriveAsTyped() async throws {
     let terminal = try PseudoTerminal()
     let device = try StandardTerminalDevice.open(input: terminal.slave, output: terminal.slave)
-    var chunks = device.bytes().makeAsyncIterator()
+    var chunks = device.bytes(stampedBy: { .zero }).makeAsyncIterator()
     // Control-C and a carriage return, which a cooked terminal would act on or translate.
     try terminal.type([0x03, 0x0D])
 
     var received: [UInt8] = []
     while received.count < 2, let chunk = await chunks.next() {
-      received += chunk
+      received += chunk.bytes
     }
     #expect(received == [0x03, 0x0D])
   }

@@ -1,7 +1,9 @@
+import CerebryteAgent
 import CerebryteClient
 import CerebryteDeviceEnrollment
 import CerebryteProtocol
 import CerebryteStorage
+import CerebryteTerminal
 import Foundation
 import Logging
 import Synchronization
@@ -46,14 +48,36 @@ struct Environment: Sendable {
   /// What the command times each session handshake, and its read of the authority as it enrolls, on to measure the
   /// clock offset: a clock that never steps.
   var monotonic: any Clock<Duration> = ContinuousClock()
+  /// Given each session a command opens, in place of the command's warning of the clock offset on standard error.
+  var sessionOpened: (@Sendable (OpenedSession) -> Void)?
+  /// Called once a change is signed, just before the client checks for an interrupt and sends it, so that a test can
+  /// interrupt at exactly that point.
+  var beforeSignedSend: (@Sendable () -> Void)?
+  /// Where `tui credentials` keeps a provider's key: nil where there is none to use, as in a test that gives none.
+  var genericPasswords: (any GenericPasswords)?
+  /// Reads a secret from the terminal after showing the prompt it is given, without echoing it; nil when it cannot.
+  /// Nil where there is no terminal to read from, as in a test that gives none.
+  var readSecret: (@Sendable (String) -> Data?)?
+  /// Takes over the terminal for `tui`: nil where there is none, when standard input or output is not a terminal or
+  /// in a test that gives none. Whether there is one is known before it is taken over.
+  var openTerminal: (@Sendable () throws(TerminalError) -> any TerminalDevice)?
+  /// What `tui` sends a model provider's requests through: nil where there is none, as in a test that gives none.
+  var modelTransport: (any ModelTransport)?
 
   /// The process's.
   static var standard: Environment {
-    Environment(
+    var environment = Environment(
       terminal: StandardTerminal(), variables: ProcessInfo.processInfo.environment,
       homeDirectory: NSHomeDirectory(), wallClock: UnguardedSystemClock(), sleeper: ContinuousClock(),
       pollInterval: .seconds(2),
       connect: { address, logger in APICarrier(address: address, logger: logger) })
+    environment.genericPasswords = LoginKeychain()
+    environment.readSecret = TuiCredentials.readSecret(prompt:)
+    if isatty(0) == 1, isatty(1) == 1 {
+      environment.openTerminal = { () throws(TerminalError) in try StandardTerminalDevice.open() }
+    }
+    environment.modelTransport = URLSessionModelTransport()
+    return environment
   }
 }
 

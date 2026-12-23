@@ -55,7 +55,7 @@ import Testing
 
   #expect(approver.requests.map(\.call) == [cancelCall])
   #expect(approver.requests.map(\.definition.name) == ["cancelJob"])
-  #expect(approver.requests.map(\.summary) == [[#"jobId: "j1""#]])
+  #expect(approver.requests.map(\.summary) == [[#"job_id: "\#(cancelledJob)""#]])
   #expect(cancel.inputs.isEmpty)
   #expect(!events.contains(.toolStarted(cancelCall)))
   #expect(
@@ -106,19 +106,19 @@ import Testing
 
 @Test(.timeLimit(.minutes(1))) func approvalSummaryShowsHiddenCharactersAsEscapes() async throws {
   let value = "a\n\u{1B}\u{202E}\u{7F}\u{2028}\0é\u{3164}\u{E0100}"
-  let hostile = ToolCall(id: "c", name: "cancelJob", input: .object(["jobId": .string(value)]))
+  let hostile = ToolCall(id: "c", name: "cancelJob", input: .object(["job_id": .string(value)]))
   let provider = ScriptedProvider(turns: [calling(hostile), done])
   let approver = RecordingApprover(.decline)
   let conversation = try conversation(provider, approver: approver)
 
   _ = await events(of: conversation.send("cancel it"))
 
-  let shown = #"jobId: "a\n\u001b\u{202e}\u{7f}\u{2028}\u0000é\u{3164}\u{e0100}""#
+  let shown = #"job_id: "a\n\u001b\u{202e}\u{7f}\u{2028}\u0000é\u{3164}\u{e0100}""#
   #expect(approver.requests.map(\.summary) == [[shown]])
 }
 
 @Test(.timeLimit(.minutes(1))) func allToolResultsInOneMessage() async throws {
-  let second = ToolCall(id: "r2", name: "getJob", input: .object(["jobId": .string("j2")]))
+  let second = ToolCall(id: "r2", name: "getJob", input: .object(["job_id": .string("j2")]))
   let provider = ScriptedProvider(turns: [calling(readCall, second), done])
   let conversation = try conversation(provider, read: CountingHandler(.result(.null, untrusted: [])))
 
@@ -491,7 +491,7 @@ func cutOffResponseEndsTheTurn(withCall: Bool) async throws {
 
 @Test(.timeLimit(.minutes(1))) func outcomeUnknownIsNotRetried() async throws {
   let provider = ScriptedProvider(turns: [calling(cancelCall), done])
-  let cancel = CountingHandler(.outcomeUnknown)
+  let cancel = CountingHandler(.outcomeUnknown())
   let conversation = try conversation(provider, cancel: cancel, approver: RecordingApprover(.once))
 
   _ = await events(of: conversation.send("go"))
@@ -500,8 +500,9 @@ func cutOffResponseEndsTheTurn(withCall: Bool) async throws {
   #expect(resultContents(provider.requests.last).first?.contains("outcome is unknown") == true)
 }
 
-let readCall = ToolCall(id: "r", name: "getJob", input: .object(["jobId": .string("j1")]))
-let cancelCall = ToolCall(id: "c", name: "cancelJob", input: .object(["jobId": .string("j1")]))
+let readCall = ToolCall(id: "r", name: "getJob", input: .object(["job_id": .string("j1")]))
+let cancelledJob = String(repeating: "c1", count: 32)
+let cancelCall = ToolCall(id: "c", name: "cancelJob", input: .object(["job_id": .string(cancelledJob)]))
 let done: [ModelEvent] = [.textDelta("ok"), .stop(.endTurn)]
 
 func calling(_ calls: ToolCall...) -> [ModelEvent] {
@@ -594,10 +595,11 @@ private let unreadJournal: AuditJournal? = {
 private let unreadJournalPath = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).path
 
 func tool(_ name: String, _ effect: ToolDefinition.Effect, _ handler: any ToolHandler) -> Tool {
-  let jobId = Parameter(name: "jobId", kind: .string(maxLength: 64), required: true, description: "The job")
+  let jobParameter = Parameter(
+    name: "job_id", kind: .string(maxLength: 64), required: true, description: "The job")
   return Tool(
     definition: ToolDefinition(
-      name: name, description: name, parameters: [jobId], effect: effect, touchPossible: false),
+      name: name, description: name, parameters: [jobParameter], effect: effect, touchPossible: false),
     handler: handler)
 }
 
@@ -636,7 +638,7 @@ private final class BlockingHandler: ToolHandler {
     // Ends only when the task is cancelled.
     for await _ in never {}
     continuation.finish()
-    return .outcomeUnknown
+    return .outcomeUnknown()
   }
 }
 

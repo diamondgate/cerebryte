@@ -39,7 +39,13 @@ jobs:
             echo "swift=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The macOS tests run as four parallel shards (#91), and `macos` below gathers them into the one required check.
+  # The macOS build runs once, and the tests run as four parallel shards (#91, #100). `macos` below gathers the
+  # build and the shards into the one required check.
+  #
+  # WHY ONE BUILD JOB. Every shard used to build the whole package itself. A restored build cache did not help
+  # much: SwiftPM still recompiled about 400 targets from a restored `.build`, so a warm shard spent 141 to 249 s
+  # building before its tests. Now `macos-build` builds once and uploads its products as an artifact, and each
+  # shard downloads them and runs `swift test --skip-build`, so no shard compiles anything.
   #
   # WHY SHARD. Swift Testing starts every test at once, in one process, and each test's 60 s time limit starts
   # with the process. On the 3-core runner the ~2,100 tests that do not drive a real coordinator or worker cost
@@ -49,14 +55,21 @@ jobs:
   #
   # WHY FOUR. Three shards split the 160 CPU-seconds, about 45 s each, which drain in about 15 s on 3 cores, a
   # quarter of the limit, with room for a slower runner. The fourth shard holds the tests that drive a real
-  # coordinator or worker, as before in a process of their own (about 20 CPU-seconds), and also does the format
-  # check. Two general shards would drain in about 28 s, closer to the limit than is comfortable.
+  # coordinator or worker, as before in a process of their own (about 20 CPU-seconds), and also runs the
+  # partitioner's tests. Two general shards would drain in about 28 s, closer to the limit than is comfortable.
   #
-  # COST. Each shard pays for a checkout and a build from the cache, so a run bills about three more macOS jobs
-  # than the single job did, in return for a shorter wall clock and tests that no longer race their own limit.
-  # The four shards restore one build cache and only the last saves it (see the cache steps), so they do not race.
+  # COST. A run bills the build job plus four shards that each pay for a checkout, a download and their tests,
+  # instead of four builds. The build job restores one weekly build cache and saves it (see the cache steps), so
+  # the shards do not race for it. The artifact is one gzip of the debug products, kept for a day.
   #
-  # CORRECTNESS. SwiftPM has no --shard, so scripts/test_shard.py partitions the output of `swift test list`:
+  # CORRECTNESS. The artifact is named for the commit and the build job's run attempt, and each shard is given
+  # that name by the build job, so a shard only ever tests the products this run built from this commit. A failed
+  # download is retried a few times and then fails the shard with a message; a shard never falls back to
+  # building or to products of another run. A re-run of only the failed jobs still finds the name, because the
+  # build job's output is kept; once the artifact has expired the shard says so, and re-running every job
+  # builds it again.
+  #
+  # SwiftPM has no --shard, so scripts/test_shard.py partitions the output of `swift test list`:
   # the real-process tests go to the last shard, every other suite (or test outside any suite) goes to one of
   # the others by a hash of its name. The hash ignores the rest of the list, so adding a test moves no other
   # test. Each shard first checks that every listed test matches exactly one shard's filter, then runs its own
@@ -67,32 +80,29 @@ jobs:
   # The shard number and count come from `strategy.job-index` and `strategy.job-total`, not typed in twice, so
   # a matrix of k entries always runs shards 1..k. Reproduce shard i of 4 locally as described in
   # docs/getting-started.md.
-  # scripts/ci-toolchains.sh mirrors this job's steps for local runs: update it, and its test, with them.
-  macos-shard:
-    name: macos shard ${{ matrix.shard }}/${{ strategy.job-total }}
+  # scripts/ci-toolchains.sh mirrors the steps of this job and of the build job: update it, and its test, with them.
+  macos-build:
+    name: macos build
     needs: changes
     if: needs.changes.outputs.swift == 'true'
     runs-on: macos-26
-    # Runs take 2-3 minutes warm; a cold build of the server dependencies takes longer.
-    timeout-minutes: 20
-    strategy:
-      # Every shard runs to completion, so one run reports every failure.
-      fail-fast: false
-      matrix:
-        # Labels only, and must be exactly 1..N in order (checked in the Test step). The last one is the shard
-        # of the real-process tests, the format check and the partitioner's own tests.
-        shard: [1, 2, 3, 4]
+    # A cold build of the server dependencies takes longer than a warm one.
+    timeout-minutes: 30
+    outputs:
+      artifact: ${{ steps.name.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
       # Warns, never fails: GitHub can change an image's Swift with no change here, and this job is a required check.
       - name: Check the runner's Swift against scripts/ci_toolchains.py
         run: swift --version | python3 scripts/ci_toolchains.py warn-swift-drift .github/workflows/swift.yml || echo "::warning::the Swift drift check could not run"
+      - name: Lint
+        run: swift format lint --strict --recursive Sources Tests Package.swift Plugins
       # The cache holds the dependencies and the test products. The key changes weekly, so main saves a newer build at
-      # most once a week and unused entries expire after 7 days. A branch saves only when it found no entry of the
-      # current format, which is once, before main has one. Only the last shard saves, from a green run, so a
-      # half-built directory is never kept. Any restored directory is only a starting point: `swift build` below
-      # always runs, so a miss, an old entry or a damaged one costs only time, never correctness.
+      # most once a week and unused entries expire after 7 days. Only main saves, so pull requests do not fill the
+      # repository's cache limit with entries of their own: they restore main's, and a change to Package.resolved
+      # builds cold. It is saved only after a green build, so a half-built directory is never kept. Any restored directory is only a starting point: `swift build` below always runs,
+      # so a miss, an old entry or a damaged one costs only time, never correctness.
       - name: Week of the build cache
         id: build-cache-week
         run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
@@ -105,16 +115,100 @@ jobs:
           restore-keys: |
             macos-build-${{ hashFiles('Package.resolved') }}-
             macos-build-
-      - name: Lint
-        if: matrix.shard == strategy.job-total
-        run: swift format lint --strict --recursive Sources Tests Package.swift Plugins
-      - name: Partitioner tests
-        if: matrix.shard == strategy.job-total
-        run: python3 -m unittest discover -s scripts -p '*_test.py'
       - name: Resolve dependencies (retried on transient failure)
         run: for i in 1 2 3; do swift package resolve && exit 0; sleep $((i * 15)); done; exit 1
       - name: Build
         run: swift build --build-tests
+      - name: Save the build
+        if: >-
+          steps.build-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
+      - name: Name the products
+        id: name
+        run: echo "artifact=macos-products-${GITHUB_SHA}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      # What `swift test --skip-build` needs: the debug products (the test bundle, the executables the real-process
+      # tests start, their resource bundles) and the build description. Left out, because no test run reads them:
+      # the compiler's per-target intermediates (*.build), its module cache, the index store, the debug symbols,
+      # the module interfaces, and the dependency clones. The checkouts stay: without them SwiftPM fetches every
+      # dependency again, in each shard. Tarred, so the executables keep their
+      # exec bit, which an artifact upload does not promise.
+      - name: Pack the products
+        run: |
+          tar -czf "$RUNNER_TEMP/products.tgz" \
+            --exclude='.build/arm64-apple-macosx/debug/*.build' \
+            --exclude='.build/arm64-apple-macosx/debug/ModuleCache' \
+            --exclude='.build/arm64-apple-macosx/debug/index' \
+            --exclude='.build/arm64-apple-macosx/debug/Modules' \
+            --exclude='.build/arm64-apple-macosx/debug/Modules-tool' \
+            --exclude='.build/arm64-apple-macosx/debug/*.dSYM' \
+            --exclude='.build/arm64-apple-macosx/debug/*.product' \
+            --exclude='.build/repositories' \
+            .build
+          ls -l "$RUNNER_TEMP/products.tgz"
+          echo "::notice::the products artifact is $(du -h "$RUNNER_TEMP/products.tgz" | cut -f1)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.name.outputs.artifact }}
+          path: ${{ runner.temp }}/products.tgz
+          # Already gzipped.
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-shard:
+    name: macos shard ${{ matrix.shard }}/${{ strategy.job-total }}
+    needs: [changes, macos-build]
+    if: needs.changes.outputs.swift == 'true'
+    runs-on: macos-26
+    # Runs take about a minute; the time is a checkout, the download and the tests.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      # Every shard runs to completion, so one run reports every failure.
+      fail-fast: false
+      matrix:
+        # Labels only, and must be exactly 1..N in order (checked in the Test step). The last one is the shard
+        # of the real-process tests and the partitioner's own tests.
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: swift --version
+      - name: Partitioner tests
+        if: matrix.shard == strategy.job-total
+        run: python3 -m unittest discover -s scripts -p '*_test.py'
+      # `gh run download` rather than the download action, so the retries are ours and bounded. The artifact is the
+      # build job of this run, for this commit; there is nothing else to fall back to, so a failure fails the shard.
+      - name: Download the products (retried on transient failure)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.macos-build.outputs.artifact }}
+        run: |
+          if [ -z "$ARTIFACT" ]; then
+            echo "::error::the build job named no products artifact"
+            exit 1
+          fi
+          for i in 1 2 3 4; do
+            rm -rf "$RUNNER_TEMP/products"
+            if gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir "$RUNNER_TEMP/products"; then
+              tar -xzf "$RUNNER_TEMP/products/products.tgz" && exit 0
+            fi
+            [ "$i" -lt 4 ] && sleep $((i * 10))
+          done
+          echo "::error::could not download the products artifact '$ARTIFACT' of this run after 4 tries. If it expired (they are kept a day), re-run all jobs, not only the failed ones."
+          exit 1
+      - name: Check the products
+        run: |
+          for executable in cerebryte-coordinator cerebryte-worker; do
+            if [ ! -x ".build/debug/$executable" ]; then
+              echo "::error::the products artifact has no executable $executable next to the test bundle"
+              exit 1
+            fi
+          done
       - name: Test
         shell: bash
         env:
@@ -140,34 +234,28 @@ jobs:
             echo "::error::shard $shard ran ${ran:-no} tests, but the partition gives it $expected"
             exit 1
           fi
-      - name: Save the build
-        if: >-
-          matrix.shard == strategy.job-total &&
-          steps.build-cache.outputs.cache-hit != 'true' &&
-          (github.ref == 'refs/heads/main' || !startsWith(steps.build-cache.outputs.cache-matched-key, format('macos-build-{0}-', hashFiles('Package.resolved'))))
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .build
-          key: ${{ steps.build-cache.outputs.cache-primary-key }}
 
   # The "macos (format, build, test)" check, required by the main ruleset. Its name is unchanged from the single
-  # job it replaces, so the ruleset did not change. It is green only when the whole suite passed.
+  # job it replaces, so the ruleset did not change. It is green only when the format check and build passed and
+  # the whole suite passed.
   #
   # `always()`, not `!cancelled()`: a skipped required check counts as passing, so this job must run and judge
-  # the shards itself. When the changes job found no Swift change the shards are skipped and this passes, as the
-  # skipped single job did; when it did, anything but success from the shards (failure, cancelled, skipped) fails
-  # here. A failed or cancelled `changes` job fails here too, so the check is never missing or pending forever.
+  # the build and the shards itself. When the changes job found no Swift change they are skipped and this passes,
+  # as the skipped single job did; when it did, anything but success from the build or the shards (failure,
+  # cancelled, skipped) fails here. A failed or cancelled `changes` job fails here too, so the check is never
+  # missing or pending forever.
   macos:
     name: macos (format, build, test)
-    needs: [changes, macos-shard]
+    needs: [changes, macos-build, macos-shard]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every shard passed
+      - name: The build and every shard passed
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           SWIFT_CHANGED: ${{ needs.changes.outputs.swift }}
+          BUILD_RESULT: ${{ needs.macos-build.result }}
           SHARDS_RESULT: ${{ needs.macos-shard.result }}
         run: |
           if [ "$CHANGES_RESULT" != "success" ]; then
@@ -175,14 +263,18 @@ jobs:
             exit 1
           fi
           if [ "$SWIFT_CHANGED" != "true" ]; then
-            echo "No Swift changes; the macOS shards were skipped."
+            echo "No Swift changes; the macOS build and shards were skipped."
             exit 0
+          fi
+          if [ "$BUILD_RESULT" != "success" ]; then
+            echo "::error::The macOS build job finished as '$BUILD_RESULT'; see 'macos build' in this run."
+            exit 1
           fi
           if [ "$SHARDS_RESULT" != "success" ]; then
             echo "::error::The macOS shards finished as '$SHARDS_RESULT'; see the 'macos shard i/N' jobs in this run."
             exit 1
           fi
-          echo "All macOS shards passed."
+          echo "The macOS build and all shards passed."
 
   # Production nodes run a release build, which compiles out the development options. It builds in a scratch path
   # of its own, cached apart from the debug build, in a job of its own so a build from nothing has time to finish.
@@ -197,8 +289,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
       # The key changes weekly, so main saves a newer build at most once a week, and unused entries expire after 7
-      # days: at most two per Package.resolved stay on main. A branch saves only when it found nothing to restore,
-      # before main has one. A miss builds from scratch.
+      # days: at most two per Package.resolved stay on main. Only main saves; a miss builds from scratch.
       - name: Week of the release build cache
         id: release-cache-week
         run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
@@ -237,8 +328,7 @@ jobs:
           refuses_offset "$bin/cerebryte-worker" run
       - name: Save the release build
         if: >-
-          steps.release-cache.outputs.cache-hit != 'true' &&
-          (github.ref == 'refs/heads/main' || steps.release-cache.outputs.cache-matched-key == '')
+          steps.release-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build-release
@@ -247,7 +337,7 @@ jobs:
   # Advisory: not a required check, and not one of the jobs `macos` gathers, so the required checks are unchanged.
   # A connection that left its SQLite hooks in place after it was released would let a statement held past it read
   # freed memory, and only the address sanitizer sees that (AutomaticRollbackTests). The sanitizer build has a scratch
-  # path and a cache of its own, apart from the debug build's.
+  # path and a cache of its own, apart from the debug build's, which only main saves.
   storage-asan:
     name: storage (address sanitizer)
     needs: changes
@@ -257,7 +347,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the sanitizer build
+        id: asan-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build-asan
           key: macos-asan-build-${{ hashFiles('Package.resolved') }}
@@ -268,6 +360,12 @@ jobs:
         run: swift build --build-tests --sanitize=address --scratch-path .build-asan
       - name: Test
         run: swift test --skip-build --sanitize=address --scratch-path .build-asan --filter CerebryteStorageTests
+      - name: Save the sanitizer build
+        if: steps.asan-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build-asan
+          key: ${{ steps.asan-cache.outputs.cache-primary-key }}
 
   linux:
     name: linux (portable core)
@@ -283,7 +381,10 @@ jobs:
       SWIFT_LOCAL_IMAGE: cerebryte-ci/swift:6.2-noble
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Only main saves the build cache, so pull requests restore it and add no entries of their own.
+      - name: Restore the build
+        id: linux-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
           key: linux-build-${{ hashFiles('Package.resolved') }}
@@ -332,7 +433,13 @@ jobs:
         run: docker exec swift swift build -Xcc -O2
       - name: Test
         run: docker exec swift swift test -Xcc -O2
-      # The container runs as root; hand .build back to the runner user so the cache post-step can save it.
+      # The container runs as root; hand .build back to the runner user so the cache can be saved.
       - name: Return build output to the runner user
         if: always()
         run: docker exec swift chown -R "$(id -u):$(id -g)" .build
+      - name: Save the build
+        if: steps.linux-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: ${{ steps.linux-cache.outputs.cache-primary-key }}
