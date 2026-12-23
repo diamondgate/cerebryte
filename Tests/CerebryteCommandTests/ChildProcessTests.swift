@@ -294,9 +294,9 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func killTreeStopsNothingInThisProcessGroup() async throws {
   let directory = try TemporaryDirectory()
   let noted = directory.file("sleeper")
-  let bystander = try spawnInThisGroup(["/bin/sleep", "30"])
+  let bystander = try spawnInThisGroup(["/bin/sleep", "120"])
   defer { killAndReap(bystander) }
-  let root = try spawnInThisGroup(["/bin/sh", "-c", "/bin/sleep 30 & /bin/echo $! > '\(noted)'; wait"])
+  let root = try spawnInThisGroup(["/bin/sh", "-c", "/bin/sleep 120 & /bin/echo $! > '\(noted)'; wait"])
   defer { killAndReap(root) }
   let deadline = ContinuousClock.now + .seconds(45)
   var noting: pid_t?
