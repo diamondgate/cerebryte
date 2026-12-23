@@ -37,6 +37,13 @@ struct ConversationMaker: Sendable {
 final class SlashCommands: SlashCommandTable {
   static let rulesFileName = "tui-permissions.json"
 
+  /// Writes rules to the file at a path and returns the bytes written, as `RulesFile.save` does.
+  typealias SaveRules =
+    @Sendable ([PermissionRule], String, [ToolDefinition]) throws(RulesFileError) -> Data
+  static let writeRules: SaveRules = { rules, path, definitions throws(RulesFileError) in
+    try RulesFile.save(rules, to: path, definitions: definitions)
+  }
+
   static let help = [
     "/help: this list",
     "/permissions: the rules in force, numbered, with where each comes from",
@@ -80,6 +87,7 @@ final class SlashCommands: SlashCommandTable {
   private let credentials: CredentialChain
   /// Nil when transcripts are off.
   private let keeper: ConversationKeeper?
+  private let saveRules: SaveRules
   /// The conversations `/resume` listed last, which `/resume <n>` numbers.
   private let resumable = Mutex<[TranscriptSummary]>([])
 
@@ -90,9 +98,11 @@ final class SlashCommands: SlashCommandTable {
   ///   - loadedRules: the rules the file held when it was loaded, and `loadedContents` its bytes then.
   ///   - credentials: the chain the providers take credentials from, to name the source that answered.
   ///   - keeper: what keeps the conversations; nil when transcripts are off.
+  ///   - saveRules: what writes the rules file. Tests stand in for it to change the file as it is saved.
   init(
     conversation: Conversation, maker: ConversationMaker, rulesPath: String, loadedRules: [PermissionRule],
-    loadedContents: Data?, credentials: CredentialChain, keeper: ConversationKeeper? = nil
+    loadedContents: Data?, credentials: CredentialChain, keeper: ConversationKeeper? = nil,
+    saveRules: @escaping SaveRules = SlashCommands.writeRules
   ) {
     current = Mutex(conversation)
     file = Mutex(RulesFileState(rules: loadedRules, contents: loadedContents))
@@ -100,6 +110,7 @@ final class SlashCommands: SlashCommandTable {
     self.rulesPath = rulesPath
     self.credentials = credentials
     self.keeper = keeper
+    self.saveRules = saveRules
   }
 
   /// The conversation the app is showing.
@@ -288,13 +299,13 @@ final class SlashCommands: SlashCommandTable {
     if let refused = offending.first, offending.count >= repairing ?? 0 {
       return "\(Self.rulesFileName) was not changed: \(Self.problem(refused)); remove that rule first"
     }
-    let (path, definitions) = (rulesPath, definitions)
+    let (path, definitions, saveRules) = (rulesPath, definitions, saveRules)
     let expected = file.withLock { $0.contents }
     let saved: Saved
     do throws(RulesFileError) {
       saved = try await Blocking.run { () throws(RulesFileError) -> Saved in
         guard SlashCommands.contents(at: path) == expected else { return .changedElsewhere }
-        return .saved(try RulesFile.save(rules, to: path, definitions: definitions))
+        return .saved(try saveRules(rules, path, definitions))
       }
     } catch {
       return "\(Self.rulesFileName) was not changed: \(RuleText.describe(error))"
