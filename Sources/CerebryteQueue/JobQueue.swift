@@ -431,7 +431,7 @@ public actor JobQueue {
   /// roster lets the node run, within its capacity as capped by the roster.
   private func offer(to node: String, claimID: Data) throws(QueueRejection) -> Offer? {
     let now = self.now
-    // Only to a node heard since the coordinator started, and measured within the refuse limit if it measures.
+    // Only to a node heard since the coordinator started, and measured within the refuse limit.
     guard !clockOffsets.withholdsWork(from: node), let roster = gate.roster.current?.roster,
       let eligibility = NodeEligibility(node, under: roster, at: now)
     else { return nil }
@@ -827,7 +827,7 @@ public actor JobQueue {
       throw .invalidBody("running lists at most \(QueuePolicy.maximumListedAttempts) attempts")
     }
     do {
-      try request.body.clock?.validated(issuedAt: request.object.header.issuedAt)
+      try request.body.clock.validated(issuedAt: request.object.header.issuedAt)
     } catch {
       throw QueueRejection(error)
     }
@@ -867,7 +867,7 @@ public actor JobQueue {
     try requireAboveItsNodesFloor(request, reporting: clock)
     let wasSuspect = known.map { $0.liveness != .alive } ?? false
     let now = self.now
-    clockOffsets.heard(node, reporting: clock)
+    clockOffsets.heard(node)
     let replies = try accept(request) { connection, _ in
       // Signed after every claim and heartbeat taken from the node before, the claim that drew each of its held
       // offers among them, which raised the latest: only such a heartbeat speaks for what the node holds now.
@@ -901,8 +901,7 @@ public actor JobQueue {
       )
     }
     return HeartbeatReply(
-      node: node, issuedAt: issuedAt, clock: clock,
-      clockLimits: clockOffsetLimits(for: node, under: request.trust.roster).judging(clock),
+      node: node, clock: clock, clockLimits: clockOffsetLimits(for: node, under: request.trust.roster),
       attempts: replies, maximumClaimWait: policy.maximumClaimWait,
       roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID,
       clockReset: reset)
@@ -922,8 +921,9 @@ public actor JobQueue {
   private func creditIfSetBack(_ request: CheckedRequest<HeartbeatBody>, known: NodeRow) {
     let node = request.signer.id
     let lastTaken = known.lastHeartbeatIssuedAt
+    let clock = request.body.clock
     do throws(QueueRejection) {
-      guard known.liveness != .lost, let clock = request.body.clock, Self.setBackStates.contains(clock.state),
+      guard known.liveness != .lost, Self.setBackStates.contains(clock.state),
         clock.highWater >= lastTaken, try isAboveItsNodesFloor(request, reporting: clock)
       else { return }
       let now = self.now

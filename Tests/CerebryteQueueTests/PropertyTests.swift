@@ -127,7 +127,7 @@ private func runRandomSequence(seed: UInt64) async throws -> RandomRun {
             running.append(AttemptReference(jobID: offer.jobID, attempt: offer.attempt))
           }
         }
-        _ = try await harness.queue.heartbeat(try fleet.heartbeat(by: sender, running: running))
+        try await harness.heartbeat(sender, running: running)
       case 3, 4:
         let node = nodes.randomElement(using: &random) ?? Fleet.mac
         if case .offer(let offer) = try await harness.queue.claim(try fleet.claim(by: node)) {

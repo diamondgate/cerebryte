@@ -102,7 +102,7 @@ public enum MetricCatalogue {
     "How far the node's clock offset can be from the coordinator's estimate.", labels: [.node])
   public static let nodeClockSamplesTotal = MetricFamily(
     "node_clock_samples_total", .counter,
-    "Heartbeats taken, by what each did to the estimate: taken, discarded, unmatched, reset or unmeasured.",
+    "Heartbeats taken, by what each did to the estimate: taken, discarded, unmatched or reset.",
     labels: [.node, .enumeration("result", ClockSampleResult.self)])
   public static let nodeClockStanding = MetricFamily(
     "node_clock_standing", .gauge,

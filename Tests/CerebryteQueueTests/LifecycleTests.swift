@@ -340,6 +340,7 @@ func aLostNodesRetryableJobIsRetriedAfterBackOff(safety: RetrySafety) async thro
       metrics: .forTests())
     _ = try await queue.submit(try fleet.jobSpec())
     _ = try await queue.heartbeat(try fleet.heartbeat())
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     guard case .offer(let made) = try await queue.claim(try fleet.claim()) else { throw HarnessError.noOffer }
     offer = made
     _ = try await queue.start(try fleet.start(made.jobID, attempt: 1), jobID: made.jobID, attempt: 1)

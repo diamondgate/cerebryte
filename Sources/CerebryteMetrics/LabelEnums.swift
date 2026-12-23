@@ -360,8 +360,6 @@ public enum ClockSampleResult: String, MetricLabelEnum {
   case taken, discarded, unmatched
   /// Taken, after the estimate started again (docs/spec/time.md, "Measurement").
   case reset
-  /// A heartbeat without the time it was signed at, which measures nothing.
-  case unmeasured
   /// On the worker, an answer to a heartbeat signed before a step its clock guard saw, which measures nothing.
   case stale
 

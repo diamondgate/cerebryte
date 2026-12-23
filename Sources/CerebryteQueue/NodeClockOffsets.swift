@@ -28,8 +28,6 @@ public final class NodeClockOffsets: Sendable {
     var judge: ClockStandingJudge
     /// The latest reading's figures, which a refusal for the standing carries.
     var figures: ClockOffsetFigures?
-    /// Whether its latest heartbeat carried only its header's second, which never measures the node.
-    var headerOnly: Bool
   }
 
   package init(window: Int64, tolerance: ClockOffsetTolerance = .standard, metrics: MetricRegistry) {
@@ -38,34 +36,31 @@ public final class NodeClockOffsets: Sendable {
     self.metrics = metrics
   }
 
-  /// Notes a heartbeat taken from `node`, which reported `clock`: a node first heard since the coordinator started
-  /// stands `unmeasured` when its heartbeats carry the time they were signed at, which the next exchange measures,
-  /// and `ok` when they do not.
-  func heard(_ node: String, reporting clock: HeartbeatClock?) {
+  /// Notes a heartbeat taken from `node`: a node first heard since the coordinator started stands `unmeasured`
+  /// until an exchange measures it.
+  func heard(_ node: String) {
     nodes.withLock { nodes in
       guard nodes[node] == nil else { return }
-      nodes[node] = newClock(of: node, reporting: clock, at: .zero)
+      nodes[node] = newClock(of: node, at: .zero)
       exportStandings(of: nodes)
     }
   }
 
-  private func newClock(of node: String, reporting clock: HeartbeatClock?, at elapsed: Duration) -> NodeClock
-  {
-    let judge = ClockStandingJudge(measuring: clock?.sentAtMilliseconds != nil)
+  private func newClock(of node: String, at elapsed: Duration) -> NodeClock {
+    let judge = ClockStandingJudge()
     if let id = MetricNodeID(node) { export(judge.standing, of: id) }
     return NodeClock(
       estimator: ClockOffsetEstimator(
         window: window, tolerance: tolerance, interval: .seconds(JobObjects.heartbeatInterval)),
-      seen: elapsed, judge: judge, figures: nil, headerOnly: clock?.sentAtMilliseconds == nil)
+      seen: elapsed, judge: judge, figures: nil)
   }
 
-  /// Takes the exchange of a heartbeat taken from `node`, which reported `clock` and was signed at `issuedAt`, Unix
-  /// seconds, received at `receivedAt` and answered at `repliedAt`, Unix milliseconds by the coordinator's raw
-  /// clock; the monotonic clock read `elapsed` when it was received. Its reading moves the node's standing under
-  /// `limits`: the estimate, once one is held; else the lower bound the heartbeat's own time gives, the header's
-  /// whole second judged by the limits for it when the body carries none. Returns the move, if any.
+  /// Takes the exchange of a heartbeat taken from `node`, which reported `clock`, received at `receivedAt` and
+  /// answered at `repliedAt`, Unix milliseconds by the coordinator's raw clock; the monotonic clock read `elapsed`
+  /// when it was received. Its reading moves the node's standing under `limits`: the estimate, once one is held;
+  /// else the lower bound the heartbeat's own sent time gives. Returns the move, if any.
   package func exchanged(
-    by node: String, reporting clock: HeartbeatClock?, issuedAt: Int64, receivedAt: Int64, repliedAt: Int64,
+    by node: String, reporting clock: HeartbeatClock, receivedAt: Int64, repliedAt: Int64,
     at elapsed: Duration, limits: ClockOffsetLimits
   ) -> ClockStandingChange? {
     let id = MetricNodeID(node)
@@ -73,29 +68,25 @@ public final class NodeClockOffsets: Sendable {
     // one of a node `retain` just forgot.
     return nodes.withLock { nodes in
       let heard = nodes[node] != nil
-      var held = nodes[node] ?? newClock(of: node, reporting: clock, at: elapsed)
+      var held = nodes[node] ?? newClock(of: node, at: elapsed)
       held.seen = elapsed
-      held.headerOnly = clock?.sentAtMilliseconds == nil
-      var result = clock?.lastExchange.map { echo in Self.complete(echo, in: &held) }
-      if let sentAt = clock?.sentAtMilliseconds {
-        // A node echoes nothing only in its first heartbeat since it started.
-        if clock?.lastExchange == nil, held.estimator.reset() { result = .reset }
-        held.answered = (sentAt, receivedAt, repliedAt, elapsed)
-      }
+      var result = clock.lastExchange.map { echo in Self.complete(echo, in: &held) }
+      // A node echoes nothing only in its first heartbeat since it started.
+      if clock.lastExchange == nil, held.estimator.reset() { result = .reset }
+      held.answered = (clock.sentAtMilliseconds, receivedAt, repliedAt, elapsed)
       let estimate = held.estimator.estimate(at: elapsed)
-      let judgedBy = limits.judging(clock)
       let (reading, judgedEstimate) = Self.reading(
-        of: clock, issuedAt: issuedAt, receivedAt: receivedAt, estimate: estimate)
+        sentAt: clock.sentAtMilliseconds, receivedAt: receivedAt, estimate: estimate)
       let before = held.judge.standing
-      let figures = ClockOffsetFigures(reading, estimate: judgedEstimate, limits: judgedBy)
+      let figures = ClockOffsetFigures(reading, estimate: judgedEstimate, limits: limits)
       held.figures = figures
-      let moved = held.judge.judge(reading, by: judgedBy).map { standing in
+      let moved = held.judge.judge(reading, by: limits).map { standing in
         ClockStandingChange(node: node, from: before, to: standing, figures: figures)
       }
       nodes[node] = held
       if !heard || moved != nil { exportStandings(of: nodes) }
       guard let id else { return moved }
-      for result in [result, clock?.sentAtMilliseconds == nil ? .unmeasured : nil].compactMap(\.self) {
+      if let result {
         metrics.increment(
           MetricCatalogue.nodeClockSamplesTotal, labels: [LabelValue(node: id), LabelValue(result)])
       }
@@ -136,16 +127,12 @@ public final class NodeClockOffsets: Sendable {
     }
   }
 
-  /// What a heartbeat reporting `clock` is judged by, and the estimate when that is it: the estimate, unless the
+  /// What a heartbeat signed at `sentAt` is judged by, and the estimate when that is it: the estimate, unless the
   /// heartbeat's own one-way bound shows the node further ahead than the estimate's upper bound, which is then
-  /// certainly stale, as after a step since the exchanges it holds; with none, that bound; for a heartbeat with no
-  /// time of its own, its header's second.
+  /// certainly stale, as after a step since the exchanges it holds; with none, that bound.
   private static func reading(
-    of clock: HeartbeatClock?, issuedAt: Int64, receivedAt: Int64, estimate: ClockOffsetEstimate?
+    sentAt: Int64, receivedAt: Int64, estimate: ClockOffsetEstimate?
   ) -> (ClockOffsetReading, ClockOffsetEstimate?) {
-    guard let sentAt = clock?.sentAtMilliseconds else {
-      return (ClockOffsetReading(issuedAt: issuedAt, receivedAt: receivedAt), nil)
-    }
     let oneWay = ClockOffsetReading(sentAt: sentAt, receivedAt: receivedAt)
     guard let estimate else { return (oneWay, nil) }
     let estimated = ClockOffsetReading(estimate)
@@ -199,13 +186,11 @@ public final class NodeClockOffsets: Sendable {
   }
 
   /// Of the nodes in `alive` measured since the coordinator started, how many there are, how many stand `refused`,
-  /// and the median of their latest readings, nil with none. A node `unmeasured`, or judged only by its header's
-  /// second, is not measured.
+  /// and the median of their latest readings, nil with none. A node `unmeasured` is not measured.
   package func tally(among alive: Set<String>) -> ClockStandingTally {
     nodes.withLock { nodes in
-      let measured = nodes.filter { node, held in
-        alive.contains(node) && !held.headerOnly && held.judge.standing != .unmeasured
-      }.values
+      let measured = nodes.filter { node, held in alive.contains(node) && held.judge.standing != .unmeasured }
+        .values
       let offsets = measured.compactMap(\.figures?.offsetMilliseconds).sorted()
       return ClockStandingTally(
         measured: Int64(measured.count),
@@ -264,13 +249,5 @@ public struct ClockOffsetFigures: Equatable, Sendable {
       boundMilliseconds = nil
     }
     refuseMilliseconds = limits.refuseMilliseconds
-  }
-}
-
-extension ClockOffsetLimits {
-  /// The limits a heartbeat reporting `clock` is judged by: these, or, for one carrying only its header's whole
-  /// second, ``forWholeSeconds``.
-  package func judging(_ clock: HeartbeatClock?) -> ClockOffsetLimits {
-    clock?.sentAtMilliseconds == nil ? forWholeSeconds : self
   }
 }

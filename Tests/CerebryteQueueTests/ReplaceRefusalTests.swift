@@ -332,6 +332,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
     throw HarnessError.notCreated
   }
   _ = try await queue.heartbeat(try fleet.heartbeat())
+  await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
   guard case .offer = try await queue.claim(try fleet.claim()) else { throw HarnessError.noOffer }
   _ = try await queue.heartbeat(
     try fleet.heartbeat(by: Fleet.otherMac, running: [AttemptReference(jobID: job.jobID, attempt: 1)]))

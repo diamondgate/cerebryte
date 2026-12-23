@@ -27,14 +27,16 @@ private struct SetBack {
     offer = try await harness.running(on: Fleet.mac)
     taken = harness.clock.unixSeconds
     _ = try await harness.queue.heartbeat(
-      try heartbeat(issuedAt: taken, clock: HeartbeatClock(state: .ok, highWater: taken)))
+      try heartbeat(
+        issuedAt: taken,
+        clock: HeartbeatClock(state: .ok, highWater: taken, sentAtMilliseconds: taken * 1_000)))
   }
 
   var running: [AttemptReference] { [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)] }
 
   /// A heartbeat signed by `node` as its worker signs one, valid 120 s, listing the attempt it runs.
   func heartbeat(
-    by node: String = Fleet.mac, issuedAt: Int64, clock: HeartbeatClock?,
+    by node: String = Fleet.mac, issuedAt: Int64, clock: HeartbeatClock,
     capacity: Capacity = Fleet.defaultCapacity, signingKey: SoftwareCompositeSigningKey? = nil
   ) throws -> Data {
     try harness.fleet.sign(
@@ -44,20 +46,22 @@ private struct SetBack {
       by: node, issuedAt: issuedAt, lifetime: 120, signingKey: signingKey)
   }
 
+  /// When a clock ``back`` behind signs a heartbeat now, Unix milliseconds: the start of its second.
+  var sentAt: Int64 { (harness.clock.unixSeconds - back) * 1_000 }
+
   /// The Mac's heartbeat now, by a clock ``back`` behind, its guard `behind` the mark at ``taken``. It reports
   /// the times of an exchange, which a credit must leave alone.
   func setBack() throws -> Data {
-    let issuedAt = harness.clock.unixSeconds - back
-    return try setBack(
+    try setBack(
       clock: HeartbeatClock(
-        state: .behind, highWater: taken, sentAtMilliseconds: issuedAt * 1_000,
+        state: .behind, highWater: taken, sentAtMilliseconds: sentAt,
         lastExchange: HeartbeatExchange(
           sentAtMilliseconds: taken * 1_000, receivedAtMilliseconds: taken * 1_000 + 20)))
   }
 
   /// `node`'s heartbeat now, by a clock ``back`` behind, reporting `clock` and another capacity, which a credit must
   /// leave alone.
-  func setBack(by node: String = Fleet.mac, clock: HeartbeatClock?) throws -> Data {
+  func setBack(by node: String = Fleet.mac, clock: HeartbeatClock) throws -> Data {
     try heartbeat(
       by: node, issuedAt: harness.clock.unixSeconds - back, clock: clock,
       capacity: Capacity(memoryBytes: 1, cpuMillis: 0, gpus: 0, macosVMSlots: 0))
@@ -134,7 +138,9 @@ private struct SetBack {
   let issuedAt = harness.clock.unixSeconds - back
   #expect(issuedAt > setBack.taken)
   let reply = try await harness.queue.heartbeat(
-    try setBack.heartbeat(issuedAt: issuedAt, clock: HeartbeatClock(state: .ok, highWater: issuedAt)))
+    try setBack.heartbeat(
+      issuedAt: issuedAt,
+      clock: HeartbeatClock(state: .ok, highWater: issuedAt, sentAtMilliseconds: issuedAt * 1_000)))
   #expect(reply.attempts.count == 1)
   #expect(
     try setBack.node()
@@ -161,9 +167,7 @@ private struct SetBack {
 /// A copy of the heartbeat last taken, sent while the node is set back, is a repeat and counts for nothing.
 @Test(.timeLimit(.minutes(1))) func aCopyOfTheLastHeartbeatTakenCreditsNothing() async throws {
   let harness = try Harness()
-  let taken = try harness.fleet.heartbeat(
-    issuedAt: harness.clock.unixSeconds,
-    clock: HeartbeatClock(state: .ok, highWater: harness.clock.unixSeconds))
+  let taken = try harness.fleet.heartbeat(issuedAt: harness.clock.unixSeconds)
   _ = try await harness.queue.heartbeat(taken)
   harness.clock.advance(by: 15)
   await expectRejection(.object(.replayed)) { try await harness.queue.heartbeat(taken) }
@@ -173,8 +177,6 @@ private struct SetBack {
 
 /// What a stale heartbeat's `clock` may say that does not show its node set back since the last heartbeat taken.
 enum UnprovenSetBack: String, CaseIterable, CustomTestStringConvertible {
-  /// No `clock` at all, as from a worker that does not report it.
-  case noClock
   /// `ok`: a heartbeat signed before the last taken and delivered late.
   case ok
   case unconfirmed
@@ -186,15 +188,17 @@ enum UnprovenSetBack: String, CaseIterable, CustomTestStringConvertible {
 
   var testDescription: String { rawValue }
 
-  func clock(taken: Int64) -> HeartbeatClock? {
-    switch self {
-    case .noClock: nil
-    case .ok: HeartbeatClock(state: .ok, highWater: taken)
-    case .unconfirmed: HeartbeatClock(state: .unconfirmed, highWater: taken)
-    case .quarantined: HeartbeatClock(state: .quarantined, highWater: taken)
-    case .behindALowerMark: HeartbeatClock(state: .behind, highWater: taken - 1)
-    case .holdingALowerMark: HeartbeatClock(state: .holding, highWater: taken - 1)
-    }
+  /// The clock of a heartbeat signed at `sentAt`, Unix milliseconds, after the last taken at `taken`.
+  func clock(taken: Int64, sentAt: Int64) -> HeartbeatClock {
+    let (state, mark): (HeartbeatClockState, Int64) =
+      switch self {
+      case .ok: (.ok, taken)
+      case .unconfirmed: (.unconfirmed, taken)
+      case .quarantined: (.quarantined, taken)
+      case .behindALowerMark: (.behind, taken - 1)
+      case .holdingALowerMark: (.holding, taken - 1)
+      }
+    return HeartbeatClock(state: state, highWater: mark, sentAtMilliseconds: sentAt)
   }
 }
 
@@ -207,7 +211,7 @@ func aStaleHeartbeatThatShowsNoSetBackCreditsNothing(_ unproven: UnprovenSetBack
   var liveness: [String] = []
   for _ in 0..<13 {
     try await setBack.pass()
-    let heartbeat = try setBack.setBack(clock: unproven.clock(taken: setBack.taken))
+    let heartbeat = try setBack.setBack(clock: unproven.clock(taken: setBack.taken, sentAt: setBack.sentAt))
     await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(heartbeat) }
     try await harness.queue.sweep()
     liveness.append(String(try setBack.node()?.split(separator: " ").last ?? ""))
@@ -228,14 +232,16 @@ func aStaleHeartbeatThatShowsNoSetBackCreditsNothing(_ unproven: UnprovenSetBack
   let harness = setBack.harness
   try await setBack.pass()
   let received = try setBack.node()
-  let clock = HeartbeatClock(state: .behind, highWater: setBack.taken)
   let issuedAt = harness.clock.unixSeconds - back
+  let clock = HeartbeatClock(state: .behind, highWater: setBack.taken, sentAtMilliseconds: issuedAt * 1_000)
   for key in [try SoftwareCompositeSigningKey(), harness.fleet.key(Fleet.otherMac)] {
     let forged = try setBack.heartbeat(issuedAt: issuedAt, clock: clock, signingKey: key)
     await expectRejection(.object(.invalidSignature)) { try await harness.queue.heartbeat(forged) }
   }
+  let expiredAt = harness.clock.unixSeconds - 120 - SignedObjectVerifier.clockTolerance - 1
   let expired = try setBack.heartbeat(
-    issuedAt: harness.clock.unixSeconds - 120 - SignedObjectVerifier.clockTolerance - 1, clock: clock)
+    issuedAt: expiredAt,
+    clock: HeartbeatClock(state: .behind, highWater: setBack.taken, sentAtMilliseconds: expiredAt * 1_000))
   await expectRejection(.object(.expired)) { try await harness.queue.heartbeat(expired) }
   #expect(setBack.credits() == nil)
   #expect(try setBack.node() == received)
@@ -249,11 +255,13 @@ func aStaleHeartbeatThatShowsNoSetBackCreditsNothing(_ unproven: UnprovenSetBack
   let otherTaken = harness.clock.unixSeconds
   _ = try await harness.queue.heartbeat(
     try setBack.heartbeat(
-      by: Fleet.otherMac, issuedAt: otherTaken, clock: HeartbeatClock(state: .ok, highWater: otherTaken)))
+      by: Fleet.otherMac, issuedAt: otherTaken,
+      clock: HeartbeatClock(state: .ok, highWater: otherTaken, sentAtMilliseconds: otherTaken * 1_000)))
   for _ in 0..<13 {
     try await setBack.pass()
     let heartbeat = try setBack.setBack(
-      by: Fleet.otherMac, clock: HeartbeatClock(state: .behind, highWater: otherTaken))
+      by: Fleet.otherMac,
+      clock: HeartbeatClock(state: .behind, highWater: otherTaken, sentAtMilliseconds: setBack.sentAt))
     await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(heartbeat) }
     try await harness.queue.sweep()
   }
@@ -285,7 +293,9 @@ func aStaleHeartbeatThatShowsNoSetBackCreditsNothing(_ unproven: UnprovenSetBack
   let issuedAt = harness.clock.unixSeconds - back
   #expect(issuedAt > setBack.taken)
   _ = try await harness.queue.heartbeat(
-    try setBack.heartbeat(issuedAt: issuedAt, clock: HeartbeatClock(state: .ok, highWater: issuedAt)))
+    try setBack.heartbeat(
+      issuedAt: issuedAt,
+      clock: HeartbeatClock(state: .ok, highWater: issuedAt, sentAtMilliseconds: issuedAt * 1_000)))
   #expect(try setBack.node()?.hasSuffix(" alive") == true)
 }
 

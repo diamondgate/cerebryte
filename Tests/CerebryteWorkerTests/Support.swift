@@ -214,9 +214,13 @@ extension Fleet {
   }
 }
 
+/// What a heartbeat's `clock` says of the node's clock guard, without the times of an exchange.
+struct GuardReport: Equatable {
+  var state: HeartbeatClockState
+  var highWater: Int64
+  var appliedReset: Data? = nil
+}
+
 extension HeartbeatClock {
-  /// What the clock guard reports, without the times of an exchange.
-  var guardReport: HeartbeatClock {
-    HeartbeatClock(state: state, highWater: highWater, appliedReset: appliedReset)
-  }
+  var guardReport: GuardReport { GuardReport(state: state, highWater: highWater, appliedReset: appliedReset) }
 }

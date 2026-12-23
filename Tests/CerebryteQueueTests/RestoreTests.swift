@@ -29,6 +29,7 @@ private func stateDirectoryAfterRunning(
   guard case .created(let job) = try await queue.submit(spec) else { throw HarnessError.notCreated }
   let heartbeat = try fleet.heartbeat()
   _ = try await queue.heartbeat(heartbeat)
+  await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
   guard case .offer(let offer) = try await queue.claim(try fleet.claim()) else { throw HarnessError.noOffer }
   _ = try await queue.start(try fleet.start(job.jobID, attempt: offer.attempt), jobID: job.jobID, attempt: 1)
   _ = try await queue.report(
@@ -144,6 +145,7 @@ func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: I
       metrics: .forTests())
     _ = try await queue.submit(try fleet.jobSpec())
     _ = try await queue.heartbeat(try fleet.heartbeat())
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     guard case .offer(let offered) = try await queue.claim(try fleet.claim()) else {
       throw HarnessError.noOffer
     }

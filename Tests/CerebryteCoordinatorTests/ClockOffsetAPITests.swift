@@ -25,14 +25,14 @@ private struct Answered: Decodable {
   let clock: Times?
 }
 
-/// A heartbeat by the Mac whose clock reads `ahead` milliseconds past the coordinator's, echoing `echo`.
+/// A heartbeat by the Mac whose clock reads `ahead` milliseconds past the coordinator's, echoing `echo`; or, at
+/// `issuedAt`, signed at the start of that second.
 private func heartbeat(
   _ fleet: Fleet, ahead: Int64, echo: HeartbeatExchange? = nil, issuedAt: Int64? = nil
 ) throws -> (object: Data, sentAt: Int64) {
-  let sentAt = wholeMilliseconds(fleet.clock.now()) + ahead
-  let issued = issuedAt ?? wholeSeconds(milliseconds: sentAt)
-  let clock = HeartbeatClock(
-    state: .ok, highWater: issued, sentAtMilliseconds: issuedAt == nil ? sentAt : nil, lastExchange: echo)
+  let sentAt = issuedAt.map { $0 * 1_000 } ?? wholeMilliseconds(fleet.clock.now()) + ahead
+  let issued = wholeSeconds(milliseconds: sentAt)
+  let clock = HeartbeatClock(state: .ok, highWater: issued, sentAtMilliseconds: sentAt, lastExchange: echo)
   return (try fleet.heartbeat(issuedAt: issued, clock: clock), sentAt)
 }
 

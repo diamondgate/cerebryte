@@ -12,7 +12,7 @@ import Testing
 private let start = Fleet.start * 1_000
 
 /// A heartbeat's clock signed at `sentAt`, echoing `echo` as its last exchange.
-private func clock(sentAt: Int64?, echo: HeartbeatExchange? = nil) -> HeartbeatClock {
+private func clock(sentAt: Int64, echo: HeartbeatExchange? = nil) -> HeartbeatClock {
   HeartbeatClock(state: .ok, highWater: Fleet.start, sentAtMilliseconds: sentAt, lastExchange: echo)
 }
 
@@ -20,16 +20,15 @@ private func clock(sentAt: Int64?, echo: HeartbeatExchange? = nil) -> HeartbeatC
 private let standardLimits = ClockOffsetLimitSettings.defaults.limits(vaultNode: false)
 
 extension NodeClockOffsets {
-  /// A heartbeat received when the monotonic clock read as long since `start` as the raw clock did, its header
-  /// signed in the second it was, or, carrying no time of its own, `issuedAt`, by default the second it was received.
+  /// A heartbeat received when the monotonic clock read as long since `start` as the raw clock did.
   @discardableResult
   fileprivate func exchanged(
-    by node: String, reporting clock: HeartbeatClock?, issuedAt: Int64? = nil, receivedAt: Int64,
-    repliedAt: Int64, limits: ClockOffsetLimits = standardLimits
+    by node: String, reporting clock: HeartbeatClock, receivedAt: Int64, repliedAt: Int64,
+    limits: ClockOffsetLimits = standardLimits
   ) -> ClockStandingChange? {
     exchanged(
-      by: node, reporting: clock, issuedAt: issuedAt ?? (clock?.sentAtMilliseconds ?? receivedAt) / 1_000,
-      receivedAt: receivedAt, repliedAt: repliedAt, at: .milliseconds(receivedAt - start), limits: limits)
+      by: node, reporting: clock, receivedAt: receivedAt, repliedAt: repliedAt,
+      at: .milliseconds(receivedAt - start), limits: limits)
   }
 }
 
@@ -127,27 +126,6 @@ private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
   #expect(samples(metrics, "unmatched") == 1)
   #expect(samples(metrics, "taken") == 2)
   #expect(offsets.estimate(of: Fleet.mac)?.sample.lowest == -6)
-}
-
-/// A heartbeat without the time it was signed at, from a node that does not measure, leaves the last answer held,
-/// and a heartbeat without a clock at all is no exchange. Each is counted as `unmeasured`, so a node that does not
-/// measure is told from one not heard from.
-@Test(.timeLimit(.minutes(1))) func aHeartbeatThatDoesNotMeasureLeavesTheAnswerHeld() throws {
-  let metrics = MetricRegistry.forTests()
-  let offsets = NodeClockOffsets(window: 8, metrics: metrics)
-  offsets.exchanged(by: Fleet.mac, reporting: clock(sentAt: start), receivedAt: start, repliedAt: start)
-  offsets.exchanged(
-    by: Fleet.mac, reporting: clock(sentAt: nil), receivedAt: start + 1_000, repliedAt: start + 1_000)
-  offsets.exchanged(by: Fleet.mac, reporting: nil, receivedAt: start + 2_000, repliedAt: start + 2_000)
-  offsets.exchanged(
-    by: Fleet.mac,
-    reporting: clock(
-      sentAt: start + 3_000,
-      echo: HeartbeatExchange(sentAtMilliseconds: start, receivedAtMilliseconds: start + 4)),
-    receivedAt: start + 3_000, repliedAt: start + 3_000)
-  #expect(samples(metrics, "unmeasured") == 2)
-  #expect(samples(metrics, "taken") == 1)
-  #expect(offsets.estimate(of: Fleet.mac) != nil)
 }
 
 /// One exchange of a heartbeat signed at `sentAt` and answered `wait` later, the coordinator's clock `behind` the

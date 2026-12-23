@@ -189,6 +189,7 @@ private let fourteenDays: Int64 = 14 * 86_400
       throw HarnessError.notCreated
     }
     _ = try await queue.heartbeat(try fleet.heartbeat())
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     guard case .offer = try await queue.claim(try fleet.claim()) else { throw HarnessError.noOffer }
     running = try await queue.start(try fleet.start(first.jobID, attempt: 1), jobID: first.jobID, attempt: 1)
     guard case .created(let second) = try await queue.submit(try fleet.jobSpec()) else {

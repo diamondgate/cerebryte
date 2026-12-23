@@ -167,9 +167,13 @@ private struct RosterCarrier: Decodable {
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
   let now = fleet.clock.unixSeconds
-  let body = try fleet.encode(CerebryteJobs.HeartbeatBody(capacity: Fleet.defaultCapacity, running: []))
   let behind = { @Sendable (issuedAt: Int64) in
-    try fleet.sign(.heartbeat, body: body, by: Fleet.mac, issuedAt: issuedAt, epoch: 0, rosterVersion: 0)
+    let body = try fleet.encode(
+      CerebryteJobs.HeartbeatBody(
+        capacity: Fleet.defaultCapacity, running: [],
+        clock: fleet.heartbeatClock(.ok, highWater: issuedAt, at: issuedAt)))
+    return try fleet.sign(
+      .heartbeat, body: body, by: Fleet.mac, issuedAt: issuedAt, epoch: 0, rosterVersion: 0)
   }
   try await coordinator.application().test(.router) { client in
     #expect(try await client.put("/roster", fleet.roster.encoded).status == .ok)

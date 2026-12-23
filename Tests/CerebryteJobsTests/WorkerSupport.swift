@@ -165,6 +165,7 @@ struct Coordinator {
   func offer(_ spec: Data, to node: String = Fleet.mac) async throws -> Offer {
     _ = try await queue.submit(spec)
     _ = try await queue.heartbeat(try fleet.heartbeat(by: node))
+    await queue.completeClockExchange(of: node, agreeingWith: fleet.clock)
     guard case .offer(let offer) = try await queue.claim(try fleet.claim(by: node)) else {
       throw CoordinatorError.noOffer
     }
