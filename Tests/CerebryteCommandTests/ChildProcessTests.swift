@@ -230,6 +230,19 @@ import Testing
   await #expect(throws: ChildProcessFailure.cannotRead(ECHILD)) { try await running.value }
 }
 
+/// What the leftover cleanups kill: only children of this process.
+@Test(.timeLimit(.minutes(1))) func leftoverCheckFindsOnlyChildrenOfThisProcess() throws {
+  let child = Process()
+  child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+  child.arguments = ["30"]
+  try child.run()
+  defer { child.terminate() }
+
+  #expect(isChildOfThisProcess(child.processIdentifier))
+  #expect(!isChildOfThisProcess(getpid()))
+  #expect(!isChildOfThisProcess(1))
+}
+
 @Test(.timeLimit(.minutes(1))) func childStatusAndOutputAreReported() async throws {
   let ran = try await ChildProcess.run(
     "/bin/sh", ["-c", "printf 'out'; printf 'err' >&2; exit 7"], environment: [:], timeout: .seconds(10))
@@ -296,13 +309,22 @@ func neverAppears(_ path: String, for duration: Duration) async -> Bool {
   return !FileManager.default.fileExists(atPath: path)
 }
 
-/// Kills the shell whose pid `pidFile` holds if a test left it running, whatever became of the test.
+/// Kills the child whose pid `pidFile` holds if a test left it running, whatever became of the test.
 func killLeftover(pidFile: String) {
   if let pid = (try? String(contentsOfFile: pidFile, encoding: .utf8)).flatMap({ pid_t($0.dropLast()) }),
-    isRunning(pid, as: "/bin/sh")
+    isChildOfThisProcess(pid)
   {
     _ = kill(pid, SIGKILL)
   }
+}
+
+/// Whether `pid` is a child of this process, as a child a test had `ChildProcess` start is, so that the test may
+/// kill it. Not its path: `/bin/sh` runs as the shell it selects, such as `/bin/bash`.
+func isChildOfThisProcess(_ pid: pid_t) -> Bool {
+  var info = proc_bsdinfo()
+  let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+  guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
+  return pid_t(info.pbi_ppid) == getpid()
 }
 
 /// Whether `pid` is a `program` that a test started and may kill: a pid is checked before it is killed, since once
