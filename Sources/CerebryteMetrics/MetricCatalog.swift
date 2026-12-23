@@ -325,6 +325,16 @@ public enum MetricCatalog {
   public static let workerCoordinatorUnansweredSeconds = MetricFamily(
     "worker_coordinator_unanswered_seconds", .gauge, unit: .seconds,
     "Time since the coordinator last accepted a heartbeat.")
+  public static let workerSessionsOpenedTotal = MetricFamily(
+    "worker_sessions_opened_total", .counter,
+    "Sessions with the coordinator the worker opened, or failed to, by session and result.",
+    labels: [
+      .enumeration("session", WorkerSessionLabel.self), .enumeration("result", SessionOpenResult.self),
+    ])
+  public static let workerSessionReopensTotal = MetricFamily(
+    "worker_session_reopens_total", .counter,
+    "Sessions the worker opened after one ended, by why the one before ended.",
+    labels: [.enumeration("reason", SessionEndLabel.self)])
 
   // MARK: Conversational client
 
@@ -391,7 +401,7 @@ public enum MetricCatalog {
     workerSystemReserveBytes, workerMemoryPressureEventsTotal, workerSwapUsedBytes, workerRequestsResentTotal,
     workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,
     workerRestartRecoveriesTotal, workerAttemptsRunning, workerCapacityMemoryBytes, workerCapacityCpuMillis,
-    workerCoordinatorUnansweredSeconds,
+    workerCoordinatorUnansweredSeconds, workerSessionsOpenedTotal, workerSessionReopensTotal,
     tuiModelRequestsTotal, tuiModelRequestSeconds, tuiToolCallSeconds, tuiTokensTotal, tuiToolCallsTotal,
     tuiApprovalsTotal, tuiTurnsTotal, tuiProviderErrorsTotal,
     tuiAuditWriteFailuresTotal,
@@ -402,7 +412,7 @@ public enum MetricCatalog {
     workerSystemReserveBytes, workerMemoryPressureEventsTotal, workerSwapUsedBytes, workerRequestsResentTotal,
     workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,
     workerRestartRecoveriesTotal, workerAttemptsRunning, workerCapacityMemoryBytes, workerCapacityCpuMillis,
-    workerCoordinatorUnansweredSeconds,
+    workerCoordinatorUnansweredSeconds, workerSessionsOpenedTotal, workerSessionReopensTotal,
   ]
 
   /// The family with this name (without the namespace), if the catalog has it.

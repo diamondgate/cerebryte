@@ -216,7 +216,8 @@ var targets: [Target] = [
       name: "CerebryteWorker",
       dependencies: [
         "CerebryteAPI", "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteJobs", "CerebryteMetrics",
-        "CerebryteProtocol", "CerebryteScrape", "CerebryteStorage",
+        "CerebryteProtocol", "CerebryteScrape", "CerebryteSession", "CerebryteSessionClient",
+        "CerebryteStorage",
         .product(name: "Hummingbird", package: "hummingbird"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
@@ -335,12 +336,15 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteWorkerTests",
       dependencies: [
-        "CerebryteWorker", "CerebryteCoordinator", "CerebryteCore", "CerebryteDeviceEnrollment",
-        "CerebryteEnrollment", "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue",
-        "CerebryteScrape", "CerebryteStorage", "CerebryteTestSupport",
+        "CerebryteWorker", "CerebryteAPI", "CerebryteCoordinator", "CerebryteCore",
+        "CerebryteDeviceEnrollment", "CerebryteEnrollment", "CerebryteJobs", "CerebryteMetrics",
+        "CerebryteProtocol", "CerebryteQueue", "CerebryteScrape", "CerebryteSessionClient",
+        "CerebryteStorage", "CerebryteTestSupport",
+        .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Hummingbird", package: "hummingbird"),
         .product(name: "HummingbirdTesting", package: "hummingbird"),
         .product(name: "Logging", package: "swift-log"),
+        .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
       ],
       swiftSettings: strict
     ),

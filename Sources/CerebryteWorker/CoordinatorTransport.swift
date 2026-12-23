@@ -9,6 +9,31 @@ public protocol CoordinatorTransport: Sendable {
   /// Sends `request` once and returns the coordinator's answer, or ``CoordinatorAnswer/unreachable`` when none came
   /// back, or ``CoordinatorAnswer/notSent`` when none could, the connection never having been made. Never retries: the engine decides what to send again.
   func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer
+
+  /// Sends the request `make` signs, as ``send(_:)`` does, made only once the request can leave at once, so the time
+  /// it is signed at is when its exchange begins; answers with what else `make` returned. A request `make` throws for
+  /// is not sent.
+  func send<Made: Sendable>(
+    making make: @Sendable () async throws -> (CoordinatorRequest, Made)
+  ) async throws -> (CoordinatorAnswer, Made)
+
+  /// Readies the transport for `engine`, which calls it once as it is made, before it sends anything: a transport
+  /// that carries requests in a session opens it as the engine's node, checks the coordinator against the engine's
+  /// roster, and counts its sessions in the engine's metrics. It holds the engine weakly.
+  func serve(_ engine: WorkerEngine)
+}
+
+extension CoordinatorTransport {
+  /// Makes the request, then sends it: a transport that sends each request at once makes it when it leaves.
+  public func send<Made: Sendable>(
+    making make: @Sendable () async throws -> (CoordinatorRequest, Made)
+  ) async throws -> (CoordinatorAnswer, Made) {
+    let (request, made) = try await make()
+    return (await send(request), made)
+  }
+
+  /// Nothing to ready: the transport opens no session.
+  public func serve(_ engine: WorkerEngine) {}
 }
 
 /// A signed request, exact bytes, and the operation it is for.

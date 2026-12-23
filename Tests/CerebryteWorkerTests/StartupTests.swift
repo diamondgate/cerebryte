@@ -123,8 +123,8 @@ private struct WorkerState {
   let raise = WorkerStartup.alertLogger(log.logger)
   let alerts: [(WorkerAlert, String, [String: String])] = [
     (
-      .rosterRefused(reason: "chain_broken", claimedVersion: 4), "roster_refused",
-      ["reason": "chain_broken", "source": "heartbeat", "claimed_version": "4"]
+      .rosterRefused(reason: "chain_broken", claimedVersion: 4, source: .directory), "roster_refused",
+      ["reason": "chain_broken", "source": "directory", "claimed_version": "4"]
     ),
     (
       .rosterCheckpointRefused(reason: "expired", source: .load), "roster_checkpoint_refused",

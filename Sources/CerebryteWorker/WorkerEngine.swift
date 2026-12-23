@@ -4,6 +4,7 @@ import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteScrape
+import CerebryteSessionClient
 import CerebryteStorage
 import Foundation
 import Logging
@@ -203,6 +204,7 @@ public actor WorkerEngine {
     metrics.exportClock(environment.clockGuard.status)
     metrics.set(MetricCatalog.clockOffsetMeasured, to: 0)
     gaugeCapacity()
+    environment.transport.serve(self)
   }
 
   /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until canceled. Refuses to
@@ -706,31 +708,17 @@ public actor WorkerEngine {
   @discardableResult
   private func exchangeHeartbeats() async throws -> Bool {
     var backoff = Backoff()
-    // With the guard's state the heartbeat reports, which the coordinator judges it by.
-    var again:
-      (request: SignedRequest, listed: [AttemptReference], signed: RawReading, state: HeartbeatClockState)?
+    var again: SignedHeartbeat?
     while true {
       try Task.checkCancellation()
-      let request: SignedRequest
-      let listed: [AttemptReference]
-      let signed: RawReading
-      let signedState: HeartbeatClockState
-      if let again, again.request.expiresAt > now {
-        (request, listed, signed, signedState) = again
-      } else {
-        readSwap()
-        listed = try listedAttempts()
-        signed = environment.clockGuard.rawReading()
-        let clock = HeartbeatClock(
-          environment.clockGuard.status, appliedReset: environment.clockGuard.appliedReset,
-          sentAt: signed.milliseconds, lastExchange: clockOffset.lastExchange)
-        signedState = clock.state
-        let body = HeartbeatBody(capacity: environment.capacity, running: listed, clock: clock)
-        request = try requestSigner.sign(.heartbeat, at: signed.instant, body: body, under: roster.held)
-      }
-      again = nil
-      let answer = await environment.transport.send(.heartbeat(request.encoded))
+      // Signed once the heartbeat can leave at once, so its sent time is when its exchange begins, not when it
+      // began to wait behind another request.
+      let (answer, heartbeat) = try await environment.transport.send(making: { [again] in
+        try await self.signHeartbeat(again: again)
+      })
       let answeredAt = environment.clockGuard.elapsed
+      let (listed, signed, signedState) = (heartbeat.listed, heartbeat.signed, heartbeat.state)
+      again = nil
       switch answer {
       case .heartbeat(let reply):
         measureClock(signed, answeredAt: answeredAt, times: reply.clock, took: true)
@@ -761,7 +749,7 @@ public actor WorkerEngine {
         let reset = problem.clockReset.map { applyClockReset($0, from: .heartbeat) } ?? false
         if problem.isRosterChanged {
           countResend(of: .heartbeat)
-          again = (request, listed, signed, signedState)
+          again = heartbeat
         }
         if problem.isRetryable {
           try await environment.clock.sleep(
@@ -783,6 +771,73 @@ public actor WorkerEngine {
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }
     }
+  }
+
+  /// The heartbeat to send now: `again` while it is valid, otherwise one signed afresh, listing the attempts not yet
+  /// ended, with the guard's state as it is now.
+  private func signHeartbeat(again: SignedHeartbeat?) throws -> (CoordinatorRequest, SignedHeartbeat) {
+    if let again, again.request.expiresAt > now { return (.heartbeat(again.request.encoded), again) }
+    readSwap()
+    let listed = try listedAttempts()
+    let signed = environment.clockGuard.rawReading()
+    let clock = HeartbeatClock(
+      environment.clockGuard.status, appliedReset: environment.clockGuard.appliedReset,
+      sentAt: signed.milliseconds, lastExchange: clockOffset.lastExchange)
+    let body = HeartbeatBody(capacity: environment.capacity, running: listed, clock: clock)
+    let request = try requestSigner.sign(.heartbeat, at: signed.instant, body: body, under: roster.held)
+    let heartbeat = SignedHeartbeat(request: request, listed: listed, signed: signed, state: clock.state)
+    return (.heartbeat(request.encoded), heartbeat)
+  }
+
+  // MARK: Directory
+
+  /// The roster held, once fresh by the bound the worker claims by: as it is, or after catching up through the
+  /// directory. ``ClientFailure/rosterStale`` while it is past the bound even then, or none is held.
+  func freshRoster(through carrier: any DirectoryCarrier) async throws(ClientFailure) -> HeldRoster {
+    if let held = roster.held, roster.isFresh(at: now) { return held }
+    let held = try await catchUp(through: carrier)
+    guard roster.isFresh(at: now) else { throw .rosterStale }
+    return held
+  }
+
+  /// Asks the signed directory for the rosters after the newest held, each request signed under the roster held,
+  /// until the worker holds the coordinator's current roster or the coordinator has nothing newer, and adopts every
+  /// roster and checkpoint delivered that verifies, as from a heartbeat's reply but under source `directory`. A
+  /// refusal that carries rosters, as to a worker behind an epoch, is caught up from too; one for a roster changed
+  /// under the request is sent once more. The roster held then; ``ClientFailure/rosterStale`` when none is.
+  func catchUp(through carrier: any DirectoryCarrier) async throws(ClientFailure) -> HeldRoster {
+    var resentAfterRosterChange = false
+    while true {
+      let request: SignedRequest
+      do {
+        request = try requestSigner.sign(.directoryRequest, body: DirectoryRequestBody(), under: roster.held)
+      } catch {
+        throw .signingFailed
+      }
+      let answer: CarrierAnswer<DeliveredRosters>
+      do {
+        answer = try await carrier.directory(request.encoded)
+      } catch {
+        throw .unreachable
+      }
+      let (delivered, refusal): (DeliveredRosters?, CoordinatorProblem?) =
+        switch answer {
+        case .answer(let rosters): (rosters, nil)
+        case .refused(let problem): (problem.rosters, problem)
+        }
+      if let delivered, roster.receive(delivered, from: .directory) {
+        if (roster.held?.head.rosterVersion ?? 0) >= delivered.rosterVersion { break }
+        continue
+      }
+      guard let refusal else { break }
+      if refusal.isRosterChanged, !resentAfterRosterChange {
+        resentAfterRosterChange = true
+        continue
+      }
+      throw .refused(refusal)
+    }
+    guard let held = roster.held else { throw .rosterStale }
+    return held
   }
 
   // MARK: Claims
@@ -908,6 +963,15 @@ public enum WorkerStartError: Error, CustomStringConvertible {
     case .scrapeListenerFailed(let error): "the metrics scrape listener failed: \(error)"
     }
   }
+}
+
+/// A heartbeat as it was signed: what it listed, the raw clock it was signed at, and the guard's state it reported,
+/// which the coordinator judges it by.
+struct SignedHeartbeat: Sendable {
+  let request: SignedRequest
+  let listed: [AttemptReference]
+  let signed: RawReading
+  let state: HeartbeatClockState
 }
 
 /// What a claim came to.

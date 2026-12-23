@@ -1,20 +1,26 @@
+import CerebryteAPI
 import CerebryteCoordinator
 import CerebryteDeviceEnrollment
 import CerebryteEnrollment
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
+import HTTPTypes
 import Logging
+import OpenAPIRuntime
 import Synchronization
 import Testing
 
 @testable import CerebryteQueue
+@testable import CerebryteSessionClient
 @testable import CerebryteStorage
 @testable import CerebryteWorker
 
-/// The coordinator as `serve` runs it, from its state directory on a loopback port, and a worker as `run` starts
-/// it, from a state directory as enrollment leaves it, reaching the coordinator through the HTTP transport. Both share
+/// The coordinator as `serve` runs it, from its state directory on a loopback port, enrolled as a node the rosters list
+/// with the coordinator role, and a worker as `run` starts it, from a state directory as enrollment leaves it,
+/// reaching the coordinator through its session transport: heartbeats and reports in a session, claims outside. Both share
 /// the fleet's wall clock. The worker's heartbeat cadence, back-off and task runs go by a manual clock that
 /// ``until(_:)`` moves on, so a scenario takes as many heartbeats and claims as it needs; the coordinator waits
 /// for claims in real time, at most the 1 s its roster allows, so stopping it never waits long.
@@ -26,6 +32,10 @@ private final class EndToEnd {
   let workerLog = CapturedLog()
   /// The node the worker is, or is enrolled as.
   let node: String
+  /// The coordinator's own key, which its sessions are opened with.
+  let coordinatorKey: SoftwareCompositeSigningKey
+  /// The enrollment its identity is pinned by: the same each time, as a restart repeats it.
+  private let coordinatorEnrollment = UUID()
   private(set) var address: CoordinatorAddress
   private(set) var port: Int
   /// Once the worker has the coordinator's address, the coordinator keeps its port.
@@ -34,17 +44,27 @@ private final class EndToEnd {
   private(set) var rosters: [VerifiedRoster]
   private(set) var queue: JobQueue?
   private(set) var engine: WorkerEngine?
+  /// When set, what lies between the worker and the coordinator's session operations; the worker's other requests
+  /// then go through ``outside``, and every answer it is given is recorded in ``answers``.
+  let path: SessionPath?
+  private(set) var outside: OutsideRecorder?
+  private(set) var answers: AnswerRecorder?
   private var coordinatorRun: Task<Void, any Error>?
   private var workerRun: Task<Void, Never>?
 
   /// A coordinator holding the genesis roster and its successor, which lists the worker's key, and a worker that
   /// has adopted it; or, `enrolling`, a worker with an empty state directory that enrolls as `node`, a node no
   /// roster lists yet.
-  fileprivate init(enrolling: Bool = false, node: String = "mac-10") async throws {
+  fileprivate init(enrolling: Bool = false, node: String = "mac-10", through path: SessionPath? = nil)
+    async throws
+  {
+    self.path = path
     fleet = try Fleet()
     coordinatorDirectory = try TemporaryDirectory()
     workerDirectory = try TemporaryDirectory()
     self.node = enrolling ? node : Fleet.mac
+    coordinatorKey = try SoftwareCompositeSigningKey()
+    let coordinatorKey = coordinatorKey
     try fleet.writeTrustFile(in: coordinatorDirectory.path)
     let identity: NodeIdentity? =
       enrolling ? nil : try pinNode(in: workerDirectory.path, at: fleet.clock.unixSeconds)
@@ -64,6 +84,15 @@ private final class EndToEnd {
           break
         }
       }
+      document.identities.append(
+        RosterIdentity(
+          id: Self.coordinator, kind: .node, owner: "operator",
+          identityKey: RosterPublicKey(
+            publicKey: coordinatorKey.publicKey.rawRepresentation,
+            protection: KeyProtection(mldsa: .software, ecdsa: .software)),
+          presenceKey: nil, deviceClass: "mac", labels: [],
+          bindings: [RoleBinding(role: "coordinator", scope: nil, expires: nil)], status: .active,
+          expires: nil, capacityCaps: Fleet.defaultCaps))
       document.tiers = [
         RosterTier(name: "routine", ceremony: .auto), RosterTier(name: "guarded", ceremony: .touch),
       ]
@@ -76,9 +105,11 @@ private final class EndToEnd {
     address = try CoordinatorAddress("http://127.0.0.1:\(port)")
   }
 
-  /// Runs `body` against a fresh pair, and stops both whether or not it succeeds.
-  static func scenario(_ body: (EndToEnd) async throws -> Void) async throws {
-    let pair = try await EndToEnd()
+  /// Runs `body` against a fresh pair, its worker's sessions through `path` when given, and stops both whether or not
+  /// it succeeds.
+  static func scenario(through path: SessionPath? = nil, _ body: (EndToEnd) async throws -> Void) async throws
+  {
+    let pair = try await EndToEnd(through: path)
     do {
       try await pair.startCoordinator()
       for roster in pair.rosters { try await pair.publish(roster) }
@@ -105,12 +136,13 @@ private final class EndToEnd {
     let opened = try await openQueue()
     let queue = opened.queue
     let clockGuard = opened.clockGuard
+    let key = coordinatorKey
     for _ in 1...3 {
       let running = Flag()
       let application = try CoordinatorServer.makeApplication(
         queue: queue, clockGuard: clockGuard,
         alerts: AlertSink(metrics: queue.metrics, clock: fleet.clock, logger: Self.quiet),
-        configuration: .init(port: port), logger: Self.quiet,
+        configuration: .init(port: port), responderKey: { _ in key }, logger: Self.quiet,
         onServerRunning: { _ in running.set() })
       let ended = Flag()
       let run = Task {
@@ -201,12 +233,31 @@ private final class EndToEnd {
     var opened: WorkerEngine?
     try await eventually {
       do throws(WorkerStartupError) {
-        opened = try await WorkerStartup.open(
-          stateDirectory: workerDirectory.path, coordinator: address, systemReserveBytes: nil,
-          alertThresholds: .standard, limits: .standard,
-          detector: FixedCapacityDetector(physicalMemoryBytes: 32 << 30, processorCount: 8, hasGPU: false),
-          memory: FakeMemoryWatch(), clocks: .worker(following: fleet.clock), clock: workerClock,
-          logger: workerLog.logger)
+        let detector = FixedCapacityDetector(physicalMemoryBytes: 32 << 30, processorCount: 8, hasGPU: false)
+        if let path {
+          let outside = OutsideRecorder(
+            HTTPCoordinatorTransport(
+              address: address, claimWaitMaximumSeconds: WorkerLimits.standard.claimWaitMaximumSeconds,
+              logger: workerLog.logger))
+          let answers = AnswerRecorder(
+            SessionCoordinatorTransport(
+              outside: outside,
+              carrier: APICarrier(
+                api: Client(serverURL: address.url, transport: path), logger: workerLog.logger),
+              serverURL: address.url, logger: workerLog.logger),
+            path: path)
+          (self.outside, self.answers) = (outside, answers)
+          opened = try await WorkerStartup.open(
+            stateDirectory: workerDirectory.path, coordinator: address, transport: answers,
+            systemReserveBytes: nil, alertThresholds: .standard, limits: .standard, detector: detector,
+            memory: FakeMemoryWatch(), clocks: .worker(following: fleet.clock), clock: workerClock,
+            logger: workerLog.logger)
+        } else {
+          opened = try await WorkerStartup.open(
+            stateDirectory: workerDirectory.path, coordinator: address, systemReserveBytes: nil,
+            alertThresholds: .standard, limits: .standard, detector: detector, memory: FakeMemoryWatch(),
+            clocks: .worker(following: fleet.clock), clock: workerClock, logger: workerLog.logger)
+        }
         return true
       } catch .storage(.alreadyOpenInThisProcess) {
         return false
@@ -249,6 +300,9 @@ private final class EndToEnd {
   // MARK: The operator's side
 
   static let quiet = Logger(label: "end-to-end") { _ in SwiftLogNoOpLogHandler() }
+
+  /// The coordinator's node id.
+  static let coordinator = "coordinator-1"
 
   /// Sends one signed object, or none, and answers the status.
   func send(
@@ -302,9 +356,15 @@ private final class EndToEnd {
   /// Appends `roster`, published by someone else, as the current one.
   func adopt(_ roster: VerifiedRoster) { rosters.append(roster) }
 
+  /// Publishes `roster` and its checkpoint, and pins the coordinator's identity, as its enrollment does, once a
+  /// roster lists it.
   func publish(_ roster: VerifiedRoster) async throws {
     #expect(try await send("PUT", "/roster", roster.encoded) == 200)
     #expect(try await send("PUT", "/roster/checkpoint", fleet.checkpoint(of: roster)) == 200)
+    guard let queue, roster.document.identities.contains(where: { $0.id == Self.coordinator }) else { return }
+    let pinning = try await queue.pinCoordinatorIdentity(
+      nodeID: Self.coordinator, publicKey: coordinatorKey.publicKey, requestID: coordinatorEnrollment)
+    guard case .pinned = pinning else { throw CoordinatorNotPinned() }
   }
 
   /// Publishes the current roster's successor with `change` applied.
@@ -387,6 +447,203 @@ private final class EndToEnd {
   }
 
   func events() async throws -> [WorkerEvent] { try await database.withConnection { try $0.events() } }
+
+  /// The worker's events of `kind` for the job's attempt.
+  func events(_ kind: WorkerEventKind, of jobID: String, attempt: Int64 = 1) async throws -> Int {
+    try await events().filter {
+      $0.event == kind && $0.reference == AttemptReference(jobID: jobID, attempt: attempt)
+    }
+    .count
+  }
+
+  /// The worker's count of `family`, summed over the series whose labels include `labels`.
+  func counted(_ family: String, _ labels: [String: String] = [:]) throws -> Double {
+    let snapshot = try #require(engine).metrics.snapshot(collectedAt: 0)
+    let exported = try #require(MetricCatalog.family(named: family)).exportedName
+    let samples = snapshot.families.first { $0.name == exported }?.samples ?? []
+    return samples.filter { sample in labels.allSatisfy { sample.labels[$0.key] == $0.value } }
+      .reduce(0) { $0 + ($1.value ?? 0) }
+  }
+}
+
+/// What lies between the worker and the coordinator's session operations. It carries each call on and records its
+/// operation, and, armed, stands in for a party on the path for the request frames that follow: one that reads each
+/// frame's type, which travels in the clear, and nothing sealed.
+final class SessionPath: ClientTransport {
+  enum Interference: Sendable {
+    /// The frame is carried on, and its answer replaced by this plain one.
+    case forge(status: HTTPResponse.Status, contentType: String, body: Data)
+    /// The frame is carried on, and its answer lost as the connection closes.
+    case drop
+    /// The frame never leaves: the connection is refused.
+    case refuse
+  }
+
+  private struct State {
+    var operations: [String] = []
+    var interference: Interference?
+    var remaining = 0
+    var interfered = 0
+  }
+
+  private let carrier = Mutex(SessionPath.connection())
+  private let state = Mutex(State())
+
+  private static func connection() -> URLSessionClientTransport {
+    URLSessionClientTransport(configuration: .ephemeral, limits: APICarrier<Client>.limits)
+  }
+
+  /// Carries what follows on new connections, leaving behind any a coordinator stopped since left open.
+  func reconnect() { carrier.withLock { $0 = Self.connection() } }
+
+  /// Every operation carried or interfered with, in order.
+  var operations: [String] { state.withLock { $0.operations } }
+  /// The request frames interfered with so far.
+  var interfered: Int { state.withLock { $0.interfered } }
+
+  /// Interferes with the next `frames` request frames, or every one until ``stop()``.
+  func interfere(_ interference: Interference, frames: Int = .max) {
+    state.withLock {
+      $0.interference = interference
+      $0.remaining = frames
+    }
+  }
+
+  func stop() { state.withLock { $0.remaining = 0 } }
+
+  func send(
+    _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+  ) async throws -> (HTTPResponse, HTTPBody?) {
+    var body = body
+    var interference: Interference?
+    if operationID == "exchangeSessionFrame", let sent = body {
+      let frame = try await Data(collecting: sent, upTo: 1 << 20)
+      body = HTTPBody(frame)
+      // `u16 version || u8 type || ...`: type 2 is a request.
+      let isRequest = frame.count > 2 && frame[frame.startIndex + 2] == 2
+      interference = state.withLock { state in
+        guard isRequest, state.remaining > 0 else { return nil }
+        state.remaining -= 1
+        state.interfered += 1
+        return state.interference
+      }
+    }
+    state.withLock { $0.operations.append(operationID) }
+    let carrier = carrier.withLock { $0 }
+    switch interference {
+    case nil:
+      return try await carrier.send(request, body: body, baseURL: baseURL, operationID: operationID)
+    case .refuse:
+      throw RequestNotSent()
+    case .drop:
+      _ = try await carrier.send(request, body: body, baseURL: baseURL, operationID: operationID)
+      throw URLError(.networkConnectionLost)
+    case .forge(let status, let contentType, let forged):
+      _ = try await carrier.send(request, body: body, baseURL: baseURL, operationID: operationID)
+      return (HTTPResponse(status: status, headerFields: [.contentType: contentType]), HTTPBody(forged))
+    }
+  }
+}
+
+/// The worker's requests outside its session, sent over HTTP, each recorded by its operation.
+final class OutsideRecorder: CoordinatorTransport, EnrollmentTransport {
+  private let http: HTTPCoordinatorTransport
+  private let sent = Mutex<[String]>([])
+
+  init(_ http: HTTPCoordinatorTransport) { self.http = http }
+
+  var operations: [String] { sent.withLock { $0 } }
+
+  func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer {
+    sent.withLock { $0.append(request.operation) }
+    return await http.send(request)
+  }
+
+  func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await http.send(call) }
+}
+
+/// The worker's transport as its engine sees it: every answer the engine was given, in order, with its request's
+/// operation. Asked to, it has the path interfere with the frame of one request, arming it in the session's turn as
+/// the request is made, so the next request frame on the path is that request's.
+final class AnswerRecorder: CoordinatorTransport, EnrollmentTransport {
+  private let transport: SessionCoordinatorTransport
+  private let path: SessionPath
+  private let given = Mutex<[(operation: String, answer: CoordinatorAnswer)]>([])
+  private let planned = Mutex<[String: SessionPath.Interference]>([:])
+
+  init(_ transport: SessionCoordinatorTransport, path: SessionPath) {
+    self.transport = transport
+    self.path = path
+  }
+
+  var answers: [(operation: String, answer: CoordinatorAnswer)] { given.withLock { $0 } }
+
+  /// The answers given to requests for `operation`, in order.
+  func answers(to operation: String) -> [CoordinatorAnswer] {
+    answers.filter { $0.operation == operation }.map(\.answer)
+  }
+
+  /// Has the path interfere with the frame of the next request for `operation`, and that one only.
+  func interfere(_ interference: SessionPath.Interference, withNext operation: String) {
+    planned.withLock { $0[operation] = interference }
+  }
+
+  func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer {
+    guard planned.withLock({ $0[request.operation] }) != nil else {
+      let answer = await transport.send(request)
+      given.withLock { $0.append((request.operation, answer)) }
+      return answer
+    }
+    do {
+      return try await send(making: { (request, ()) }).0
+    } catch {
+      Issue.record(error)
+      return .notSent
+    }
+  }
+
+  func send<Made: Sendable>(
+    making make: @Sendable () async throws -> (CoordinatorRequest, Made)
+  ) async throws -> (CoordinatorAnswer, Made) {
+    let (answer, made) = try await transport.send(making: { [self] in
+      let (request, made) = try await make()
+      if let interference = planned.withLock({ $0.removeValue(forKey: request.operation) }) {
+        path.interfere(interference, frames: 1)
+      }
+      return (request, (request.operation, made))
+    })
+    path.stop()
+    given.withLock { $0.append((made.0, answer)) }
+    return (answer, made.1)
+  }
+
+  func serve(_ engine: WorkerEngine) { transport.serve(engine) }
+
+  func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await transport.send(call) }
+}
+
+extension CoordinatorRequest {
+  var operation: String {
+    switch self {
+    case .heartbeat: "heartbeat"
+    case .claim: "claim"
+    case .start: "start"
+    case .result: "result"
+    case .publishPrekey: "prekey"
+    case .reportMetrics: "metrics"
+    }
+  }
+}
+
+extension CoordinatorAnswer {
+  /// The coordinator's times of the exchange this answer says it made.
+  var times: CoordinatorTimes? {
+    switch self {
+    case .heartbeat(let reply): reply.clock
+    case .refused(let problem): problem.clock
+    case .offer, .noOffer, .accepted, .prekeyHeld, .unreachable, .notSent: nil
+    }
+  }
 }
 
 /// Sends one signed object, or none, to `path` under `base`, and answers the status and the body.
@@ -437,6 +694,8 @@ private struct NoWordsShown: Error {}
 
 /// The coordinator stopped without serving.
 private struct CoordinatorNotServing: Error {}
+
+private struct CoordinatorNotPinned: Error {}
 
 /// A socket listening on `port` of 127.0.0.1, so nothing else can serve there.
 private func listening(on port: Int) throws -> Int32 {
@@ -817,4 +1076,165 @@ private func approveEnrollment(
     throw error
   }
   await pair.stop()
+}
+
+// MARK: Sessions
+
+/// The worker's heartbeats, starts, results, prekeys and metrics reports travel only inside its session, each
+/// answered there: outside it go its claims alone, and its session operations are the directory, the responder hint,
+/// one handshake and the frames.
+@Test(.timeLimit(.minutes(1))) func aWorkersHeartbeatsAndReportsTravelOnlyInsideItsSession() async throws {
+  try await EndToEnd.scenario(through: SessionPath()) { pair in
+    let job = try await pair.submit(runSeconds: 5)
+    try await pair.until { try await pair.state(job) == .succeeded }
+    try await pair.answerRecorded(job)
+    try await pair.until { pair.queue?.nodeReports().contains { $0.nodeID == Fleet.mac } == true }
+    let answers = try #require(pair.answers)
+    for operation in ["heartbeat", "start", "result", "prekey", "metrics"] {
+      #expect(
+        answers.answers(to: operation).contains { $0 != .unreachable && $0 != .notSent }, "\(operation)")
+    }
+    #expect(Set(try #require(pair.outside).operations) == ["claim"])
+    let operations = try #require(pair.path).operations
+    #expect(
+      Set(operations) == ["readDirectory", "getSessionResponder", "openSession", "exchangeSessionFrame"])
+    #expect(operations.filter { $0 == "openSession" }.count == 1)
+    let opened = try pair.counted("worker_sessions_opened_total", ["session": "control", "result": "opened"])
+    let reopened = try pair.counted("worker_session_reopens_total")
+    #expect(opened == 1)
+    #expect(reopened == 0)
+  }
+}
+
+/// A worker that holds no roster checkpointed within its bound catches up through the signed directory before its
+/// first handshake, and counts what it adopts there under source `directory`: the roster that lists the coordinator
+/// comes from no heartbeat's reply.
+@Test(.timeLimit(.minutes(1))) func aWorkerCatchesItsRosterUpThroughTheDirectoryBeforeItsFirstHandshake()
+  async throws
+{
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    try await pair.until { path.operations.contains("openSession") }
+    let operations = path.operations
+    let read = try #require(operations.firstIndex(of: "readDirectory"))
+    let hello = try #require(operations.firstIndex(of: "openSession"))
+    #expect(read < hello)
+    let adopted = pair.workerLog.entries("roster_adopted").filter {
+      $0.metadata["version"]?.description == "2"
+    }
+    #expect(adopted.map { $0.metadata["source"]?.description } == ["directory"])
+  }
+}
+
+/// A party on the path that answers the worker's heartbeat frames with plain answers of its own, a heartbeat's reply
+/// and a `session_unknown` refusal, each with the coordinator's times an hour ahead, changes nothing: no answer from
+/// outside the session reaches the engine, so no clock is measured from one. Each ends its session and is reported as
+/// no answer, and the next heartbeat opens a new session and is answered.
+@Test(.timeLimit(.minutes(1))) func aForgedPlainAnswerOnThePathReachesNothing() async throws {
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    let answers = try #require(pair.answers)
+    let ahead = wholeMilliseconds(pair.fleet.clock.now()) + 3_600_000
+    let times = #"{"received_at_milliseconds":\#(ahead),"replied_at_milliseconds":\#(ahead)}"#
+    let reply =
+      #"{"attempts":[],"maximum_claim_wait_seconds":1,"rosters":[],"roster_version":2,"clock":\#(times)}"#
+    let refusal = #"{"reason":"session_unknown","clock":\#(times)}"#
+    let forgeries: [SessionPath.Interference] = [
+      .forge(status: .ok, contentType: "application/json", body: Data(reply.utf8)),
+      .forge(status: .unauthorized, contentType: "application/json", body: Data(refusal.utf8)),
+    ]
+    let samples = try pair.counted("clock_samples_total")
+    for (index, forged) in forgeries.enumerated() {
+      answers.interfere(forged, withNext: "heartbeat")
+      try await pair.until { path.interfered == index + 1 }
+      try await pair.quiescent(running: false)
+    }
+    try await pair.until { answers.answers(to: "heartbeat").last.map { $0 != .unreachable } ?? false }
+    let heartbeats = answers.answers(to: "heartbeat")
+    #expect(!answers.answers.contains { ($0.answer.times?.receivedAt ?? 0) >= ahead })
+    #expect(heartbeats.filter { $0 == .unreachable }.count == 2)
+    #expect(try pair.counted("clock_samples_total") > samples)
+    let reopened = (
+      unreachable: try pair.counted("worker_session_reopens_total", ["reason": "unreachable"]),
+      unknown: try pair.counted("worker_session_reopens_total", ["reason": "session_unknown"])
+    )
+    #expect(reopened.unreachable == 1)
+    #expect(reopened.unknown == 1)
+  }
+}
+
+/// A coordinator restarted while a job runs has lost the worker's session: the worker's next frame is answered
+/// `session_unknown`, the worker opens a new session, and the job runs once and succeeds.
+@Test(.timeLimit(.minutes(1))) func aSessionTheCoordinatorLostIsReopenedAndTheJobRunsOnce() async throws {
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    let job = try await pair.submit(runSeconds: 60)
+    try await pair.until { try await pair.isRunning(job) }
+    try await pair.quiescent(running: true)
+    await pair.stopCoordinator()
+    try await pair.startCoordinator()
+    // A connection left open to the stopped coordinator would fail the next frame before the restarted one could
+    // answer it, which ends the session as `unreachable`: what a closed connection does is shown on its own below.
+    path.reconnect()
+    try await pair.until { try await pair.state(job) == .succeeded }
+    try await pair.answerRecorded(job)
+    let reasons = try SessionEndLabel.allCases.map {
+      ($0.rawValue, try pair.counted("worker_session_reopens_total", ["reason": $0.rawValue]))
+    }.filter { $0.1 > 0 }
+    #expect(reasons.map(\.0) == ["session_unknown"], "\(reasons)")
+    #expect(reasons.map(\.1) == [1], "\(reasons)")
+    #expect(path.operations.filter { $0 == "openSession" }.count == 2)
+    #expect(try await pair.events(.executing, of: job) == 1)
+    #expect(try await pair.job(job).attempts.map(\.number) == [1])
+  }
+}
+
+/// A start whose answer is lost on the path, after the coordinator took it, is reported as no answer and ends its
+/// session: the worker sends the same start in a new session, the coordinator answers the repeat, and the job runs
+/// once.
+@Test(.timeLimit(.minutes(1))) func aStartWhoseAnswerIsLostRunsTheJobOnce() async throws {
+  try await EndToEnd.scenario(through: SessionPath()) { pair in
+    let answers = try #require(pair.answers)
+    answers.interfere(.drop, withNext: "start")
+    let job = try await pair.submit(runSeconds: 5)
+    try await pair.until { try await pair.state(job) == .succeeded }
+    try await pair.answerRecorded(job)
+    #expect(answers.answers(to: "start") == [.unreachable, .accepted])
+    #expect(try pair.counted("worker_session_reopens_total", ["reason": "unreachable"]) == 1)
+    #expect(try await pair.events(.executing, of: job) == 1)
+    #expect(try await pair.job(job).attempts.map(\.number) == [1])
+  }
+}
+
+/// A result whose answer is lost on the path, after the coordinator took it, is reported as no answer: the worker
+/// sends the same result in a new session, and the coordinator answers the repeat as it answered the first.
+@Test(.timeLimit(.minutes(1))) func aResultWhoseAnswerIsLostIsTakenOnce() async throws {
+  try await EndToEnd.scenario(through: SessionPath()) { pair in
+    let answers = try #require(pair.answers)
+    answers.interfere(.drop, withNext: "result")
+    let job = try await pair.submit(runSeconds: 5)
+    try await pair.until { try await pair.state(job) == .succeeded }
+    // The worker heard nothing back, so it sends the result again once its back-off is over.
+    try await pair.until { try await pair.phase(job) == .reported }
+    #expect(answers.answers(to: "result") == [.unreachable, .accepted])
+    #expect(try await pair.events(.finished, of: job) == 1)
+    #expect(try await pair.events(.reported, of: job) == 1)
+    #expect(try await pair.result(job).attempt == 1)
+  }
+}
+
+/// A request frame the path never lets leave, its connection refused, is reported as never sent, and the heartbeat
+/// is signed again and answered.
+@Test(.timeLimit(.minutes(1))) func aFrameThatNeverLeftIsReportedNotSent() async throws {
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    let answers = try #require(pair.answers)
+    let before = answers.answers(to: "heartbeat").count
+    answers.interfere(.refuse, withNext: "heartbeat")
+    try await pair.until { path.interfered == 1 }
+    try await pair.until { answers.answers(to: "heartbeat").last.map { $0 != .notSent } ?? false }
+    let after = Array(answers.answers(to: "heartbeat").dropFirst(before))
+    #expect(after.first == .notSent)
+    #expect(!after.contains(.unreachable))
+  }
 }

@@ -92,7 +92,7 @@ struct CatalogTests {
     "roster_checkpoint_rejections_total", "roster_delivered_total", "roster_delivery_bytes",
     "queue_roster_changed_total",
     "worker_system_reserve_bytes", "worker_memory_pressure_events_total", "worker_swap_used_bytes",
-    "worker_requests_resent_total",
+    "worker_requests_resent_total", "worker_sessions_opened_total", "worker_session_reopens_total",
     "prekey_age_seconds", "prekey_publications_total", "prekeys_held", "sealed_payload_rejects_total",
     "seal_recipients", "queue_jobs_without_recipient", "directory_requests_total",
     "sealing_checks_failed_total",
@@ -133,6 +133,8 @@ struct CatalogTests {
       "clock_state": ["state"],
       "clock_events_total": ["event"],
       "clock_work_refused_total": ["operation"],
+      "worker_sessions_opened_total": ["session", "result"],
+      "worker_session_reopens_total": ["reason"],
     ]
     for (name, labels) in expected {
       #expect(MetricCatalog.family(named: name)?.labels.map(\.name) == labels, "\(name)")
