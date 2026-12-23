@@ -91,7 +91,10 @@ var targets: [Target] = [
   // The model-agnostic core of a conversational client.
   .target(
     name: "CerebryteAgent",
-    dependencies: ["CerebryteCore", "CerebryteMetrics", .product(name: "Logging", package: "swift-log")],
+    dependencies: [
+      "CerebryteCore", "CerebryteMetrics", .product(name: "Crypto", package: "swift-crypto"),
+      .product(name: "Logging", package: "swift-log"),
+    ],
     swiftSettings: strict,
     plugins: ["ToolCatalogPlugin"]
   ),
@@ -114,7 +117,11 @@ var targets: [Target] = [
   ),
   .testTarget(name: "CerebryteCoreTests", dependencies: ["CerebryteCore"], swiftSettings: strict),
   .testTarget(name: "CerebryteTerminalTests", dependencies: ["CerebryteTerminal"], swiftSettings: strict),
-  .testTarget(name: "CerebryteAgentTests", dependencies: ["CerebryteAgent"], swiftSettings: strict),
+  .testTarget(
+    name: "CerebryteAgentTests",
+    dependencies: ["CerebryteAgent", .product(name: "Crypto", package: "swift-crypto")],
+    swiftSettings: strict
+  ),
   .testTarget(
     name: "CerebryteToolCatalogTests", dependencies: ["cerebryte-tool-catalog"], swiftSettings: strict),
   .testTarget(
@@ -272,7 +279,7 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte",
       dependencies: [
-        "CerebryteAPI", "CerebryteClient", "CerebryteCore", "CerebryteDeviceEnrollment",
+        "CerebryteAgent", "CerebryteAPI", "CerebryteClient", "CerebryteCore", "CerebryteDeviceEnrollment",
         "CerebryteEnrollment",
         "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol", "CerebryteSession", "CerebryteStorage",
         "CerebryteTerminal",
@@ -329,10 +336,10 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteCommandTests",
       dependencies: [
-        "cerebryte", "CerebryteAPI", "CerebryteClient", "CerebryteCoordinator", "CerebryteDeviceEnrollment",
-        "CerebryteEnrollment",
+        "cerebryte", "CerebryteAgent", "CerebryteAPI", "CerebryteClient", "CerebryteCoordinator",
+        "CerebryteDeviceEnrollment", "CerebryteEnrollment",
         "CerebryteJobs", "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteStorage",
-        "CerebryteTestSupport",
+        "CerebryteTerminal", "CerebryteTestSupport",
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "HummingbirdTesting", package: "hummingbird"),
         .product(name: "Logging", package: "swift-log"),

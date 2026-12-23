@@ -113,7 +113,7 @@ extension Parameter {
 
 extension Parameter.Kind {
   /// What `value` fails to be, worded to follow the parameter's name; nil when it fits.
-  fileprivate func unmetRequirement(of value: JSONValue) -> String? {
+  func unmetRequirement(of value: JSONValue) -> String? {
     switch self {
     case .string(let maxLength):
       guard case .string(let text) = value else { return "must be a string" }

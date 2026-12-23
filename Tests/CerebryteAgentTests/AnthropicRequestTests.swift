@@ -344,7 +344,7 @@ private let golden =
   + #"{"content":[{"text":"Cancel the running job.","type":"text"}],"role":"user"},"#
   + #"{"content":[{"text":"Looking.","type":"text"},"#
   + #"{"id":"toolu_1","input":{"state":"running"},"name":"list_jobs","type":"tool_use"},"#
-  + #"{"id":"toolu_2","input":{"jobId":"job-7"},"name":"cancel_job","type":"tool_use"}],"role":"assistant"},"#
+  + #"{"id":"toolu_2","input":{"job_id":"job-7"},"name":"cancel_job","type":"tool_use"}],"role":"assistant"},"#
   + #"{"content":[{"content":"job-7","is_error":false,"tool_use_id":"toolu_1","type":"tool_result"},"#
   + #"{"content":"denied by rule","is_error":true,"tool_use_id":"toolu_2","type":"tool_result"}],"role":"user"}],"#
   + #""model":"claude-opus-5-6","output_config":{"effort":"medium"},"stream":true,"#
@@ -357,8 +357,8 @@ private let golden =
   + #"{"description":"Cancels a job.","eager_input_streaming":true,"#
   + #""input_schema":{"additionalProperties":false,"#
   + #""properties":{"force":{"description":"Skip draining","type":"boolean"},"#
-  + #""jobId":{"description":"The job","maxLength":64,"type":"string"}},"#
-  + #""required":["jobId"],"type":"object"},"name":"cancel_job","strict":true}]}"#
+  + #""job_id":{"description":"The job","maxLength":64,"type":"string"}},"#
+  + #""required":["job_id"],"type":"object"},"name":"cancel_job","strict":true}]}"#
 
 private let goldenRequest = ModelRequest(
   system: "Answer questions about the fleet.",
@@ -369,7 +369,7 @@ private let goldenRequest = ModelRequest(
       parts: [
         .text("Looking."),
         .toolCall(ToolCall(id: "toolu_1", name: "list_jobs", input: .object(["state": .string("running")]))),
-        .toolCall(ToolCall(id: "toolu_2", name: "cancel_job", input: .object(["jobId": .string("job-7")]))),
+        .toolCall(ToolCall(id: "toolu_2", name: "cancel_job", input: .object(["job_id": .string("job-7")]))),
       ]),
     ModelMessage(
       role: .operator_,
@@ -389,7 +389,7 @@ private let goldenRequest = ModelRequest(
     ToolDefinition(
       name: "cancel_job", description: "Cancels a job.",
       parameters: [
-        Parameter(name: "jobId", kind: .string(maxLength: 64), required: true, description: "The job"),
+        Parameter(name: "job_id", kind: .string(maxLength: 64), required: true, description: "The job"),
         Parameter(name: "force", kind: .boolean, required: false, description: "Skip draining"),
       ],
       effect: .signedChange, touchPossible: true),

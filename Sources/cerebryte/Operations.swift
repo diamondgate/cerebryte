@@ -61,10 +61,14 @@ struct NodeReportRead: Sendable {
 extension Invocation {
   /// Seals the job to the nodes the directory shows, records its spec and submits it; a failure to send names the
   /// job and says whether it was submitted.
-  func submitDiagnostic(_ spec: DiagnosticSpec) async throws(Failure) -> SubmittedDiagnostic {
+  ///
+  /// - Parameter sending: given the job id as the signed job is about to leave the client.
+  func submitDiagnostic(_ spec: DiagnosticSpec, sending: (String) -> Void = { _ in }) async throws(Failure)
+    -> SubmittedDiagnostic
+  {
     let job = try await sealedJob(spec)
     try record(job)
-    let submitted = try await submitted(job)
+    let submitted = try await submitted(job, sending: sending)
     return SubmittedDiagnostic(
       signed: job.signed, jobID: job.jobID, state: submitted.state, sealedTo: job.recipients,
       leftOut: job.leftOut.map { (node: $0.node, reason: $0.reason.rawValue) },
@@ -72,12 +76,15 @@ extension Invocation {
   }
 
   /// Signs a job-cancel and sends it; the job after the cancel.
-  func cancel(jobID: String) async throws(Failure) -> Components.Schemas.Job {
+  ///
+  /// - Parameter sending: called as the signed cancel is about to leave the client.
+  func cancel(jobID: String, sending: () -> Void = {}) async throws(Failure) -> Components.Schemas.Job {
     let requests = JobRequests(identity: identity, clock: environment.wallClock)
     let signedCancel = try signed { () throws(JobRequestError) in
       try requests.cancel(jobID, under: roster.held)
     }
     let job = try await sendingAgainOnRosterChange { () async throws(Failure) in
+      try readyToSend(sending)
       let answer = try await call {
         try await api.cancelJob(path: .init(jobId: jobID), body: .signed(signedCancel))
       }
@@ -184,10 +191,13 @@ extension Invocation {
 
   /// Sends `job`, and once more if the roster changed under it; a failure names the job and says whether it was
   /// submitted.
-  private func submitted(_ job: SealedJob) async throws(Failure) -> Components.Schemas.Job {
+  private func submitted(_ job: SealedJob, sending: (String) -> Void) async throws(Failure)
+    -> Components.Schemas.Job
+  {
     do {
       let submitted = try await sendingAgainOnRosterChange { () async throws(Failure) in
-        try await submit(job.signed)
+        try readyToSend { sending(job.jobID) }
+        return try await submit(job.signed)
       }
       try JobView.require(submitted, is: job.jobID)
       return submitted
@@ -196,6 +206,13 @@ extension Invocation {
       throw error.noting(
         "job \(job.jobID) may have been submitted: check with `cerebryte status \(job.jobID)`")
     }
+  }
+
+  /// The last point at which an interrupted change sends nothing: it is signed, and the API not yet called.
+  private func readyToSend(_ sending: () -> Void) throws(Failure) {
+    environment.beforeSignedSend?()
+    guard !Task.isCancelled else { throw ToolInvocations.interrupted }
+    sending()
   }
 
   private func submit(_ job: Data) async throws(Failure) -> Components.Schemas.Job {

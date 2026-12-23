@@ -7,9 +7,9 @@ import Synchronization
 public enum ConversationEvent: Equatable, Sendable {
   /// A piece of the model's text, untrusted like all of it.
   case text(String)
-  /// A tool is about to run.
+  /// A tool is about to run. The call is the model's, without the defaults its tool fills in.
   case toolStarted(ToolCall)
-  /// A call has its result, whether or not the tool ran.
+  /// A call has its result, whether or not the tool ran. The call is the model's, as in `toolStarted`.
   case toolFinished(ToolCall, summary: String)
   case notice(String)
   /// The request's route could not answer, so another is answering. Once per model request, before anything
@@ -59,6 +59,31 @@ public enum ConversationControlError: Error, Equatable {
   case touchToolCannotBeAllowed(String)
   /// A rule names this tool, and the conversation has none by that name.
   case unknownTool(String)
+  /// A rule matches this argument, which the tool does not have.
+  case unknownArgument(tool: String, argument: String)
+  /// A rule matches an argument on a value no call can give it: the argument `requirement`, as "must be a string".
+  case unfitArgumentValue(tool: String, argument: String, value: JSONValue, requirement: String)
+}
+
+extension PermissionRule {
+  /// Why a conversation with the tools `definitions` refuses this rule; nil when it takes it. It must name one of
+  /// them, must not allow one that can require the operator's presence, and must match only the tool's arguments,
+  /// on values a call can give them: any other rule would match no call, so a deny of it would deny nothing.
+  public func refusal(among definitions: [ToolDefinition]) -> ConversationControlError? {
+    guard let definition = definitions.first(where: { $0.name.isExactly(tool) }) else {
+      return .unknownTool(tool)
+    }
+    guard effect != .allow || !definition.touchPossible else { return .touchToolCannotBeAllowed(tool) }
+    for (name, value) in match.sorted(by: { $0.key < $1.key }) {
+      guard let parameter = definition.parameters.first(where: { $0.name.isExactly(name) }) else {
+        return .unknownArgument(tool: tool, argument: name)
+      }
+      if let requirement = parameter.kind.unmetRequirement(of: value) {
+        return .unfitArgumentValue(tool: tool, argument: name, value: value, requirement: requirement)
+      }
+    }
+    return nil
+  }
 }
 
 /// A conversation between the operator and a model that can use tools, one turn at a time.
@@ -157,12 +182,7 @@ public actor Conversation {
   }
 
   private func check(_ rule: PermissionRule) throws(ConversationControlError) {
-    guard let tool = tools.first(where: { $0.definition.name.isExactly(rule.tool) }) else {
-      throw .unknownTool(rule.tool)
-    }
-    guard rule.effect != .allow || !tool.definition.touchPossible else {
-      throw .touchToolCannotBeAllowed(rule.tool)
-    }
+    if let refusal = rule.refusal(among: tools.map(\.definition)) { throw refusal }
   }
 
   /// Whether a history can be resumed. It has to start with a message of the operator's. Tool calls are only in
@@ -280,11 +300,13 @@ public actor Conversation {
       var results: [ContentPart] = []
       for requested in response.calls {
         calls += 1
+        let call = resolved(requested)
         let answer = await answer(
-          requested, overLimit: calls > limits.toolCalls, asked: response.stop == .toolUse, into: events)
-        await record(requested.call, answer, into: events)
+          requested, as: call, overLimit: calls > limits.toolCalls, asked: response.stop == .toolUse,
+          into: events)
+        await record(call, answer, into: events)
         events.yield(.toolFinished(requested.call, summary: answer.summary))
-        results.append(.toolResult(id: requested.call.id, content: answer.content, isError: answer.isError))
+        results.append(.toolResult(id: call.id, content: answer.content, isError: answer.isError))
       }
       if !results.isEmpty { append(ModelMessage(role: .operator_, parts: results)) }
 
@@ -370,13 +392,22 @@ public actor Conversation {
     }
   }
 
-  /// Runs `requested` if everything allows it, and says what to tell the model either way. `asked` is whether
-  /// the response stopped to have its calls run.
+  /// `requested` with the input it runs with: as its tool resolves it, when it names a tool and its input fits.
+  private func resolved(_ requested: Response.Call) -> ToolCall {
+    let call = requested.call
+    guard requested.invalid == nil,
+      let tool = tools.first(where: { $0.definition.name.isExactly(call.name) }),
+      case .success = tool.definition.validate(call.input)
+    else { return call }
+    return ToolCall(id: call.id, name: call.name, input: tool.resolve(call.input))
+  }
+
+  /// Runs `requested` as `call`, its input resolved, if everything allows it, and says what to tell the model
+  /// either way. `asked` is whether the response stopped to have its calls run.
   private func answer(
-    _ requested: Response.Call, overLimit: Bool, asked: Bool,
+    _ requested: Response.Call, as call: ToolCall, overLimit: Bool, asked: Bool,
     into events: AsyncStream<ConversationEvent>.Continuation
   ) async -> Answer {
-    let call = requested.call
     if Task.isCancelled { return .interrupted }
     if overLimit {
       return .error(
@@ -390,7 +421,7 @@ public actor Conversation {
     guard let tool = tools.first(where: { $0.definition.name.isExactly(call.name) }) else {
       return .error("No tool has that name.", summary: "unknown tool", outcome: .invalidInput)
     }
-    if case .failure(let problem) = tool.definition.validate(call.input) {
+    if case .failure(let problem) = tool.definition.validate(requested.call.input) {
       return .invalidInput(problem.message)
     }
 
@@ -404,7 +435,8 @@ public actor Conversation {
       return .error("A permission rule denies this call.", summary: "denied by a rule", outcome: .denied)
         .decided(permission)
     case .ask:
-      let decision = await approver.approve(ApprovalRequest(call: call, definition: tool.definition))
+      let decision = await approver.approve(
+        ApprovalRequest(call: call, definition: tool.definition, given: requested.call.input))
       if Task.isCancelled { return .interrupted }
       permission.source = "prompt"
       switch decision {
@@ -435,11 +467,24 @@ public actor Conversation {
       }
     }
 
-    events.yield(.toolStarted(call))
+    events.yield(.toolStarted(requested.call))
     let started = ContinuousClock.now
     var answer = Answer(await tool.handler.run(call.input))
     answer.seconds = started.duration(to: .now).inSeconds
+    if permission.effect == .signedChange, [ToolOutcomeLabel.ok, .outcomeUnknown].contains(answer.outcome),
+      let jobID = Self.jobID(of: call, answer.result, unknown: answer.unknownJobID)
+    {
+      answer.summary += " (job \(jobID))"
+    }
     return answer.decided(permission)
+  }
+
+  /// The job a call concerns: the one an unknown outcome named, or else the one its input or its result names.
+  /// A submission names no job in its input: its result does.
+  private static func jobID(of call: ToolCall, _ result: JSONValue?, unknown: String?) -> String? {
+    if let unknown { return unknown }
+    guard case .string(let named) = call.input["job_id"] ?? result?["job_id"] else { return nil }
+    return named.asJobID
   }
 
   /// Counts one call, and journals what became of it if it changed state or was refused or declined.
@@ -455,7 +500,9 @@ public actor Conversation {
     guard changed || rejected, !answer.isJournalUnavailable else { return }
     do {
       try await journal?.record(
-        entry(call, permission, outcome: answer.outcome.rawValue, result: answer.result))
+        entry(
+          call, permission, outcome: answer.outcome.rawValue, result: answer.result,
+          unknownJobID: answer.unknownJobID))
     } catch {
       auditFailed(.outcome, error)
       events.yield(
@@ -478,14 +525,13 @@ public actor Conversation {
   }
 
   private func entry(
-    _ call: ToolCall, _ permission: Permission, outcome: String, result: JSONValue? = nil
+    _ call: ToolCall, _ permission: Permission, outcome: String, result: JSONValue? = nil,
+    unknownJobID: String? = nil
   ) -> AuditEntry {
-    var jobID: String?
-    if case .string(let named) = result?["jobId"] ?? call.input["jobId"] { jobID = named.bounded }
-    return AuditEntry(
+    AuditEntry(
       time: Int64(Date().timeIntervalSince1970), conversation: id, tool: call.name, arguments: call.input,
-      decision: permission.decision.rawValue, decisionSource: permission.source, jobID: jobID,
-      outcome: outcome)
+      decision: permission.decision.rawValue, decisionSource: permission.source,
+      jobID: Self.jobID(of: call, result, unknown: unknownJobID), outcome: outcome)
   }
 
   /// A fixed sentence for each failure: a provider's own words are not repeated.
@@ -581,6 +627,8 @@ private struct Answer {
   var seconds: Double?
   /// What the tool returned, when it returned a result.
   var result: JSONValue?
+  /// The job an unknown outcome concerned, when the tool named it.
+  var unknownJobID: String?
   /// Whether the call was held back because the journal could not be written.
   var isJournalUnavailable = false
 
@@ -613,7 +661,7 @@ extension Answer {
     case .refused:
       (summary, outcome) = ("refused", .refused)
     case .outcomeUnknown:
-      (summary, outcome) = ("outcome unknown", .outcomeUnknown)
+      (summary, outcome, unknownJobID) = ("outcome unknown", .outcomeUnknown, toolOutcome.unknownJobID)
     }
   }
 }

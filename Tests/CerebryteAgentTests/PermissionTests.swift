@@ -61,12 +61,12 @@ import Testing
 
 @Test(.timeLimit(.minutes(1))) func stringsMatchByExactScalars() {
   let kelvin = "\u{212A}"
-  let allow = rule(.allow, "cancelJob", ["jobId": .string("K")])
-  let nested = rule(.allow, "cancelJob", ["jobId": .array([.object(["K": .string("v")])])])
+  let allow = rule(.allow, "cancelJob", ["job_id": .string("K")])
+  let nested = rule(.allow, "cancelJob", ["job_id": .array([.object(["K": .string("v")])])])
 
-  #expect(decide([allow], cancelJob, ["jobId": .string("K")]) == .allow(.file))
-  #expect(decide([allow], cancelJob, ["jobId": .string(kelvin)]) == .ask)
-  #expect(decide([nested], cancelJob, ["jobId": .array([.object([kelvin: .string("v")])])]) == .ask)
+  #expect(decide([allow], cancelJob, ["job_id": .string("K")]) == .allow(.file))
+  #expect(decide([allow], cancelJob, ["job_id": .string(kelvin)]) == .ask)
+  #expect(decide([nested], cancelJob, ["job_id": .array([.object([kelvin: .string("v")])])]) == .ask)
   #expect(
     decide([rule(.allow, "cancelJob", ["K": .bool(true)])], cancelJob, [kelvin: .bool(true)]) == .ask)
   #expect(decide([rule(.allow, "K")], tool(kelvin, .signedChange)) == .ask)
@@ -92,14 +92,14 @@ func restrictingRulesMatchCanonicallyEqualStrings(effect: RuleEffect) {
 }
 
 @Test(.timeLimit(.minutes(1))) func numbersMatchNumerically() {
-  let whole = rule(.allow, "cancelJob", ["jobId": .integer(1)])
-  let real = rule(.allow, "cancelJob", ["jobId": .number(2)])
-  let large = rule(.allow, "cancelJob", ["jobId": .integer(9_007_199_254_740_993)])
+  let whole = rule(.allow, "cancelJob", ["job_id": .integer(1)])
+  let real = rule(.allow, "cancelJob", ["job_id": .number(2)])
+  let large = rule(.allow, "cancelJob", ["job_id": .integer(9_007_199_254_740_993)])
 
-  #expect(decide([whole], cancelJob, ["jobId": .number(1)]) == .allow(.file))
-  #expect(decide([real], cancelJob, ["jobId": .integer(2)]) == .allow(.file))
-  #expect(decide([whole], cancelJob, ["jobId": .number(1.5)]) == .ask)
-  #expect(decide([large], cancelJob, ["jobId": .number(9_007_199_254_740_992)]) == .ask)
+  #expect(decide([whole], cancelJob, ["job_id": .number(1)]) == .allow(.file))
+  #expect(decide([real], cancelJob, ["job_id": .integer(2)]) == .allow(.file))
+  #expect(decide([whole], cancelJob, ["job_id": .number(1.5)]) == .ask)
+  #expect(decide([large], cancelJob, ["job_id": .number(9_007_199_254_740_992)]) == .ask)
 }
 
 /// A value of another type cannot be told apart from the rule's, so it never gets past a deny or an ask and
@@ -142,23 +142,24 @@ func incomparableArgumentNeverAllows(value: JSONValue) {
 
 @Test(.timeLimit(.minutes(1))) func sessionRuleForTheToolMatchesAnyArguments() {
   var engine = PermissionEngine(rules: [])
-  engine.addSessionRule(for: call(cancelJob, ["jobId": .string("j1")]), exactArguments: false)
+  engine.addSessionRule(for: call(cancelJob, ["job_id": .string("j1")]), exactArguments: false)
 
-  #expect(engine.decide(call(cancelJob, ["jobId": .string("j2")]), definition: cancelJob) == .allow(.session))
+  #expect(
+    engine.decide(call(cancelJob, ["job_id": .string("j2")]), definition: cancelJob) == .allow(.session))
   #expect(engine.decide(call(submit, [:]), definition: submit) == .ask)
   #expect(engine.rules.last == engine.rules.first { $0.source == .session })
 }
 
 @Test(.timeLimit(.minutes(1))) func sessionRuleExactArgumentsMatchesOnlyThoseArguments() {
   var engine = PermissionEngine(rules: [])
-  engine.addSessionRule(for: call(cancelJob, ["jobId": .string("j1")]), exactArguments: true)
+  engine.addSessionRule(for: call(cancelJob, ["job_id": .string("j1")]), exactArguments: true)
 
   func decision(_ input: [String: JSONValue]) -> Decision {
     engine.decide(call(cancelJob, input), definition: cancelJob)
   }
-  #expect(decision(["jobId": .string("j1")]) == .allow(.session))
-  #expect(decision(["jobId": .string("j2")]) == .ask)
-  #expect(decision(["jobId": .string("j1"), "force": .bool(true)]) == .ask)
+  #expect(decision(["job_id": .string("j1")]) == .allow(.session))
+  #expect(decision(["job_id": .string("j2")]) == .ask)
+  #expect(decision(["job_id": .string("j1"), "force": .bool(true)]) == .ask)
   #expect(decision([:]) == .ask)
 }
 
