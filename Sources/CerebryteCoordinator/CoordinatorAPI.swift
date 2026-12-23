@@ -34,6 +34,8 @@ public struct CoordinatorAPI: APIProtocol {
   /// Each identity's budgets and the cap on verifications, held here rather than through ``sessions``, so a signed
   /// request outside a session is bounded whether or not anything serves sessions.
   let limits: SignedRequestLimits
+  /// Whether the operations a session may carry are refused outside one.
+  let sessionRequirement: SessionRequirement
   let logger: Logger
 
   public init(
@@ -53,14 +55,19 @@ public struct CoordinatorAPI: APIProtocol {
       logger: logger)
   }
 
+  /// - Parameter requiresSessions: whether the operations a session may carry are refused outside one, but for those
+  ///   answered outside a session whatever the setting (``SessionRequirement``).
   init(
     queue: JobQueue, clock: CoordinatorClock, sessions: SessionService?, limits: SignedRequestLimits,
-    logger: Logger
+    requiresSessions: Bool = false, logger: Logger
   ) {
     self.queue = queue
     self.clock = clock
     self.sessions = sessions
     self.limits = limits
+    let clockGuard = clock.clockGuard
+    sessionRequirement = SessionRequirement(
+      isRequired: requiresSessions, elapsed: { clockGuard.elapsed }, metrics: queue.metrics, logger: logger)
     self.logger = logger
   }
 
@@ -695,6 +702,10 @@ extension CoordinatorAPI {
     _ operation: OperationLabel, or problem: (Int, Components.Responses.Problem) -> Output,
     gatedByClock: Bool = true, _ body: () async throws(APIProblem) -> Output
   ) async -> Output {
+    // From the operation alone, before anything of the request is read.
+    if let refusal = sessionRequirement.refusal(of: operation) {
+      return problem(refusal.status, refusal.response)
+    }
     // Nothing is judged, recorded or answered against a clock the guard does not trust (docs/spec/time.md,
     // "States"): the client waits, as for an unavailable store.
     if gatedByClock, let refusal = clockRefusal(of: operation) {

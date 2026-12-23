@@ -55,6 +55,7 @@ struct Coordinator {
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
     rateLimitSettings: RateLimitSettings = RateLimitSettings(), limits: SignedRequestLimits? = nil,
+    requireSessions: Bool = false,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil
   ) throws -> some ApplicationProtocol {
     let logger =
@@ -66,7 +67,7 @@ struct Coordinator {
       sessionSettings: sessionSettings, connectionSettings: connectionSettings,
       rateLimitSettings: rateLimitSettings,
       limits: limits ?? self.limits(rateLimitSettings, logger: logger, alerts: alerts),
-      responderKey: responderKey, scrape: nil,
+      requireSessions: requireSessions, responderKey: responderKey, scrape: nil,
       clockResetRefusalLogWindow: CoordinatorServer.defaultClockResetRefusalLogWindow, logger: logger,
       services: [], onServerRunning: { _ in }, onScrapeListening: { _ in })
   }

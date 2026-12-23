@@ -61,6 +61,8 @@ public enum CoordinatorServer {
   ///     process's descriptors before it opens anything (``ConnectionSettings/checkDescriptors(scrape:limit:)``).
   ///   - rateLimitSettings: each identity's request and handshake budgets, refused and logged as the session
   ///     settings are.
+  ///   - requireSessions: whether the operations a session may carry are refused outside one, but for those answered
+  ///     outside a session whatever the setting; logged as `coordinator_setting_changed` when on.
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
@@ -72,7 +74,7 @@ public enum CoordinatorServer {
     configuration: Configuration = Configuration(),
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
-    rateLimitSettings: RateLimitSettings = RateLimitSettings(),
+    rateLimitSettings: RateLimitSettings = RateLimitSettings(), requireSessions: Bool = false,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     scrape: ScrapeListener.Configuration? = nil,
     clockResetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow,
@@ -89,7 +91,8 @@ public enum CoordinatorServer {
       limits: SignedRequestLimits(
         settings: rateLimitSettings, elapsed: { clockGuard.elapsed }, metrics: queue.metrics, alerts: alerts,
         logger: logger),
-      responderKey: responderKey, scrape: scrape, clockResetRefusalLogWindow: clockResetRefusalLogWindow,
+      requireSessions: requireSessions, responderKey: responderKey, scrape: scrape,
+      clockResetRefusalLogWindow: clockResetRefusalLogWindow,
       logger: logger, services: services, onServerRunning: onServerRunning,
       onScrapeListening: onScrapeListening)
   }
@@ -100,7 +103,7 @@ public enum CoordinatorServer {
     queue: JobQueue, clockGuard: ClockGuard, alerts: AlertSink, configuration: Configuration,
     sessionSettings: SessionSettings, connectionSettings: ConnectionSettings,
     rateLimitSettings: RateLimitSettings,
-    limits: SignedRequestLimits,
+    limits: SignedRequestLimits, requireSessions: Bool = false,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)?,
     scrape: ScrapeListener.Configuration?, clockResetRefusalLogWindow: Int64, logger: Logger,
     services: [any Service], onServerRunning: @escaping @Sendable (Int?) async -> Void,
@@ -113,6 +116,7 @@ public enum CoordinatorServer {
     warnOfChangedSettings(sessionSettings.values, logger: logger)
     warnOfChangedSettings(connectionSettings.values, logger: logger)
     warnOfChangedSettings(rateLimitSettings.values, logger: logger)
+    warnOfChangedSettings([("require_sessions", requireSessions ? "on" : "off", "off")], logger: logger)
     warnOfChangedSettings(
       [
         (
@@ -148,7 +152,8 @@ public enum CoordinatorServer {
       resetRefusalLogWindow: clockResetRefusalLogWindow,
       resetAgreementMilliseconds: queue.clockOffsetLimits.refuseMilliseconds)
     try CoordinatorAPI(
-      queue: queue, clock: coordinatorClock, sessions: sessions, limits: limits, logger: logger
+      queue: queue, clock: coordinatorClock, sessions: sessions, limits: limits,
+      requiresSessions: requireSessions, logger: logger
     )
     .registerHandlers(
       on: RecordingTransport(transport: router, recorded: handlers),

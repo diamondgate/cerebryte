@@ -244,6 +244,15 @@ struct Serve: AsyncParsableCommand {
       """)
   var metricsExportNodeReports = Switch.on
 
+  @Option(
+    help: """
+      on or off: whether the operations a session may carry are refused session_required outside one. The signed \
+      directory read and the roster, roster checkpoint and clock reset publications are answered outside a session \
+      either way. Workers send their requests outside a session, so turn it on only for a coordinator no worker \
+      uses.
+      """)
+  var requireSessions = Switch.off
+
   @Option(help: "Seconds a pending session waits for its finish.")
   var sessionPendingSeconds = SessionSettings().pendingSeconds
 
@@ -518,7 +527,8 @@ struct Serve: AsyncParsableCommand {
       queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
       configuration: .init(host: host, port: port),
       sessionSettings: sessionSettings, connectionSettings: connectionSettings,
-      rateLimitSettings: rateLimitSettings, responderKey: { _ in try NodeKey.load(in: stateDirectory) },
+      rateLimitSettings: rateLimitSettings, requireSessions: requireSessions == .on,
+      responderKey: { _ in try NodeKey.load(in: stateDirectory) },
       scrape: scrape,
       clockResetRefusalLogWindow: clockResetRefusalLogWindowSeconds, logger: logger,
       services: [enrollment]

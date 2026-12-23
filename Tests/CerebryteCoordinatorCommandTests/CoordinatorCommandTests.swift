@@ -254,6 +254,15 @@ func aClockOffsetRestartDriftOutOfRangeIsRefused(drift: Int64) {
   #expect(help.contains("--metrics-export-node-reports"))
 }
 
+/// Whether sessions are required is on or off, nothing else, and off unless given.
+@Test(.timeLimit(.minutes(1))) func requiringSessionsIsOnOrOffAndOffByDefault() throws {
+  #expect(try Serve.parse(stateDir).requireSessions == .off)
+  #expect(try Serve.parse(stateDir + ["--require-sessions", "on"]).requireSessions == .on)
+  #expect(try Serve.parse(stateDir + ["--require-sessions", "off"]).requireSessions == .off)
+  #expect(throws: (any Error).self) { try Serve.parse(stateDir + ["--require-sessions", "yes"]) }
+  #expect(Serve.helpMessage(columns: 400).contains("--require-sessions"))
+}
+
 /// A worker may hold a session for its claim beside one for its other requests, so one session per identity is
 /// refused before anything starts, with the range.
 @Test(.timeLimit(.minutes(1))) func oneSessionPerIdentityIsRefused() {

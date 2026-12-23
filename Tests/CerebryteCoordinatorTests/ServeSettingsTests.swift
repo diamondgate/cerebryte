@@ -105,6 +105,7 @@ import Testing
       ("session-max-age-seconds", "43199"),
       ("sessions-per-identity", "5"), ("sessions-total", "257"), ("sessions-pending", "65"),
       ("session-refusal-alert-threshold", "21"), ("session-refusal-alert-window-seconds", "61"),
+      ("require-sessions", "on"),
     ])
   }
 
