@@ -7,11 +7,11 @@ import Foundation
 #endif
 
 /// Reading the client's settings files, whose contents are untrusted: only regular files, and only so much.
-enum ConfigFile {
-  static let sizeLimit = 1 << 16
-  static let tooLong = "longer than \(sizeLimit) bytes"
+package enum ConfigFile {
+  package static let sizeLimit = 1 << 16
+  package static let tooLong = "longer than \(sizeLimit) bytes"
 
-  enum Refusal: String, Error {
+  package enum Refusal: String, Error {
     case notRegular = "not a regular file"
     case unreadable = "cannot be read"
   }
@@ -19,7 +19,7 @@ enum ConfigFile {
   /// The regular file at `path`: what `fstat` says of the descriptor it was read through, so that checks made on
   /// it hold for the bytes returned, and those bytes, nil when there are more than `sizeLimit`. Nil when nothing
   /// is at `path`. A symbolic link there is refused.
-  static func read(at path: String) throws(Refusal) -> (info: stat, contents: Data?)? {
+  package static func read(at path: String) throws(Refusal) -> (info: stat, contents: Data?)? {
     // O_NONBLOCK: opening a pipe that nothing writes to would otherwise wait for a writer.
     let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
     guard descriptor >= 0 else {

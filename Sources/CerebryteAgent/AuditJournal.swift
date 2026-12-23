@@ -151,7 +151,8 @@ public final class AuditJournal: Sendable {
     }
   }
 
-  static func flush(_ descriptor: Int32) -> Bool {
+  /// Flushes the file open as `descriptor` to the disk itself, as far as its filesystem can.
+  package static func flush(_ descriptor: Int32) -> Bool {
     #if canImport(Darwin)
       // On Darwin fsync leaves the data in the drive's cache; not every filesystem can do more.
       if fcntl(descriptor, F_FULLFSYNC) == 0 { return true }
@@ -160,22 +161,11 @@ public final class AuditJournal: Sendable {
     return fsync(descriptor) == 0
   }
 
-  /// `entry` as a line of JSON. The encoder escapes C0 controls; what else could drive or reorder a terminal
-  /// that shows the file is escaped here. Only a string can hold such a character, so the JSON means the same.
+  /// `entry` as a line of JSON that a terminal can show.
   private static func line(_ entry: AuditEntry) throws -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-    let json = String(decoding: try encoder.encode(entry), as: UTF8.self)
-    var line = ""
-    for scalar in json.unicodeScalars {
-      switch scalar.value {
-      case 0x7F...0x9F, 0x061C, 0x200E, 0x200F, 0x2028...0x202E, 0x2066...0x2069:
-        let digits = String(scalar.value, radix: 16)
-        line += "\\u" + String(repeating: "0", count: 4 - digits.count) + digits
-      default: line.unicodeScalars.append(scalar)
-      }
-    }
-    return Data((line + "\n").utf8)
+    return Data((String(decoding: try encoder.encode(entry), as: UTF8.self).terminalSafeJSON + "\n").utf8)
   }
 
   private static func openChecked(_ path: String) throws(AuditJournalError) -> FileHandle {
@@ -194,5 +184,23 @@ public final class AuditJournal: Sendable {
     guard info.st_uid == geteuid(), info.st_mode & 0o7777 == 0o600 else { throw .wrongPermissions }
     guard info.st_nlink == 1 else { throw .linked }
     return file
+  }
+}
+
+extension String {
+  /// This JSON text with every character that could drive or reorder a terminal showing it written as an escape.
+  /// The encoder escapes C0 controls; the rest are escaped here. Only a string can hold such a character, so the
+  /// JSON means the same.
+  package var terminalSafeJSON: String {
+    var escaped = ""
+    for scalar in unicodeScalars {
+      switch scalar.value {
+      case 0x7F...0x9F, 0x061C, 0x200E, 0x200F, 0x2028...0x202E, 0x2066...0x2069:
+        let digits = String(scalar.value, radix: 16)
+        escaped += "\\u" + String(repeating: "0", count: 4 - digits.count) + digits
+      default: escaped.unicodeScalars.append(scalar)
+      }
+    }
+    return escaped
   }
 }

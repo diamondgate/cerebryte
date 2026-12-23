@@ -12,8 +12,8 @@ protocol SlashCommandTable: Sendable {
 enum SlashCommandOutcome: Sendable {
   /// Lines to show the operator.
   case notices([String])
-  /// The app goes on with `conversation`, a new one, once it shows the lines.
-  case newConversation(Conversation, notices: [String])
+  /// The app goes on with `conversation`, a new one, once it shows the lines, with `input` in the editor.
+  case newConversation(Conversation, notices: [String], input: String = "")
   case quit
 }
 
@@ -30,13 +30,18 @@ final class TuiApp: Sendable {
   private let commands: any SlashCommandTable
   private let clock: any Clock<Duration>
   private let clockOffsetWarningSeconds: Int64
+  private let keeper: ConversationKeeper?
+  private let startingInput: String
 
   /// - Parameters:
   ///   - clock: what the escape, paste and quit timers run on.
   ///   - clockOffsetWarningSeconds: beyond this the status line warns of the coordinator's clock offset.
+  ///   - keeper: what keeps each conversation in its transcript; nil when transcripts are off.
+  ///   - input: text to start the editor with.
   init(
     device: any TerminalDevice, inbox: TuiInbox, conversation: Conversation, commands: any SlashCommandTable,
-    clock: any Clock<Duration>, clockOffsetWarningSeconds: Int64
+    clock: any Clock<Duration>, clockOffsetWarningSeconds: Int64, keeper: ConversationKeeper? = nil,
+    input: String = ""
   ) {
     self.device = device
     self.inbox = inbox
@@ -44,6 +49,8 @@ final class TuiApp: Sendable {
     self.commands = commands
     self.clock = clock
     self.clockOffsetWarningSeconds = clockOffsetWarningSeconds
+    self.keeper = keeper
+    startingInput = input
   }
 
   /// Runs until the operator quits or the terminal ends, and then until the turn running then ends, for a while. Runs
@@ -51,7 +58,7 @@ final class TuiApp: Sendable {
   func run() async -> ExitStatus {
     var loop = EventLoop(
       device: device, inbox: inbox, conversation: conversation, commands: commands, clock: clock,
-      clockOffsetWarningSeconds: clockOffsetWarningSeconds)
+      clockOffsetWarningSeconds: clockOffsetWarningSeconds, keeper: keeper)
     let device = device
     let inbox = inbox
     let now = loop.now
@@ -63,7 +70,7 @@ final class TuiApp: Sendable {
       for await _ in device.resizes() { inbox.post(.resized) }
     }
     var inputs = inbox.inputs.makeAsyncIterator()
-    if await loop.start() {
+    if await loop.start(input: startingInput) {
       while let input = await inputs.next() {
         guard await loop.handle(input) else { break }
       }
@@ -74,6 +81,7 @@ final class TuiApp: Sendable {
     resizing.cancel()
     inbox.close()
     await loop.finish()
+    await keeper?.close()
     return .done
   }
 }

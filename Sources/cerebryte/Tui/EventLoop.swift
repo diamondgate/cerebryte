@@ -93,6 +93,8 @@ struct EventLoop {
   private let commands: any SlashCommandTable
   private let clock: any Clock<Duration>
   private let clockOffsetWarningSeconds: Int64
+  /// Nil when transcripts are off.
+  private let keeper: ConversationKeeper?
   /// The time on `clock` since the loop was made, which every read and every card is stamped with.
   let now: @Sendable () -> Duration
 
@@ -121,9 +123,10 @@ struct EventLoop {
   /// When the last read was read: an Escape it leaves pending is that read's.
   private var lastReadAt = Duration.zero
 
+  /// - Parameter keeper: what keeps each conversation in its transcript; nil when transcripts are off.
   init(
     device: any TerminalDevice, inbox: TuiInbox, conversation: Conversation, commands: any SlashCommandTable,
-    clock: any Clock<Duration>, clockOffsetWarningSeconds: Int64
+    clock: any Clock<Duration>, clockOffsetWarningSeconds: Int64, keeper: ConversationKeeper? = nil
   ) {
     self.device = device
     self.inbox = inbox
@@ -131,6 +134,7 @@ struct EventLoop {
     self.commands = commands
     self.clock = clock
     self.clockOffsetWarningSeconds = clockOffsetWarningSeconds
+    self.keeper = keeper
     now = Self.elapsed(on: clock)
     screen = Screen(device: device)
   }
@@ -140,8 +144,9 @@ struct EventLoop {
     return { start.duration(to: clock.now) }
   }
 
-  /// Draws the input area; false if the terminal cannot be written to.
-  mutating func start() async -> Bool {
+  /// Draws the input area, with `input` in the editor; false if the terminal cannot be written to.
+  mutating func start(input: String = "") async -> Bool {
+    restore(input)
     screen.setNeedsRedraw()
     return await flush()
   }
@@ -342,11 +347,12 @@ struct EventLoop {
       switch await commands.run(String(text.dropFirst()), turnRunning: turn != nil) {
       case nil: say(.notice("no command is named \(text)"))
       case .notices(let lines): lines.forEach { say(.notice($0)) }
-      case .newConversation(let fresh, let lines):
+      case .newConversation(let fresh, let lines, let input):
         conversation = fresh
         lastTool = nil
         fallback = nil
         lines.forEach { say(.notice($0)) }
+        restore(input)
       case .quit: return false
       }
       return true
@@ -357,11 +363,22 @@ struct EventLoop {
     }
     fallback = nil
     let events = await conversation.send(text)
-    let inbox = inbox
+    let (inbox, keeper, conversation) = (inbox, keeper, conversation)
     turn = Task {
-      for await event in events { inbox.post(.conversation(event)) }
+      for await event in events {
+        keeper?.noted(event, in: conversation)
+        inbox.post(.conversation(event))
+      }
     }
     return true
+  }
+
+  /// Puts `text`, the operator's own from a transcript, in the editor, as a paste would.
+  private mutating func restore(_ text: String) {
+    guard !text.isEmpty else { return }
+    if editor.apply(.paste(text, truncated: false)) == .refused {
+      say(.notice("that text is too long to put back in the input"))
+    }
   }
 
   // MARK: Approvals

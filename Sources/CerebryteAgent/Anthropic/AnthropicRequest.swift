@@ -77,8 +77,6 @@ public enum AnthropicRequest {
       "stream": .bool(true),
       "thinking": .object(["type": .string("adaptive")]),
       "output_config": .object(["effort": .string(request.route.effort)]),
-      "tools": .array(try request.tools.map(tool)),
-      "tool_choice": .object(["type": .string("auto")]),
       "system": .array([
         .object([
           "type": .string("text"), "text": .string(request.system),
@@ -94,6 +92,11 @@ public enum AnthropicRequest {
       // Both kinds go here: the API takes a developer key as a bearer token, and `x-api-key` is its legacy header.
       "authorization": "Bearer \(credential.kind.value)",
     ]
+    // A request with no tools, such as the one for a conversation's title, sends neither key.
+    if !request.tools.isEmpty {
+      body["tools"] = .array(try request.tools.map(tool))
+      body["tool_choice"] = .object(["type": .string("auto")])
+    }
     if fallback {
       body["fallbacks"] = .string("default")
       headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
