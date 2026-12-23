@@ -540,8 +540,14 @@ final class SessionStore: Sendable {
   private func refusedHello(_ rejection: SessionRejection, _ hello: Data) {
     if rejection.followsSignatures, let object = try? SignedObject(parsing: hello) {
       let peer: String? = if case .rosterKey(let id) = object.header.signer { id } else { nil }
-      // A session's id is the first 16 bytes of its hello's content hash (docs/spec/session.md, "Handshake").
-      logRefusal(afterSignaturesOf: SessionID(prefixOf: object.contentHash), rejection.reason, peer: peer)
+      if rejection.followsRecording {
+        // Logged every time: the hello was recorded against replay before this failed, so each refusal takes a new
+        // hello its signer made, and a copy is refused as `replayed`.
+        refused(rejection.reason, peer: peer, afterSignature: true)
+      } else {
+        // A session's id is the first 16 bytes of its hello's content hash (docs/spec/session.md, "Handshake").
+        logRefusal(afterSignaturesOf: SessionID(prefixOf: object.contentHash), rejection.reason, peer: peer)
+      }
     } else {
       refused(rejection.reason, afterSignature: false)
     }
@@ -626,7 +632,7 @@ final class SessionStore: Sendable {
   }
 
   /// Logs `session_refused`: a refusal made after a signature verified every time, as only a key the roster names
-  /// can cause it (a finish's, or capacity); one anyone can cause, before any signature verified, once per reason per
+  /// can cause it (a finish's, capacity, or a hello's once recorded); one anyone can cause, before any signature verified, once per reason per
   /// refusal window, with `suppressed` counting those not logged since. A hello refused after its signatures is
   /// logged by ``logRefusal(afterSignaturesOf:_:peer:)``.
   func refused(_ reason: String, peer: String? = nil, afterSignature: Bool) {
@@ -689,5 +695,11 @@ extension SessionRejection {
       true
     case .frame, .pendingEnded, .invalidEncapsulation, .suiteMismatch, .responderNotRouting: false
     }
+  }
+
+  /// Whether the responder refuses a hello for this reason only once it has recorded it against replay: it could not
+  /// make Kr, sign its accept or set up its sending context.
+  fileprivate var followsRecording: Bool {
+    [.keyGenerationFailed, .signingFailed, .sealingFailed].contains(self)
   }
 }
