@@ -12,6 +12,7 @@ struct SessionAlarms: Sendable {
   private var refusalsRaisedAt: Int64?
   private var capacityRaised = false
   private var suiteFloor: EventWindow
+  private var frameRejections: EventWindow
   private var refusalLog: EventWindow
   private var helloRefusalLog: EventWindow
 
@@ -23,6 +24,7 @@ struct SessionAlarms: Sendable {
     threshold = Int(settings.refusalAlertThreshold)
     window = settings.refusalAlertWindowSeconds
     suiteFloor = EventWindow(seconds: settings.refusalAlertWindowSeconds)
+    frameRejections = EventWindow(seconds: settings.refusalAlertWindowSeconds)
     refusalLog = EventWindow(seconds: settings.refusalAlertWindowSeconds)
     helloRefusalLog = EventWindow(
       seconds: settings.refusalAlertWindowSeconds, capacity: Self.helloRefusalKeys)
@@ -63,4 +65,7 @@ struct SessionAlarms: Sendable {
 
   /// The number of `session_suite_below_floor` suppressed since the last one raised, when this one at `now` is raised.
   mutating func suiteBelowFloor(at now: Int64) -> Int? { suiteFloor.admit("suite_below_floor", at: now) }
+
+  /// The number of `session_frame_rejected` suppressed since the last one raised, when this one at `now` is raised.
+  mutating func frameRejected(at now: Int64) -> Int? { frameRejections.admit("frame_rejected", at: now) }
 }

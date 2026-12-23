@@ -29,7 +29,7 @@ enum APIProblem: Error {
   case rateLimited(retryAfterSeconds: Int64)
   /// A hello or a finish refused, for the reason of the check it failed.
   case handshake(SessionRejection)
-  /// A frame refused; its session has ended.
+  /// A frame refused; its session ended only when the frame had opened.
   case frame(FrameRejection)
   /// A session's response too large for a frame.
   case responseTooLarge
@@ -56,7 +56,7 @@ enum APIProblem: Error {
     case .sessionNotAllowed: "session_not_allowed"
     case .rateLimited: "rate_limited"
     case .handshake(let rejection): rejection.reason
-    case .frame(let rejection): rejection.rawValue
+    case .frame(let rejection): rejection.answered
     case .responseTooLarge: "response_too_large"
     case .bodyTooLarge: "body_too_large"
     case .bodyUnreadable: "body_unreadable"
