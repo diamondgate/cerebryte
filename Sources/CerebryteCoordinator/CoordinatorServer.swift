@@ -57,6 +57,8 @@ public enum CoordinatorServer {
   ///   - connectionSettings: the API listener's connection limit, idle bound and request read deadline, and the
   ///     descriptors held back, refused and logged as the session settings are. `serve` checks them against the
   ///     process's descriptors before it opens anything (``ConnectionSettings/checkDescriptors(scrape:limit:)``).
+  ///   - rateLimitSettings: each identity's request and handshake budgets, refused and logged as the session
+  ///     settings are.
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
@@ -68,6 +70,7 @@ public enum CoordinatorServer {
     configuration: Configuration = Configuration(),
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
+    rateLimitSettings: RateLimitSettings = RateLimitSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     scrape: ScrapeListener.Configuration? = nil,
     clockResetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow,
@@ -75,11 +78,39 @@ public enum CoordinatorServer {
     services: [any Service] = [], onServerRunning: @escaping @Sendable (Int?) async -> Void = { _ in },
     onScrapeListening: @escaping @Sendable (Int?) async -> Void = { _ in }
   ) throws -> some ApplicationProtocol {
+    // Checked before the limits are made of them, as the rest are by the application.
+    try rateLimitSettings.validate()
+    return try makeApplication(
+      queue: queue, clockGuard: clockGuard, alerts: alerts, configuration: configuration,
+      sessionSettings: sessionSettings, connectionSettings: connectionSettings,
+      rateLimitSettings: rateLimitSettings,
+      limits: SignedRequestLimits(
+        settings: rateLimitSettings, elapsed: { clockGuard.elapsed }, metrics: queue.metrics, alerts: alerts,
+        logger: logger),
+      responderKey: responderKey, scrape: scrape, clockResetRefusalLogWindow: clockResetRefusalLogWindow,
+      logger: logger, services: services, onServerRunning: onServerRunning,
+      onScrapeListening: onScrapeListening)
+  }
+
+  /// The application as the public `makeApplication` makes it, bounded by `limits`, which are made of
+  /// `rateLimitSettings`: a test holds them, to take a verification itself.
+  static func makeApplication(
+    queue: JobQueue, clockGuard: ClockGuard, alerts: AlertSink, configuration: Configuration,
+    sessionSettings: SessionSettings, connectionSettings: ConnectionSettings,
+    rateLimitSettings: RateLimitSettings,
+    limits: SignedRequestLimits,
+    responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)?,
+    scrape: ScrapeListener.Configuration?, clockResetRefusalLogWindow: Int64, logger: Logger,
+    services: [any Service], onServerRunning: @escaping @Sendable (Int?) async -> Void,
+    onScrapeListening: @escaping @Sendable (Int?) async -> Void
+  ) throws -> some ApplicationProtocol {
     guard isLoopback(configuration.host) else { throw NonLoopbackHost(host: configuration.host) }
     try sessionSettings.validate()
     try connectionSettings.validate()
+    try rateLimitSettings.validate()
     warnOfChangedSettings(sessionSettings.values, logger: logger)
     warnOfChangedSettings(connectionSettings.values, logger: logger)
+    warnOfChangedSettings(rateLimitSettings.values, logger: logger)
     warnOfChangedSettings(
       [
         (
@@ -99,7 +130,8 @@ public enum CoordinatorServer {
     let store = SessionStore(
       settings: sessionSettings, clock: clock, signingClock: clockGuard.rawClock,
       roster: { queue.heldRoster }, replayStore: queue.replayStore,
-      metrics: queue.metrics, alerts: alerts, logger: logger)
+      metrics: queue.metrics, alerts: alerts, logger: logger,
+      rateLimits: limits.rateLimits, verifications: limits.verifications)
     let sessions = SessionService(
       store: store, responder: ResponderIdentity(queue: queue, loadKey: responderKey, clock: clock),
       handlers: handlers,
@@ -112,10 +144,12 @@ public enum CoordinatorServer {
       clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: logger,
       resetRefusalLogWindow: clockResetRefusalLogWindow,
       resetAgreementMilliseconds: queue.clockOffsetLimits.refuseMilliseconds)
-    try CoordinatorAPI(queue: queue, clock: coordinatorClock, sessions: sessions, logger: logger)
-      .registerHandlers(
-        on: RecordingTransport(transport: router, recorded: handlers),
-        middlewares: [ErrorHandlingMiddleware()])
+    try CoordinatorAPI(
+      queue: queue, clock: coordinatorClock, sessions: sessions, limits: limits, logger: logger
+    )
+    .registerHandlers(
+      on: RecordingTransport(transport: router, recorded: handlers),
+      middlewares: [ErrorHandlingMiddleware()])
     // The start's clock event and a mark with the boot clock beside it are written at once.
     coordinatorClock.checkpoint()
     var running: [any Service] = [

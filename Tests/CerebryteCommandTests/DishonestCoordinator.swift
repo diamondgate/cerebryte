@@ -121,11 +121,14 @@ extension CommandScene {
       responder: ResponderIdentity(queue: queue, loadKey: { _ in key }, clock: clockGuard.clock),
       handlers: handlers, logger: log.logger)
     let router = Router()
+    let alerts = AlertSink(metrics: queue.metrics, clock: coordinatorClock, logger: log.logger)
     let clock = CoordinatorClock(
-      clockGuard: clockGuard,
-      alerts: AlertSink(metrics: queue.metrics, clock: coordinatorClock, logger: log.logger),
-      metrics: queue.metrics, logger: log.logger)
-    try CoordinatorAPI(queue: queue, clock: clock, sessions: sessions, logger: log.logger)
+      clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: log.logger)
+    let limits = SignedRequestLimits(
+      settings: RateLimitSettings(), elapsed: { [clockGuard] in clockGuard.elapsed }, metrics: queue.metrics,
+      alerts: alerts,
+      logger: log.logger)
+    try CoordinatorAPI(queue: queue, clock: clock, sessions: sessions, limits: limits, logger: log.logger)
       .registerHandlers(
         on: SubstitutingTransport(
           transport: RecordingTransport(transport: router, recorded: handlers), substitution: substitution,

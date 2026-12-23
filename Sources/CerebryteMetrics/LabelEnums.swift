@@ -102,6 +102,8 @@ public enum Reason: String, MetricLabelEnum {
   case signersNotAuthorized = "signers_not_authorized"
   case tokenNotOpen = "token_not_open"
   case tokenUsed = "token_used"
+  case rateLimited = "rate_limited"
+  case verificationBusy = "verification_busy"
   case invalidScope = "invalid_scope"
   case issuedBeforePredecessor = "issued_before_predecessor"
   case duplicateKey = "duplicate_key"
@@ -362,6 +364,11 @@ public enum ListenerLabel: String, MetricLabelEnum {
   case api, scrape
 }
 
+/// The budget a request or hello was refused for: an identity's requests or its hellos.
+public enum RateLimitScope: String, MetricLabelEnum {
+  case request, handshake
+}
+
 /// The outcome of a session handshake.
 public enum HandshakeResult: String, MetricLabelEnum {
   case opened, refused
@@ -437,6 +444,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   case sessionHandshakeRefusals = "session_handshake_refusals"
   case sessionCapacityReached = "session_capacity_reached"
   case sessionSuiteBelowFloor = "session_suite_below_floor"
+  case identityRateLimited = "identity_rate_limited"
   case enrollmentResponseRefused = "enrollment_response_refused"
   case enrollmentWithoutToken = "enrollment_without_token"
   case startedWithoutAcknowledgment = "started_without_acknowledgment"

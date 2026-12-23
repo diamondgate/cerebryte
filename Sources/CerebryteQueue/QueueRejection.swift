@@ -96,6 +96,12 @@ public enum QueueRejection: Error, Equatable, Sendable {
   case tokenNotOpen
   /// The token's slot already took another request.
   case tokenUsed
+  /// The signer of a request outside a session is over its request budget, for the seconds given. Nothing was
+  /// recorded, so the same bytes may be sent again once they pass.
+  case rateLimited(retryAfterSeconds: Int64)
+  /// As many checks of signatures nothing has authenticated run as the coordinator allows. Nothing was checked or
+  /// recorded, so the same bytes may be sent again.
+  case verificationBusy
 
   public var reason: String {
     switch self {
@@ -142,6 +148,8 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .enrollmentRequest(let rejection): rejection.reason
     case .tokenNotOpen: "token_not_open"
     case .tokenUsed: "token_used"
+    case .rateLimited: "rate_limited"
+    case .verificationBusy: "verification_busy"
     }
   }
 
