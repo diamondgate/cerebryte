@@ -860,6 +860,46 @@ private func resend(
   #expect(sessions.metrics.value(MetricCatalog.replayRejectsTotal) == 3)
 }
 
+/// A hello whose signature does not verify names nobody: the signer its header claims is not taken as its peer.
+@Test(.timeLimit(.minutes(1))) func aHelloWhoseSignatureFailsNamesNoPeer() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  var forged = try scene.initiator().hello
+  forged[forged.count - 1] ^= 1
+  #expect(throws: SessionRefusal.handshake(.object(.invalidSignature))) {
+    try sessions.open(forged, as: scene.identity)
+  }
+  let line = try #require(log.lines("session_refused").first)
+  #expect(line["reason"]?.description == "invalid_signature")
+  #expect(line["peer"] == nil)
+}
+
+/// Hellos whose headers name signers no roster lists are refused before any signature verifies, so however many
+/// signers they name, they take no place among the (signer, reason) windows: a real signer's stays.
+@Test(.timeLimit(.minutes(1))) func forgedSignersEndNoSignersWindow() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let replay = InMemoryReplayStore()
+  let handshake = try scene.initiator()
+  _ = try store(scene, log: log, replayStore: replay).open(handshake.hello, as: scene.identity)
+  let sessions = store(scene, log: log, replayStore: replay)
+  resend(handshake.hello, to: sessions, as: scene.identity)
+  scene.clock.advance(by: 1)
+  let key = scene.fleet.key(Fleet.laptop)
+  let trust = try scene.current
+  for index in 0...SessionAlarms.helloRefusalKeys {
+    let forged = try SessionInitiator(
+      identity: SessionIdentity(id: "forged-\(index)", key: key), responder: SessionScene.coordinatorID,
+      roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: scene.clock)
+    #expect(throws: SessionRefusal.handshake(.object(.unknownSigner))) {
+      try sessions.open(forged.hello, as: scene.identity)
+    }
+  }
+  resend(handshake.hello, to: sessions, as: scene.identity)
+  #expect(log.lines("session_refused").map { $0["reason"]?.description } == ["replayed", "unknown_signer"])
+}
+
 /// A finish that does not open is a frame anyone holding the session id can send: logged once per window.
 @Test(.timeLimit(.minutes(1))) func refusedFinishesAreLoggedOncePerWindow() throws {
   let scene = try SessionScene()
