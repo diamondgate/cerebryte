@@ -49,6 +49,114 @@ import Testing
   try withScrape(descriptorLimit: 206)
 }
 
+/// A connection to the listener on `port` that has had one request answered: the listener holds it.
+private func heldConnection(to port: Int) async throws -> TestClient {
+  let client = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
+  client.connect()
+  #expect(try await client.get("/health").status == .ok)
+  return client
+}
+
+/// A request on a connection of its own, and whether it has been answered.
+private final class WaitingRequest: Sendable {
+  let client: TestClient
+  private let isAnswered = Mutex(false)
+  private let answer = Mutex<Task<HTTPResponse.Status, any Error>?>(nil)
+
+  init(to port: Int) {
+    client = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
+    client.connect()
+    let task = Task { [self] in
+      let status = try await client.get("/health").status
+      isAnswered.withLock { $0 = true }
+      return status
+    }
+    answer.withLock { $0 = task }
+  }
+
+  var answered: Bool { isAnswered.withLock { $0 } }
+
+  /// The status of the answer, waited for no longer than the tests' bound.
+  func status() async throws -> HTTPResponse.Status {
+    let task = try #require(answer.withLock { $0 })
+    return try await value(of: task)
+  }
+}
+
+/// Runs `application` as `serve` runs it, and `body` with the port it listens on once it does. Not in
+/// HummingbirdTesting's live mode, which binds an address of its own with a configuration that has no connection
+/// limit.
+private func serving(
+  _ application: some ApplicationProtocol, listening port: borrowing Mutex<Int?>,
+  _ body: (_ port: Int) async throws -> Void
+) async throws {
+  let running = Task { try await application.run() }
+  do {
+    try await eventually { port.withLock { $0 } != nil }
+    try await body(try #require(port.withLock { $0 }))
+  } catch {
+    running.cancel()
+    _ = await running.result
+    throw error
+  }
+  running.cancel()
+  try await value(of: running)
+}
+
+/// At its limit the API listener stops accepting: the next connection waits unanswered until one it holds closes,
+/// and the ones it holds are still served. Each pause is counted; one is logged per window, with the pauses not
+/// logged since the last.
+@Test(.timeLimit(.minutes(1))) func anAPIListenerAtItsLimitLeavesTheNextConnectionWaiting() async throws {
+  let coordinator = try Coordinator()
+  let log = CapturedLog()
+  var settings = ConnectionSettings()
+  settings.maximum = 16
+  let metrics = coordinator.queue.metrics
+  let listener = ["listener": "api"]
+  @Sendable func pauses() -> Double? { metrics.value(MetricCatalogue.listenerAcceptPausedTotal, listener) }
+  @Sendable func limitLines() -> [Logger.Metadata] {
+    log.all.filter { $0.1 == "listener_connection_limit" }.map { level, _, metadata in
+      #expect(level == .warning)
+      return metadata
+    }
+  }
+  let logger = Logger(label: "test") { _ in log }
+  let listening = Mutex<Int?>(nil)
+  let application = try CoordinatorServer.makeApplication(
+    queue: coordinator.queue, clockGuard: coordinator.clockGuard, alerts: alertSink(logger, metrics: metrics),
+    configuration: .init(port: 0), connectionSettings: settings, logger: logger,
+    onServerRunning: { port in listening.withLock { $0 = port } })
+  try await serving(application, listening: listening) { port in
+    var held: [TestClient] = []
+    for _ in 1...16 { held.append(try await heldConnection(to: port)) }
+    try await eventually { pauses() == 1 }
+    #expect(metrics.value(MetricCatalogue.listenerConnections, listener) == 16)
+
+    let waiting = WaitingRequest(to: port)
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(!waiting.answered)
+    #expect(try await held[0].get("/health").status == .ok)
+
+    try await held.removeLast().shutdown()
+    #expect(try await waiting.status() == .ok)
+    // Accepting it filled the listener again: a second pause, within the first's window, so counted only.
+    try await eventually { pauses() == 2 }
+    #expect(limitLines().count == 1)
+
+    coordinator.fleet.clock.advance(by: Double(ConnectionLimit.logWindowSeconds))
+    try await held.removeLast().shutdown()
+    let next = WaitingRequest(to: port)
+    #expect(try await next.status() == .ok)
+    try await eventually { pauses() == 3 }
+    for client in held + [waiting.client, next.client] { try await client.shutdown() }
+  }
+  #expect(
+    limitLines() == [
+      ["listener": "api", "connections_max": "16", "suppressed": "0"],
+      ["listener": "api", "connections_max": "16", "suppressed": "1"],
+    ])
+}
+
 #if os(macOS)
   /// `serve` under a descriptor limit that its default listener and reserve could outgrow does not start, and says
   /// why.
@@ -61,5 +169,57 @@ import Testing
     }
     #expect(ended.status != 0)
     #expect(ended.output.contains("need 195 open descriptors; this process may open 194 (RLIMIT_NOFILE)"))
+  }
+
+  /// The descriptors `pid` has open.
+  private func openDescriptors(of pid: Int32) throws -> Int {
+    let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+    guard size > 0 else { throw POSIXError(.init(rawValue: errno) ?? .ESRCH) }
+    let stride = MemoryLayout<proc_fdinfo>.stride
+    // Room for a few opened since the size was read.
+    var descriptors = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / stride + 16)
+    let read = descriptors.withUnsafeMutableBytes {
+      proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count))
+    }
+    guard read > 0 else { throw POSIXError(.init(rawValue: errno) ?? .ESRCH) }
+    return Int(read) / stride
+  }
+
+  /// A real `serve` whose listener is full, under a descriptor limit of no more than its limit, its burst and its
+  /// reserve: the connections take no more than the limit and its burst, so the reserve stays free for the database
+  /// and the logs. The held connections are still served, and those waiting are served as held ones close.
+  @Test(.timeLimit(.minutes(1))) func aFullListenerLeavesTheReserveFreeAndKeepsServing() async throws {
+    let maximum: Int64 = 16
+    // The documented sizing on macOS: the event loops take one descriptor per core.
+    let reserved = max(32, Int64(ProcessInfo.processInfo.activeProcessorCount) + 32)
+    let limit = maximum + Int64(ConnectionLimit.burstOvershoot) + reserved
+    let (process, port) = try await launchListening(on: "127.0.0.1") { port in
+      try launchServe(
+        ["--connections-max", "\(maximum)", "--descriptors-reserved", "\(reserved)"], port: port,
+        descriptorLimit: limit)
+    }
+    let idle = try openDescriptors(of: process.processIdentifier)
+    var held: [TestClient] = []
+    for _ in 1...maximum { held.append(try await heldConnection(to: port)) }
+    let waiting = (1...4).map { _ in WaitingRequest(to: port) }
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(waiting.allSatisfy { !$0.answered })
+    let full = try openDescriptors(of: process.processIdentifier)
+    #expect(full - idle <= Int(maximum) + ConnectionLimit.burstOvershoot, "\(idle) open idle, \(full) full")
+    #expect(try await held[0].get("/health").status == .ok)
+
+    // Two closing let the waiting in: in one read, so in a burst that can take the listener past its limit.
+    for client in held.suffix(2) { try await client.shutdown() }
+    try await eventually { waiting.filter(\.answered).count >= 2 }
+    let refilled = try openDescriptors(of: process.processIdentifier)
+    #expect(
+      refilled - idle <= Int(maximum) + ConnectionLimit.burstOvershoot, "\(idle) idle, \(refilled) refilled")
+    try await process.lines { lines in
+      lines.contains {
+        $0.message == "listener_connection_limit"
+          && $0.metadata == ["listener": "api", "connections_max": "16", "suppressed": "0"]
+      }
+    }
+    for client in held.prefix(Int(maximum) - 2) + waiting.map(\.client) { try await client.shutdown() }
   }
 #endif

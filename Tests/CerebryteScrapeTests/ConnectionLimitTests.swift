@@ -42,3 +42,72 @@ private let apiAndScrape = [
   }
   #expect(refusal.description.contains("the descriptors reserved (64 held back) need 75 open descriptors"))
 }
+
+/// The burst the check allows for is what a listening socket accepts in one read: NIO's default, which Hummingbird
+/// leaves as it is. A dependency that changed it would leave the check short.
+@Test(.timeLimit(.minutes(1))) func theBurstIsWhatTheListeningSocketAcceptsInOneRead() async throws {
+  let accepted = Mutex<UInt?>(nil)
+  let application = Application(
+    router: Router(),
+    onServerRunning: { channel in
+      let value = try? await channel.getOption(.maxMessagesPerRead).get()
+      accepted.withLock { $0 = value }
+    })
+  try await application.test(.live) { _ in
+    try await eventually { accepted.withLock { $0 } != nil }
+  }
+  #expect(accepted.withLock { $0 } == UInt(ConnectionLimit.acceptedPerRead))
+  #expect(ConnectionLimit.burstOvershoot == 3)
+}
+
+/// A connection to the listener on `port` that has had one request answered: the listener holds it.
+private func heldConnection(to port: Int, headers: HTTPFields) async throws -> TestClient {
+  let client = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
+  client.connect()
+  #expect(try await client.get("/metrics", headers: headers).status == .ok)
+  return client
+}
+
+/// At its limit the scrape listener stops accepting: the next connection waits unanswered until one it holds
+/// closes, and the ones it holds are still served. Each pause is counted; the first in the window is logged. Run as
+/// its process runs it: HummingbirdTesting's live mode binds an address of its own with a configuration that has no
+/// connection limit.
+@Test(.timeLimit(.minutes(1))) func aScrapeListenerAtItsLimitLeavesTheNextConnectionWaiting() async throws {
+  let scene = try Scene()
+  var settings = ScrapeSettings()
+  settings.connectionsMaximum = 2
+  let listener = ["listener": "scrape"]
+  let listening = Mutex<Int?>(nil)
+  let application = try scene.application(settings: settings) { port in listening.withLock { $0 = port } }
+  let running = Task { try await application.run() }
+  defer { running.cancel() }
+  try await eventually { listening.withLock { $0 } != nil }
+  let port = try #require(listening.withLock { $0 })
+  let first = try await heldConnection(to: port, headers: scene.authorized)
+  let second = try await heldConnection(to: port, headers: scene.authorized)
+  try await eventually { scene.metrics.value(MetricCatalogue.listenerAcceptPausedTotal, listener) == 1 }
+  #expect(scene.metrics.value(MetricCatalogue.listenerConnections, listener) == 2)
+
+  let waiting = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
+  waiting.connect()
+  let answered = Mutex(false)
+  let answer = Task {
+    let status = try await waiting.get("/metrics", headers: scene.authorized).status
+    answered.withLock { $0 = true }
+    return status
+  }
+  try await Task.sleep(for: .milliseconds(500))
+  #expect(!answered.withLock { $0 })
+  #expect(try await first.get("/metrics", headers: scene.authorized).status == .ok)
+
+  try await second.shutdown()
+  #expect(try await value(of: answer) == .ok)
+  // Accepting it filled the listener again: a second pause, within the first's window.
+  try await eventually { scene.metrics.value(MetricCatalogue.listenerAcceptPausedTotal, listener) == 2 }
+  try await first.shutdown()
+  try await waiting.shutdown()
+  #expect(
+    scene.log.lines("listener_connection_limit") == [
+      ["listener": "scrape", "connections_max": "2", "suppressed": "0"]
+    ])
+}
