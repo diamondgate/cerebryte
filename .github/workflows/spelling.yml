@@ -1,0 +1,28 @@
+name: spelling
+
+# The Swift spelling guard runs only when the Swift job does, which skips docs-only changes. This runs the same rules
+# (scripts/spelling-rules.json) on every change, in seconds, with no Swift build. Advisory: not a required check.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spelling-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spelling:
+    name: spelling
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the guard's own cases
+        run: python3 -m unittest discover -s scripts -p 'spelling_guard_test.py'
+      - name: Check the spelling
+        run: python3 scripts/spelling_guard.py

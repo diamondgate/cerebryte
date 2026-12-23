@@ -74,10 +74,10 @@ func aSubmissionOrCancelAnsweredForAnotherJobIsNotTakenAsDone() async throws {
     #expect(!submitted.output.contains(served))
     #expect(submitted.error.contains("invalid_response"))
 
-    let cancelled = await scene.run(["cancel", asked], at: coordinator)
-    #expect(cancelled.status == 5)
-    #expect(cancelled.output.isEmpty)
-    #expect(cancelled.error.contains("invalid_response"))
+    let canceled = await scene.run(["cancel", asked], at: coordinator)
+    #expect(canceled.status == 5)
+    #expect(canceled.output.isEmpty)
+    #expect(canceled.error.contains("invalid_response"))
   }
 }
 

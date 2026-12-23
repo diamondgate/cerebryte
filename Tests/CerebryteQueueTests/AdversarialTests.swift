@@ -261,7 +261,7 @@ func submitsSignedByNodesOrConsolesAreRefused(signer: String) async throws {
   #expect(try await harness.job(offer.jobID).state == .running)
 }
 
-@Test(.timeLimit(.minutes(1))) func anotherSubmittersJobCannotBeCancelledOrSeen() async throws {
+@Test(.timeLimit(.minutes(1))) func anotherSubmittersJobCannotBeCanceledOrSeen() async throws {
   let harness = try Harness()
   let job = try await harness.submit(by: Fleet.laptop)
   await expectRejection(.notFound) {
@@ -576,7 +576,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
   #expect(try await harness.job(job.jobID, for: Fleet.otherAgent).state == .assigned)
 }
 
-@Test(.timeLimit(.minutes(1))) func aJobIsNeverCancelledOnARosterOlderThanTheOneItWasAcceptedUnder()
+@Test(.timeLimit(.minutes(1))) func aJobIsNeverCanceledOnARosterOlderThanTheOneItWasAcceptedUnder()
   async throws
 {
   let harness = try Harness()
@@ -595,7 +595,7 @@ private func reinstating(_ id: String, in roster: VerifiedRoster, fleet: Fleet) 
 
 // MARK: Waking waiting claims
 
-@Test(.timeLimit(.minutes(1))) func cancellingAnOfferedJobWakesAClaimItWasHoldingBack() async throws {
+@Test(.timeLimit(.minutes(1))) func cancelingAnOfferedJobWakesAClaimItWasHoldingBack() async throws {
   let harness = try Harness()
   for _ in 0..<3 { _ = try await harness.submit(by: Fleet.agent) }
   let first = try await harness.offer()

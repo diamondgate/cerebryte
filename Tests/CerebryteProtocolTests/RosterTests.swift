@@ -474,7 +474,7 @@ enum StructuralCase: CaseIterable, Sendable {
   case presenceEqualsIdentityKey, malformedKey, malformedReleaseKey, vaultNodeUnknown, vaultNodeNotANode
   case duplicateVaultNode, identityExpiryBeyondIJSON, bindingExpiryBeyondIJSON, negativeExpiry
   case wildcardTierName, wildcardRoleName, wildcardLabel, ownFalseInGrant, ownFalseInBinding
-  case scopeNotInCatalogue, nodeOnlyPermissionOnOperator, nodeOnlyPermissionOnConsole
+  case scopeNotInCatalog, nodeOnlyPermissionOnOperator, nodeOnlyPermissionOnConsole
   case capsOnOperator, capsWithTwoGPUs, capsWithThreeVMSlots, capBeyondIJSON, negativeCap
   case nodeWithoutCaps, capsWithoutCPU, capsWithoutMemory, bindingNarrowsADimensionItsRoleLacks
   case nodeGrantWithDeviceCondition, nodeGrantWithVaultCondition
@@ -487,7 +487,7 @@ enum StructuralCase: CaseIterable, Sendable {
     case .invalidIdentityID, .wildcardPermission, .wildcardTierName, .wildcardRoleName, .wildcardLabel:
       .invalidName
     case .ownFalseInGrant, .ownFalseInBinding: .invalidScope
-    case .scopeNotInCatalogue, .bindingNarrowsADimensionItsRoleLacks: .scopeNotAllowed
+    case .scopeNotInCatalog, .bindingNarrowsADimensionItsRoleLacks: .scopeNotAllowed
     case .nodeWithoutCaps, .capsWithoutCPU, .capsWithoutMemory: .missingCapacityCaps
     case .nodeGrantWithDeviceCondition, .nodeGrantWithVaultCondition: .conditionNotAllowed
     case .nodeOnlyPermissionOnOperator, .nodeOnlyPermissionOnConsole: .nodeOnlyPermissionBoundToNonNode
@@ -537,7 +537,7 @@ enum StructuralCase: CaseIterable, Sendable {
     case .wildcardLabel: roster.identities[2].labels = ["gpu*"]
     case .ownFalseInGrant: roster.roles[1].grants[0].scope.own = false
     case .ownFalseInBinding: roster.identities[3].bindings[0].scope = GrantScope(own: false)
-    case .scopeNotInCatalogue: roster.roles[0].grants[0].scope.endpoints = ["/v1/jobs"]
+    case .scopeNotInCatalog: roster.roles[0].grants[0].scope.endpoints = ["/v1/jobs"]
     case .nodeOnlyPermissionOnOperator, .nodeOnlyPermissionOnConsole:
       roster.roles.append(
         RosterRole(
@@ -673,8 +673,8 @@ func repositoryScopeEntriesFollowTheRepositoryGrammar(entry: String, accepted: B
   }
 }
 
-/// A binding may narrow only dimensions some catalogued permission of its role has. A permission outside the
-/// catalogue has none, so it never makes a narrowing allowed.
+/// A binding may narrow only dimensions some cataloged permission of its role has. A permission outside the
+/// catalog has none, so it never makes a narrowing allowed.
 @Test(.timeLimit(.minutes(1))) func aBindingMayNarrowOnlyDimensionsItsRolesPermissionsHave() throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
@@ -770,7 +770,7 @@ func nodeRouteBoundToANonNodeIsRefused(identity index: Int) throws {
 }
 
 @Test(.timeLimit(.minutes(1))) func nodeRouteIsNodeOnlyWithNoFloorAndNoScopes() throws {
-  let route = try #require(Permission.catalogue.first { $0.name == "node.route" })
+  let route = try #require(Permission.catalog.first { $0.name == "node.route" })
   #expect(route == .nodeRoute)
   #expect(route.nodeOnly)
   #expect(route.floor == .condition(.none))
@@ -1118,9 +1118,9 @@ struct RosterFixture {
   }
 }
 
-/// A node passes the compiled catalogue's console-floored permissions to its roster verifier, never
-/// configuration; none of today's catalogue is one, and a node evaluates none.
-@Test(.timeLimit(.minutes(1))) func theConsoleOnlyPermissionsAreTheCataloguesConsoleFloors() {
+/// A node passes the compiled catalog's console-floored permissions to its roster verifier, never
+/// configuration; none of today's catalog is one, and a node evaluates none.
+@Test(.timeLimit(.minutes(1))) func theConsoleOnlyPermissionsAreTheCatalogsConsoleFloors() {
   #expect(Permission.consoleOnly.isEmpty)
-  #expect(Permission.catalogue.allSatisfy { $0.floor != .condition(.console) })
+  #expect(Permission.catalog.allSatisfy { $0.floor != .condition(.console) })
 }

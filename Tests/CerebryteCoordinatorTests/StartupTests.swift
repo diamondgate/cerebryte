@@ -281,7 +281,7 @@ private func changedSettings(
       try connection.row(
         "SELECT state || ' ' || state_reason FROM jobs WHERE lower(hex(job_id)) = ?1", [.text(queued.jobID)]
       ) { try $0.text(0) }
-    } == "cancelled submitter_not_active")
+    } == "canceled submitter_not_active")
 }
 
 private enum StartupTestError: Error { case notCreated }

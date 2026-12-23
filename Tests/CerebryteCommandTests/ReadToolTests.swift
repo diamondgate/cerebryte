@@ -88,7 +88,7 @@ func definitionsAreReadsThatNeedNoTouch() async throws {
   #expect(
     listJobs.definition.parameters.map(\.kind) == [
       .enumeration([
-        "queued", "assigned", "running", "cancel_requested", "succeeded", "failed", "cancelled", "expired",
+        "queued", "assigned", "running", "cancel_requested", "succeeded", "failed", "canceled", "expired",
         "outcome_unknown",
       ]),
       .enumeration(["urgent", "interactive", "ci", "batch", "background"]),
@@ -259,6 +259,7 @@ func getJobWrapsTheResultAsUntrusted() async throws {
   try await serving(scene) { coordinator in
     let id = try await submitted(scene, at: coordinator)
     _ = try await scene.queue.heartbeat(try scene.fleet.heartbeat(by: Fleet.mac))
+    await scene.queue.completeClockExchange(of: Fleet.mac, agreeingWith: scene.fleet.clock)
     guard case .offer(let offer) = try await scene.queue.claim(try scene.fleet.claim(by: Fleet.mac)) else {
       throw SceneError.noOffer
     }

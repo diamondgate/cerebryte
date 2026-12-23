@@ -167,9 +167,13 @@ private struct RosterCarrier: Decodable {
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
   let now = fleet.clock.unixSeconds
-  let body = try fleet.encode(CerebryteJobs.HeartbeatBody(capacity: Fleet.defaultCapacity, running: []))
   let behind = { @Sendable (issuedAt: Int64) in
-    try fleet.sign(.heartbeat, body: body, by: Fleet.mac, issuedAt: issuedAt, epoch: 0, rosterVersion: 0)
+    let body = try fleet.encode(
+      CerebryteJobs.HeartbeatBody(
+        capacity: Fleet.defaultCapacity, running: [],
+        clock: fleet.heartbeatClock(.ok, highWater: issuedAt, at: issuedAt)))
+    return try fleet.sign(
+      .heartbeat, body: body, by: Fleet.mac, issuedAt: issuedAt, epoch: 0, rosterVersion: 0)
   }
   try await coordinator.application().test(.router) { client in
     #expect(try await client.put("/roster", fleet.roster.encoded).status == .ok)
@@ -205,11 +209,11 @@ private struct RosterCarrier: Decodable {
   #expect(refused.allSatisfy { $0.0 == .info && $0.2["reason"] == "malformed" })
   #expect(log.all.filter { $0.1 == "roster_checkpoint_publication_refused" }.count == 1)
   #expect(
-    coordinator.queue.metrics.series(MetricCatalogue.rosterRejectionsTotal) == [
+    coordinator.queue.metrics.series(MetricCatalog.rosterRejectionsTotal) == [
       ["source": "publish", "reason": "malformed"]: 100
     ])
   #expect(
-    coordinator.queue.metrics.series(MetricCatalogue.rosterCheckpointRejectionsTotal) == [
+    coordinator.queue.metrics.series(MetricCatalog.rosterCheckpointRejectionsTotal) == [
       ["source": "publish", "reason": "malformed"]: 1
     ])
 }

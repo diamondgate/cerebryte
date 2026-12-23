@@ -188,7 +188,7 @@ struct Cancel: Command {
   static let configuration = CommandConfiguration(
     abstract: "Cancel one of your jobs.",
     discussion: """
-      Signs a job-cancel and sends it. A queued or offered job is cancelled at once; a running one moves to \
+      Signs a job-cancel and sends it. A queued or offered job is canceled at once; a running one moves to \
       cancel_requested and its worker, which checks the cancel itself, stops it. Prints the job after the cancel.
       """)
 
@@ -300,7 +300,7 @@ enum JobView {
   }
 
   private static func isSettled(_ state: Components.Schemas.JobState) -> Bool {
-    [.succeeded, .failed, .cancelled, .expired, .outcome_unknown].contains(state)
+    [.succeeded, .failed, .canceled, .expired, .outcome_unknown].contains(state)
   }
 
   /// Prints the job, and the verdict on its result: in text, or, for `--json`, the API's JSON with the verdict on

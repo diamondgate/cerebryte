@@ -82,9 +82,9 @@ enum EnrollmentCeiling {
   /// permission is held there when the binding has its own tier list and every entry is the name of a current tier
   /// whose ceremony is `auto`. The binding narrows every tier list of its role, so the role's own lists may use
   /// patterns. A roster's tier names never hold `*`, so no pattern is such a name. `floors` gives each permission's
-  /// floor, by name: the catalogue's.
+  /// floor, by name: the catalog's.
   static func isExceeded(
-    by grant: EnrollmentGrant, in roster: RosterDocument, floors: [String: PermissionFloor] = catalogueFloors
+    by grant: EnrollmentGrant, in roster: RosterDocument, floors: [String: PermissionFloor] = catalogFloors
   ) -> Bool {
     guard !grant.vaultNode, grant.kind != .console else { return true }
     let lowest = Set(roster.tiers.filter { $0.ceremony == .auto }.map(\.name))
@@ -92,7 +92,7 @@ enum EnrollmentCeiling {
       // An unknown role grants nothing; the roster's own checks refuse it.
       guard let role = roster.roles.first(where: { $0.name == binding.role }) else { continue }
       for roleGrant in role.grants {
-        // A permission outside the catalogue loads but never matches, so it grants nothing.
+        // A permission outside the catalog loads but never matches, so it grants nothing.
         guard let floor = floors[roleGrant.permission] else { continue }
         if Self.isRaised(floor) { return true }
         guard case .byTier = floor else { continue }
@@ -102,8 +102,8 @@ enum EnrollmentCeiling {
     return false
   }
 
-  static let catalogueFloors = Dictionary(
-    uniqueKeysWithValues: Permission.catalogue.map { ($0.name, $0.floor) })
+  static let catalogFloors = Dictionary(
+    uniqueKeysWithValues: Permission.catalog.map { ($0.name, $0.floor) })
 
   /// A floor that needs a condition whatever the tier, or at the lowest level already. Any other floor set by tier
   /// is judged by the tiers a grant reaches.

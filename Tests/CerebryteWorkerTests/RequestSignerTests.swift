@@ -38,7 +38,10 @@ private struct NoBootClock: BootClock {
   let reading = clockGuard.rawReading()
   let request = try signer.sign(
     .heartbeat, at: reading.instant,
-    body: HeartbeatBody(capacity: Fleet.defaultCapacity, running: [], clock: nil), under: nil)
+    body: HeartbeatBody(
+      capacity: Fleet.defaultCapacity, running: [],
+      clock: HeartbeatClock(state: .ok, highWater: Fleet.start, sentAtMilliseconds: reading.milliseconds)),
+    under: nil)
   let header = try SignedObject(parsing: request.encoded).header
   #expect(header.issuedAt == wholeSeconds(milliseconds: reading.milliseconds))
   #expect(header.expiresAt == header.issuedAt + RequestSigner.lifetime(of: .heartbeat))

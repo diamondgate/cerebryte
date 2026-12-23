@@ -33,8 +33,11 @@ private struct Publication: Decodable, Equatable {
 /// A mark an hour ahead of the fleet's clock: what a node whose clock ran ahead an hour and was corrected holds.
 private let futureMark = Fleet.start + 3_600
 
-private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
-  HeartbeatClock(state: .behind, highWater: highWater)
+/// A heartbeat's `clock` behind `highWater`, signed now by `fleet`'s clock unless at `issuedAt`.
+private func behind(_ fleet: Fleet, _ highWater: Int64 = futureMark, at issuedAt: Int64? = nil)
+  -> HeartbeatClock
+{
+  fleet.heartbeatClock(.behind, highWater: highWater, at: issuedAt)
 }
 
 @Test(.timeLimit(.minutes(1))) func aResetOfAnotherNodeIsHeldAndRelayedWhileItsNodeReportsTheMarkItReplaces()
@@ -45,7 +48,7 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   let log = CapturedLog()
   let reset = try fleet.clockReset(for: Fleet.mac, replaces: futureMark)
   try await coordinator.application(log: log).test(.router) { client in
-    let first = try await client.post("/nodes/heartbeat", try fleet.heartbeat(clock: behind()))
+    let first = try await client.post("/nodes/heartbeat", try fleet.heartbeat(clock: behind(fleet)))
     #expect(first.status == .ok)
     #expect(try first.json(CarriedReset.self).reset == nil)
 
@@ -57,13 +60,13 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     // The same bytes again change nothing.
     #expect(try await client.put("/nodes/\(Fleet.mac)/clock-reset", reset).status == .ok)
 
-    let relayed = try await client.post("/nodes/heartbeat", try fleet.heartbeat(clock: behind()))
+    let relayed = try await client.post("/nodes/heartbeat", try fleet.heartbeat(clock: behind(fleet)))
     #expect(try relayed.json(CarriedReset.self).reset == reset)
     // Not to a node reporting another mark, or not behind, or reporting no clock, nor to another node.
     for heartbeat in [
-      try fleet.heartbeat(clock: behind(futureMark - 1)),
-      try fleet.heartbeat(clock: HeartbeatClock(state: .holding, highWater: futureMark)),
-      try fleet.heartbeat(), try fleet.heartbeat(by: Fleet.otherMac, clock: behind()),
+      try fleet.heartbeat(clock: behind(fleet, futureMark - 1)),
+      try fleet.heartbeat(clock: fleet.heartbeatClock(.holding, highWater: futureMark)),
+      try fleet.heartbeat(), try fleet.heartbeat(by: Fleet.otherMac, clock: behind(fleet)),
     ] {
       let answer = try await client.post("/nodes/heartbeat", heartbeat)
       #expect(answer.status == .ok)
@@ -71,10 +74,10 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     }
     // Once it expires by the coordinator's clock it is relayed no more.
     fleet.clock.advance(by: 301)
-    let late = try await client.post("/nodes/heartbeat", try fleet.heartbeat(clock: behind()))
+    let late = try await client.post("/nodes/heartbeat", try fleet.heartbeat(clock: behind(fleet)))
     #expect(try late.json(CarriedReset.self).reset == nil)
   }
-  #expect(coordinator.queue.metrics.value(MetricCatalogue.clockResetPublishedTotal) == 1)
+  #expect(coordinator.queue.metrics.value(MetricCatalog.clockResetPublishedTotal) == 1)
   let lines = log.all.filter { $0.1 == "clock_reset_published" }.map(\.2)
   #expect(lines.count == 2)
   #expect(lines.first?["outcome"] == "held")
@@ -118,7 +121,7 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
       #expect(answer.problem?.reason == reason)
     }
     // None of them is held for its node.
-    let answer = try await client.post("/nodes/heartbeat", try fleet.heartbeat(clock: behind()))
+    let answer = try await client.post("/nodes/heartbeat", try fleet.heartbeat(clock: behind(fleet)))
     #expect(try answer.json(CarriedReset.self).reset == nil)
   }
   // Each reason is logged once within the window: the second `not_found` is only counted.
@@ -129,10 +132,10 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   }
   #expect(refused.map { $0["reason"] } == reasons)
   #expect(refused.first?["node_id"] == "\(Fleet.mac)")
-  let counted = coordinator.queue.metrics.series(MetricCatalogue.clockResetRefusedTotal)
+  let counted = coordinator.queue.metrics.series(MetricCatalog.clockResetRefusedTotal)
   #expect(counted[["reason": "signers_not_authorized"]] == 1)
   #expect(counted[["reason": "not_found"]] == 2)
-  #expect(coordinator.queue.metrics.value(MetricCatalogue.clockResetPublishedTotal) == nil)
+  #expect(coordinator.queue.metrics.value(MetricCatalog.clockResetPublishedTotal) == nil)
 }
 
 /// A reset for a node the roster has suspended is not held: its node takes no work to be reset for.
@@ -176,7 +179,7 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   #expect(lines.map { $0["suppressed"] } == ["0", "3"])
   let reason = try #require(lines.first?["reason"]).description
   #expect(
-    coordinator.queue.metrics.series(MetricCatalogue.clockResetRefusedTotal)[[
+    coordinator.queue.metrics.series(MetricCatalog.clockResetRefusedTotal)[[
       "reason": Reason(token: reason).rawValue
     ]] == 5)
 }
@@ -219,11 +222,11 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     #expect(claimed.status == .noContent)
   }
   let metrics = coordinator.queue.metrics
-  #expect(metrics.series(MetricCatalogue.clockWorkRefusedTotal).isEmpty)
+  #expect(metrics.series(MetricCatalog.clockWorkRefusedTotal).isEmpty)
   for operation in ["claimJob", "reportHeartbeat"] {
     #expect(
       metrics.value(
-        MetricCatalogue.queueRejectionsTotal, ["operation": operation, "reason": "signed_before_reset"]) == 1)
+        MetricCatalog.queueRejectionsTotal, ["operation": operation, "reason": "signed_before_reset"]) == 1)
   }
 }
 
@@ -260,7 +263,7 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     #expect(try held.json(Publication.self).outcome == "held")
   }
   #expect(
-    coordinator.queue.metrics.series(MetricCatalogue.clockResetRefusedTotal) == [
+    coordinator.queue.metrics.series(MetricCatalog.clockResetRefusedTotal) == [
       ["reason": "reset_predates_coordinator_reset"]: 1
     ])
   #expect(log.lines("clock_reset_refused").map { $0["reason"] } == ["reset_predates_coordinator_reset"])
@@ -339,10 +342,10 @@ func aResetOfTheCoordinatorsMarkMustAgreeWithItsClockWithinItsRefuseLimit(refuse
     #expect(again.problem?.reason == "mark_mismatch")
   }
   let metrics = coordinator.queue.metrics
-  #expect(metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
-  #expect(metrics.value(MetricCatalogue.clockResetPublishedTotal) == 1)
-  #expect(metrics.value(MetricCatalogue.clockWorkRefusedTotal, ["operation": "publishClockReset"]) == 1)
-  #expect(metrics.series(MetricCatalogue.clockResetRefusedTotal)[["reason": "mark_mismatch"]] == 2)
+  #expect(metrics.value(MetricCatalog.clockResetAppliedTotal) == 1)
+  #expect(metrics.value(MetricCatalog.clockResetPublishedTotal) == 1)
+  #expect(metrics.value(MetricCatalog.clockWorkRefusedTotal, ["operation": "publishClockReset"]) == 1)
+  #expect(metrics.series(MetricCatalog.clockResetRefusedTotal)[["reason": "mark_mismatch"]] == 2)
   let alert = try #require(log.all.first { $0.1 == "clock_reset_applied" })
   #expect(alert.2["alert"] == "true")
   #expect(alert.2["replaced_high_water"] == "\(futureMark)")
@@ -366,14 +369,16 @@ func aResetOfTheCoordinatorsMarkMustAgreeWithItsClockWithinItsRefuseLimit(refuse
   let reset = try fleet.clockReset(for: Fleet.mac, replaces: ahead, issuedAt: Fleet.start + 2)
   try await coordinator.application().test(.router) { client in
     #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat(issuedAt: ahead)).status == .ok)
-    let corrected = try fleet.heartbeat(issuedAt: Fleet.start + 1, clock: behind(ahead))
+    let corrected = try fleet.heartbeat(
+      issuedAt: Fleet.start + 1, clock: behind(fleet, ahead, at: Fleet.start + 1))
     let refused = try await client.post("/nodes/heartbeat", corrected)
     #expect(try refused.json(CarriedReset.self).reason == "stale_heartbeat")
     #expect(try refused.json(CarriedReset.self).reset == nil)
 
     #expect(try await client.put("/nodes/\(Fleet.mac)/clock-reset", reset).status == .ok)
     let carried = try await client.post(
-      "/nodes/heartbeat", try fleet.heartbeat(issuedAt: Fleet.start + 2, clock: behind(ahead)))
+      "/nodes/heartbeat",
+      try fleet.heartbeat(issuedAt: Fleet.start + 2, clock: behind(fleet, ahead, at: Fleet.start + 2)))
     #expect(try carried.json(CarriedReset.self).reason == "stale_heartbeat")
     #expect(try carried.json(CarriedReset.self).reset == reset)
 
@@ -381,17 +386,19 @@ func aResetOfTheCoordinatorsMarkMustAgreeWithItsClockWithinItsRefuseLimit(refuse
     let quarantined = { (issuedAt: Int64) in
       try fleet.heartbeat(
         issuedAt: issuedAt,
-        clock: HeartbeatClock(state: .quarantined, highWater: issuedAt, appliedReset: hash))
+        clock: fleet.heartbeatClock(.quarantined, highWater: issuedAt, appliedReset: hash, at: issuedAt))
     }
     // Naming no reset applied: refused, whatever mark it reports.
     let unnamed = try await client.post(
       "/nodes/heartbeat",
       try fleet.heartbeat(
-        issuedAt: Fleet.start + 3, clock: HeartbeatClock(state: .quarantined, highWater: Fleet.start + 3)))
+        issuedAt: Fleet.start + 3,
+        clock: fleet.heartbeatClock(.quarantined, highWater: Fleet.start + 3, at: Fleet.start + 3)))
     #expect(unnamed.problem?.reason == "stale_heartbeat")
     // The mark still the one replaced: refused.
     let unapplied = try await client.post(
-      "/nodes/heartbeat", try fleet.heartbeat(issuedAt: Fleet.start + 3, clock: behind(ahead)))
+      "/nodes/heartbeat",
+      try fleet.heartbeat(issuedAt: Fleet.start + 3, clock: behind(fleet, ahead, at: Fleet.start + 3)))
     #expect(unapplied.problem?.reason == "stale_heartbeat")
 
     let applied = try await client.post("/nodes/heartbeat", try quarantined(Fleet.start + 5))
@@ -493,6 +500,7 @@ func aResetOfTheCoordinatorsMarkMustAgreeWithItsClockWithinItsRefuseLimit(refuse
     throw CoordinatorTestError.notCreated
   }
   _ = try await coordinator.queue.heartbeat(try fleet.heartbeat(by: Fleet.mac))
+  await coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
   guard case .offer(let offer) = try await coordinator.queue.claim(try fleet.claim(by: Fleet.mac)) else {
     throw CoordinatorTestError.unexpected
   }

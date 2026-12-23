@@ -18,14 +18,14 @@ private func decision(_ result: String, _ reason: String) -> [String: String] {
 @Test(.timeLimit(.minutes(1))) func aHolderOfMetricsReadReadsTheRegistry() async throws {
   let harness = try Harness()
   harness.queue.metrics.increment(
-    MetricCatalogue.directoryRequestsTotal, labels: [LabelValue(HandlingResult.accepted)])
+    MetricCatalog.directoryRequestsTotal, labels: [LabelValue(HandlingResult.accepted)])
   let snapshot = try await harness.queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 1_234)
   #expect(snapshot.process.role == .coordinator)
   #expect(snapshot.process.collectedAt == 1_234)
   let names = Set(snapshot.families.map(\.name))
-  #expect(names.contains(MetricCatalogue.directoryRequestsTotal.exportedName))
+  #expect(names.contains(MetricCatalog.directoryRequestsTotal.exportedName))
   #expect(
-    harness.queue.metrics.series(MetricCatalogue.authzDecisionsTotal) == [decision("allowed", "none"): 1])
+    harness.queue.metrics.series(MetricCatalog.authzDecisionsTotal) == [decision("allowed", "none"): 1])
 }
 
 @Test(.timeLimit(.minutes(1))) func anIdentityWithoutMetricsReadIsRefusedAndCounted() async throws {
@@ -34,7 +34,7 @@ private func decision(_ result: String, _ reason: String) -> [String: String] {
     _ = try await harness.queue.metricsSnapshot(for: Fleet.agent, collectedAt: 0)
   }
   // Every other permission, unrestricted, is not this one.
-  let others = Permission.catalogue.filter { $0 != .metricsRead && !$0.nodeOnly }.map {
+  let others = Permission.catalog.filter { $0 != .metricsRead && !$0.nodeOnly }.map {
     Grant(permission: $0.name, scope: GrantScope(), condition: .none)
   }
   try harness.changeRoster { $0.bind(Fleet.laptop, toRoleWith: others) }
@@ -42,7 +42,7 @@ private func decision(_ result: String, _ reason: String) -> [String: String] {
     _ = try await harness.queue.metricsSnapshot(for: Fleet.laptop, collectedAt: 0)
   }
   #expect(
-    harness.queue.metrics.series(MetricCatalogue.authzDecisionsTotal) == [
+    harness.queue.metrics.series(MetricCatalog.authzDecisionsTotal) == [
       decision("denied", "permission_not_granted"): 2
     ])
 }

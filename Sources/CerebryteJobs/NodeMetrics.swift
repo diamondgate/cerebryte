@@ -3,7 +3,7 @@ import Foundation
 
 /// `node-metrics`: a worker's metrics, its totals since it started, never deltas (docs/spec/metrics.md, "Worker
 /// reports"). The signer is the node reported on; the body names no node. The coordinator checks each sample
-/// against the catalogue itself, so a sample it does not know costs that sample, not the report.
+/// against the catalog itself, so a sample it does not know costs that sample, not the report.
 public struct NodeMetricsBody: Codable, Equatable, Sendable {
   /// The most samples one report holds.
   public static let maximumSamples = 512
@@ -74,7 +74,7 @@ public struct NodeMetricsBody: Codable, Equatable, Sendable {
   }
 }
 
-/// One series of a report: a family of the catalogue by its name without the namespace, its labels, and its value.
+/// One series of a report: a family of the catalog by its name without the namespace, its labels, and its value.
 public struct NodeMetricSample: Codable, Equatable, Sendable {
   /// The largest value a sample holds: 2^53 - 1, the largest integer JSON carries exactly (RFC 7493).
   public static let maximumValue = maximumInteger

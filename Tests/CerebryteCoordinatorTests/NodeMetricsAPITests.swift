@@ -30,7 +30,7 @@ import Testing
   }
   #expect(await coordinator.queue.heldNodeMetrics[Fleet.mac]?.encoded == newer)
   #expect(
-    coordinator.queue.metrics.series(MetricCatalogue.queueRejectionsTotal) == [
+    coordinator.queue.metrics.series(MetricCatalog.queueRejectionsTotal) == [
       ["operation": "reportNodeMetrics", "reason": "stale_report"]: 1,
       ["operation": "reportNodeMetrics", "reason": "replayed"]: 1,
     ])

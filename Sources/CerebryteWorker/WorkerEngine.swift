@@ -201,11 +201,11 @@ public actor WorkerEngine {
     }
     clockReport = report
     metrics.exportClock(environment.clockGuard.status)
-    metrics.set(MetricCatalogue.clockOffsetMeasured, to: 0)
+    metrics.set(MetricCatalog.clockOffsetMeasured, to: 0)
     gaugeCapacity()
   }
 
-  /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until cancelled. Refuses to
+  /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until canceled. Refuses to
   /// start when what the last process left cannot be settled.
   ///
   /// - Parameters:
@@ -398,7 +398,7 @@ public actor WorkerEngine {
   /// waits for the next heartbeat's reply. One told started that never began runs, but only once a reply says it is
   /// still the node's with no stop for it, since it may have been stopped or reassigned meanwhile. One that began
   /// executing may have run in part, so it is reported as an infrastructure failure and never run again. A cancel
-  /// obeyed before the restart stays obeyed: its attempt reports `cancelled`. Results not yet answered are delivered.
+  /// obeyed before the restart stays obeyed: its attempt reports `canceled`. Results not yet answered are delivered.
   ///
   /// Each is counted in `worker_restart_recoveries_total` by its kind as it is settled: a start confirmed once it
   /// runs, a result once the coordinator answers it.
@@ -413,8 +413,8 @@ public actor WorkerEngine {
           countRecovery(.droppedAttempt)
         }
       case (.toldStarted, .some), (.executing, .some):
-        try finish(attempt.reference, from: attempt.phase, .cancelled, exitCode: nil, reason: nil)
-        countRecovery(.cancelledRun)
+        try finish(attempt.reference, from: attempt.phase, .canceled, exitCode: nil, reason: nil)
+        countRecovery(.canceledRun)
       case (.toldStarted, .none):
         awaitingConfirmation.insert(attempt.reference)
       case (.executing, .none):
@@ -501,7 +501,7 @@ public actor WorkerEngine {
     }
   }
 
-  /// Logs and counts each memory-pressure event the host signals while attempts run, until cancelled.
+  /// Logs and counts each memory-pressure event the host signals while attempts run, until canceled.
   func watchMemoryPressure() async {
     for await level in environment.memory.pressureEvents() where isRunningAttempts {
       countMemoryPressure(level)
@@ -512,7 +512,7 @@ public actor WorkerEngine {
   /// Reads the swap in use while attempts run, and logs it when any is.
   private func readSwap() {
     guard isRunningAttempts, let used = environment.memory.swapUsedBytes() else { return }
-    metrics.set(MetricCatalogue.workerSwapUsedBytes, to: Double(used))
+    metrics.set(MetricCatalog.workerSwapUsedBytes, to: Double(used))
     guard used > 0 else { return }
     environment.logger.info("swap_in_use", metadata: ["bytes": "\(used)"])
   }
@@ -545,7 +545,7 @@ public actor WorkerEngine {
     watchPrekeyPublication()
     gaugeOutbox()
     let unanswered = uptime.seconds - lastAnsweredAt
-    metrics.set(MetricCatalogue.workerCoordinatorUnansweredSeconds, to: Double(unanswered))
+    metrics.set(MetricCatalog.workerCoordinatorUnansweredSeconds, to: Double(unanswered))
     // A node its roster takes out of service expects its heartbeats refused.
     guard unanswered > environment.alertThresholds.coordinatorUnreachableAfterSeconds, !unreachableRaised,
       !standing.isOutOfService
@@ -621,7 +621,7 @@ public actor WorkerEngine {
         "coordinator_reachable", metadata: ["unanswered_seconds": "\(uptime.seconds - lastAnsweredAt)"])
     }
     lastAnsweredAt = uptime.seconds
-    metrics.set(MetricCatalogue.workerCoordinatorUnansweredSeconds, to: 0)
+    metrics.set(MetricCatalog.workerCoordinatorUnansweredSeconds, to: 0)
   }
 
   /// Raises `clock_skew_suspected` for a refusal for a request's time window, once per episode, and not while a
@@ -871,7 +871,7 @@ public actor WorkerEngine {
   /// coordinator asks for it.
   func countResend(of objectType: ObjectType) {
     metrics.increment(
-      MetricCatalogue.workerRequestsResentTotal,
+      MetricCatalog.workerRequestsResentTotal,
       labels: [LabelValue(ObjectTypeLabel(objectType)), LabelValue(Reason.rosterChanged)])
     environment.logger.info(
       "request_resent_roster_changed", metadata: ["object_type": "\(objectType.name)"])

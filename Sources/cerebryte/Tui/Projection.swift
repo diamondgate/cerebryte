@@ -31,10 +31,10 @@ enum Projection {
 
   static func fleetHealth(_ snapshot: Components.Schemas.MetricsSnapshot) -> JSONValue {
     var members: [String: JSONValue] = [
-      "nodes_by_liveness": counts(snapshot, MetricCatalogue.nodes, by: "liveness", LivenessLabel.self),
-      "queue": counts(snapshot, MetricCatalogue.queueJobs, by: "state", OpenJobState.self),
+      "nodes_by_liveness": counts(snapshot, MetricCatalog.nodes, by: "liveness", LivenessLabel.self),
+      "queue": counts(snapshot, MetricCatalog.queueJobs, by: "state", OpenJobState.self),
     ]
-    let ages = samples(of: MetricCatalogue.nodeHeartbeatAgeSeconds, in: snapshot).compactMap(\.value)
+    let ages = samples(of: MetricCatalog.nodeHeartbeatAgeSeconds, in: snapshot).compactMap(\.value)
     if let oldest = ages.max() { members["oldest_heartbeat_age_seconds"] = whole(oldest) }
     return .object(members)
   }
@@ -42,7 +42,7 @@ enum Projection {
   static func nodes(
     _ nodes: [RosterIdentity], metrics: Components.Schemas.MetricsSnapshot
   ) -> JSONValue {
-    let heartbeats = samples(of: MetricCatalogue.nodeHeartbeatAgeSeconds, in: metrics)
+    let heartbeats = samples(of: MetricCatalog.nodeHeartbeatAgeSeconds, in: metrics)
     let listed = nodes.map { node -> JSONValue in
       var members: [String: JSONValue] = [
         "id": .string(node.id), "kind": .string(node.kind.rawValue),
@@ -136,7 +136,7 @@ enum Projection {
   }
 
   /// `job` as a cancel left it; its id is the one signed.
-  static func cancelled(_ job: Components.Schemas.Job) -> (JSONValue, [UntrustedText]) {
+  static func canceled(_ job: Components.Schemas.Job) -> (JSONValue, [UntrustedText]) {
     var rejected: [UntrustedText] = []
     let members: [String: JSONValue] = [
       "job_id": checked(job.job_id, "job_id", isJobID, &rejected), "state": .string(job.state.rawValue),

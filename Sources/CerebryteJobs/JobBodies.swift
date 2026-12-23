@@ -205,10 +205,10 @@ public struct DirectoryRequestBody: Codable, Equatable, Sendable {
 public struct HeartbeatBody: Codable, Equatable, Sendable {
   public var capacity: Capacity
   public var running: [AttemptReference]
-  /// The node's clock guard as it signs (docs/spec/time.md, "Reset"); absent from a node that does not report it.
-  public var clock: HeartbeatClock?
+  /// The node's clock guard as it signs (docs/spec/time.md, "Reset"), and the time it signed at.
+  public var clock: HeartbeatClock
 
-  public init(capacity: Capacity, running: [AttemptReference], clock: HeartbeatClock? = nil) {
+  public init(capacity: Capacity, running: [AttemptReference], clock: HeartbeatClock) {
     self.capacity = capacity
     self.running = running
     self.clock = clock
@@ -224,13 +224,13 @@ public struct HeartbeatClock: Codable, Equatable, Sendable {
   /// The content hash of the latest reset the node applied, base64; absent before any.
   public var appliedReset: Data?
   /// The node's raw clock when it signed the heartbeat, Unix milliseconds, in the whole second of the header's
-  /// `issued_at`; absent from a node that does not measure.
-  public var sentAtMilliseconds: Int64?
+  /// `issued_at`.
+  public var sentAtMilliseconds: Int64
   /// The last heartbeat the node had an answer to; absent before any.
   public var lastExchange: HeartbeatExchange?
 
   public init(
-    state: HeartbeatClockState, highWater: Int64, appliedReset: Data? = nil, sentAtMilliseconds: Int64? = nil,
+    state: HeartbeatClockState, highWater: Int64, appliedReset: Data? = nil, sentAtMilliseconds: Int64,
     lastExchange: HeartbeatExchange? = nil
   ) {
     self.state = state
@@ -254,13 +254,11 @@ public struct HeartbeatClock: Codable, Equatable, Sendable {
     guard appliedReset.map({ $0.count == 32 }) ?? true else {
       throw .invalidBody("applied_reset is not a content hash")
     }
-    if let sentAtMilliseconds {
-      guard isIJSONInteger(sentAtMilliseconds) else {
-        throw .invalidBody("sent_at_milliseconds out of range")
-      }
-      guard wholeSeconds(milliseconds: sentAtMilliseconds) == issuedAt else {
-        throw .invalidBody("sent_at_milliseconds is not in the second of issued_at")
-      }
+    guard isIJSONInteger(sentAtMilliseconds) else {
+      throw .invalidBody("sent_at_milliseconds out of range")
+    }
+    guard wholeSeconds(milliseconds: sentAtMilliseconds) == issuedAt else {
+      throw .invalidBody("sent_at_milliseconds is not in the second of issued_at")
     }
     try lastExchange?.validated()
   }
@@ -321,7 +319,7 @@ public struct Capacity: Codable, Equatable, Sendable {
 
 /// How an attempt ended, as its worker reports it.
 public enum Outcome: String, Codable, Sendable, CaseIterable {
-  case succeeded, failed, cancelled
+  case succeeded, failed, canceled
   /// The worker refused the job before starting it, for example because the spec failed its checks.
   case refused
   /// The run broke for reasons outside the job: VM crash, disk full.

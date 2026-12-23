@@ -38,7 +38,7 @@ extension Harness {
   func held(_ node: String = Fleet.mac) async -> NodeMetricsReport? { await queue.heldNodeMetrics[node] }
 
   func reported(_ result: HandlingResult) -> Double? {
-    queue.metrics.value(MetricCatalogue.nodeMetricsReportsTotal, ["result": result.rawValue])
+    queue.metrics.value(MetricCatalog.nodeMetricsReportsTotal, ["result": result.rawValue])
   }
 }
 
@@ -53,11 +53,11 @@ extension Harness {
   #expect(held.receivedAt == Fleet.start + 30)
   #expect(held.encoded == report)
   #expect(
-    held.samples.map(\.family) == [MetricCatalogue.workerOffersTotal, MetricCatalogue.workerAttemptsRunning])
+    held.samples.map(\.family) == [MetricCatalog.workerOffersTotal, MetricCatalog.workerAttemptsRunning])
   #expect(harness.reported(.accepted) == 1)
   #expect(
     harness.queue.metrics.value(
-      MetricCatalogue.authzDecisionsTotal,
+      MetricCatalog.authzDecisionsTotal,
       ["verifier": "coordinator", "permission": "node.heartbeat", "result": "allowed", "reason": "none"]) == 1
   )
 }
@@ -139,7 +139,7 @@ func aReportTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64, det
 @Test(.timeLimit(.minutes(1))) func aRunChangeIsCountedPerNode() async throws {
   let harness = try Harness()
   let changes = { (node: String) in
-    harness.queue.metrics.value(MetricCatalogue.nodeMetricsRunChangesTotal, ["node": node])
+    harness.queue.metrics.value(MetricCatalog.nodeMetricsRunChangesTotal, ["node": node])
   }
   try await harness.report(sequence: 1)
   try await harness.report(sequence: 2)
@@ -188,7 +188,7 @@ func aReportTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64, det
 
 /// A sample the coordinator does not know is dropped and counted, never taken as a series: an unknown name, a
 /// coordinator family, a label value outside its set, a `node` label naming another node.
-@Test(.timeLimit(.minutes(1))) func samplesOutsideTheCatalogueAreDroppedAndCounted() async throws {
+@Test(.timeLimit(.minutes(1))) func samplesOutsideTheCatalogAreDroppedAndCounted() async throws {
   let harness = try Harness()
   try await harness.report(samples: [
     offers(4),
@@ -199,7 +199,7 @@ func aReportTimedPastItsIssueIsRefused(startedAt: Int64, collectedAt: Int64, det
   ])
   #expect(await harness.held()?.samples.map(\.labels) == [["result": "admitted", "reason": "none"]])
   #expect(
-    harness.queue.metrics.value(MetricCatalogue.nodeMetricsSamplesDroppedTotal, ["node": Fleet.mac]) == 4)
+    harness.queue.metrics.value(MetricCatalog.nodeMetricsSamplesDroppedTotal, ["node": Fleet.mac]) == 4)
   let exported = harness.queue.metrics.snapshot(collectedAt: 0).families.flatMap(\.samples).flatMap(\.labels)
   #expect(!exported.contains { $0.value.contains("0123456789abcdef") })
 }
@@ -231,7 +231,7 @@ func anInactiveNodeHasItsReportDropped(status: IdentityStatus?) async throws {
   try await harness.report()
   try await harness.report(by: Fleet.otherMac)
   let age = { (node: String) in
-    harness.queue.metrics.value(MetricCatalogue.nodeMetricsReportAgeSeconds, ["node": node])
+    harness.queue.metrics.value(MetricCatalog.nodeMetricsReportAgeSeconds, ["node": node])
   }
   try harness.changeRoster { document in
     document.update(Fleet.mac) { identity in
@@ -319,7 +319,7 @@ private func report(
         nodeID: Fleet.mac, startedAt: Fleet.start, sequence: 4, receivedAt: Fleet.start + 30, stale: false,
         families: MetricsSnapshot.families(of: held.samples, node: node))
     ])
-  #expect(!snapshot.families.contains { $0.name == MetricCatalogue.workerOffersTotal.exportedName })
+  #expect(!snapshot.families.contains { $0.name == MetricCatalog.workerOffersTotal.exportedName })
   let text = PrometheusTextEncoder.encode(harness.queue.textSnapshot(of: snapshot))
   #expect(text.contains(#"cerebryte_worker_offers_total{node="mac-1",reason="none",result="admitted"} 2"#))
   #expect(
@@ -334,7 +334,7 @@ private func report(
 func aReportPastItsBoundIsStale(bound: Int64) async throws {
   let harness = try Harness(nodeMetricsStaleAfter: bound)
   try await harness.report(samples: [offers(2)])
-  let age = { harness.queue.metrics.value(MetricCatalogue.nodeMetricsReportAgeSeconds, ["node": Fleet.mac]) }
+  let age = { harness.queue.metrics.value(MetricCatalog.nodeMetricsReportAgeSeconds, ["node": Fleet.mac]) }
   #expect(age() == 0)
   try await harness.sweep(after: TimeInterval(bound))
   #expect(

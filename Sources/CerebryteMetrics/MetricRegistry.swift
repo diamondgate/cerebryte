@@ -1,9 +1,9 @@
 import CerebryteCore
 import Synchronization
 
-/// The process's metrics: counters, gauges and durations of the compiled catalogue, safe to record from any task.
+/// The process's metrics: counters, gauges and durations of the compiled catalog, safe to record from any task.
 ///
-/// A sample whose family, label count or label values do not fit the catalogue is dropped and counted under
+/// A sample whose family, label count or label values do not fit the catalog is dropped and counted under
 /// `metrics_series_dropped_total{family}`. Past 64 distinct nodes in one family, samples count under
 /// `node="other"`; past 5 000 series, a new series is not created. Each such sample is counted too.
 public final class MetricRegistry: Sendable {
@@ -41,8 +41,8 @@ public final class MetricRegistry: Sendable {
     self.nodeID = nodeID
     self.startedAt = startedAt
     state.withLock { state in
-      state.series[Key(family: MetricCatalogue.startTimeSeconds.name, labels: [])] = .gauge(startedAt)
-      state.series[Key(family: MetricCatalogue.buildInfo.name, labels: [CerebryteVersion.current])] = .gauge(
+      state.series[Key(family: MetricCatalog.startTimeSeconds.name, labels: [])] = .gauge(startedAt)
+      state.series[Key(family: MetricCatalog.buildInfo.name, labels: [CerebryteVersion.current])] = .gauge(
         1)
     }
   }
@@ -89,7 +89,7 @@ public final class MetricRegistry: Sendable {
   public func retainNodes(_ nodes: Set<MetricNodeID>) {
     let kept = Set(nodes.map(\.text))
     state.withLock { state in
-      for family in MetricCatalogue.all {
+      for family in MetricCatalog.all {
         guard let index = family.labels.firstIndex(where: \.isNode) else { continue }
         let removed = state.series.keys.filter {
           $0.family == family.name && $0.labels[index] != MetricNodeID.overflow.text
@@ -131,12 +131,12 @@ public final class MetricRegistry: Sendable {
   /// samples by their label values. `collectedAt` is Unix seconds.
   public func snapshot(collectedAt: Double) -> MetricsSnapshot {
     let (series, capped) = state.withLock { ($0.series, $0.cappedSeries) }
-    let seriesGauge = Key(family: MetricCatalogue.metricsSeries.name, labels: [])
+    let seriesGauge = Key(family: MetricCatalog.metricsSeries.name, labels: [])
     var ordered = series.sorted { $0.key.labels.lexicographicallyPrecedes($1.key.labels) }
     ordered.append((seriesGauge, .gauge(Double(capped))))
     var samples: [String: [MetricsSnapshot.Sample]] = [:]
     for (key, value) in ordered {
-      guard let family = MetricCatalogue.family(named: key.family) else { continue }
+      guard let family = MetricCatalog.family(named: key.family) else { continue }
       let labels = Dictionary(uniqueKeysWithValues: zip(family.labels.map(\.name), key.labels))
       switch value {
       case .counter(let count):
@@ -146,7 +146,7 @@ public final class MetricRegistry: Sendable {
         samples[key.family, default: []].append(.init(labels: labels, count: count, sum: sum))
       }
     }
-    let families = MetricCatalogue.all.sorted { $0.exportedName < $1.exportedName }.compactMap {
+    let families = MetricCatalog.all.sorted { $0.exportedName < $1.exportedName }.compactMap {
       family -> MetricsSnapshot.Family? in
       guard let found = samples[family.name] else { return nil }
       return MetricsSnapshot.Family(
@@ -208,8 +208,8 @@ public final class MetricRegistry: Sendable {
 
   /// The families the registry writes itself, which no caller may record.
   private static let registryOwned: Set<String> = [
-    MetricCatalogue.startTimeSeconds.name, MetricCatalogue.buildInfo.name, MetricCatalogue.metricsSeries.name,
-    MetricCatalogue.metricsSeriesDroppedTotal.name,
+    MetricCatalog.startTimeSeconds.name, MetricCatalog.buildInfo.name, MetricCatalog.metricsSeries.name,
+    MetricCatalog.metricsSeriesDroppedTotal.name,
   ]
 
   /// The label values as text if they fit the family's labels, in order.
@@ -219,7 +219,7 @@ public final class MetricRegistry: Sendable {
       switch (spec.domain, value.kind) {
       case (.values(let allowed), .enumeration) where allowed.contains(value.text): continue
       case (.node, .node): continue
-      case (.family, .family) where MetricCatalogue.family(named: value.text) != nil: continue
+      case (.family, .family) where MetricCatalog.family(named: value.text) != nil: continue
       default: return nil
       }
     }
@@ -229,7 +229,7 @@ public final class MetricRegistry: Sendable {
   /// Counts a sample dropped or moved. The counter is bookkeeping: it has one series per family and sits
   /// outside the series cap, so a full registry can still say what it dropped.
   private static func countDropped(_ family: MetricFamily, in state: inout State) {
-    let key = Key(family: MetricCatalogue.metricsSeriesDroppedTotal.name, labels: [family.name])
+    let key = Key(family: MetricCatalog.metricsSeriesDroppedTotal.name, labels: [family.name])
     if case .counter(let count)? = state.series[key] {
       state.series[key] = .counter(count &+ 1)
     } else {

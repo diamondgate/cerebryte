@@ -12,11 +12,11 @@ import Testing
 
 private func sampleSnapshot() -> MetricsSnapshot {
   let registry = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 1_700_000_000.5)
-  registry.increment(MetricCatalogue.handshakesTotal, by: 3, labels: [LabelValue(HandshakeResult.opened)])
-  registry.observe(MetricCatalogue.handshakeSeconds, seconds: 0.25)
-  registry.set(MetricCatalogue.rosterDeliveryBytes, to: 4096)
+  registry.increment(MetricCatalog.handshakesTotal, by: 3, labels: [LabelValue(HandshakeResult.opened)])
+  registry.observe(MetricCatalog.handshakeSeconds, seconds: 0.25)
+  registry.set(MetricCatalog.rosterDeliveryBytes, to: 4096)
   if let node = MetricNodeID("mac-1") {
-    registry.set(MetricCatalogue.nodeHeartbeatAgeSeconds, to: 7, labels: [LabelValue(node: node)])
+    registry.set(MetricCatalog.nodeHeartbeatAgeSeconds, to: 7, labels: [LabelValue(node: node)])
   }
   return registry.snapshot(collectedAt: 1_700_000_100)
 }

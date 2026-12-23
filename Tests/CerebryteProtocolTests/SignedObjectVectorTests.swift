@@ -516,7 +516,7 @@ struct VectorGenerator {
         "presence-slot-stripped", "The header lists a presence signature that the object no longer carries.",
         reframe(withPresence, signatures: [withPresence.signatures[0]]), "signer_list_mismatch"),
       single(
-        "slot-relabelled", "The identity slot relabelled as signer sam.",
+        "slot-relabeled", "The identity slot relabeled as signer sam.",
         reframe(
           valid,
           signatures: [SignatureSlot(signer: .rosterKey("sam"), role: .identity, signature: slot.signature)]),

@@ -28,10 +28,10 @@ extension JobQueue {
         encoded, as: .directoryRequest, from: Self.directoryReaders, body: DirectoryRequestBody.self,
         maximumLifetimes: [.directoryRequest: Self.directoryRequestLifetime])
       let directory = try await readDirectory(request)
-      metrics.increment(MetricCatalogue.directoryRequestsTotal, labels: [LabelValue(HandlingResult.accepted)])
+      metrics.increment(MetricCatalog.directoryRequestsTotal, labels: [LabelValue(HandlingResult.accepted)])
       return directory
     } catch {
-      metrics.increment(MetricCatalogue.directoryRequestsTotal, labels: [LabelValue(HandlingResult.refused)])
+      metrics.increment(MetricCatalog.directoryRequestsTotal, labels: [LabelValue(HandlingResult.refused)])
       throw error
     }
   }

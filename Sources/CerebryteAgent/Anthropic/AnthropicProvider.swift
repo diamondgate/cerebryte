@@ -2,7 +2,7 @@
 ///
 /// A request is sent under the credential chain's credential, and sent again as ``RetryPolicy`` allows. When the
 /// API answers 401, the chain is asked for another credential once, and the request is sent once more under it,
-/// never under the refused value again. Ending the stream, or cancelling the task that reads it, cancels the
+/// never under the refused value again. Ending the stream, or canceling the task that reads it, cancels the
 /// request, and nothing more is sent.
 public struct AnthropicProvider: ModelProvider {
   public let id = AnthropicRequest.providerID

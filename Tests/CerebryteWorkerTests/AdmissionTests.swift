@@ -199,7 +199,7 @@ func aStartRefusedDefinitivelyDropsTheAttempt(status: Int, reason: String) async
   third.answer(.accepted)
   #expect(try await value(of: start) == .toldStarted)
   #expect(
-    engine.metrics.series(MetricCatalogue.workerRequestsResentTotal)
+    engine.metrics.series(MetricCatalog.workerRequestsResentTotal)
       == [["object_type": "attempt-start", "reason": "roster_changed"]: 1])
 }
 

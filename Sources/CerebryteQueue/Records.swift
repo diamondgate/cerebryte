@@ -78,8 +78,8 @@ public enum StopReason: String, Sendable, CaseIterable {
   case superseded
   case notAssignedToNode = "not_assigned_to_node"
   case unknownAttempt = "unknown_attempt"
-  /// The submitter cancelled the job; the signed cancel is attached for the worker to verify.
-  case cancelled
+  /// The submitter canceled the job; the signed cancel is attached for the worker to verify.
+  case canceled
   /// The job's spec expired while its offer was held; the worker checks the spec's own expiry.
   case jobExpired = "job_expired"
 }
@@ -89,9 +89,9 @@ public enum StopReason: String, Sendable, CaseIterable {
 public enum AttemptStatus: Equatable, Sendable {
   /// Run it: started by this heartbeat, or already running.
   case started
-  /// Never started, and no longer offered: the offer lapsed, was superseded or was cancelled. Do not run it.
+  /// Never started, and no longer offered: the offer lapsed, was superseded or was canceled. Do not run it.
   case withdrawn
-  /// Stop it. For `cancelled`, the submitter's signed cancel, for the worker to verify.
+  /// Stop it. For `canceled`, the submitter's signed cancel, for the worker to verify.
   case stop(StopReason, cancelObject: Data?)
 }
 
@@ -112,7 +112,7 @@ public struct JobPage: Equatable, Sendable {
 /// metrics and alerting consume them (docs/spec/job-queue.md, "Offers that lapse").
 public enum QueueAlert: Equatable, Sendable {
   /// The node reported a result for an attempt it was never told `started`, against the worker contract.
-  case startedWithoutAcknowledgement(node: String, jobID: String, attempt: Int64)
+  case startedWithoutAcknowledgment(node: String, jobID: String, attempt: Int64)
   /// A new roster or a new engine default moved a setting in force; `reason` names which. Values are as on the
   /// wire, in JSON.
   case schedulingSettingChanged(
@@ -155,10 +155,9 @@ public enum QueueAlert: Equatable, Sendable {
   /// The node's clock standing moved to `refused`, as for `warning` against the refuse limit: it gets no new work.
   /// Raised once per move.
   case clockOffsetRefused(node: String, figures: ClockOffsetFigures)
-  /// More than `clock_offset_refused_share_percent` of the alive nodes measured since the coordinator started, none
-  /// judged by its header's second alone, and at least `clock_offset_refused_share_min_nodes` of them, stand `refused`
-  /// at once: the coordinator's own clock is the likelier one wrong. `medianOffsetMilliseconds` is the median of
-  /// their latest readings, nil with none. Raised
+  /// More than `clock_offset_refused_share_percent` of the alive nodes measured since the coordinator started, and at
+  /// least `clock_offset_refused_share_min_nodes` of them, stand `refused` at once: the coordinator's own clock is the
+  /// likelier one wrong. `medianOffsetMilliseconds` is the median of their latest readings, nil with none. Raised
   /// once per crossing; nothing of it changes how a node is judged (docs/spec/time.md, "Limits").
   case clockOffsetRefusedShare(refused: Int64, measured: Int64, medianOffsetMilliseconds: Int64?)
 }
@@ -280,13 +279,10 @@ public struct SchedulingState: Equatable, Sendable {
 
 /// The answer to a heartbeat.
 public struct HeartbeatReply: Equatable, Sendable {
-  /// The node the heartbeat was signed by, when it signed it, Unix seconds, and the clock it reported, which the
-  /// answer's times measure.
+  /// The node the heartbeat was signed by, and the clock it reported, which the answer's times measure.
   public let node: String
-  public let issuedAt: Int64
-  public let clock: HeartbeatClock?
-  /// The limits this heartbeat judges the node's clock offset by, under the roster it was taken under: held to
-  /// 2 s for one carrying only its header's second.
+  public let clock: HeartbeatClock
+  /// The limits this heartbeat judges the node's clock offset by, under the roster it was taken under.
   package let clockLimits: ClockOffsetLimits
   /// One per attempt the heartbeat listed, in its order.
   public let attempts: [AttemptReply]

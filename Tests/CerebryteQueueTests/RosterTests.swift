@@ -17,8 +17,8 @@ private func rejected(_ objectType: String, _ reason: String) -> [String: String
 private func rosterRejections(_ queue: JobQueue) -> [[String: String]: Double] {
   var all: [[String: String]: Double] = [:]
   let families = [
-    (MetricCatalogue.rosterRejectionsTotal, "roster"),
-    (MetricCatalogue.rosterCheckpointRejectionsTotal, "roster-checkpoint"),
+    (MetricCatalog.rosterRejectionsTotal, "roster"),
+    (MetricCatalog.rosterCheckpointRejectionsTotal, "roster-checkpoint"),
   ]
   for (family, objectType) in families {
     for (labels, count) in queue.metrics.series(family) {
@@ -717,7 +717,7 @@ private func signedByDevelopmentKey(
       "SELECT state || ' ' || state_reason FROM jobs WHERE lower(hex(job_id)) = ?1", [.text(theirs.jobID)]
     ) { try $0.text(0) }
   }
-  #expect(job == "cancelled submitter_not_active")
+  #expect(job == "canceled submitter_not_active")
   #expect(try await harness.job(mine.jobID).state == .queued)
 }
 
@@ -935,7 +935,10 @@ func aSignerOutOfStandingIsSentNoRosters(status: IdentityStatus) async throws {
   let heartbeat = try harness.fleet.heartbeat(rosterVersion: 2)
   await expectRejection(.object(.signerNotActive)) { try await harness.queue.heartbeat(heartbeat) }
   #expect(await harness.queue.delivery(forRefused: heartbeat, .object(.signerNotActive)) == nil)
-  let body = try harness.fleet.encode(HeartbeatBody(capacity: Fleet.defaultCapacity, running: []))
+  let body = try harness.fleet.encode(
+    HeartbeatBody(
+      capacity: Fleet.defaultCapacity, running: [],
+      clock: harness.fleet.heartbeatClock(.ok, highWater: harness.clock.unixSeconds)))
   let behind = try harness.fleet.sign(.heartbeat, body: body, by: Fleet.mac, epoch: 0, rosterVersion: 0)
   await expectRejection(.object(.staleEpoch)) { try await harness.queue.heartbeat(behind) }
   #expect(await harness.queue.delivery(forRefused: behind, .object(.staleEpoch)) == nil)
@@ -964,7 +967,10 @@ func aSignerOutOfStandingIsSentNoRosters(status: IdentityStatus) async throws {
     }
   }
   try await publish(rosters, to: harness)
-  let body = try harness.fleet.encode(HeartbeatBody(capacity: Fleet.defaultCapacity, running: []))
+  let body = try harness.fleet.encode(
+    HeartbeatBody(
+      capacity: Fleet.defaultCapacity, running: [],
+      clock: harness.fleet.heartbeatClock(.ok, highWater: harness.clock.unixSeconds)))
   let byLaptop = try harness.fleet.sign(.heartbeat, body: body, by: Fleet.laptop, epoch: 0, rosterVersion: 0)
   #expect(await harness.queue.delivery(forRefused: byLaptop, .object(.staleEpoch)) == nil)
   let ungranted = try harness.fleet.directoryRequest(by: Fleet.agent, epoch: 0, rosterVersion: 0)
@@ -984,7 +990,10 @@ func aSignerOutOfStandingIsSentNoRosters(status: IdentityStatus) async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
-  let body = try harness.fleet.encode(HeartbeatBody(capacity: Fleet.defaultCapacity, running: []))
+  let body = try harness.fleet.encode(
+    HeartbeatBody(
+      capacity: Fleet.defaultCapacity, running: [],
+      clock: harness.fleet.heartbeatClock(.ok, highWater: harness.clock.unixSeconds)))
   let behind = try harness.fleet.sign(.heartbeat, body: body, by: Fleet.mac, epoch: 0, rosterVersion: 0)
   await expectRejection(.object(.staleEpoch)) { try await harness.queue.heartbeat(behind) }
   #expect(
@@ -1003,7 +1012,10 @@ func aSignerOutOfStandingIsSentNoRosters(status: IdentityStatus) async throws {
 func aRefusedHeartbeatOutsideItsValidityCarriesNoRosters(rejection: QueueRejection) async throws {
   let harness = try Harness(published: false)
   try await publish(try chain(harness, 2), to: harness)
-  let body = try harness.fleet.encode(HeartbeatBody(capacity: Fleet.defaultCapacity, running: []))
+  let body = try harness.fleet.encode(
+    HeartbeatBody(
+      capacity: Fleet.defaultCapacity, running: [],
+      clock: harness.fleet.heartbeatClock(.ok, highWater: harness.clock.unixSeconds)))
   let now = harness.clock.unixSeconds
   let tolerance = SignedObjectVerifier.clockTolerance
   let stale = { (issuedAt: Int64) in

@@ -91,7 +91,7 @@ struct MetricLabelTieTests {
 
   /// The reasons of the protocol violations the queue counts per node are `TransitionReason`s, labeled as `Reason`s.
   @Test(.timeLimit(.minutes(1))) func theCountedViolationsHaveTheirOwnReasonValue() {
-    for reason in [TransitionReason.startedWithoutAcknowledgement, .fencedNotAssignedToNode] {
+    for reason in [TransitionReason.startedWithoutAcknowledgment, .fencedNotAssignedToNode] {
       #expect(Reason(token: reason.rawValue).rawValue == reason.rawValue)
     }
   }
@@ -116,8 +116,8 @@ struct MetricLabelTieTests {
     #expect(raw(SealingCheckLabel.self) == Set(SealingCheck.allCases.map(\.rawValue)))
   }
 
-  @Test(.timeLimit(.minutes(1))) func permissionsAreTheCatalogue() {
-    #expect(raw(PermissionLabel.self) == Set(Permission.catalogue.map(\.name)))
+  @Test(.timeLimit(.minutes(1))) func permissionsAreTheCatalog() {
+    #expect(raw(PermissionLabel.self) == Set(Permission.catalog.map(\.name)))
   }
 
   /// The types are statics of a struct, so they are read from the file that declares them.
@@ -141,8 +141,8 @@ struct MetricLabelTieTests {
   @Test(.timeLimit(.minutes(1))) func everyNodeFamilyIsDocumented() throws {
     let text = try String(contentsOf: repositoryFile("docs/operations.md"), encoding: .utf8)
     let rows = text.split(separator: "\n").filter { $0.hasPrefix("| `node_") }
-    let nodeFamilies = MetricCatalogue.all.filter { $0.name.hasPrefix("node_") }
-    #expect(nodeFamilies.contains { $0.name == MetricCatalogue.nodeClockRefusalsTotal.name })
+    let nodeFamilies = MetricCatalog.all.filter { $0.name.hasPrefix("node_") }
+    #expect(nodeFamilies.contains { $0.name == MetricCatalog.nodeClockRefusalsTotal.name })
     for family in nodeFamilies {
       #expect(rows.contains { $0.contains("`\(family.name)`") }, "\(family.name) is not in the metrics table")
     }

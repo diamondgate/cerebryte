@@ -368,7 +368,7 @@ final class SessionStore: Sendable {
     }
     let elapsed = ContinuousClock.now - pending.started
     countHandshake(.opened)
-    metrics.observe(MetricCatalogue.handshakeSeconds, seconds: seconds(elapsed))
+    metrics.observe(MetricCatalog.handshakeSeconds, seconds: seconds(elapsed))
     publishActive()
     logger.info(
       "session_opened",
@@ -534,7 +534,7 @@ final class SessionStore: Sendable {
     let now = self.now
     countHandshake(.refused)
     countEnvelopeReject(rejection.reason)
-    if rejection == .object(.replayed) { metrics.increment(MetricCatalogue.replayRejectsTotal) }
+    if rejection == .object(.replayed) { metrics.increment(MetricCatalog.replayRejectsTotal) }
     let (refusalsRaised, suiteFloorRaised) = alarms.withLock { alarms -> (Bool, Int?) in
       let suiteFloor = rejection == .object(.suiteBelowFloor) ? alarms.suiteBelowFloor(at: now) : nil
       return (alarms.refusal(at: now), suiteFloor)
@@ -576,17 +576,17 @@ final class SessionStore: Sendable {
   }
 
   private func countHandshake(_ result: HandshakeResult) {
-    metrics.increment(MetricCatalogue.handshakesTotal, labels: [LabelValue(result)])
+    metrics.increment(MetricCatalog.handshakesTotal, labels: [LabelValue(result)])
   }
 
   private func countEnvelopeReject(_ reason: String) {
-    metrics.increment(MetricCatalogue.envelopeRejectsTotal, labels: [LabelValue(Reason(token: reason))])
+    metrics.increment(MetricCatalog.envelopeRejectsTotal, labels: [LabelValue(Reason(token: reason))])
   }
 
   /// `sessions_active`: the sessions open now, pending ones not counted. Read and set under the state lock, so the
   /// last set is of the last count.
   private func publishActive() {
-    state.withLock { metrics.set(MetricCatalogue.sessionsActive, to: Double($0.open.count)) }
+    state.withLock { metrics.set(MetricCatalog.sessionsActive, to: Double($0.open.count)) }
   }
 
   private func log(_ ended: [Ended]) {

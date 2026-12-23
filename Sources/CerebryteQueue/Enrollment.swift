@@ -289,12 +289,12 @@ extension JobQueue {
     do throws(QueueRejection) {
       let receipt = try receiveEnrollmentRequest(encoded)
       metrics.increment(
-        MetricCatalogue.enrollmentAttemptsTotal,
+        MetricCatalog.enrollmentAttemptsTotal,
         labels: [LabelValue(receipt.received ? EnrollmentResult.received : .repeated)])
       return receipt
     } catch {
       metrics.increment(
-        MetricCatalogue.enrollmentAttemptsTotal, labels: [LabelValue(EnrollmentResult.refused)])
+        MetricCatalog.enrollmentAttemptsTotal, labels: [LabelValue(EnrollmentResult.refused)])
       throw error
     }
   }

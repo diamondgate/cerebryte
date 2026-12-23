@@ -92,7 +92,7 @@ extension JobQueue {
   public static let nodeWithoutPrekeyAfterRange: ClosedRange<Int64> = 30...3_600
 
   /// Holds a node's signed `prekey` if it is the newest the coordinator has for that node, and answers which one it
-  /// holds. Any active node may publish its own, authorised by its own signature: no grant is needed
+  /// holds. Any active node may publish its own, authorized by its own signature: no grant is needed
   /// (docs/permissions.md). The coordinator checks it as every node's request, and as a submitter would: one
   /// identity signature by an active `node`, the audience `fleet`, at most 172 800 s, and a public key a box can be
   /// sealed to. The same prekey published again is answered with what is held.
@@ -109,12 +109,12 @@ extension JobQueue {
       }
       let publication = try await publishPrekey(request)
       metrics.increment(
-        MetricCatalogue.prekeyPublicationsTotal,
+        MetricCatalog.prekeyPublicationsTotal,
         labels: [LabelValue(HandlingResult.accepted), LabelValue(Reason.none)])
       return publication
     } catch {
       metrics.increment(
-        MetricCatalogue.prekeyPublicationsTotal,
+        MetricCatalog.prekeyPublicationsTotal,
         labels: [LabelValue(HandlingResult.refused), LabelValue(Reason(token: error.reason))])
       throw error
     }
@@ -183,7 +183,7 @@ extension JobQueue {
       failingSealingChecks.remove(check)
     } catch {
       metrics.increment(
-        MetricCatalogue.sealingChecksFailedTotal, labels: [LabelValue(SealingCheckLabel(check))])
+        MetricCatalog.sealingChecksFailedTotal, labels: [LabelValue(SealingCheckLabel(check))])
       if failingSealingChecks.insert(check).inserted {
         alerts(.sealingCheckFailed(check: check, reason: error.reason))
       }

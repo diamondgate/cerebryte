@@ -8,7 +8,7 @@ let strict: [SwiftSetting] = [.treatAllWarnings(as: .error)]
 var products: [Product] = []
 var targets: [Target] = [
   .target(name: "CerebryteCore", swiftSettings: strict),
-  // Counters, gauges and durations of a closed catalogue, and their JSON and Prometheus text encoders.
+  // Counters, gauges and durations of a closed catalog, and their JSON and Prometheus text encoders.
   .target(name: "CerebryteMetrics", dependencies: ["CerebryteCore"], swiftSettings: strict),
   .target(
     name: "CerebryteProtocol",
@@ -96,15 +96,15 @@ var targets: [Target] = [
       .product(name: "Logging", package: "swift-log"),
     ],
     swiftSettings: strict,
-    plugins: ["ToolCataloguePlugin"]
+    plugins: ["ToolCatalogPlugin"]
   ),
-  // Writes the client's operation catalogue from the control API's spec; the plugin runs it at build time.
+  // Writes the client's operation catalog from the control API's spec; the plugin runs it at build time.
   .executableTarget(
-    name: "cerebryte-tool-catalogue",
+    name: "cerebryte-tool-catalog",
     dependencies: [.product(name: "Yams", package: "Yams")],
     swiftSettings: strict
   ),
-  .plugin(name: "ToolCataloguePlugin", capability: .buildTool(), dependencies: ["cerebryte-tool-catalogue"]),
+  .plugin(name: "ToolCatalogPlugin", capability: .buildTool(), dependencies: ["cerebryte-tool-catalog"]),
   // Throwaway keys, rosters and signed requests for tests. No executable links it.
   .target(
     name: "CerebryteTestSupport",
@@ -123,7 +123,7 @@ var targets: [Target] = [
     swiftSettings: strict
   ),
   .testTarget(
-    name: "CerebryteToolCatalogueTests", dependencies: ["cerebryte-tool-catalogue"], swiftSettings: strict),
+    name: "CerebryteToolCatalogTests", dependencies: ["cerebryte-tool-catalog"], swiftSettings: strict),
   .testTarget(
     name: "CerebryteMetricsTests", dependencies: ["CerebryteMetrics", "CerebryteCore"], swiftSettings: strict),
   .testTarget(

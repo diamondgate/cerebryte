@@ -74,7 +74,7 @@ struct Scene: @unchecked Sendable {
 
   var authorized: HTTPFields { [.authorization: "Bearer \(token)"] }
 
-  func scrapes() -> [[String: String]: Double] { metrics.series(MetricCatalogue.metricsScrapesTotal) }
+  func scrapes() -> [[String: String]: Double] { metrics.series(MetricCatalog.metricsScrapesTotal) }
 }
 
 private func result(_ value: String) -> [String: String] { ["result": value] }
@@ -137,7 +137,7 @@ extension TestResponse {
 
 @Test(.timeLimit(.minutes(1))) func withTheTokenTheMetricsAreServedAsText() async throws {
   let scene = try Scene()
-  scene.metrics.set(MetricCatalogue.rosterEpoch, to: 7)
+  scene.metrics.set(MetricCatalog.rosterEpoch, to: 7)
   try await scene.application().test(.router) { client in
     let answer = try await client.execute(uri: "/metrics", method: .get, headers: scene.authorized)
     #expect(answer.status == .ok)
@@ -241,7 +241,7 @@ extension TestResponse {
   let scene = try Scene()
   var settings = ScrapeSettings()
   settings.cacheSeconds = 2
-  scene.metrics.set(MetricCatalogue.rosterEpoch, to: 1)
+  scene.metrics.set(MetricCatalog.rosterEpoch, to: 1)
   try await scene.application(settings: settings).test(.router) { client in
     func epoch() async throws -> String? {
       let answer = try await client.execute(uri: "/metrics", method: .get, headers: scene.authorized)
@@ -250,7 +250,7 @@ extension TestResponse {
     }
     let first = try await epoch()
     #expect(first == "cerebryte_roster_epoch 1")
-    scene.metrics.set(MetricCatalogue.rosterEpoch, to: 2)
+    scene.metrics.set(MetricCatalog.rosterEpoch, to: 2)
     scene.uptime.advance(by: .milliseconds(1_999))
     let cached = try await epoch()
     #expect(cached == "cerebryte_roster_epoch 1")

@@ -32,7 +32,7 @@ public enum QueueRejection: Error, Equatable, Sendable {
   /// The same signer and unique id were submitted with different content.
   case conflictingResubmission
   case alreadyTerminal
-  /// The attempt is no longer live: lost, abandoned, cancelled or ended.
+  /// The attempt is no longer live: lost, abandoned, canceled or ended.
   case staleAttempt
   case offerExpired
   case jobExpired

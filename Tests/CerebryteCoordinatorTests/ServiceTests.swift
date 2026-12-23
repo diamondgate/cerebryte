@@ -18,6 +18,7 @@ import Testing
     throw CoordinatorTestError.notCreated
   }
   _ = try await queue.heartbeat(try fleet.heartbeat())
+  await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
   guard case .offer = try await queue.claim(try fleet.claim()) else { throw CoordinatorTestError.unexpected }
 
   let sleeper = ManualSleepClock()

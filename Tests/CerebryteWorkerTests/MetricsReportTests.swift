@@ -62,7 +62,7 @@ private let admitted = ["result": "admitted", "reason": "none"]
   #expect(body.collectedAt == Fleet.start + 60)
   #expect(body.value("worker_offers_total", admitted) == 1)
   #expect(body.value("worker_capacity_memory_bytes") == setup.capacity.memoryBytes)
-  let reported = Set(MetricCatalogue.reported.map(\.name))
+  let reported = Set(MetricCatalog.reported.map(\.name))
   #expect(body.samples.allSatisfy { reported.contains($0.name) && $0.labels["node"] == nil })
 
   #expect(try await engine.admit(try setup.fleet.offer(try setup.fleet.diagnosticSpec())) == .admitted)
@@ -107,7 +107,7 @@ private let admitted = ["result": "admitted", "reason": "none"]
   again.answer(.accepted)
   try await value(of: round)
   #expect(
-    engine.metrics.series(MetricCatalogue.workerRequestsResentTotal)
+    engine.metrics.series(MetricCatalog.workerRequestsResentTotal)
       == [["object_type": "node-metrics", "reason": "roster_changed"]: 1])
 }
 
@@ -200,7 +200,7 @@ private let admitted = ["result": "admitted", "reason": "none"]
   for objectType in ObjectTypeLabel.allCases {
     for reason in Reason.allCases.prefix(30) {
       engine.metrics.increment(
-        MetricCatalogue.workerVerificationFailuresTotal, labels: [LabelValue(objectType), LabelValue(reason)])
+        MetricCatalog.workerVerificationFailuresTotal, labels: [LabelValue(objectType), LabelValue(reason)])
     }
   }
   let first = try await setup.reportRound(engine)
@@ -222,10 +222,10 @@ private let admitted = ["result": "admitted", "reason": "none"]
 @Test(.timeLimit(.minutes(1))) func aValuePastTheExactIntegersIsLeftOutOfAReport() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
-  engine.metrics.set(MetricCatalogue.workerSwapUsedBytes, to: 9_007_199_254_740_992)
+  engine.metrics.set(MetricCatalog.workerSwapUsedBytes, to: 9_007_199_254_740_992)
   let past = try await setup.reportRound(engine)
   #expect(try past.report.value("worker_swap_used_bytes") == nil)
   #expect(throws: Never.self) { try past.report.validated(issuedAt: try past.object.header.issuedAt) }
-  engine.metrics.set(MetricCatalogue.workerSwapUsedBytes, to: 9_007_199_254_740_991)
+  engine.metrics.set(MetricCatalog.workerSwapUsedBytes, to: 9_007_199_254_740_991)
   #expect(try await setup.reportRound(engine).report.value("worker_swap_used_bytes") == 9_007_199_254_740_991)
 }

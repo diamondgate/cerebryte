@@ -46,7 +46,7 @@ public struct SystemMemoryWatch: MemoryWatch {
   }
 }
 
-/// A dispatch memory-pressure source, started once and cancelled once.
+/// A dispatch memory-pressure source, started once and canceled once.
 private final class PressureSource: Sendable {
   private let source = DispatchSource.makeMemoryPressureSource(
     eventMask: [.warning, .critical], queue: DispatchQueue(label: "cerebryte-worker.memory-pressure"))

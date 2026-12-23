@@ -69,8 +69,8 @@ func aRunEndsInItsOutcome(runSeconds: Int64, exitCode: Int64, advance: Int64, ex
 }
 
 /// An executor that fails for reasons not the job's own reports an infrastructure failure; one that reports
-/// itself cancelled when nothing stopped it does too, rather than leaving the attempt executing.
-@Test(.timeLimit(.minutes(1)), arguments: [("executor_failed", false), ("executor_cancelled", true)])
+/// itself canceled when nothing stopped it does too, rather than leaving the attempt executing.
+@Test(.timeLimit(.minutes(1)), arguments: [("executor_failed", false), ("executor_canceled", true)])
 func anExecutorFailureIsAnInfrastructureFailure(reason: String, throwsCancellation: Bool) async throws {
   let setup = try EngineSetup(executor: FailingExecutor(throwsCancellation: throwsCancellation))
   let engine = try await setup.readyEngine()

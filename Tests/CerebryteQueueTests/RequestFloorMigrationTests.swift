@@ -110,6 +110,7 @@ private func releaseBeforeDatabase(in directory: String) throws {
   await expectRejection(.signedBeforeReset) { try await queue.heartbeat(heartbeat) }
   // A fresh heartbeat, as the node sends next, so the queue has heard from it since it started.
   _ = try await queue.heartbeat(try fleet.heartbeat(by: Fleet.mac, issuedAt: fleet.clock.unixSeconds))
+  await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
   guard case .offer = try await queue.claim(claim) else {
     Issue.record("a copy of a claim signed after the node's last heartbeat draws an offer")
     return

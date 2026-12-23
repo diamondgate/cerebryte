@@ -148,7 +148,7 @@ private func showing(
   #expect(answer.given == .decline)
 }
 
-@Test(.timeLimit(.minutes(1))) func cancelledApprovalReturnsDecline() async {
+@Test(.timeLimit(.minutes(1))) func canceledApprovalReturnsDecline() async {
   let inbox = TuiInbox()
   let approver = TerminalApprover(inbox: inbox, signer: testSigner)
   let asked = request(summary: ["job_id: \"j\""])

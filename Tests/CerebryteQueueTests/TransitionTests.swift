@@ -11,16 +11,16 @@ private let events: [(String, QueueEvent)] = [
   ("start_not_permitted", .offerAbandoned(.startNotPermitted)),
   ("over_capacity", .offerAbandoned(.overCapacity)),
   ("refused", .refused), ("result_succeeded", .result(.succeeded)), ("result_failed", .result(.failed)),
-  ("result_cancelled", .result(.cancelled)),
+  ("result_canceled", .result(.canceled)),
   ("result_infrastructure_failure", .result(.infrastructureFailure)),
   ("node_lost", .nodeLost), ("started_by_heartbeat", .startedByHeartbeat),
   ("late_succeeded", .lateResult(.succeeded)), ("late_failed", .lateResult(.failed)),
-  ("late_cancelled", .lateResult(.cancelled)),
+  ("late_canceled", .lateResult(.canceled)),
   ("late_infrastructure_failure", .lateResult(.infrastructureFailure)),
   ("late_refused", .lateResult(.refused)), ("runtime_exceeded", .runtimeExceeded),
   ("cancel_while_held", .cancelWhileHeld), ("stopped_after_expiry", .stoppedAfterExpiry),
-  ("never_ran_cancelled", .neverRanCancelled), ("never_ran_expired", .neverRanExpired),
-  ("late_refusal", .lateRefusal), ("late_refusal_cancelled", .lateRefusalCancelled),
+  ("never_ran_canceled", .neverRanCanceled), ("never_ran_expired", .neverRanExpired),
+  ("late_refusal", .lateRefusal), ("late_refusal_canceled", .lateRefusalCanceled),
   ("late_refusal_expired", .lateRefusalExpired),
 ]
 
@@ -28,10 +28,10 @@ private let events: [(String, QueueEvent)] = [
 private let table: [String: String] = [
   "queued offered": "assigned offered",
   "queued spec_expired": "expired spec_expired",
-  "queued cancel": "cancelled cancelled_by_submitter",
-  "queued submitter_not_active": "cancelled submitter_not_active",
+  "queued cancel": "canceled canceled_by_submitter",
+  "queued submitter_not_active": "canceled submitter_not_active",
   "assigned spec_expired": "expired spec_expired",
-  "assigned cancel": "cancelled cancelled_by_submitter",
+  "assigned cancel": "canceled canceled_by_submitter",
   "assigned started": "running started",
   "assigned started_by_heartbeat": "running started_by_heartbeat",
   "assigned offer_timed_out": "queued offer_timed_out",
@@ -42,20 +42,20 @@ private let table: [String: String] = [
   "running cancel": "cancel_requested cancel_requested",
   "running result_succeeded": "succeeded succeeded",
   "running result_failed": "failed job_failed",
-  "running result_cancelled": "cancelled cancelled_by_worker",
+  "running result_canceled": "canceled canceled_by_worker",
   "running result_infrastructure_failure": "queued infrastructure_failure",
   "running node_lost": "queued node_lost",
   "running runtime_exceeded": "queued runtime_exceeded",
   "cancel_requested cancel": "cancel_requested cancel_requested",
   "cancel_requested result_succeeded": "succeeded succeeded",
   "cancel_requested result_failed": "failed job_failed",
-  "cancel_requested result_cancelled": "cancelled cancelled_by_submitter",
-  "cancel_requested result_infrastructure_failure": "cancelled infrastructure_failure",
-  "cancel_requested node_lost": "cancelled node_lost",
-  "cancel_requested runtime_exceeded": "cancelled runtime_exceeded",
+  "cancel_requested result_canceled": "canceled canceled_by_submitter",
+  "cancel_requested result_infrastructure_failure": "canceled infrastructure_failure",
+  "cancel_requested node_lost": "canceled node_lost",
+  "cancel_requested runtime_exceeded": "canceled runtime_exceeded",
   "outcome_unknown late_succeeded": "succeeded late_result",
   "outcome_unknown late_failed": "failed late_result",
-  "outcome_unknown late_cancelled": "cancelled late_result",
+  "outcome_unknown late_canceled": "canceled late_result",
 ]
 
 @Test(.timeLimit(.minutes(1))) func everyStateAndEventPairMatchesTheTable() {
@@ -111,14 +111,14 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func cancellingARunningSideEffectsJobLeavesItsOutcomeUnknown() {
-  for event in [QueueEvent.result(.cancelled), .result(.infrastructureFailure), .nodeLost, .runtimeExceeded] {
+@Test(.timeLimit(.minutes(1))) func cancelingARunningSideEffectsJobLeavesItsOutcomeUnknown() {
+  for event in [QueueEvent.result(.canceled), .result(.infrastructureFailure), .nodeLost, .runtimeExceeded] {
     #expect(
       transition(from: .cancelRequested, on: event, retrySafety: .sideEffects, retry: .allowed)?.to
         == .outcomeUnknown)
   }
   #expect(
-    transition(from: .running, on: .result(.cancelled), retrySafety: .sideEffects, retry: .allowed)?.to
+    transition(from: .running, on: .result(.canceled), retrySafety: .sideEffects, retry: .allowed)?.to
       == .outcomeUnknown)
   #expect(
     transition(from: .cancelRequested, on: .result(.succeeded), retrySafety: .sideEffects, retry: .allowed)?
@@ -149,7 +149,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
     (.assigned, .cancelWhileHeld, Transition(to: .cancelRequested, reason: .cancelRequested)),
     (.cancelRequested, .cancelWhileHeld, Transition(to: .cancelRequested, reason: .cancelRequested)),
     (.assigned, .stoppedAfterExpiry, Transition(to: .cancelRequested, reason: .specExpired)),
-    (.cancelRequested, .neverRanCancelled, Transition(to: .cancelled, reason: .cancelledBySubmitter)),
+    (.cancelRequested, .neverRanCanceled, Transition(to: .canceled, reason: .canceledBySubmitter)),
     (.cancelRequested, .neverRanExpired, Transition(to: .expired, reason: .specExpired)),
   ]
   for (state, event, expected) in held {
@@ -165,7 +165,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
 @Test(.timeLimit(.minutes(1))) func aLateRefusalResolvesAnOutcomeUnknownJobByWhatWasPending() {
   let refusals: [(QueueEvent, Transition)] = [
     (.lateRefusal, Transition(to: .queued, reason: .lateRefusal)),
-    (.lateRefusalCancelled, Transition(to: .cancelled, reason: .lateRefusal)),
+    (.lateRefusalCanceled, Transition(to: .canceled, reason: .lateRefusal)),
     (.lateRefusalExpired, Transition(to: .expired, reason: .lateRefusal)),
   ]
   for (event, expected) in refusals {

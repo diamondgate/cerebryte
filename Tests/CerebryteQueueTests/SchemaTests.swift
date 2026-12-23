@@ -71,7 +71,7 @@ import Testing
   }
   #expect(
     checksums == [
-      "1 98ae11560d26dcf42cc4b51b41ba505f29b496f1545a45188c79a7c4b8e37387",
+      "1 1ef50d2c7b559e0c7488cfa2c199eda72d0834de015124c9c16cc67aab55979a",
       "2 8eb59fdf4630b7405887e92f952c7d810f44eedfbafe79e96f572a5d130c7e08",
       "3 c9e1d4318eccd38daff1577580cc1d9f32ae6d30240ef0121e5d0a5ca6a698fb",
       "4 e584f497d6d0f6434c8f4521244e75a8484a9a2ff05121bb122b97f4e9405d27",
@@ -189,6 +189,7 @@ private let fourteenDays: Int64 = 14 * 86_400
       throw HarnessError.notCreated
     }
     _ = try await queue.heartbeat(try fleet.heartbeat())
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     guard case .offer = try await queue.claim(try fleet.claim()) else { throw HarnessError.noOffer }
     running = try await queue.start(try fleet.start(first.jobID, attempt: 1), jobID: first.jobID, attempt: 1)
     guard case .created(let second) = try await queue.submit(try fleet.jobSpec()) else {

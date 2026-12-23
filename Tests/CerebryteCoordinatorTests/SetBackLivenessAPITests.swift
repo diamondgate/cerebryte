@@ -30,11 +30,12 @@ private struct Refused: Decodable {
   let fleet = coordinator.fleet
   try await coordinator.application().test(.router) { client in
     let taken = try fleet.heartbeat(
-      issuedAt: Fleet.start, clock: HeartbeatClock(state: .ok, highWater: Fleet.start))
+      issuedAt: Fleet.start, clock: fleet.heartbeatClock(.ok, highWater: Fleet.start, at: Fleet.start))
     #expect(try await client.post("/nodes/heartbeat", taken).status == .ok)
     fleet.clock.advance(by: 15)
     let setBack = try fleet.heartbeat(
-      issuedAt: Fleet.start - 15, clock: HeartbeatClock(state: .behind, highWater: Fleet.start))
+      issuedAt: Fleet.start - 15,
+      clock: fleet.heartbeatClock(.behind, highWater: Fleet.start, at: Fleet.start - 15))
     let answer = try await client.post("/nodes/heartbeat", setBack)
     #expect(answer.status == .conflict)
     let refused = try answer.json(Refused.self)
@@ -44,7 +45,7 @@ private struct Refused: Decodable {
     #expect(refused.clock?.received_at_milliseconds == (Fleet.start + 15) * 1_000)
   }
   #expect(
-    coordinator.queue.metrics.value(MetricCatalogue.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == 1)
+    coordinator.queue.metrics.value(MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == 1)
 }
 
 /// Each credit is logged at info with the node, when its heartbeat was signed, the last heartbeat taken from it and
