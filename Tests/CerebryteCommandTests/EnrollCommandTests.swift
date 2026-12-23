@@ -87,6 +87,9 @@ private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
 /// authority's prekey and the genesis roster.
 private final class Enrolling: @unchecked Sendable {
   static let id = "laptop-5"
+  /// What `enroll` says on standard error before it sends to the address a bundle names by default.
+  static let sendingToTheBundlesAddress =
+    "cerebryte: coordinator: sending to http://127.0.0.1:23732, the address the bundle names\n"
 
   let fleet: Fleet
   let scene: EnrollmentScene
@@ -96,9 +99,13 @@ private final class Enrolling: @unchecked Sendable {
   let bundle: EnrollmentBundle
   /// The client's monotonic clock, which the read of the authority is timed on.
   let monotonic = ManualSleepClock()
+  /// Each address a command connected to, with what it had written to standard error by then.
+  let connections = Mutex<[(address: String, error: String)]>([])
 
-  /// - Parameter scoped: whether the grant is held to the `routine` tier, below the ceiling.
-  init(scoped: Bool = true) throws {
+  /// - Parameters:
+  ///   - scoped: whether the grant is held to the `routine` tier, below the ceiling.
+  ///   - addressHint: the coordinator's address the bundle carries.
+  init(scoped: Bool = true, addressHint: String = "127.0.0.1:23732") throws {
     grant = EnrollmentGrant(
       kind: .operatorDevice, id: Enrolling.id, owner: "operator", deviceClass: "laptop",
       bindings: [
@@ -108,7 +115,7 @@ private final class Enrolling: @unchecked Sendable {
     fleet = try Fleet(trust: .development)
     scene = try EnrollmentScene(fleet: fleet)
     parent = try TemporaryDirectory()
-    bundle = try scene.issue(grant).bundle
+    bundle = try scene.authority.issue(grant, addressHint: addressHint, chain: [fleet.roster])
     let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
     let genesis = fleet.roster.encoded
     let clock = fleet.clock
@@ -127,7 +134,11 @@ private final class Enrolling: @unchecked Sendable {
     let coordinator = coordinator
     var environment = cerebryte.Environment(
       terminal: terminal, variables: [:], homeDirectory: parent.path, wallClock: fleet.clock,
-      sleeper: ContinuousClock(), pollInterval: .milliseconds(10), connect: { _, _ in coordinator })
+      sleeper: ContinuousClock(), pollInterval: .milliseconds(10),
+      connect: { address, _ in
+        self.connections.withLock { $0.append((address.url.absoluteString, terminal.error)) }
+        return coordinator
+      })
     environment.monotonic = monotonic
     return environment
   }
@@ -216,7 +227,8 @@ func enrollPrintsJSONLines() async throws {
   #expect(ran.status == 0)
   #expect(
     ran.error
-      == #"{"clock_offset_bound_milliseconds":1,"clock_offset_limit_milliseconds":5000,"clock_offset_milliseconds":0}"#
+      == #"{"coordinator":"http://127.0.0.1:23732","coordinator_source":"bundle"}"# + "\n"
+      + #"{"clock_offset_bound_milliseconds":1,"clock_offset_limit_milliseconds":5000,"clock_offset_milliseconds":0}"#
       + "\n")
   let lines = ran.output.split(separator: "\n").map { Data($0.utf8) }
   try #require(lines.count == 2)
@@ -253,7 +265,8 @@ func enrollSaysTheClockOffsetAndStopsBeyondItsLimitHavingSentNothing() async thr
   #expect(ran.status == 0)
   #expect(
     ran.error
-      == "cerebryte: clock_offset: the coordinator's clock is 6000 ms from this one (bound 1 ms, limit "
+      == Enrolling.sendingToTheBundlesAddress
+      + "cerebryte: clock_offset: the coordinator's clock is 6000 ms from this one (bound 1 ms, limit "
       + "7000 ms)\n")
   #expect(ran.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
 }
@@ -281,7 +294,7 @@ func enrollStopsOnlyWhenTheOffsetIsCertainlyBeyondItsLimit(
   let ran = try await enrolling.runApproving(arguments, input: [enrolling.bundle.line])
   #expect(ran.status == (sends ? 0 : 1))
   if sends {
-    #expect(ran.error == line + "\n")
+    #expect(ran.error == Enrolling.sendingToTheBundlesAddress + line + "\n")
   } else {
     #expect(ran.error.split(separator: "\n").map(String.init).suffix(2).first == line)
     #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
@@ -366,6 +379,114 @@ func anEnrollmentNeedsABundleAndTheIDItGrants() async throws {
   #expect(nothing.error.hasPrefix("cerebryte: no enrollment is under way in "))
   // Nothing is created for a bundle that does not parse, or with no enrollment to resume.
   #expect(!FileManager.default.fileExists(atPath: enrolling.state))
+}
+
+/// Without `--coordinator`, `enroll` sends to the address the bundle names, as an `http` URL when the address has no
+/// scheme, and says where on standard error before it sends anything.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("192.0.2.10:23732", "http://192.0.2.10:23732"), ("http://192.0.2.10:23732", "http://192.0.2.10:23732"),
+    ("[2001:db8::10]:7600", "http://[2001:db8::10]:7600"), ("127.0.0.1:23732", "http://127.0.0.1:23732"),
+  ])
+func enrollSendsToTheAddressTheBundleNames(hint: String, address: String) async throws {
+  let enrolling = try Enrolling(addressHint: hint)
+  let ran = try await enrolling.runApproving(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key"], input: [enrolling.bundle.line])
+  #expect(ran.status == 0)
+  let said = "cerebryte: coordinator: sending to \(address), the address the bundle names\n"
+  #expect(ran.error.hasPrefix(said))
+  let connections = enrolling.connections.withLock { $0 }
+  #expect(connections.map(\.address) == [address])
+  #expect(connections.first?.error == said)
+}
+
+/// `--coordinator` wins over the bundle's address, which is then not checked, even when it names the default.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("192.0.2.10:23732", "http://127.0.0.1:4000"), ("192.0.2.10:23732", "http://127.0.0.1:23732"),
+    ("coordinator.example:23732", "http://127.0.0.1:4000"),
+  ])
+func anExplicitCoordinatorWinsOverTheBundlesAddress(hint: String, coordinator: String) async throws {
+  let enrolling = try Enrolling(addressHint: hint)
+  let ran = try await enrolling.runApproving(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key", "--coordinator", coordinator],
+    input: [enrolling.bundle.line])
+  #expect(ran.status == 0)
+  #expect(ran.error.hasPrefix("cerebryte: coordinator: sending to \(coordinator), as --coordinator gives\n"))
+  #expect(enrolling.connections.withLock { $0.map(\.address) } == [coordinator])
+}
+
+/// A bundle address that is not an IP address literal, as `--coordinator` takes, refuses the enrollment as a usage
+/// error: nothing is sent and nothing is created.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (
+      "coordinator.example:23732",
+      "the coordinator must be named by an IP address, such as 192.0.2.10 or [2001:db8::10]: coordinator.example "
+        + "is not one (names, localhost among them, are refused)"
+    ),
+    (
+      "localhost:23732",
+      "the coordinator must be named by an IP address, such as 192.0.2.10 or [2001:db8::10]: localhost is not "
+        + "one (names, localhost among them, are refused)"
+    ),
+    (
+      "127.1:23732",
+      "the coordinator must be named by an IP address, such as 192.0.2.10 or [2001:db8::10]: 127.1 is not one "
+        + "(names, localhost among them, are refused)"
+    ),
+    (
+      "0.0.0.0:23732",
+      "the coordinator must be named by the address of one host: 0.0.0.0 is an unspecified, multicast, broadcast "
+        + "or IPv4-mapped address"
+    ),
+    ("https://192.0.2.10:23732", "the coordinator address must be an http:// URL"),
+    ("192.0.2.10:23732/api", "the coordinator address must be only a scheme, a host and a port"),
+    ("192.0.2.10:0", "the coordinator's port must be 1 to 65535"),
+  ])
+func aBundleAddressThatIsNotAnAddressLiteralRefusesTheEnrollment(hint: String, reason: String) async throws {
+  let enrolling = try Enrolling(addressHint: hint)
+  let ran = await enrolling.run(
+    ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key"], input: [enrolling.bundle.line])
+  #expect(ran.status == 2)
+  #expect(
+    ran.error
+      == "cerebryte: the bundle's coordinator address, \(hint), is refused: \(reason); nothing was sent: give "
+      + "the coordinator's address with --coordinator\n")
+  #expect(ran.output.isEmpty)
+  #expect(enrolling.connections.withLock { $0.isEmpty })
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.isEmpty })
+  #expect(!FileManager.default.fileExists(atPath: enrolling.state))
+}
+
+/// An enrollment resumed without `--bundle` has no bundle address to use: without `--coordinator` it sends to the
+/// default, and says so.
+@Test(.timeLimit(.minutes(1)))
+func aResumedEnrollmentSendsToTheDefault() async throws {
+  let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
+  let started = Task {
+    await enrolling.run(
+      ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key"], input: [enrolling.bundle.line])
+  }
+  let deadline = ContinuousClock.now + .seconds(30)
+  while enrolling.coordinator.state.withLock({ $0.envelopes.isEmpty }), ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  started.cancel()
+  let stopped = await started.value
+  #expect(stopped.status == 4)
+  #expect(stopped.error.contains("enrollment_stopped"))
+  #expect(enrolling.connections.withLock { $0.map(\.address) } == ["http://192.0.2.10:23732"])
+
+  enrolling.connections.withLock { $0.removeAll() }
+  let resumed = try await enrolling.runApproving(["enroll"], input: [])
+  #expect(resumed.status == 0)
+  #expect(resumed.error.hasPrefix("cerebryte: coordinator: sending to http://127.0.0.1:23732, the default\n"))
+  #expect(enrolling.connections.withLock { $0.map(\.address) } == ["http://127.0.0.1:23732"])
+  #expect(resumed.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
 }
 
 extension [String] {

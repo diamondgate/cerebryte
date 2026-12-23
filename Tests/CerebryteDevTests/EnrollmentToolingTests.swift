@@ -308,17 +308,87 @@ private struct WordsAsked: Error {}
   let document = fleet.file("roster-1.json")
   let output = fleet.root.file("signed.cbo")
   let lockPath = fleet.file(DevelopmentFleet.lockFileName)
-  let held = open(lockPath, O_RDWR | O_CREAT, 0o600)
-  #expect(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0)
+  let other = try #require(AnotherRun(holding: lockPath))
   #expect(throws: DevelopmentFleetError.enrollmentBusy(lockPath)) {
     try DevelopmentFleet.signRosterFile(
       fleetDirectory: fleet.fleetDirectory, document: document, previous: nil, output: output, at: Fleet.start
     )
   }
-  close(held)
+  other.stop()
   try DevelopmentFleet.signRosterFile(
     fleetDirectory: fleet.fleetDirectory, document: document, previous: nil, output: output, at: Fleet.start)
   #expect(FileManager.default.fileExists(atPath: output))
+}
+
+/// A process forking while a command holds the lock, such as a test spawning one, has a copy of every descriptor
+/// until it executes, and a lock tied to a descriptor stays held for as long as that copy lives. The lock is the
+/// command's own, so a copy does not keep it.
+@Test(.timeLimit(.minutes(1))) func aForkedCopyOfTheCommandDoesNotKeepTheLock() throws {
+  let fleet = try Authority()
+  let copy = try DevelopmentFleet.withEnrollmentLock(fleetDirectory: fleet.fleetDirectory) {
+    try #require(forkedProcessThatWaits())
+  }
+  defer {
+    kill(copy, SIGKILL)
+    waitpid(copy, nil, 0)
+  }
+  _ = try fleet.issue()
+}
+
+/// The pid of a copy of this process that waits for a signal, and ends by itself after half a minute.
+private func forkedProcessThatWaits() -> pid_t? {
+  let pid = forkProcess()
+  if pid == 0 {
+    alarm(30)
+    pause()
+    _exit(0)
+  }
+  return pid > 0 ? pid : nil
+}
+
+private func forkProcess() -> pid_t {
+  typealias Fork = @convention(c) () -> pid_t
+  guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "fork") else { return -1 }
+  return unsafeBitCast(symbol, to: Fork.self)()
+}
+
+/// Another run of the tool holding the enrollment lock at `path`: a process of its own, as one is, that takes the
+/// lock as the tool does and keeps it until it is stopped, or for half a minute.
+private struct AnotherRun {
+  let pid: pid_t
+
+  init?(holding path: String) {
+    var pipeEnds: [Int32] = [0, 0]
+    guard pipe(&pipeEnds) == 0, let path = strdup(path) else { return nil }
+    defer {
+      free(path)
+      close(pipeEnds[0])
+      close(pipeEnds[1])
+    }
+    let child = forkProcess()
+    if child == 0 {
+      alarm(30)
+      let descriptor = open(path, O_RDWR | O_CREAT, 0o600)
+      var whole = flock(l_start: 0, l_len: 0, l_pid: 0, l_type: Int16(F_WRLCK), l_whence: Int16(SEEK_SET))
+      var held: UInt8 = fcntl(descriptor, F_SETLK, &whole) == 0 ? 1 : 0
+      _ = write(pipeEnds[1], &held, 1)
+      pause()
+      _exit(0)
+    }
+    var answer: UInt8 = 0
+    guard child > 0, read(pipeEnds[0], &answer, 1) == 1, answer == 1 else {
+      if child > 0 { Self.stop(child) }
+      return nil
+    }
+    pid = child
+  }
+
+  func stop() { Self.stop(pid) }
+
+  private static func stop(_ pid: pid_t) {
+    kill(pid, SIGKILL)
+    waitpid(pid, nil, 0)
+  }
 }
 
 /// One ledger has one writer: a second command waits for none and changes nothing. A ledger another version wrote,
@@ -327,10 +397,9 @@ private struct WordsAsked: Error {}
   let fleet = try Authority()
   _ = try fleet.issue()
   let lockPath = fleet.file(DevelopmentFleet.lockFileName)
-  let held = open(lockPath, O_RDWR)
-  #expect(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0)
+  let other = try #require(AnotherRun(holding: lockPath))
   #expect(throws: DevelopmentFleetError.enrollmentBusy(lockPath)) { try fleet.issue("mac-2") }
-  close(held)
+  other.stop()
   _ = try fleet.issue("mac-2")
 
   let ledger = fleet.file(DevelopmentFleet.ledgerFileName)

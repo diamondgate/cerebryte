@@ -5,20 +5,27 @@ import Testing
 
 @testable import cerebryte_dev
 
-/// `--send` reaches a coordinator on this machine only.
-/// Only a loopback address literal, as the worker takes: a name such as `localhost` could resolve anywhere.
-@Test(.timeLimit(.minutes(1))) func onlyALoopbackCoordinatorIsSentTo() throws {
+/// `--send` reaches a coordinator on this machine only: at a loopback address literal, or at an address of one of
+/// this Mac's own interfaces, written as the worker takes an address. A name such as `localhost` could resolve
+/// anywhere.
+@Test(.timeLimit(.minutes(1))) func onlyACoordinatorOnThisMacIsSentTo() throws {
   for (address, url) in [
     ("http://127.0.0.1:8080", "http://127.0.0.1:8080"), ("http://[::1]:8080", "http://[::1]:8080"),
     ("http://127.0.0.1:1/", "http://127.0.0.1:1"),
   ] {
     #expect(try LoopbackCoordinator(address).url.absoluteString == url)
   }
+  let own = try addressesOfThisMac()
+  try #require(own.contains { !$0.hasPrefix("[") }, "this Mac has no IPv4 address beyond loopback")
+  for host in own {
+    #expect(try LoopbackCoordinator("http://\(host):8080").url.absoluteString == "http://\(host):8080")
+  }
   for address in [
-    "https://127.0.0.1:8080", "http://10.0.0.2:8080", "http://example.com", "http://user@127.0.0.1:8080",
+    "https://127.0.0.1:8080", "http://192.0.2.1:8080", "http://198.51.100.7:8080",
+    "http://[2001:db8::1]:8080", "http://example.com", "http://user@127.0.0.1:8080",
     "http://127.0.0.1:8080/api", "http://127.0.0.1:8080?x=1", "127.0.0.1:8080", "", "http://localhost:9000",
     "http://127.1:8080", "http://[::ffff:127.0.0.1]:8080",
-  ] {
+  ] + own.map({ "https://\($0):8080" }) {
     #expect(throws: DevelopmentFleetError.coordinatorNotLoopback(address)) {
       try LoopbackCoordinator(address)
     }
@@ -161,16 +168,54 @@ final class RedirectingServer: Sendable {
   private func record(_ path: String) { paths.withLock { $0.append(path) } }
 }
 
-/// `--send` takes a loopback coordinator, checked before anything is signed.
+/// `--send` takes a coordinator on this Mac, checked before anything is signed, and a refusal names the rule.
 @Test(.timeLimit(.minutes(1))) func sendingIsCheckedBeforeAnythingIsSigned() throws {
   let setStatus = ["--dir", "/fleet", "--id", "mac-1", "--status", "suspended"]
   _ = try FleetCommand.SetStatus.parse(setStatus)
   _ = try FleetCommand.SetStatus.parse(setStatus + ["--send", "--coordinator", "http://[::1]:8080"])
+  for host in try addressesOfThisMac() {
+    _ = try FleetCommand.SetStatus.parse(setStatus + ["--send", "--coordinator", "http://\(host):8080"])
+  }
   for coordinator in ["https://127.0.0.1:8080", "http://192.0.2.1:8080", "http://localhost:8080"] {
-    #expect(throws: (any Error).self) {
+    #expect {
       try FleetCommand.SetStatus.parse(setStatus + ["--send", "--coordinator", coordinator])
+    } throws: { error in
+      FleetCommand.SetStatus.message(for: error)
+        == "\(coordinator) is not a coordinator on this Mac: --send reaches only a loopback address literal, "
+        + "such as http://127.0.0.1 or http://[::1], or an address of one of this Mac's own interfaces, with a "
+        + "port"
     }
   }
+}
+
+/// The addresses of this Mac's interfaces beyond loopback, as getifaddrs lists them, written as a URL's host. A
+/// link-local IPv6 address is left out: it is reached only with a zone id, which no coordinator address takes.
+private func addressesOfThisMac() throws -> [String] {
+  var first: UnsafeMutablePointer<ifaddrs>?
+  try #require(getifaddrs(&first) == 0)
+  defer { freeifaddrs(first) }
+  var hosts: [String] = []
+  var next = first
+  while let entry = next {
+    next = entry.pointee.ifa_next
+    guard let address = entry.pointee.ifa_addr else { continue }
+    var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+    switch Int32(address.pointee.sa_family) {
+    case AF_INET:
+      var ipv4 = UnsafeRawPointer(address).loadUnaligned(as: sockaddr_in.self).sin_addr
+      guard inet_ntop(AF_INET, &ipv4, &text, socklen_t(text.count)) != nil else { continue }
+      let host = String(decoding: text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+      if !host.hasPrefix("127.") { hosts.append(host) }
+    case AF_INET6:
+      var ipv6 = UnsafeRawPointer(address).loadUnaligned(as: sockaddr_in6.self).sin6_addr
+      guard inet_ntop(AF_INET6, &ipv6, &text, socklen_t(text.count)) != nil else { continue }
+      let host = String(decoding: text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+      if host != "::1", !host.lowercased().hasPrefix("fe80:") { hosts.append("[\(host)]") }
+    default:
+      continue
+    }
+  }
+  return hosts
 }
 
 /// Without `--coordinator`, `--send` reaches a coordinator started with its defaults.

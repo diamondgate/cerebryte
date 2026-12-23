@@ -311,8 +311,8 @@ extension WorkerEngine {
 
 extension EngineSetup {
   /// An admitted offer whose start is sent and never answered.
-  func startRequested(on engine: WorkerEngine) async throws -> Offer {
-    let offer = try fleet.offer(try fleet.diagnosticSpec(memoryBytes: 1 << 20))
+  func startRequested(on engine: WorkerEngine, lifetime: Int64 = 3600) async throws -> Offer {
+    let offer = try fleet.offer(try fleet.diagnosticSpec(memoryBytes: 1 << 20, lifetime: lifetime))
     #expect(try await engine.admit(offer) == .admitted)
     _ = Task { try await engine.start(offer.reference) }
     _ = try await transport.next { if case .start = $0 { return true } else { return false } }
