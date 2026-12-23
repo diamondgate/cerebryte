@@ -456,7 +456,7 @@ private func decision(_ permission: String, _ result: String, _ reason: String) 
     let malformed = try await client.post(
       "/sessions/frames", Data([0, 1, 2]), mediaType: sessionFrameMediaType)
     #expect(malformed.status == .badRequest)
-    #expect(malformed.problem?.reason == "malformed_frame")
+    #expect(malformed.problem?.reason == "frame_refused")
     let otherMediaType = try await client.post("/sessions/frames", Data([0, 1, 2]))
     #expect(otherMediaType.status == .unsupportedMediaType)
     let session = try await client.openSession(try scene.initiator())
@@ -464,7 +464,7 @@ private func decision(_ permission: String, _ result: String, _ reason: String) 
     altered[altered.count - 1] ^= 1
     let rejected = try await client.post("/sessions/frames", altered, mediaType: sessionFrameMediaType)
     #expect(rejected.status == .badRequest)
-    #expect(rejected.problem?.reason == "frame_unseal_failed")
+    #expect(rejected.problem?.reason == "frame_refused")
 
     let junk = try await client.post("/sessions", Data("hello".utf8))
     #expect(junk.status == .badRequest)
@@ -474,6 +474,18 @@ private func decision(_ permission: String, _ result: String, _ reason: String) 
     #expect(full.status == .serviceUnavailable)
     #expect(full.problem?.reason == "session_capacity")
     #expect(full.headers[.retryAfter] == "5")
+  }
+}
+
+/// Every frame refused before it opened is answered with one reason, so a caller who has seen only a session id learns
+/// nothing of the session's state, such as whether a request is in flight or how many frames it carried. Only the peer
+/// can seal a frame that opens, so one refused after it opened keeps its own reason.
+@Test func aFrameRefusedBeforeItOpenedIsAnsweredWithOneReason() {
+  let opened: Set<FrameRejection> = [.invalidPadding, .invalidMessage]
+  for rejection in FrameRejection.allCases {
+    let problem = APIProblem(SessionRefusal.frame(rejection))
+    #expect(problem.reason == (opened.contains(rejection) ? rejection.rawValue : "frame_refused"))
+    #expect(problem.status == 400)
   }
 }
 

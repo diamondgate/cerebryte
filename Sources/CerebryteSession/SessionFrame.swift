@@ -28,6 +28,14 @@ public enum FrameRejection: String, Error, Equatable, Sendable, CaseIterable {
     case .invalidPadding, .invalidMessage: true
     }
   }
+
+  /// The one reason a responder answers every frame refused before it opened with: anyone who has seen a session id
+  /// can send one, and the check it failed would show the session's state, such as whether a request is in flight.
+  public static let refusedBeforeOpening = "frame_refused"
+
+  /// The reason a responder answers a frame refused for this with: ``refusedBeforeOpening`` before the frame opened,
+  /// its own reason after, as only the peer can seal a frame that opens.
+  public var answered: String { followsOpening ? rawValue : Self.refusedBeforeOpening }
 }
 
 enum FrameType: UInt8, Sendable {
