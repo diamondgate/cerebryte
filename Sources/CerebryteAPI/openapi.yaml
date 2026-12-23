@@ -307,7 +307,11 @@ paths:
         connection closes while it waits is withdrawn and never offered a job,
         inside a session or outside one; inside one, the session then ends
         (`exchange_abandoned`), as its claim has no response: open a new one,
-        and re-send the same claim for an offer made meanwhile.
+        and re-send the same claim for an offer made meanwhile. A session that
+        ends for any other reason while its claim waits withdraws the claim
+        too, and its frame is answered 401 `session_unknown`. The answer to a
+        claim carries `Connection: close`, inside a session or outside one:
+        send the next request on a new connection.
       x-cerebryte-authz:
         permission: node.jobs.run
         scopes: [job_classes, node_labels]
